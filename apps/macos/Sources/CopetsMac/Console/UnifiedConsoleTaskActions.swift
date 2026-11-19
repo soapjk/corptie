@@ -51,7 +51,7 @@ extension UnifiedConsoleView {
             backendClient.acceptCreatedSession(session, selectImmediately: false)
             // A slow recovery must not steal selection after the user moves on.
             guard selectedTaskId == task.id, selectedCategory == .worker else { return }
-            selectSessionAfterHighlight(session, focusComposer: true)
+            openSessionFromUserSelection(session)
         }
     }
 
@@ -69,7 +69,7 @@ extension UnifiedConsoleView {
         case .selectSession:
             guard let session else { return }
             selectedCategory = .worker
-            selectSessionAfterHighlight(session, focusComposer: true)
+            openSessionFromUserSelection(session)
         case .showWithoutSession:
             backendClient.closeDetail()
         }

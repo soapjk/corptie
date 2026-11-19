@@ -212,9 +212,9 @@ final class ComposerEditorController {
                 self.draft.focusRequested = false
                 return
             }
+            guard window.makeFirstResponder(textView), window.firstResponder === textView else { return }
             self.draft.focusRequested = false
             ComposerDraftRepository.consumeFocus(for: self.draft.sessionId)
-            window.makeFirstResponder(textView)
         }
     }
 

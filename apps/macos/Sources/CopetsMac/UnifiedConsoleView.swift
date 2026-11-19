@@ -498,7 +498,7 @@ struct UnifiedConsoleView: View {
                 selectedSessionID: selectionController.presentationSessionID, query: searchText,
                 sortMode: outlineSort, showsArchive: isShowingWorkerArchive,
                 attentionCount: $cardAttentionCount,
-                openChat: { selectSessionAfterHighlight($0) }, createChat: { showNewSessionCreation = true },
+                openChat: openSessionFromUserSelection, createChat: { showNewSessionCreation = true },
                 openTask: { task, session in
                     openTask(task, session: session)
                     if session == nil, let id = task.currentSessionId {
@@ -508,7 +508,7 @@ struct UnifiedConsoleView: View {
                             guard selectedTaskId == task.id, let hydrated else { return }
                             // A delayed history load may open the explicitly
                             // selected Task, but must not steal a newer focus.
-                            selectSessionAfterHighlight(hydrated)
+                            openSessionFromUserSelection(hydrated)
                         }
                     }
                 }, clearSelection: {
@@ -590,7 +590,7 @@ struct UnifiedConsoleView: View {
         selectedWorkId = work.id
         selectedTaskId = nil
         selectedCategory = .work
-        selectSessionAfterHighlight(session)
+        openSessionFromUserSelection(session)
     }
 
     func selectDefaultContentForCurrentSpace() {
@@ -802,6 +802,10 @@ struct UnifiedConsoleView: View {
         }
     }
 
+    func openSessionFromUserSelection(_ session: TaskSession) {
+        selectSessionAfterHighlight(session, focusComposer: true)
+    }
+
     func selectSessionAfterHighlight(_ session: TaskSession, focusComposer: Bool = false) {
         SessionSwitchTrace.shared.ensureSelection(sessionID: session.id)
         let trace = SessionSwitchTrace.shared.start(.navigationSelection, sessionID: session.id)
@@ -811,7 +815,7 @@ struct UnifiedConsoleView: View {
         pendingSelectionTask = nil
         if Self.usesResidentPages, pagePresentation.settledSessionID == session.id,
            backendClient.sessionSelectionController.selectedSessionID == session.id {
-            if focusComposer { ComposerDraftRepository.requestUserFocus(for: session.id) }
+            backendClient.select(session: session, focusComposer: focusComposer)
             return
         }
         if Self.usesPageGateProof || Self.usesResidentPages, pagePresentation.request(sessionID: session.id, title: session.title, activate: {
@@ -1043,7 +1047,7 @@ struct UnifiedConsoleView: View {
             showsHoverFeedback: showsHoverFeedback,
             isActive: sidebarState.isSelected,
             row: row,
-            selectionRequested: { selectSessionAfterHighlight($0, focusComposer: true) },
+            selectionRequested: { openSessionFromUserSelection($0) },
             menuContent: { session, isRenaming in
                 sessionContextMenuContent(for: session, isRenaming: isRenaming)
             }

@@ -18,7 +18,7 @@ extension BackendClient {
         selectedHistoricalDetail = nil
         let generation = sessionSelectionController.select(session.id)
         SessionSwitchTrace.shared.mark(.selectionCommitted, sessionID: session.id)
-        if focusComposer && session.resolvedSessionKind == .worker {
+        if focusComposer {
             ComposerDraftRepository.requestUserFocus(for: session.id)
         }
         selectedTimelineLoadError = nil

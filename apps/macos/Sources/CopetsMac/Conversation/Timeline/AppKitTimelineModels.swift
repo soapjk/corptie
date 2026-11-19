@@ -26,6 +26,7 @@ struct AppKitChatTimelineRow: Identifiable {
     // With the two exterior row insets and table spacing this leaves ~8pt.
     static let processProseTopInset: CGFloat = 5
     var processParentID: String? = nil
+    var phaseButtonTitle: String? = nil
     var processStep: NativeExecutionTimelineStep? = nil
     var hasVirtualProcessChildren = false
     var coordinationEvent: ConversationCoordinationEvent? = nil
@@ -385,7 +386,7 @@ enum ChatBubbleWidthPolicy {
         let fullAvailableWidth = isFunctionalCard ? min(laneWidth, functionalCardMaximumWidth) : laneWidth
         if row.scheduledTrigger != nil { return fullAvailableWidth }
         if row.nativeStyle == .process {
-            if row.isExpanded {
+            if row.isExpanded || row.phaseButtonTitle != nil {
                 return MessageBubbleWidthPolicy.processCardWidth(summaryWidth: 0, expanded: true,
                     laneWidth: availableWidth - ReplyLeadingLayout.processLeadingAdjustment)
             }

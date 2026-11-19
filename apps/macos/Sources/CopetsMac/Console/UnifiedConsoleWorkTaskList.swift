@@ -159,7 +159,7 @@ extension UnifiedConsoleView {
             isSelected: selectionController.selectedSessionID == session.id
         ) {
             selectedTaskId = nil
-            selectSessionAfterHighlight(session)
+            openSessionFromUserSelection(session)
         }
 
         if ownsContextMenu {
