@@ -380,24 +380,7 @@ export class ShadowSessionService {
     if (firstError) throw firstError;
     return admitted;
   }
-  resolveDecision(mainId, source, candidate) {
-    if(this.decisions){
-      const pending=this.decisions.pending(mainId),explicit=source?.replyToMessageId??source?.messageContent?.replyToMessageId;
-      if(explicit&&pending.some(row=>row.id===explicit))return explicit;
-      return pending.some(row=>row.id===candidate)?candidate:null;
-    }
-    const rows=this.store.selectAll(`SELECT report_id FROM coordination_shadow_reports WHERE main_session_id=?
-      AND decision_json IS NOT NULL AND json_extract(decision_json,'$.answerMessageId') IS NULL`,[mainId]);
-    const explicit=source?.replyToMessageId ?? source?.messageContent?.replyToMessageId;
-    if(explicit && rows.some(row=>row.report_id===explicit))return explicit;
-    if(rows.length===1)return rows[0].report_id;
-    return rows.some(row=>row.report_id===candidate) ? candidate : null;
-  }
   async answer(mainId, reportId, body, sourceTurnId, mailbox) {
-    if(this.decisions?.get(reportId)){
-      const route=this.store.getLogicalSession(mainId),item=this.store.getSessionItem(route.legacySessionId,reportId);
-      return this.decisions.answer(route.legacySessionId,reportId,{[item.userInput.questions[0].id]:[body]},{type:'user',turnId:sourceTurnId});
-    }
     this.owner(mainId);
     const report = this.store.selectOne("SELECT * FROM coordination_shadow_reports WHERE report_id=? AND main_session_id=?", [reportId, mainId]);
     const question = report?.decision_json && JSON.parse(report.decision_json);

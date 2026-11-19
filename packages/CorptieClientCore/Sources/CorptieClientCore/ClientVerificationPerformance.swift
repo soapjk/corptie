@@ -22,6 +22,11 @@ public struct ClientVerificationPerformance: Decodable, Equatable, Sendable {
         public let executorSessionId: String?
         public let executorTaskId: String?
     }
+    public struct Admission: Decodable, Equatable, Sendable {
+        public let canStart: Bool
+        public let reason: String
+        public let code: String?
+    }
     public struct Budget: Decodable, Equatable, Identifiable, Sendable {
         public var id: String { instructionId }
         public let instructionId: String
@@ -33,6 +38,7 @@ public struct ClientVerificationPerformance: Decodable, Equatable, Sendable {
         public let used: Int
         public let remaining: Int?
         public let status: String
+        public let admission: Admission?
         public let paused: Bool
         public let pauseReason: String?
         public let running: Bool
@@ -43,8 +49,17 @@ public struct ClientVerificationPerformance: Decodable, Equatable, Sendable {
         public let runs: [Run]
         public let runsHasMore: Bool
         public let nextRunCursor: String?
+        public var admissionStatus: String {
+            switch admission?.reason {
+            case "unlimited": "disabled"
+            case "within_limit": "available"
+            case "already_running": "running"
+            case "exhausted", "paused_budget", "stopped_user", "recovery_unknown": admission?.reason ?? status
+            default: status
+            }
+        }
         public var statusTitle: String {
-            switch status {
+            switch admissionStatus {
             case "disabled": "不限次数"
             case "running": "正在验证"
             case "exhausted": "额度已用完"

@@ -631,6 +631,7 @@ struct ConversationView: View {
     @State private var nativeHistoryTask: Task<Void, Never>?
     @State private var nativeHistoryGeneration: UInt64 = 0
     @State private var expandedProcessEntryIDs: Set<String> = []
+    @State private var dismissedDeliveryNoticeIDs: Set<String> = []
     @State private var attachmentPreview: PadAttachmentPreview?
     @State private var quickMessageHintRevision = 0
     @State private var quickMessageDropViewport: CGSize = .zero
@@ -655,7 +656,7 @@ struct ConversationView: View {
 
     private func conversationContent(safeArea: EdgeInsets) -> some View {
         let nativeScope = [connection.serverID, connection.deviceID ?? "", sessionID]
-        let timeline = PadNativeTimeline(ids: ["__history__"] + workspace.displayEntries.map(\.id),
+        let timeline = PadNativeTimeline(ids: ["__history__"] + visibleTimelineEntryIDs,
             versions: usesStandardTimeline ? [:] : nativeRowVersions, ready: timelineReady && readingScope == nativeScope,
             savedPosition: readingScope == nativeScope ? savedNativePosition
                 : workspace.readingPosition(serverID: nativeScope[0], deviceID: nativeScope[1], sessionID: nativeScope[2]),
@@ -851,7 +852,7 @@ struct ConversationView: View {
         var result: [String: PadNativeTimelineRowVersion] = [
             "__history__": .init(decoration: "\(workspace.isLoadingEarlier):\(workspace.historyRequestCursor ?? "")")
         ]
-        for entry in workspace.displayEntries {
+        for entry in workspace.displayEntries where !dismissedDeliveryNoticeIDs.contains(entry.id) {
             let messages: [ClientMessage]
             switch entry.kind {
             case .message(let message): messages = entry.mediaItems.isEmpty ? [message] : entry.mediaItems
@@ -869,6 +870,11 @@ struct ConversationView: View {
                 replyEndedAt: workspace.processReplyBounds[entry.id]?.endedAt)
         }
         return result
+    }
+
+    private var visibleTimelineEntryIDs: [String] {
+        if dismissedDeliveryNoticeIDs.isEmpty { return workspace.displayEntries.map(\.id) }
+        return workspace.displayEntries.compactMap { dismissedDeliveryNoticeIDs.contains($0.id) ? nil : $0.id }
     }
 
     private func locateReplyAction(_ reply: ConversationMessageReply?) -> (() -> Void)? {
@@ -905,7 +911,7 @@ struct ConversationView: View {
                             if let event = message.coordinationEvent {
                                 CoordinationSummaryCard(event: event, text: message.text, api: {
                                     ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
-                                })
+                                }, dismiss: { dismissedDeliveryNoticeIDs.insert(entry.id) })
                             } else if let progress = message.coordinationProgress {
                                 CoordinationProgressCard(progress: progress, api: {
                                     ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
@@ -969,7 +975,7 @@ struct ConversationView: View {
             }
             .id(entry.id)
             .accessibilityElement(children: .contain)
-            .accessibilityIdentifier(entry.id == workspace.displayEntries.last?.id
+            .accessibilityIdentifier(entry.id == workspace.displayEntries.last(where: { !dismissedDeliveryNoticeIDs.contains($0.id) })?.id
                 ? "conversation-latest-entry" : "conversation-entry-\(entry.id)")
         }
     }

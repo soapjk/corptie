@@ -99,6 +99,31 @@ struct ClientDetailActionTests {
         ClientDetailActionCoordinator(scope: Self.scope, transport: probe, journal: journal,
             phaseChanged: { _, phase in await probe.phase(phase) })
     }
+    @Test func verificationSwitchSubmitsTheSelectedInstructionThroughDetailActions() async throws {
+        let documentData = Data("""
+        {"id":"verification-control","kind":"command","operation":"verification.control",
+         "label":{"fallback":"Manage verification budget"},"available":true,
+         "target":{"resourceType":"session","id":"logical:ours"},"expectedResourceRevision":"0:2"}
+        """.utf8)
+        let action = try JSONDecoder().decode(ClientDetailAction.self, from: documentData)
+        let journal = Journal(), probe = Probe(journal), coordinator = coordinator(journal, probe)
+        await probe.setReceiptOperation("verification.control")
+        #expect(ClientDetailActionCoordinator.supports(action))
+        let fields: [String: ClientInspectorValue] = [
+            "action": .string("configure"), "instructionId": .string("instruction:original"),
+            "enabled": .bool(true), "limit": .number(4)
+        ]
+        let outcome = try await coordinator.perform(documentID: "doc", cardID: "turn-metrics",
+            action: action, fields: fields, confirm: { _ in await probe.confirm() })
+        guard case .receipt(let receipt) = outcome else { Issue.record("Expected a command receipt"); return }
+        #expect(receipt.status == "completed")
+        #expect(await probe.commands.count == 1)
+        #expect(await probe.commands.first?.actionId == "verification-control")
+        #expect(await probe.commands.first?.expectedResourceRevision == "0:2")
+        #expect(await probe.commands.first?.fields == fields)
+        #expect(await probe.confirmed == 0)
+        #expect(await journal.records.isEmpty)
+    }
     @Test func doubleClickConfirmsOncePersistsBeforeSendAndSharesReceipt() async throws {
         let journal = Journal(), probe = Probe(journal), coordinator = coordinator(journal, probe), action = try action()
         async let first = coordinator.perform(documentID: "doc", cardID: "card", action: action, fields: ["confirmed": .bool(true)], confirm: { _ in await probe.confirm() })

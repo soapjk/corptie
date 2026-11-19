@@ -12,12 +12,25 @@ const count = value => {
   return value;
 };
 
+// This is admission for a new batch. A retry of an existing execution ID
+// returns its receipt before this check.
+function verificationAdmission({ enabled, limit, used = 0, running = false, pauseReason = null }) {
+  const blocked = (reason, code) => ({ canStart: false, reason, code });
+  if (pauseReason === "user") return blocked("stopped_user", "VERIFICATION_STOPPED_BY_USER");
+  if (pauseReason === "recovery_unknown") return blocked("recovery_unknown", "VERIFICATION_OUTCOME_UNKNOWN");
+  if (running) return blocked("already_running", "VERIFICATION_ALREADY_RUNNING");
+  if (enabled && pauseReason === "budget") return blocked("paused_budget", "VERIFICATION_BUDGET_EXHAUSTED");
+  if (enabled && used >= limit) return blocked("exhausted", "VERIFICATION_BUDGET_EXHAUSTED");
+  return { canStart: true, reason: enabled ? "within_limit" : "unlimited", code: null };
+}
+
 const budgetState = (row, used, running = false) => {
   const enabled=row.enabled===1;
   const pauseReason=row.pause_reason ?? (row.stopped ? 'recovery_unknown' : null);
   const paused=pauseReason==='user'||pauseReason==='recovery_unknown'||(enabled&&pauseReason==='budget');
   const status=pauseReason==='user'?'stopped_user':pauseReason==='recovery_unknown'?'recovery_unknown':paused?'paused_budget':running?'running':!enabled?'disabled':used>=row.limit_count?'exhausted':'available';
-  return {instructionId:row.instruction_id,taskId:row.task_id,enabled,limit:row.limit_count,used,remaining:enabled?Math.max(0,row.limit_count-used):null,status,paused,pauseReason,revision:row.revision};
+  return {instructionId:row.instruction_id,taskId:row.task_id,enabled,limit:row.limit_count,used,remaining:enabled?Math.max(0,row.limit_count-used):null,status,paused,pauseReason,revision:row.revision,
+    admission:verificationAdmission({enabled,limit:row.limit_count,used,running,pauseReason})};
 };
 
 export const VERIFICATION_LIMITATION = "仅约束统一验证入口；Provider 原生 Shell 和其他执行通道仍可绕过预算。";
@@ -108,7 +121,8 @@ export class VerificationBudgetService {
   operationBlock(operationId) {
     const root=this.operationRoot(this.store.selectOne('SELECT * FROM agent_operations WHERE task_id=?',[operationId]));
     const budget=root&&this.read(root.instructionId);if(!budget)return null;
-    const code=budget.pauseReason==='user'?'VERIFICATION_STOPPED_BY_USER':budget.pauseReason==='recovery_unknown'?'VERIFICATION_OUTCOME_UNKNOWN':budget.enabled&&(budget.paused||budget.used>=budget.limit)?'VERIFICATION_BUDGET_EXHAUSTED':null;
+    // Running a verification batch alone never blocks mailbox dispatch.
+    const {code}=verificationAdmission({...budget,running:false});
     return code?{code,instructionId:budget.instructionId,sessionId:budget.sessionId}:null;
   }
   async notifyOperationPaused(operation) {
@@ -138,10 +152,9 @@ export class VerificationBudgetService {
     const runs=this.store.selectAll(`SELECT rowid AS cursor,execution_id AS executionId,status,created_at AS createdAt,executor_session_id AS executorSessionId,executor_task_id AS executorTaskId FROM verification_budget_charges WHERE instruction_id=? ORDER BY rowid DESC LIMIT 21`,[instructionId]);
     const used=Number(statistics.used ?? 0),running=Number(statistics.active ?? 0)>0;
     const state=budgetState(row,used,running);
-    const {enabled,pauseReason,paused,status}=state;
     const targets=JSON.parse(row.pause_targets_json),resumeOperationIds=JSON.parse(row.resume_ids_json);
     const instruction=this.store.selectOne('SELECT text FROM agent_operations WHERE task_id=?',[instructionId])?.text?.slice(0,160) ?? '子任务验证';
-    return {instructionId,taskId:row.task_id,sessionId:row.session_id,instruction,enabled,limit:row.limit_count,used,remaining:enabled?Math.max(0,row.limit_count-used):null,status,paused,stopped:Boolean(row.stopped),pauseReason,revision:row.revision,pauseGeneration:row.pause_generation,resumeRequested:row.resume_requested===1,
+    return {...state,sessionId:row.session_id,instruction,stopped:Boolean(row.stopped),pauseGeneration:row.pause_generation,resumeRequested:row.resume_requested===1,
       running,runs:runs.slice(0,20).reverse().map(run=>({...run,execution_id:run.executionId,created_at:run.createdAt})),runsHasMore:runs.length>20,nextRunCursor:runs.length>20?String(runs[19].cursor):null,resumeOperationIds,
       executionRunning:targets.some(target=>this.store.getAgentTask(target.operationId)?.status==='running'),limitation:VERIFICATION_LIMITATION};
   }
@@ -165,12 +178,26 @@ export class VerificationBudgetService {
       WHERE b.instruction_id IN (SELECT instruction_id FROM verification_budgets WHERE task_id IN (${ids.map(()=>'?').join(',')}) ORDER BY rowid DESC LIMIT 20)
       GROUP BY b.instruction_id ORDER BY b.rowid DESC`,ids).map(row=>budgetState(row,Number(row.used),Boolean(row.active)));
   }
-  inspectScope(scope,{executionId}={}) {
-    const budget=this.read(scope.instructionId);
+  instructionState(scope, budget = this.read(scope.instructionId)) {
+    if (budget) {
+      const { instructionId, taskId, enabled, limit, used, remaining, status, pauseReason, revision, admission } = budget;
+      return { instructionId, taskId, enabled, limit, used, remaining, status, pauseReason, revision, admission };
+    }
     const original=this.store.getAgentTask(scope.instructionId);
     const policy=original?.source?.verificationPolicy ?? this.policy(scope.sessionId);
-    const compact=row=>({instructionId:row.instructionId,taskId:row.taskId,enabled:row.enabled,limit:row.limit,used:row.used,remaining:row.remaining,status:row.status,pauseReason:row.pauseReason,revision:row.revision});
-    const relatedBudgets=this.relatedStates(scope.executorTaskId ?? scope.taskId).filter(row=>row.instructionId!==scope.instructionId).map(compact);
+    return { instructionId: scope.instructionId, taskId: scope.taskId, enabled: policy.enabled, limit: policy.limit,
+      used: 0, remaining: policy.enabled ? policy.limit : null, status: "not_started", pauseReason: null, revision: 0,
+      admission: verificationAdmission(policy) };
+  }
+  stateForOperation(operationId) {
+    if (!operationId) return null;
+    const root = this.operationRoot(this.store.selectOne("SELECT * FROM agent_operations WHERE task_id=?", [operationId]));
+    return root ? this.instructionState(root) : null;
+  }
+  inspectScope(scope,{executionId}={}) {
+    const budget=this.read(scope.instructionId);
+    const currentState=this.instructionState(scope,budget);
+    const relatedBudgets=this.relatedStates(scope.executorTaskId ?? scope.taskId).filter(row=>row.instructionId!==scope.instructionId);
     let executionReceipt=null;
     if(executionId!==undefined) {
       identity(executionId);
@@ -178,14 +205,23 @@ export class VerificationBudgetService {
       const rows=ids.length?this.store.selectAll(`SELECT c.instruction_id,c.status FROM verification_budget_charges c JOIN verification_budgets b USING(instruction_id) WHERE c.execution_id=? AND b.task_id IN (${ids.map(()=>'?').join(',')}) ORDER BY c.rowid DESC LIMIT 2`,[executionId,...ids]):[];
       // An execution ID is only a scoped read lookup. It never selects which
       // instruction a future run charges, and collisions must remain explicit.
-      executionReceipt={executionId,status:rows.length===1?'found':rows.length?'ambiguous':'not_found',matches:rows.map(row=>({status:row.status,budget:compact(this.read(row.instruction_id))}))};
+      executionReceipt={executionId,status:rows.length===1?'found':rows.length?'ambiguous':'not_found',matches:rows.map(row=>({status:row.status,budget:this.instructionState({instructionId:row.instruction_id})}))};
     }
-    return {instructionId:scope.instructionId,budget,
-      currentState:budget?compact(budget):{instructionId:scope.instructionId,taskId:scope.taskId,enabled:policy.enabled,limit:policy.limit,used:0,remaining:policy.enabled?policy.limit:null,status:'not_started',pauseReason:null,revision:0},
+    return {instructionId:scope.instructionId,budget,currentState,admission:currentState.admission,
       relatedBudgets,executionReceipt,enforcement:'entry_only',
-      instruction:'budget:null 表示当前指令尚未建立验证账本，不表示没有额度或未收到增额。当前可用额度以 currentState 为准；原指令增额见 relatedBudgets 或 executionReceipt。关联记录仅供查询，不能改变 run 的计费指令；不要沿用历史3/3冻结判断，保留用户明确停止及其他开发约束。'};
+      instruction:'以 admission.canStart 和 reason 判断当前指令能否提交新验证批次。unlimited 表示不限次数，可在开发完成且已有执行授权时提交 run。budget:null 表示尚无账本，remaining:null 表示不限次数。关联记录仅供查询，不能改变 run 的计费指令。'};
   }
-  inspect(context,input={}) { return this.inspectScope(this.current(context),input); }
+  inspect(context,input={}) {
+    let scope;
+    try { scope=this.current(context); }
+    catch (error) {
+      if (error.code !== "VERIFICATION_INSTRUCTION_UNAVAILABLE") throw error;
+      return {instructionId:null,budget:null,currentState:null,relatedBudgets:[],executionReceipt:null,enforcement:"entry_only",
+        admission:{canStart:false,reason:"instruction_unavailable",code:error.code},
+        instruction:"当前缺少验证指令绑定，请核查宿主执行状态。"};
+    }
+    return this.inspectScope(scope,input);
+  }
   contextForSession(sessionId) {
     const logical=this.store.getLogicalSession(sessionId) ?? this.store.getLogicalSessionByLegacySessionId(sessionId);
     const session=logical && this.store.getSession(logical.legacySessionId);
@@ -193,7 +229,7 @@ export class VerificationBudgetService {
     const operation=this.store.selectOne("SELECT * FROM agent_operations WHERE session_id=? AND status='running' LIMIT 1",[session.id]);
     const root=this.operationRoot(operation);if(!root)return null;
     const value=this.inspectScope({...root,executorTaskId:session.taskId});
-    return {contextKey:'verification-state',contextReusable:false,prompt:`<corptie_verification_state>\nCurrent host accounting facts; historical quota numbers and automatic budget freezes may be stale. budget:null means not yet recorded, never exhausted. Related budgets are read-only context and do not select the run root. Respect explicit user stops and development-before-verification requirements. Refresh with corptie_verification get before verification.\n${JSON.stringify({currentState:value.currentState,relatedBudgets:value.relatedBudgets})}\n</corptie_verification_state>`};
+    return {contextKey:'verification-state',contextReusable:false,prompt:`<corptie_verification_state>\nUse currentState.admission for the current instruction. unlimited permits an authorized verification batch after development is complete. A null remaining count means no cap. Related budgets are read-only and do not select the run root. Refresh with corptie_verification get before verification.\n${JSON.stringify({currentState:value.currentState,relatedBudgets:value.relatedBudgets})}\n</corptie_verification_state>`};
   }
   records(taskId,instructionId,before=null) {
     if(!this.taskCanManage(taskId,this.read(instructionId)))fail('VERIFICATION_NOT_FOUND',404);
@@ -220,7 +256,7 @@ export class VerificationBudgetService {
     const logical=this.store.getLogicalSession(sessionId) ?? this.store.getLogicalSessionByLegacySessionId(sessionId);
     const session=logical && this.store.getSession(logical.legacySessionId),task=session?.taskId && this.store.getTask(session.taskId);
     if(!session || session.archived || session.deletedAt)fail('SESSION_NOT_FOUND',404);
-    const keys=['instructionId','taskId','sessionId','instruction','enabled','limit','used','remaining','status','paused','pauseReason','running','executionRunning','revision','resumeRequested','resumeOperationIds','runsHasMore','nextRunCursor'];
+    const keys=['instructionId','taskId','sessionId','instruction','enabled','limit','used','remaining','status','paused','pauseReason','running','executionRunning','revision','resumeRequested','resumeOperationIds','runsHasMore','nextRunCursor','admission'];
     const budgets=(task?this.list(task.id):[]).map(row=>({...Object.fromEntries(keys.map(key=>[key,row[key]])),runs:row.runs.map(run=>({executionId:run.executionId,status:run.status,createdAt:run.createdAt,executorSessionId:run.executorSessionId,executorTaskId:run.executorTaskId}))}));
     const policy=this.policy(logical.logicalSessionId);
     return { sessionId:logical.logicalSessionId,taskId:task?.id ?? null,available:Boolean(task),policyEditable:Boolean(task&&!task.parent_task_id),policy,budgets,
@@ -281,10 +317,7 @@ export class VerificationBudgetService {
       const old = this.store.selectOne("SELECT status FROM verification_budget_charges WHERE instruction_id=? AND execution_id=?", [scope.instructionId, executionId]);
       if (old) return { launch: false, status: old.status, budget: this.read(scope.instructionId) };
       const budget = this.read(scope.instructionId);
-      if (budget.running) fail("VERIFICATION_ALREADY_RUNNING");
-      if(budget.pauseReason==='user')fail('VERIFICATION_STOPPED_BY_USER');
-      if(budget.pauseReason==='recovery_unknown')fail('VERIFICATION_OUTCOME_UNKNOWN');
-      if (budget.enabled && (budget.paused || budget.used >= budget.limit)) fail("VERIFICATION_BUDGET_EXHAUSTED");
+      if (!budget.admission.canStart) fail(budget.admission.code);
       this.store.db.run("INSERT INTO verification_budget_charges(instruction_id,execution_id,status,created_at,operation_id,executor_session_id,executor_task_id) VALUES(?,?,'reserved',?,?,?,?)",
         [scope.instructionId, executionId, new Date().toISOString(),scope.operationId ?? null,scope.logicalSessionId ?? scope.executorSessionId ?? null,scope.executorTaskId ?? scope.taskId]);
       this.store.scheduleSave();
@@ -430,7 +463,8 @@ export class VerificationBudgetService {
     }
     const cwd = await this.workingDirectory(scope.executorSessionId);
     const current = this.current(context.revalidate());
-    if (current.operationId !== scope.operationId || current.executorSessionId !== scope.executorSessionId) fail("VERIFICATION_EXECUTION_CHANGED");
+    if (current.operationId !== scope.operationId || current.executorSessionId !== scope.executorSessionId
+      || current.instructionId !== scope.instructionId) fail("VERIFICATION_EXECUTION_CHANGED");
     const executionId = identity(input.executionId);
     let receipt;
     try { receipt = this.reserve(scope, executionId); }
@@ -440,7 +474,7 @@ export class VerificationBudgetService {
       }
       throw error;
     }
-    if (!receipt.launch) return { ...receipt, instruction: "这是原执行的回执，不会重新运行；验证输出沿用原工具结果。" };
+    if (!receipt.launch) return { ...receipt, admission:receipt.budget.admission, instruction: "这是原执行的回执，不会重新运行；验证输出沿用原工具结果。" };
     const controller = new AbortController(); this.active.set(scope.instructionId, { controller, sessionId: scope.executorSessionId });
     this.finish(scope.instructionId, executionId, "running");
     const results = [];
@@ -464,7 +498,7 @@ export class VerificationBudgetService {
       // Deliver this final allowed round's output normally. Interrupting before
       // returning would discard the very tool result the user relies on. An
       // attempted additional round is rejected and interrupted before launch.
-      return { executionId, results, budget:finalBudget, instruction: finalBudget.paused
+      return { executionId, results, budget:finalBudget, admission:finalBudget.admission, instruction: finalBudget.admission.reason === "paused_budget"
         ? "验证预算已用完，停止本条指令的后续执行，等待用户追加次数；不要使用其他通道绕过。" : null };
     } finally { this.active.delete(scope.instructionId); }
   }

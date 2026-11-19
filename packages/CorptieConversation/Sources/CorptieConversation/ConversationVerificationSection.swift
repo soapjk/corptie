@@ -47,7 +47,7 @@ struct ConversationVerificationSection: View {
                     Text(LocalizedStringKey(budget.statusTitle), bundle: .module).font(.caption)
                         .foregroundStyle(budget.paused ? Color.orange : Color.secondary)
                     if budget.sessionId != value.sessionId { Text("与父会话共享预算", bundle: .module).font(.caption).foregroundStyle(.secondary) }
-                    if budget.enabled, budget.pauseReason != "user", budget.pauseReason != "recovery_unknown" {
+                    if budget.enabled, budget.admissionStatus != "stopped_user", budget.admissionStatus != "recovery_unknown" {
                         HStack(spacing: 12) {
                             Button("+1") { extend(1, budget) }
                             Button { extend(3, budget) } label: { Text(budget.paused ? "增加 3 次并继续" : "+3", bundle: .module) }

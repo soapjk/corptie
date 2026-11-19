@@ -5,6 +5,7 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
 import { ExecutionChecklistService } from "../src/application/executionChecklistService.mjs";
 import { VerificationBudgetService } from "../src/application/verificationBudgetService.mjs";
+import { CoordinationReadService } from "../src/application/coordinationReadService.mjs";
 import { verificationBudgetDynamicTools, callVerificationBudgetTool } from "../src/application/verificationBudgetDynamicTools.mjs";
 import { handleVerificationBudgetHttp } from "../src/application/verificationBudgetHttpApi.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -51,9 +52,30 @@ test("one batch charges once and retries never rerun or duplicate outputs", asyn
   assert.equal(f.store.selectOne("SELECT * FROM verification_budget_charges").stdout, undefined);
 });
 
+test("an unlimited instruction with prior usage is eligible for another batch", async t => {
+  const f = await fixture(t);
+  const get = () => callVerificationBudgetTool(f.service, { context: f.metadata, arguments: { action: "get" } });
+  assert.equal(get().budget, null);
+  assert.deepEqual(get().admission, { canStart: true, reason: "unlimited", code: null });
+  await f.service.execute(f.metadata, f.input("run:1"));
+  const state = get().currentState;
+  assert.equal(state.used, 1);
+  assert.equal(state.remaining, null);
+  assert.equal(state.status, "disabled");
+  assert.equal(state.admission.canStart, true);
+  assert.deepEqual(f.service.stateForOperation("instruction:1"), state);
+  const coordination = new CoordinationReadService({ store: f.store, verificationBudget: f.service });
+  assert.deepEqual(coordination.executionSnapshot(f.task, f.store.getSession(f.sessionId)).verification, state);
+  const result = await f.service.execute(f.metadata, f.input("run:2"));
+  assert.equal(result.admission.reason, "unlimited");
+  assert.equal(result.budget.used, 2);
+  assert.equal(f.calls.length, 2);
+});
+
 test("final permitted success completes; next round cannot launch and notifies once", async t => {
   const f = await fixture(t); f.service.setDefault(1);
   const result = await f.service.execute(f.metadata, f.input("run:1"));
+  assert.equal(f.service.inspect(f.metadata).admission.code, "VERIFICATION_BUDGET_EXHAUSTED");
   assert.equal(result.budget.paused, false); assert.equal(f.interrupts.length, 0);
   await assert.rejects(f.service.execute(f.metadata, f.input("run:2")), { code: "VERIFICATION_BUDGET_EXHAUSTED" });
   await assert.rejects(f.service.execute(f.metadata, f.input("run:3")), { code: "VERIFICATION_BUDGET_EXHAUSTED" });
@@ -78,6 +100,7 @@ test("simultaneous calls cannot consume the last slot twice", async t => {
   f.service.setDefault(1);
   const first = f.service.execute(f.metadata, f.input("run:1"));
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.service.inspect(f.metadata).admission.code, "VERIFICATION_ALREADY_RUNNING");
   await assert.rejects(f.service.execute(f.metadata, f.input("run:2")), { code: "VERIFICATION_ALREADY_RUNNING" });
   finish({ stdout: "ok", stderr: "" }); await first;
   assert.equal(f.service.read("instruction:1").used, 1);
@@ -89,6 +112,32 @@ test("invalid scope, incomplete development, and invalid commands spend nothing"
   await assert.rejects(f.service.execute(f.metadata, { ...f.input("r"), developmentComplete: false }), { code: "DEVELOPMENT_NOT_FINISHED" });
   await assert.rejects(f.service.execute(f.metadata, { ...f.input("r"), commands: [] }), { code: "VERIFICATION_COMMANDS_INVALID" });
   assert.equal(f.service.list(f.task.id).length, 0);
+});
+
+test("missing execution binding is reported separately from a budget block", async t => {
+  const f = await fixture(t);
+  f.store.db.run("UPDATE agent_operations SET status='completed' WHERE task_id='instruction:1'");
+  const result = f.service.inspect(f.metadata);
+  assert.equal(result.currentState, null);
+  assert.equal(result.admission.code, "VERIFICATION_INSTRUCTION_UNAVAILABLE");
+  await assert.rejects(f.service.execute(f.metadata, f.input("no-binding")), { code: result.admission.code });
+  assert.equal(f.calls.length, 0);
+});
+
+test("verification cannot charge an instruction that changed during workspace lookup", async t => {
+  const f = await fixture(t);
+  const original = { ...f.service.current(f.metadata), instructionId: "original:instruction" };
+  f.service.reserve(original, "original:run");
+  f.service.finish(original.instructionId, "original:run", "passed");
+  f.service.workingDirectory = async () => {
+    f.store.updateAgentTask("instruction:1", { source: { verificationContinuation: { instructionId: original.instructionId } } });
+    return "/tmp";
+  };
+
+  await assert.rejects(f.service.execute(f.metadata, f.input("new:run")), { code: "VERIFICATION_EXECUTION_CHANGED" });
+  assert.equal(f.service.read("instruction:1"), null);
+  assert.equal(f.service.read(original.instructionId).used, 1);
+  assert.equal(f.calls.length, 0);
 });
 
 test("known spawn failure refunds while interrupted or unknown execution remains charged", async t => {
@@ -147,8 +196,11 @@ test("child dispatches use the parent's original operation budget and queued wor
   const raw = f.store.selectOne("SELECT * FROM agent_operations WHERE task_id='child:operation'");
   assert.equal(f.service.operationRoot(raw).instructionId, "instruction:1");
   const scope = f.service.operationRoot(raw);
+  assert.equal(f.service.stateForOperation("child:operation").instructionId, "instruction:1");
+  assert.equal(f.service.stateForOperation("child:operation").admission.reason, "exhausted");
   assert.throws(() => f.service.reserve(scope, "child:run"), { code: "VERIFICATION_BUDGET_EXHAUSTED" });
   f.service.stop(f.task.id, "instruction:1"); assert.equal(f.service.operationPaused("child:operation"), true);
+  assert.equal(f.service.stateForOperation("child:operation").admission.code, "VERIFICATION_STOPPED_BY_USER");
   f.service.extend(f.task.id, "instruction:1", { requestId: "more" }); assert.equal(f.service.operationPaused("child:operation"), true);
 });
 
@@ -346,7 +398,8 @@ test("follow-up budget lookup exposes the extended original instead of treating 
   assert.equal(result.relatedBudgets[0].instructionId,'instruction:1');
   assert.equal(result.relatedBudgets[0].limit,2);assert.equal(result.relatedBudgets[0].used,1);assert.equal(result.relatedBudgets[0].remaining,1);
   assert.equal(result.executionReceipt.status,'found');assert.equal(result.executionReceipt.matches[0].budget.remaining,1);
-  assert.match(result.instruction,/不表示没有额度或未收到增额/);
+  assert.deepEqual(result.admission,{canStart:true,reason:"within_limit",code:null});
+  assert.equal(result.currentState.instructionId,"question:budget");
   assert.equal(f.service.current(f.metadata).instructionId,'question:budget');
   assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM verification_budgets').n,1);
 });

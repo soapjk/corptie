@@ -249,7 +249,11 @@ struct MacSharedMessageTextCard: View {
                 }
                 else if let event = row.coordinationEvent {
                     MacCoordinationSummaryCard(event: event, text: row.nativeText,
-                        expanded: row.isExpanded, occurredAt: row.messageDate, toggle: toggle)
+                        expanded: row.isExpanded, occurredAt: row.messageDate, toggle: toggle,
+                        dismiss: {
+                            performAction(.init(id: "dismiss-delivery-notice", label: "关闭交付通知",
+                                isDestructive: false, kind: .dismissDeliveryNotice(rowID: row.id)))
+                        })
                         .frame(width: layout.cardWidth, alignment: .leading)
                 }
                 else if let progress = row.coordinationProgress {
@@ -1144,11 +1148,12 @@ private struct MacCoordinationSummaryCard: View {
     let expanded: Bool
     let occurredAt: Date?
     let toggle: () -> Void
+    let dismiss: () -> Void
     @ObservedObject private var language = AppLanguageController.shared
     var body: some View {
         CoordinationSummaryCard(event: event, text: text, api: {
             ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), route: .desktop)
-        }, expanded: expanded, toggle: toggle, occurredAt: occurredAt)
+        }, expanded: expanded, toggle: toggle, occurredAt: occurredAt, dismiss: dismiss)
         .environment(\.locale, language.locale)
     }
 }

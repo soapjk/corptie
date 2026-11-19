@@ -23,7 +23,7 @@ const bounded=(value,n=2000)=>String(value??"").slice(0,n);
 // Application-owned read port of the authenticated parent Session. It has no
 // shell, Provider calls, lifecycle mutations, read acknowledgements or polling.
 export class CoordinationReadService {
-  constructor({store,mailbox,contextRead=null,artifacts=null,checklists=null}){Object.assign(this,{store,mailbox,contextRead,artifacts,checklists});}
+  constructor({store,mailbox,contextRead=null,artifacts=null,checklists=null,verificationBudget=null}){Object.assign(this,{store,mailbox,contextRead,artifacts,checklists,verificationBudget});}
   execute(reference,rootTaskId,input,{turnExecutionId,signal}={}){
     const {source,route,root}=this.scope(reference,rootTaskId);
     if(!tools.includes(input.tool))fail("COORDINATION_READ_TOOL_UNSUPPORTED");
@@ -173,6 +173,7 @@ export class CoordinationReadService {
       cancellation:operation?.executionEvidence?.cancellation??null,
       latestResult:final?{messageId:final.id,excerpt:final.text}:null,
       queueDepth:this.store.listQueuedAgentTasksForSession(session.id,100).length,dispatchBlock,
+      verification:this.verificationBudget?.stateForOperation(operation?.taskId)??null,
       instruction:"状态为running不能证明测试命令已启动。时间只来自记录，未知阶段不得推断。执行结束不代表目标完成；结果全文按messageId读取。"};
   }
   diagnostics(reference,rootTaskId) {
@@ -191,7 +192,9 @@ export class CoordinationReadService {
       const session=this.session(root,task,input.sessionId);
       const latest=this.store.selectOne("SELECT task_id,status,updated_at FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",[session.id]);
       const mailbox=input.tool==="read_mailbox" ? this.store.selectOne("SELECT MAX(sequence) AS sequence,MAX(updated_at) AS updatedAt FROM session_mailbox_messages WHERE recipient_session_id=?",[this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId??session.id]):null;
-      return JSON.stringify([session.status,session.updatedAt,latest,this.store.sessionTimelineRevision(session.id),mailbox]);
+      const verification=input.tool==="read_execution" ? this.verificationBudget?.stateForOperation(
+        this.store.getRunningAgentTaskForSession(session.id)?.taskId ?? latest?.task_id) : null;
+      return JSON.stringify([session.status,session.updatedAt,latest,this.store.sessionTimelineRevision(session.id),mailbox,verification]);
     }
     if(input.tool==="read_task")return JSON.stringify([task.id,task.revision,task.resource_version,task.lifecycle_state,task.execution_status,task.creation_state,task.current_session_id,task.archived,task.deletion_status]);
     return String(this.store.stateRevision());
