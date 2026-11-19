@@ -29,6 +29,7 @@ export function handleScheduledSessionTaskHttpRequest({
       const tasks = service.list({
         logicalSessionId: requestedLogicalSessionId ?? currentLogicalSessionId,
         status: url.searchParams.get("status") ?? undefined,
+        overview: url.searchParams.get("overview") === "true",
         includeRuns,
         requestId
       }, actor);

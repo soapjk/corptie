@@ -624,7 +624,8 @@ final class BackendClient: ObservableObject {
     /// while SQLite is still initializing must not turn an established SSE
     /// connection back into "server disconnected".
     private func applyConnectionState(reachable: Bool) {
-        isOnline = reachable || sessionEventStreamConnected
+        let online = reachable || sessionEventStreamConnected
+        if isOnline != online { isOnline = online }
         if isOnline {
             if lastError != nil { lastError = nil }
         } else {
@@ -751,7 +752,7 @@ final class BackendClient: ObservableObject {
         for session in nextSessions {
             let desiredRevision = session.timelineRevision ?? 0
             timelineSyncController.noteSessionRevision(session)
-            let resident = SessionTimelineRepository.shared.detail(for: session.id) != nil
+            let resident = SessionTimelineRepository.shared.hasResidentDetail(for: session.id)
             // Missing revision zero and a hydrated empty revision-zero window
             // are different states. Use -1 only as the local scheduling
             // sentinel so every active Session is warmed exactly once.

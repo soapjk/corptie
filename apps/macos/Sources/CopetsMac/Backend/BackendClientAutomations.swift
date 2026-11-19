@@ -15,6 +15,7 @@ extension BackendClient {
     }
 
     func loadAutomations() async {
+        guard AppTabRouter.shared.selectedTab == .automations else { return }
         await scheduledTaskController.loadAutomations()
     }
 

@@ -108,6 +108,10 @@ final class SessionTimelineRepository {
         }
     }
 
+    func hasResidentDetail(for sessionID: String) -> Bool {
+        residentStates.peek(sessionID)?.detail != nil
+    }
+
     func detail(for sessionID: String) -> CodexThreadDetail? {
         residentStates.value(for: sessionID)?.detail
     }

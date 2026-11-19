@@ -6,6 +6,8 @@ import Foundation
 @MainActor
 final class ScheduledTaskController: ObservableObject {
     @Published private(set) var automations: [ScheduledSessionTask] = []
+    private(set) var categoryItems: [AutomationCategory: [ScheduledSessionTask]] = [:]
+    @Published private(set) var overviewRevision = 0
     @Published private(set) var isLoadingAutomations = false
     @Published private(set) var automationsError: String?
 
@@ -16,6 +18,8 @@ final class ScheduledTaskController: ObservableObject {
     private let selectedSession: () -> TaskSession?
     private var automationRefreshCoalescer = AutomationRefreshCoalescer()
     private var scheduledTaskLoadTasks: [String: Task<ScheduledTaskListLoadOutcome, Never>] = [:]
+    private var pendingEventSessions: Set<String> = []
+    private var refreshAllSelected = false
     private var eventRefreshTask: Task<Void, Never>?
 
     init(
@@ -33,27 +37,40 @@ final class ScheduledTaskController: ObservableObject {
     }
 
     func cancelEventRefresh() {
+        pendingEventSessions.removeAll()
+        refreshAllSelected = false
         eventRefreshTask?.cancel()
         eventRefreshTask = nil
     }
 
     func scheduleEventRefresh(eventSessionId: String?) {
+        if let eventSessionId { pendingEventSessions.insert(eventSessionId) }
+        else { refreshAllSelected = true }
         guard eventRefreshTask == nil else { return }
         eventRefreshTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(150))
-            guard let self, !Task.isCancelled else { return }
-            defer { self.eventRefreshTask = nil }
-            async let automationLoad: Void = self.loadAutomations()
-            if let selectedSession = self.selectedSession() {
-                let logicalID = selectedSession.external?.logicalSessionId ?? selectedSession.id
-                if eventSessionId == nil || eventSessionId == logicalID || eventSessionId == selectedSession.id {
-                    async let selectedLoad: Void = self.loadScheduledTasks(for: selectedSession)
-                    _ = await (automationLoad, selectedLoad)
-                    return
+            guard let self else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                let ids = pendingEventSessions
+                let all = refreshAllSelected
+                pendingEventSessions.removeAll()
+                refreshAllSelected = false
+                async let overview: Void = refreshVisibleOverview()
+                if let session = selectedSession(),
+                   all || ids.contains(session.id) || ids.contains(session.external?.logicalSessionId ?? session.id) {
+                    await loadScheduledTasks(for: session)
                 }
+                await overview
+                guard !Task.isCancelled else { return }
+                if pendingEventSessions.isEmpty && !refreshAllSelected { break }
             }
-            await automationLoad
+            eventRefreshTask = nil
         }
+    }
+
+    private func refreshVisibleOverview() async {
+        if AppTabRouter.shared.selectedTab == .automations { await loadAutomations() }
     }
 
     func loadScheduledTasks(
@@ -122,7 +139,20 @@ final class ScheduledTaskController: ObservableObject {
     private func loadAutomationsPass() async {
         do {
             let details = try await api.list(logicalSessionId: nil)
-            automations = AutomationListOrdering.sorted(details)
+            let previous = automations
+            let prepared = await Task.detached {
+                let ordered = AutomationListOrdering.sorted(details)
+                guard ordered != previous else { return nil as ([ScheduledSessionTask], [AutomationCategory: [ScheduledSessionTask]])? }
+                let categories = Dictionary(uniqueKeysWithValues: AutomationCategory.allCases.map {
+                    ($0, AutomationOverviewPolicy.sortedItems(in: $0, from: ordered))
+                })
+                return (ordered, categories)
+            }.value
+            if let (ordered, categories) = prepared {
+                categoryItems = categories
+                automations = ordered
+                overviewRevision &+= 1
+            }
             automationsError = nil
         } catch {
             automationsError = error.localizedDescription

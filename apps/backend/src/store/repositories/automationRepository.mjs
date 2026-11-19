@@ -83,8 +83,11 @@ export class AutomationRepository {
       clauses.push("status = ?");
       params.push(options.status);
     }
+    const historyColumn = options.overview
+      ? ", (SELECT COUNT(*) FROM scheduled_session_runs r WHERE r.task_id = scheduled_session_tasks.task_id) AS history_count"
+      : "";
     return this.selectAll(
-      `SELECT * FROM scheduled_session_tasks WHERE ${clauses.join(" AND ")}
+      `SELECT *${historyColumn} FROM scheduled_session_tasks WHERE ${clauses.join(" AND ")}
        ORDER BY created_at DESC, task_id ASC`,
       params
     ).map(scheduledSessionTaskFromRow);
@@ -475,6 +478,7 @@ function scheduledSessionTaskFromRow(row) {
     maxConcurrentRuns: Number(row.max_concurrent_runs ?? policy.maxConcurrentRuns ?? 1),
     timeoutSeconds: Number(row.timeout_seconds ?? policy.timeoutSeconds ?? 3600),
     backpressureLimit: Number(row.backpressure_limit ?? policy.backpressureLimit ?? 100),
+    ...(row.history_count != null ? { historyCount: Number(row.history_count) } : {}),
     lastRunId: row.last_run_id,
     lastRunStatus: row.last_run_status,
     lastErrorCode: row.last_error_code,

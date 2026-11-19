@@ -360,6 +360,8 @@ struct ScheduledTaskControllerTests {
 
         await controller.loadAutomations()
 
+        #expect(controller.categoryItems[.all]?.map(\.id) == ["task:1"])
+        #expect(controller.overviewRevision == 1)
         #expect(api.listCalls == 2)
         #expect(controller.automations.map(\.id) == ["task:1"])
         #expect(!controller.isLoadingAutomations)

@@ -15,6 +15,7 @@ struct ScheduledTaskAPI: ScheduledTaskServing {
     nonisolated static func listURL(baseURL: URL, logicalSessionId: String? = nil) -> URL? {
         var components = URLComponents(url: baseURL.appending(path: ScheduledSessionAPIContract.collectionPath), resolvingAgainstBaseURL: false)
         var queryItems = [URLQueryItem(name: "includeRuns", value: "true")]
+        if logicalSessionId == nil { queryItems.append(URLQueryItem(name: "overview", value: "true")) }
         if let logicalSessionId { queryItems.append(URLQueryItem(name: "logicalSessionId", value: logicalSessionId)) }
         components?.queryItems = queryItems
         return components?.url
@@ -27,16 +28,25 @@ struct ScheduledTaskAPI: ScheduledTaskServing {
             try await urlSession.data(from: url)
         }
         try Self.requireSuccess(response, data: data)
-        return try PerfStopwatch.measure("\(metric).前端解码") {
-            if logicalSessionId != nil,
-               let envelope = try? JSONDecoder().decode(ScheduledSessionTaskListEnvelope.self, from: data) {
-                return envelope.tasks
-            }
-            if logicalSessionId != nil {
-                return try JSONDecoder().decode([ScheduledSessionTask].self, from: data)
-            }
-            return try JSONDecoder().decode(ScheduledSessionTaskListEnvelope.self, from: data).tasks
+        return try await Self.decodeList(data, scoped: logicalSessionId != nil)
+    }
+
+    private nonisolated static func decodeList(_ data: Data, scoped: Bool) async throws -> [ScheduledSessionTask] {
+        if scoped,
+           let envelope = try? JSONDecoder().decode(ScheduledSessionTaskListEnvelope.self, from: data) {
+            return envelope.tasks
         }
+        if scoped {
+            return try JSONDecoder().decode([ScheduledSessionTask].self, from: data)
+        }
+        return try JSONDecoder().decode(ScheduledSessionTaskListEnvelope.self, from: data).tasks
+    }
+
+    nonisolated static func history(for taskID: String, baseURL: URL) async throws -> [ScheduledSessionRun] {
+        let url = baseURL.appending(path: ScheduledSessionAPIContract.itemPath(taskId: taskID))
+        let (data, response) = try await URLSession.shared.data(from: url)
+        try requireSuccess(response, data: data)
+        return try JSONDecoder().decode(ScheduledSessionTask.self, from: data).runs
     }
 
     func mutate(method: String, path: String, body: [String: Any]? = nil) async throws {

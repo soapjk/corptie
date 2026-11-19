@@ -257,6 +257,7 @@ struct ScheduledSessionTask: Identifiable, Decodable, Equatable, Sendable {
     let pausedAt: String?
     let cancelledAt: String?
     let completedAt: String?
+    var historyCount: Int? = nil
     let runs: [ScheduledSessionRun]
 
     var presentationStatus: ScheduledSessionRunPresentation {
@@ -287,7 +288,7 @@ struct ScheduledSessionTask: Identifiable, Decodable, Equatable, Sendable {
         case scheduleType, runAt, nextRunAt, expiresAt, intervalSeconds
         case timezone, status, missedPolicy, lastRunId, lastRunStatus, lastErrorCode
         case lastErrorMessage, lastRunAt, resourceVersion, createdAt, updatedAt, pausedAt
-        case cancelledAt, completedAt, runs, runHistory
+        case cancelledAt, completedAt, runs, runHistory, historyCount
     }
 
     init(from decoder: Decoder) throws {
@@ -324,6 +325,7 @@ struct ScheduledSessionTask: Identifiable, Decodable, Equatable, Sendable {
         pausedAt = try values.decodeIfPresent(String.self, forKey: .pausedAt)
         cancelledAt = try values.decodeIfPresent(String.self, forKey: .cancelledAt)
         completedAt = try values.decodeIfPresent(String.self, forKey: .completedAt)
+        historyCount = try values.decodeIfPresent(Int.self, forKey: .historyCount)
         runs = try values.decodeIfPresent([ScheduledSessionRun].self, forKey: .runs)
             ?? values.decodeIfPresent([ScheduledSessionRun].self, forKey: .runHistory)
             ?? []
@@ -404,16 +406,18 @@ struct ScheduledSessionTaskEnvelope: Decodable, Sendable {
 
 enum AutomationListOrdering {
     static func sorted(_ tasks: [ScheduledSessionTask]) -> [ScheduledSessionTask] {
-        tasks.sorted { left, right in
+        let dates = tasks.map { authoritativeDate($0) }
+        return tasks.indices.sorted { lhs, rhs in
+            let left = tasks[lhs], right = tasks[rhs]
             let leftRank = statusRank(left.status)
             let rightRank = statusRank(right.status)
             if leftRank != rightRank { return leftRank < rightRank }
 
-            let leftDate = authoritativeDate(left)
-            let rightDate = authoritativeDate(right)
+            let leftDate = dates[lhs]
+            let rightDate = dates[rhs]
             if leftDate != rightDate { return leftDate > rightDate }
             return left.id < right.id
-        }
+        }.map { tasks[$0] }
     }
 
     private static func statusRank(_ status: ScheduledSessionTaskStatus) -> Int {
@@ -526,10 +530,8 @@ enum ScheduledSessionDateFormatting {
 
     static func date(from value: String?) -> Date? {
         guard let value else { return nil }
-        if let parsed = internet().date(from: value) { return parsed }
-        let fallback = ISO8601DateFormatter()
-        fallback.formatOptions = [.withInternetDateTime]
-        return fallback.date(from: value)
+        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+            ?? (try? Date.ISO8601FormatStyle().parse(value))
     }
 }
 
