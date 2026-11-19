@@ -14,9 +14,14 @@ export function createSessionInteractionCommands({
     const activeTurnId = summary?.external?.activeTurnId
       ?? summary?.rawStatus?.activeTurnId
       ?? store.listUnsettledSessionTurns(reference.sessionId).at(-1)?.turn_id
+      ?? (options.reason === "parent_user_interrupt" ? store.getRunningAgentTaskForSession(reference.sessionId)?.targetTurnId : null)
       ?? null;
+    if (options.expectedBindingId && options.expectedBindingId !== reference.bindingId
+      || options.expectedTurnId && options.expectedTurnId !== activeTurnId) {
+      throw Object.assign(new Error("The target execution changed before interruption."), { code: "SESSION_INTERRUPT_TARGET_CHANGED" });
+    }
     let session;
-    try { onInterruptRequested({ ...reference, turnId: activeTurnId, reason: options.reason ?? "user_interrupt" }); }
+    try { onInterruptRequested({ ...reference, turnId: activeTurnId, source, reason: options.reason ?? "user_interrupt" }); }
     catch (error) { console.warn("[session-interrupt] runtime cleanup failed", error?.code ?? "CLEANUP_FAILED"); }
     let timeout;
     console.info(`[session-interrupt] requested session=${reference.sessionId} binding=${reference.bindingId} turn=${activeTurnId}`);

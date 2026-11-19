@@ -8,6 +8,8 @@ import { isClearCommand, parseSlashCommand } from "../commands/unifiedCommands.m
 import { workspaceTransitionBlocksWork } from "../runtime/workspaceTransitionBarrier.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { providerDeliveryFailureStatus } from "./providerDeliveryStatus.mjs";
+import { parseParentChildStop } from "./parentChildStop.mjs";
+import { isDirectUserOperation } from "./manualChildStop.mjs";
 
 // Provider-neutral message admission and dispatch. Delivery/Turn authority and
 // the queue remain existing services; this module defines their ordered use.
@@ -19,7 +21,7 @@ export function createSessionMessageOperation({
   onTurnAccepted = () => {},
   ensureCollaborationAgentForSession, registerRuntimeQueuedWork,
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
-  scheduleMemoryExtraction = null, memoryTopicService = null
+  scheduleMemoryExtraction = null, memoryTopicService = null, stopChildren = null
 }) {
 async function sendUnifiedSessionMessage(sessionId, input, source = { type: "desktop" }, options = {}) {
   const message = normalizeConversationMessage(input);
@@ -39,10 +41,15 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   const routedSessionId = reference.sessionId;
   const publicSessionId = reference.logicalSessionId ?? routedSessionId;
   let before = reference.metadata.session;
+  const queuedStop = options.agentTask && parentStopCommand(before, message, options.agentTask);
+  if (queuedStop) return finishParentStop(reference, options.agentTask, queuedStop);
   const latencyTrace = normalizeSessionMessageLatencyTrace(
     options.latencyTrace ?? source.latencyTrace ?? {},
     { sessionId: publicSessionId }
   );
+  if (options.fromAgentWorkQueue !== true && !options.agentTask && parentStopCommand(before, message, { kind: "user", source })) {
+    return enqueueUserAgentWork(before, message, source, latencyTrace, reference);
+  }
 
   const confirmationReply = message.images.length === 0 ? collaborationConfirmationReply(value) : null;
   const pendingChannelRequest = confirmationReply
@@ -361,6 +368,9 @@ function admitReliableMessage(sessionId, input, source) {
   if (logical?.transitionState !== "sessionRecovery" && workspaceTransitionBlocksWork(logical)) throw Object.assign(new Error("Session is transitioning"), {
     code: "SESSION_BUSY", statusCode: 503
   });
+  if (parentStopCommand(reference.metadata.session, message, { kind: "user", source })) {
+    return enqueueUserAgentWork(reference.metadata.session, message, source, null, reference);
+  }
   for (const capability of [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,
     ...(message.images.length ? [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_IMAGE] : [])]) {
     if (!agentProviderRegistry.supports(reference.providerId, capability)) {
@@ -466,6 +476,11 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   catch { console.warn("[memory-topic] optional scheduling unavailable"); }
   delete persistedSource.clientReceipt;
   const task = created.task;
+  const stop = parentStopCommand(session, message, task);
+  if (stop && reference) {
+    if (created.outbox) publishProviderEventOutbox([created.outbox]);
+    return finishParentStop(reference, task, stop);
+  }
   if (reference && sessionApplicationService.coordinationRequests?.accepts(reference, source)) {
     const request = sessionApplicationService.coordinationRequests.admit(reference, message, persistedSource,
       store.getMessageDelivery(deliveryId), task);
@@ -491,6 +506,29 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     sessionId: session.id,
     task
   };
+}
+
+function parentStopCommand(session, message, operation) {
+  if (!stopChildren || !isDirectUserOperation(operation) || !session.taskId) return null;
+  const command = parseParentChildStop(message);
+  return command && store.getTask(session.taskId)?.current_session_id === session.id ? command : null;
+}
+
+async function finishParentStop(reference, operation, command) {
+  const receipt = await stopChildren(reference, store.getAgentTask(operation.taskId), command);
+  const id = `child-stop-receipt:${operation.taskId}`;
+  const item = { id, turnId: id, type: "agentMessage", presentationRole: "final_answer", text: receipt.message,
+    status: "completed", turnStatus: "completed", createdAt: now(),
+    rawMetadataJSON: JSON.stringify({ coordinationEvent: { kind: "receipt" } }) };
+  const published = !store.getSessionItem(reference.sessionId, id);
+  store.runInTransaction(() => {
+    if (published) store.upsertTimelineItemProjection(reference.sessionId, item);
+    store.updateAgentTask(operation.taskId, { status: "completed", lastError: null });
+    if (operation.deliveryId) store.updateMessageDelivery(operation.deliveryId, { status: "completed", lastError: null });
+  });
+  if (published) emitEvent("SessionCoordinationMilestone", { turnId: id, item, hasAgentMessage: false }, { sessionId: reference.sessionId });
+  if (operation.deliveryId) emitEvent("MessageDeliveryChanged", { delivery: store.getMessageDelivery(operation.deliveryId) }, { sessionId: reference.sessionId });
+  return { accepted: true, queued: false, mode: "session-command", sessionId: reference.sessionId, childStop: receipt };
 }
 
   return { sendUnifiedSessionMessage, admitReliableMessage, assertSessionRecoveryMessageBoundary };

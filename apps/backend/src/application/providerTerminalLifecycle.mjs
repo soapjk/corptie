@@ -22,6 +22,8 @@ export function createProviderTerminalLifecycle({
     if (completedWork?.status === "running") {
       const updatedWork = store.updateAgentTask(completedWork.taskId, {
         status: failed ? "failed" : (cancelled ? "cancelled" : "completed"),
+        ...(cancelled && completedWork.executionEvidence?.manualChildStop?.actor === "user"
+          ? { cancellation: { actor: "user", reason: "CHILD_PAUSED_BY_USER" } } : {}),
         lastError: projection?.terminalFailure?.message ?? event.payload?.error?.message ?? null
       });
       emitEvent("AgentWorkCompleted", { sessionId: nextSession.id, task: updatedWork }, {

@@ -3,6 +3,7 @@ import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import { boundedUnicodeText } from "../utils/unicodeText.mjs";
 import { randomUUID } from "node:crypto";
 import { dispatchReady, dispatchBlocked } from "../utils/dispatchDecision.mjs";
+import { isDirectUserOperation, manualChildHold, MANUAL_CHILD_STOP } from "./manualChildStop.mjs";
 import { formatTrustedChannelMessage } from "../collaboration/trustedCollaborationEvent.mjs";
 
 const actionable = intent => ["action_required", "response_required", "notification"].includes(intent);
@@ -301,6 +302,10 @@ export class SessionMailboxService {
   }
 
   dispatchDecision(operation) {
+    const userHold = manualChildHold(this.store, this.store.getSession(operation.sessionId)?.taskId);
+    if (userHold && (!isDirectUserOperation(operation) || operation.createdAt < userHold.stoppedAt)) {
+      return dispatchBlocked(MANUAL_CHILD_STOP, "paused");
+    }
     if(this.verificationBudget?.operationBlock) {
       const block=this.verificationBudget.operationBlock(operation.taskId);
       if(block)return {...dispatchBlocked(block.code,'paused'),instructionId:block.instructionId,sessionId:block.sessionId};

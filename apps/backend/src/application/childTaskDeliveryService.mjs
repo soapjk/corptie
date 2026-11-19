@@ -2,6 +2,7 @@ import { snapshotBaseForWorktree } from "../runtime/workspaceSnapshotIntegration
 import { ChildTaskDeliveryRepository } from "../store/repositories/childTaskDeliveryRepository.mjs";
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
+import { assertChildAutomationAllowed, manualChildHold, MANUAL_CHILD_STOP } from "./manualChildStop.mjs";
 
 export class ChildTaskDeliveryService {
   constructor({ store, gitWorkspaces, jobs, artifactService, deletionService, prepareProtection, onEvent = () => {}, schedule = setTimeout, cancelTimer = clearTimeout }) {
@@ -68,6 +69,7 @@ export class ChildTaskDeliveryService {
   }
   recordApproval(approval,snapshot,actor) { return this.repository.createFromApproval(approval,snapshot,actor); }
   requestShadowDelivery(taskId) {
+    if (manualChildHold(this.store, taskId)) return Promise.resolve(null);
     if (this.preparing.has(taskId)) return this.preparing.get(taskId);
     const flight = this.prepareShadowDelivery(taskId).catch(error => {
       if (this.store.db) {
@@ -82,12 +84,15 @@ export class ChildTaskDeliveryService {
     return flight;
   }
   async prepareShadowDelivery(taskId) {
+    assertChildAutomationAllowed(this.store, taskId);
     const review = this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE task_id=?", [taskId]);
     if (!review || review.phase !== "delivery") throw failure("SHADOW_REVIEW_REQUIRED", "缺少影子会话的技术验收记录。");
     const existing = this.store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE approval_operation_id=?", [review.report_id + ":" + taskId]);
     if (existing) { this.wake(existing.operation_id); return this.repository.getOperation(existing.operation_id); }
     this.assertChildIdle(taskId);
-    const snapshot = await this.prepareVersion(taskId);
+    const revalidate = () => assertChildAutomationAllowed(this.store, taskId);
+    const snapshot = await this.prepareVersion(taskId, { revalidate });
+    revalidate();
     this.store.db.run("UPDATE coordination_shadow_reclamation SET last_error=NULL WHERE task_id=?",[taskId]);
     const operation = this.repository.createFromApproval({ operationId: review.report_id + ":" + taskId }, snapshot,
       { type: "shadow_session", id: review.shadow_session_id });
@@ -129,7 +134,9 @@ export class ChildTaskDeliveryService {
     if(task.deletion_status && operation.progress.previousDeletionOperationId || task.deletion_status==="deleting" || task.deletion_worktree_removed_at || operation.progress.deletionOperationId
       || operation.progress.previousDeletionOperationId && this.deletionService.getOperation(operation.progress.previousDeletionOperationId)?.result?.cleanup?.worktreeRemoved) return operation;
     this.assertChildIdle(task.id);
-    const current=await this.prepareVersion(task.id,{operationId:operation.operationId});
+    const revalidate = () => this.assertAuthority(operation.operationId);
+    const current=await this.prepareVersion(task.id,{operationId:operation.operationId,revalidate});
+    revalidate();
     const progress={...operation.progress};
     const moved=new Map((progress.artifacts ?? []).map(item=>[item.artifactId,item]));
     // A transfer receipt already owns all versions at the destination. Keep its
@@ -180,6 +187,7 @@ export class ChildTaskDeliveryService {
       if((source?.commitHead ?? source?.sourceHeadBefore)!==git.headOid) job=null;
     }
     if(!job) {
+      this.assertAuthority(operation.operationId);
       this.hierarchy.assertIdle([git.worktreeId,git.parentWorktreeId],true);
       job=await this.jobs.createAcceptedChildDelivery(operation);
       operation=this.advance(operation,{progress:{...operation.progress,gitJobId:job.id}});
@@ -204,6 +212,7 @@ export class ChildTaskDeliveryService {
   assertAuthority(id) {
     const operation=this.repository.getOperation(id), approval=operation && this.store.getTaskCompletionOperation(operation.approvalOperationId);
     if (operation?.actor?.type === "shadow_session" && ["running", "waiting"].includes(operation.state)) {
+      assertChildAutomationAllowed(this.store, operation.taskId);
       const amendment = this.store.selectOne(`SELECT pending.request_id FROM coordination_requests pending
         JOIN coordination_requests original ON original.request_id=pending.related_request_id
         JOIN json_each(COALESCE(original.dispatch_json,'[]')) dispatched
@@ -260,6 +269,7 @@ export class ChildTaskDeliveryService {
   }
 
   async ensureCleanup(operation) {
+    if (operation.actor.type === "shadow_session") assertChildAutomationAllowed(this.store, operation.taskId);
     const existing=operation.progress.deletionOperationId && this.deletionService.getOperation(operation.progress.deletionOperationId);
     if(existing?.state==="succeeded") return operation;
     if(existing?.state==="failed") throw failure("CHILD_DELIVERY_CLEANUP_FAILED",existing.errorMessage || "资源清理失败。");
@@ -277,10 +287,12 @@ export class ChildTaskDeliveryService {
   async drive(id) {
     let operation=this.repository.getOperation(id);
     if(!operation || ["completed","blocked","superseded"].includes(operation.state)) return operation;
+    if (operation.actor.type === "shadow_session" && manualChildHold(this.store, operation.taskId)) return operation;
     operation=this.repository.claimOperation(operation);
     try {
       if(operation.phase!=="cleanup" || !operation.progress.deletionOperationId) await this.assertVersion(operation);
       operation=this.repository.getOperation(id);
+      this.assertAuthority(id);
       this.assertChildIdle(operation.taskId);
       if(operation.phase==="code") {
         if(!await this.ensureCodeDelivered(operation)) {
@@ -317,7 +329,7 @@ export class ChildTaskDeliveryService {
     } catch(error) {
       operation=this.repository.getOperation(id);
       if (operation?.state === "superseded") return operation;
-      const failed = this.advance(operation,{state:error.code==="TASK_HIERARCHY_BUSY" ? "waiting" : "blocked",
+      const failed = this.advance(operation,{state:["TASK_HIERARCHY_BUSY", MANUAL_CHILD_STOP].includes(error.code) ? "waiting" : "blocked",
         errorCode:error.code ?? "CHILD_DELIVERY_FAILED",errorMessage:String(error.message).slice(0,1000)});
       if (failed.state === "blocked" && failed.actor.type === "shadow_session") {
         this.scheduleCleanupRetry(failed);

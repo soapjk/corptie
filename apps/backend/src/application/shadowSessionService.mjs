@@ -1,6 +1,7 @@
 import { childManagementRelation } from "./childManagementRoute.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 import { randomUUID } from "node:crypto";
+import { assertChildAutomationAllowed, manualChildHold } from "./manualChildStop.mjs";
 
 const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 409 }); };
 export const SHADOW_SCOPE = Object.freeze(["read_children", "dispatch_children", "review_results", "deliver_children", "reclaim_children", "publish_reports"]);
@@ -336,6 +337,7 @@ export class ShadowSessionService {
   recordDelivery({ shadowId, taskId, reportId, evidence }) {
     const delegation = this.assertDelegate(shadowId, "deliver_children"), child = this.store.getTask(taskId);
     if (!child || child.parent_task_id !== delegation.parent_task_id) fail("SHADOW_CHILD_OUTSIDE_SCOPE");
+    assertChildAutomationAllowed(this.store, taskId);
     const report = this.store.selectOne("SELECT * FROM coordination_shadow_reports WHERE report_id=? AND shadow_session_id=?", [reportId, shadowId]);
     if (!report || report.requirement_revision !== delegation.requirement_revision) fail("SHADOW_REQUIREMENT_CHANGED");
     if (!Array.isArray(evidence) || !evidence.length || evidence.length > 20) fail("SHADOW_REVIEW_EVIDENCE_REQUIRED");
@@ -366,6 +368,7 @@ export class ShadowSessionService {
     let firstError;
     for (const update of updates) {
       try {
+        if (manualChildHold(this.store, update.taskId)) continue;
         const evidence = this.deliveryEvidence(update.taskId);
         this.recordDelivery({ shadowId, taskId: update.taskId, reportId, evidence });
         admitted.push(update.taskId);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { projectCoordinationAssignment, projectCoordinationProgress } from './coordinationProgressProjection.mjs';
+import { manualChildHold, MANUAL_CHILD_STOP, MANUAL_CHILD_STOP_MESSAGE } from './manualChildStop.mjs';
 const instances=new WeakMap();
 function preparationFailureReason(row) {
   const detail = row.error_code === 'START_WORKTREE_PREPARATION_FAILED'
@@ -67,6 +68,7 @@ export class CoordinationProgressService {
       deliveryState:row.delivery_state,reclamationError:row.reclamation_error,
       dispatchState:row.dispatch_state??(row.lifecycle_state==='done'?'completed':row.session_status),
       executionState:row.session_status,waitingInput:row.session_status==='blocked' && (!row.dispatch_state || row.dispatch_state==='running'),
+      continuationState:row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_task_id??row.task_id)?'paused_user':null,
       inconsistent:row.dispatch_state==='running' && ['complete','completed','failed','cancelled'].includes(row.session_status),
       deliveryVerified:row.delivery_state==='completed',acceptanceVerified:row.delivery_state==='completed'&&row.lifecycle_state==='done',
       summary:row.summary,reason:row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_task_id && !row.operation_id
@@ -119,11 +121,12 @@ export class CoordinationProgressService {
         WHERE p.task_id=? AND r.enabled=1 AND r.state NOT IN ('completed','cancelled') ORDER BY r.updated_at DESC LIMIT 1`,[resolved.taskId]);
       const childOperation=childRuntime?.operation_id&&this.store.getAgentTask(childRuntime.operation_id);
       const wait=waits.find(w=>w.stepId===step.stepId);
-      const continuationState=childRuntime?.state==='running'&&childOperation?.status==='queued'?'queued':childRuntime?.state??(wait&&wait.kind!=='decision'?'waiting_dependency':null);
+      const held=step.status!=='completed'&&manualChildHold(this.store,resolved.taskId);
+      const continuationState=held?'paused_user':childRuntime?.state==='running'&&childOperation?.status==='queued'?'queued':childRuntime?.state??(wait&&wait.kind!=='decision'?'waiting_dependency':null);
       const fallback={assignmentId:step.stepId,taskId:resolved.taskId,sessionId:resolved.sessionId,title:resolved.title==='关联任务不可用'?step.text:resolved.title,
         dispatchState:step.status==='completed'?'completed':resolved.status??'queued',summary:step.reason??'',reason:'',updatedAt:plan.updatedAt,
         deliveryVerified:step.status==='completed',acceptanceVerified:false};
-      assignments.set(id,{...fallback,...fact,...(childOperation&&['queued','running'].includes(childOperation.status)?{dispatchState:childOperation.status,executionState:childOperation.status}:{}),continuationState,assignmentId:assignments.get(id)?.assignmentId??step.stepId,...(step.status==='completed'?{deliveryVerified:true}:{} )});
+      assignments.set(id,{...fallback,...fact,...(childOperation&&['queued','running'].includes(childOperation.status)?{dispatchState:childOperation.status,executionState:childOperation.status}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId,...(step.status==='completed'?{deliveryVerified:true}:{} )});
     }
     if(!assignments.size)return null;
     const runtime=repository.runtime(planId),report=this.store.selectOne("SELECT report_id,body FROM coordination_shadow_reports WHERE main_session_id=? AND source_turn_id=?",[plan.logicalSessionId,`summary-plan:${planId}`]);

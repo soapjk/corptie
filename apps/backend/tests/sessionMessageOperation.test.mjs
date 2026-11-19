@@ -76,6 +76,46 @@ test("ordinary text verifies readiness before admission to the existing queue", 
   assert.equal(calls[1][1].text, "hello");
 });
 
+test("authenticated parent stop bypasses the planner and ordinary work queue on desktop and paired clients", async () => {
+  for (const type of ["desktop", "remote-client"]) {
+    const session = { id: "session", status: "running", taskId: "parent" };
+    const reference = { sessionId: session.id, logicalSessionId: "logical", bindingId: "binding", metadata: { session } };
+    const source = { type };
+    const persisted = { sessionId: session.id, deliveryId: "delivery", taskId: "stop-op", kind: "user", source };
+    let resultItem;
+    const { operation, calls } = fixture({
+      requireSessionReference: () => reference,
+      store: {
+        getTask: () => ({ current_session_id: session.id }),
+        getLogicalSession: () => ({ activeBinding: { bindingId: "binding", state: "active" } }),
+        getLogicalSessionByLegacySessionId: () => ({ activeBinding: { bindingId: "binding", state: "active" } }),
+        getRunningAgentTaskForSession: () => ({ taskId: "other-running-op" }),
+        createUserMessageDelivery: () => ({ task: persisted, outbox: { id: "outbox" } }),
+        getAgentTask: () => persisted,
+        getSessionItem: () => null,
+        runInTransaction: callback => callback(),
+        upsertTimelineItemProjection: (_session, item) => { resultItem = item; },
+        updateAgentTask: () => {},
+        updateMessageDelivery: () => {},
+        getMessageDelivery: () => ({ status: "completed" })
+      },
+      stopChildren: async (target, op, command) => {
+        assert.equal(target, reference);
+        assert.equal(op, persisted);
+        assert.deepEqual(command, { selector: "Integration" });
+        return { results: [], message: "Integration：当前回合已停止。" };
+      }
+    });
+    const text = "停止子任务：Integration";
+    const result = type === "desktop"
+      ? await operation.sendUnifiedSessionMessage(session.id, text, source)
+      : await operation.admitReliableMessage(session.id, text, source);
+    assert.equal(result.queued, false);
+    assert.equal(resultItem.text, "Integration：当前回合已停止。");
+    assert.equal(calls.some(([name]) => ["verify", "register", "drain"].includes(name)), false);
+  }
+});
+
 test("reliable admission is Provider-neutral and never waits for startup or interprets confirmation text", async () => {
   for (const providerId of [CODEX_APP_SERVER_PROVIDER_ID, CLAUDE_AGENT_SDK_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
     const session = { id: "session", status: "complete" };
