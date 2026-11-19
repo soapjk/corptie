@@ -76,6 +76,7 @@ struct SessionConversationSurface: View {
     @State private var cachedSourceTailItem: CodexThreadItem?
     @State private var cachedDisplayEntries: [ChatDisplayEntry] = []
     @State private var cachedRowsRevision: UInt64 = 0
+    @State private var dismissedDeliveryNoticeIDs: Set<String> = []
     @State private var updatingDisclosureRow = false
     private var cachedDisclosureRowIndices: [String: Int] { cachedChecklistDock.disclosureRowIndices }
     @State private var checklistEventPlan: ConversationExecutionPlan?
@@ -806,9 +807,12 @@ struct SessionConversationSurface: View {
     private func appKitDetailMessages(
         displayEntries: [ChatDisplayEntry]
     ) -> some View {
-        let rows = cachedSessionId == sessionId && cachedAppKitRows.count == displayEntries.count
+        let sourceRows = cachedSessionId == sessionId && cachedAppKitRows.count == displayEntries.count
             ? cachedChecklistDock.timelineRows
             : ConversationChecklistDockProjection(rows: preparedAppKitRows(displayEntries, cache: cachedDisplayProjection)).timelineRows
+        let rows = dismissedDeliveryNoticeIDs.isEmpty ? sourceRows : sourceRows.filter {
+            $0.coordinationEvent?.kind != "delivery" || !dismissedDeliveryNoticeIDs.contains($0.id)
+        }
         return VStack(alignment: .leading, spacing: 6) {
             AppKitChatTimelineView(
                 sessionID: sessionId,
@@ -1090,8 +1094,14 @@ struct SessionConversationSurface: View {
     }
 
     private func performNativeTimelineAction(_ action: AppKitChatTimelineRow.Action) {
+        if case .dismissDeliveryNotice(let rowID) = action.kind {
+            if dismissedDeliveryNoticeIDs.insert(rowID).inserted { cachedRowsRevision &+= 1 }
+            return
+        }
         guard allowsPageActions else { return }
         switch action.kind {
+        case .dismissDeliveryNotice:
+            break
         case .withdrawMessage(let messageID):
             guard let session = selectedSession, withdrawingMessageIDs.insert(messageID).inserted else { return }
             Task {

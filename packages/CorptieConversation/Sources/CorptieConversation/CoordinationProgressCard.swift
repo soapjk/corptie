@@ -211,6 +211,7 @@ public struct CoordinationSummaryCard: View {
     private let externalExpanded: Bool?
     private let toggleExpansion: (() -> Void)?
     private let occurredAt: Date?
+    private let dismiss: (() -> Void)?
     @State private var localExpanded = false
     private var expanded: Bool { externalExpanded ?? localExpanded }
     public var api: (() async throws -> ClientDetailAPI)?
@@ -220,10 +221,12 @@ public struct CoordinationSummaryCard: View {
     @State private var retryMessage: String?
     @State private var retryAccepted = false
     public init(event: ConversationCoordinationEvent, text: String, api: (() async throws -> ClientDetailAPI)? = nil,
-                expanded: Bool? = nil, toggle: (() -> Void)? = nil, occurredAt: Date? = nil) {
+                expanded: Bool? = nil, toggle: (() -> Void)? = nil, occurredAt: Date? = nil,
+                dismiss: (() -> Void)? = nil) {
         self.event = event; self.text = text; self.api = api
         content = CoordinationSummaryContent(kind: event.kind, text: text)
         externalExpanded = expanded; toggleExpansion = toggle; self.occurredAt = occurredAt
+        self.dismiss = dismiss
     }
     private var bodyText: String { content.text }
     private func toggleBody() {
@@ -262,6 +265,16 @@ public struct CoordinationSummaryCard: View {
                 if let occurredAt { Text(occurredAt, style: .time).font(.caption2).foregroundStyle(.tertiary).monospacedDigit() }
                 Button { copyResourceText(bodyText) } label: { Image(systemName: "doc.on.doc").font(.caption) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(Text("复制", bundle: .module))
+                if event.kind == "delivery", let dismiss {
+                    Button(action: dismiss) {
+                        Image(systemName: "xmark").font(.caption)
+                            .padding(5)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help(Text("关闭交付通知", bundle: .module))
+                    .accessibilityLabel(Text("关闭交付通知", bundle: .module))
+                }
             }
             Text(content.attributed).font(.system(size: 13)).lineSpacing(2)
                 .lineLimit(content.canExpand && !expanded ? CoordinationSummaryContent.previewLines : nil)
