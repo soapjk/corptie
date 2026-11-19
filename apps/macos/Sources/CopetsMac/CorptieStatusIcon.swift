@@ -6,7 +6,10 @@ import QuartzCore
 /// Cached raster representations avoid keeping live layers in the menu bar.
 @MainActor
 enum CorptieStatusIcon {
-    static let image: NSImage = {
+    static let image = makeImage(development: false)
+    static let developmentImage = makeImage(development: true)
+
+    private static func makeImage(development: Bool) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size)
         let root = CALayer()
@@ -34,11 +37,28 @@ enum CorptieStatusIcon {
             context.setFillColor(NSColor.black.cgColor)
             context.fill(root.bounds)
             context.restoreGState()
+            if development {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = graphics
+                context.saveGState()
+                context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+                // Knock out only the lower-right badge area so the small text
+                // stays legible where it overlaps the original mark.
+                context.setBlendMode(.clear)
+                context.fill(CGRect(x: 7, y: 0, width: 11, height: 6))
+                context.setBlendMode(.normal)
+                ("dev" as NSString).draw(at: NSPoint(x: 7.5, y: 0), withAttributes: [
+                    .font: NSFont.systemFont(ofSize: 5.5, weight: .bold),
+                    .foregroundColor: NSColor.black
+                ])
+                context.restoreGState()
+                NSGraphicsContext.restoreGraphicsState()
+            }
             bitmap.size = size
             image.addRepresentation(bitmap)
         }
         image.isTemplate = true
         image.accessibilityDescription = CorptieAppEnvironment.appName
         return image
-    }()
+    }
 }

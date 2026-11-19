@@ -9,6 +9,8 @@ enum CorptieAppEnvironment {
         return ["dev", "development"].contains(value) ? "development" : "production"
     }()
 
+    static let developmentSourceBranch = environment["CORPTIE_DEVELOPMENT_SOURCE_BRANCH"] ?? "unknown branch"
+
     static let isDevelopment = rawName == "development"
     static let canManageProductionBackend: Bool = {
         guard !isDevelopment,

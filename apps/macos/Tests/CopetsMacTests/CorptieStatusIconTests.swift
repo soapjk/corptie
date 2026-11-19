@@ -4,6 +4,16 @@ import Testing
 
 struct CorptieStatusIconTests {
     @Test @MainActor
+    func developmentBadgeKeepsOriginalFootprintAndIsCached() {
+        let dev = CorptieStatusIcon.developmentImage
+        #expect(dev === CorptieStatusIcon.developmentImage)
+        #expect(dev.size == CorptieStatusIcon.image.size)
+        #expect(dev.isTemplate)
+        #expect(dev.representations.map(\.pixelsWide) == [18, 36, 54])
+        #expect(dev.tiffRepresentation != CorptieStatusIcon.image.tiffRepresentation)
+    }
+
+    @Test @MainActor
     func menuBarMarkIsCachedMonochromeAndTransparentAtEveryScale() throws {
         let image = CorptieStatusIcon.image
         #expect(image === CorptieStatusIcon.image)

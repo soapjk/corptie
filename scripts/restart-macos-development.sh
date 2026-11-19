@@ -130,6 +130,8 @@ if [[ -x "${APP_BIN}" ]]; then
   fi
 fi
 
+DEVELOPMENT_SOURCE_BRANCH="$(git -C "${ROOT_DIR}" symbolic-ref --short -q HEAD || git -C "${ROOT_DIR}" rev-parse --short HEAD)"
+
 echo "Building Corptie macOS development app with macOS SDK ${MACOS_SDK_VERSION}..."
 # Xcode 27's default Swift Build backend currently stamps SwiftPM products with
 # the deployment target as their LC_BUILD_VERSION SDK. The native backend uses
@@ -209,6 +211,7 @@ echo "Starting CorptieMac..."
 /usr/bin/env \
   PATH="${PATH}" \
   CORPTIE_ENV=development \
+  CORPTIE_DEVELOPMENT_SOURCE_BRANCH="${DEVELOPMENT_SOURCE_BRANCH}" \
   CORPTIE_DEVELOPMENT_LAUNCH_MODE="${DEVELOPMENT_LAUNCH_MODE}" \
   CORPTIE_BACKEND_PORT="${BACKEND_PORT}" \
   CORPTIE_DATA_ROOT="${DEVELOPMENT_DATA_ROOT}" \
