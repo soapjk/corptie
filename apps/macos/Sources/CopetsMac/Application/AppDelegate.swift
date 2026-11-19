@@ -320,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: CorptieAppEnvironment.isDevelopment ? "hammer" : "sparkles", accessibilityDescription: CorptieAppEnvironment.appName)
+        item.button?.image = CorptieStatusIcon.image
         item.button?.imagePosition = .imageOnly
         item.button?.target = self
         item.button?.action = #selector(handleStatusItemClick)

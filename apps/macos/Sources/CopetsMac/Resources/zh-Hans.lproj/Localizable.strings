@@ -1921,7 +1921,7 @@
 "The target Logical Session is unavailable." = "目标会话当前不可用。";
 "Local-only actions; remote writes and destructive operations are disabled." = "仅执行本地操作；远程写入和破坏性操作已禁用。";
 "Used when reviewing files changed during a session." = "用于查看会话中修改的文件。";
-"Send an instruction" = "输入指令";
+"Send an instruction" = "输入一些文字";
 "已完成" = "已完成";
 "Missed" = "未触发";
 "Waiting to retry" = "等待重试";

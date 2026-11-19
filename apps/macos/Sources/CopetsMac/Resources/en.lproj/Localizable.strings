@@ -1620,7 +1620,7 @@
 "The target Logical Session is unavailable." = "The target Logical Session is unavailable.";
 "Local-only actions; remote writes and destructive operations are disabled." = "Local-only actions; remote writes and destructive operations are disabled.";
 "Used when reviewing files changed during a session." = "Used when reviewing files changed during a session.";
-"Send an instruction" = "Send an instruction";
+"Send an instruction" = "Type some text";
 "Missed" = "Missed";
 "Waiting to retry" = "Waiting to retry";
 
