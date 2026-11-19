@@ -320,8 +320,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = CorptieStatusIcon.image
+        item.button?.image = CorptieAppEnvironment.isDevelopment ? CorptieStatusIcon.developmentImage : CorptieStatusIcon.image
         item.button?.imagePosition = .imageOnly
+        item.button?.title = ""
+        item.button?.toolTip = CorptieAppEnvironment.appName
         item.button?.target = self
         item.button?.action = #selector(handleStatusItemClick)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -428,6 +430,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 window.setContentSize(MainWindowInitialLayout.contentSize(for: screen, firstRun: true))
                 window.center()
             }) { MainWindowContentView() }
+                .overlay(alignment: .bottomTrailing) {
+                    if CorptieAppEnvironment.isDevelopment {
+                        Text("DEV · \(CorptieAppEnvironment.developmentSourceBranch)")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary.opacity(0.55))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 320, alignment: .trailing)
+                            .padding(8)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .background { WindowDragArea() }
                 .environmentObject(resizeState),
             resizeState: resizeState
