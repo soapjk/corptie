@@ -19,7 +19,7 @@ test("coordination output satisfies strict required-fields contract at every obj
 
 test("strict coordination output permits unused fields without inventing evidence", () => {
   const validate = new Ajv({ strict: false }).compile(COORDINATION_PLAN_SCHEMA);
-  const base = { decisionRequest:null,continuationPlans:[],verificationRequired:false,kind: "discussion", reply: "回答", decisionReportId: null, requestRelation: null, progressUpdates: [], focus: "", items: [], queries: [] };
+  const base = { decisionRequest:null,continuationPlans:[],verificationRequired:false,kind: "discussion", reply: "回答", requestRelation: null, progressUpdates: [], focus: "", items: [], queries: [] };
   assert.ok(validate(base), JSON.stringify(validate.errors));
   const query = { tool: "list_children", taskId: null, sessionId: null, query: null, cursor: null,
     messageId: null, offset: 0, limit: 6, targetType: null, targetId: null, section: null };
@@ -29,10 +29,8 @@ test("strict coordination output permits unused fields without inventing evidenc
   assert.equal(validate({ ...base, kind: "cleanup", items: [{ ...item, action: "delete", taskId: "task:child" }] }), false);
   assert.equal(validate({ ...base, kind: "dispatch", items: [{ ...item, action: "delete", taskId: "task:child" }] }), false);
   assert.ok(validate({ ...base, kind: "deliver", items: [{ ...item, action: "deliver", taskId: "task:child", evidence: ["message:final"] }] }), JSON.stringify(validate.errors));
-  assert.ok(validate({ ...base, kind: "shadow_reply", decisionReportId: "report:question" }), JSON.stringify(validate.errors));
-  const missing = structuredClone(base);
-  delete missing.decisionReportId;
-  assert.equal(validate(missing), false);
+  assert.equal(validate({ ...base, kind: "shadow_reply" }), false);
+  assert.equal(validate({ ...base, decisionReportId: "report:question" }), false);
   assert.equal(validate({ ...base, items: [{ ...item, evidence: 123 }] }), false);
   assert.equal(validate({ ...base, items: [{ ...item, deletion: { stopRunning: true } }] }), false);
 });

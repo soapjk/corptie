@@ -109,6 +109,30 @@ test("desktop input retains selected options and typed answers on the original c
     { route: ["A"], token: ["secret-value"] });
 });
 
+test("submitting a coordination decision card routes directly by item ID", async () => {
+  const source = { type: "desktop" };
+  const answers = { choice: ["Use existing configuration"] };
+  const receipt = { messageId: "decision-answer" };
+  const f = fixture({
+    coordinationDecisions: () => ({
+      answer: async (...args) => {
+        assert.deepEqual(args, ["stored", "decision:exact", answers, source]);
+        return receipt;
+      }
+    }),
+    sendUnifiedSessionMessage: async () => assert.fail("Card answers must not enter chat")
+  });
+  f.service.respondToUserInput = async () => assert.fail("Card answers must not go to the Provider");
+  f.setItem({ ...f.getItem(), id: "decision:exact", userInput: {
+    schemaVersion: 1, kind: "coordination_decision", responseMode: "answers",
+    questions: [{ id: "choice", question: "Choose configuration", isOther: true }]
+  } });
+  assert.equal(await f.commands.respondUnifiedSessionUserInput("public", {
+    itemId: "decision:exact", answers
+  }, source), receipt);
+  assert.equal(f.getItem().status, "submitted");
+});
+
 test("invalid-answer failures restore pending status and release the dispatch guard", async () => {
   const f = fixture();
   f.service.respondToUserInput = async () => { throw Object.assign(new Error("answer"), { code: "INVALID_USER_INPUT_ANSWER" }); };

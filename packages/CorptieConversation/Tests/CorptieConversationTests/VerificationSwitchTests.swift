@@ -7,13 +7,22 @@ import CorptieClientCore
 
 @MainActor @Suite(.serialized)
 struct VerificationSwitchTests {
-    private func value(shared: Bool, hasBudget: Bool = true, enabled: Bool = false) throws -> ClientVerificationPerformance {
-        let budget: [String: Any] = ["instructionId":"original","taskId":"parent","sessionId":"logical:parent","instruction":"开发任务",
+    private func value(shared: Bool, hasBudget: Bool = true, enabled: Bool = false, admission: [String: Any]? = nil) throws -> ClientVerificationPerformance {
+        var budget: [String: Any] = ["instructionId":"original","taskId":"parent","sessionId":"logical:parent","instruction":"开发任务",
             "enabled":enabled,"limit":3,"used":34,"status":enabled ? "exhausted" : "disabled","paused":false,"running":false,"executionRunning":false,
             "revision":1,"resumeRequested":false,"resumeOperationIds":[],"runs":[],"runsHasMore":false]
+        if let admission { budget["admission"] = admission }
         let source: [String: Any] = ["sessionId":shared ? "logical:child" : "logical:parent","taskId":shared ? "child" : "parent","available":true,
             "policyEditable":!shared,"revision":"1","policy":["enabled":false,"limit":3,"revision":0],"budgets":hasBudget ? [budget] : [],"limitation":"entry only"]
         return try JSONDecoder().decode(ClientVerificationPerformance.self, from: JSONSerialization.data(withJSONObject: source))
+    }
+    @Test func statusPrefersHostAdmissionAndDecodesLegacyPayloads() throws {
+        let legacy = try value(shared: true)
+        #expect(legacy.budgets.first?.statusTitle == "不限次数")
+        let current = try value(shared: true, enabled: true, admission: [
+            "canStart": false, "reason": "already_running", "code": "VERIFICATION_ALREADY_RUNNING"
+        ])
+        #expect(current.budgets.first?.statusTitle == "正在验证")
     }
     @Test func sharedBudgetSwitchIsActionableAndRetainsTheOriginalAccounting() async throws {
         var commands: [[String: ClientInspectorValue]] = []
