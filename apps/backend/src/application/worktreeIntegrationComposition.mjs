@@ -210,6 +210,26 @@ export function createWorktreeIntegrationServices({
     fastForwardSource: (input) => gitWorkspaces.fastForwardIntegrationSource(input),
     prepareConvergence: (input) => gitWorkspaces.createConvergenceWorktreeForProject(input),
     cleanupConvergence: (input) => gitWorkspaces.removeConvergenceWorktreeForProject(input),
+    allocateConflictSessionWorkspace: job => {
+      const recorded = job.audit?.find(entry => entry.event === "conflict_workspace_created");
+      if (recorded) {
+        // Session startup verifies the recorded inventory identity. Git checks for
+        // a clean scratch branch belong to execution and may safely fail later.
+        return { worktreeId: recorded.worktreeId, branchName: recorded.branchName, path: recorded.worktreePath };
+      }
+      return gitWorkspaces.createIntegrationWorktreeForProject({
+        repositoryId: job.repositoryId, workingDirectory: job.plan.mainPath, runId: job.id
+      });
+    },
+    notifyConflictPreparationFailure: (job, item, error) => {
+      const messageId = createHash("sha256").update(JSON.stringify([job.id, item.worktreeId, error.message])).digest("hex");
+      return admitReliableSessionMessage(job.conflictAutomation.sessionId, [
+        `合并计划 ${job.id} 在准备 ${item.branchName ?? item.worktreeId} 的冲突工作区时暂停。`,
+        error.message,
+        "请只读检查并向用户解释阻塞原因和可行的恢复步骤。保留所有分支、工作区、stash 和未提交文件，等待恢复后再执行合并。"
+      ].join("\n"), { type: "worktree-integration", localVisibility: "normal",
+        messageId: `integration-diagnostic:${messageId}`, deliveryId: `delivery:integration-diagnostic:${messageId}` });
+    },
     prepareConflictResolution: (input) => gitWorkspaces.prepareIntegrationConflictResolutionForProject({
       repositoryId: input.repositoryId,
       workingDirectory: input.mainPath,
@@ -222,7 +242,7 @@ export function createWorktreeIntegrationServices({
     }),
     inspectConflictResolution: (input) => gitWorkspaces.inspectIntegrationConflictResolutionForProject(input),
     inspectMainIntegrationCompletion: (input) => gitWorkspaces.inspectMainIntegrationCompletion(input),
-    launchConflictResolution: async ({ job, item, workspace, sourceHead, expectedMainHead }) => {
+    launchConflictResolution: async ({ job, item, workspace, sourceHead, expectedMainHead, createOnly = false }) => {
       const planIdentity = job.id.replace(/^worktree_integration:/, "");
       const planLabel = planIdentity.slice(0, 8);
       const basePlanTaskId = `task:integration_conflicts:${planIdentity}`;
@@ -338,8 +358,8 @@ export function createWorktreeIntegrationServices({
           workspace,
           idempotencyKey: startupIdempotencyKey,
           sourceSessionId: recoverableStartup.source_session_id,
-          dispatchInitialTurn: true,
-          initialPrompt: prompt
+          dispatchInitialTurn: !createOnly,
+          ...(!createOnly && { initialPrompt: prompt })
         });
         return {
           taskId: existingTask.id,
@@ -368,6 +388,8 @@ export function createWorktreeIntegrationServices({
           error.code = "CONFLICT_PLAN_SESSION_WORKSPACE_CHANGED";
           throw error;
         }
+        if (createOnly) return { taskId: existingTask.id, sessionId: existingSession.id,
+          sessionName: existingSession.title, agentId: agent.agentId, agentName: agent.name, reused: true };
         await prepareConflictSession?.(existingSession.id);
         workService.updateTask(existingTask.id, {
           title,
@@ -421,11 +443,8 @@ export function createWorktreeIntegrationServices({
           workspace,
           idempotencyKey: startupIdempotencyKey,
           sourceSessionId: sourceLogical?.logicalSessionId,
-          // The plan-specific prompt is dispatched atomically by the shared
-          // Work Session startup transaction. Never create a promptless
-          // Provider Session and race a second message against its teardown.
-          dispatchInitialTurn: true,
-          initialPrompt: prompt
+          dispatchInitialTurn: !createOnly,
+          ...(!createOnly && { initialPrompt: prompt })
         });
       } catch (error) {
         if (!store.getTask(task.id)?.current_session_id) store.setTaskCreationState(task.id, "failed", error.code ?? "START_FAILED");

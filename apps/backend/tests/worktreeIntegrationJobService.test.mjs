@@ -1699,6 +1699,13 @@ test("conflict fallback retries are bounded and preserve every existing Worktree
     conflictOnce: true,
     prepareConflictErrors: failures
   });
+  const diagnostics = [];
+  service.allocateConflictSessionWorkspace = async () => ({
+    worktreeId: "wt:integration", path: "/repo-integration", branchName: "integration/job-1"
+  });
+  service.notifyConflictPreparationFailure = (job, item, error) => {
+    diagnostics.push([job.conflictAutomation.sessionId, item.worktreeId, error.code]);
+  };
   const plan = await service.preflight("repository:1");
   await service.confirm(plan.id, { confirmed: true, planFingerprint: plan.planFingerprint });
   await waitForJob(service, plan.id, "paused");
@@ -1712,9 +1719,16 @@ test("conflict fallback retries are bounded and preserve every existing Worktree
       && /Preserved all branches, Worktrees, commits/.test(error.message)
   );
   const failed = service.get(plan.id);
+  assert.equal(failed.conflictAutomation.sessionId, "session:conflict");
+  assert.equal(failed.conflictAutomation.status, "blocked");
+  assert.deepEqual(diagnostics, [["session:conflict", "wt:feature", "CONFLICT_FALLBACK_RETRY_EXHAUSTED"]]);
   assert.equal(failed.status, "paused");
   assert.equal(removalInputs.length, 0);
   assert.equal(failed.audit.filter((entry) => entry.event === "conflict_fallback_retry").length, 2);
+  const resumed = await service.resolveConflictWithAgent(plan.id);
+  assert.equal(resumed.conflictResolution.sessionId, failed.conflictAutomation.sessionId);
+  assert.equal(resumed.conflictResolution.workspace.worktreeId, failed.conflictAutomation.workspaceId);
+
 });
 
 test("a recoverable commit failure re-detects state and retries without manual intervention", async () => {
