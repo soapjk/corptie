@@ -13,6 +13,8 @@ import { ExecutionChecklistService } from "./application/executionChecklistServi
 import { ExecutionChecklistContinuationService } from "./application/executionChecklistContinuationService.mjs";
 import { CoordinationDecisionService } from "./application/coordinationDecisionService.mjs";
 import { VerificationBudgetService } from "./application/verificationBudgetService.mjs";
+import { recordManualChildStop } from "./application/manualChildStop.mjs";
+import { createParentChildStop } from "./application/parentChildStop.mjs";
 let verificationBudgetService = null;
 import { SessionMailboxService } from "./application/sessionMailboxService.mjs";
 import { TaskCoordinationService } from "./application/taskCoordinationService.mjs";
@@ -1559,7 +1561,12 @@ const { interruptUnifiedSession, respondUnifiedSessionApproval, respondUnifiedSe
   handleCommittedProviderTerminalLifecycle, sendUnifiedSessionMessage, emitEvent, now,
   mcpInteractions, childTaskDiscard: () => workService.childTaskDiscardService,coordinationDecisions:()=>coordinationDecisionService,
   onInterruptRequested: (entry) => {
-    if(entry.reason==='user_interrupt')checklistContinuationService?.pauseTurn(entry.sessionId,entry.turnId);
+    if(entry.reason==='parent_user_interrupt')recordManualChildStop(store,entry.sessionId,entry.turnId,entry.source);
+    if(entry.reason==='user_interrupt'){
+      if (!recordManualChildStop(store,entry.sessionId,entry.turnId,entry.source)) {
+        checklistContinuationService?.pauseTurn(entry.sessionId,entry.turnId);
+      }
+    }
     verificationBudgetService.cancelSession(entry.sessionId);
     mcpInteractions.cancelSession(entry.logicalSessionId, entry.turnId, { revokeGrants: true });
     skillMcpGateway.cancelSession(entry.logicalSessionId, entry.turnId);
@@ -2414,6 +2421,8 @@ const sessionMessageOperation = createSessionMessageOperation({
   onTurnAccepted: (entry) => turnExecutionProbe.observe({ event: { ...entry, type: "turn.started" }, binding: entry }),
   ensureCollaborationAgentForSession, registerRuntimeQueuedWork,
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
+  stopChildren: createParentChildStop({store, readOnly:developmentPreview, interrupt:interruptUnifiedSession,
+    notifyChild: child => emitEvent("TaskChanged",{action:"child-paused-by-user",entity:child})}),
   memoryTopicService,
   scheduleMemoryExtraction: (sessionId, reason) => memoryExtractionScheduler.request(sessionId, reason)
 });

@@ -4,6 +4,7 @@ import { CHILD_TASK_RESULT_NOTICE_PREFIX } from "../utils/sessionEventPresentati
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { createStartupTiming } from "../utils/startupTiming.mjs";
 import { parseJson } from "../store/storedJson.mjs";
+import { assertChildAutomationAllowed, manualChildHold, MANUAL_CHILD_STOP, MANUAL_CHILD_STOP_MESSAGE } from "./manualChildStop.mjs";
 
 const terminal = new Set(["completed", "failed", "cancelled", "unknown"]);
 const inspectable = new Set([...terminal, "blocked", "waiting_input"]);
@@ -219,6 +220,7 @@ export class TaskCoordinationService {
     if (!row || !["accepted", "preparing", "waiting_workspace"].includes(row.status)) return;
     const contextStarted = performance.now();
     const { metadata, scope } = this.sourceContext(row), request = JSON.parse(row.request_json);
+    if (request.action === "send") assertChildAutomationAllowed(this.store, row.target_task_id);
     console.info("[coordination-dispatch-performance]", JSON.stringify({dispatchId:id,phase:"source-context",elapsedMs:performance.now()-contextStarted,
       admissionAgeMs:Date.now()-Date.parse(row.created_at)}));
     const runtime = JSON.parse(row.runtime_json);
@@ -262,6 +264,7 @@ export class TaskCoordinationService {
     this.sourceContext(row);
     const child = this.store.getTask(row.target_task_id);
     this.collaboration.assertDirectChild(scope, child);
+    assertChildAutomationAllowed(this.store, child.id);
     const logical = this.store.getLogicalSessionByLegacySessionId(child.current_session_id);
     if (!logical || logical.activeBinding?.state !== "active") fail("RECIPIENT_SESSION_UNAVAILABLE");
     // The outbox body is transferred exactly once into the existing mailbox;
@@ -454,8 +457,9 @@ export class TaskCoordinationService {
       const row = this.store.selectOne("SELECT * FROM task_coordination_dispatches WHERE operation_id=?", [work.taskId]);
       if (row) {
         const status = currentWork?.status ?? (type === "AgentWorkStarted" ? "running" : type === "AgentWorkFailed" ? "failed" : work.status === "cancelled" ? "cancelled" : "completed");
-        this.update(row.dispatch_id, { status, error_code:type === "AgentWorkStarted" ? null : work.source?.dispatchBlock?.code ?? null,
-          error_message: type === "AgentWorkStarted" ? null : work.lastError ?? null });
+        const held = type !== "AgentWorkStarted" && manualChildHold(this.store, row.target_task_id);
+        this.update(row.dispatch_id, { status, error_code:held ? MANUAL_CHILD_STOP : type === "AgentWorkStarted" ? null : work.source?.dispatchBlock?.code ?? null,
+          error_message: held ? MANUAL_CHILD_STOP_MESSAGE : type === "AgentWorkStarted" ? null : work.lastError ?? null });
       }
     }
     if (["AgentWorkCompleted", "AgentWorkFailed"].includes(type) && work) this.observeChildOperation(work);
@@ -487,6 +491,7 @@ export class TaskCoordinationService {
     const work = this.adoptedExecution(operation);
     const session = this.store.getSession(work.sessionId), child = session?.taskId && this.store.getTask(session.taskId);
     if (child?.current_session_id !== session?.id || !child?.parent_task_id || child.archived || child.deletion_status || !inspectable.has(work.status)) return;
+    if (manualChildHold(this.store, child.id)) return;
     if (this.store.selectOne("SELECT 1 FROM task_coordination_dispatches WHERE operation_id=? LIMIT 1", [work.taskId])) return;
     // Ignore an obsolete execution if another operation now owns this child.
     const latest = this.store.selectOne("SELECT task_id FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1", [work.sessionId]);
@@ -536,6 +541,7 @@ export class TaskCoordinationService {
     let capacitySkipped = false, delivered = false;
     const groups = new Map();
     for (const row of rows) {
+      if (manualChildHold(this.store, row.target_task_id)) continue;
       const work = row.operation_id && this.store.getAgentTask(row.operation_id);
       if (!this.shadow && (!["completed","failed","cancelled"].includes(row.status)
         || row.status === "completed" && (!work?.targetTurnId || !this.store.selectOne(`SELECT 1 FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage'
@@ -568,6 +574,7 @@ export class TaskCoordinationService {
       if (!useShadow && (sessionHasActiveRun(session) || this.store.getRunningAgentTaskForSession(session.id)
         || this.store.listQueuedAgentTasksForSession(session.id, 100).some(op => op.source?.type !== "mailbox_event"))) continue;
       const first = group[0];
+      if (group.some(row => manualChildHold(this.store, row.target_task_id))) continue;
       try { for (const row of group) this.sourceContext(row); } catch { continue; }
       const results = group.map(row => {
         const work = row.operation_id ? this.store.getAgentTask(row.operation_id) : null;

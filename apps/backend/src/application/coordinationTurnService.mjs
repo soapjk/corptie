@@ -40,6 +40,7 @@ const instructions = `Return only the requested JSON decision in the user's lang
 The host owns batch IDs, card presentation, routing, receipts and execution state; never output batchId or presentation.
 Use decisionRequest=null and continuationPlans=[] when unused. For development requests whose completion requires integrated checks, set verificationRequired=true so verification follows implementation. Read tools also include read_checklist, read_continuations and read_decisions; targetId may name the exact planId. Do not let a complete response end responsibility for unfinished authorized checklist items.
 Use executionDiagnostics and existing readResults first. Answer when evidence is sufficient; identify gaps rather than inferring tests from running/queued. Use kind=read only for missing facts, batching independent queries and following returned cursors. Do not poll or repeat unchanged reads. A read timeout continuation resumes saved evidence.
+When manualChildHold or manualChildWaits indicates a user-paused child, leave the assigned work with that child. Continue independent steps. Do not dispatch, replace, deliver or reclaim the paused child and do not ask the user to approve a restart.
 For verification use the host admission for the exact instruction in executionContext or read_execution. An admission with canStart=true and reason=unlimited means the cap is off; proceed with authorized verification when development is complete. A child's narrative, an unrelated balance or a null remaining count cannot establish a budget block. Tool or binding failures are operational issues, not user decisions. The host handles genuine budget pauses through its verification controls.
 Discussion, explanations and status questions stay here. Dispatch implementation, tests, conflict resolution or deployment with kind=dispatch and 1-10 create/send items. Reuse suitable children and pending receipts; a null target or waiting_workspace does not imply failure. Supply scope, completion conditions and verification ownership once, then return.
 Use supplied child and contributor IDs. For create use taskId=null; for send use an existing child. Titles allow Chinese, letters, digits, hyphen and underscore, but cannot start with a digit.
@@ -98,6 +99,7 @@ export class CoordinationTurnService {
     const original=runtime?.sourceOperationId&&this.store.getAgentTask(runtime.sourceOperationId);
     return {plan:this.checklists.display(plan),runtime,originalInstruction:original?{operationId:original.taskId,text:original.text}:null,
       verification:this.dispatch.verificationBudget?.stateForOperation(runtime?.sourceOperationId)??null,
+      manualChildWaits:this.continuations?.manualChildWaits?.(plan)??[],
       coverage:this.continuations?.coverage(plan,runtime??{})??[],waits:repository.waits(plan.planId)};
   }
   ensureDispatchPlan(task,reference,ownerId,source,request,turnId,output) {
@@ -119,6 +121,7 @@ export class CoordinationTurnService {
     const facts=this.continuations.coverage(plan,this.checklists.repository.runtime(plan.planId));
     const gaps=[];
     for(const step of plan.steps.filter(s=>s.status!=='completed')) {
+      if(context.manualChildWaits?.some(wait=>wait.stepId===step.stepId))continue;
       const update=output.progressUpdates.find(u=>u.taskId===step.assignment?.taskId);
       if(update?.outcome==='ready')continue;
       if(output.kind==='dispatch'&&output.items.some(item=>item.taskId===step.assignment?.taskId||!step.assignment&&item.action==='create'))continue;

@@ -1,5 +1,6 @@
 import { selectChecklistWork } from "../domain/executionChecklistPolicy.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
+import { manualChildHold, MANUAL_CHILD_STOP_MESSAGE } from "./manualChildStop.mjs";
 
 const fault=(code,message)=>Object.assign(new Error(message),{code,statusCode:409});
 const progressKey=plan=>JSON.stringify(plan.steps.map(step=>[step.stepId,step.status,step.executionRevision??0,step.assignment??null]));
@@ -68,6 +69,16 @@ export class ExecutionChecklistContinuationService {
     if(wait.kind==='step')return this.checklists.read(wait.taskId,{planId:wait.dependencyPlanId})?.steps.find(s=>s.stepId===wait.resourceId)?.status==='completed';
     return false;
   }
+  manualChildWaits(plan) {
+    return plan.steps.flatMap(step => {
+      if (step.status === "completed" || !step.assignment) return [];
+      const taskId = step.assignment.taskId ?? this.store.selectOne(
+        "SELECT target_task_id FROM task_coordination_dispatches WHERE dispatch_id=? AND parent_task_id=?",
+        [step.assignment.dispatchId,plan.taskId])?.target_task_id;
+      const hold = manualChildHold(this.store, taskId);
+      return hold ? [{kind:"manual_child_stop",stepId:step.stepId,taskId,resourceId:hold.operationId}] : [];
+    });
+  }
   async reconcile(planId) {
     if(this.readOnly)return null;
     if(this.pending.has(planId))return this.pending.get(planId);
@@ -85,6 +96,12 @@ export class ExecutionChecklistContinuationService {
     const row=this.store.selectOne('SELECT task_id FROM execution_checklist_plans WHERE plan_id=?',[planId]);
     const plan=row&&this.checklists.read(row.task_id,{planId});if(!plan)return null;
     const owner=this.owner(plan);
+    if (manualChildHold(this.store, plan.taskId) && runtime.pauseReason !== "user") {
+      return this.update(plan,{...runtime,state:"paused_user",reason:MANUAL_CHILD_STOP_MESSAGE});
+    }
+    if (runtime.state === "paused_user" && runtime.reason === MANUAL_CHILD_STOP_MESSAGE) {
+      runtime={...runtime,state:"idle",reason:null,lastNoProgress:null,lastCompletedKey:null};
+    }
     this.coordinator?.shadow?.decisions?.reconcilePlan(plan);
     let delivered=false;
     for(const step of plan.steps)if(step.assignment&&step.status!=='completed'){
@@ -99,7 +116,10 @@ export class ExecutionChecklistContinuationService {
     const waits=this.repository.waits(planId).map(wait=>({...wait,satisfied:this.resolveWait(wait)}));
     for(const wait of waits)if(wait.satisfied)this.repository.clearWait(planId,wait.stepId);
     if(waits.some(w=>w.satisfied)){runtime={...runtime,lastNoProgress:null,lastCompletedKey:null};this.repository.saveRuntime(planId,runtime);}
-    const selection=selectChecklistWork({plan,runtime,operations:this.coverage(plan,runtime),waits,budgetPaused:budget?.paused===true});
+    const manualWaits=this.manualChildWaits(plan);
+    const heldSteps=new Set(manualWaits.map(wait=>wait.stepId));
+    const coverage=this.coverage(plan,runtime).filter(fact=>!fact.stepIds?.some(id=>heldSteps.has(id)));
+    const selection=selectChecklistWork({plan,runtime,operations:coverage,waits:[...waits,...manualWaits],budgetPaused:budget?.paused===true});
     if(selection.kind==='progress_only')return selection;
     if(selection.kind==='execute') {
       // Native work and direct user input have priority. Its terminal callback
@@ -116,6 +136,10 @@ export class ExecutionChecklistContinuationService {
       const fresh=this.repository.runtime(planId);
       if(fresh.generation!==runtime.generation||fresh.pauseReason==='user')return null;
       const latest=this.checklists.read(plan.taskId,{planId});if(latest.revision!==plan.revision){this.changed(latest);return null;}
+      if (manualChildHold(this.store, plan.taskId)
+        || this.manualChildWaits(latest).some(wait=>selection.stepIds.includes(wait.stepId))) {
+        this.changed(latest);return null;
+      }
       if(this.store.getRunningAgentTaskForSession(target.legacySessionId)||this.store.listUnsettledSessionTurns(target.legacySessionId).length)return selection;
       const signature=progressKey(plan);
       if(runtime.lastNoProgress===signature&&runtime.lastCompletedKey===signature) {
@@ -189,7 +213,7 @@ export class ExecutionChecklistContinuationService {
     const route=this.store.getLogicalSessionByLegacySessionId(session.id);if(!route)return;
     for(const plan of this.repository.activeForSession(route.logicalSessionId)) {
       const runtime=this.repository.runtime(plan.planId),operation=runtime.operationId&&this.store.getAgentTask(runtime.operationId);
-      if(event.type==='turn.cancelled'&&(runtime.pauseReason==='user'||event.payload?.reason==='user')) {
+      if(event.type==='turn.cancelled'&&(runtime.pauseReason==='user'||event.payload?.reason==='user'&&!manualChildHold(this.store, plan.taskId))) {
         this.repository.saveRuntime(plan.planId,{...runtime,state:'paused_user',pauseReason:'user',generation:runtime.generation+1});
       }else if(operation&&operation.targetTurnId===event.turnId) {
         const key=progressKey(plan),noProgress=key===runtime.queuedProgressKey;
@@ -265,6 +289,7 @@ export class ExecutionChecklistContinuationService {
       const runtime=this.repository.runtime(plan.planId),operation=runtime.operationId&&this.store.getAgentTask(runtime.operationId);
       const original=!runtime.operationId&&runtime.sourceOperationId&&this.store.getAgentTask(runtime.sourceOperationId);
       if(runtime.pauseReason==='user'||runtime.state==='cancelled')continue;
+      if(manualChildHold(this.store,plan.taskId)||runtime.reason===MANUAL_CHILD_STOP_MESSAGE){this.changed(plan);continue;}
       if(operation&&['failed','cancelled','unknown'].includes(operation.status)||original&&['failed','cancelled','unknown'].includes(original.status))
         this.update(plan,{...runtime,state:'needs_attention',reason:'原执行已失败、中断或结果不确定。请先核对已有结果，再明确继续；不会自动重放。'});
       else this.changed(plan);

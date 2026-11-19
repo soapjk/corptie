@@ -2896,6 +2896,80 @@ test('manual child completion is inspected after recovery without synthetic disp
  assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM session_collaboration_messages').n,0);
 });
 
+test("a direct parent stop pauses idle and running children and reports each outcome", async t => {
+  const { createParentChildStop, parseParentChildStop } = await import("../src/application/parentChildStop.mjs");
+  const { manualChildHold } = await import("../src/application/manualChildStop.mjs");
+  const f = await recoveryFixture(t);
+  const running = f.child("Running_child"), idle = f.child("Idle_child");
+  const active = f.open("running_child", running.id, { status: "idle" });
+  const idleSession = f.open("idle_child", idle.id, { status: "idle" });
+  const enqueue = (taskId, sessionId, text, type) => f.store.enqueueAgentTask({
+    taskId, sessionId, agentId: f.role.agentId, text, kind: "user", priority: 5, source: { type }
+  });
+  const command = enqueue("parent-stop-command", f.source.sessionId, "先停止子任务吧，我要总览一下问题出在哪里，为什么又卡住了", "desktop");
+  enqueue("active-child-work", active.sessionId, "Execute", "mailbox_event");
+  f.store.claimAgentTask("active-child-work");
+  f.store.updateAgentTask("active-child-work", { targetTurnId: "child-turn" });
+  const queued = enqueue("idle-child-queued", idleSession.sessionId, "Wait", "mailbox_event");
+  enqueue("idle-child-old-user", idleSession.sessionId, "Older queued instruction", "desktop");
+  f.store.db.run("UPDATE agent_operations SET created_at=? WHERE task_id=?", ["2000-01-01T00:00:00.000Z", "idle-child-old-user"]);
+  const calls = [];
+  const stop = createParentChildStop({ store: f.store, interrupt: async (sessionId, source, options) => {
+    calls.push({ sessionId, source, options });
+    assert.ok(manualChildHold(f.store, running.id));
+    assert.ok(manualChildHold(f.store, idle.id));
+    f.store.updateAgentTask("active-child-work", { status: "cancelled" });
+  } });
+  const reference = { sessionId: f.source.sessionId, logicalSessionId: "logical:parent", bindingId: f.source.providerBindingId,
+    metadata: { session: f.store.getSession(f.source.sessionId) } };
+  const parsed = parseParentChildStop({ text: command.text });
+  assert.deepEqual(parsed, { selector: null });
+  assert.equal(parseParentChildStop({ text: "停止子任务吗？" }), null);
+  const receipt = await stop(reference, command, parsed);
+  assert.equal(receipt.results.find(row => row.taskId === running.id).state, "stopped");
+  assert.deepEqual(receipt.results.find(row => row.taskId === idle.id),
+    { taskId: idle.id, title: idle.title, state: "paused_idle", queued: 2 });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.expectedTurnId, "child-turn");
+  assert.equal(f.mailbox.dispatchDecision(queued).code, "CHILD_PAUSED_BY_USER");
+  assert.equal(f.mailbox.dispatchDecision(f.store.getAgentTask("idle-child-old-user")).code, "CHILD_PAUSED_BY_USER");
+  assert.equal(f.store.getAgentTask(queued.taskId).status, "queued");
+  assert.deepEqual(await stop(reference, f.store.getAgentTask(command.taskId), parsed), receipt);
+  assert.equal(calls.length, 1);
+  assert.throws(() => stop(reference, { ...command, source: { type: "mailbox_event" } }, parsed), { code: "CHILD_STOP_USER_REQUIRED" });
+});
+
+test("manual child interrupt holds automation while direct child messages remain available", async t => {
+  const { recordManualChildStop, manualChildHold, MANUAL_CHILD_STOP } = await import("../src/application/manualChildStop.mjs");
+  const f = await recoveryFixture(t);
+  const id = await f.finish("manual-hold");
+  const row = f.coordinator.get(id);
+  const work = f.store.getAgentTask(row.operation_id);
+  recordManualChildStop(f.store, work.sessionId, work.targetTurnId, { type: "verification_budget" });
+  assert.equal(manualChildHold(f.store, row.target_task_id), null);
+  assert.equal(recordManualChildStop(f.store, work.sessionId, work.targetTurnId, { type: "remote-client" }), true);
+  f.coordinator.update(id, { status: "cancelled", report_message_id: null });
+  f.coordinator.flushReports();
+  assert.equal(f.coordinator.get(id).report_message_id, null);
+  assert.equal(manualChildHold(f.store, row.target_task_id).operationId, work.taskId);
+  assert.equal(manualChildHold(f.store, f.parent.id), null);
+
+  const enqueue = (taskId, text, type) => f.store.enqueueAgentTask({
+    taskId, sessionId: work.sessionId, agentId: f.role.agentId, kind: "user", priority: 0, text, source: { type }
+  });
+  const queued = enqueue("queued:automatic", "恢复自动推进", "mailbox_event");
+  assert.equal(f.mailbox.dispatchDecision(queued).code, MANUAL_CHILD_STOP);
+  const manual = enqueue("queued:manual", "检查工作区", "desktop");
+  assert.equal(f.mailbox.dispatchDecision(manual).allowed, true);
+  f.store.updateAgentTask(manual.taskId, { status: "completed" });
+  assert.ok(manualChildHold(f.store, row.target_task_id));
+
+  const resume = enqueue("queued:resume", "恢复自动推进", "desktop");
+  f.store.db.run("UPDATE agent_operations SET created_at=? WHERE task_id=?", ["2099-01-01T00:00:00.000Z", resume.taskId]);
+  f.store.updateAgentTask(resume.taskId, { status: "completed" });
+  assert.equal(manualChildHold(f.store, row.target_task_id), null);
+});
+
 test('ordinary queue busy telemetry never schedules a summary inspection',async t=>{
  const f=await recoveryFixture(t),id=await f.finish('quiet-busy');
  for(const code of ['SESSION_BUSY','CHANNEL_BATCH_WAIT','SESSION_RECOVERING']){

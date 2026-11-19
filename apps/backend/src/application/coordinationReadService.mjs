@@ -1,3 +1,4 @@
+import { manualChildHold } from "./manualChildStop.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 const tools=["list_children","read_task","list_sessions","read_messages","read_message","read_dispatches","read_execution","read_mailbox","read_resource","search_resources","read_checklist","read_continuations","read_decisions"];
 export const COORDINATION_READ_QUERY_SCHEMA={type:"object",additionalProperties:false,
@@ -171,6 +172,7 @@ export class CoordinationReadService {
       currentOperation:activity ? {messageId:activity.id,type:activity.type,title:activity.title,excerpt:activity.text,status:activity.status} : null,
       evidenceGaps:[...(!startedAt?["execution_start_not_recorded"]:[]),...(!activity?["current_command_not_recorded"]:[]),"fine_grained_phase_timing_unavailable"],
       cancellation:operation?.executionEvidence?.cancellation??null,
+      manualChildHold:manualChildHold(this.store,task.id),
       latestResult:final?{messageId:final.id,excerpt:final.text}:null,
       queueDepth:this.store.listQueuedAgentTasksForSession(session.id,100).length,dispatchBlock,
       verification:this.verificationBudget?.stateForOperation(operation?.taskId)??null,
@@ -194,7 +196,8 @@ export class CoordinationReadService {
       const mailbox=input.tool==="read_mailbox" ? this.store.selectOne("SELECT MAX(sequence) AS sequence,MAX(updated_at) AS updatedAt FROM session_mailbox_messages WHERE recipient_session_id=?",[this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId??session.id]):null;
       const verification=input.tool==="read_execution" ? this.verificationBudget?.stateForOperation(
         this.store.getRunningAgentTaskForSession(session.id)?.taskId ?? latest?.task_id) : null;
-      return JSON.stringify([session.status,session.updatedAt,latest,this.store.sessionTimelineRevision(session.id),mailbox,verification]);
+      return JSON.stringify([session.status,session.updatedAt,latest,this.store.sessionTimelineRevision(session.id),mailbox,verification,
+        input.tool==="read_execution"?manualChildHold(this.store,task.id):null]);
     }
     if(input.tool==="read_task")return JSON.stringify([task.id,task.revision,task.resource_version,task.lifecycle_state,task.execution_status,task.creation_state,task.current_session_id,task.archived,task.deletion_status]);
     return String(this.store.stateRevision());
