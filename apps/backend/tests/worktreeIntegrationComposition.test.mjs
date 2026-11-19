@@ -151,6 +151,18 @@ test("a new plan Session atomically starts with exactly one conflict prompt", as
   assert.equal(calls.filter(([kind]) => ["send", "admit"].includes(kind)).length, 0);
 });
 
+test("a plan can open its Session before a merge instruction is ready", async () => {
+  const { worktreeIntegrationJobService: jobs, calls } = fixture();
+  const item = { ...conflictInput().item, associations: [{ taskId: "task" }] };
+  const result = await jobs.launchConflictResolution({
+    ...conflictInput(), item, job: { id: "worktree_integration:new-plan", plan: { items: [item] } }, createOnly: true
+  });
+  assert.equal(result.sessionId, "created-session");
+  assert.deepEqual(calls.map(([kind]) => kind), ["create", "start"]);
+  assert.equal(calls[1][1].dispatchInitialTurn, false);
+  assert.equal(calls[1][1].initialPrompt, undefined);
+});
+
 test("a new conflict plan inherits the source Task Session Provider", async () => {
   const { worktreeIntegrationJobService: jobs, store, calls } = fixture();
   store.getTask = () => ({

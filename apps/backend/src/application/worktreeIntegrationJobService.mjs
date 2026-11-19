@@ -59,6 +59,8 @@ export class WorktreeIntegrationJobService {
     this.fastForwardSource = options.fastForwardSource ?? null;
     this.prepareConvergence = options.prepareConvergence ?? null;
     this.cleanupConvergence = options.cleanupConvergence ?? null;
+    this.allocateConflictSessionWorkspace = options.allocateConflictSessionWorkspace;
+    this.notifyConflictPreparationFailure = options.notifyConflictPreparationFailure;
     this.prepareConflictResolution = options.prepareConflictResolution;
     this.inspectConflictResolution = options.inspectConflictResolution;
     this.inspectMainIntegrationCompletion = options.inspectMainIntegrationCompletion ?? null;
@@ -1614,6 +1616,47 @@ export class WorktreeIntegrationJobService {
       }
       if (resolution?.sessionId) return presentJob(job);
 
+      // Publish the plan Session before touching the target's in-progress merge.
+      // Keep its identity independent of the per-step resolution checkpoint.
+      if (this.allocateConflictSessionWorkspace && !job.details.conflictAutomation?.sessionId) {
+        failureStage = "session_creation";
+        const sessionWorkspace = resolution?.workspace ?? await this.allocateConflictSessionWorkspace(presentJob(job));
+        if (!job.details.audit.some(entry => entry.event === "conflict_workspace_created")) {
+          job = this.#update(job, { auditEvent: "conflict_workspace_created", auditData: {
+            worktreeId: sessionWorkspace.worktreeId, branchName: sessionWorkspace.branchName,
+            worktreePath: sessionWorkspace.path
+          } });
+        }
+        let created;
+        for (let attempt = 0; attempt < this.maxConflictFallbackAttempts; attempt += 1) {
+          try {
+            created = await this.launchConflictResolution({
+              job: presentJob(job), item, workspace: sessionWorkspace, sourceHead, expectedMainHead, createOnly: true
+            });
+            break;
+          } catch (error) {
+            if (!isRecoverableConflictFallbackError(error)) throw error;
+            if (attempt + 1 === this.maxConflictFallbackAttempts) {
+              throw conflictFallbackFailure(error, failureStage, attempt + 1);
+            }
+            job = this.#update(job, { auditEvent: "conflict_fallback_retry",
+              auditData: { failureStage, retryCount: attempt + 1, code: error.code } });
+          }
+        }
+        job = this.#update(job, {
+          details: {
+            ...job.details,
+            conflictAutomation: {
+              ...job.details.conflictAutomation,
+              taskId: created.taskId, sessionId: created.sessionId, sessionName: created.sessionName,
+              agentId: created.agentId, agentName: created.agentName,
+              workspaceId: sessionWorkspace.worktreeId, workspacePath: sessionWorkspace.path
+            }
+          },
+          auditEvent: "conflict_session_ready",
+          auditData: { sessionId: created.sessionId, worktreeId: sessionWorkspace.worktreeId }
+        });
+      }
       let workspace = resolution?.workspace ?? null;
       if (!workspace) {
         failureStage = "workspace_creation";
@@ -1771,7 +1814,7 @@ export class WorktreeIntegrationJobService {
       if (job) {
         const item = job.details.plan.items.find((candidate) => candidate.worktreeId === job.details.currentWorktreeId);
         const existingResolution = job.details.conflictResolution;
-        this.#update(job, {
+        const blocked = this.#update(job, {
           status: "paused",
           phase: "conflict",
           error: error.message,
@@ -1792,6 +1835,14 @@ export class WorktreeIntegrationJobService {
             worktreePath: item?.path ?? null
           }
         });
+        if (failureStage === "workspace_creation" && blocked.details.conflictAutomation?.sessionId) {
+          try {
+            await this.notifyConflictPreparationFailure?.(presentJob(blocked), item, error);
+          } catch (deliveryError) {
+            this.#update(blocked, { auditEvent: "conflict_diagnostic_delivery_failed",
+              auditData: { code: deliveryError.code ?? "DELIVERY_FAILED" } });
+          }
+        }
       }
       throw error;
     }
