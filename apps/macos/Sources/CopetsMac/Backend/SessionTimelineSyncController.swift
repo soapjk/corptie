@@ -18,7 +18,6 @@ final class SessionTimelineSyncController {
     /// streams otherwise stack one detached full projection per delta, and the
     /// revision check below discards every superseded result after it has
     /// already paid for the work.
-    private var warmingPresentationSessionIDs: Set<String> = []
     private let baseURL: URL
     private let appState: AppStateStore
     private let timelineDeltaProcessor: SessionTimelineDeltaProcessor
@@ -160,7 +159,6 @@ final class SessionTimelineSyncController {
                     for: (envelope.changes ?? []).filter { $0.operation == "delete" }.map(\.itemId))
                 storeDetail(reconciledDetail, session.id, revision)
                 ChatPerformanceTrace.timelineStage("published", sessionID: session.id, revision: revision)
-                await warmPresentationCache(for: session.id)
                 return true
             case .duplicate:
                 // The delta described no applicable change, but the server may
@@ -202,7 +200,6 @@ final class SessionTimelineSyncController {
         )
         storeDetail(reconciledDetail, session.id, snapshot.timelineRevision)
         ChatPerformanceTrace.timelineStage("published", sessionID: session.id, revision: snapshot.timelineRevision)
-        await warmPresentationCache(for: session.id)
         if selectedSession?.id == session.id {
             clearSelectedLoadError()
         }
@@ -230,43 +227,6 @@ final class SessionTimelineSyncController {
             guard self.sessionRouteIsCurrent(session) else { return }
             self.routeTimelineSyncTasks[session.id] = nil
         }
-    }
-
-    private func warmPresentationCache(for sessionID: String) async {
-        // The active page owns its projection. Prewarming it duplicates work
-        // and can overwrite a larger user-requested display window.
-        guard selectedSession?.id != sessionID else { return }
-        // One projection per Session at a time. A newer delta makes any
-        // in-flight result stale (the revision gate below would drop it), so
-        // coalescing here removes the N-way amplification during parallel runs.
-        // Prewarming is best-effort: the active page recomputes on selection.
-        guard warmingPresentationSessionIDs.insert(sessionID).inserted else { return }
-        defer { warmingPresentationSessionIDs.remove(sessionID) }
-        let state = SessionTimelineRepository.shared.state(for: sessionID)
-        guard let detail = state.presentationDetail else { return }
-        let revision = state.presentationRevision
-        let visibleMessageLimit = ChatTimelineFeatureFlags.current.initialDisplayWeight
-        let restorationAnchorRowID = SessionViewportController.shared.position(for: sessionID).flatMap {
-            $0.followsLatest ? nil : $0.rowID
-        }
-        let sourceSignature = "\(sessionID)|\(revision)|\(visibleMessageLimit)|\(restorationAnchorRowID ?? "latest")"
-        let worker = Task.detached(priority: .utility) {
-            makeDetailDisplayCache(
-                for: detail,
-                sessionId: sessionID,
-                visibleMessageLimit: visibleMessageLimit,
-                restorationAnchorRowID: restorationAnchorRowID,
-                preparedSourceSignature: sourceSignature
-            )
-        }
-        let cache = await withTaskCancellationHandler {
-            await worker.value
-        } onCancel: { worker.cancel() }
-        guard !Task.isCancelled, selectedSession?.id != sessionID,
-              state.presentationRevision == revision else { return }
-        guard sessions.contains(where: { $0.id == sessionID })
-                || selectedSession?.id == sessionID else { return }
-        SessionPresentationCache.shared.store(cache)
     }
 
     private func fetchTimelineChanges(

@@ -99,7 +99,8 @@ export class ScheduledSessionTaskService {
     const tasks = this.store.listScheduledSessionTasks({
       environment: this.environment,
       logicalSessionId: options.logicalSessionId,
-      status: options.status
+      status: options.status,
+      overview: options.overview === true
     });
     phases.taskQueryMs = roundedMilliseconds(performance.now() - phaseStartedAt);
     phaseStartedAt = performance.now();
@@ -113,7 +114,7 @@ export class ScheduledSessionTaskService {
     });
     phases.authorizationMs = roundedMilliseconds(performance.now() - phaseStartedAt);
     phaseStartedAt = performance.now();
-    const result = options.includeRuns
+    const result = options.includeRuns && !options.overview
       ? attachRuns(authorizedTasks, this.store.listScheduledSessionRunsForTasks(
         authorizedTasks.map((task) => task.taskId)
       ))

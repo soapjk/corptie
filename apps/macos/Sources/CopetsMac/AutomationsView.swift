@@ -39,23 +39,26 @@ enum AutomationOverviewPolicy {
         }
         case .failed: automations.filter { $0.status == .error || $0.lastRunStatus == .failed }
         case .history: automations.filter {
-            $0.status != .active && $0.status != .error || !$0.runs.isEmpty
+            $0.status != .active && $0.status != .error || ($0.historyCount ?? $0.runs.count) > 0
         }
         }
     }
     static func sortedItems(in category: AutomationCategory, from automations: [ScheduledSessionTask]) -> [ScheduledSessionTask] {
-        items(in: category, from: automations).sorted { left, right in
+        let items = items(in: category, from: automations)
+        let dates = category == .history ? [] : items.map { ScheduledSessionDateFormatting.date(from: $0.nextRunAt) ?? .distantFuture }
+        return items.indices.sorted { lhs, rhs in
+            let left = items[lhs], right = items[rhs]
             let leftRank = left.status == .error ? 0 : (left.lastRunStatus == .running ? 1 : 2)
             let rightRank = right.status == .error ? 0 : (right.lastRunStatus == .running ? 1 : 2)
             if leftRank != rightRank { return leftRank < rightRank }
             if category != .history {
-                let leftNext = left.nextRunAt.flatMap(ScheduledSessionDateFormatting.date(from:)) ?? .distantFuture
-                let rightNext = right.nextRunAt.flatMap(ScheduledSessionDateFormatting.date(from:)) ?? .distantFuture
+                let leftNext = dates[lhs]
+                let rightNext = dates[rhs]
                 if leftNext != rightNext { return leftNext < rightNext }
             }
             if left.updatedAt != right.updatedAt { return left.updatedAt > right.updatedAt }
             return left.id < right.id
-        }
+        }.map { items[$0] }
     }
 
 }
@@ -76,23 +79,12 @@ struct AutomationsView: View {
     @State private var searchText = ""
     @State private var showsCreationHelp = false
     @State private var focusRevision = 0
-    @State private var categoryItems: [AutomationCategory: [ScheduledSessionTask]] = [:]
     @State private var visibleAutomations: [ScheduledSessionTask] = []
     @State private var targets: [String: AutomationTarget] = [:]
     @AppStorage("ui.automations.cards", store: CorptieAppEnvironment.userDefaults) private var showsCards = false
 
     private func tasks(in category: AutomationCategory) -> [ScheduledSessionTask] {
-        categoryItems[category] ?? []
-    }
-
-    // Sorting is tied to source changes, never a geometry/body evaluation or
-    // returning to this cached page. Category switches reuse prepared arrays.
-    private func rebuildCategories(_ automations: [ScheduledSessionTask]) {
-        categoryItems = Dictionary(uniqueKeysWithValues: AutomationCategory.allCases.map {
-            ($0, AutomationOverviewPolicy.sortedItems(in: $0, from: automations))
-        })
-        updateVisibleAutomations()
-        focusPendingAutomation()
+        scheduling.categoryItems[category] ?? []
     }
 
     private func updateVisibleAutomations() {
@@ -167,8 +159,13 @@ struct AutomationsView: View {
                 }.font(WorkbenchTypography.font(for: .help)).padding(12).background(WorkbenchStyle.canvas)
             }
         }
-        .task { await scheduling.loadAutomations() }
-        .onChange(of: scheduling.automations, initial: true) { _, values in rebuildCategories(values) }
+        .task(id: sidebarState.isSelected) {
+            if sidebarState.isSelected { await scheduling.loadAutomations() }
+        }
+        .onChange(of: scheduling.overviewRevision, initial: true) { _, _ in
+            updateVisibleAutomations()
+            focusPendingAutomation()
+        }
         .onReceive(router.$pendingAutomationId.removeDuplicates().receive(on: DispatchQueue.main)) { _ in focusPendingAutomation() }
         .onReceive(backendClient.appState.$commitToken.map(\.sessions).removeDuplicates().receive(on: DispatchQueue.main)) { _ in updateTargets() }
         .onChange(of: category) { _, _ in updateVisibleAutomations() }
@@ -367,6 +364,9 @@ private struct AutomationCard: View {
     let openTarget: () -> Void
     let edit: () -> Void
     let perform: (ScheduledSessionTaskAction) -> Void
+    @State private var historyExpanded = false
+    @State private var historyRows: [ScheduledSessionRun] = []
+    @State private var historyError: String?
     @State private var isShowingDetails = false
 
     var isList = false
@@ -551,12 +551,24 @@ private struct AutomationCard: View {
                 }
             }
 
-            if !automation.runs.isEmpty {
-                DisclosureGroup(L10nFormat("Run History (%lld)", automation.runs.count)) {
+            if (automation.historyCount ?? automation.runs.count) > 0 {
+                DisclosureGroup(L10nFormat("Run History (%lld)", min(100, automation.historyCount ?? automation.runs.count)), isExpanded: $historyExpanded) {
                     VStack(spacing: 8) {
-                        ForEach(automation.runs) { run in AutomationRunRow(run: run) }
+                        if let historyError { Text(historyError) }
+                        ForEach(automation.historyCount == nil ? automation.runs : historyRows) { run in AutomationRunRow(run: run) }
                     }
                     .padding(.top, 8)
+                }
+                .task(id: "\(automation.id)|\(automation.resourceVersion)|\(historyExpanded)") {
+                    guard historyExpanded, automation.historyCount != nil else { return }
+                    do {
+                        let rows = try await ScheduledTaskAPI.history(for: automation.id, baseURL: BackendClient.shared.baseURL)
+                        guard !Task.isCancelled else { return }
+                        historyRows = rows
+                        historyError = nil
+                    } catch {
+                        if !Task.isCancelled { historyError = error.localizedDescription }
+                    }
                 }
                 .font(WorkbenchTypography.font(for: .help).weight(.semibold))
             }

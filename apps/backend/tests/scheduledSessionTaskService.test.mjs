@@ -105,6 +105,23 @@ test("scoped scheduled-task reads distinguish empty results from revoked authori
   } finally { await cleanup(f); }
 });
 
+test("overview counts history without embedding runs and respects authorization", async () => {
+  const f = await fixture();
+  try {
+    const task = f.service.create({ logicalSessionId: "logical:stable", message: "check",
+      scheduleType: "once", runAt: "2026-08-22T12:01:00Z" }, f.actor);
+    const overview = () => f.service.list({ overview: true, includeRuns: true }, f.actor);
+    assert.equal(overview()[0].historyCount, 0);
+    await f.service.runNow(task.taskId, f.actor);
+    const [summary] = overview();
+    assert.equal(summary.historyCount, 1);
+    assert.equal(summary.runs, undefined);
+    assert.equal(f.service.get(task.taskId, f.actor).runs.length, 1);
+    f.revokeAuthorization();
+    assert.deepEqual(overview(), []);
+  } finally { await cleanup(f); }
+});
+
 test("cancelling a queued instruction cancels its run, not completes it", async () => {
   const f = await fixture();
   try {
