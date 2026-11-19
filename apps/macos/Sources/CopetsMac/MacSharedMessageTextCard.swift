@@ -210,7 +210,7 @@ struct MacSharedMessageTextCard: View {
     }
 
     static func supports(_ row: AppKitChatTimelineRow) -> Bool {
-        row.withdrawnMessageID == nil && (row.processStep != nil || row.coordinationEvent != nil || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
+        row.withdrawnMessageID == nil && (row.phaseButtonTitle != nil || row.processStep != nil || row.coordinationEvent != nil || row.coordinationProgress != nil || row.scheduledTrigger != nil || row.userInput != nil || row.executionPlan != nil || supportsProcess(row) || (row.nativeStyle != .process && (!row.showsHeader || row.scheduledMessageSource != nil) && !row.isCollaboration
             && row.collaborationRoute == nil && row.processCount == nil && row.expandableTurnId == nil
             && (row.actions.allSatisfy { if case .locateMessage = $0.kind { return true }; return false } || (row.nativeStyle == .agent
                 && (row.nativeText.contains("```corptie-chart") || row.nativeText.contains("|"))))
@@ -244,7 +244,11 @@ struct MacSharedMessageTextCard: View {
                     .padding(.bottom, ReplyIdentityLayout.bottomSpacing)
             }
             Group {
-                if row.processStep != nil, let block = layout.processBlocks.first {
+                if let title = row.phaseButtonTitle {
+                    ExecutionPhaseButton(title, expanded: row.isExpanded,
+                        language: AppLanguageController.shared.languageCode, action: toggle)
+                        .frame(width: layout.cardWidth, alignment: .leading)
+                } else if row.processStep != nil, let block = layout.processBlocks.first {
                     MacProcessBlockView(block: block, cardWidth: layout.cardWidth, baseDirectory: baseDirectory)
                 }
                 else if let event = row.coordinationEvent {
@@ -556,9 +560,9 @@ private struct MacProcessCardRegion: View {
                     tint: Color(nsColor: state.color), expanded: expanded,
                     progress: progress, progressLabel: progressLabel,
                     toggle: toggle) {
-            if !hasVirtualChildren {
+            if !hasVirtualChildren || rawStatusText != nil {
                 VStack(alignment: .leading, spacing: 8) {
-                    if blocks.isEmpty {
+                    if blocks.isEmpty && !hasVirtualChildren {
                         MeasuredMessageText(text: text,
                             size: nil,
                             baseDirectory: baseDirectory)

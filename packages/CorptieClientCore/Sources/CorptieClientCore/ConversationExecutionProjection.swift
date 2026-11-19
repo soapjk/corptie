@@ -190,6 +190,7 @@ public struct ConversationExecutionStep: Identifiable, Hashable, Sendable {
     }
 
     public let id: String
+    public let sourceType: String
     public let kind: Kind
     public let state: State
     public let title: String
@@ -200,7 +201,8 @@ public struct ConversationExecutionStep: Identifiable, Hashable, Sendable {
     public let changeSet: ConversationChangeSet?
     public init(id: String, kind: Kind, state: State, title: String, detail: String?,
                 plan: ConversationExecutionPlan? = nil, tool: ConversationToolExecution? = nil,
-                changeSet: ConversationChangeSet? = nil) {
+                changeSet: ConversationChangeSet? = nil, sourceType: String = "") {
+        self.sourceType = sourceType
         self.id = id; self.kind = kind; self.state = state; self.title = title
         self.detail = detail; self.plan = plan; self.tool = tool; self.changeSet = changeSet
     }
@@ -258,7 +260,7 @@ public enum ConversationExecutionProjection {
                         ? item.text : detailPreview(item.text, excludingTitle: sourceTitle)),
                 plan: item.executionPlan?.schemaVersion == 1 ? item.executionPlan : nil,
                 tool: item.toolExecution?.schemaVersion == 1 ? item.toolExecution : nil,
-                changeSet: item.changeSet?.schemaVersion == 1 ? item.changeSet : nil
+                changeSet: item.changeSet?.schemaVersion == 1 ? item.changeSet : nil, sourceType: item.type
             ))
         }
         return result

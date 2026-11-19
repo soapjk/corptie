@@ -630,6 +630,8 @@ struct ConversationView: View {
     @State private var nativeUnderfilled = false
     @State private var nativeHistoryTask: Task<Void, Never>?
     @State private var nativeHistoryGeneration: UInt64 = 0
+    @State private var phaseStates: [String: ExecutionPhaseDisclosure] = [:]
+    @State private var phaseRevisions: [String: Int] = [:]
     @State private var expandedProcessEntryIDs: Set<String> = []
     @State private var dismissedDeliveryNoticeIDs: Set<String> = []
     @State private var attachmentPreview: PadAttachmentPreview?
@@ -777,6 +779,15 @@ struct ConversationView: View {
             nativeTimeline.jump?()
         }
         .onChange(of: workspace.timelineRowAliases) {
+            for old in Array(phaseStates.keys) {
+                guard let resolved = workspace.resolveTimelineRowID(old), resolved != old else { continue }
+                let state = phaseStates.removeValue(forKey: old)
+                let revision = phaseRevisions.removeValue(forKey: old)
+                if phaseStates[resolved] == nil {
+                    phaseStates[resolved] = state
+                    phaseRevisions[resolved] = revision
+                }
+            }
             expandedProcessEntryIDs = Set(expandedProcessEntryIDs.compactMap {
                 workspace.resolveTimelineRowID($0)
             })
@@ -835,7 +846,10 @@ struct ConversationView: View {
                                clientIsOnline: connection.connected,
                                sessionExecutionStatus: workspace.sessions.first(where: { $0.id == sessionID })?.executionStatus,
                                sceneIsActive: scenePhase == .active),
-                           expanded: expandedProcessEntryIDs.contains(entryID),
+                           phaseState: phaseStates[entryID], changePhases: { state in
+                               phaseStates[entryID] = state
+                               phaseRevisions[entryID, default: 0] += 1
+                           }, expanded: expandedProcessEntryIDs.contains(entryID),
                            toggle: { toggleProcess(entryID) })
         }
     }
@@ -844,6 +858,9 @@ struct ConversationView: View {
         if expandedProcessEntryIDs.contains(entryID) {
             expandedProcessEntryIDs.remove(entryID)
         } else {
+            if phaseStates[entryID] == nil {
+                phaseStates[entryID] = ExecutionPhaseDisclosure(phases: ExecutionPhase.project(workspace.processSteps[entryID] ?? []))
+            }
             expandedProcessEntryIDs.insert(entryID)
         }
     }
@@ -862,7 +879,7 @@ struct ConversationView: View {
                 "\(workspace.outgoingStates[$0.id] ?? "")"
                     + ($0.replyAssociation.flatMap { workspace.replyQuestions[$0.replyToMessageId] } ?? "")
             }.joined(separator: "|") + ":\(connection.connected):\(connection.busy):\(scenePhase == .active)"
-            result[entry.id] = .init(messages: messages, decoration: decoration,
+            result[entry.id] = .init(messages: messages, decoration: decoration + ":phases-\(phaseRevisions[entry.id] ?? 0)",
                 expanded: expandedProcessEntryIDs.contains(entry.id),
                 canRespond: workspace.capabilities?.collaborationConfirmation?.available == true,
                 replyState: entry.processReplyState,
@@ -1650,6 +1667,8 @@ private struct PadProcessCard: View {
     let coordinateSpace: String
     let startedAt: Date?
     let canAdvance: Bool
+    let phaseState: ExecutionPhaseDisclosure?
+    let changePhases: (ExecutionPhaseDisclosure) -> Void
     let expanded: Bool
     let toggle: () -> Void
     @State private var locallyPausedAt: Date?
@@ -1726,8 +1745,30 @@ private struct PadProcessCard: View {
                         progressLabel: progressLabel,
                         toggle: toggle) {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(steps) { step in
-                        PadExecutionStepCard(step: step, isCommentary: commentaryIDs.contains(step.id))
+                    let phases = ExecutionPhase.project(steps)
+                    let state = phaseState ?? ExecutionPhaseDisclosure(phases: phases)
+                    let hidden = state.hiddenCount(in: phases)
+                    if hidden > 0 {
+                        ExecutionPhaseButton(state.earlierLabel(in: phases, language: languageCode),
+                                             expanded: false, language: languageCode) {
+                            var updated = state
+                            updated.showEarlier()
+                            changePhases(updated)
+                        }
+                    }
+                    ForEach(phases.dropFirst(hidden)) { phase in
+                        let open = state.expanded.contains(phase.id)
+                        ExecutionPhaseButton(phase.label(first: steps[phase.range.lowerBound], language: languageCode),
+                                             expanded: open, language: languageCode) {
+                            var updated = state
+                            updated.toggle(phase.id)
+                            changePhases(updated)
+                        }
+                        if open {
+                            ForEach(steps[phase.range]) { step in
+                                PadExecutionStepCard(step: step, isCommentary: commentaryIDs.contains(step.id))
+                            }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

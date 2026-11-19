@@ -189,6 +189,10 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         representedSessionID = sessionID
         pendingSDKRowResetIDs.removeAll(keepingCapacity: true)
         processStepVersions.removeAll()
+        phaseCache.removeAll()
+        phaseStates.removeAll()
+        sourceRows.removeAll()
+        phaseActions.removeAll()
         pendingSearchRowID = nil
         lastSearchRevision = -1
         if searchHighlightActive {
@@ -610,7 +614,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             configureImageGeometryCallback(cachedCell, row: rowModel)
             touchCell(cacheKey)
             cachedCell.updateCallbacks(
-                onToggleExpansion: onToggleExpansion,
+                onToggleExpansion: routeExpansion,
                 onAction: onAction
             )
             cachedCell.updateLinkContext(baseDirectory: baseDirectory)
@@ -622,7 +626,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                 SessionSwitchTrace.shared.recordCell(.hitReconfigured, sessionID: representedSessionID, rowID: rowModel.id)
                 ChatPerformanceRecorder.shared.increment(.appKitRowsConfigured)
                 cachedCell.setContent(rowModel, availableWidth: availableWidth,
-                    baseDirectory: baseDirectory, onToggleExpansion: onToggleExpansion,
+                    baseDirectory: baseDirectory, onToggleExpansion: routeExpansion,
                     onAction: onAction)
                 cacheCell(cachedCell, for: rowModel)
             }
@@ -645,7 +649,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             rowModel,
             availableWidth: availableWidth,
             baseDirectory: baseDirectory,
-            onToggleExpansion: onToggleExpansion,
+            onToggleExpansion: routeExpansion,
             onAction: onAction
         )
         cacheCell(cell, for: rowModel)
@@ -684,7 +688,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         for index in changed {
             if let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? (NSTableCellView & AppKitChatRowRendering) {
                 cell.setContent(rows[index], availableWidth: width, baseDirectory: baseDirectory,
-                    onToggleExpansion: onToggleExpansion, onAction: onAction)
+                    onToggleExpansion: routeExpansion, onAction: onAction)
             }
         }
         resetSDKRowContainers(changed, in: tableView)
@@ -730,32 +734,85 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
 
     private var processStepVersions: [String: (step: NativeExecutionTimelineStep, revision: Int)] = [:]
 
+    private var sourceRows: [AppKitChatTimelineRow] = []
+    private var phaseStates: [String: ExecutionPhaseDisclosure] = [:]
+    private var phaseActions: [String: (parent: String, phase: String?)] = [:]
+
+    private lazy var routeExpansion: (String) -> Void = { [weak self] id in self?.handleExpansion(id) }
+    private var phaseCache: [String: (revision: Int, phases: [ExecutionPhase])] = [:]
+
+    private func handleExpansion(_ id: String) {
+        guard let action = phaseActions[id] else { onToggleExpansion(id); return }
+        if let phase = action.phase { phaseStates[action.parent]?.toggle(phase) }
+        else { phaseStates[action.parent]?.showEarlier() }
+        withoutRowGeometryAnimation { applyRows(sourceRows, contentRevision: lastAppliedContentRevision) }
+    }
+
     private func virtualizedProcessRows(_ source: [AppKitChatTimelineRow]) -> [AppKitChatTimelineRow] {
         var result: [AppKitChatTimelineRow] = []
+        phaseActions.removeAll(keepingCapacity: true)
+        let liveIDs = Set(source.map(\.id))
+        phaseCache = phaseCache.filter { liveIDs.contains($0.key) }
+        phaseStates = phaseStates.filter { liveIDs.contains($0.key) }
         var retained = Set(cellsByKey.keys.map(\.rowID))
         for original in source {
             guard original.nativeStyle == .process, original.isExpanded,
                   original.processParentID == nil, !original.processSteps.isEmpty,
-                  original.rawStatusText.isEmpty, useSharedProcessCards else { result.append(original); continue }
+                  useSharedProcessCards else { result.append(original); continue }
             var header = original
             header.processSteps = []
             header.nativeText = ""
             header.hasVirtualProcessChildren = true
             result.append(header)
-            for step in original.processSteps {
-                let id = original.id + "/step/" + step.id
-                let previous = processStepVersions[id]
-                let revision = previous?.step == step ? previous!.revision : (previous?.revision ?? 0) &+ 1
-                processStepVersions[id] = (step, revision)
-                retained.insert(id)
-                var child = AppKitChatTimelineRow(id: id, contentRevision: revision,
-                    nativeText: "", copyText: NativeExecutionTimelineProjection.plainText(for: [step]),
-                    nativeStyle: .process, title: "", metadata: "", expandableTurnId: nil,
-                    isExpanded: true, processSteps: [step], showsHeader: false)
-                child.sessionID = original.sessionID
-                child.processParentID = original.id
-                child.processStep = step
-                result.append(child)
+            let phases: [ExecutionPhase]
+            if let cached = phaseCache[original.id], cached.revision == original.contentRevision {
+                phases = cached.phases
+            } else {
+                phases = ExecutionPhase.project(original.processSteps)
+                phaseCache[original.id] = (original.contentRevision, phases)
+            }
+            let state = phaseStates[original.id] ?? ExecutionPhaseDisclosure(phases: phases)
+            phaseStates[original.id] = state
+            let language = AppLanguageController.shared.languageCode
+            func appendButton(id: String, title: String, phase: String?, open: Bool) {
+                phaseActions[id] = (original.id, phase)
+                var hash = Hasher()
+                hash.combine(title)
+                hash.combine(open)
+                var row = AppKitChatTimelineRow(id: id, contentRevision: hash.finalize(),
+                    nativeText: "", copyText: "", nativeStyle: .process, title: "", metadata: "",
+                    expandableTurnId: id, isExpanded: open, showsHeader: false)
+                row.phaseButtonTitle = title
+                row.processParentID = original.id
+                row.sessionID = original.sessionID
+                result.append(row)
+            }
+            let hidden = state.hiddenCount(in: phases)
+            if hidden > 0 {
+                appendButton(id: original.id + "/earlier", title: state.earlierLabel(in: phases, language: language),
+                    phase: nil, open: false)
+            }
+            for phase in phases.dropFirst(hidden) {
+                let open = state.expanded.contains(phase.id)
+                appendButton(id: original.id + "/phase/" + phase.id,
+                    title: phase.label(first: original.processSteps[phase.range.lowerBound], language: language),
+                    phase: phase.id, open: open)
+                guard open else { continue }
+                for step in original.processSteps[phase.range] {
+                    let id = original.id + "/step/" + step.id
+                    let previous = processStepVersions[id]
+                    let revision = previous?.step == step ? previous!.revision : (previous?.revision ?? 0) &+ 1
+                    processStepVersions[id] = (step, revision)
+                    retained.insert(id)
+                    var child = AppKitChatTimelineRow(id: id, contentRevision: revision,
+                        nativeText: "", copyText: NativeExecutionTimelineProjection.plainText(for: [step]),
+                        nativeStyle: .process, title: "", metadata: "", expandableTurnId: nil,
+                        isExpanded: true, processSteps: [step], showsHeader: false)
+                    child.sessionID = original.sessionID
+                    child.processParentID = original.id
+                    child.processStep = step
+                    result.append(child)
+                }
             }
         }
         processStepVersions = processStepVersions.filter { retained.contains($0.key) }
@@ -771,6 +828,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 
     private func applyRows(_ nextRows: [AppKitChatTimelineRow], contentRevision: UInt64?) {
+        sourceRows = nextRows
         lastAppliedContentRevision = contentRevision
         lastAppliedContentSessionID = representedSessionID
         let trace = SessionSwitchTrace.shared.start(.timelineApply, sessionID: representedSessionID)
@@ -938,7 +996,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                     nextRows[row],
                     availableWidth: tableView.tableColumns.first?.width ?? tableView.bounds.width,
                     baseDirectory: baseDirectory,
-                    onToggleExpansion: onToggleExpansion,
+                    onToggleExpansion: routeExpansion,
                     onAction: onAction
                 )
                 cacheCell(nativeCell, for: nextRows[row])
@@ -1008,7 +1066,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             guard let cell = cellsByKey[key],
                   (cell is AppKitSharedMessageTextCell) == usesSharedCard(row) else { continue }
             cell.setContent(row, availableWidth: width, baseDirectory: baseDirectory,
-                onToggleExpansion: onToggleExpansion, onAction: onAction)
+                onToggleExpansion: routeExpansion, onAction: onAction)
             cacheCell(cell, for: row)
         }
         let selectedRows = IndexSet(selectedIDs.compactMap { rowIndexesByID[$0] })
@@ -1403,7 +1461,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             return
         }
         guard let headerIndex = rows.lastIndex(where: {
-            $0.nativeStyle == .process && $0.isExpanded && $0.expandableTurnId != nil
+            $0.nativeStyle == .process && $0.isExpanded && $0.expandableTurnId != nil && $0.processParentID == nil
         }) else {
             button.isHidden = true
             visibleProcessCollapseRowID = nil
@@ -1639,7 +1697,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                                 rows[row],
                                 availableWidth: measurementWidth,
                                 baseDirectory: baseDirectory,
-                                onToggleExpansion: onToggleExpansion,
+                                onToggleExpansion: routeExpansion,
                                 onAction: onAction
                             )
                             cacheCell(nativeCell, for: rows[row])
@@ -1688,7 +1746,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                             rows[row],
                             availableWidth: exactWidth,
                             baseDirectory: baseDirectory,
-                            onToggleExpansion: onToggleExpansion,
+                            onToggleExpansion: routeExpansion,
                             onAction: onAction
                         )
                         cacheCell(nativeCell, for: rows[row])

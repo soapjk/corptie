@@ -1,3 +1,4 @@
+import AppKit
 import Testing
 @testable import CorptieMac
 
@@ -26,6 +27,41 @@ struct SessionSelectionRecoveryPolicyTests {
             sessions: [session("valid"), archived, legacy]) == "valid")
         #expect(SessionSelectionRecoveryPolicy.restoring(recentSessionIDs: [], sessions: [session("valid")]) == nil)
         #expect(SessionSelectionRecoveryPolicy.restoring(recentSessionIDs: ["removed"], sessions: []) == nil)
+    }
+
+    @MainActor @Test func clickingEachSessionKindFocusesItsEditorAndAcceptsTyping() async {
+        final class TestWindow: NSWindow {
+            override var isKeyWindow: Bool { true }
+        }
+        _ = NSApplication.shared
+        let client = BackendClient()
+        let window = TestWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+        for kind in [SessionKind.assistantChat, .workChat, .worker] {
+            var target = session("focus-" + kind.rawValue)
+            target.sessionKind = kind
+            client.select(session: target)
+            #expect(!ComposerDraftRepository.hasPendingFocus(for: target.id))
+            client.sessionSelectionController.clear()
+            client.select(session: target, focusComposer: true)
+            #expect(ComposerDraftRepository.hasPendingFocus(for: target.id))
+            let draft = ComposerDraftBuffer()
+            draft.sessionId = target.id
+            let controller = ComposerEditorController(draft: draft)
+            controller.permitsFocus = { client.sessionSelectionController.selectedSessionID == target.id }
+            let editor = NSTextView(frame: window.contentLayoutRect)
+            window.contentView = editor
+            window.makeFirstResponder(nil)
+            controller.attach(editor)
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            #expect(window.firstResponder === editor)
+            (window.firstResponder as? NSTextView)?.insertText("hello", replacementRange: NSRange(location: 0, length: 0))
+            #expect(editor.string == "hello")
+            #expect(!ComposerDraftRepository.hasPendingFocus(for: target.id))
+            client.select(session: target, focusComposer: true)
+            #expect(ComposerDraftRepository.hasPendingFocus(for: target.id))
+            ComposerDraftRepository.consumeFocus(for: target.id)
+        }
     }
 
     private func session(_ id: String, archived: Bool = false) -> TaskSession {

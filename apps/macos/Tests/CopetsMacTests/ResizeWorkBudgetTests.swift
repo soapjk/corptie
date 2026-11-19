@@ -170,16 +170,19 @@ final class ResizeWorkBudgetTests: XCTestCase {
         let before = ChatPerformanceRecorder.shared.snapshot()[.appKitCellsCreated]
         coordinator.apply(rows: [process], contentRevision: 1)
         table.layoutSubtreeIfNeeded()
-        XCTAssertEqual(table.numberOfRows, 1001)
-        let first = try XCTUnwrap(coordinator.tableView(table, viewFor: table.tableColumns.first, row: 1) as? AppKitSharedMessageTextCell)
+        XCTAssertEqual(table.numberOfRows, 2)
+        let phase = try XCTUnwrap(coordinator.tableView(table, viewFor: table.tableColumns.first, row: 1) as? AppKitSharedMessageTextCell)
+        phase.toggleRepresentedProcess()
+        XCTAssertEqual(table.numberOfRows, 1002)
+        let first = try XCTUnwrap(coordinator.tableView(table, viewFor: table.tableColumns.first, row: 2) as? AppKitSharedMessageTextCell)
         let configurations = first.contentConfigurationCount
         XCTAssertLessThan(ChatPerformanceRecorder.shared.snapshot()[.appKitCellsCreated] - before, 80,
             "A thousand expanded steps must not instantiate a thousand hosting trees")
         let last = process.processSteps[999]
-        process.processSteps[999] = .init(id: last.id, kind: last.kind, state: .completed, title: "Updated", detail: "Changed")
+        process.processSteps[999] = .init(id: last.id, kind: last.kind, state: .completed, title: "Updated", detail: "Changed", sourceType: "commandExecution")
         process.contentRevision += 1
         coordinator.apply(rows: [process], contentRevision: 2)
-        let reused = try XCTUnwrap(coordinator.tableView(table, viewFor: table.tableColumns.first, row: 1) as? AppKitSharedMessageTextCell)
+        let reused = try XCTUnwrap(coordinator.tableView(table, viewFor: table.tableColumns.first, row: 2) as? AppKitSharedMessageTextCell)
         XCTAssertTrue(reused === first)
         XCTAssertEqual(first.contentConfigurationCount, configurations)
         process.isExpanded = false; process.contentRevision += 1
@@ -217,6 +220,6 @@ final class ResizeWorkBudgetTests: XCTestCase {
         AppKitChatTimelineRow(id: "process:turn", contentRevision: 1, nativeText: "Execution", copyText: "Execution",
             nativeStyle: .process, title: "", metadata: "", expandableTurnId: "turn", isExpanded: true,
             processCount: count, processSteps: (0..<count).map { .init(id: "step-\($0)", kind: .action,
-                state: .completed, title: "Step \($0)", detail: "Completed output") }, showsHeader: false)
+                state: .completed, title: "Step \($0)", detail: "Completed output", sourceType: "commandExecution") }, showsHeader: false)
     }
 }

@@ -31,7 +31,10 @@ final class ProcessCardMigrationTests: XCTestCase {
             XCTAssertFalse(coordinator.responds(to: #selector(NSTableViewDelegate.tableView(_:heightOfRow:))))
             let height = table.rect(ofRow: 0).height
             XCTAssertTrue(height.isFinite)
-            if model.isExpanded { XCTAssertGreaterThan(height, 600) }
+            if model.isExpanded {
+                XCTAssertEqual(table.numberOfRows, 2)
+                XCTAssertLessThan(height, 600)
+            }
             else { XCTAssertLessThan(height, 100) }
         }
     }
@@ -186,7 +189,8 @@ final class ProcessCardMigrationTests: XCTestCase {
         let expanded = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? AppKitSharedMessageTextCell)
         XCTAssertEqual(descendants(expanded, as: NativeTimelineTextView.self).filter {
             $0.identifier?.rawValue == "chat.timeline.body"
-        }.count, 1)
+        }.count, 0)
+        XCTAssertEqual(table.numberOfRows, 2)
         let raw = try XCTUnwrap(descendants(expanded, as: NSTextView.self).first { $0.identifier?.rawValue == "chat.timeline.raw-status" })
         XCTAssertTrue(raw.isSelectable)
         XCTAssertFalse(raw.isEditable)

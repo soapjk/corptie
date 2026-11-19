@@ -13,7 +13,7 @@ extension UnifiedConsoleView {
                 chatHeader: AnyView(outlineChatHeader(
                     hasUnread: sessionIndexStore.workUnreadSummary.hasUnreadAssistantSessions,
                     isProcessing: sessionIndexStore.hasProcessingAssistantSessions))) {
-                    selectSessionAfterHighlight($0, focusComposer: true)
+                    openSessionFromUserSelection($0)
                 } menuContent: { session, isRenaming in
                     sessionContextMenuContent(for: session, isRenaming: isRenaming)
                 }

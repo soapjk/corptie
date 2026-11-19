@@ -107,16 +107,8 @@ public struct ProcessCard<Details: View>: View {
                         ProcessCardSummaryLabel(summary: summary, override: summaryOverride, liveSummary: liveSummary)
                             .font(.system(size: summarySize, weight: .medium)).monospacedDigit()
                             .foregroundStyle(.primary)
-                            #if os(macOS)
-                            .lineLimit(expanded ? nil : 1)
-                            #else
                             .lineLimit(nil)
-                            #endif
-                            #if os(macOS)
-                            .fixedSize(horizontal: !expanded, vertical: true)
-                            #else
                             .fixedSize(horizontal: false, vertical: true)
-                            #endif
                             .layoutPriority(1)
                         if let progressLabel {
                             Text(progressLabel).font(.system(size: progressSize, weight: .semibold))
@@ -194,5 +186,32 @@ private struct ProcessCardLiveSummaryLabel: View {
         }
         .onAppear { visible = true }
         .onDisappear { visible = false }
+    }
+}
+
+public struct ExecutionPhaseButton: View {
+    let title: String
+    let expanded: Bool
+    let language: String
+    let action: () -> Void
+    public init(_ title: String, expanded: Bool, language: String, action: @escaping () -> Void) {
+        self.title = title
+        self.expanded = expanded
+        self.language = language
+        self.action = action
+    }
+    public var body: some View {
+        Button(action: action) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: title).font(.callout).multilineTextAlignment(.leading)
+            }
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(language.hasPrefix("zh") ? (expanded ? "已展开" : "已收起") : (expanded ? "Expanded" : "Collapsed"))
     }
 }

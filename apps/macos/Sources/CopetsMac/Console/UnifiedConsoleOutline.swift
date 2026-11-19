@@ -48,7 +48,7 @@ extension UnifiedConsoleView {
             case .session(let row) where row.session.resolvedSessionKind == .assistantChat:
                 ConsoleChatSessionRow(row: row, isActive: sidebarState.isSelected,
                     isSelected: selectionController.presentationSessionID == row.id,
-                    select: { selectSessionAfterHighlight($0, focusComposer: true) },
+                    select: { openSessionFromUserSelection($0) },
                     menuContent: { session, isRenaming in
                         sessionContextMenuContent(for: session, isRenaming: isRenaming)
                     })
