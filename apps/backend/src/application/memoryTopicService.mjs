@@ -18,7 +18,14 @@ export class MemoryTopicService {
   profileForMessage(session, message) {
     const text = String(message ?? "").trim().slice(0, 8192);
     const previous = session?.id ? this.store.getSessionMemoryTopics(session.id)?.profile : null;
-    return this.#decision(text, previous).profile;
+    const profile = this.#decision(text, previous).profile;
+    if (profile.contexts.length || !text) return profile;
+    const startsDevelopment = /^(?:请|现在|可以|直接|帮我|开始|继续|着手|先|\s)*(?:开发|写代码|修改代码|调试|修复\s*bug)|^(?:please\s+)?(?:start coding|implement\b|debug\b|fix the bug\b)/iu.test(text);
+    const resumesWork = /^(?:开始|继续|接着做|开工|continue|resume)[。.!！\s]*$/iu.test(text);
+    if (startsDevelopment || (resumesWork && session?.workId && this.store.getWork?.(session.workId)?.profile === "software")) {
+      return { ...profile, contexts: ["development"] };
+    }
+    return profile;
   }
 
   requestUpdate(session, message, requestId = null) {
@@ -173,7 +180,7 @@ export class MemoryTopicService {
 export function createMemoryTopicClassifier({ backgroundAgent, cwd = process.cwd() } = {}) {
   return async (input, { signal } = {}) => {
     const providerId = backgroundAgent.capabilityProviderId?.() ?? null;
-    backgroundAgent.selectProvider?.(providerId, "read-only", { allowFallback: false, executionPolicy: "no-tools" });
+
     const result = await backgroundAgent.run({ purpose: "memory-topic-classification", cwd,
       signal, allowedRoots: [], permissionProfile: "read-only", executionPolicy: "no-tools",
       preferredProviderId: providerId, allowProviderFallback: false, preferredReasoning: "low", timeoutMs: 20_000,

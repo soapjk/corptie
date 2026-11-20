@@ -34,8 +34,10 @@ export class DatabaseWorkerPool {
     return this.#singleFlight("mailboxDispatchPage", input);
   }
 
-  readMemoryExtractionWindow(input) {
-    return this.#singleFlight("memoryExtractionWindow", input);
+  readExtractionCandidates(input) { return this.#enqueue("memoryCandidates", input); }
+
+  readMemoryMessageWindow(input) {
+    return this.#singleFlight("memoryMessageWindow", input);
   }
 
   readStoredTimelineSnapshot(input) {
@@ -60,6 +62,10 @@ export class DatabaseWorkerPool {
 
   readUserMessageNavigation(input) {
     return this.#singleFlight("userMessageNavigation", input);
+  }
+
+  readMessageMemoryMarkers(input) {
+    return this.#singleFlight("messageMemoryMarkers", input);
   }
 
   readQuickMessages(input) {

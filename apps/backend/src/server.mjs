@@ -453,10 +453,16 @@ const providerEventPublisher = createProviderEventPublisher({
   onCommittedMessageDelivery: (envelope) => {
     taskSummaryService.onCommittedMessageDelivery(envelope);
     initialMessageTitleService.onCommittedMessageDelivery(envelope);
+    memoryExtractionScheduler.wakeForCommittedMessage();
   },
   publishDeviceTimeline: (sessionId) => clientDeviceGateway?.events.publishTimeline(sessionId)
 });
 const { publishProviderEventOutbox, notifySessionEventListeners } = providerEventPublisher;
+providerEventPublisher.addSessionEventListener(event => {
+  if (event.type === "assistant.message.completed" || (event.type === "turn.completed" && event.payload?.hasAgentMessage)) {
+    memoryExtractionScheduler.wakeForCommittedMessage();
+  }
+});
 let observeSessionContextEvent = () => {};
 const providerEventIngestion = new ProviderEventIngestionService({
   store,
@@ -651,17 +657,26 @@ const memoryOperationService = new MemoryOperationService({
   onDiagnostic: (diagnostic) => console.warn("[memory-operation]", JSON.stringify(diagnostic))
 });
 const collaborationRouter = new CollaborationRouter({ store });
-const memoryExtractor = new MemoryExtractor({ store });
-const memoryExtractionScheduler = new MemoryExtractionScheduler({ store, extractor: memoryExtractor,
-  onMemories: (sessionId, memories) => {
-    const task = store.getTaskBySessionId(sessionId);
-    if (!task || !memories.length) return;
-    const updated = store.updateTask(task.id, {});
-    emitEvent("TaskChanged", { action: "memory-updated", entity: updated,
-      memoryIds: memories.map((memory) => memory.id) });
-  } });
+const memoryExtractor = new MemoryExtractor({ store,
+  readWindow: input => store.getBackgroundReadPool().readMemoryMessageWindow(input),
+  readCandidates: input => store.getBackgroundReadPool().readExtractionCandidates(input) });
+const memoryExtractionScheduler = new MemoryExtractionScheduler({ store, extractor: memoryExtractor });
+const pendingMemorySourceChanges = new Map();
+store.setMemorySourcesChangedListener(rows => {
+  const schedule = pendingMemorySourceChanges.size === 0;
+  for (const { sessionId, itemId } of rows) {
+    if (!pendingMemorySourceChanges.has(sessionId)) pendingMemorySourceChanges.set(sessionId, new Set());
+    pendingMemorySourceChanges.get(sessionId).add(itemId);
+  }
+  if (schedule) queueMicrotask(() => {
+    for (const [sessionId, ids] of pendingMemorySourceChanges) {
+      emitEvent("MessageMemorySourcesChanged", { sessionId, itemIds: [...ids] }, { sessionId, recordSessionEvent: false });
+    }
+    pendingMemorySourceChanges.clear();
+  });
+});
 const taskSessionProjection = createTaskSessionProjection({
-  store, memoryExtractor, memoryScheduler: memoryExtractionScheduler, memoryTopicService,
+  store, memoryScheduler: memoryExtractionScheduler, memoryTopicService,
   emitEvent, sessionWithLogicalWorkspace
 });
 const { settleEntityTaskFromSession, settleTaskForWorkspaceContinuation, reconcileEntityTasksAtStartup } = taskSessionProjection;
@@ -1686,13 +1701,8 @@ const backgroundAgentService = new BackgroundAgentService({
     }
   }
 });
-memoryExtractor.classifyMany = createMemoryModelClassifier({ backgroundAgent: backgroundAgentService,
-  // Reserve the final four calls for classifying existing active Memories.
-  claimBudget: (day) => store.claimMemoryExtractionDailyCall(day, 20),
-  refundBudget: (day) => store.refundMemoryExtractionDailyCall(day) });
-memoryExtractor.classifyLegacyMany = createLegacyMemoryClassifier({ backgroundAgent: backgroundAgentService,
-  claimBudget: (day) => store.claimMemoryExtractionDailyCall(day, 24),
-  refundBudget: (day) => store.refundMemoryExtractionDailyCall(day) });
+memoryExtractor.classifyMany = createMemoryModelClassifier({ backgroundAgent: backgroundAgentService });
+memoryExtractor.classifyLegacyMany = createLegacyMemoryClassifier({ backgroundAgent: backgroundAgentService });
 memoryTopicService.classify = createMemoryTopicClassifier({ backgroundAgent: backgroundAgentService });
 const initialMessageTitleService = new InitialMessageTitleService({ store, backgroundAgent: backgroundAgentService,
   renameTask: (id, patch) => workService.updateTask(id, patch), emitEvent });
@@ -2623,6 +2633,7 @@ const backendHttpPorts = Object.freeze({
   get taskCollaborationEdges() { return taskCollaborationEdges; },
   get foundationModelSettings() { return foundationModelSettings; },
   get rejectDevelopmentPreviewWrite() { return rejectDevelopmentPreviewWrite; },
+  get memoryExtractionScheduler() { return memoryExtractionScheduler; },
   get handleFoundationModelUpdateHttpRequest() { return handleFoundationModelUpdateHttpRequest; },
   get agentProviderRegistry() { return agentProviderRegistry; },
   get backgroundAgentService() { return backgroundAgentService; },

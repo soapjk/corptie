@@ -284,3 +284,27 @@ export function migrateLegacyMemoryTopics({ db, selectAll, runDataMigrationOnce 
     }
   });
 }
+
+export function migrateMemoryMessageSources({ db, ensureColumn, runDataMigrationOnce }) {
+  ensureColumn("memory_extraction_jobs", "history_after_sequence", "INTEGER");
+  ensureColumn("memory_extraction_jobs", "history_through_sequence", "INTEGER");
+  db.run(`CREATE TABLE IF NOT EXISTS memory_message_sources (
+    session_id TEXT NOT NULL, item_id TEXT NOT NULL, memory_id TEXT NOT NULL, event_sequence INTEGER NOT NULL,
+    PRIMARY KEY(session_id, item_id, memory_id),
+    FOREIGN KEY(session_id, item_id) REFERENCES session_items(session_id,id) ON DELETE CASCADE,
+    FOREIGN KEY(memory_id) REFERENCES memories(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_memory_message_sources_memory ON memory_message_sources(memory_id,session_id,item_id);`);
+  // Freeze only the outstanding legacy interval at upgrade. New arrivals now start at its upper bound.
+  runDataMigrationOnce("memory-message-windows-v1", () => {
+    db.run(`UPDATE memory_extraction_jobs SET history_after_sequence = COALESCE(
+      (SELECT last_event_sequence FROM memory_extraction_progress WHERE session_id = memory_extraction_jobs.session_id), 0),
+      history_through_sequence = (SELECT MAX(sequence) FROM session_events WHERE session_id = memory_extraction_jobs.session_id),
+      reason = 'history' WHERE state IN ('queued','running','blocked');
+      UPDATE memory_extraction_jobs SET history_after_sequence = NULL, history_through_sequence = NULL
+      WHERE history_through_sequence IS NULL OR history_after_sequence >= history_through_sequence;
+      INSERT INTO memory_extraction_progress(session_id,last_event_sequence,updated_at)
+      SELECT session_id, history_through_sequence, updated_at FROM memory_extraction_jobs WHERE history_through_sequence IS NOT NULL
+      ON CONFLICT(session_id) DO UPDATE SET last_event_sequence = MAX(last_event_sequence,excluded.last_event_sequence);`);
+  });
+}

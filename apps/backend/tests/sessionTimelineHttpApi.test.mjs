@@ -25,7 +25,7 @@ function fixture() {
       return { sessionId: "stored", logicalSessionId: "logical" };
     } },
     getStoredSessionSnapshot: async () => ({ id: "stored", timelineRevision: 7 }),
-    getTimelineReadPool: () => ({ readTimelineChanges: record("changes", Promise.resolve({ snapshotRequired: false })) }),
+    getTimelineReadPool: () => ({ readMessageMemoryMarkers: record("markers", { markers: [], missingItemIds: ["x"] }), readTimelineChanges: record("changes", Promise.resolve({ snapshotRequired: false })) }),
     readSessionUsage: async () => ({ tokens: 5 }),
     readSessionHistory: record("history", Promise.resolve({ items: [] })),
     readSessionTimelineWindow: record("window", Promise.resolve({ items: [] })),
@@ -129,4 +129,12 @@ test("draft usage reads only the exact stored provider/model and never invents c
   assert.deepEqual(switched.body, { account: { available: null, provider: "other", model: "model-b" }, context: null, accountFresh: false });
   assert.deepEqual(reads, [["fixture", "model-a"], ["other", "model-b"]]);
   assert.equal((await f.dispatch("/provider-model-usage").result).status, 400);
+});
+
+test("message memory markers use a single bounded worker read for the displayed page", async () => {
+  const { calls, dispatch } = fixture();
+  const { result } = dispatch("/sessions/stored/message-memory-markers", "POST", { itemIds: ["x","y"] });
+  assert.deepEqual(await result, { status: 200, body: { markers: [], missingItemIds: ["x"] } });
+  assert.deepEqual(calls.filter(call => call[0] === "markers"), [["markers", { sessionId: "stored", itemIds: ["x","y"] }]]);
+  assert.equal((await dispatch("/sessions/stored/message-memory-markers", "POST", { itemIds: Array(101).fill("x") }).result).status, 400);
 });

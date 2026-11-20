@@ -31,7 +31,7 @@ private final class MemoryCenterURLProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         let query = values["query"] ?? ""
-        if query == "failure" {
+        if query == "failure" || values["sourceItemId"] == "different" {
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data("{}".utf8))
             client?.urlProtocolDidFinishLoading(self)
@@ -77,6 +77,41 @@ struct MemoryCenterTests {
         #expect(values["trustLevel"] == "untrusted")
         #expect(values["includeRevoked"] == "false")
         #expect(values["cursor"] == "page:two")
+    }
+
+    @Test func exactSourceHasNoOwnerRestrictionAndPersistsAcrossPages() async {
+        let source = MessageMemorySource(sessionID: "session:a/b", itemID: "original#two")
+        let query = MemoryCenterQuery(source: source)
+        let values = Dictionary(uniqueKeysWithValues: query.parameters(cursor: "next").map { ($0.name, $0.value) })
+        #expect(values["sourceSessionId"] == source.sessionID)
+        #expect(values["sourceItemId"] == source.itemID)
+        #expect(values["global"] == nil)
+        #expect(values["ownerId"] == nil)
+        #expect(values["status"] == nil)
+        #expect(values["cursor"] == "next")
+
+        let store = MemoryCenterStore(reader: reader())
+        await store.load(query)
+        await store.load(query, more: true)
+        #expect(store.rows.map(\.id) == ["first", "second"])
+        var changed = MemoryCenterQuery(source: .init(sessionID: "session:a/b", itemID: "different"))
+        changed.text = "old search"
+        changed.kind = "preference"
+        #expect(Set(changed.parameters().map(\.name)) == ["limit", "sourceSessionId", "sourceItemId"])
+        await store.load(changed)
+        #expect(store.rows.isEmpty)
+        #expect(store.nextCursor == nil)
+        #expect(store.loadedQuery == nil)
+    }
+
+    @Test func scopedPreferencesRequireASupportedOwnerAndSelectedContexts() {
+        #expect(ScopedMemoryPreference.isAvailable(ownerType: "global", kind: "preference"))
+        #expect(!ScopedMemoryPreference.isAvailable(ownerType: "global", kind: "fact"))
+        #expect(ScopedMemoryPreference.isAvailable(ownerType: "work", kind: "preference"))
+        #expect(ScopedMemoryPreference.isAvailable(ownerType: "task", kind: "preference"))
+        #expect(ScopedMemoryPreference.deliveryMode(enabled: true, contexts: []) == "on_demand")
+        #expect(ScopedMemoryPreference.deliveryMode(enabled: false, contexts: ["development"]) == "on_demand")
+        #expect(ScopedMemoryPreference.deliveryMode(enabled: true, contexts: ["development"]) == "applicable_preference")
     }
 
     @Test func ownerWindowsHaveIndependentPagingAndDuplicateRowsAreDiscarded() async {

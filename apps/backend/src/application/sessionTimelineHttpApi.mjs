@@ -1,3 +1,4 @@
+import { resolveMemorySourceSession } from "./memorySourceSession.mjs";
 import { coordinationProgressFor } from './coordinationProgressService.mjs';
 import { activeStoredSessionProjections } from "./providerSessionProjection.mjs";
 import { DEFAULT_SESSION_HISTORY_WINDOW, MAX_SESSION_HISTORY_PAGE, normalizeSessionHistoryLimit } from "./sessionHistoryWindow.mjs";
@@ -8,6 +9,21 @@ export function handleSessionTimelineHttpRequest({
   readSessionHistory, readSessionTimelineWindow, publishStateChangesIfNeeded,
   readJson, sendJson, unifiedErrorStatus
 }) {
+  const markerMatch = url.pathname.match(/^\/sessions\/([^/]+)\/message-memory-markers$/);
+  if (request.method === "POST" && markerMatch) {
+    Promise.resolve().then(async () => {
+      const sessionId = resolveMemorySourceSession(store, decodeURIComponent(markerMatch[1]));
+      if (!sessionId) return sendJson(response, 404, { code: "SESSION_NOT_FOUND" });
+      const { itemIds } = await readJson(request) ?? {};
+      if (!Array.isArray(itemIds) || itemIds.length > 100 ||
+        itemIds.some(id => typeof id !== "string" || !id.trim() || id.length > 512)) {
+        return sendJson(response, 400, { code: "INVALID_INPUT" });
+      }
+      const result = await getTimelineReadPool().readMessageMemoryMarkers({ sessionId, itemIds });
+      sendJson(response, 200, result);
+    }).catch(error => sendJson(response, error.statusCode ?? unifiedErrorStatus(error), { error: error.message, code: error.code }));
+    return true;
+  }
   const progressMatch=url.pathname.match(/^\/sessions\/([^/]+)\/coordination-progress\/([^/]+)$/);
   if(request.method==='GET'&&progressMatch){
     sessionApplicationService.referenceFor(decodeURIComponent(progressMatch[1]))

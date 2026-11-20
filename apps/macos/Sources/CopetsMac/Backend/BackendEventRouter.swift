@@ -96,6 +96,13 @@ final class BackendEventRouter {
     }
 
     func handle(_ eventName: String, data: String) async {
+        if eventName == "MessageMemorySourcesChanged" {
+            struct Envelope: Decodable { let payload: MessageMemorySourcesChanged }
+            if let event = try? JSONDecoder().decode(Envelope.self, from: Data(data.utf8)) {
+                NotificationCenter.default.post(name: .messageMemorySourcesChanged, object: event.payload)
+            }
+            return
+        }
         if eventName == "SessionAbilitiesChanged", let bytes = data.data(using: .utf8),
            let envelope = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
            let payload = envelope["payload"] as? [String: Any], let id = payload["sessionId"] as? String {
@@ -129,6 +136,7 @@ final class BackendEventRouter {
             return
         }
         if eventName == "EventReplayRequired" || eventName == "BackendStoreReady" {
+            NotificationCenter.default.post(name: .messageMemorySourcesNeedRefresh, object: nil)
             OperationNotificationManager.shared.recoverJobs()
             Task { await WorktreeManagementClient.shared.recoverAfterEventGap() }
         }

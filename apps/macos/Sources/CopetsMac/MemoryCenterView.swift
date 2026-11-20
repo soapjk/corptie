@@ -45,6 +45,8 @@ struct MemoryCenterColumns<Scope: View, Content: View>: View {
 struct MemoryCenterView: View {
     let focus: MemoryFocus?
     @State private var store = MemoryCenterStore()
+    @State private var sourceRefresh = 0
+    @State private var previousBrowse: (query: MemoryCenterQuery, search: String, mode: String, owner: MemoryCenterOwner?)?
     @State private var query = MemoryCenterQuery()
     @State private var search = ""
     @State private var mode = "library"
@@ -71,8 +73,15 @@ struct MemoryCenterView: View {
     init(focus: MemoryFocus? = nil, store: MemoryCenterStore = MemoryCenterStore()) {
         self.focus = focus
         _store = State(initialValue: store)
-        _query = State(initialValue: MemoryCenterQuery(ownerType: focus?.ownerType, ownerID: focus?.ownerId))
-        _owner = State(initialValue: focus.map { .init(type: $0.ownerType, resourceID: $0.ownerId, title: $0.ownerId) })
+        switch focus {
+        case .owner(let type, let id):
+            _query = State(initialValue: MemoryCenterQuery(ownerType: type, ownerID: id))
+            _owner = State(initialValue: .init(type: type, resourceID: id, title: id))
+        case .message(let source, _):
+            _query = State(initialValue: MemoryCenterQuery(source: source))
+        case nil:
+            break
+        }
     }
 
     var body: some View {
@@ -86,7 +95,15 @@ struct MemoryCenterView: View {
                     if mode == "queue" {
                         MemoryCenterQueueView()
                     } else {
-                        searchAndFilters(width: geometry.size.width)
+                        if query.source != nil {
+                            HStack {
+                                Label(L10n("Message source"), systemImage: "brain.head.profile")
+                                Spacer()
+                                Button(L10n("Clear message source"), action: leaveMessageSource)
+                            }
+                            .padding(12)
+                            .accessibilityIdentifier("memory.message-source")
+                        } else { searchAndFilters(width: geometry.size.width) }
                         Divider()
                         memoryColumns(width: geometry.size.width)
                     }
@@ -94,22 +111,49 @@ struct MemoryCenterView: View {
             }
             .font(WorkbenchTypography.font(for: .body))
         }
-        .task(id: focus) { applyFocus(); await prepareOwners() }
+        .onChange(of: focus) { _, _ in applyFocus() }
+        .task(id: focus) { await prepareOwners() }
+        .onReceive(NotificationCenter.default.publisher(for: .messageMemorySourcesChanged)) { notification in
+            guard let source = query.source, let change = notification.object as? MessageMemorySourcesChanged,
+                  change.sessionId == source.sessionID, change.itemIds.contains(source.itemID) else { return }
+            sourceRefresh &+= 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .messageMemorySourcesNeedRefresh)) { _ in
+            if query.source != nil { sourceRefresh &+= 1 }
+        }
+        .task(id: sourceRefresh) {
+            guard sourceRefresh != 0, let source = query.source else { return }
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, query.source == source else { return }
+            await store.load(query)
+        }
         .task(id: query) { if store.loadedQuery != query { await store.load(query) } }
         .task(id: search) {
             do {
                 try await Task.sleep(for: .milliseconds(250))
                 try Task.checkCancellation()
                 if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() { return }
+                guard query.source == nil else { return }
                 query.text = search.trimmingCharacters(in: .whitespacesAndNewlines)
             } catch { }
+        }
+        .onChange(of: store.updatedAt) { _, _ in
+            guard query.source != nil, store.loadedQuery == query else { return }
+            selected = selected.flatMap { store.rowsByID[$0.id] } ?? store.rows.first
+            if selected == nil { compactDetail = false }
+            else if store.rows.count == 1 && store.nextCursor == nil { compactDetail = true }
         }
         .onChange(of: store.rows) { _, rows in
             if let id = selected?.id { selected = rows.first { $0.id == id } }
             selection = selection.filter { id, _ in rows.contains { $0.id == id && $0.canMerge } }
         }
-        .onChange(of: query) { _, _ in selection.removeAll(); compactDetail = false }
+        .onChange(of: query) { previous, next in
+            selection.removeAll()
+            if previous.source != next.source { selected = nil; compactDetail = false }
+            else if next.source == nil { compactDetail = false }
+        }
         .onChange(of: mode) { _, value in
+            if query.source != nil && value != "library" { restoreBrowse(mode: value) }
             query.reviewOnly = value == "review"
             selection.removeAll()
             compactDetail = false
@@ -342,7 +386,7 @@ struct MemoryCenterView: View {
 
     private var memoryList: some View {
         Group {
-            if store.rows.isEmpty {
+            if store.rows.isEmpty || store.loadedQuery?.source != query.source {
                 VStack(spacing: 12) {
                     if store.isLoading {
                         ProgressView()
@@ -356,6 +400,8 @@ struct MemoryCenterView: View {
                         } actions: {
                             if store.error != nil {
                                 Button(L10n("Retry")) { Task { await store.load(query) } }
+                            } else if query.source != nil {
+                                Button(L10n("Clear message source"), action: leaveMessageSource)
                             } else if filterCount > 0 || !search.isEmpty {
                                 Button(L10n("Clear filters"), action: clearFilters)
                             } else if owner?.isStarted != false {
@@ -455,8 +501,25 @@ struct MemoryCenterView: View {
         guard selection.count >= 2, let first = selection.values.first else { return false }
         return selection.values.allSatisfy { $0.canMerge && $0.memory.ownerType == first.memory.ownerType && $0.memory.ownerId == first.memory.ownerId }
     }
+    private func leaveMessageSource() {
+        restoreBrowse(mode: previousBrowse?.mode ?? "library")
+    }
+
+    private func restoreBrowse(mode nextMode: String) {
+        let previous = previousBrowse
+        previousBrowse = nil
+        query = previous?.query ?? MemoryCenterQuery()
+        search = previous?.search ?? ""
+        owner = previous?.owner
+        mode = nextMode
+        selected = nil
+        compactDetail = false
+    }
+
     private func chooseOwner(_ value: MemoryCenterOwner?) {
+        if query.source != nil { restoreBrowse(mode: "library") }
         owner = value; selected = nil
+        query.source = nil
         query.ownerType = value?.type; query.ownerID = value?.resourceID
     }
     private func prepareOwners() async {
@@ -474,15 +537,30 @@ struct MemoryCenterView: View {
         guard !Task.isCancelled else { return }
         owners = result
         ownerNames = Dictionary(result.map { ($0.id, $0.title) }, uniquingKeysWith: { _, last in last })
-        if let focus, let resolved = result.first(where: { $0.type == focus.ownerType && $0.resourceID == focus.ownerId }) {
+        if case .owner(let type, let id) = focus, query.ownerType == type, query.ownerID == id,
+           let resolved = result.first(where: { $0.type == type && $0.resourceID == id }) {
             owner = resolved
         }
     }
     private func applyFocus() {
-        if let focus {
-            chooseOwner(owners.first { $0.type == focus.ownerType && $0.resourceID == focus.ownerId }
-                ?? .init(type: focus.ownerType, resourceID: focus.ownerId, title: focus.ownerId))
-        } else { chooseOwner(nil) }
+        switch focus {
+        case .owner(let type, let id):
+            chooseOwner(owners.first { $0.type == type && $0.resourceID == id }
+                ?? .init(type: type, resourceID: id, title: id))
+        case .message(let source, _):
+            if query.source == nil { previousBrowse = (query, search, mode, owner) }
+            owner = nil
+            selected = nil
+            selecting = false
+            selection.removeAll()
+            mode = "library"
+            search = ""
+            let next = MemoryCenterQuery(source: source)
+            if query == next { sourceRefresh &+= 1 }
+            query = next
+        case nil:
+            chooseOwner(nil)
+        }
     }
     private func setRecall(_ memory: MemoryItem, restore: Bool) async {
         guard !mutationInFlight else { return }
@@ -538,7 +616,7 @@ private struct MemoryCenterDetail: View {
                 if let topic = row.memory.primaryTopic { section("主题", MemoryTopicChoices.title(topic)) }
                 if let topics = row.memory.secondaryTopics, !topics.isEmpty { section("辅助主题", topics.map(MemoryTopicChoices.title).joined(separator: " · ")) }
                 if let words = row.memory.keywords, !words.isEmpty { section("Keywords", words.joined(separator: " · ")) }
-                if row.memory.deliveryMode == "applicable_preference" { section("适用场景", (row.memory.appliesTo ?? []).joined(separator: " · ")) }
+                if row.memory.deliveryMode == "applicable_preference" { section("适用场景", ScopedMemoryPreference.contextTitles(row.memory.appliesTo ?? [])) }
                 Divider()
                 Text(L10n("Source and evidence")).font(WorkbenchTypography.font(for: .sectionTitle))
                 Text(row.memory.structured?.extraction?.evidence ?? L10n("Source evidence was not recorded.")).textSelection(.enabled)

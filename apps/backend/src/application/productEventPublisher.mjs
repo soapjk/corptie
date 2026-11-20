@@ -111,7 +111,7 @@ export function createProductEventPublisher({
     }
     if (outbox) store.markEventOutboxPublished(outbox.outbox_id, now());
     invalidateDetail?.(type, payload, sessionId);
-    scheduleStateSyncPublish();
+    if (type !== "MessageMemorySourcesChanged") scheduleStateSyncPublish();
     if (type === "TaskChanged" && payload?.entity?.id && !["child-delivery-state", "coordination-state"].includes(payload.action)) {
       requestTaskSummary(payload.entity.id);
     }

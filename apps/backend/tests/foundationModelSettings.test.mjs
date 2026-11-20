@@ -73,5 +73,10 @@ test("background capability settings override helper models but not recovery ses
     await service.run({ purpose: "session-recovery-handoff", prompt: "x", cwd: "/synthetic", preferredProviderId: "one", preferredModel: "original" });
     assert.equal(calls[1].id, "one"); assert.equal(calls[1].input.model, "original");
     assert.equal(service.defaultProviderId, "one"); assert.equal(service.capabilityProviderId(), "two");
+    for (const purpose of ["memory-extraction", "memory-legacy-classification", "memory-topic-classification"]) {
+      await service.run({ purpose, prompt: "memory fixture", cwd: "/synthetic", executionPolicy: "no-tools" });
+      assert.equal(calls.at(-1).id, "two");
+      assert.equal(calls.at(-1).input.model, "chosen");
+    }
   } finally { service.close(); }
 });

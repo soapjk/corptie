@@ -23,6 +23,21 @@ enum ReplyIdentityLayout {
 struct AppKitChatTimelineRow: Identifiable {
     /// Prose immediately following the process card in the same reply.
     var followsReplyProcess = false
+    var memorySourceItemIDs: [String] = []
+    var memoryMarkers: [MessageMemoryBadge] = []
+
+    struct MessageMemoryBadge: Equatable {
+        let itemID: String
+        let count: Int
+
+        @MainActor var action: Action {
+            .init(id: "memory:" + itemID, label: L10nFormat("Related memories: %@", String(count)),
+                  isDestructive: false, kind: .openMessageMemories(itemID: itemID))
+        }
+    }
+
+    static let memoryMarkerInset: CGFloat = 20
+    var needsMemoryInset: Bool { !memoryMarkers.isEmpty && (nativeStyle == .user || !showsReplyActions) }
     // With the two exterior row insets and table spacing this leaves ~8pt.
     static let processProseTopInset: CGFloat = 5
     var processParentID: String? = nil
@@ -62,6 +77,7 @@ struct AppKitChatTimelineRow: Identifiable {
             case withdrawMessage(messageID: String)
             case editWithdrawnMessage(messageID: String)
             case locateMessage(messageID: String)
+            case openMessageMemories(itemID: String)
             case forkMessage(itemID: String)
             case codexApproval(CodexApprovalOption)
             case ptyChoice(CodexApprovalOption, choiceID: String)

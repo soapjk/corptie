@@ -415,11 +415,12 @@ test("legacy MCP search alias and Host Tool search share one operation result co
 test("automatic extraction and manual memory use distinct source_type with exact event provenance", async () => {
   const f = await fixture();
   try {
+    f.store.upsertTimelineItemProjection("session:current", { id: "event:extract-source", type: "userMessage", text: "Stable extracted fact" });
     f.store.appendSessionEvent({
       eventId: "event:extract-source",
       sessionId: "session:current",
       type: "SessionUserMessageCreated",
-      payload: { message: { text: "Stable extracted fact" } }
+      source: { type: "desktop" }, producer: "user", payload: { message: { id: "event:extract-source", text: "Stable extracted fact" } }
     });
     const extracted = await new MemoryExtractor({ store: f.store, classifyMany: async (events) => [{
       eventSequence: events[0].sequence, evidence: events[0].text, content: events[0].text,

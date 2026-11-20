@@ -242,7 +242,7 @@ test("production observe boundary receives the committed Session event and retur
 
 test("completed Provider events persist the projector's canonical Agent-message fact", async () => {
   const { directory, store, service } = await fixture({
-    project: () => ({ surface: true, hasAgentMessage: true, outbox: [] })
+    project: () => ({ surface: true, hasAgentMessage: true, hasFinalMemoryMessage: true, outbox: [] })
   });
   try {
     const result = service.ingest(providerEvent({
@@ -251,6 +251,7 @@ test("completed Provider events persist the projector's canonical Agent-message 
     }));
 
     assert.equal(result.sessionEvent.payload.hasAgentMessage, true);
+    assert.equal(store.listMemoryExtractionJobs()[0].reason, "message_committed");
     assert.equal(store.lastAgentMessageSequence(binding.sessionId), result.sessionEvent.sequence);
     assert.deepEqual(store.listSessionMessageCursors().get(binding.sessionId), {
       lastAgentMessageSequence: result.sessionEvent.sequence,

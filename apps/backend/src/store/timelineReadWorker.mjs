@@ -49,6 +49,8 @@ function execute(operation, input) {
       return unifiedSearch(store, new URLSearchParams(input.query));
     case "userMessageNavigation":
       return store.timelineReadRepository.readUserMessageNavigationPage(input.sessionId, input);
+    case "messageMemoryMarkers":
+      return store.listActiveMemoryMarkers(input.sessionId, input.itemIds);
     case "quickMessages":
       return readQuickMessages(store, input.sessionId);
     case "storedTimelineSnapshot": {

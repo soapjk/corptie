@@ -29,9 +29,13 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     private var pendingProcessCollapseRowID: String?
     private var hasExpandedProcessRows = false
     private var rowIndexesByID: [String: Int] = [:]
+    private var memoryRowsBySource: [String: [Int]]?
+    private var updatingMemoryAccessories = false
     private var processGroupEndIndexes: [String: Int] = [:]
     private var rows: [AppKitChatTimelineRow] = [] {
         didSet {
+            guard !updatingMemoryAccessories else { return }
+            memoryRowsBySource = nil
             rowIndexesByID = Dictionary(rows.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
             processGroupEndIndexes = [:]
             for (index, row) in rows.enumerated() {
@@ -43,6 +47,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     private var needsPresentationLayout = false
     private var pendingSDKRowResetIDs: Set<String> = []
     private var lastAppliedContentRevision: UInt64?
+    private var lastAppliedMemoryMarkerCounts: [String: Int] = [:]
     private var lastAppliedContentSessionID: String?
     private var canAdvanceProcessClock: Bool
     /// The live elapsed clock is a chain of one-shot ticks, not a retained
@@ -819,12 +824,61 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         return result
     }
 
-    func apply(rows nextRows: [AppKitChatTimelineRow], contentRevision: UInt64? = nil, animated: Bool = false) {
+    func apply(rows nextRows: [AppKitChatTimelineRow], contentRevision: UInt64? = nil,
+               memoryMarkerCounts: [String: Int] = [:], animated: Bool = false) {
         if let contentRevision, lastAppliedContentRevision == contentRevision,
-           lastAppliedContentSessionID == representedSessionID { return }
-        withoutRowGeometryAnimation {
-            applyRows(nextRows, contentRevision: contentRevision)
+           lastAppliedContentSessionID == representedSessionID {
+            guard lastAppliedMemoryMarkerCounts != memoryMarkerCounts else { return }
+            let changed = Set(lastAppliedMemoryMarkerCounts.keys).union(memoryMarkerCounts.keys).filter {
+                lastAppliedMemoryMarkerCounts[$0] != memoryMarkerCounts[$0]
+            }
+            lastAppliedMemoryMarkerCounts = memoryMarkerCounts
+            withoutRowGeometryAnimation { refreshMemoryAccessories(for: changed) }
+            return
         }
+        lastAppliedMemoryMarkerCounts = memoryMarkerCounts
+        withoutRowGeometryAnimation { applyRows(nextRows, contentRevision: contentRevision) }
+    }
+
+    private func memoryMarkers(for row: AppKitChatTimelineRow) -> [AppKitChatTimelineRow.MessageMemoryBadge] {
+        row.memorySourceItemIDs.compactMap { id in
+            lastAppliedMemoryMarkerCounts[id].map { .init(itemID: id, count: $0) }
+        }
+    }
+
+    private func refreshMemoryAccessories(for ids: Set<String>) {
+        if memoryRowsBySource == nil {
+            var sourceRows: [String: [Int]] = [:]
+            for (index, row) in rows.enumerated() {
+                for id in row.memorySourceItemIDs { sourceRows[id, default: []].append(index) }
+            }
+            memoryRowsBySource = sourceRows
+        }
+        let indices = IndexSet(ids.flatMap { memoryRowsBySource?[$0] ?? [] })
+        guard !indices.isEmpty else { return }
+        let anchor = followsLatest ? nil : tableView.flatMap { visibleAnchor(in: $0) }
+        var resized = IndexSet()
+        updatingMemoryAccessories = true
+        for index in indices {
+            let markers = memoryMarkers(for: rows[index])
+            let previousInset = rows[index].needsMemoryInset
+            rows[index].memoryMarkers = markers
+            if previousInset != rows[index].needsMemoryInset { resized.insert(index) }
+        }
+        updatingMemoryAccessories = false
+        guard let tableView else { return }
+        for index in indices {
+            if let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? (NSTableCellView & AppKitChatRowRendering) {
+                cell.setContent(rows[index], availableWidth: tableView.tableColumns.first?.width ?? tableView.bounds.width,
+                                baseDirectory: baseDirectory, onToggleExpansion: routeExpansion, onAction: onAction)
+            }
+        }
+        guard !resized.isEmpty else { return }
+        resetSDKRowContainers(resized, in: tableView)
+        invalidateRowHeights(resized, in: tableView)
+        synchronizeDocumentHeight(in: tableView)
+        if followsLatest { enqueueCorrection(.bottom) }
+        else if let anchor { restore(anchor: anchor, in: tableView) }
     }
 
     private func applyRows(_ nextRows: [AppKitChatTimelineRow], contentRevision: UInt64?) {
@@ -833,7 +887,13 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         lastAppliedContentSessionID = representedSessionID
         let trace = SessionSwitchTrace.shared.start(.timelineApply, sessionID: representedSessionID)
         defer { SessionSwitchTrace.shared.finish(trace) }
-        let nextRows = ConversationTimeSeparatorPolicy.applying(to: Self.uniquedRows(virtualizedProcessRows(nextRows)))
+        var nextRows = ConversationTimeSeparatorPolicy.applying(to: Self.uniquedRows(virtualizedProcessRows(nextRows)))
+        if !lastAppliedMemoryMarkerCounts.isEmpty {
+            for index in nextRows.indices where !nextRows[index].memorySourceItemIDs.isEmpty {
+                let markers = memoryMarkers(for: nextRows[index])
+                nextRows[index].memoryMarkers = markers
+            }
+        }
         hasExpandedProcessRows = nextRows.contains { $0.nativeStyle == .process && $0.isExpanded }
         defer { synchronizeProcessClock(); positionProcessCollapseButton(); scheduleUnderfilledHistoryEvaluation() }
         suppressNearTopDuringLayout()
@@ -855,8 +915,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             tableView.reloadData()
             isReloadingSDKRowData = false
             lastReflowMeasurementWidth = tableView.tableColumns.first?.width
-            synchronizeDocumentHeight(in: tableView)
-            restoreInitialViewportSynchronouslyIfNeeded()
+            if !restoreInitialViewportSynchronouslyIfNeeded() { synchronizeDocumentHeight(in: tableView) }
             schedulePendingInitialViewportRestoreIfNeeded()
             return
         }
@@ -975,6 +1034,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
 
         let changed = IndexSet(nextRows.indices.filter { index in
             oldRevisions[nextRows[index].id] != nextRows[index].contentRevision
+                || previousRows[index].memoryMarkers != nextRows[index].memoryMarkers
                 || oldReplyIdentities[index] != nextRows[index].replyIdentity
                 || previousRows[index].followsReplyProcess != nextRows[index].followsReplyProcess
         })
@@ -1003,11 +1063,18 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
 
             }
         }
+        let geometryChanges = IndexSet(changed.filter {
+            let previous = previousRows[$0], next = nextRows[$0]
+            return previous.contentRevision != next.contentRevision || previous.replyIdentity != next.replyIdentity
+                || previous.followsReplyProcess != next.followsReplyProcess
+                || previous.needsMemoryInset != next.needsMemoryInset
+        })
+        guard !geometryChanges.isEmpty else { return }
         resetSDKRowContainers(resetSDKRows, in: tableView)
-        invalidateRowHeights(changed, in: tableView)
+        invalidateRowHeights(geometryChanges, in: tableView)
         // The reset classification above already checked the suffix. Reuse
         // that result instead of scanning an appended body a second time.
-        let onlyStableAppend = resetSDKRows.isEmpty && changed.allSatisfy {
+        let onlyStableAppend = resetSDKRows.isEmpty && geometryChanges.allSatisfy {
             oldRevisions[nextRows[$0].id] != nextRows[$0].contentRevision
         }
         if !onlyStableAppend || !shouldFollowAfterUpdate || hasPendingInitialViewport {
@@ -1031,6 +1098,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         (previous.contentRevision != next.contentRevision
             && !(usesSharedCard(previous) && usesSharedCard(next)
                 && SDKRowContainerResetPolicy.canRetainForAppend(previous: previous, next: next)))
+            || previous.needsMemoryInset != next.needsMemoryInset
             || (previous.replyIdentity == nil) != (next.replyIdentity == nil)
             || previous.followsReplyProcess != next.followsReplyProcess
     }
@@ -1058,6 +1126,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                 processExpansionChanged = true
             }
             guard previous.contentRevision != row.contentRevision
+                || previous.memoryMarkers != row.memoryMarkers
                 || previous.replyIdentity != row.replyIdentity
                 || previous.followsReplyProcess != row.followsReplyProcess else { continue }
             changedRows.insert(index)
@@ -2023,26 +2092,26 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         }
     }
 
-    private func restoreInitialViewportSynchronouslyIfNeeded() {
+    @discardableResult
+    private func restoreInitialViewportSynchronouslyIfNeeded() -> Bool {
         guard !isRestoringInitialViewport, !isProvidingCell,
               pendingRestorePosition != nil || pendingInitialScrollToBottom,
               let tableView,
               let clipView = scrollView?.contentView,
               clipView.bounds.width > 0,
               clipView.bounds.height > 0,
-              !rows.isEmpty else { return }
+              !rows.isEmpty else { return false }
         isRestoringInitialViewport = true
         defer { isRestoringInitialViewport = false }
         suppressNearTopDuringLayout()
         if let position = pendingRestorePosition,
-           let row = rows.firstIndex(where: { $0.id == position.rowID }) {
+           let row = rowIndexesByID[position.rowID] {
             prepareSDKDestination(row, in: tableView)
         }
-        tableView.layoutSubtreeIfNeeded()
         synchronizeDocumentHeight(in: tableView)
         let maximumY = max(0, (scrollView?.documentView?.frame.height ?? 0) - clipView.bounds.height)
         if let position = pendingRestorePosition {
-            if let row = rows.firstIndex(where: { $0.id == position.rowID }) {
+            if let row = rowIndexesByID[position.rowID] {
                 let anchorY = tableView.rect(ofRow: row).minY + CGFloat(position.offset)
                 clipView.scroll(to: NSPoint(x: 0, y: min(max(0, anchorY), maximumY)))
             } else {
@@ -2060,6 +2129,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         pendingInitialScrollToBottom = false
         traceViewport("initial-restoration-complete")
         schedulePositionPublish()
+        return true
     }
 
     private func schedulePositionPublish() {

@@ -60,11 +60,13 @@ export class MemoryLifecycleService {
       deliveryMode: "on_demand",
       sourceType: "consolidated",
       sourceSessionId: first.source_session_id,
-      sourceEventSeqs: memories.flatMap((memory) => safeArray(memory.source_event_seqs_json)),
+      sourceEventSeqs: memories.filter(memory => memory.source_session_id === first.source_session_id)
+        .flatMap(memory => safeArray(memory.source_event_seqs_json)),
       trustLevel: "trusted",
       promotionStatus: "active",
       structuredJson: { consolidation: { sourceMemoryIds: memories.map((memory) => memory.id) } }
     });
+    this.store.copyMemorySources(memories.map(memory => memory.id), consolidated.id);
     for (const memory of memories) {
       const updated = this.store.updateMemory(memory.id, {
         promotionStatus: "superseded",

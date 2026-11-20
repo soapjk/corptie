@@ -1,16 +1,19 @@
 // A model decides which conversational statements deserve durable memory.
+import { normalizeMemoryLexicalText } from "./memoryLexicalNormalization.mjs";
 import { validateMemoryClassification } from "./memoryTaxonomy.mjs";
-// The application only validates provenance, scope, lifecycle and budgets.
+// The application validates provenance, scope and lifecycle before writing.
 const MEMORY_KINDS = new Set([
   "skill", "procedure", "dev_experience", "fact", "lesson", "preference", "feedback", "episodic"
-]);
-const CONVERSATION_EVENTS = new Set([
-  "SessionUserMessageCreated", "user.message.accepted", "assistant.message.completed"
 ]);
 const GLOBAL_OWNER_ID = "user:local";
 const MAX_WINDOW_EVENTS = 500;
 const MAX_CONVERSATION_ITEMS = 60;
 const MAX_CONVERSATION_CHARS = 20_000;
+const MESSAGE_SEGMENT_CHARS = 4_000;
+const MESSAGE_SEGMENT_OVERLAP = 400;
+const NEARBY_MESSAGES = 3;
+const NEARBY_EVENT_RANGE = 500;
+const SUPPRESSED_STATUSES = new Set(["archived", "rejected", "rolled_back", "superseded"]);
 
 function failure(code, message) {
   return Object.assign(new Error(message), { code });
@@ -31,9 +34,12 @@ export function ownerForKind(_kind, scope, requestedScope = "task") {
 }
 
 export class MemoryExtractor {
-  constructor({ store, classifyMany = null, clock = () => new Date().toISOString() }) {
+  constructor({ store, readWindow = input => store.readMemoryMessageWindow(input),
+    readCandidates = input => store.readExtractionCandidates(input), classifyMany = null, clock = () => new Date().toISOString() }) {
     if (!store) throw new TypeError("MemoryExtractor requires a store.");
     this.store = store;
+    this.readWindow = readWindow;
+    this.readCandidates = readCandidates;
     this.classifyMany = classifyMany;
     this.clock = clock;
   }
@@ -77,122 +83,229 @@ export class MemoryExtractor {
     return true;
   }
 
-  async extractFromSession(sessionId, claimedScope = {}, { reprocess = false } = {}) {
-    const result = await this.extractPageFromSession(sessionId, claimedScope, { reprocess });
+  async extractFromSession(sessionId, claimedScope = {}, options = {}) {
+    const result = await this.extractPageFromSession(sessionId, claimedScope, options);
     return result.memories;
   }
 
-  async extractPageFromSession(sessionId, claimedScope = {}, { reprocess = false } = {}) {
+  async extractPageFromSession(sessionId, claimedScope = {}, {
+    afterSequence, throughSequence, history = false, reprocess = false
+  } = {}) {
+    afterSequence ??= history || reprocess ? 0 : this.store.getMemoryExtractionProgress(sessionId);
     return this.#extract(sessionId, claimedScope, {
-      afterSequence: reprocess ? 0 : this.store.getMemoryExtractionProgress(sessionId),
-      maxEvents: MAX_WINDOW_EVENTS, reprocess, backfill: false
+      afterSequence, throughSequence, maxEvents: MAX_WINDOW_EVENTS, history, reprocess
     });
   }
 
   async backfillSession(sessionId, claimedScope = {}, { afterSequence = null, maxEvents = MAX_WINDOW_EVENTS } = {}) {
     afterSequence ??= this.store.getMemoryBackfillProgress(sessionId);
-    if (!Number.isSafeInteger(afterSequence) || afterSequence < 0
-      || !Number.isSafeInteger(maxEvents) || maxEvents < 1 || maxEvents > 1000) {
-      throw failure("INVALID_INPUT", "Invalid Memory extraction page.");
-    }
     return this.#extract(sessionId, claimedScope, { afterSequence, maxEvents, reprocess: true, backfill: true });
   }
 
-  async #extract(sessionId, claimedScope, { afterSequence, maxEvents, reprocess, backfill }) {
+  async #extract(sessionId, claimedScope, {
+    afterSequence, throughSequence, maxEvents, history, reprocess, backfill
+  }) {
+    if (!Number.isSafeInteger(afterSequence) || afterSequence < 0
+      || (throughSequence != null && (!Number.isSafeInteger(throughSequence) || throughSequence < afterSequence))
+      || !Number.isSafeInteger(maxEvents) || maxEvents < 1 || maxEvents > 1000) {
+      throw failure("INVALID_INPUT", "Invalid Memory extraction page.");
+    }
     const scope = this.resolveExecutionScope(sessionId, claimedScope);
-    const events = this.store.listSessionEvents(sessionId, afterSequence, maxEvents);
-    if (!events.length) return { memories: [], scannedEvents: 0, nextSequence: afterSequence, hasMore: false };
+    const page = await this.readWindow({ sessionId, afterSequence, throughSequence, limit: maxEvents });
     const conversational = [];
     const seenItems = new Set();
     let totalChars = 0;
-    let endSequence = events.at(-1).sequence;
-    for (const event of events) {
-      const item = conversationItem(this.store, sessionId, event);
+    let endSequence = page.scannedThrough;
+    let hasMore = page.hasMore;
+    for (const event of page.events) {
+      const item = conversationItem(event);
       if (!item) continue;
-      const itemKey = item.itemId ? `${item.role}:${item.itemId}` : null;
-      if (itemKey && seenItems.has(itemKey)) continue;
-      if (conversational.length >= MAX_CONVERSATION_ITEMS
-        || totalChars + item.text.length > MAX_CONVERSATION_CHARS) {
-        endSequence = conversational.at(-1)?.sequence ?? event.sequence;
+      const itemKey = conversationKey(item);
+      if (seenItems.has(itemKey)) continue;
+      if (conversational.length && (conversational.length >= MAX_CONVERSATION_ITEMS
+        || totalChars + item.text.length > MAX_CONVERSATION_CHARS)) {
+        endSequence = event.sequence - 1;
+        hasMore = true;
         break;
       }
       conversational.push(item);
-      if (itemKey) seenItems.add(itemKey);
+      seenItems.add(itemKey);
       totalChars += item.text.length;
     }
-    // Even an empty model result is a meaningful extraction decision; persist it.
-    // A missing or failed model must leave the cursor untouched for retry.
-    if (conversational.length && typeof this.classifyMany !== "function") {
-      throw failure("MEMORY_MODEL_UNAVAILABLE", "A background Memory model is required for extraction.");
+
+    if (!conversational.length && endSequence === afterSequence) {
+      return { memories: [], scannedEvents: 0, nextSequence: endSequence, hasMore };
     }
-    const existing = this.#existing(scope);
-    const raw = conversational.length
-      ? await this.classifyMany(conversational, { scope, existing }) : [];
-    if (!Array.isArray(raw)) throw failure("MEMORY_MODEL_INVALID_OUTPUT", "Memory model output must be an array.");
-    const bySequence = new Map(conversational.map((item) => [item.sequence, item]));
-    const validated = raw.map((item) => validateCandidate(item, bySequence, scope));
-    const memories = this.store.runInTransaction(() => {
-      const created = [];
-      const known = new Set(existing.map((item) => memoryKey(item.owner_type, item.owner_id, item.content)));
-      const seenEventOwners = new Set(existing.filter((item) => item.source_session_id === sessionId
-        && item.source_event_sequence != null).map((item) =>
-        `${item.owner_type}:${item.owner_id}:${item.source_event_sequence}`));
-      for (const candidate of validated) {
-        const key = memoryKey(candidate.owner.ownerType, candidate.owner.ownerId, candidate.content);
-        if (known.has(key) || this.store.findMemoryByContent(
-          candidate.owner.ownerType, candidate.owner.ownerId, candidate.content)) continue;
-        known.add(key);
-        const eventOwnerKey = `${candidate.owner.ownerType}:${candidate.owner.ownerId}:${candidate.event.sequence}`;
-        const sourceEventSequence = seenEventOwners.has(eventOwnerKey)
-          || this.store.getMemoryBySourceEvent({
-            ownerType: candidate.owner.ownerType, ownerId: candidate.owner.ownerId,
-            sourceSessionId: sessionId, sourceEventSequence: candidate.event.sequence
-          }) ? null : candidate.event.sequence;
-        seenEventOwners.add(eventOwnerKey);
-        // Auto activation requires grounded user evidence, the model's explicit
-        // no-conflict judgment, and a stricter threshold for Global scope.
-        const threshold = candidate.owner.ownerType === "global" ? 0.99 : 0.97;
-        const autoApplied = candidate.event.role === "user"
-          && candidate.confidence >= threshold && candidate.conflict === false;
-        const memory = this.store.createMemory({
-          ownerType: candidate.owner.ownerType, ownerId: candidate.owner.ownerId,
-          taskId: candidate.owner.ownerType === "task" ? scope.taskId : null,
-          kind: candidate.kind, content: candidate.content,
-          ...candidate.classification,
-          sourceType: "extracted", sourceSessionId: sessionId,
-          sourceEventSequence,
-          sourceEventSeqs: [candidate.event.sequence],
-          structuredJson: { extraction: {
-            evidence: candidate.evidence, rationale: candidate.rationale,
-            eventId: candidate.event.eventId ?? null, eventSequence: candidate.event.sequence,
-            role: candidate.event.role, scopeRationale: candidate.scopeRationale,
-            modelConfidence: candidate.confidence, conflict: candidate.conflict
-          } },
-          baseConfidence: candidate.confidence, confidence: candidate.confidence,
-          promotionStatus: autoApplied ? "active" : "candidate",
-          trustLevel: autoApplied ? "trusted" : "untrusted",
-          autoApplied, appliedAt: autoApplied ? this.clock() : null
-        });
-        this.store.createMemoryAudit({
-          memoryId: memory.id, action: autoApplied ? "extract_auto_apply" : "extract_candidate",
-          actorType: "system", actorId: sessionId, after: memory,
-          reason: candidate.rationale
-        });
-        created.push(memory);
+    const existing = conversational.length ? await this.#existing(sessionId, scope, conversational) : [];
+    const byId = new Map(existing.map((memory) => [memory.id, memory]));
+    const validated = [];
+    if (conversational.length) {
+      if (typeof this.classifyMany !== "function") {
+        throw failure("MEMORY_MODEL_UNAVAILABLE", "A background Memory model is required for extraction.");
       }
-      if (!reprocess) this.store.setMemoryExtractionProgress(sessionId, endSequence);
-      if (backfill) this.store.setMemoryBackfillProgress(sessionId, endSequence);
-      return created;
+      let context;
+      for (const segments of conversationBatches(conversational, [])) {
+        const primary = segments.filter(item => !item.contextOnly);
+        let batch = primary;
+        let raw = await this.classifyMany(batch, { scope, existing });
+        if (!Array.isArray(raw)) throw failure("MEMORY_MODEL_INVALID_OUTPUT", "Memory model output must be an array.");
+        if (raw.some(item => item.action === "needs_context")) {
+          if (!context) {
+            const first = primary[0].sequence;
+            const last = primary.at(-1).sequence;
+            const [before, after] = await Promise.all([
+              this.#neighbors(sessionId, Math.max(0, first - NEARBY_EVENT_RANGE - 1), first - 1, NEARBY_EVENT_RANGE),
+              this.#neighbors(sessionId, last, Math.min(throughSequence ?? Infinity, last + NEARBY_EVENT_RANGE), NEARBY_EVENT_RANGE)
+            ]);
+            context = [...before.slice(-NEARBY_MESSAGES), ...after.slice(0, NEARBY_MESSAGES)]
+              .filter(item => !seenItems.has(conversationKey(item))).map(item => ({ ...item, start: 0, contextOnly: true }));
+          }
+          batch = [...context, ...segments];
+          raw = await this.classifyMany(batch, { scope, existing });
+          if (!Array.isArray(raw)) throw invalidProposal("Invalid Memory decision set.");
+        }
+        for (const item of raw) {
+          const decision = validateDecision(item, batch, scope, byId);
+          if (decision) validated.push(decision);
+        }
+      }
+    }
+    validated.sort((a, b) => a.event.sequence - b.event.sequence);
+
+    const memories = this.store.runInTransaction(() => {
+      if (!history && !reprocess && !backfill && this.store.getMemoryExtractionProgress(sessionId) > afterSequence) return [];
+      const proofs = this.store.readMemoryEvidence(sessionId, [...new Set(validated.flatMap(decision =>
+        decision.sources.map(source => source.sequence)))]);
+      const changed = [];
+      const known = new Map();
+      for (const memory of existing) {
+        const key = memoryKey(memory.owner_type, memory.owner_id, memory.content);
+        if (!known.has(key) || isSuppressed(memory)) known.set(key, memory.id);
+      }
+      const decisions = new Set();
+      for (const candidate of validated) {
+        const { action, owner, content, target } = candidate;
+        if ([...candidate.evidenceRanges, ...candidate.scopeEvidence].some(range => {
+          const source = proofs.get(range.eventSequence);
+          return !source || source.text.slice(range.start, range.end) !== range.quote;
+        })) continue;
+        const key = memoryKey(owner.ownerType, owner.ownerId, content);
+        const decisionKey = JSON.stringify([action, target?.id, key, candidate.event.sequence,
+          candidate.sources.map((source) => source.sequence)]);
+        if (decisions.has(decisionKey)) continue;
+        decisions.add(decisionKey);
+        const knownId = known.get(key);
+        const cached = knownId ? this.store.getMemory(knownId) : null;
+        const matching = (cached && memoryKey(cached.owner_type, cached.owner_id, cached.content) === key
+          ? cached : null) ?? (content && this.store.findMemoryByContent(owner.ownerType, owner.ownerId, content));
+        const current = target ? this.store.getMemory(target.id) : matching;
+        if (current && isSuppressed(current)) continue;
+        if (action === "link" || (action === "create" && current)) {
+          if (current && (!target || (current.version === target.version && current.content === target.content))) {
+            if (current.promotion_status === "candidate" && current.source_type === "extracted" && candidate.userEvidence) {
+              const applied = this.store.updateMemory(current.id, { promotionStatus: "active", trustLevel: "trusted",
+                autoApplied: true, appliedAt: this.clock(), version: current.version + 1,
+                structuredJson: { ...parse(current.structured_json), extractionRevision: {
+                  ...extractionEvidence(candidate, sessionId), version: current.version + 1 } } });
+              this.store.createMemoryAudit({ memoryId: current.id, action: "extract_auto_apply", actorType: "system",
+                actorId: sessionId, before: current, after: applied, reason: candidate.rationale });
+              changed.push(applied);
+            }
+            this.#linkSources(sessionId, candidate, current.id);
+          }
+          continue;
+        }
+        if (action === "correct" || action === "revoke") {
+          if (!canRevise(current, candidate, sessionId)) continue;
+          if (action === "correct" && matching) {
+            if (matching.id === current.id) this.#linkSources(sessionId, candidate, current.id);
+            continue;
+          }
+          const updated = this.#revise(sessionId, candidate, current);
+          if (action === "correct") known.set(key, updated.id);
+          changed.push(updated);
+          continue;
+        }
+        const memory = this.#create(sessionId, candidate, scope);
+        known.set(key, memory.id);
+        changed.push(memory);
+      }
+      if (endSequence > afterSequence) {
+        if (history) this.store.advanceMemoryExtractionHistory(sessionId, endSequence);
+        else if (backfill) this.store.setMemoryBackfillProgress(sessionId, endSequence);
+        else if (!reprocess) this.store.setMemoryExtractionProgress(sessionId, endSequence);
+      }
+      return changed;
     });
-    return { memories, scannedEvents: events.filter((event) => event.sequence <= endSequence).length,
-      nextSequence: endSequence,
-      hasMore: this.store.listSessionEvents(sessionId, endSequence, 1).length > 0 };
+    return { memories, scannedEvents: endSequence - afterSequence,
+      nextSequence: endSequence, hasMore };
   }
 
-  #existing(scope) {
-    return [scope.taskId && ["task", scope.taskId], scope.workId && ["work", scope.workId],
-      ["global", GLOBAL_OWNER_ID]].filter(Boolean)
-      .flatMap(([type, id]) => this.store.listMemoriesForExtraction(type, id, 100));
+  async #neighbors(sessionId, afterSequence, throughSequence, limit) {
+    if (throughSequence != null && throughSequence <= afterSequence) return [];
+    const page = await this.readWindow({ sessionId, afterSequence, throughSequence, limit });
+    return page.events.map(event => conversationItem(event, MESSAGE_SEGMENT_CHARS)).filter(Boolean);
+  }
+
+  #linkSources(sessionId, candidate, memoryId) {
+    for (const event of candidate.sources) {
+      if (event.itemId) this.store.linkMemorySource({
+        sessionId, itemId: event.itemId, memoryId, eventSequence: event.sequence
+      });
+    }
+  }
+
+  #create(sessionId, candidate, scope) {
+    const { owner, event, confidence } = candidate;
+    const sourceEventSequence = this.store.getMemoryBySourceEvent({
+      ...owner, sourceSessionId: sessionId, sourceEventSequence: event.sequence
+    }) ? null : event.sequence;
+    const memory = this.store.createMemory({
+      ...owner, taskId: owner.ownerType === "task" ? scope.taskId : null,
+      kind: candidate.kind, content: candidate.content, ...candidate.classification,
+      sourceType: "extracted", sourceSessionId: sessionId, sourceEventSequence,
+      sourceEventSeqs: candidate.sources.map((source) => source.sequence),
+      structuredJson: { extraction: extractionEvidence(candidate, sessionId) },
+      baseConfidence: confidence, confidence,
+      promotionStatus: "active", trustLevel: "trusted", autoApplied: true, appliedAt: this.clock()
+    });
+    this.#linkSources(sessionId, candidate, memory.id);
+    this.store.createMemoryAudit({
+      memoryId: memory.id, action: "extract_auto_apply",
+      actorType: "system", actorId: sessionId, after: memory, reason: candidate.rationale
+    });
+    return memory;
+  }
+
+  #revise(sessionId, candidate, current) {
+    const stored = parse(current.structured_json);
+    const version = Number(current.version ?? 1) + 1;
+    const changes = candidate.action === "correct" ? {
+      content: candidate.content, ...candidate.classification
+    } : { revokedAt: this.clock() };
+    const updated = this.store.updateMemory(current.id, {
+      ...changes, version,
+      structuredJson: { ...stored, extractionRevision: { ...extractionEvidence(candidate, sessionId), version } }
+    });
+    this.#linkSources(sessionId, candidate, current.id);
+    this.store.createMemoryAudit({
+      memoryId: current.id, action: candidate.action === "correct" ? "extract_correct" : "extract_revoke",
+      actorType: "system", actorId: sessionId, before: current, after: updated, reason: candidate.rationale
+    });
+    return updated;
+  }
+
+  #existing(sessionId, scope, messages) {
+    const terms = new Set();
+    for (const message of messages) {
+      const text = normalizeMemoryLexicalText(message.text);
+      const words = [...text.matchAll(/[a-z0-9_]{2,}|(?=([\p{Script=Han}]{2}))/gu)].map(match => match[1] ?? match[0]);
+      for (const word of [...words.slice(0, 12), ...words.slice(-12)]) {
+        if (terms.size < 48) terms.add(word);
+      }
+    }
+    return this.readCandidates({ sessionId, workId: scope.workId, taskId: scope.taskId,
+      itemIds: messages.map(message => message.itemId), terms: [...terms] });
   }
 
   resolveExecutionScope(sessionId, claimedScope = {}) {
@@ -220,48 +333,168 @@ export class MemoryExtractor {
   }
 }
 
-function conversationItem(store, sessionId, event) {
-  if (!CONVERSATION_EVENTS.has(event.type) || event.producer === "memory") return null;
-  const payload = parse(event.payload ?? event.payload_json);
-  const itemId = payload.itemReference?.id ?? payload.message?.id;
-  const item = itemId ? store.getSessionItem(sessionId, itemId) : null;
-  const role = event.type === "assistant.message.completed" ? "assistant" : "user";
-  const text = [payload.message?.text, payload.message, payload.text, payload.content, item?.text]
-    .find((value) => typeof value === "string" && value.trim());
-  if (!text) return null;
-  return { eventId: event.eventId ?? null, itemId: itemId ?? null,
-    sequence: event.sequence, role,
-    text: text.trim().slice(0, 3000) };
+function conversationItem(event, maxLength) {
+  const source = event.memorySource;
+  if (!source) return null;
+  return { eventId: event.eventId, itemId: source.itemId, sequence: event.sequence, createdAt: event.createdAt,
+    role: source.role, text: maxLength ? source.text.slice(0, maxLength) : source.text };
 }
 
-function validateCandidate(item, bySequence, scope) {
-  if (!item || typeof item !== "object" || !MEMORY_KINDS.has(item.kind)) {
-    throw failure("MEMORY_MODEL_INVALID_OUTPUT", "Invalid Memory kind.");
+function conversationKey(item) {
+  return item.itemId ? `${item.role}:${item.itemId}` : item.sequence;
+}
+
+function* conversationBatches(messages, context) {
+  const first = messages[0].sequence;
+  const before = context.filter((item) => item.sequence < first);
+  const after = context.filter((item) => item.sequence > first);
+  const segments = [];
+  for (const item of messages) {
+    for (let start = 0; start < item.text.length;) {
+      let end = Math.min(start + MESSAGE_SEGMENT_CHARS, item.text.length);
+      if (end < item.text.length && isLowSurrogate(item.text.charCodeAt(end))) end -= 1;
+      segments.push({ ...item, start, text: item.text.slice(start, end) });
+      if (end === item.text.length) break;
+      start = end - MESSAGE_SEGMENT_OVERLAP;
+      if (isLowSurrogate(item.text.charCodeAt(start))) start -= 1;
+    }
   }
-  const event = bySequence.get(Number(item.eventSequence));
-  const content = String(item.content ?? "").trim();
-  const evidence = String(item.evidence ?? "").trim();
-  const rationale = String(item.rationale ?? "").trim();
-  const scopeRationale = String(item.scopeRationale ?? "").trim();
+  for (let offset = 0; offset < segments.length;) {
+    let end = offset;
+    let chars = 0;
+    while (end < segments.length && chars + segments[end].text.length <= MAX_CONVERSATION_CHARS) {
+      chars += segments[end].text.length;
+      end += 1;
+    }
+    const previous = offset ? segments.slice(Math.max(0, offset - NEARBY_MESSAGES), offset) : before;
+    const following = end < segments.length ? segments.slice(end, end + NEARBY_MESSAGES) : after;
+    yield [
+      ...previous.map((item) => ({ start: 0, ...item, contextOnly: true })),
+      ...segments.slice(offset, end),
+      ...following.map((item) => ({ start: 0, ...item, contextOnly: true }))
+    ];
+    offset = end;
+  }
+}
+
+function isLowSurrogate(code) {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function invalidProposal(message) {
+  return failure("MEMORY_MODEL_INVALID_OUTPUT", message);
+}
+
+function validateDecision(item, batch, scope, byId) {
+  if (!item || typeof item !== "object" || Array.isArray(item)) throw invalidProposal("Invalid Memory decision.");
+  const action = item.action ?? "create";
+  if (action === "skip" || action === "needs_context" || item.conflict === true) return null;
+  if (!["create", "link", "correct", "revoke"].includes(action)) {
+    throw invalidProposal("Invalid Memory action.");
+  }
+  const target = action === "create" ? null : byId.get(item.memoryId);
+  if (action !== "create" && !target) throw invalidProposal("Unknown Memory target.");
+  const eventSequence = Number(item.eventSequence);
+  const evidenceRanges = resolveEvidence(item.evidenceRanges, item.evidence, eventSequence, batch);
+  const scopeRanges = item.scopeEvidence == null ? [] : resolveEvidence(
+    item.scopeEvidence, null, eventSequence, batch);
+  const anchor = evidenceRanges.find(({ segment }) => segment.sequence === eventSequence && !segment.contextOnly);
+  if (!anchor) throw invalidProposal("Memory decision requires evidence from a primary message.");
+  const event = anchor.segment;
+  const kind = item.kind ?? target?.kind;
+  const requestedScope = item.scope ?? target?.owner_type;
+  const owner = ownerForKind(kind, scope, requestedScope);
+  const content = typeof item.content === "string" ? item.content.trim() : "";
+  const rationale = typeof item.rationale === "string" ? item.rationale.trim() : "";
+  const scopeRationale = typeof item.scopeRationale === "string" ? item.scopeRationale.trim() : "";
   const confidence = Number(item.confidence);
-  const owner = ownerForKind(item.kind, scope, item.scope);
-  if (!event || !owner || !content || content.length > 600 || !evidence
-    || !event.text.includes(evidence) || !rationale || !scopeRationale
+  if (!owner || (target && (owner.ownerType !== target.owner_type || owner.ownerId !== target.owner_id
+    || kind !== target.kind)) || !rationale
     || !Number.isFinite(confidence) || confidence < 0 || confidence > 1
     || typeof item.conflict !== "boolean") {
-    throw failure("MEMORY_MODEL_INVALID_OUTPUT", "Memory proposal lacks valid scope, evidence or confidence.");
+    throw invalidProposal("Memory decision lacks valid scope, target or confidence.");
   }
+  const userEvidence = event.role === "user" && (owner.ownerType !== "global" || !scopeRanges.length
+    || scopeRanges.some(({ segment }) => segment.role === "user"));
+  if (!userEvidence && (kind === "preference" || action === "correct" || action === "revoke" ||
+    !evidenceRanges.some(({ segment }) => segment.role === "user"))) return null;
   let classification;
-  try {
-    if (!item.primaryTopic) throw new Error("Missing Memory topic.");
-    classification = validateMemoryClassification({ ...item,
-      ownerType: owner.ownerType, kind: item.kind, userEvidence: event.role === "user" },
-    { extracted: true });
-  } catch {
-    throw failure("MEMORY_MODEL_INVALID_OUTPUT", "Memory proposal has invalid classification.");
+  if (action === "create" || action === "correct") {
+    if (!MEMORY_KINDS.has(kind) || !content || content.length > 600 || !scopeRationale
+      || (item.action != null && !scopeRanges.length)) {
+      throw invalidProposal("Invalid Memory content, kind or scope rationale.");
+    }
+    try {
+      if (!item.primaryTopic) throw new Error("Missing Memory topic.");
+      classification = validateMemoryClassification({ ...item, ownerType: owner.ownerType,
+        kind, userEvidence }, { extracted: true });
+    } catch {
+      throw invalidProposal("Memory proposal has invalid classification.");
+    }
   }
-  return { event, owner, content, evidence, rationale, scopeRationale,
-    kind: item.kind, confidence, conflict: item.conflict, classification };
+  const sources = new Map([[event.sequence, event]]);
+  for (const { segment } of [...evidenceRanges, ...scopeRanges]) sources.set(segment.sequence, segment);
+  return { action, target, event, owner, content, evidence: anchor.range.quote, rationale, scopeRationale,
+    evidenceRanges: evidenceRanges.map(({ range }) => range),
+    scopeEvidence: scopeRanges.map(({ range }) => range), sources: [...sources.values()],
+    kind, confidence, conflict: item.conflict, userEvidence, classification };
+}
+
+function resolveEvidence(ranges, legacyQuote, eventSequence, batch) {
+  if (ranges == null && typeof legacyQuote === "string" && legacyQuote.trim()) {
+    const quote = legacyQuote.trim();
+    const segment = batch.find((item) => !item.contextOnly && item.sequence === eventSequence
+      && item.text.includes(quote));
+    if (segment) {
+      const start = segment.start + segment.text.indexOf(quote);
+      return [{ segment, range: { eventSequence, start, end: start + quote.length, quote } }];
+    }
+  }
+  if (!Array.isArray(ranges) || !ranges.length || ranges.length > 12) {
+    throw invalidProposal("Memory decision requires bounded evidence ranges.");
+  }
+  return ranges.map((range) => {
+    const { eventSequence, start, end, quote } = range ?? {};
+    if (Number.isSafeInteger(eventSequence) && Number.isSafeInteger(start)
+      && Number.isSafeInteger(end) && typeof quote === "string" && quote.trim() && end - start === quote.length) {
+      const matches = (item) => item.sequence === eventSequence && start >= item.start
+        && end <= item.start + item.text.length && quote === item.text.slice(start - item.start, end - item.start);
+      const segment = batch.find((item) => !item.contextOnly && matches(item)) ?? batch.find(matches);
+      if (segment) return { segment, range: { eventSequence, start, end, quote } };
+    }
+    throw invalidProposal("Memory evidence range does not match the visible message.");
+  });
+}
+
+function isSuppressed(memory) {
+  return Boolean(memory.revoked_at) || SUPPRESSED_STATUSES.has(memory.promotion_status);
+}
+
+function canRevise(current, candidate, sessionId) {
+  const { event } = candidate;
+  if (!current || current.version !== candidate.target.version || !candidate.userEvidence || candidate.conflict) return false;
+  const metadata = parse(current.structured_json);
+  const evidence = metadata.extractionRevision ?? metadata.extraction;
+  if (Number(current.version ?? 1) !== (metadata.extractionRevision?.version ?? 1) || !evidence) {
+    return Date.parse(event.createdAt) > Date.parse(current.updated_at);
+  }
+  const sourceSessionId = evidence?.sessionId ?? current.source_session_id;
+  const sourceSequence = evidence?.eventSequence ?? current.source_event_sequence;
+  if (sourceSessionId === sessionId) {
+    return Number.isSafeInteger(sourceSequence) && event.sequence > sourceSequence;
+  }
+  const sourceTime = Date.parse(evidence?.eventCreatedAt ?? "");
+  const eventTime = Date.parse(event.createdAt ?? "");
+  return Number.isFinite(sourceTime) && eventTime > sourceTime;
+}
+
+function extractionEvidence(candidate, sessionId) {
+  const { event } = candidate;
+  return { evidence: candidate.evidence, evidenceRanges: candidate.evidenceRanges,
+    scopeEvidence: candidate.scopeEvidence, rationale: candidate.rationale,
+    sessionId, eventId: event.eventId, eventSequence: event.sequence, eventCreatedAt: event.createdAt,
+    role: event.role, scopeRationale: candidate.scopeRationale,
+    modelConfidence: candidate.confidence, conflict: candidate.conflict };
 }
 
 function memoryKey(ownerType, ownerId, content) {

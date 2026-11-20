@@ -89,6 +89,7 @@ test("user message, Delivery, queue work, domain event, and Outbox commit togeth
     });
 
     assert.equal(created.inserted, true);
+    assert.equal(store.listMemoryExtractionJobs()[0].reason, "message_committed");
     assert.equal(created.delivery.status, "queued");
     assert.equal(created.message.text, "run once");
     assert.equal(created.message.status, "queued");
