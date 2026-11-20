@@ -329,7 +329,10 @@ export class SessionMailboxService {
             if (!this.canRetarget(message)) return dispatchBlocked("SHADOW_HANDOFF_PENDING", "waiting");
             this.retargetUnstarted(message.message_id, route.sessionId, {});
           }
-        } catch (error) { return dispatchBlocked(error.code ?? "MAILBOX_ROUTE_UNAVAILABLE", "waiting"); }
+        } catch (error) {
+          if (error.code === "SIBLING_SESSION_DIRECT_MESSAGE_UNAVAILABLE") return dispatchBlocked(error.code, "rejected", error.message);
+          return dispatchBlocked(error.code ?? "MAILBOX_ROUTE_UNAVAILABLE", "waiting");
+        }
       }
     }
     this.reconcileCoordination?.(operation);
