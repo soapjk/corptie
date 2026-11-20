@@ -73,6 +73,7 @@ export class SessionChannelService {
     }
 
     const requestId = optionalText(input.requestId) ?? `channel_request:${this.idFactory()}`;
+    if (recipient) this.assertDirectRoute(source.logicalSessionId, recipient.logicalSessionId);
     const timestamp = this.clock();
     const request = {
       body,
@@ -126,22 +127,43 @@ export class SessionChannelService {
       sourceSessionId:sourceLogical.logicalSessionId,recipientSessionId:recipientLogical.logicalSessionId};
   }
 
+  taskLineage(taskId, workId) {
+    const ancestors = new Set();
+    let current = this.store.getTask(taskId);
+    while (current && current.work_id === workId && !ancestors.has(current.id)) {
+      ancestors.add(current.id);
+      if (!current.parent_task_id) return { rootId: current.id, ancestors };
+      current = this.store.getTask(current.parent_task_id);
+    }
+    return null;
+  }
+
+  assertDirectRoute(sourceId, recipientId) {
+    const from = this.#resourceContext(sourceId), to = this.#resourceContext(recipientId);
+    if (!from.taskId || !to.taskId || from.taskId === to.taskId || from.workId !== to.workId) return;
+    const first = this.taskLineage(from.taskId, from.workId);
+    const second = this.taskLineage(to.taskId, to.workId);
+    if (first && first.rootId === second?.rootId &&
+        !first.ancestors.has(to.taskId) && !second.ancestors.has(from.taskId)) {
+      throw channelError("SIBLING_SESSION_DIRECT_MESSAGE_UNAVAILABLE",
+        "同一任务树的执行子会话不能互发消息。本次未投递。通过验证清单登记失败或提交修复，宿主将待办交给负责会话。", 409);
+    }
+  }
+
   resolveTaskFamilyAuthorization(sourceId, recipientId) {
     const source=this.#requireActiveLogicalSession(sourceId,"sourceSessionId");
     const recipient=this.#requireActiveLogicalSession(recipientId,"recipientSessionId");
     const a=this.#resourceContext(source.logicalSessionId),b=this.#resourceContext(recipient.logicalSessionId);
     if(!a.taskId || !b.taskId || !a.workId || a.workId!==b.workId) return null;
-    const root=id=>{
-      let task=this.store.getTask(id);const seen=new Set();
-      while(task) {
-        if(task.work_id!==a.workId || task.archived || task.deletion_status || seen.has(task.id)) return null;
-        seen.add(task.id);if(!task.parent_task_id) return task.id;
-        task=this.store.getTask(task.parent_task_id);
-      }
-      return null;
-    };
-    const first=this.store.getTask(a.taskId),second=this.store.getTask(b.taskId),rootId=root(a.taskId);
-    if(!rootId || rootId!==root(b.taskId) || first?.current_session_id!==source.legacySessionId
+    const sourceLine=this.taskLineage(a.taskId,a.workId), recipientLine=this.taskLineage(b.taskId,b.workId);
+    if(!sourceLine || !recipientLine || sourceLine.rootId!==recipientLine.rootId ||
+       (!sourceLine.ancestors.has(b.taskId) && !recipientLine.ancestors.has(a.taskId))) return null;
+    for (const id of new Set([...sourceLine.ancestors, ...recipientLine.ancestors])) {
+      const task=this.store.getTask(id);
+      if(task.archived || task.deletion_status) return null;
+    }
+    const first=this.store.getTask(a.taskId),second=this.store.getTask(b.taskId),rootId=sourceLine.rootId;
+    if(first?.current_session_id!==source.legacySessionId
       || second?.current_session_id!==recipient.legacySessionId) return null;
     const [x,y]=canonicalPair(source.logicalSessionId,recipient.logicalSessionId);
     if(this.store.selectOne("SELECT 1 FROM session_collaboration_channels WHERE session_a_id=? AND session_b_id=? AND status='revoked'",[x,y])) return null;
@@ -166,6 +188,7 @@ export class SessionChannelService {
     // Retry-driven repair only. Never replay historical/rejected requests or
     // resolve a missing recipient by choosing another Task's current Session.
     if (request.status !== "pending" || !request.requestedRecipientSessionId) return null;
+    this.assertDirectRoute(request.requestingSessionId, request.requestedRecipientSessionId);
     const evidence = this.resolveAutomaticAuthorization(request.requestingSessionId, request.requestedRecipientSessionId);
     if (!evidence) return null;
     const confirmed = this.confirmRequest(request.requestId, {}, evidence);
@@ -208,6 +231,7 @@ export class SessionChannelService {
       const source = this.#requireActiveLogicalSession(request.requestingSessionId, "requestingSessionId");
       const recipientId = target.recipientSessionId ?? request.requestedRecipientSessionId;
       const recipient = this.#requireActiveLogicalSession(recipientId, "recipientSessionId");
+      this.assertDirectRoute(source.logicalSessionId, recipient.logicalSessionId);
       if (evidence?.type === "parent_child_policy") {
         const current = this.resolveParentChildAuthorization(source.logicalSessionId, recipient.logicalSessionId)
           ?? this.resolveTaskFamilyAuthorization(source.logicalSessionId, recipient.logicalSessionId);
@@ -384,6 +408,7 @@ export class SessionChannelService {
         idempotentReplay: true
       };
     }
+    this.assertDirectRoute(sender.logicalSessionId, peerSessionId(channel, sender.logicalSessionId));
     const timestamp = this.clock();
     let message;
     this.store.runInTransaction(() => {
@@ -621,6 +646,7 @@ export class SessionChannelService {
     if (envelope.channel.status !== "active") {
       throw channelError("CHANNEL_NOT_ACTIVE", `Channel ${envelope.channel.channelId} is ${envelope.channel.status}.`, 409);
     }
+    this.assertDirectRoute(envelope.message.senderSessionId, envelope.message.recipientSessionId);
     const delegatedRecipient = this.resolveDelegatedRecipient?.(envelope);
     const logical = this.#requireActiveLogicalSession(delegatedRecipient ?? envelope.message.recipientSessionId, "recipientSessionId");
     return {

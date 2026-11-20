@@ -15,6 +15,7 @@ public struct TaskExecutionChecklist: View {
     @State private var showsAll = false
     @State private var editor: Editor?
     @State private var pendingRemoval: ConversationExecutionPlan.Step?
+    @State private var verificationItemID: String?
     @State private var busy = false
     @State private var error: String?
 
@@ -52,7 +53,7 @@ public struct TaskExecutionChecklist: View {
         return (chrome + max(20, preview), chrome + max(20, full))
     }
     private static func itemHeight(_ item: ConversationExecutionPlan.Step) -> CGFloat {
-        (item.reason?.isEmpty == false ? 34 : 20) + (item.assignment == nil ? 0 : 14)
+        (item.verification != nil || item.reason?.isEmpty == false ? 34 : 20) + (item.assignment == nil ? 0 : 14)
     }
     private var isCompact: Bool { compactSummary != nil }
     private var isClosed: Bool { plan.closed == true }
@@ -186,7 +187,9 @@ public struct TaskExecutionChecklist: View {
                     .foregroundStyle(item.status == "completed" ? Color.green : item.status == "blocked" ? .orange : .secondary)
                     .frame(width: 16, height: 20).contentShape(Rectangle())
             }
-            .disabled(!canEdit || isClosed).accessibilityLabel(item.status == "completed" ? "撤销完成：\(item.text)" : "标记完成：\(item.text)")
+            .disabled(!canEdit || isClosed || item.verification != nil)
+            .accessibilityHidden(item.verification != nil)
+            .accessibilityLabel(item.status == "completed" ? "撤销完成：\(item.text)" : "标记完成：\(item.text)")
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(item.ordinal + 1). \(item.text)")
                     .font(.system(size: 12)).lineLimit(1)
@@ -201,7 +204,35 @@ public struct TaskExecutionChecklist: View {
                     .disabled(assignment.taskId == nil || assignment.sessionId == nil || openAssignment == nil)
                     .help(assignment.reason ?? assignment.title ?? "子任务")
                 }
-                if let reason = item.reason, !reason.isEmpty {
+                if let verification = item.verification {
+                    Button {
+                        verificationItemID = item.stepId
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(LocalizedStringKey(verification.statusTitle), bundle: .module)
+                            Image(systemName: "chevron.forward")
+                        }
+                        .font(.caption2)
+                    }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: Binding(
+                        get: { verificationItemID == item.stepId },
+                        set: { if !$0 && verificationItemID == item.stepId { verificationItemID = nil } }
+                    )) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(item.text).font(.headline)
+                                Text(LocalizedStringKey(verification.statusTitle), bundle: .module)
+                                if let title = verification.developerTitle { Text(title).font(.subheadline) }
+                                if let candidate = verification.candidateLabel { Text(candidate).font(.caption.monospaced()) }
+                                if let evidence = verification.evidence { Text(evidence).textSelection(.enabled) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                        }
+                        .frame(idealWidth: 300, idealHeight: 150)
+                    }
+                } else if let reason = item.reason, !reason.isEmpty {
                     Text(reason).font(.system(size: 10)).foregroundStyle(.orange).lineLimit(1)
                 }
             }

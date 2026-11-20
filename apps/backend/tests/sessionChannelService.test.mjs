@@ -218,7 +218,18 @@ test("unrelated, sibling, stale and cross-Work endpoints do not inherit parent-c
     providerThreadId: "provider:sibling", providerSessionId: "provider:sibling", providerId: "another-provider",
     boundCwd: f.directory, sessionName: "Sibling" });
   f.store.db.run("UPDATE tasks SET current_session_id='provider:sibling' WHERE id='task:sibling'");
-  assert.equal(f.service.requestChannel({ ...f.input, recipientSessionId: "session:sibling", idempotencyKey: "siblings" }).status, "sent");
+  const siblings = { ...f.input, recipientSessionId: "session:sibling", idempotencyKey: "siblings" };
+  const siblingError = { code: "SIBLING_SESSION_DIRECT_MESSAGE_UNAVAILABLE" };
+  assert.throws(() => f.service.requestChannel(siblings), siblingError);
+  // Cover Channels opened before the two Tasks became siblings.
+  f.store.db.run("UPDATE tasks SET parent_task_id=NULL WHERE id='task:sibling'");
+  const pending = f.service.requestChannel(siblings);
+  const previous = f.service.confirmRequest(pending.requestId);
+  f.store.db.run("UPDATE tasks SET parent_task_id='task:a' WHERE id='task:sibling'");
+  assert.throws(() => f.service.sendMessage({ channelId: previous.channelId, senderSessionId: "session:sibling",
+    body: "reply", inReplyToMessageId: previous.firstMessageId, idempotencyKey: "old-channel-reply" }), siblingError);
+  const delivery = f.store.selectOne("SELECT delivery_id FROM session_collaboration_deliveries WHERE message_id=?", [previous.firstMessageId]);
+  assert.throws(() => f.service.resolveDeliveryRoute(delivery.delivery_id), siblingError);
   f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id='task:a'");
   assert.equal(f.service.requestChannel(f.input).status, "pending");
   f.store.db.run("UPDATE tasks SET current_session_id='provider:a' WHERE id='task:a'");
