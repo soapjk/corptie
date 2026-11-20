@@ -39,8 +39,8 @@ final class SessionTimelineSyncController {
                 ? -1
                 : SessionTimelineRepository.shared.timelineRevision(for: $0)
         },
-        synchronize: { [weak self] session, revision in
-            await self?.synchronizeStoredTimeline(for: session, localRevision: revision) ?? false
+        synchronize: { [weak self] session, revision, probe in
+            await self?.readTimelinePage(for: session, localRevision: revision, foregroundProbe: probe)
         }
     )
 
@@ -65,6 +65,10 @@ final class SessionTimelineSyncController {
         self.storeDetail = storeDetail
         self.reportSelectedLoadError = reportSelectedLoadError
         self.clearSelectedLoadError = clearSelectedLoadError
+    }
+
+    func probeVisibleSession(_ session: TaskSession) {
+        activeTimelineSyncEngine.schedule(session, desiredRevision: session.timelineRevision ?? 0, foregroundProbe: true)
     }
 
     func foregroundDidChange() async {
@@ -141,11 +145,25 @@ final class SessionTimelineSyncController {
         localRevision: Int,
         forceSnapshot: Bool = false
     ) async -> Bool {
-        guard sessionRouteIsCurrent(session) else { return false }
-        if !forceSnapshot,
-           localRevision > 0,
-           let currentDetail = SessionTimelineRepository.shared.detail(for: session.id),
-           let envelope = await fetchTimelineChanges(for: session, after: localRevision) {
+        await readTimelinePage(for: session, localRevision: localRevision, forceSnapshot: forceSnapshot) != nil
+    }
+
+    /// Returns the server head, which can be ahead of the last change in this page.
+    private func readTimelinePage(
+        for session: TaskSession,
+        localRevision: Int,
+        forceSnapshot: Bool = false,
+        foregroundProbe: Bool = false
+    ) async -> Int? {
+        guard !Task.isCancelled, sessionRouteIsCurrent(session) else { return nil }
+        let cursorBehind = foregroundProbe && SessionMessageCursorReconciliation.requiresSnapshot(
+            serverSequence: currentSession(session.id)?.lastAgentMessageSequence,
+            cachedSequence: SessionTimelineRepository.shared.detail(for: session.id)?.lastAgentMessageSequence
+        )
+        if !forceSnapshot, !cursorBehind,
+           localRevision >= 0,
+           let currentDetail = SessionTimelineRepository.shared.detail(for: session.id) {
+            guard let envelope = await fetchTimelineChanges(for: session, after: localRevision) else { return nil }
             let mergeResult = await timelineDeltaProcessor.merge(
                 envelope,
                 into: currentDetail,
@@ -153,13 +171,13 @@ final class SessionTimelineSyncController {
             )
             switch mergeResult {
             case .applied(let detail, let revision):
-                guard sessionRouteIsCurrent(session) else { return false }
+                guard !Task.isCancelled, sessionRouteIsCurrent(session) else { return nil }
                 let reconciledDetail = mergePending(detail)
                 SessionTimelineRepository.shared.state(for: session.id).discardRetainedContext(
                     for: (envelope.changes ?? []).filter { $0.operation == "delete" }.map(\.itemId))
                 storeDetail(reconciledDetail, session.id, revision)
                 ChatPerformanceTrace.timelineStage("published", sessionID: session.id, revision: revision)
-                return true
+                return envelope.currentRevision
             case .duplicate:
                 // The delta described no applicable change, but the server may
                 // already be ahead. Fall through to the stored snapshot in that
@@ -168,12 +186,13 @@ final class SessionTimelineSyncController {
                 if !SessionTimelineDuplicateRecovery.requiresSnapshot(
                     serverRevision: envelope.currentRevision,
                     localRevision: localRevision
-                ) { return true }
+                ) { return envelope.currentRevision }
                 break
             case .requiresSnapshot:
                 break
             }
         }
+        guard !Task.isCancelled, sessionRouteIsCurrent(session) else { return nil }
         let snapshot: (detail: CodexThreadDetail, timelineRevision: Int)
         switch await fetchStoredDetail(for: session) {
         case .success(let loaded):
@@ -187,9 +206,9 @@ final class SessionTimelineSyncController {
                     error.localizedDescription
                 ))
             }
-            return false
+            return nil
         }
-        guard sessionRouteIsCurrent(session) else { return false }
+        guard !Task.isCancelled, sessionRouteIsCurrent(session) else { return nil }
         // A snapshot is only a tail window. Keep earlier pages the user has
         // already loaded instead of replacing the whole resident Timeline.
         let reconciledDetail = mergePending(
@@ -203,7 +222,7 @@ final class SessionTimelineSyncController {
         if selectedSession?.id == session.id {
             clearSelectedLoadError()
         }
-        return true
+        return snapshot.timelineRevision
     }
 
     private func sessionRouteIsCurrent(_ requested: TaskSession) -> Bool {

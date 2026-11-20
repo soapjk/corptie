@@ -144,6 +144,20 @@ import CorptieConversation
         await settle()
     }
 
+    func testVisiblePageCatchesUpBeforeAnotherNetworkOrPublisherTurn() {
+        let (inputs, _, _, timeline) = makeInputs()
+        defer { inputs.retire() }
+        timeline.apply(detail(1), timelineRevision: 249)
+        inputs.resume()
+        let oldItems = inputs.detail?.items
+        timeline.apply(detail(6), timelineRevision: 563)
+        XCTAssertEqual(inputs.detail?.items, oldItems)
+        inputs.reconcileVisibleTimeline()
+        XCTAssertEqual(inputs.detail?.items, timeline.presentationDetail?.items)
+        XCTAssertNotEqual(inputs.detail?.items, oldItems)
+        XCTAssertEqual(inputs.detailPresentationRevision, timeline.presentationRevision)
+    }
+
     func testInactiveViewPublisherDoesNotSubscribeUpstream() {
         let subject = PassthroughSubject<Int, Never>()
         var connections = 0

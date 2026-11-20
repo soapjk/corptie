@@ -75,6 +75,7 @@ struct SessionConversationSurface: View {
     @State private var cachedSourcePenultimateItemId: String?
     @State private var cachedSourceTailItem: CodexThreadItem?
     @State private var cachedDisplayEntries: [ChatDisplayEntry] = []
+    @State private var visibleTimelineCheck: UInt64 = 0
     @State private var cachedRowsRevision: UInt64 = 0
     @State private var dismissedDeliveryNoticeIDs: Set<String> = []
     @State private var updatingDisclosureRow = false
@@ -388,6 +389,10 @@ struct SessionConversationSurface: View {
             restoreCachedProjectionDisplayCacheIfNeeded()
             if let detail = displayedDetail { updateCachedDisplayEntries(for: detail) }
             restoreMissingHistoryAnchorIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sessionTimelineBecameVisible).whilePresented(acceptsPresentationUpdates)) { event in
+            guard event.object as? String == sessionId else { return }
+            reconcileVisibleTimeline()
         }
         .onChange(of: replyIdentity) { _, _ in
             guard acceptsPresentationUpdates, cachedSessionId == sessionId else { return }
@@ -818,6 +823,10 @@ struct SessionConversationSurface: View {
                 sessionID: sessionId,
                 rows: rows,
                 scrollToBottomRevision: appKitScrollToBottomRevision,
+                projectionSource: cachedDetailSourceSignature,
+                visibleCheck: searchRowID == nil && requestedRestorationAnchorRowID == nil
+                    && cachedSessionId == sessionId && cachedDetailSourceSignature == appKitDetailRevision
+                    ? visibleTimelineCheck : nil,
                 contentRevision: searchRowID == nil && cachedSessionId == sessionId && cachedAppKitRows.count == displayEntries.count ? cachedRowsRevision : nil,
                 renderInputs: renderInputs,
                 baseDirectory: displayedDetail?.cwd,
@@ -1381,6 +1390,13 @@ struct SessionConversationSurface: View {
             return items.contains { $0.turnId == turnID }
         }
         return false
+    }
+
+    private func reconcileVisibleTimeline() {
+        guard acceptsPresentationUpdates else { return }
+        renderInputs?.reconcileVisibleTimeline()
+        if let detail = displayedDetail { updateCachedDisplayEntries(for: detail) }
+        visibleTimelineCheck &+= 1
     }
 
     private func updateCachedDisplayEntries(for detail: CodexThreadDetail) {

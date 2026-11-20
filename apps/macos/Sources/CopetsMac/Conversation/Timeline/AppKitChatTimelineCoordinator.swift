@@ -177,6 +177,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         deferReloadUntilRowsArrive: Bool = false
     ) {
         guard representedSessionID != sessionID else { return }
+        lastVisibleCheck = nil
         let trace = SessionSwitchTrace.shared.start(.sessionRebind, sessionID: sessionID)
         defer { SessionSwitchTrace.shared.finish(trace) }
         publishPositionImmediately()
@@ -819,11 +820,24 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         return result
     }
 
-    func apply(rows nextRows: [AppKitChatTimelineRow], contentRevision: UInt64? = nil, animated: Bool = false) {
+    private var appliedProjectionSource: String?
+    private var lastVisibleCheck: UInt64?
+
+    func reconcileVisibleViewport(check: UInt64?) {
+        guard let check, check != lastVisibleCheck, presentationActive else { return }
+        lastVisibleCheck = check
+        guard followsLatest, !isProcessingUserScrollEvent, pendingRestorePosition == nil,
+              !rows.isEmpty, !isViewportNearBottom() else { return }
+        scrollToBottom()
+    }
+
+    func apply(rows nextRows: [AppKitChatTimelineRow], contentRevision: UInt64? = nil,
+               projectionSource: String? = nil, animated: Bool = false) {
         if let contentRevision, lastAppliedContentRevision == contentRevision,
-           lastAppliedContentSessionID == representedSessionID { return }
+           lastAppliedContentSessionID == representedSessionID, appliedProjectionSource == projectionSource { return }
         withoutRowGeometryAnimation {
             applyRows(nextRows, contentRevision: contentRevision)
+            appliedProjectionSource = projectionSource
         }
     }
 

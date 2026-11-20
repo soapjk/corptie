@@ -8,6 +8,7 @@ extension BackendClient {
 
     func applicationDidBecomeActive() {
         guard let selectedSession else { return }
+        reconcileVisibleConversation(selectedSession)
         startProjectStatusFallbackRefresh(for: selectedSession, refreshImmediately: true)
     }
 
