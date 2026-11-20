@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { createdAtFromOrNow } from "../utils/timestamps.mjs";
 
 // One transaction commits the user message projection, event, outbox and work.
@@ -66,7 +67,7 @@ export function createUserMessageDelivery(store, {
         status: "queued",
         createdAt
       });
-      store.appendSessionEvent({
+      const event = store.appendSessionEvent({
         eventId: `user-message:${messageId}`,
         sessionId,
         type: "SessionUserMessageCreated",
@@ -90,6 +91,9 @@ export function createUserMessageDelivery(store, {
         payload: { deliveryId, messageId, sessionId },
         createdAt
       });
+      if (isDirectUserMessageSource(source.type) && !source.taskId && !source.automationId && !source.scheduledTaskId) {
+        store.enqueueCommittedMemoryMessage(sessionId, event.sequence);
+      }
     }
     const work = store.enqueueAgentTaskWithResult({
       taskId: messageId,

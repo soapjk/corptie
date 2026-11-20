@@ -75,11 +75,58 @@ final class ReplyActionIconButton: NSButton {
     }
 }
 
+final class MessageSourceBrainButton: NSButton {
+    private var markers: [AppKitChatTimelineRow.MessageMemoryBadge] = []
+    private var performAction: ((AppKitChatTimelineRow.Action) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        target = self
+        action = #selector(openSource)
+        title = ""
+        isBordered = false
+        imagePosition = .imageOnly
+        image = NSImage(systemSymbolName: "brain.head.profile", accessibilityDescription: nil)
+        symbolConfiguration = .init(pointSize: 12, weight: .regular)
+        contentTintColor = .controlAccentColor
+        identifier = .init("chat.timeline.memory-marker")
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(_ markers: [AppKitChatTimelineRow.MessageMemoryBadge], action: @escaping (AppKitChatTimelineRow.Action) -> Void) {
+        self.markers = markers
+        performAction = markers.isEmpty ? nil : action
+        isHidden = markers.isEmpty
+        let label = L10nFormat("Related memories: %@", String(markers.reduce(0) { $0 + $1.count }))
+        toolTip = label
+        setAccessibilityLabel(label)
+    }
+
+    @objc private func openSource() {
+        guard let first = markers.first else { return }
+        if markers.count == 1 { performAction?(first.action); return }
+        let menu = NSMenu()
+        for (index, marker) in markers.enumerated() {
+            let item = NSMenuItem(title: L10nFormat("Source message %@ · %@", String(index + 1), marker.action.label),
+                                  action: #selector(openMenuSource(_:)), keyEquivalent: "")
+            item.tag = index
+            item.target = self
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: .init(x: 0, y: bounds.height), in: self)
+    }
+
+    @objc private func openMenuSource(_ item: NSMenuItem) {
+        if markers.indices.contains(item.tag) { performAction?(markers[item.tag].action) }
+    }
+}
+
 /// Fixed native controls shared by both timeline renderers; no hover observation.
 final class ReplyActionBar: NSStackView {
     private let copyButton = ReplyActionIconButton()
     private let timeButton = NSButton()
     private let branchButton = ReplyActionIconButton()
+    private var memoryButton: MessageSourceBrainButton?
     private var copyMessage: () -> Void = {}
     private var branch: () -> Void = {}
     private var timestamp = ""
@@ -129,7 +176,7 @@ final class ReplyActionBar: NSStackView {
         let timestampWidth = ceil((row.contextTimestamp as NSString).size(withAttributes: [
             .font: NSFont.systemFont(ofSize: 10.5)
         ]).width) + 8
-        return 56 + (row.contextTimestamp.isEmpty ? 0 : timestampWidth)
+        return 56 + (row.contextTimestamp.isEmpty ? 0 : timestampWidth) + (row.memoryMarkers.isEmpty ? 0 : 28)
     }
 
     func configure(_ row: AppKitChatTimelineRow, copy: @escaping () -> Void, fork: @escaping () -> Void) {
@@ -146,6 +193,19 @@ final class ReplyActionBar: NSStackView {
         branchButton.toolTip = row.forkUnavailableReason ?? L10n("Create Branch")
         for button in [copyButton, timeButton, branchButton] { button.setAccessibilityLabel(button.toolTip) }
     }
+    func configureMemories(_ row: AppKitChatTimelineRow, action: @escaping (AppKitChatTimelineRow.Action) -> Void) {
+        let markers = row.nativeStyle == .agent && row.showsReplyActions ? row.memoryMarkers : []
+        guard !markers.isEmpty || memoryButton != nil else { return }
+        let button = memoryButton ?? MessageSourceBrainButton(frame: .zero)
+        if memoryButton == nil {
+            insertArrangedSubview(button, at: 2)
+            button.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            memoryButton = button
+        }
+        button.configure(markers, action: action)
+    }
+
     @objc private func copyReply() { copyMessage() }
     @objc private func copyTimestamp() {
         NSPasteboard.general.clearContents()
@@ -160,6 +220,7 @@ private struct ReplyActions: NSViewRepresentable {
     let performAction: (AppKitChatTimelineRow.Action) -> Void
     func makeNSView(context: Context) -> ReplyActionBar { ReplyActionBar(frame: .zero) }
     func updateNSView(_ view: ReplyActionBar, context: Context) {
+        view.configureMemories(row, action: performAction)
         view.configure(row, copy: copy, fork: {
             guard let itemID = row.forkItemID else { return }
             performAction(.init(id: "fork:" + itemID, label: L10n("Create Branch"),
@@ -293,6 +354,7 @@ struct MacSharedMessageTextCard: View {
                         followsReplyProcess: row.followsReplyProcess,
                         cardWidth: layout.cardWidth, text: layout.attributedText, blocks: layout.richBlocks,
                         imageLayout: layout.imageLayout, images: row.images, actions: row.actions,
+                        memoryMarkers: row.showsReplyActions && row.nativeStyle == .agent ? [] : row.memoryMarkers,
                         source: row.scheduledMessageSource,
                         canCopy: row.copyText.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) },
                         forkItemID: row.forkItemID, scrollsUserContent: layout.scrollsUserContent,
@@ -334,6 +396,7 @@ private struct MacOrdinaryMessageCardRegion: View {
     let imageLayout: MessageImageGalleryLayout.Layout
     let images: [ChatTimelineImage]
     let actions: [AppKitChatTimelineRow.Action]
+    let memoryMarkers: [AppKitChatTimelineRow.MessageMemoryBadge]
     let source: String?
     let canCopy: Bool
     let forkItemID: String?
@@ -347,13 +410,22 @@ private struct MacOrdinaryMessageCardRegion: View {
     let onImageGeometryChanged: () -> Void
 
     var body: some View {
+        if style == .user && !memoryMarkers.isEmpty {
+            contentCard.overlay(alignment: .topTrailing) {
+                memoryMarkerControl.padding(.trailing, MessageCardMetrics.contentInset).padding(.top, 4)
+            }
+        } else { contentCard }
+    }
+
+    private var contentCard: some View {
         MessageTextCard(messageID: messageID, role: style == .user ? .user : (isCommentary ? .commentary : .agent),
             timestamp: "", showsActions: false,
             actionsAlwaysVisible: false, cardWidth: cardWidth,
             cardHeight: nil,
             status: presentedMessageStatus, rendersStatusGlow: false,
             surfaceRole: surfaceRole, scrollsContent: scrollsUserContent,
-            contentTopInset: followsReplyProcess ? AppKitChatTimelineRow.processProseTopInset : MessageCardMetrics.contentInset, copy: copy) {
+            contentTopInset: (followsReplyProcess ? AppKitChatTimelineRow.processProseTopInset : MessageCardMetrics.contentInset)
+                + (style == .user && !memoryMarkers.isEmpty ? AppKitChatTimelineRow.memoryMarkerInset : 0), copy: copy) {
             VStack(alignment: .leading, spacing: 0) {
                 if let source = source {
                     Label(source, systemImage: "clock").font(.system(size: 10, weight: .medium))
@@ -387,6 +459,9 @@ private struct MacOrdinaryMessageCardRegion: View {
                     .frame(width: cardWidth - 20, height: 30, alignment: .leading)
                     .padding(.top, 4)
                 }
+                if style != .user && !memoryMarkers.isEmpty {
+                    memoryMarkerControl
+                }
             }
             .background {
                 if style == .user {
@@ -407,6 +482,38 @@ private struct MacOrdinaryMessageCardRegion: View {
             Button(L10n("Select Text"), action: selectText)
         }
     }
+
+    @ViewBuilder private var memoryMarkerControl: some View {
+        if let marker = memoryMarkers.first {
+            let count = memoryMarkers.reduce(0) { $0 + $1.count }
+            let label = L10nFormat("Related memories: %@", String(count))
+            Group {
+                if memoryMarkers.count == 1 {
+                    Button { performAction(marker.action) } label: {
+                        Image(systemName: "brain.head.profile")
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Menu {
+                        ForEach(Array(memoryMarkers.enumerated()), id: \.element.itemID) { index, item in
+                            Button(L10nFormat("Source message %@ · %@", String(index + 1), item.action.label)) {
+                                performAction(item.action)
+                            }
+                        }
+                    } label: { Image(systemName: "brain.head.profile") }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Color.accentColor)
+            .frame(height: AppKitChatTimelineRow.memoryMarkerInset)
+            .help(label)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier("chat.timeline.memory-marker")
+        }
+    }
+
 }
 
 private struct MacMessageAttachmentStrip: View {
@@ -866,6 +973,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         guard self.row?.id == row.id, self.row?.sessionID == row.sessionID,
               self.row?.contentRevision == row.contentRevision, self.row?.replyIdentity == row.replyIdentity,
               self.row?.followsReplyProcess == row.followsReplyProcess,
+              self.row?.memoryMarkers == row.memoryMarkers,
               representedImageGeometries == row.imageGeometries else { return .needsContent }
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
         let sameStyle = measuredLayout?.typography == typography

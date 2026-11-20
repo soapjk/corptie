@@ -13,7 +13,7 @@ import { migrateTaskCoordination } from "./taskCoordinationMigrations.mjs";
 import { migrateTaskCreationState } from "./taskCreationStateMigrations.mjs";
 import { migrateCollaborationProtocol } from "./collaborationProtocolMigrations.mjs";
 import { migrateSessionEventStorage } from "./sessionEventEvolutionMigrations.mjs";
-import { ensureMemoryFoundationTables, quarantineLegacyExtractionNoise,
+import { ensureMemoryFoundationTables, migrateMemoryMessageSources, quarantineLegacyExtractionNoise,
   quarantinePreModelExtractionCandidates, migrateLegacyMemoryTopics } from "./memoryFoundationMigrations.mjs";
 import { ensureCollaborationDirectoryTables } from "./collaborationDirectoryMigrations.mjs";
 import { ensureHubFoundationTables } from "./hubFoundationMigrations.mjs";
@@ -317,6 +317,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     migrateChildTaskDelivery({ db, selectOne, runDataMigrationOnce });
     migrateTaskCoordination({ db, ensureColumn });
     migrateDispatchReadIndexes(db);
+    migrateMemoryMessageSources({ db, ensureColumn, runDataMigrationOnce });
     migrateAgentClaimReceipts(db);
     db.run("CREATE INDEX IF NOT EXISTS idx_child_discard_approvals ON session_items(status,created_at DESC,session_id,id) WHERE type='choice' AND id GLOB 'child-discard:*'");
 

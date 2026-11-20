@@ -1,10 +1,9 @@
 import { taskExecutionPatch } from "./taskAcceptance.mjs";
 
 // Projects execution status only; Task completion stays behind acceptance and
-// explicit completion commands. Owns per-Session memory extraction ordering.
-export function createTaskSessionProjection({ store, memoryExtractor, memoryScheduler = null, memoryTopicService = null,
+// explicit completion commands. Message commits own memory extraction.
+export function createTaskSessionProjection({ store, memoryScheduler = null, memoryTopicService = null,
   emitEvent, sessionWithLogicalWorkspace }) {
-  const taskMemoryExtractions = new Map();
 
   // Session 生命周期只投影到 Task.execution_status。Task.lifecycle_state
   // 必须由独立验收评估产生，绝不能从一次 turn/session 落定推断。
@@ -15,7 +14,6 @@ export function createTaskSessionProjection({ store, memoryExtractor, memorySche
     // binding may project lifecycle state back onto the Task.
     if (task && task.current_session_id !== session.id) return task;
     if (extractMemory) {
-      scheduleTaskMemoryExtraction(session, task);
       // Starts on a later event-loop turn, outside the terminal projection.
       void memoryTopicService?.flushPending(session.id).catch(() => {});
     }
@@ -33,33 +31,6 @@ export function createTaskSessionProjection({ store, memoryExtractor, memorySche
     const updated = store.getTask(task.id);
     emitEvent("TaskChanged", { action: "execution-status-updated", entity: updated });
     return updated;
-  }
-
-  function scheduleTaskMemoryExtraction(session, task) {
-    if (session.sessionKind && !["worker", "workChat", "assistantChat"].includes(session.sessionKind)) return;
-    if (memoryScheduler) {
-      Promise.resolve(memoryScheduler.requestForTurn(session.id)).catch(error => {
-        console.error(`[task-memory] window scheduling failed code=${error?.code ?? "UNKNOWN"}`);
-      });
-      return;
-    }
-    const previous = taskMemoryExtractions.get(session.id) ?? Promise.resolve();
-    const operation = previous.catch(() => {}).then(() => memoryExtractor.extractFromSession(session.id)).then((memories) => {
-      if (memories.length === 0 || !task) return;
-      const updated = store.updateTask(task.id, {});
-      emitEvent("TaskChanged", {
-        action: "memory-updated",
-        entity: updated,
-        memoryIds: memories.map((memory) => memory.id)
-      });
-    }).catch((error) => {
-      console.error(`[task-memory] extraction failed for ${task?.id ?? session.id}: ${error?.message ?? error}`);
-    }).finally(() => {
-      if (taskMemoryExtractions.get(session.id) === operation) {
-        taskMemoryExtractions.delete(session.id);
-      }
-    });
-    taskMemoryExtractions.set(session.id, operation);
   }
 
   function settleTaskForWorkspaceContinuation(transitionId) {
@@ -90,6 +61,6 @@ export function createTaskSessionProjection({ store, memoryExtractor, memorySche
   return {
     settleEntityTaskFromSession, settleTaskForWorkspaceContinuation, reconcileEntityTasksAtStartup,
     // Queued extraction is durable and must not block runtime migration/shutdown.
-    get pendingMemoryCount() { return memoryScheduler ? Number(memoryScheduler.running) : taskMemoryExtractions.size; }
+    get pendingMemoryCount() { return Number(memoryScheduler?.running === true); }
   };
 }

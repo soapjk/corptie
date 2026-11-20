@@ -45,18 +45,37 @@ final class ComposerCreationTransition {
                   view.window === root.window, let image = self.overlays.first else { return }
             root.layoutSubtreeIfNeeded()
             let target = view.convert(view.bounds, to: root)
-            guard target.width > 0, target.height > 0 else { self.cancel(); return }
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.23
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                image.animator().frame = target
-                for decoration in self.overlays.dropFirst() { decoration.animator().alphaValue = 0 }
-            } completionHandler: { [weak self] in
+            guard target.width > 0, target.height > 0, let layer = image.layer else { self.cancel(); return }
+            let initialSize = image.frame.size
+            let movement = CABasicAnimation(keyPath: "position")
+            movement.fromValue = layer.position
+            let scale = CABasicAnimation(keyPath: "transform")
+            scale.fromValue = CATransform3DMakeScale(initialSize.width / target.width,
+                                                     initialSize.height / target.height, 1)
+            scale.toValue = CATransform3DIdentity
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            CATransaction.setAnimationDuration(0.23)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+            CATransaction.setCompletionBlock { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, self.generation == token else { return }
                     self.cancel()
                 }
             }
+            image.frame = target
+            movement.toValue = layer.position
+            layer.add(movement, forKey: "position")
+            layer.add(scale, forKey: "transform")
+            for decoration in self.overlays.dropFirst() {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 1
+                fade.toValue = 0
+                decoration.alphaValue = 0
+                decoration.layer?.add(fade, forKey: "opacity")
+            }
+            CATransaction.commit()
         }
     }
 

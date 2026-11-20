@@ -1,15 +1,16 @@
 // One durable, coalescing queue for extraction across all Tasks and Sessions.
 export class MemoryExtractionScheduler {
-  constructor({ store, extractor, onMemories = () => {}, clock = () => Date.now(),
+  constructor({ store, extractor, clock = () => Date.now(),
     retryBaseMs = 60_000 } = {}) {
     if (!store || !extractor) throw new TypeError("MemoryExtractionScheduler requires store and extractor.");
-    Object.assign(this, { store, extractor, onMemories, clock, retryBaseMs });
+    Object.assign(this, { store, extractor, clock, retryBaseMs });
     this.running = false;
     this.closed = false;
     this.timer = null;
     this.wakeAt = null;
     this.activeDrain = null;
-    this.pendingWindows = new Map();
+    this.backfillAfter = 0;
+    this.legacyRetryAt = 0;
   }
 
   request(sessionId, reason = "session_end", { delayMs = 0 } = {}) {
@@ -20,29 +21,14 @@ export class MemoryExtractionScheduler {
     this.#wake(boundedDelay);
   }
 
-  requestForTurn(sessionId) {
-    if (this.closed) return Promise.resolve();
-    if (this.pendingWindows.has(sessionId)) return this.pendingWindows.get(sessionId);
-    const operation = this.#requestForTurn(sessionId);
-    this.pendingWindows.set(sessionId, operation);
-    operation.finally(() => {
-      if (this.pendingWindows.get(sessionId) === operation) this.pendingWindows.delete(sessionId);
-    }).catch(() => {});
-    return operation;
+  wakeForCommittedMessage() {
+    this.#wake();
   }
 
-  async #requestForTurn(sessionId) {
-    const stats = this.store.getBackgroundReadPool
-      ? await this.store.getBackgroundReadPool().readMemoryExtractionWindow({ sessionId })
-      : this.store.memoryExtractionWindowStats(sessionId);
-    if (this.closed) return;
-    const intervalMs = stats.lastExtractedAt
-      ? Math.max(0, this.clock() - Date.parse(stats.lastExtractedAt)) : Infinity;
-    if (stats.userMessages >= 50 && intervalMs >= 2 * 60 * 60 * 1000) {
-      this.request(sessionId, "long_session_window");
-    } else {
-      this.request(sessionId, "idle_window", { delayMs: 2 * 60 * 60 * 1000 });
-    }
+  onModelChanged() {
+    this.legacyRetryAt = 0;
+    this.store.resumeBlockedMemoryExtractionJobs();
+    this.#wake();
   }
 
   start() {
@@ -54,7 +40,7 @@ export class MemoryExtractionScheduler {
     this.closed = true;
     clearTimeout(this.timer);
     this.wakeAt = null;
-    await Promise.allSettled([this.activeDrain, ...this.pendingWindows.values()]);
+    await this.activeDrain?.catch(() => {});
   }
 
   get pendingCount() {
@@ -84,7 +70,6 @@ export class MemoryExtractionScheduler {
   async #drain() {
     if (this.closed || this.running) return;
     this.running = true;
-    let legacyRetryDelay = null;
     let legacyPageProcessed = false;
     let processedJobs = 0;
     try {
@@ -96,21 +81,21 @@ export class MemoryExtractionScheduler {
         if (!job) break;
         processedJobs += 1;
         try {
-          const result = await this.extractor.extractPageFromSession(job.session_id);
+          const history = job.reason === "history" && job.history_after_sequence != null;
+          const result = await this.extractor.extractPageFromSession(job.session_id, {}, history ? {
+            history: true, afterSequence: job.history_after_sequence, throughSequence: job.history_through_sequence
+          } : {});
           this.store.finishMemoryExtractionJob(job.session_id, {
-            hasMore: result.hasMore, expectedUpdatedAt: job.updated_at });
-          if (result.memories.length) this.onMemories(job.session_id, result.memories);
+            hasMore: result.hasMore, processedThrough: history ? this.store.getMemoryExtractionProgress(job.session_id) : result.nextSequence,
+            expectedUpdatedAt: job.updated_at });
+
         } catch (error) {
-          const terminalState = error.code === "BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED"
+          const terminalState = ["BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED", "BACKGROUND_AGENT_UNAVAILABLE", "BACKGROUND_EXECUTION_DISABLED"].includes(error.code)
             ? "blocked"
             : ["SESSION_NOT_FOUND", "MEMORY_SESSION_KIND_UNSUPPORTED", "INVALID_TASK_SESSION",
               "WORK_NOT_FOUND"].includes(error.code) ? "skipped" : null;
           const attempts = Number(job.attempts ?? 0) + 1;
-          const day = now.slice(0, 10);
-          const tomorrow = new Date(`${day}T00:00:00.000Z`).getTime() + 86_400_000;
-          const delay = error.code === "MEMORY_DAILY_CALL_BUDGET"
-            ? Math.max(60_000, tomorrow - this.clock())
-            : Math.min(3_600_000, this.retryBaseMs * 2 ** Math.min(attempts - 1, 6));
+          const delay = Math.min(3_600_000, this.retryBaseMs * 2 ** Math.min(attempts - 1, 6));
           this.store.finishMemoryExtractionJob(job.session_id, {
             error: String(error.code ?? error.message ?? error).slice(0, 500),
             retryAt: terminalState ? null : new Date(this.clock() + delay).toISOString(),
@@ -119,12 +104,18 @@ export class MemoryExtractionScheduler {
           });
         }
       }
-      if (!this.closed && typeof this.extractor.classifyLegacyMany === "function") {
+      if (!this.closed && this.backfillAfter != null && this.store.backfillMemorySourcePage) {
+        this.backfillAfter = this.store.runInTransaction(() => this.store.backfillMemorySourcePage(this.backfillAfter));
+      }
+      const nextJob = this.store.nextMemoryExtractionJob(new Date(this.clock() + 2000).toISOString());
+      if (!this.closed && this.clock() >= this.legacyRetryAt && nextJob?.reason !== "message_committed"
+        && typeof this.extractor.classifyLegacyMany === "function") {
         try {
           legacyPageProcessed = await this.extractor.classifyLegacyPage();
+          this.legacyRetryAt = 0;
         } catch (error) {
           console.warn(`[memory-classification] legacy page postponed: ${error?.code ?? error?.message ?? error}`);
-          legacyRetryDelay = 60 * 60 * 1000;
+          this.legacyRetryAt = this.clock() + 60 * 60 * 1000;
         }
       }
     } finally {
@@ -132,8 +123,8 @@ export class MemoryExtractionScheduler {
       if (!this.closed) {
         const next = this.store.nextMemoryExtractionWakeAt();
         if (next) this.#wake(Math.max(0, Date.parse(next) - this.clock()));
-        if (legacyRetryDelay !== null) this.#wake(legacyRetryDelay);
-        else if (legacyPageProcessed) this.#wake(0);
+        if (this.legacyRetryAt > this.clock()) this.#wake(this.legacyRetryAt - this.clock());
+        else if (legacyPageProcessed || (this.backfillAfter != null && this.store.backfillMemorySourcePage)) this.#wake(0);
       }
     }
   }

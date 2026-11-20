@@ -89,17 +89,19 @@ export class MemoryRecallService {
   applicablePreferences(scope = {}, profile = {}) {
     const contexts = new Set(profile.contexts ?? []);
     const selected = this.#visible(scope).filter((memory) =>
-      memory.owner_type === "global" && memory.kind === "preference"
+      ["global", "work", "task"].includes(memory.owner_type) && memory.kind === "preference"
       && memory.delivery_mode === "applicable_preference" && isRecallableMemory(memory)
       && safeArray(memory.applies_to_json).some((context) => context === "all" || contexts.has(context)));
     if (!selected.length) return null;
-    selected.sort((left, right) => String(left.created_at).localeCompare(String(right.created_at))
+    const precedence = { global: 0, work: 1, task: 2 };
+    selected.sort((left, right) => precedence[left.owner_type] - precedence[right.owner_type]
+      || String(left.created_at).localeCompare(String(right.created_at))
       || left.id.localeCompare(right.id));
     return this.#record({
       sessionId: scope.sessionId,
-      phase: "global_preference",
+      phase: "applicable_preference",
       mode: "always_on",
-      reason: "applicable_global_preference",
+      reason: "applicable_preference",
       candidates: selected,
       selected,
       scope,

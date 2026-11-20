@@ -1,7 +1,7 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
 export function handleFoundationModelUpdateHttpRequest({
   request, response, url, backendStoreReady, store, foundationModelSettings,
-  agentProviderRegistry, backgroundAgentService, taskSummaryService, readJson, sendJson
+  agentProviderRegistry, backgroundAgentService, taskSummaryService, memoryExtractionScheduler, readJson, sendJson
 }) {
   if (request.method === "PUT" && url.pathname === "/settings/foundation-model") {
     if (!backendStoreReady || store.migrationInProgress) {
@@ -14,6 +14,7 @@ export function handleFoundationModelUpdateHttpRequest({
       backgroundAgentService.cancelCapabilityOperations();
       for (const taskID of taskSummaryService.running.keys()) taskSummaryService.request(taskID);
       taskSummaryService.onProviderChanged();
+      memoryExtractionScheduler?.onModelChanged();
       sendJson(response, 200, value);
     }).catch((error) => {
       logError("model-settings.update", error, { stage: "update" });

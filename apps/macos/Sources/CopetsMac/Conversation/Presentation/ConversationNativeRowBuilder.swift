@@ -60,6 +60,7 @@ struct ConversationNativeRowBuilder {
             let rows = entry.mediaItems.map { nativeAppKitRow(.init(kind: .message($0)), expandedTurnIds: expandedTurnIds) }
             var row = rows[0]
             row.images = rows.flatMap(\.images)
+            row.memorySourceItemIDs = rows.flatMap(\.memorySourceItemIDs)
             row.contentRevision = rows.reduce(0) { $0 &+ $1.contentRevision }
             return row
         }
@@ -331,6 +332,11 @@ struct ConversationNativeRowBuilder {
         }
         row.forkUnavailableReason = forkUnavailableReason(for: entry)
         if case .message(let item) = entry.kind {
+            if item.coordinationEvent == nil, item.coordinationProgress == nil,
+               item.withdrawnMessage == nil, !item.id.isEmpty, !isCollaboration, scheduledTrigger == nil,
+               item.type == "userMessage" || item.type == "agentMessage" {
+                row.memorySourceItemIDs = [item.id]
+            }
             row.showsReplyActions = item.coordinationEvent == nil && item.type == "agentMessage" && item.presentationRole == "final_answer"
                 && item.messageOrigin != "scheduled_task"
                 && ["complete", "completed", "interrupted", "cancelled", "canceled", "failed"].contains(item.turnStatus)

@@ -1,14 +1,17 @@
+import { readMemoryMessageWindow, readExtractionCandidates } from "../dispatchReadQueries.mjs";
+import { activeMemoryIdsForSourceSql, memoryMessageEventPredicate, resolveMemoryMessageRows, readMessageMemoryMarkers, readProvenMemorySources } from "../memoryMessageSources.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 
 // Task/Session readers enforce existing association rules on the same Store snapshot.
 // Transactions and connection ownership stay with the caller.
 export class MemorySkillRepository {
-  constructor({ getDatabase, selectAll, selectOne, scheduleSave, getTask, getSession }) {
+  constructor({ getDatabase, selectAll, selectOne, scheduleSave, getTask, getSession, afterCommit }) {
     this.getDatabase = getDatabase;
     this.selectAll = selectAll;
     this.selectOne = selectOne;
     this.scheduleSave = scheduleSave;
+    this.afterCommit = afterCommit;
     this.getTask = getTask;
     this.getSession = getSession;
   }
@@ -82,6 +85,56 @@ export class MemorySkillRepository {
     );
   }
 
+  setMemorySourcesChangedListener(listener) {
+    this.sourcesChanged = listener;
+  }
+
+  notifySourceRows(rows) {
+    if (this.sourcesChanged && rows.length) this.afterCommit(() => this.sourcesChanged?.(rows));
+  }
+
+  linkMemorySource({ sessionId, itemId, memoryId, eventSequence }) {
+    this.db.run(`INSERT OR IGNORE INTO memory_message_sources(session_id,item_id,memory_id,event_sequence)
+      SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM session_items WHERE session_id = ? AND id = ?)`,
+    [sessionId, itemId, memoryId, eventSequence, sessionId, itemId]);
+    const inserted = this.db.getRowsModified() > 0;
+    if (inserted) this.notifySourceRows([{ sessionId, itemId }]);
+    return inserted;
+  }
+
+  listSourceItemsForMemories(memoryIds) {
+    return this.selectAll(`SELECT DISTINCT session_id AS sessionId, item_id AS itemId FROM memory_message_sources
+      WHERE memory_id IN (SELECT value FROM json_each(?))`, [JSON.stringify(memoryIds)]);
+  }
+
+  copyMemorySources(sourceIds, memoryId) {
+    this.db.run(`INSERT OR IGNORE INTO memory_message_sources(session_id,item_id,memory_id,event_sequence)
+      SELECT session_id,item_id,?,MIN(event_sequence) FROM memory_message_sources
+      WHERE memory_id IN (SELECT value FROM json_each(?)) GROUP BY session_id,item_id`, [memoryId, JSON.stringify(sourceIds)]);
+    this.notifySourceRows(this.listSourceItemsForMemories([memoryId]));
+  }
+
+  listActiveMemoryMarkers(sessionId, itemIds) {
+    return readMessageMemoryMarkers(this.db, { sessionId, itemIds });
+  }
+
+  backfillMemorySourcePage(afterRow = 0) {
+    const key = "verified-message-sources-v1";
+    if (this.selectOne("SELECT 1 FROM memory_extraction_metadata WHERE key = ?", [key])) return null;
+    const rows = this.selectAll(`SELECT rowid AS cursor, id, source_session_id, source_type, source_event_sequence, source_event_seqs_json, structured_json
+      FROM memories WHERE rowid > ? AND source_type = 'extracted' AND source_session_id IS NOT NULL
+      ORDER BY rowid LIMIT 40`, [afterRow]);
+    for (const memory of rows) {
+      for (const event of readProvenMemorySources(this.db, memory)) {
+        this.linkMemorySource({ sessionId: event.sessionId, itemId: event.memorySource.itemId,
+          memoryId: memory.id, eventSequence: event.sequence });
+      }
+    }
+    if (rows.length === 40) return rows.at(-1).cursor;
+    this.db.run("INSERT OR IGNORE INTO memory_extraction_metadata(key) VALUES (?)", [key]);
+    return null;
+  }
+
   getSessionMemoryTopics(sessionId) {
     const row = this.selectOne("SELECT * FROM session_memory_topics WHERE session_id = ?", [sessionId]);
     return row ? { profile: safeJsonValue(row.profile_json, {}), messageSequence: row.message_sequence } : null;
@@ -102,7 +155,32 @@ export class MemorySkillRepository {
 
   findMemoryByContent(ownerType, ownerId, content) {
     return this.selectOne(`SELECT * FROM memories WHERE owner_type = ? AND owner_id = ?
-      AND LOWER(TRIM(content)) = LOWER(TRIM(?)) LIMIT 1`, [ownerType, ownerId, content]);
+      AND LOWER(TRIM(content)) = LOWER(TRIM(?))
+      ORDER BY CASE WHEN revoked_at IS NOT NULL OR promotion_status IN ('archived','rejected','rolled_back','superseded') THEN 0
+        WHEN promotion_status = 'active' THEN 1 ELSE 2 END, updated_at DESC, id LIMIT 1`, [ownerType, ownerId, content]);
+  }
+
+  enqueueCommittedMemoryMessage(sessionId, sequence) {
+    const previous = Number.isSafeInteger(sequence) && this.selectOne(
+      "SELECT reason,history_through_sequence FROM memory_extraction_jobs WHERE session_id = ?", [sessionId]);
+    const firstLive = Number.isSafeInteger(sequence) && !previous?.history_through_sequence
+      && previous?.reason !== "message_committed" && previous?.reason !== "history";
+    const after = firstLive ? this.getMemoryExtractionProgress(sessionId) : 0;
+    this.enqueueMemoryExtraction(sessionId, "message_committed", new Date(Date.now() + 2000).toISOString());
+    if (firstLive && sequence - 1 > after && this.selectOne(`SELECT 1 FROM session_events
+        WHERE session_id = ? AND sequence > ? AND sequence < ? AND ${memoryMessageEventPredicate} LIMIT 1`,
+        [sessionId, after, sequence])) {
+      this.db.run(`UPDATE memory_extraction_jobs SET history_after_sequence = ?, history_through_sequence = ?
+        WHERE session_id = ?`, [after, sequence - 1, sessionId]);
+      this.setMemoryExtractionProgress(sessionId, sequence - 1);
+    }
+  }
+
+  advanceMemoryExtractionHistory(sessionId, sequence) {
+    this.db.run(`UPDATE memory_extraction_jobs SET
+      history_after_sequence = CASE WHEN ? < history_through_sequence THEN MAX(history_after_sequence, ?) END,
+      history_through_sequence = CASE WHEN ? < history_through_sequence THEN history_through_sequence END
+      WHERE session_id = ? AND history_after_sequence IS NOT NULL`, [sequence, sequence, sequence, sessionId]);
   }
 
   enqueueMemoryExtraction(sessionId, reason = "session_end", retryAt = null) {
@@ -112,12 +190,16 @@ export class MemorySkillRepository {
       SELECT ?, ?, 'queued', 0, ?, ?, ?
       WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ? AND deleted_at IS NULL)
       ON CONFLICT(session_id) DO UPDATE SET
-        reason = excluded.reason,
+        reason = CASE WHEN excluded.reason = 'message_committed' THEN excluded.reason
+          WHEN memory_extraction_jobs.state IN ('queued','running') THEN memory_extraction_jobs.reason ELSE excluded.reason END,
         state = CASE WHEN memory_extraction_jobs.state IN ('running', 'blocked', 'skipped')
           THEN memory_extraction_jobs.state ELSE 'queued' END,
         retry_at = CASE WHEN memory_extraction_jobs.state IN ('blocked', 'skipped')
           THEN memory_extraction_jobs.retry_at
+          WHEN memory_extraction_jobs.state = 'queued' AND memory_extraction_jobs.last_error IS NULL
+            THEN MIN(memory_extraction_jobs.retry_at, excluded.retry_at)
           WHEN memory_extraction_jobs.state = 'queued' AND memory_extraction_jobs.last_error IS NOT NULL
+            AND memory_extraction_jobs.last_error <> 'MEMORY_DAILY_CALL_BUDGET'
             AND memory_extraction_jobs.retry_at > excluded.retry_at
           THEN memory_extraction_jobs.retry_at ELSE excluded.retry_at END,
         updated_at = CASE WHEN memory_extraction_jobs.state IN ('blocked', 'skipped')
@@ -129,7 +211,7 @@ export class MemorySkillRepository {
   nextMemoryExtractionJob(now = createdAtFromOrNow()) {
     return this.selectOne(`SELECT * FROM memory_extraction_jobs
       WHERE state IN ('queued', 'running') AND (retry_at IS NULL OR retry_at <= ?)
-      ORDER BY created_at ASC LIMIT 1`, [now]);
+      ORDER BY CASE WHEN reason = 'message_committed' THEN 0 ELSE 1 END, created_at, session_id LIMIT 1`, [now]);
   }
 
   nextMemoryExtractionWakeAt() {
@@ -144,20 +226,27 @@ export class MemorySkillRepository {
 
   resumeBlockedMemoryExtractionJobs() {
     const now = createdAtFromOrNow();
-    this.db.run(`UPDATE memory_extraction_jobs SET state = 'queued', retry_at = ?, updated_at = ?
-      WHERE state = 'blocked' AND last_error = 'BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED'
+    this.db.run(`UPDATE memory_extraction_jobs SET state = 'queued', retry_at = ?, updated_at = ?, last_error = NULL
+      WHERE ((state = 'blocked' AND last_error IN ('BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED',
+        'BACKGROUND_EXECUTION_DISABLED', 'BACKGROUND_AGENT_UNAVAILABLE'))
+        OR (state = 'queued' AND last_error = 'MEMORY_DAILY_CALL_BUDGET'))
         AND EXISTS (SELECT 1 FROM sessions WHERE id = session_id AND deleted_at IS NULL)`, [now, now]);
     this.scheduleSave();
   }
 
-  finishMemoryExtractionJob(sessionId, { error = null, retryAt = null, hasMore = false,
+  finishMemoryExtractionJob(sessionId, { error = null, retryAt = null, hasMore = false, processedThrough = null,
     terminalState = null, expectedUpdatedAt = null } = {}) {
     const now = createdAtFromOrNow();
+    const moreLive = processedThrough != null && Boolean(this.selectOne(`SELECT 1 FROM session_events
+      WHERE session_id = ? AND sequence > ? AND ${memoryMessageEventPredicate} LIMIT 1`, [sessionId, processedThrough]));
+    const live = !error && (hasMore || moreLive);
     this.db.run(`UPDATE memory_extraction_jobs SET
-      state = ?, attempts = attempts + 1, retry_at = ?, last_error = ?, updated_at = ?,
-      created_at = CASE WHEN ? THEN ? ELSE created_at END
+      state = CASE WHEN ? IS NOT NULL THEN ? WHEN ? OR history_after_sequence IS NOT NULL THEN 'queued' ELSE 'done' END,
+      reason = CASE WHEN ? OR ? IS NOT NULL OR history_after_sequence IS NULL THEN reason ELSE 'history' END,
+      attempts = CASE WHEN ? IS NOT NULL THEN attempts + 1 ELSE 0 END, retry_at = ?, last_error = ?, updated_at = ?,
+      created_at = CASE WHEN ? OR history_after_sequence IS NOT NULL THEN ? ELSE created_at END
       WHERE session_id = ? AND (? IS NULL OR updated_at = ?)`,
-    [terminalState ?? (error || hasMore ? "queued" : "done"), retryAt, error, now,
+    [error, terminalState ?? "queued", live ? 1 : 0, live ? 1 : 0, error, error, retryAt, error, now,
       hasMore ? 1 : 0, now, sessionId, expectedUpdatedAt, expectedUpdatedAt]);
     this.scheduleSave();
   }
@@ -165,21 +254,6 @@ export class MemorySkillRepository {
   listMemoryExtractionJobs(limit = 100) {
     return this.selectAll(`SELECT * FROM memory_extraction_jobs
       ORDER BY updated_at DESC LIMIT ?`, [Math.max(1, Math.min(500, Number(limit) || 100))]);
-  }
-
-  claimMemoryExtractionDailyCall(day, limit) {
-    const existing = this.selectOne(`SELECT calls FROM memory_extraction_daily_budget WHERE day = ?`, [day]);
-    if (Number(existing?.calls ?? 0) >= limit) return false;
-    this.db.run(`INSERT INTO memory_extraction_daily_budget (day, calls) VALUES (?, 1)
-      ON CONFLICT(day) DO UPDATE SET calls = calls + 1`, [day]);
-    this.scheduleSave();
-    return true;
-  }
-
-  refundMemoryExtractionDailyCall(day) {
-    this.db.run(`UPDATE memory_extraction_daily_budget SET calls = calls - 1
-      WHERE day = ? AND calls > 0`, [day]);
-    this.scheduleSave();
   }
 
   getMemoryBySourceEvent({ ownerType, ownerId, sourceSessionId, sourceEventSequence }) {
@@ -196,15 +270,17 @@ export class MemorySkillRepository {
     )?.last_event_sequence ?? 0);
   }
 
-  memoryExtractionWindowStats(sessionId) {
-    const row = this.selectOne(`SELECT
-      (SELECT COUNT(*) FROM session_events AS events
-       WHERE events.session_id = ? AND events.sequence > COALESCE(progress.last_event_sequence, 0)
-         AND events.type IN ('SessionUserMessageCreated', 'user.message.accepted')) AS user_messages,
-      progress.updated_at AS last_extracted_at
-      FROM (SELECT 1) AS singleton
-      LEFT JOIN memory_extraction_progress AS progress ON progress.session_id = ?`, [sessionId, sessionId]);
-    return { userMessages: Number(row?.user_messages ?? 0), lastExtractedAt: row?.last_extracted_at ?? null };
+  readMemoryEvidence(sessionId, sequences) {
+    if (!sequences.length) return new Map();
+    const rows = this.selectAll(`SELECT * FROM session_events WHERE session_id = ? AND sequence IN (SELECT value FROM json_each(?))`,
+      [sessionId, JSON.stringify(sequences)]);
+    return new Map(resolveMemoryMessageRows(this.db, rows).map(event => [event.sequence, event.memorySource]));
+  }
+
+  readExtractionCandidates(input) { return readExtractionCandidates(this.db, input); }
+
+  readMemoryMessageWindow(input) {
+    return readMemoryMessageWindow(this.db, input);
   }
 
   setMemoryExtractionProgress(sessionId, sequence) {
@@ -334,6 +410,10 @@ export class MemorySkillRepository {
     const hasCursor = typeof cursor?.updatedAt === "string" && typeof cursor?.id === "string";
     const clauses = [];
     const params = [];
+    if (options.sourceSessionId && options.sourceItemId) {
+      clauses.push(`id IN (${activeMemoryIdsForSourceSql()})`);
+      params.push(options.sourceSessionId, options.sourceItemId, createdAtFromOrNow());
+    }
     if (ownerType && ownerId) {
       clauses.push("owner_type = ?", "owner_id = ?");
       params.push(ownerType, ownerId);
@@ -422,11 +502,17 @@ export class MemorySkillRepository {
       this.db.run("DELETE FROM memory_embeddings WHERE memory_id = ?", [id]);
     }
     this.scheduleSave();
+    if (this.sourcesChanged && Object.keys(patch).some(key =>
+      !["usageCount", "lastAccessedAt", "recencyScore"].includes(key))) {
+      this.notifySourceRows(this.listSourceItemsForMemories([id]));
+    }
     return this.getMemory(id);
   }
 
   deleteMemory(id) {
+    const sources = this.sourcesChanged ? this.listSourceItemsForMemories([id]) : [];
     this.db.run(`DELETE FROM memories WHERE id = ?`, [id]);
+    this.notifySourceRows(sources);
     this.scheduleSave();
   }
 

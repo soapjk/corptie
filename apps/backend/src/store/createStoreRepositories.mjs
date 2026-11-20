@@ -283,6 +283,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       scheduleSave: bound.scheduleSave
     });
     const memorySkillRepository = new MemorySkillRepository({
+      afterCommit: callback => ports.afterCommit(callback),
       getDatabase: () => getDatabase(),
       selectAll: bound.selectAll,
       selectOne: bound.selectOne,

@@ -2130,8 +2130,9 @@ test("POST /memories/extract 从 Session 提炼记忆（主路径）", async () 
       workId: "o1", taskId: "wi1", agentId: "a1"
     });
     services.store.appendSessionEvent({ eventId: "e1", sessionId: "s1", type: "tool_call", payload: { text: "git commit 流程" } });
+    services.store.upsertTimelineItemProjection("s1", { id: "input", type: "userMessage", text: "以后提交前先运行测试" });
     services.store.appendSessionEvent({ eventId: "e2", sessionId: "s1", type: "SessionUserMessageCreated",
-      payload: { message: { text: "以后提交前先运行测试" } } });
+      source: { type: "desktop" }, producer: "user", payload: { message: { id: "input", text: "以后提交前先运行测试" } } });
     services.memoryExtractor.classifyMany = async (events) => events.map((event) => ({
       eventSequence: event.sequence, evidence: event.text, content: event.text,
       kind: "preference", scope: "task", scopeRationale: "Task preference",
@@ -2150,14 +2151,23 @@ test("POST /memories/extract 从 Session 提炼记忆（主路径）", async () 
     assert.equal(extract.body.memories[0].owner_type, "task");
     assert.equal(extract.body.memories[0].owner_id, "wi1");
 
+    const linked = await callApi({ method: "GET", pathname: "/memories",
+      search: "?sourceSessionId=s1&sourceItemId=input", ...services });
+    assert.equal(linked.statusCode, 200);
+    assert.deepEqual(linked.body.memories.map(m => m.id), [extract.body.memories[0].id]);
+    const missing = await callApi({ method: "GET", pathname: "/memories",
+      search: "?sourceSessionId=s1&sourceItemId=absent", ...services });
+    assert.equal(missing.statusCode, 404);
+    const incomplete = await callApi({ method: "GET", pathname: "/memories", search: "?sourceItemId=input", ...services });
+    assert.equal(incomplete.statusCode, 400);
     const backfill = await callApi({
       method: "POST", pathname: "/memories/backfill",
       body: { sessionId: "s1", maxEvents: 1 }, ...services
     });
     assert.equal(backfill.statusCode, 200);
-    assert.equal(backfill.body.scannedEvents, 1);
-    assert.equal(backfill.body.nextSequence, 1);
-    assert.equal(backfill.body.hasMore, true);
+    assert.equal(backfill.body.scannedEvents, 2);
+    assert.equal(backfill.body.nextSequence, 2);
+    assert.equal(backfill.body.hasMore, false);
     assert.equal(backfill.body.createdCount, 0);
     const backfillNext = await callApi({
       method: "POST", pathname: "/memories/backfill",

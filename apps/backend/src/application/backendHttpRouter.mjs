@@ -11,7 +11,7 @@ export function routeBackendHttpRequest(request, response, ports) {
   const {
     clientDeviceGateway, sendJson, developmentPreview, clientCapabilities, backendStoreReady,
     executionChecklistService, verificationBudgetService, store, sessionMailbox, detailActionService, detailWritesAllowed = false, taskCollaborationEdges, foundationModelSettings, rejectDevelopmentPreviewWrite, handleFoundationModelUpdateHttpRequest,
-    agentProviderRegistry, backgroundAgentService, taskSummaryService, readJson, rejectUnavailableStoreRequest,
+    agentProviderRegistry, backgroundAgentService, taskSummaryService, memoryExtractionScheduler, readJson, rejectUnavailableStoreRequest,
     dataRootMigrationCoordinator, handleSceneHttpRequest, sceneService, handleBackendRestartHttpRequest, shutdown,
     handlePlatformConfirmationHttpRequest, platformConfirmationService, errorStatus, handleSessionToolHttpRequest, collaborationCore,
     toolHostService, handleCollaborationRoutes, handleArtifactHttpRequest, artifactService,
@@ -75,7 +75,7 @@ export function routeBackendHttpRequest(request, response, ports) {
 
   if (handleFoundationModelUpdateHttpRequest({
     request, response, url, backendStoreReady, store, foundationModelSettings,
-    agentProviderRegistry, backgroundAgentService, taskSummaryService, readJson, sendJson
+    agentProviderRegistry, backgroundAgentService, taskSummaryService, memoryExtractionScheduler, readJson, sendJson
   })) return;
   if (rejectUnavailableStoreRequest({
     request, response, url, backendStoreReady, store, dataRootMigrationCoordinator, sendJson

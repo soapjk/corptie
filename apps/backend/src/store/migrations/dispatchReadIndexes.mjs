@@ -1,3 +1,5 @@
+import { memoryMessageEventPredicate } from "../memoryMessageSources.mjs";
+
 // Executed by the migration worker before runtime readiness, never lazily on a
 // user message. Additive indexes preserve compatibility with the prior runtime.
 export function migrateDispatchReadIndexes(db) {
@@ -5,9 +7,10 @@ export function migrateDispatchReadIndexes(db) {
     ON session_mailbox_messages(sequence,operation_id,recipient_session_id)
     WHERE disposition='pending' AND operation_id IS NOT NULL
       AND (manual_requested=1 OR intent IN ('action_required','response_required','notification'));
-    CREATE INDEX IF NOT EXISTS idx_session_events_memory_window
+    DROP INDEX IF EXISTS idx_session_events_memory_window;
+    CREATE INDEX IF NOT EXISTS idx_session_events_memory_messages
       ON session_events(session_id,sequence)
-      WHERE type IN ('SessionUserMessageCreated','user.message.accepted');
+      WHERE ${memoryMessageEventPredicate};
     CREATE INDEX IF NOT EXISTS idx_provider_event_inbox_cleanup_session ON provider_event_inbox(session_id);
     CREATE INDEX IF NOT EXISTS idx_event_outbox_cleanup_session ON event_outbox(session_id);`);
 }

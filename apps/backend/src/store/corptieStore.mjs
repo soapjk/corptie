@@ -95,6 +95,7 @@ export class CorptieStore {
       getSshWorkspaces: () => this.sshWorkspaces,
       environmentName,
       ports: {
+        afterCommit: callback => this.afterCommit(callback),
         selectOne: (...args) => this.selectOne(...args),
         selectAll: (...args) => this.selectAll(...args),
         getSession: (...args) => this.getSession(...args),

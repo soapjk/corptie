@@ -119,6 +119,9 @@ export class ProviderEventIngestionService {
         connectionStatus: providerConnectionStatus(event),
         resumeToken: event.resumeToken ?? null
       });
+      if (projection.hasFinalMemoryMessage) {
+        this.store.enqueueCommittedMemoryMessage(binding.sessionId, sessionEvent.sequence);
+      }
       this.store.markProviderInboxEvent(event.providerId, event.providerSessionId, event.providerEventId, {
         status: "applied",
         appliedAt: event.receivedAt

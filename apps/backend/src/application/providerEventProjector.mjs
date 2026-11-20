@@ -284,6 +284,9 @@ export class ProviderEventProjector {
       // a durable, non-empty final answer for this exact completed Turn may
       // advance the Agent-message high-water mark.
       hasAgentMessage: Boolean(finalAgentMessage),
+      hasFinalMemoryMessage: (event.type === "assistant.message.completed"
+        && event.payload?.item?.type === "agentMessage" && event.payload.item.presentationRole === "final_answer")
+        || finalAgentMessage?.type === "agentMessage",
       timelineChanged,
       session: updatedSession ?? session,
       usage,

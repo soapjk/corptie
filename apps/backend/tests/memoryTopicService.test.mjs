@@ -29,6 +29,14 @@ test("session topics change with conversation while short follow-ups reuse the c
 });
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
+test("cold start recognizes an explicit development request without a model call", () => {
+  const store = { getSessionMemoryTopics: () => null, getWork: () => ({ profile: "software" }) };
+  const service = new MemoryTopicService({ store });
+  const session = { id: "s", workId: "w" };
+  assert.deepEqual(service.profileForMessage(session, "开始开发").contexts, ["development"]);
+  assert.deepEqual(service.profileForMessage(session, "继续").contexts, ["development"]);
+  assert.deepEqual(service.profileForMessage(session, "帮我看看晚餐菜单").contexts, []);
+});
 function queuedFixture(classify, options = {}) {
   const profiles = new Map();
   const sessions = new Map();

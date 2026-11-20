@@ -1,3 +1,5 @@
+import { memoryMessageEventPredicate, resolveMemoryMessageRows } from "./memoryMessageSources.mjs";
+
 // Global queue discovery only reads the small, live partial index. Ineligible
 // candidates still advance the cursor, so a batch has bounded work even when
 // every pending operation is blocked or already settled.
@@ -15,13 +17,25 @@ export function readMailboxDispatchPage(database, { after = 0, limit = 100 } = {
   return { rows, nextCursor: candidates.length === limit ? candidates.at(-1).sequence : 0 };
 }
 
-export function readMemoryExtractionWindow(database, { sessionId }) {
-  const row = database.get(`SELECT
-    (SELECT COUNT(*) FROM session_events AS events
-     WHERE events.session_id=? AND events.sequence>COALESCE(progress.last_event_sequence,0)
-       AND events.type IN ('SessionUserMessageCreated','user.message.accepted')) AS user_messages,
-    progress.updated_at AS last_extracted_at
-    FROM (SELECT 1) AS singleton
-    LEFT JOIN memory_extraction_progress AS progress ON progress.session_id=?`, [sessionId, sessionId], 'memoryExtractionWindow');
-  return { userMessages: Number(row?.user_messages ?? 0), lastExtractedAt: row?.last_extracted_at ?? null };
+export function readMemoryMessageWindow(database, { sessionId, afterSequence = 0, throughSequence, limit = 60 }) {
+  const last = database.get("SELECT MAX(sequence) AS seq FROM session_events WHERE session_id = ?", [sessionId]);
+  const upper = Math.min(throughSequence ?? Infinity, Number(last?.seq ?? 0));
+  const size = Math.max(1, Math.min(1000, Math.trunc(limit) || 60));
+  const rows = database.all(`SELECT * FROM session_events
+    WHERE session_id = ? AND sequence > ? AND sequence <= ?
+      AND ${memoryMessageEventPredicate}
+    ORDER BY sequence LIMIT ?`, [sessionId, afterSequence, upper, size + 1]);
+  const hasMore = rows.length > size;
+  const page = rows.slice(0, size);
+  const events = resolveMemoryMessageRows(database, page);
+  return { events, scannedThrough: hasMore ? page.at(-1).sequence : Math.max(afterSequence, upper), hasMore };
+}
+
+export function readExtractionCandidates(db, { workId, taskId, sessionId, itemIds, terms }) {
+  return db.all(`SELECT m.* FROM memories m WHERE (m.owner_type = 'global' AND m.owner_id = 'user:local')
+    OR (m.owner_type = 'work' AND m.owner_id = ?) OR (m.owner_type = 'task' AND m.owner_id = ?)
+    ORDER BY EXISTS (SELECT 1 FROM memory_message_sources l WHERE l.memory_id = m.id AND l.session_id = ?
+      AND l.item_id IN (SELECT value FROM json_each(?))) DESC,
+      (SELECT COUNT(*) FROM json_each(?) t WHERE instr(LOWER(m.content || ' ' || m.keywords_json), t.value) > 0) DESC,
+      m.updated_at DESC, m.id LIMIT 80`, [workId ?? null, taskId ?? null, sessionId, JSON.stringify(itemIds), JSON.stringify(terms)]);
 }

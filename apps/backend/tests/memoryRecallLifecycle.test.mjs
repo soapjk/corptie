@@ -13,7 +13,6 @@ import { createSessionApplicationComposition } from "../src/application/sessionA
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
 import { CallbackAgentProvider } from "../src/agent-provider/callbackAgentProvider.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
-import { reviewExtractedMemory } from "../src/application/memoryOperationService.mjs";
 import { AgentContextService } from "../src/application/agentContextService.mjs";
 import { createCollaborationProviderOptions } from "../src/adapters/collaborationProviderOptions.mjs";
 
@@ -154,6 +153,10 @@ test("development discussion excludes a personal fact until the conversation tur
     const service = new MemoryRecallService({ store: f.store, hubService: new HubService({ store: f.store }) });
     const profile = { topics: ["programming"], contexts: ["development"] };
     assert.deepEqual(service.applicablePreferences(f.scope, profile).selectedIds, [rule.id]);
+    const exception = memory(f.store, { ownerType: "work", ownerId: f.scope.workId, kind: "preference",
+      content: "本项目分模块测试。", appliesTo: ["development"], deliveryMode: "applicable_preference" });
+    assert.deepEqual(service.applicablePreferences(f.scope, profile).selectedIds, [rule.id, exception.id]);
+    assert.deepEqual(service.applicablePreferences({ ...f.scope, workId: null, taskId: null }, profile).selectedIds, [rule.id]);
     const sdk = await service.startup(f.scope, { intent: "讨论 MarketCow SDK", profile });
     assert.ok(!sdk.selectedIds.includes(cat.id));
     const pet = await service.turn("我养的公猫怎么样", f.scope,
@@ -254,16 +257,17 @@ test("recall audit keeps the selected memory content at recall time and labels l
   }
 });
 
-test("extraction creates untrusted candidates and never relearns injected recall", async () => {
+test("grounded preferences activate while injected recall stays excluded", async () => {
   const f = await fixture();
   try {
     f.store.appendSessionEvent({
       eventId: "event:memory-inject", sessionId: "session:recall", type: "memory/inject",
       producer: "memory", source: { type: "memory-recall" }, payload: { text: "do not relearn" }
     });
+    f.store.upsertTimelineItemProjection("session:recall", { id: "event:user-preference", type: "userMessage", text: "以后先运行本地测试" });
     f.store.appendSessionEvent({
       eventId: "event:user-preference", sessionId: "session:recall", type: "SessionUserMessageCreated",
-      payload: { message: { text: "以后先运行本地测试" } }
+      source: { type: "desktop" }, producer: "user", payload: { message: { id: "event:user-preference", text: "以后先运行本地测试" } }
     });
     const extracted = await new MemoryExtractor({ store: f.store, classifyMany: async (events) => [{
       eventSequence: events[0].sequence, evidence: events[0].text, content: events[0].text,
@@ -272,22 +276,22 @@ test("extraction creates untrusted candidates and never relearns injected recall
     }] }).extractFromSession("session:recall");
     assert.equal(extracted.length, 1);
     assert.equal(extracted[0].content, "以后先运行本地测试");
-    assert.equal(extracted[0].promotion_status, "candidate");
-    assert.equal(extracted[0].trust_level, "untrusted");
-    assert.equal(extracted[0].auto_applied, 0);
+    assert.equal(extracted[0].promotion_status, "active");
+    assert.equal(extracted[0].trust_level, "trusted");
+    assert.equal(extracted[0].auto_applied, 1);
     const recall = await new MemoryRecallService({ store: f.store, hubService: new HubService({ store: f.store }) })
       .startup(f.scope);
     assert.equal(recall.memories.length, 0);
     const audit = f.store.listMemoryRecallAudit({ sessionId: f.scope.sessionId })
       .find((entry) => entry.id === recall.id);
-    assert.equal(presentMemoryRecallAudit(f.store, audit).pendingReviewCount, 1);
+    assert.equal(presentMemoryRecallAudit(f.store, audit).pendingReviewCount, 0);
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });
   }
 });
 
-test("confirmed Memory reaches a Provider turn and its Session Detail audit", async () => {
+test("automatically applied Memory reaches a Provider turn and its Session Detail audit", async () => {
   const f = await fixture();
   try {
     const sourceSessionId = "session:memory-source";
@@ -296,7 +300,8 @@ test("confirmed Memory reaches a Provider turn and its Session Detail audit", as
       status: "running", sessionKind: "assistantChat", agentId: f.scope.agentId });
     f.store.createSession({ id: sessionId, title: "Memory Target", provider: "test-provider",
       status: "running", sessionKind: "workChat", workId: f.scope.workId, agentId: f.scope.agentId });
-    f.store.appendSessionEvent({ eventId: "preference:source", sessionId: sourceSessionId,
+    f.store.upsertTimelineItemProjection(sourceSessionId, { id: "item:preference", type: "userMessage", text: "以后提交代码前先运行本地测试" });
+    f.store.appendSessionEvent({ eventId: "preference:source", producer: "user", source: { type: "desktop" }, sessionId: sourceSessionId,
       type: "SessionUserMessageCreated", payload: { message: { id: "item:preference",
         text: "以后提交代码前先运行本地测试" } } });
     const [candidate] = await new MemoryExtractor({ store: f.store, classifyMany: async (events) => [{
@@ -304,10 +309,7 @@ test("confirmed Memory reaches a Provider turn and its Session Detail audit", as
       kind: "preference", scope: "global", scopeRationale: "Across sessions",
       rationale: "User preference", confidence: 0.8, conflict: false, primaryTopic: "programming"
     }] }).extractFromSession(sourceSessionId);
-    assert.equal(candidate.promotion_status, "candidate");
-    reviewExtractedMemory(f.store, candidate.id, {
-      action: "confirm", expectedVersion: candidate.version, actorId: "user:test"
-    });
+    assert.equal(candidate.promotion_status, "active");
     const staticOptions = createCollaborationProviderOptions({
       agentContextService: new AgentContextService({ store: f.store,
         hubService: new HubService({ store: f.store }),
@@ -416,7 +418,7 @@ test("user-saved Global preferences reach existing Sessions across Works on unre
       await service.sendMessage(session.id, { text: "hi" });
       await service.sendMessage(session.id, { text: "ok" });
       const audits = f.store.listMemoryRecallAudit({ sessionId: session.id });
-      const pinned = audits.filter((audit) => audit.phase === "global_preference");
+      const pinned = audits.filter((audit) => audit.phase === "applicable_preference");
       assert.equal(pinned.length, 2);
       assert.ok(pinned.every((audit) => audit.selectedIds.includes(preference.id)
         && audit.diagnostics.injection.status === "provider_accepted"));
@@ -485,4 +487,19 @@ test("one provider-neutral Memory tool contract exposes search/get/update/revoke
   const search = memoryDynamicTools.find((tool) => tool.name === "corptie_memory_search");
   assert.equal(search.inputSchema.properties.deep_recall.type, "boolean");
   assert.ok(!names.some((name) => /codex|claude|openclacky/i.test(name)));
+});
+
+test("applicable preferences honor Work and Task scope and delivery context", async () => {
+  const f = await fixture();
+  try {
+    const base = { kind:"preference", content:"Batch tests", appliesTo:["development"], deliveryMode:"applicable_preference" };
+    f.store.createMemory({...base, ownerType:"global", ownerId:"user:local"});
+    f.store.createMemory({...base, ownerType:"work", ownerId:f.scope.workId});
+    f.store.createMemory({...base, ownerType:"task", ownerId:f.scope.taskId, sourceSessionId:f.scope.sessionId});
+    const service = new MemoryRecallService({store:f.store,hubService:new HubService({store:f.store})});
+    const contexts = {contexts:["development"]};
+    assert.deepEqual(service.applicablePreferences(f.scope, contexts).memories.map(m=>m.owner_type), ["global","work","task"]);
+    assert.deepEqual(service.applicablePreferences({}, contexts).memories.map(m=>m.owner_type), ["global"]);
+    assert.equal(service.applicablePreferences(f.scope,{contexts:["fitness"]}),null);
+  } finally { await f.store.close(); await rm(f.directory,{recursive:true,force:true}); }
 });

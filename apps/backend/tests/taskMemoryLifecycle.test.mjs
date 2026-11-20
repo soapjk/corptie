@@ -57,11 +57,12 @@ test("Task memory lifecycle starts empty, upserts from execution context, reload
 
     start(f.store, "task:one", "session:one");
     start(f.store, "task:two", "session:two");
+    f.store.upsertTimelineItemProjection("session:one", { id: "event:one", type: "userMessage", text: "记住 Initial implementation context" });
     f.store.appendSessionEvent({
       eventId: "event:one",
       sessionId: "session:one",
       type: "SessionUserMessageCreated",
-      payload: { message: { text: "记住 Initial implementation context" } }
+      source: { type: "desktop" }, producer: "user", payload: { message: { id: "event:one", text: "记住 Initial implementation context" } }
     });
 
     const extractor = new MemoryExtractor({

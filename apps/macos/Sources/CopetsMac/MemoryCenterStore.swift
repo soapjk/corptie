@@ -4,6 +4,7 @@ import Observation
 struct MemoryCenterQuery: Equatable, Sendable {
     var ownerType: String?
     var ownerID: String?
+    var source: MessageMemorySource?
     var text = ""
     var kind = "all"
     var topic = "all"
@@ -14,6 +15,13 @@ struct MemoryCenterQuery: Equatable, Sendable {
     var trustLevel = "all"
 
     func parameters(cursor: String? = nil) -> [URLQueryItem] {
+        if let source {
+            var sourceQuery = [URLQueryItem(name: "limit", value: "50"),
+                               URLQueryItem(name: "sourceSessionId", value: source.sessionID),
+                               URLQueryItem(name: "sourceItemId", value: source.itemID)]
+            if let cursor { sourceQuery.append(.init(name: "cursor", value: cursor)) }
+            return sourceQuery
+        }
         var values = [URLQueryItem(name: "limit", value: "50"),
                       URLQueryItem(name: "includeRevoked", value: includeRevoked && !reviewOnly ? "true" : "false")]
         if let ownerType, let ownerID {
@@ -134,6 +142,13 @@ final class MemoryCenterStore {
         generation += 1
         let requestGeneration = generation
         let cursor = more ? nextCursor : nil
+        if loadedQuery?.source != query.source {
+            rows = []
+            rowsByID = [:]
+            nextCursor = nil
+            loadedQuery = nil
+            updatedAt = nil
+        }
         isLoading = true
         error = nil
         defer { if generation == requestGeneration { isLoading = false } }

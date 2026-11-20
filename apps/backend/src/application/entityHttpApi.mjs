@@ -1,3 +1,4 @@
+import { resolveMemorySourceSession } from "./memorySourceSession.mjs";
 import { builtinRoleAvatarId, validateRoleAvatarReference } from "../domain/builtinRoleAvatar.mjs";
 import { legacyAgentToRole, roleToLegacyAgentWire } from "../store/repositories/roleRepository.mjs";
 // 实体层 + hub 的 HTTP API（15 Phase 1-3 落地：work/task/memory/hub 路由）。
@@ -1241,6 +1242,20 @@ export function handleEntityHttpRequest({
         return sendJson(response, 200, { jobs });
       }
       if (request.method === "GET" && path === "/memories") {
+        if (url.searchParams.has("sourceSessionId") || url.searchParams.has("sourceItemId")) {
+          const id = url.searchParams.get("sourceSessionId");
+          const sourceItemId = url.searchParams.get("sourceItemId");
+          if (!id || !sourceItemId?.trim() || sourceItemId.length > 512) throw apiError("INVALID_INPUT", "Both source IDs are required.", 400);
+          const store = hubService.store;
+          const sourceSessionId = resolveMemorySourceSession(store, id);
+          if (!sourceSessionId || store.listActiveMemoryMarkers(sourceSessionId, [sourceItemId]).missingItemIds.length) {
+            throw apiError("MESSAGE_NOT_FOUND", "Source message was not found.", 404);
+          }
+          const page = store.listMemoryPage({ sourceSessionId, sourceItemId, limit: url.searchParams.get("limit"),
+            cursor: decodeMemoryCursor(url.searchParams.get("cursor")) });
+          return sendJson(response, 200, { memories: page.items.map(presentMemory), hasMore: page.hasMore,
+            nextCursor: encodeMemoryCursor(page.nextCursor) });
+        }
         const ownerType = url.searchParams.get("ownerType");
         const ownerId = url.searchParams.get("ownerId");
         const global = url.searchParams.get("global") === "true";

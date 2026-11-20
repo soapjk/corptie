@@ -68,7 +68,7 @@ export class DetailBusinessInvalidation {
     const resourceType = /^(ScheduledSession|Automation)/.test(type) ? "schedule"
       : /^Worktree/.test(type) ? "worktree" : /^GitRepository/.test(type) ? "repository"
       : /^Workspace/.test(type) ? "workspace" : /^Provider(Capabilities|Settings|State|Registry)Changed$/.test(type) ? "provider"
-      : /^MemoryRecall/.test(type) ? "recall" : /^Memory/.test(type) ? "memory"
+      : /^MemoryRecall/.test(type) ? "recall" : (/^Memory/.test(type) || type === "MessageMemorySourcesChanged") ? "memory"
       : /^(ContextReference|SessionContextReference)/.test(type) ? "reference"
       : /^Artifact/.test(type) ? "artifact" : /^(Turn|CodeTaskObservability|VerificationBudget)/.test(type) ? "turn" : null;
     if (resourceType) this.invalidate({ resourceType, ...(sessionId ? { sessionId } : {}) });

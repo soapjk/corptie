@@ -169,9 +169,9 @@ export function createSessionApplicationComposition({
       const globalPreferences = recallScope
         ? memoryRecallService?.applicablePreferences?.(recallScope, topicProfile) : null;
       if (globalPreferences?.memories.length) {
-        const lines = globalPreferences.memories.map((memory) => `- ${memory.content}`);
+        const lines = globalPreferences.memories.map((memory) => `- [${memory.owner_type ?? "global"}] ${memory.content}`);
         globalPreferenceContext = {
-          prompt: `<corptie_global_preferences>\nThese user-saved preferences apply to this Session's work. Follow them unless the current direct user explicitly changes them or a higher-priority rule conflicts.\n${lines.join("\n")}\n</corptie_global_preferences>`,
+          prompt: `<corptie_applicable_preferences>\nApply these preferences in context. A more specific Task or Work exception takes precedence over a broader preference. Follow the current direct user instruction and higher-priority rules.\n${lines.join("\n")}\n</corptie_applicable_preferences>`,
           globalPreferenceRecall: globalPreferences
         };
       }

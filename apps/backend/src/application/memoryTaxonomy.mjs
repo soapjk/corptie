@@ -28,8 +28,8 @@ export function validateMemoryClassification(input = {}, { extracted = false } =
     || new Set(appliesTo).size !== appliesTo.length) throw invalid("Invalid Memory applicability.");
   if (!["on_demand", "applicable_preference"].includes(deliveryMode)) throw invalid("Invalid Memory delivery mode.");
   if (deliveryMode === "applicable_preference"
-    && (input.kind !== "preference" || input.ownerType !== "global" || appliesTo.length === 0)) {
-    throw invalid("Only scoped Global preferences can be actively applied.");
+    && (input.kind !== "preference" || !["global", "work", "task"].includes(input.ownerType) || appliesTo.length === 0)) {
+    throw invalid("Active preferences require a supported owner and applicability.");
   }
   if (extracted && deliveryMode === "applicable_preference" && input.userEvidence !== true) {
     throw invalid("Extracted active preferences require direct user evidence.");

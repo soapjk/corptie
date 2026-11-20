@@ -41,22 +41,13 @@ test("settlement changes execution only and does not complete the task lifecycle
   assert.equal(f.projection.pendingMemoryCount, 0);
 });
 
-test("memory extraction is serialized per session and only the latest operation releases its slot", async () => {
+test("repeated settlement does not extract messages or touch task activity", async () => {
   const f = fixture();
-  const releases = [];
-  f.extractor.extractFromSession = () => new Promise((resolve) => releases.push(resolve));
   f.projection.settleEntityTaskFromSession({ id: "current", status: "idle" });
   f.projection.settleEntityTaskFromSession({ id: "current", status: "idle" });
   await drain();
-  assert.equal(releases.length, 1);
-  assert.equal(f.projection.pendingMemoryCount, 1);
-  releases[0]([{ id: "memory" }]);
-  await drain();
-  assert.equal(releases.length, 2);
-  assert.equal(f.projection.pendingMemoryCount, 1);
-  assert.deepEqual(f.events[0][1].memoryIds, ["memory"]);
-  releases[1]([]);
-  await drain();
+  assert.deepEqual(f.extracted, []);
+  assert.deepEqual(f.events, []);
   assert.equal(f.projection.pendingMemoryCount, 0);
 });
 

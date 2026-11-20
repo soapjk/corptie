@@ -465,6 +465,7 @@ final class BackendClient: ObservableObject {
     private var performanceFixtureStreamTask: Task<Void, Never>?
     private let timelineLocalOverlay = SessionTimelineLocalOverlay()
     private var sessionEventStreamConnected = false
+    private var hasConnectedSessionEventStream = false
     lazy var usageController = SessionUsageController(
         client: SessionUsageClient(baseURL: baseURL),
         state: supplementaryDataController,
@@ -589,6 +590,10 @@ final class BackendClient: ObservableObject {
             connected: { [weak self] in
                 guard let self else { return }
                 self.markBackendConnectedFromSessionStream()
+                if self.hasConnectedSessionEventStream {
+                    NotificationCenter.default.post(name: .messageMemorySourcesNeedRefresh, object: nil)
+                }
+                self.hasConnectedSessionEventStream = true
                 Self.quickMessageCache.connectionRecovered()
                 OperationNotificationManager.shared.recoverJobs()
                 if self.appState.isReachable {
