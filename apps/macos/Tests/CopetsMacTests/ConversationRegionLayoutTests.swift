@@ -108,6 +108,7 @@ import XCTest
         }
         let region = try XCTUnwrap(find(host))
         XCTAssertEqual(region.accessory.frame.height, 0, accuracy: 0.5)
+        XCTAssertNil(region.accessory.rootView.width)
     }
     func testHeaderKeepsTopEdgeAcrossContainerResize() {
         let view = ConversationRegionContainer(content: Color.clear, accessory: Text("Title"), atTop: true, height: 64)
@@ -116,6 +117,8 @@ import XCTest
             view.layoutSubtreeIfNeeded()
             XCTAssertEqual(view.accessory.frame.maxY, view.bounds.maxY, accuracy: 0.5)
             XCTAssertEqual(view.accessory.frame.height, 64, accuracy: 0.5)
+            XCTAssertEqual(view.accessory.frame.width, size.width, accuracy: 0.5)
+            XCTAssertNil(view.accessory.rootView.width, "Fixed-height headers must resize without replacing the SwiftUI root")
             XCTAssertEqual(view.content.frame.maxY, view.accessory.frame.minY, accuracy: 0.5)
         }
     }

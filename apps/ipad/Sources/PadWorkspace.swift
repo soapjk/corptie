@@ -1662,6 +1662,11 @@ final class PadWorkspace {
         applyLatestWindow(snapshot.messages.items, cursor: snapshot.messages.nextBefore, revision: snapshot.revision,
             authoritativeItemIDs: snapshot.messages.authoritativeItemIds,
             supplementalItemIDs: snapshot.messages.supplementalItemIds)
+        // A fresh account and session context already arrived in this timeline window.
+        if let usage = snapshot.usage, usage.accountFresh == true, usage.context != nil,
+           usage.account != nil, usage.sessionId == snapshot.capabilities.sessionId {
+            usageRevision = messageRevision
+        }
         if let connection {
             markTimelineAuthoritative(connection, sessionIDs: [snapshot.sessionId, snapshot.capabilities.sessionId])
         }

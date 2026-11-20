@@ -92,6 +92,24 @@ struct MessageImageGalleryTests {
         #expect(MessageImageGalleryLayout.bodyText("I wrote [image] here", hasImages: true) == "I wrote [image] here")
     }
 
+    @Test func githubFilePageRemainsAClickableLinkBesideActualImages() {
+        let page = "https://github.com/open-mmlab/mmpose/blob/main/tests/data/coco/000000197388.jpg"
+        let photoLink = "[测试照片](\(page))"
+        let caption = "图片来源：\(photoLink)"
+        let raw = page + "?raw=true"
+        let cdn = "https://raw.githubusercontent.com/open-mmlab/mmpose/main/tests/data/coco/000000197388.jpg"
+        let markdown = "\(caption)\n[原图](\(raw))\n![预览](\(cdn))"
+        let references = ConversationMessageImageReference.parse(markdown)
+        #expect(references.map(\.source) == [raw, cdn])
+        #expect(ConversationMessageImageReference.removing(references, from: markdown) == caption)
+        #expect(ConversationMessageImageReference.parse("[源文件](\(page)?plain=1)").isEmpty)
+        #expect(ConversationMessageImageReference.parse("[直接下载](\(cdn))").first?.source == cdn)
+        // Only GitHub's file-page route changes the interpretation of a plain link.
+        let release = "https://github.com/owner/repo/releases/download/v1/photo.jpg"
+        #expect(ConversationMessageImageReference.parse("[下载](\(release))").first?.source == release)
+        #expect(ConversationMessageImageReference.parse("![显式嵌图](\(page))").first?.source == page)
+    }
+
     @Test @MainActor func referenceCacheTracksBodyRevisionsIncludingLongHistory() {
         let prefix = String(repeating: "history\n", count: 10_000)
         let first = prefix + "![x](/tmp/a.png)"

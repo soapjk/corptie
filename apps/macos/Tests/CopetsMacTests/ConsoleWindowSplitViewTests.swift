@@ -106,7 +106,7 @@ struct ConsoleWindowSplitViewTests {
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac/ConsoleWindowSplitView.swift"),
             encoding: .utf8)
-        #expect(source.contains("mode == .taskCards ? 540 : minimum"))
+        #expect(source.contains("mode == .taskCards ? 540 : MainWindowMinimumSizePolicy.workColumnDefaultWidth"))
         #expect(source.contains("console.nativeSidebar.listWidth.v2"))
     }
 
@@ -271,10 +271,10 @@ struct ConsoleWindowSplitViewTests {
         }
         resize([1600, 1080, 1800, 1200], expected: 284)
         NotificationCenter.default.post(name: ConsoleNativeSplitView.willBeginDividerTracking, object: controller.splitView)
-        controller.splitView.setPosition(400, ofDividerAt: 0)
+        controller.splitView.setPosition(189, ofDividerAt: 0)
         controller.view.layoutSubtreeIfNeeded()
         let adjusted = sidebar.frame.width
-        #expect(abs(adjusted - 400) < 1)
+        #expect(abs(adjusted - 189) < 1)
         NotificationCenter.default.post(name: ConsoleNativeSplitView.didEndDividerTracking, object: window)
         resize([1800, 1080, 1400, 1200], expected: adjusted)
         #expect(controller.contentUpdateCount == updates, "Window resizing must not replace the hosted roots")
@@ -405,7 +405,7 @@ struct ConsoleWindowSplitViewTests {
             let canvasDelta = controller.splitView.bounds.width - beforeSplit
             #expect(abs((messages.frame.width - beforeMessages) - canvasDelta) < 1)
             #expect(abs((detailPane.host.view.frame.width - beforeDetailHost) - canvasDelta) < 1)
-            #expect(abs(sidebar.frame.width - 284) < 1)
+            #expect(abs(sidebar.frame.width - heldSidebarFrame.width) < 1)
             #expect(!detailPane.host.view.isHidden, "The transcript must stay live on every resize frame")
             #expect(abs(sidebarPane.host.view.frame.width - heldSidebarFrame.width) < 1)
             #expect(abs(sidebarPane.host.view.frame.height - heldSidebarFrame.height) < 1,

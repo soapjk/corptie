@@ -728,7 +728,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     }
 
     /// Keep the window floor equal to the sum of the visible column minimums.
-    /// Collapsing the Work outline frees its 284pt; expanding it asks for the
+    /// Collapsing the Work outline frees its minimum width; expanding it asks for the
     /// space back. Comparing before assigning avoids touching AppKit layout on
     /// the many update passes that happen during a live resize.
     private func updateWindowMinimumSize() {
@@ -869,7 +869,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         isRestoring = true
         let stored = widthDefaults.double(forKey: widthKey)
         let minimum = MainWindowMinimumSizePolicy.workColumnMinimumWidth
-        let preferred = stored > 0 ? stored : (mode == .taskCards ? 540 : minimum)
+        let preferred = stored > 0 ? stored : (mode == .taskCards ? 540 : MainWindowMinimumSizePolicy.workColumnDefaultWidth)
         let maximum = max(minimum,
                           splitView.bounds.width - MainWindowMinimumSizePolicy.transcriptMinimumWidth)
         splitViewItems[0].holdingPriority = .defaultLow
@@ -881,7 +881,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     private func saveWidth() {
         guard isViewLoaded, !splitViewItems[0].isCollapsed else { return }
         let width = sidebarController.view.frame.width
-        if width >= 284 { widthDefaults.set(width, forKey: widthKey) }
+        if width >= MainWindowMinimumSizePolicy.workColumnMinimumWidth { widthDefaults.set(width, forKey: widthKey) }
     }
 
     @objc private func dividerTrackingDidEnd(_ notification: Notification) {

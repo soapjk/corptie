@@ -841,6 +841,10 @@ private struct MacProcessBlockView: View {
     }
 }
 
+enum TimelineCellReflow {
+    case unchanged, resized, needsContent
+}
+
 @MainActor
 protocol AppKitChatRowRendering: AnyObject {
     func updateAppearance(skin: ConversationSkin)
@@ -850,7 +854,7 @@ protocol AppKitChatRowRendering: AnyObject {
     func setContent(_ row: AppKitChatTimelineRow, availableWidth: CGFloat, baseDirectory: String?,
                     onToggleExpansion: @escaping (String) -> Void,
                     onAction: @escaping (AppKitChatTimelineRow.Action) -> Void)
-    func updateLayoutIfContentUnchanged(_ row: AppKitChatTimelineRow, availableWidth: CGFloat) -> Bool
+    func reflow(_ row: AppKitChatTimelineRow, availableWidth: CGFloat) -> TimelineCellReflow
     func refreshProcessElapsed(now: Date)
     /// Drop the SwiftUI hosting tree and the row-bound callbacks of a cell
     /// that has left both the reuse cache and the view hierarchy. Evicted
@@ -860,6 +864,11 @@ protocol AppKitChatRowRendering: AnyObject {
 }
 
 extension AppKitChatRowRendering {
+    @discardableResult
+    func updateLayoutIfContentUnchanged(_ row: AppKitChatTimelineRow, availableWidth: CGFloat) -> Bool {
+        reflow(row, availableWidth: availableWidth) != .needsContent
+    }
+
     func releaseRenderingResources() {}
 }
 
@@ -960,21 +969,28 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         updateHost()
     }
 
-    @discardableResult
-    func updateLayoutIfContentUnchanged(_ row: AppKitChatTimelineRow, availableWidth: CGFloat) -> Bool {
-        guard self.row?.id == row.id, self.row?.contentRevision == row.contentRevision,
-              self.row?.replyIdentity == row.replyIdentity,
+    func reflow(_ row: AppKitChatTimelineRow, availableWidth: CGFloat) -> TimelineCellReflow {
+        guard self.row?.id == row.id, self.row?.sessionID == row.sessionID,
+              self.row?.contentRevision == row.contentRevision, self.row?.replyIdentity == row.replyIdentity,
               self.row?.followsReplyProcess == row.followsReplyProcess,
               self.row?.memoryMarkers == row.memoryMarkers,
-              representedImageGeometries == row.imageGeometries else { return false }
-        guard measuredWidth != availableWidth || measuredLayout?.typography != row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
-            || measuredLayout?.timeSeparatorHeight != (skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0) else { return true }
+              representedImageGeometries == row.imageGeometries else { return .needsContent }
+        let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
+        let sameStyle = measuredLayout?.typography == typography
+            && measuredLayout?.timeSeparatorHeight == (skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0)
+        if sameStyle, measuredWidth == availableWidth { return .unchanged }
         measuredWidth = availableWidth
+        if sameStyle, let measuredLayout,
+           NativeTimelineLayoutCache.shared.cardWidth(for: row, columnWidth: availableWidth, skin: skin,
+                typography: typography, metrics: measuredLayout.naturalWidthMetrics) == measuredLayout.cardWidth {
+            // This one card wraps directly against the host, rather than cardWidth.
+            return row.coordinationProgress == nil ? .unchanged : .resized
+        }
         measuredLayout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth, skin: skin, reusing: measuredLayout)
         widthLayoutUpdateCount += 1
         ChatPerformanceRecorder.shared.increment(.appKitRowWidthUpdates)
         mountedLayout.value = measuredLayout
-        return true
+        return .resized
     }
 
     private func updateHost(needsLayout: Bool = true) {

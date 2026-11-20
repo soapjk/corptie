@@ -75,6 +75,7 @@ struct SessionConversationSurface: View {
     @State private var cachedSourcePenultimateItemId: String?
     @State private var cachedSourceTailItem: CodexThreadItem?
     @State private var cachedDisplayEntries: [ChatDisplayEntry] = []
+    @State private var visibleTimelineCheck: UInt64 = 0
     @State private var cachedRowsRevision: UInt64 = 0
     @State private var messageMemoryMarkers = MessageMemoryMarkerStore()
     @State private var dismissedDeliveryNoticeIDs: Set<String> = []
@@ -242,6 +243,11 @@ struct SessionConversationSurface: View {
         return timelineState.presentationDetail
     }
 
+    private func detailForTimelineAction() -> CodexThreadDetail? {
+        if let renderInputs { return renderInputs.detailForTimelineAction() }
+        return timelineState.presentationDetail
+    }
+
     private var selectedSession: TaskSession? {
         if let renderInputs { return renderInputs.session }
         return backendClient.appState.session(sessionId)
@@ -389,6 +395,10 @@ struct SessionConversationSurface: View {
             restoreCachedProjectionDisplayCacheIfNeeded()
             if let detail = displayedDetail { updateCachedDisplayEntries(for: detail) }
             restoreMissingHistoryAnchorIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sessionTimelineBecameVisible).whilePresented(acceptsPresentationUpdates)) { event in
+            guard event.object as? String == sessionId else { return }
+            reconcileVisibleTimeline()
         }
         .onChange(of: replyIdentity) { _, _ in
             guard acceptsPresentationUpdates, cachedSessionId == sessionId else { return }
@@ -839,6 +849,10 @@ struct SessionConversationSurface: View {
                 sessionID: sessionId,
                 rows: rows,
                 scrollToBottomRevision: appKitScrollToBottomRevision,
+                projectionSource: cachedDetailSourceSignature,
+                visibleCheck: searchRowID == nil && requestedRestorationAnchorRowID == nil
+                    && cachedSessionId == sessionId && cachedDetailSourceSignature == appKitDetailRevision
+                    ? visibleTimelineCheck : nil,
                 contentRevision: searchRowID == nil && cachedSessionId == sessionId && cachedAppKitRows.count == displayEntries.count ? cachedRowsRevision : nil,
                 memoryMarkerCounts: messageMemoryMarkers.counts(for: sessionId),
                 renderInputs: renderInputs,
@@ -1134,7 +1148,7 @@ struct SessionConversationSurface: View {
                 } catch { backendClient.presentChatImageError(error) }
             }
         case .editWithdrawnMessage(let messageID):
-            guard let message = displayedDetail?.items.first(where: { $0.id == messageID })?.withdrawnMessage else { return }
+            guard let message = detailForTimelineAction()?.items.first(where: { $0.id == messageID })?.withdrawnMessage else { return }
             let draft = composerDraftRepository.draft(for: sessionId)
             guard draft.restoreWithdrawnMessage(id: messageID, message: message) else {
                 backendClient.presentChatImageError(BackendError.message("图片总数超过 8 张，请先处理当前草稿的图片，再编辑已撤回消息。"))
@@ -1291,7 +1305,7 @@ struct SessionConversationSurface: View {
                       backendClient.selectedSession?.id == sessionId else { return }
                 // Coalesce rapid clicks: an older load must not move the viewport.
                 if pendingNavigationMessageID != nil { continue }
-                guard result == .found, let detail = displayedDetail else {
+                guard result == .found, let detail = detailForTimelineAction() else {
                     navigationError = result == .missing ? "这条消息已不存在。" : "暂时无法定位这条消息，请重试。"
                     continue
                 }
@@ -1323,7 +1337,7 @@ struct SessionConversationSurface: View {
         guard !Task.isCancelled, searchNavigation.target == target,
               backendClient.selectedSession?.id == sessionId else { return }
         appliedSearchToken = target.token
-        guard result == .found, let detail = displayedDetail else {
+        guard result == .found, let detail = detailForTimelineAction() else {
             searchNavigation.error = L10n(result == .missing ? "This message no longer exists." : "Could not locate this message. Try again.")
             return
         }
@@ -1373,7 +1387,7 @@ struct SessionConversationSurface: View {
             guard !Task.isCancelled, acceptsPresentationUpdates,
                   pageGeneration == nil || renderInputs?.actionSession(generation: pageGeneration!) != nil,
                   selectedSession.map({ SessionTimelineBindingReconciler.sameRoute($0, session) }) == true,
-                  let current = displayedDetail else { return }
+                  let current = detailForTimelineAction() else { return }
             if result != .found || !timelineContains(rowID: anchorRowID, in: current.items) {
                 timelineRestorationIntent.clearAnchor()
             }
@@ -1405,6 +1419,13 @@ struct SessionConversationSurface: View {
             return items.contains { $0.turnId == turnID }
         }
         return false
+    }
+
+    private func reconcileVisibleTimeline() {
+        guard acceptsPresentationUpdates else { return }
+        renderInputs?.reconcileVisibleTimeline()
+        if let detail = displayedDetail { updateCachedDisplayEntries(for: detail) }
+        visibleTimelineCheck &+= 1
     }
 
     private func updateCachedDisplayEntries(for detail: CodexThreadDetail) {

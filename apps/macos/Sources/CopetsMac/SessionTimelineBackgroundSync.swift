@@ -263,6 +263,7 @@ final class ActiveTimelineSyncEngine {
         let generation: UUID
         var session: TaskSession
         var desiredRevision: Int
+        var needsForegroundProbe: Bool
         var task: Task<Void, Never>?
     }
 
@@ -271,13 +272,13 @@ final class ActiveTimelineSyncEngine {
     private let foregroundSessionID: () -> String?
     private var lastForegroundID: String?
     private let localRevision: (String) -> Int
-    private let synchronize: (TaskSession, Int) async -> Bool
+    private let synchronize: (TaskSession, Int, Bool) async -> Int?
 
     init(
         concurrencyLimit: Int = 4,
         foregroundSessionID: @escaping () -> String? = { nil },
         localRevision: @escaping (String) -> Int,
-        synchronize: @escaping (TaskSession, Int) async -> Bool
+        synchronize: @escaping (TaskSession, Int, Bool) async -> Int?
     ) {
         permits = SessionTimelineNetworkPermitPool(limit: concurrencyLimit)
         self.foregroundSessionID = foregroundSessionID
@@ -292,16 +293,22 @@ final class ActiveTimelineSyncEngine {
         }
     }
 
-    func schedule(_ session: TaskSession, desiredRevision: Int) {
-        guard desiredRevision > localRevision(session.id) else { return }
+    func schedule(_ session: TaskSession, desiredRevision: Int, foregroundProbe: Bool = false) {
+        guard foregroundProbe || desiredRevision > localRevision(session.id) else { return }
+        if let old = jobs[session.id], !SessionTimelineBindingReconciler.sameRoute(old.session, session) {
+            old.task?.cancel()
+            jobs[session.id] = nil
+        }
         ChatPerformanceTrace.timelineStage("scheduled", sessionID: session.id, revision: desiredRevision)
         var job = jobs[session.id] ?? Job(
             generation: UUID(),
             session: session,
             desiredRevision: desiredRevision,
+            needsForegroundProbe: false,
             task: nil
         )
         job.session = session
+        job.needsForegroundProbe = job.needsForegroundProbe || foregroundProbe
         job.desiredRevision = max(job.desiredRevision, desiredRevision)
         guard job.task == nil else {
             jobs[session.id] = job
@@ -345,7 +352,8 @@ final class ActiveTimelineSyncEngine {
               let job = jobs[sessionID],
               job.generation == generation {
             let revision = localRevision(sessionID)
-            if revision >= job.desiredRevision { return }
+            let probe = job.needsForegroundProbe && foregroundSessionID() == sessionID
+            if revision >= job.desiredRevision && !probe { return }
             lastForegroundID = foregroundSessionID()
             await permits.setForegroundSession(lastForegroundID)
             guard await permits.acquire(sessionID: sessionID) else { return }
@@ -354,10 +362,17 @@ final class ActiveTimelineSyncEngine {
                 return
             }
             ChatPerformanceTrace.timelineStage("fetch-started", sessionID: sessionID, revision: revision)
-            let succeeded = await synchronize(job.session, revision)
+            let serverRevision = await synchronize(job.session, revision, probe)
             ChatPerformanceTrace.timelineStage("fetch-finished", sessionID: sessionID, revision: localRevision(sessionID))
             await permits.release(sessionID: sessionID)
-            if succeeded, localRevision(sessionID) > revision {
+            guard !Task.isCancelled, var latest = jobs[sessionID], latest.generation == generation else { return }
+            if let serverRevision {
+                latest.desiredRevision = max(latest.desiredRevision, serverRevision)
+                if probe { latest.needsForegroundProbe = false }
+                jobs[sessionID] = latest
+                if localRevision(sessionID) >= latest.desiredRevision && !latest.needsForegroundProbe { return }
+            }
+            if serverRevision != nil, localRevision(sessionID) > revision {
                 failureCount = 0
             } else {
                 // A duplicate/empty response that reports success without

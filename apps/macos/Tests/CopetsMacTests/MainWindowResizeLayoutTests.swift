@@ -74,33 +74,68 @@ struct MainWindowResizeLayoutTests {
         #expect(runtime.contains("self?.recalculateKeyViewLoop()"))
     }
 
-    /// The window-level opt-out above does not survive SwiftUI: a production
-    /// sample taken *during* a drag showed FocusBridge calling
-    /// `NSView._recursiveSetDefaultKeyViewLoop` 96 times from
-    /// `NSHostingView.preferencesDidChange`, with each hosting view re-entering
-    /// the walk. Only an idle sample produced the earlier false negative.
-    /// Holding the walk at the content view cuts off the whole hosting subtree
-    /// for the gesture; the window still pays for one rebuild afterwards.
     @MainActor
     @Test
-    func contentViewHoldsFocusBridgeKeyViewLoopWalkDuringLiveResize() throws {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("Sources/CopetsMac")
-        let runtime = try String(contentsOf: root.appendingPathComponent("Application/MainWindowRuntime.swift"), encoding: .utf8)
-        #expect(runtime.contains("@objc(_recursiveSetDefaultKeyViewLoop)"))
-        #expect(runtime.contains("guard !resizeState.isLiveResize"))
-        #expect(runtime.contains("class_getInstanceMethod(NSView.self, selector)"))
-        // Re-sending the selector to self would re-enter the guard forever;
-        // the NSView implementation must be called by IMP instead.
-        #expect(!runtime.contains("perform(NSSelectorFromString"))
-        #expect(runtime.contains("unsafeBitCast(method_getImplementation(method)"))
+    func keyViewNavigationRebuildsAfterLiveResizeAndRemainsAvailableInOtherWindows() throws {
+        final class DragWindow: MainWindow {
+            var dragging = false
+            override var inLiveResize: Bool { dragging }
+        }
+        final class KeyView: NSView {
+            override var acceptsFirstResponder: Bool { true }
+            override var canBecomeKeyView: Bool { true }
+        }
 
-        let state = MainWindowResizeState()
-        let container = MainWindowSurfaceContainer(rootView: Text("Focus chain"), resizeState: state)
-        #expect(container.responds(to: NSSelectorFromString("_recursiveSetDefaultKeyViewLoop")))
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 340, height: 220)
+        let main = DragWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let other = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        defer {
+            for window in [main as NSWindow, other] {
+                window.isReleasedWhenClosed = false
+                window.contentView = nil
+                window.close()
+            }
+        }
+
+        func addControls(to window: NSWindow) -> (NSView, KeyView, KeyView) {
+            let content = NSView(frame: frame)
+            let first = KeyView(frame: NSRect(x: 20, y: 150, width: 100, height: 24))
+            let second = KeyView(frame: NSRect(x: 20, y: 90, width: 100, height: 24))
+            content.addSubview(first)
+            content.addSubview(second)
+            window.contentView = content
+            window.initialFirstResponder = first
+            return (content, first, second)
+        }
+        func followKeyLoop(_ window: NSWindow, from first: KeyView, to second: KeyView) throws {
+            #expect(window.makeFirstResponder(first))
+            let next = try #require(first.nextValidKeyView)
+            #expect(next === second)
+            #expect(window.makeFirstResponder(next))
+            #expect(window.firstResponder === second)
+        }
+
+        let (content, first, oldSecond) = addControls(to: main)
+        main.recalculateKeyViewLoop()
+        try followKeyLoop(main, from: first, to: oldSecond)
+        #expect(main.makeFirstResponder(first))
+
+        main.dragging = true
+        main.setContentSize(NSSize(width: 450, height: 240))
+        let replacement = KeyView(frame: oldSecond.frame)
+        oldSecond.removeFromSuperview()
+        content.addSubview(replacement)
+        main.recalculateKeyViewLoop()
+        #expect(main.firstResponder === first)
+
+        let (_, otherFirst, otherSecond) = addControls(to: other)
+        other.recalculateKeyViewLoop()
+        try followKeyLoop(other, from: otherFirst, to: otherSecond)
+
+        main.dragging = false
+        main.recalculateKeyViewLoop()
+        try followKeyLoop(main, from: first, to: replacement)
     }
 
     /// AppKit's implicit animations on layout inputs rewrite the model frame or
@@ -277,13 +312,13 @@ struct MainWindowResizeLayoutTests {
 
     @Test
     func windowMinimumSizeIsSumOfVisibleColumnMinimums() {
-        // Navigation rail 64 + Work column 284 + transcript 360 + 12 padding.
+        // Navigation rail 64 + Work column 189 + transcript 360 + 12 padding.
         // The toolbar folds to its icon-only compact form below this floor, so
         // the `+` and placeholder stay inside the glass shell at 360pt.
         #expect(MainWindowMinimumSizePolicy.contentMinSize(
             workColumnCollapsed: false, navigationShowsLabels: false
-        ) == NSSize(width: 720, height: 480))
-        // Collapsing the Work column gives its 284pt back to the user.
+        ) == NSSize(width: 625, height: 480))
+        // Collapsing the Work column gives its 189pt back to the user.
         #expect(MainWindowMinimumSizePolicy.contentMinSize(
             workColumnCollapsed: true, navigationShowsLabels: false
         ) == NSSize(width: 436, height: 480))
@@ -291,7 +326,7 @@ struct MainWindowResizeLayoutTests {
             workColumnCollapsed: true, navigationShowsLabels: true
         ) == NSSize(width: 540, height: 480))
         #expect(MainWindowMinimumSizePolicy.defaultContentMinSize
-                == NSSize(width: 720, height: 480))
+                == NSSize(width: 625, height: 480))
         // The startup floor is deliberately larger than the resizable floor.
         #expect(MainWindowInitialLayout.minimumContentSize.width
                 > MainWindowMinimumSizePolicy.defaultContentMinSize.width)
@@ -426,6 +461,7 @@ struct MainWindowResizeLayoutTests {
     /// Guard the idle-churn cut at both ends: a durable revision bump or a
     /// metadata-only snapshot must not advance the presentation version, and
     /// hidden pages must not keep an offscreen hosting tree per cached cell.
+    @MainActor
     @Test
     func idleBackgroundEventsNeverRebuildTheDisplayProjection() throws {
         let root = URL(fileURLWithPath: #filePath)
@@ -433,12 +469,18 @@ struct MainWindowResizeLayoutTests {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac")
-        let repository = try String(contentsOf: root.appendingPathComponent("SessionTimelineRepository.swift"), encoding: .utf8)
         let coordinator = try String(contentsOf: root.appendingPathComponent("Conversation/Timeline/AppKitChatTimelineCoordinator.swift"), encoding: .utf8)
         let sharedCell = try String(contentsOf: root.appendingPathComponent("MacSharedMessageTextCard.swift"), encoding: .utf8)
 
-        #expect(repository.contains("let contentChanged = (self.detail?.items ?? []) != detail.items"))
-        #expect(repository.contains("guard contentChanged else { return }"))
+        var detail = ChatPerformanceFixture.make(configuration: .init(turnCount: 2, rawItemCount: 12, longMessageCharacters: 64)).detail
+        let timeline = SessionTimelineState(sessionID: detail.id)
+        timeline.apply(detail, timelineRevision: 1)
+        let displayedRevision = timeline.presentationRevision
+        detail.lastAgentMessageSequence = 42
+        timeline.apply(detail, timelineRevision: 2)
+        #expect(timeline.timelineRevision == 2)
+        #expect(timeline.detail?.lastAgentMessageSequence == 42)
+        #expect(timeline.presentationRevision == displayedRevision)
 
         #expect(coordinator.contains("releaseDetachedCells()"))
         #expect(coordinator.contains("cellCacheCapacity"))

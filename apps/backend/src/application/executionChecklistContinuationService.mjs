@@ -141,6 +141,14 @@ export class ExecutionChecklistContinuationService {
         this.changed(latest);return null;
       }
       if(this.store.getRunningAgentTaskForSession(target.legacySessionId)||this.store.listUnsettledSessionTurns(target.legacySessionId).length)return selection;
+      // Idempotence: a reconcile can be scheduled by a stale failure event, a
+      // checklist publish, or a dependency callback while the current
+      // continuation is still queued/running. Never enqueue sequence+1 on top
+      // of an in-flight operation — that retires the current one on arrival and
+      // is what turns a single failed turn into an unbounded retry loop.
+      const inFlight=runtime.operationId&&this.store.getAgentTask(runtime.operationId);
+      if(inFlight&&inFlight.source?.checklistContinuation?.generation===runtime.generation
+        &&['accepted','preparing','queued','waiting_dispatch','waiting_workspace','running'].includes(inFlight.status))return selection;
       const signature=progressKey(plan);
       if(runtime.lastNoProgress===signature&&runtime.lastCompletedKey===signature) {
         return this.update(plan,{...runtime,state:'needs_attention',reason:'连续执行未推进清单事项。请查看当前结果与阻塞；不会重复执行相同指令。',nextStepIds:selection.stepIds});
@@ -312,6 +320,16 @@ export class ExecutionChecklistContinuationService {
       const terminal=session&&turnId&&this.store.selectOne('SELECT execution_status FROM session_turns WHERE session_id=? AND turn_id=? ORDER BY started_at DESC LIMIT 1',[session.id,turnId]);
       const operation=payload.task??(sessionId&&turnId&&this.store.getAgentTaskForTurn(sessionId,turnId));
       if(payload.continuationOperationId)return;
+      // A retired checklist continuation is an old generation that was already
+      // replaced by a newer operationId. Its failed dispatch is an expected
+      // side effect of that replacement, not a signal to drive the plan again.
+      // Feeding it back would enqueue sequence+1, retire that one in turn, and
+      // self-sustain an unbounded retry loop.
+      const link=operation?.source?.checklistContinuation;
+      if(link&&operation.status==='failed'&&operation.source?.dispatchBlock?.code==='CHECKLIST_CONTINUATION_RETIRED'){
+        const liveRuntime=this.repository.runtime(link.planId);
+        if(liveRuntime&&liveRuntime.operationId!==operation.taskId)return;
+      }
       if(session&&turnId)this.onTurnSettled({session,event:{type:terminal?.execution_status==='failed'||operation?.status==='failed'||payload.item?.status==='failed'?'turn.failed':terminal?.execution_status==='cancelled'||operation?.status==='cancelled'?'turn.cancelled':'turn.completed',turnId,payload}});
       else if(operation?.taskId)this.onDependencyChanged('operation',operation.taskId);
     }

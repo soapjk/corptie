@@ -350,21 +350,12 @@ struct SessionMessageComposerSurface: View {
                 sendButton
             }
         }
-        .background(ComposerToolbarWidthReader { width in
-            updateToolbarCompact(width)
-        })
-        .accessibilityIdentifier("conversation-composer-toolbar")
-    }
-
-    /// Collapse below `collapseBelow`, restore only above `restoreAbove`.
-    /// The gap is the hysteresis band that keeps a live resize from flapping.
-    private func updateToolbarCompact(_ width: CGFloat) {
-        guard width.isFinite, width > 0 else { return }
-        if toolbarCompact {
-            if width > ComposerToolbarDensity.restoreAbove { toolbarCompact = false }
-        } else if width < ComposerToolbarDensity.collapseBelow {
-            toolbarCompact = true
+        .onGeometryChange(for: Bool?.self) { geometry in
+            ComposerToolbarDensity.compactPreference(for: geometry.size.width)
+        } action: { preference in
+            if let preference, preference != toolbarCompact { toolbarCompact = preference }
         }
+        .accessibilityIdentifier("conversation-composer-toolbar")
     }
 
     private var showsStopControl: Bool {
@@ -703,28 +694,13 @@ struct SessionMessageComposerSurface: View {
 enum ComposerToolbarDensity {
     static let collapseBelow: CGFloat = 520
     static let restoreAbove: CGFloat = 600
-}
 
-/// Reads only the toolbar's own width and emits it on change, so the whole
-/// composer body is not invalidated on every pixel of a live resize. The zero
-/// frame during the first layout is ignored by the caller.
-private struct ComposerToolbarWidthReader: View {
-    let onChange: (CGFloat) -> Void
-    @State private var lastWidth: CGFloat = -1
-
-    var body: some View {
-        GeometryReader { proxy in
-            Color.clear
-                .allowsHitTesting(false)
-                .onAppear { emit(proxy.size.width) }
-                .onChange(of: proxy.size.width) { _, width in emit(width) }
-        }
-    }
-
-    private func emit(_ width: CGFloat) {
-        guard width > 0, abs(width - lastWidth) >= 1 else { return }
-        lastWidth = width
-        onChange(width)
+    /// Keep the current density for an unmeasured width or inside the band.
+    static func compactPreference(for width: CGFloat) -> Bool? {
+        guard width.isFinite, width > 0 else { return nil }
+        if width < collapseBelow { return true }
+        if width > restoreAbove { return false }
+        return nil
     }
 }
 

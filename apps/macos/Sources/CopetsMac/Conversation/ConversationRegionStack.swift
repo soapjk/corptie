@@ -59,18 +59,28 @@ struct ConversationWidthBoundRoot<Content: View>: View {
 }
 
 final class ConversationWidthBoundHost<Content: View>: NSHostingView<ConversationWidthBoundRoot<Content>> {
+    private let measuresIntrinsicHeight: Bool
     var contentRoot: Content {
         get { rootView.content }
         set { rootView = .init(content: newValue, width: rootView.width) }
     }
 
-    init(content: Content) { super.init(rootView: .init(content: content, width: nil)) }
-    required init(rootView: ConversationWidthBoundRoot<Content>) { super.init(rootView: rootView) }
+    init(content: Content, measuresIntrinsicHeight: Bool) {
+        self.measuresIntrinsicHeight = measuresIntrinsicHeight
+        super.init(rootView: .init(content: content, width: nil))
+    }
+    required init(rootView: ConversationWidthBoundRoot<Content>) {
+        measuresIntrinsicHeight = true
+        super.init(rootView: rootView)
+    }
     required init?(coder: NSCoder) { fatalError() }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        guard newSize.width.isFinite else { return }
+        // Fixed-height headers already receive their placement width from
+        // AppKit. Only an intrinsic-height accessory needs a width proposal
+        // for the separate ideal-height measurement.
+        guard measuresIntrinsicHeight, newSize.width.isFinite else { return }
         let width = max(0, newSize.width)
         guard rootView.width != width else { return }
         rootView = .init(content: rootView.content, width: width)
@@ -113,7 +123,7 @@ final class ConversationRegionContainer<Content: View, Accessory: View>: NSView,
          floatingClearanceInset: CGFloat = 0, floating: AnyView? = nil) {
         self.floatingClearanceInset = floatingClearanceInset
         self.content = NSHostingView(rootView: content)
-        self.accessory = ConversationWidthBoundHost(content: accessory)
+        self.accessory = ConversationWidthBoundHost(content: accessory, measuresIntrinsicHeight: height == nil)
         floatingHost = ConversationFloatingHost(rootView: floating ?? AnyView(EmptyView().frame(height: 0)))
         hasFloating = floating != nil
         floatingHost.isHidden = floating == nil

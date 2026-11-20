@@ -46,7 +46,7 @@ struct SessionTimelineReadAPI {
                 URLQueryItem(name: "after", value: String(revision)),
                 URLQueryItem(name: "limit", value: "200")
             ]
-            let (data, response) = try await urlSession.data(from: components.url!)
+            let (data, response) = try await urlSession.data(for: URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData))
             guard let http = response as? HTTPURLResponse,
                   http.statusCode == 200 || http.statusCode == 410 else {
                 return nil
@@ -63,7 +63,7 @@ struct SessionTimelineReadAPI {
         let threadId = session.external?.threadId ?? session.id
         do {
             let url = baseURL.appending(path: "sessions/\(session.id)/stored-snapshot")
-            let (data, response) = try await urlSession.data(from: url)
+            let (data, response) = try await urlSession.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
             guard let http = response as? HTTPURLResponse else {
                 throw BackendError.message(L10n("The history server returned an invalid response."))
             }
