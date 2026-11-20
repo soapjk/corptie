@@ -249,6 +249,31 @@ test("scope evidence can refer to a neighboring message and invalid ranges leave
   } finally { await f.close(); }
 });
 
+test("context retry preserves neighboring message order without advancing past the primary page", async () => {
+  const f = await fixture();
+  try {
+    const before = userEvent(f.store, "before", "I have a preference for all projects.");
+    const primary = userEvent(f.store, "primary", "Use Chinese for replies.");
+    const after = userEvent(f.store, "after", "That also applies to future projects.");
+    const calls = [];
+    const extractor = new MemoryExtractor({ store: f.store, classifyMany: async (events) => {
+      calls.push(events.map(event => [event.sequence, Boolean(event.contextOnly)]));
+      if (calls.length === 1) return [{ action: "needs_context" }];
+      const [, message, following] = events;
+      return [proposal(message, { action: "create", evidenceRanges: [exactRange(message)],
+        scopeEvidence: [exactRange(following)] })];
+    } });
+    const result = await extractor.backfillSession("session:a", {}, { afterSequence: before.sequence, maxEvents: 1 });
+    assert.deepEqual(calls, [
+      [[primary.sequence, false]],
+      [[before.sequence, true], [primary.sequence, false], [after.sequence, true]]
+    ]);
+    assert.equal(result.nextSequence, primary.sequence);
+    assert.equal(result.hasMore, true);
+    assert.deepEqual(JSON.parse(result.memories[0].source_event_seqs_json), [primary.sequence, after.sequence]);
+  } finally { await f.close(); }
+});
+
 test("repeated and equivalent evidence links to the same memory without changing its version", async () => {
   const f = await fixture();
   try {

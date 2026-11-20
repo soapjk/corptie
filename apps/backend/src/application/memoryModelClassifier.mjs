@@ -11,7 +11,7 @@ const INSTRUCTIONS = [
   "Correct or revoke only when a primary user message explicitly changes or withdraws an existing memory. Do not infer a correction from earlier history or assistant context. Use memoryId from the supplied existing list for link, correct, or revoke.",
   "Set conflict=true when a proposal might contradict an existing memory and there is no explicit correction, or when unsure. Never recreate a suppressed memory.",
   "Each decision except skip or needs_context must provide eventSequence for its primary message, exact evidenceRanges, rationale, confidence in [0,1], and conflict boolean.",
-  "Use nearby messages marked contextOnly to resolve references or support scope. They cannot anchor decisions. A long message can have multiple segments with the same sequence.",
+  "Use nearby messages marked contextOnly before or after the primary messages to resolve references or support scope. They cannot anchor decisions. A long message can have multiple segments with the same sequence.",
   "Evidence ranges are {eventSequence,start,end,quote}. Use absolute UTF-16 offsets in the original message, with inclusive start and exclusive end. Each visible segment includes its absolute start. Quote exact visible text.",
   "For create and correct also provide content, kind, scope, scopeRationale, and scopeEvidence as exact ranges supporting the selected scope, plus primaryTopic, secondaryTopics, keywords, appliesTo, deliveryMode.",
   "Allowed topics: personal, life, fitness_health, work_project, programming, communication, product, finance, learning_creative, other. Pick one primary topic and at most two secondary topics. Keywords are project or technology names, not topics.",
