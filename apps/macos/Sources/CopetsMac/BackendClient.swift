@@ -462,7 +462,6 @@ final class BackendClient: ObservableObject {
             }
         }
     ))
-    var coldTimelineLoadTask: Task<Void, Never>?
     private var performanceFixtureStreamTask: Task<Void, Never>?
     private let timelineLocalOverlay = SessionTimelineLocalOverlay()
     private var sessionEventStreamConnected = false
@@ -544,8 +543,6 @@ final class BackendClient: ObservableObject {
 
     func start() {
         eventStream.stop()
-        coldTimelineLoadTask?.cancel()
-        coldTimelineLoadTask = nil
         timelineSyncController.resetRouteTasks()
         performanceFixtureStreamTask?.cancel()
         let chatFeatures = ChatTimelineFeatureFlags.current
@@ -574,13 +571,13 @@ final class BackendClient: ObservableObject {
         eventStream.stop()
         eventRouter.stop()
         AppStateSyncController.shared.stop()
-        coldTimelineLoadTask?.cancel()
-        coldTimelineLoadTask = nil
         performanceFixtureStreamTask?.cancel()
         performanceFixtureStreamTask = nil
         usageController.stopRefreshing()
         workspaceStatusController.stopRefreshing()
         scheduledTaskController.cancelEventRefresh()
+        pendingVisibleTimelineCheck?.cancel()
+        pendingVisibleTimelineCheck = nil
         timelineSyncController.stop()
     }
 
@@ -740,9 +737,9 @@ final class BackendClient: ObservableObject {
             }
         }
         let activeSessionIDs = Set(nextSessions.map(\.id))
-        timelineSyncController.retainActiveSessions(activeSessionIDs)
         var residentSessionIDs = activeSessionIDs
         if let selectedSession { residentSessionIDs.insert(selectedSession.id) }
+        timelineSyncController.retainActiveSessions(residentSessionIDs)
         retainResidentSessionCaches(activeSessionIDs: activeSessionIDs)
         for sessionID in timelineSyncController.pruneKnownRevisions(keeping: residentSessionIDs) {
             SessionTimelineRepository.shared.remove(sessionID)
@@ -878,8 +875,6 @@ final class BackendClient: ObservableObject {
     func closeDetail() {
         usageController.stopRefreshing()
         workspaceStatusController.stopRefreshing()
-        coldTimelineLoadTask?.cancel()
-        coldTimelineLoadTask = nil
         sessionSelectionController.clear()
         retainResidentSessionCaches()
         supplementaryDataController.select(nil)
@@ -949,6 +944,22 @@ final class BackendClient: ObservableObject {
         in detail: CodexThreadDetail
     ) -> PendingCollaborationConfirmation? {
         CollaborationConfirmationController.pendingCollaborationConfirmation(in: detail)
+    }
+
+    private var pendingVisibleTimelineCheck: Task<Void, Never>?
+
+    func reconcileVisibleConversation(_ session: TaskSession) {
+        guard viewingHistoricalThreadId == nil, selectedSession?.id == session.id else { return }
+        let generation = sessionSelectionController.generation
+        pendingVisibleTimelineCheck?.cancel()
+        pendingVisibleTimelineCheck = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let self, self.viewingHistoricalThreadId == nil,
+                  self.sessionSelectionController.generation == generation,
+                  let selected = self.selectedSession, selected.id == session.id else { return }
+            self.pendingVisibleTimelineCheck = nil
+            NotificationCenter.default.post(name: .sessionTimelineBecameVisible, object: selected.id)
+            self.timelineSyncController.probeVisibleSession(selected)
+        }
     }
 
     func prioritizeVisibleTimeline() async {

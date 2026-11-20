@@ -109,6 +109,7 @@ final class SessionPageRenderInputs {
     @ObservationIgnored private var subscriptions: [AnyCancellable] = []
     @ObservationIgnored private var subscriptionGeneration: UInt64 = 0
     @ObservationIgnored private var pending: Changes = .all
+    @ObservationIgnored private var liveResizing = false
     @ObservationIgnored private var active = false
     @ObservationIgnored private var scheduled = false
     @ObservationIgnored private(set) var refreshCount = 0
@@ -132,6 +133,7 @@ final class SessionPageRenderInputs {
         static let search = Self(rawValue: 1 << 8)
         static let restart = Self(rawValue: 1 << 9)
         static let history = Self(rawValue: 1 << 10)
+        static let transcript: Self = [.timeline, .projection]
         static let all: Self = [.metadata, .timeline, .projection, .backend, .supplementary,
             .commands, .catalog, .entities, .search, .restart, .history]
     }
@@ -183,6 +185,21 @@ final class SessionPageRenderInputs {
     }
     var subscriptionCount: Int { subscriptions.count }
 
+    func setLiveResizing(_ resizing: Bool) {
+        guard liveResizing != resizing else { return }
+        liveResizing = resizing
+        if !resizing { flush() }
+    }
+
+    /// Explicit navigation may have just replaced the history window, before
+    /// its queued publisher delivery. Read that authoritative window now.
+    func detailForTimelineAction() -> CodexThreadDetail? {
+        guard active, !retired, validBinding() else { return nil }
+        pending.formUnion(.transcript)
+        flush(includingTranscript: true)
+        return detail
+    }
+
     var acceptsPresentationUpdates: Bool { active && !retired }
     var acceptsScopeResults: Bool { !retired && validBinding() }
     func hasValidBinding() -> Bool { !retired && validBinding() }
@@ -209,6 +226,13 @@ final class SessionPageRenderInputs {
         guard active || activity.isActive else { return }
         active = false; stopSubscriptions(); suspendNativePresentation?(); retainedEditor?.suspendPresentation(); activity.deactivate()
     }
+    func reconcileVisibleTimeline() {
+        guard acceptsPresentationUpdates, detailPresentationRevision != timeline.presentationRevision,
+              validBinding() else { return }
+        pending.formUnion([.timeline, .projection])
+        flush()
+    }
+
     func resume() {
         guard !retired else { return }
         guard validBinding() else { retire(); return }
@@ -218,7 +242,7 @@ final class SessionPageRenderInputs {
         active = true
         pending = .all
         subscribe()
-        flush()
+        flush(includingTranscript: true)
         if needsQuickMessageRefresh { needsQuickMessageRefresh = false; quickMessageRevision &+= 1 }
         activity.activate()
         retainedEditor?.resumePresentation()
@@ -259,6 +283,7 @@ final class SessionPageRenderInputs {
             // Binding/permission invalidation is an intentional exception to
             // freezing: an invalid cached surface must become unusable at once.
             if !change.intersection([.metadata, .backend]).isEmpty, !self.validBinding() { self.retire(); return }
+            if self.liveResizing, self.detail != nil, change.isSubset(of: .transcript) { return }
             guard self.active, !self.scheduled else { return }
             self.scheduled = true
             DispatchQueue.main.async { [weak self] in
@@ -268,11 +293,17 @@ final class SessionPageRenderInputs {
             }
         }.store(in: &subscriptions)
     }
-    private func flush() {
+    private func flush(includingTranscript: Bool = false) {
         guard active, !pending.isEmpty, !retired else { return }
+        // The repository keeps consuming events. Hold just two dirty bits;
+        // the first snapshot and explicit navigation still resolve immediately.
+        var changes = liveResizing && detail != nil && !includingTranscript
+            ? pending.subtracting(.transcript) : pending
+        guard !changes.isEmpty else { return }
+        pending.subtract(changes)
         let trace = SessionSwitchTrace.shared.start(.pageFlush, sessionID: scope.sessionID)
         defer { SessionSwitchTrace.shared.finish(trace) }
-        var changes = pending; pending = []; refreshCount += 1
+        refreshCount += 1
         if changes.contains(.metadata) { mentionSessions = sourceState.sessions }
         if changes.contains(.metadata), let value = latestSession(), session != value {
             if session.external?.provider != value.external?.provider { changes.insert(.catalog) }

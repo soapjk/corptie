@@ -152,14 +152,56 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
-    func testResizeGeometryCommitsImmediatelyWithoutDelayedReplay() {
+    func testLiveResizeCoalescesFrameNotificationsInTheCurrentNativeLayoutPass() {
         let h = makeHarness(followsLatest: false)
         let baseline = h.coordinator.resizeLayoutCommitCount
-        h.coordinator.containerGeometryDidChange(isResizing: true)
+        for _ in 0..<4 { h.coordinator.containerGeometryDidChange(isResizing: true) }
+        XCTAssertEqual(h.coordinator.resizeLayoutCommitCount, baseline,
+            "Intermediate setFrameSize notifications must not enter timeline layout")
+        h.scrollView.layoutSubtreeIfNeeded()
         XCTAssertEqual(h.coordinator.resizeLayoutCommitCount, baseline + 1)
-        let immediate = h.coordinator.resizeLayoutCommitCount
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        XCTAssertEqual(h.coordinator.resizeLayoutCommitCount, immediate)
+        XCTAssertEqual(h.coordinator.resizeLayoutCommitCount, baseline + 1)
+    }
+
+    func testLiveResizeFollowsActualRowGeometryWithoutForcingTheTableSubtree() async throws {
+        let h = makeHarness(followsLatest: true, useSharedTextCards: true, height: 300)
+        let window = try XCTUnwrap(h.window as? TimelineTestWindow)
+        let rows = (0..<40).map { row(id: "live-\($0)", text: String(repeating: "Line wraps 中文 \($0) ", count: 18),
+            showsHeader: false) }
+        h.coordinator.apply(rows: rows)
+        h.coordinator.jumpToLatest()
+        await settlePositionPublication()
+        window.dragging = true
+        defer {
+            window.dragging = false
+            NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        }
+        func resize(_ width: CGFloat, _ height: CGFloat) {
+            window.setContentSize(.init(width: width, height: height))
+            window.layoutIfNeeded()
+            h.scrollView.layoutSubtreeIfNeeded()
+            XCTAssertEqual(h.tableView.tableColumns[0].width, h.scrollView.contentView.bounds.width, accuracy: 0.5)
+        }
+
+        let syncs = h.coordinator.documentHeightSyncCount
+        for size in [(350.0, 330.0), (560.0, 270.0), (410.0, 345.0)] {
+            resize(size.0, size.1)
+            XCTAssertEqual((h.scrollView.documentView?.frame.height ?? 0) - h.scrollView.contentView.bounds.maxY,
+                0, accuracy: 0.5, "The tail must align before yielding the main thread")
+        }
+        XCTAssertEqual(h.coordinator.documentHeightSyncCount, syncs,
+            "Geometry callbacks must not call layoutSubtreeIfNeeded on a table AppKit is already laying out")
+
+        h.coordinator.userScrollEventWillBegin()
+        h.scrollView.contentView.scroll(to: .init(x: 0, y: h.tableView.rect(ofRow: 10).minY + 3))
+        h.coordinator.userScrollEventDidEnd()
+        let anchor = visibleAnchor(in: h.tableView, rows: rows)
+        resize(370, 380)
+        let resized = visibleAnchor(in: h.tableView, rows: rows)
+        XCTAssertFalse(h.coordinator.followsLatest)
+        XCTAssertEqual(resized.id, anchor.id)
+        XCTAssertEqual(resized.offset, anchor.offset, accuracy: 1)
     }
 
     func testFollowingGeometrySettlesBeforeQueuedWorkAndDoesNotStealHistoryIntent() async throws {
@@ -201,6 +243,41 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         await settlePositionPublication()
         XCTAssertFalse(h.coordinator.followsLatest)
         XCTAssertGreaterThan((scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.maxY, 100)
+    }
+
+    func testShortCardsSkipForcedHeightPassesWhileStreamingRowKeepsWrapping() async throws {
+        let h = makeHarness(followsLatest: true, useSharedTextCards: true, height: 400)
+        let short = row(id: "prompt", text: "OK", nativeStyle: .user, showsHeader: false)
+        var reply = row(id: "reply", text: "Started", showsHeader: false)
+        h.coordinator.apply(rows: [short, reply])
+        await settlePositionPublication()
+        let promptCell = try XCTUnwrap(h.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true)
+            as? AppKitSharedMessageTextCell)
+        let indexBuilds = h.coordinator.rowIndexBuildCount
+        let widthUpdates = promptCell.widthLayoutUpdateCount
+        let heightSyncs = h.coordinator.documentHeightSyncCount
+        func resize(to width: CGFloat) {
+            h.window.setContentSize(.init(width: width, height: 400))
+            h.coordinator.containerGeometryDidChange(isResizing: true)
+            h.window.layoutIfNeeded()
+            h.scrollView.layoutSubtreeIfNeeded()
+        }
+        for width: CGFloat in [490, 510, 440, 480] { resize(to: width) }
+        XCTAssertEqual(h.coordinator.documentHeightSyncCount, heightSyncs)
+        XCTAssertEqual(promptCell.widthLayoutUpdateCount, widthUpdates)
+
+        reply = row(id: reply.id, revision: reply.contentRevision + 1,
+            text: String(repeating: "This streamed reply wraps across several lines. ", count: 12), showsHeader: false)
+        h.coordinator.apply(rows: [short, reply])
+        await settlePositionPublication()
+        let wideHeight = h.tableView.rect(ofRow: 1).height
+        resize(to: 260)
+        await settlePositionPublication()
+        XCTAssertGreaterThan(h.tableView.rect(ofRow: 1).height, wideHeight)
+        XCTAssertEqual(h.coordinator.rowIndexBuildCount, indexBuilds)
+        XCTAssertEqual(promptCell.widthLayoutUpdateCount, widthUpdates)
+        XCTAssertEqual((h.scrollView.documentView?.frame.height ?? 0) - h.scrollView.contentView.bounds.maxY,
+            0, accuracy: 1)
     }
 
     func testCoordinatorWidthChangesNeverReloadWholeHistory() async throws {
@@ -811,24 +888,22 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         }
     }
 
-    func testLiveResizeReflowsOnlyVisibleRowsThenExactReflowCoversAllRows() {
+    func testResizeReflowsOnlyMountedRowsEvenWhenTheProjectionShrinks() {
         let visible = NSRange(location: 40, length: 12)
 
         XCTAssertEqual(
             LiveResizeRowReflowPolicy.indexes(
                 rowCount: 500,
-                visibleRows: visible,
-                isLiveResize: true
+                visibleRows: visible
             ),
             IndexSet(integersIn: 40..<52)
         )
         XCTAssertEqual(
             LiveResizeRowReflowPolicy.indexes(
-                rowCount: 500,
-                visibleRows: visible,
-                isLiveResize: false
+                rowCount: 45,
+                visibleRows: visible
             ),
-            IndexSet(integersIn: 0..<500)
+            IndexSet(integersIn: 40..<45)
         )
     }
 
@@ -862,12 +937,15 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         let selected = NSRange(location: 3, length: 5)
         body?.setSelectedRange(selected)
         var costs: [Double] = []
-        var previousWidth: CGFloat = 560
+        let sizing = NativeTimelineLayoutCache.shared.intrinsicContent(for: item, columnWidth: 560, skin: .classic)
+        var previousCardWidth = sizing.cardWidth
         var distinctWidthChanges = 0
         for index in 0..<120 {
             let width = CGFloat(480 + index * 2)
             let started = ProcessInfo.processInfo.systemUptime
-            if previousWidth != width { distinctWidthChanges += 1; previousWidth = width }
+            let cardWidth = NativeTimelineLayoutCache.shared.cardWidth(for: item, columnWidth: width, skin: .classic,
+                typography: sizing.typography, metrics: sizing.naturalWidthMetrics)
+            if previousCardWidth != cardWidth { distinctWidthChanges += 1; previousCardWidth = cardWidth }
             XCTAssertTrue(cell.updateLayoutIfContentUnchanged(item, availableWidth: width))
             _ = LegacyTimelineLayoutReference.shared.layout(for: tableItem, columnWidth: width)
             costs.append((ProcessInfo.processInfo.systemUptime - started) * 1_000)
@@ -891,7 +969,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertEqual(cell.contentConfigurationCount, 1)
         XCTAssertTrue(cell.updateLayoutIfContentUnchanged(original, availableWidth: 408))
         XCTAssertEqual(cell.contentConfigurationCount, 1)
-        XCTAssertEqual(cell.widthLayoutUpdateCount, 1)
+        XCTAssertEqual(cell.widthLayoutUpdateCount, 0, "The card still fits its original width")
 
         let revised = row(id: "row", revision: 2, text: "Changed")
         XCTAssertFalse(cell.updateLayoutIfContentUnchanged(revised, availableWidth: 408))
@@ -3368,6 +3446,37 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertEqual(returned.contentConfigurationCount, configurations)
     }
 
+    func testReopenedNativeTimelineAcceptsNewProjectionWithSameRowCounter() throws {
+        let harness = makeHarness(followsLatest: false, useSharedTextCards: false, height: 360)
+        defer { harness.window.contentView = nil; harness.window.close() }
+        harness.coordinator.apply(rows: [row(id: "morning", text: "Earlier desktop message")],
+                                  contentRevision: 1, projectionSource: "old-window")
+        harness.coordinator.apply(rows: [row(id: "mobile", text: "Latest mobile reply")],
+                                  contentRevision: 1, projectionSource: "latest-window")
+        let cell = try XCTUnwrap(harness.coordinator.tableView(harness.tableView, viewFor: nil, row: 0))
+        XCTAssertEqual(try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body")).string,
+                       "Latest mobile reply")
+    }
+
+    func testReopeningCorrectsStaleFollowingViewportAndPreservesReaderPosition() async {
+        let harness = makeHarness(followsLatest: true, height: 240)
+        defer { harness.window.contentView = nil; harness.window.close() }
+        harness.coordinator.apply(rows: (0..<30).map { row(id: "mobile-\($0)", text: "Mobile reply \($0)") })
+        await settleMainQueue()
+        let clip = harness.scrollView.contentView
+        clip.scroll(to: .zero)
+        harness.coordinator.followsLatest = true
+        harness.coordinator.reconcileVisibleViewport(check: 1)
+        await settleMainQueue()
+        XCTAssertGreaterThan(clip.bounds.minY, 0)
+        XCTAssertLessThanOrEqual((harness.scrollView.documentView?.frame.maxY ?? 0) - clip.bounds.maxY, 8)
+        clip.scroll(to: .zero)
+        harness.coordinator.followsLatest = false
+        harness.coordinator.reconcileVisibleViewport(check: 2)
+        await settleMainQueue()
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+    }
+
     func testRetainedProjectionRevisionSkipsApplyButAcceptsNewRowsAndSessionIdentity() throws {
         guard CorptieAppEnvironment.isDevelopment,
               ProcessInfo.processInfo.environment["CORPTIE_SESSION_SWITCH_TRACE"] == "1" else {
@@ -3632,6 +3741,11 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertTrue(harness.coordinator.followsLatest)
     }
 
+    private final class TimelineTestWindow: NSWindow {
+        var dragging = false
+        override var inLiveResize: Bool { dragging || super.inLiveResize }
+    }
+
     private func makeHarness(
         followsLatest: Bool,
         useSharedTextCards: Bool = ProcessInfo.processInfo.environment["CORPTIE_TEST_LEGACY_CARDS"] != "1",
@@ -3669,7 +3783,7 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         )
         coordinator.followsLatest = followsLatest
         coordinator.attach(tableView: tableView, scrollView: scrollView)
-        let window = NSWindow(
+        let window = TimelineTestWindow(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: height),
             styleMask: [.borderless],
             backing: .buffered,

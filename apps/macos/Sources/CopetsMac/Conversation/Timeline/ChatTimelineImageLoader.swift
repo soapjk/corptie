@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class ChatTimelineImageLoader {
-    static let shared = ChatTimelineImageLoader()
+    static let shared = ChatTimelineImageLoader(transport: CorptieAppEnvironment.backendTransport)
+    private let transport: BackendTransport
     private let cache = NSCache<NSURL, NSImage>()
     private var waiting: [URL: [(NSImage?) -> Void]] = [:]
     private var pending: [URL] = []
@@ -18,16 +19,16 @@ final class ChatTimelineImageLoader {
     private let repository = ConversationImageRepository()
     func geometry(for url: URL) -> MessageImageGeometry? { geometries[url] }
 
-    private init() {
+    init(transport: BackendTransport) {
+        self.transport = transport
         cache.totalCostLimit = 64 * 1_024 * 1_024
         cache.countLimit = 160
     }
 
     func data(for url: URL, progress: @escaping @MainActor (ClientImageProgress) -> Void = { _ in }) async throws -> Data {
         let resource: ClientMessageImageResource
-        if url.scheme == CorptieAppEnvironment.backendBaseURL.scheme,
-           url.host == CorptieAppEnvironment.backendBaseURL.host,
-           url.port == CorptieAppEnvironment.backendBaseURL.port {
+        let baseURL = transport.endpoint.baseURL
+        if url.scheme == baseURL.scheme, url.host == baseURL.host, url.port == baseURL.port {
             let parts = url.pathComponents
             guard parts.count == 4, parts[1] == "sessions",
                   let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
@@ -41,8 +42,7 @@ final class ChatTimelineImageLoader {
             guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { throw URLError(.unsupportedURL) }
             resource = .init(sessionID: "public", sourceItemID: "", source: .publicRemote(url: url))
         }
-        let transport = CorptieAppEnvironment.backendTransport
-        return try await repository.data(resource, fetch: { callback in
+        return try await repository.data(resource, fetch: { [transport] callback in
             try await ClientSessionAPI(transport: transport).messageImage(resource, route: .desktop, progress: callback)
         }, progress: progress)
     }

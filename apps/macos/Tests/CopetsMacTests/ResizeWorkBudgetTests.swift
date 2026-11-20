@@ -52,6 +52,19 @@ final class ResizeWorkBudgetTests: XCTestCase {
         XCTAssertEqual(state.presentationRevision, revision + 1)
     }
 
+    func testHistoricalEditWithUnchangedTailAdvancesPresentationVersion() {
+        let state = SessionTimelineState(sessionID: "history-edit")
+        var items = (0..<5).map { item($0, type: "commandExecution") }
+        state.apply(detail(items: items), timelineRevision: 8)
+        let original = state.presentationRevision
+        items.swapAt(1, 2)
+        state.apply(detail(items: items), timelineRevision: 8)
+        XCTAssertEqual(state.presentationRevision, original + 1)
+        XCTAssertEqual(state.presentationDetail?.items.map(\.id), items.map(\.id))
+        state.apply(detail(items: items), timelineRevision: 9)
+        XCTAssertEqual(state.presentationRevision, original + 1)
+    }
+
     func testEvictedDetachedCellReleasesItsHostingTree() {
         let cell = AppKitSharedMessageTextCell(identifier: .init("release"))
         let row = processRow(count: 1)

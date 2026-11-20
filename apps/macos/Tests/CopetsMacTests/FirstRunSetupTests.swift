@@ -6,6 +6,45 @@ import Testing
 @testable import CorptieMac
 
 struct FirstRunSetupTests {
+    @Test func providerAccountShowsIdentifyingLabelAcrossLegacyAndRenamedAccounts() {
+        func label(_ name: String, _ identity: String) -> String {
+            ProviderAccount(id: "profile-42", name: name, accountLabel: identity, state: "ready",
+                origin: "legacy", runtimeDirectory: "", credentialPath: "", importedFrom: nil,
+                sessionCount: 0, canSelect: true, canDelete: false, removesListingOnly: nil,
+                canReauthorize: true, deletionReason: nil).displayName
+        }
+        #expect(label("原有账号", "a***@example.com") == "a***@example.com")
+        #expect(label("工作", "a***@example.com") == "工作 · a***@example.com")
+        #expect(label("a***@example.com", "a***@example.com") == "a***@example.com")
+        #expect(label("原有账号", "API 凭证") == "API 凭证 · profile-42")
+    }
+
+    @Test @MainActor
+    func closedProviderDropdownFitsItsContentsInAWideCard() {
+        let button = ProviderSelectionDropdown(title: "Executable", value: "0.169.0-alpha.11.1",
+            compact: false, isPresented: .constant(false)) { EmptyView() }
+        let renderer = ImageRenderer(content: button)
+        renderer.proposedSize = ProposedViewSize(width: 650, height: nil)
+        let wide = renderer.nsImage?.size.width
+        renderer.proposedSize = ProposedViewSize(width: 400, height: nil)
+        #expect(wide != nil && (wide ?? 650) < 400)
+        #expect(renderer.nsImage?.size.width == wide)
+    }
+
+    @Test @MainActor
+    func closedProviderDropdownUsesOneRowRegardlessOfOptionCount() {
+        func height(_ count: Int) -> CGFloat {
+            let view = NSHostingView(rootView: ProviderSelectionDropdown(title: "账号", value: "Current",
+                compact: false, isPresented: .constant(false)) {
+                ForEach(0..<count, id: \.self) { index in Text("Option \(index)") }
+            }.frame(width: 400))
+            return view.fittingSize.height
+        }
+        let single = height(1)
+        #expect(single > 0 && single < 50)
+        #expect(height(40) == single)
+    }
+
     @Test @MainActor
     func multiVersionSelectionDecodesAndRendersWithoutImplicitTesting() throws {
         let provider = try JSONDecoder().decode(FirstRunProvider.self, from: Data("""
@@ -444,7 +483,7 @@ struct FirstRunSetupTests {
     }
 
     @Test @MainActor
-    func actualProviderConfigurationKeepsNaturalHeightAndCapsLongProgramList() async {
+    func actualProviderConfigurationKeepsNaturalHeightWithLongClosedProgramList() async {
         for count in [1, 40] {
             let candidates = (0..<count).map { index in
                 ProviderProgramInventory.Candidate(id: String(index), path: "/fixture/engine-\(index)",
@@ -464,17 +503,13 @@ struct FirstRunSetupTests {
             window.contentView = host
             host.layoutSubtreeIfNeeded()
             try? await Task.sleep(for: .milliseconds(40))
-            #expect(host.fittingSize.height < (count == 1 ? 240 : 390))
+            #expect(host.fittingSize.height < 240)
             #expect(abs(host.fittingSize.width - 440) < 2)
             func scrolls(_ view: NSView) -> [NSScrollView] {
                 (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap { scrolls($0) }
             }
             let owners = scrolls(host)
-            #expect(owners.count == (count == 1 ? 0 : 1))
-            if let scroll = owners.first {
-                #expect(scroll.documentView!.bounds.height > scroll.contentView.bounds.height)
-                #expect(!scroll.hasHorizontalScroller)
-            }
+            #expect(owners.isEmpty)
             window.contentView = nil
         }
     }

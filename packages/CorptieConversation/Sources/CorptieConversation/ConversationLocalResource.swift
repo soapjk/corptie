@@ -30,13 +30,23 @@ public struct ConversationMessageImageReference: Identifiable, Hashable, Sendabl
                 guard let url = URL(string: destination),
                       url.isFileURL || ["https", "http", "artifact", "corptie-image"].contains(url.scheme?.lowercased() ?? "") || url.scheme == nil,
                       string.substring(with: match.range).hasPrefix("!")
-                        || ["png", "jpg", "jpeg", "gif", "webp", "heic"].contains(url.pathExtension.lowercased()) else { continue }
+                        || isImageFileLink(url) else { continue }
                 result.append(.init(source: destination, url: url,
                     range: NSRange(location: offset + match.range.location, length: match.range.length)))
                 if result.count == 64 { return result }
             }
         }
         return result
+    }
+
+    private static func isImageFileLink(_ url: URL) -> Bool {
+        guard ["png", "jpg", "jpeg", "gif", "webp", "heic"].contains(url.pathExtension.lowercased()) else { return false }
+        guard ["github.com", "www.github.com"].contains(url.host?.lowercased() ?? "") else { return true }
+        let path = url.path.split(separator: "/")
+        // GitHub's /owner/repo/blob/ref/file page displays HTML unless raw data is requested.
+        guard path.count >= 5, path[2] == "blob" else { return true }
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        return query?.contains { $0.name == "raw" && ($0.value == "true" || $0.value == "1") } == true
     }
 
     public static func removing(_ references: [Self], from text: String) -> String {

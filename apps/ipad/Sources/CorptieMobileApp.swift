@@ -2565,6 +2565,12 @@ private struct MobileMessageBubble: View {
                                     .messageSource(name: message.automationName), systemImage: "clock")
                                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             }
+                            if fromUser, attachments.isEmpty, message.id.hasPrefix("client:"),
+                               let device = connection.deviceID {
+                                ForEach(Array(pendingPreviews(device: device).enumerated()), id: \.offset) { _, preview in
+                                    Image(uiImage: preview).resizable().scaledToFit().frame(maxHeight: 180)
+                                }
+                            }
                             if fromUser && (!attachments.isEmpty || !galleryResources.isEmpty) { attachmentStrip }
                             ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
                                 let boundary = MessageTextBoundary.fragment(index: index, count: blocks.count)
@@ -2676,7 +2682,7 @@ private struct MobileMessageBubble: View {
                     }.buttonStyle(.plain)
                         .offset(x: frame.minX, y: frame.minY)
                         .accessibilityIdentifier("message-attachment-\(index)")
-                        .onAppear { images.ensure(sessionID: sessionID, managedPath: attachment.managedPath, connection: connection) }
+                        .onAppear { images.ensure(sessionID: sessionID, managedPath: attachment.managedPath, connection: connection, localPreview: localPreview(attachment)) }
                 } else {
                     let resource = galleryResources[index - attachments.count]
                     let local = ConversationLocalResource(url: resource.url)
@@ -2710,8 +2716,34 @@ private struct MobileMessageBubble: View {
             width: available - MessageBubbleWidthPolicy.horizontalPadding)
     }
 
+    private func outgoingPreview(device: String, messageID: String, index: Int) -> UIImage? {
+        PadOutgoingPreviews.get(PadOutgoingPreviews.key(server: connection.serverID, device: device,
+            session: sessionID, message: messageID, index: index))
+    }
+
+    private func pendingPreviews(device: String) -> [UIImage] {
+        var previews: [UIImage] = []
+        while let next = outgoingPreview(device: device, messageID: message.id, index: previews.count) {
+            previews.append(next)
+        }
+        return previews
+    }
+
+    private func localPreview(_ attachment: ClientMessageImage) -> UIImage? {
+        let sources = groupedMessages.isEmpty ? [message] : groupedMessages
+        guard let device = connection.deviceID else { return nil }
+        for source in sources where source.type == "userMessage" {
+            if let index = source.images.firstIndex(of: attachment) {
+                return PadOutgoingPreviews.get(PadOutgoingPreviews.key(server: connection.serverID,
+                    device: device, session: sessionID, message: source.id, index: index))
+            }
+        }
+        return nil
+    }
+
     private func thumbnailState(_ attachment: ClientMessageImage) -> MessageImageThumbnail.State {
-        switch images.entry(sessionID: sessionID, managedPath: attachment.managedPath) {
+        if let local = localPreview(attachment) { return .loaded(Image(uiImage: local)) }
+        return switch images.entry(sessionID: sessionID, managedPath: attachment.managedPath) {
         case .loaded(let image): .loaded(Image(uiImage: image))
         case .missing: .missing
         case .loading, nil: .loading

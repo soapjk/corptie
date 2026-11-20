@@ -51,6 +51,43 @@ for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${pro
   assert.equal(f.repository.runtime(plan.planId).state,'paused_user');
 });
 
+test('repeated reconciles never enqueue a second continuation on top of an in-flight one',async t=>{
+  const f=await fixture(t),plan=f.create();
+  await f.continuation.reconcile(plan.planId);
+  const first=f.repository.runtime(plan.planId);
+  assert.equal(first.state,'queued');
+  const firstId=first.operationId,firstSeq=first.sequence;
+  for(let i=0;i<8;i++){await f.continuation.reconcile(plan.planId);await tick();}
+  const after=f.repository.runtime(plan.planId);
+  assert.equal(after.operationId,firstId);
+  assert.equal(after.sequence,firstSeq);
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,1);
+  const retired=f.store.getAgentTask(firstId);
+  assert.equal(retired.status,'queued');
+});
+
+test('a retired continuation failure cannot drive a replacement operation',async t=>{
+  const f=await fixture(t),plan=f.create();
+  await f.continuation.reconcile(plan.planId);
+  const runtime=f.repository.runtime(plan.planId),oldId=runtime.operationId;
+  const old=f.store.getAgentTask(oldId);
+  // A newer operation has already taken over the pointer. The old dispatch is
+  // failing because it was retired by that takeover, not because the plan
+  // needs another step dispatched.
+  f.store.enqueueAgentTask({taskId:'continuation:newer',agentId:f.agent.agentId,sessionId:f.sessionId,kind:'user',priority:5,text:'newer',
+    source:old.source});
+  f.repository.saveRuntime(plan.planId,{...runtime,operationId:'continuation:newer',sequence:(runtime.sequence??0)+1,state:'queued'});
+  f.store.updateAgentTask(oldId,{status:'failed',lastError:'原清单续作已暂停、被替换或会话发生变化。',
+    source:{...old.source,dispatchBlock:{code:'CHECKLIST_CONTINUATION_RETIRED',message:'retired',kind:'rejected'}}});
+  const retiredFromStore=f.store.getAgentTask(oldId);
+  f.continuation.onRuntimeEvent('AgentWorkFailed',{sessionId:f.sessionId,task:retiredFromStore});
+  await tick();
+  const after=f.repository.runtime(plan.planId);
+  assert.equal(after.operationId,'continuation:newer');
+  assert.notEqual(after.state,'needs_attention');
+  assert.equal(f.store.listAgentTasksForSession(f.sessionId).length,2);
+});
+
 test('independent inputs keep separate plans and late updates cannot steal the current pointer',async t=>{
   const f=await fixture(t),first=f.create(),second=f.create([{text:'Second'}],{instructionId:'instruction:second',turnId:'second'});
   assert.equal(f.repository.runtime(first.planId).state,'idle');

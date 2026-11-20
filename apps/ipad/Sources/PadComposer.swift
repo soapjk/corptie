@@ -595,17 +595,10 @@ private struct PadDraftImageChip: View {
         ComposerAttachmentChip(image: thumbnail.map(Image.init(uiImage:)), isMissing: failed,
                                accessibilityName: image.fileName, onRemove: onRemove)
             .task(id: image.id) {
-                let data = image.data
-                let result = await Task.detached(priority: .utility) { () -> CGImage? in
-                    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-                    return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 160,
-                        kCGImageSourceCreateThumbnailWithTransform: true
-                    ] as CFDictionary)
-                }.value
+                let result = await PadOutgoingPreviews.draft(image)
                 guard !Task.isCancelled else { return }
-                if let result { thumbnail = UIImage(cgImage: result) } else { failed = true }
+                thumbnail = result
+                failed = result == nil
             }
     }
 }

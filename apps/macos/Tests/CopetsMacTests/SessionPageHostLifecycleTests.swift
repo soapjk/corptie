@@ -84,7 +84,7 @@ import CorptieConversation
             suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "2026-09-01",
             accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
     }
-    private func makeInputs(richToolbar: Bool = false) -> (SessionPageRenderInputs, AppStateStore, BackendClient, SessionTimelineState) {
+    private func makeInputs(richToolbar: Bool = false, projection: SessionPresentationState? = nil) -> (SessionPageRenderInputs, AppStateStore, BackendClient, SessionTimelineState) {
         let client = BackendClient(), source = AppStateStore()
         var value = session()
         if richToolbar {
@@ -103,7 +103,7 @@ import CorptieConversation
             ownerID: client.detailBusinessOwnerID, principalID: "local-user", sessionID: value.id,
             taskID: value.taskId, workID: value.workId)
         let inputs = SessionPageRenderInputs(session: value, scope: scope, backend: client,
-            timeline: timeline, projection: SessionPresentationState(cache: nil),
+            timeline: timeline, projection: projection ?? SessionPresentationState(cache: nil),
             entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source)
         return (inputs, source, client, timeline)
     }
@@ -115,6 +115,87 @@ import CorptieConversation
         for _ in 0..<10 { await Task.yield() }
         try? await Task.sleep(for: .milliseconds(40))
     }
+    func testLiveResizeCoalescesOnlyTranscriptAndFlushesLatestOnce() async {
+        let cache = SessionPresentationCache()
+        let (inputs, _, client, timeline) = makeInputs(projection: cache.state(for: "page-a"))
+        defer { inputs.retire() }
+        inputs.resume()
+        inputs.setLiveResizing(true)
+        timeline.apply(detail(1)); await settle()
+        let first = timeline.presentationRevision
+        XCTAssertEqual(inputs.detailPresentationRevision, first, "Cold first content is immediately available")
+        for n in 2...5 {
+            let snapshot = detail(n)
+            timeline.apply(snapshot)
+            cache.store(makeDetailDisplayCache(for: snapshot, sessionId: "page-a", visibleMessageLimit: 7))
+            await settle()
+            inputs.resume() // The controller can re-present the same Session during the drag.
+            XCTAssertEqual(inputs.detailPresentationRevision, first)
+            XCTAssertNil(inputs.displayCache)
+        }
+        client.sessionCommandController.setSendFailure("Delivery failed", sessionID: inputs.scope.sessionID)
+        await settle()
+        XCTAssertEqual(inputs.sendFailure, "Delivery failed")
+        XCTAssertNotNil(inputs.actionSession(generation: inputs.activity.generation))
+        let before = inputs.refreshCount
+        inputs.setLiveResizing(false)
+        XCTAssertEqual(inputs.detail, timeline.presentationDetail)
+        XCTAssertEqual(inputs.detailPresentationRevision, timeline.presentationRevision)
+        XCTAssertNotNil(inputs.displayCache)
+        inputs.setLiveResizing(false)
+        XCTAssertEqual(inputs.refreshCount, before + 1)
+
+        inputs.setLiveResizing(true)
+        timeline.apply(detail(6))
+        XCTAssertEqual(inputs.detailForTimelineAction(), timeline.presentationDetail, "An explicit navigation reads its target")
+        timeline.apply(detail(7))
+        await settle()
+        inputs.freeze()
+        timeline.apply(detail(8))
+        inputs.resume()
+        XCTAssertEqual(inputs.detail, timeline.presentationDetail, "A returning page immediately reads the current snapshot")
+        timeline.apply(detail(9)); await settle()
+        inputs.retire()
+        inputs.setLiveResizing(false)
+        XCTAssertNil(inputs.detail)
+    }
+
+    func testResidentHostOnlyDefersItsOwnWindowAndDiscardsHeldWorkOnClose() async throws {
+        _ = NSApplication.shared
+        let (inputs, _, _, timeline) = makeInputs()
+        let fallback = ConsolePaneContent { Text("None") }
+        let controller = ResidentSessionPageHostController(fallback: fallback, isVisible: { _ in true },
+            makeInputs: { _ in inputs }, root: { Text($0.session.title) })
+        controller.loadViewIfNeeded()
+        let frame = NSRect(x: -10000, y: -10000, width: 640, height: 400)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let other = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; other.isReleasedWhenClosed = false
+        window.contentView = controller.view
+        defer { controller.disposeAll(); window.contentView = nil; window.close(); other.close() }
+        timeline.apply(detail(1))
+        controller.update(fallback: fallback, selectedSessionID: inputs.scope.sessionID, isActive: true)
+        await settle()
+        let center = NotificationCenter.default
+        center.post(name: NSWindow.willStartLiveResizeNotification, object: other)
+        timeline.apply(detail(2)); await settle()
+        XCTAssertEqual(inputs.detail, timeline.presentationDetail)
+        let first = inputs.detailPresentationRevision
+        center.post(name: NSWindow.willStartLiveResizeNotification, object: window)
+        timeline.apply(detail(3)); await settle()
+        center.post(name: NSWindow.didEndLiveResizeNotification, object: other)
+        XCTAssertEqual(inputs.detailPresentationRevision, first)
+        center.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        XCTAssertEqual(inputs.detailPresentationRevision, timeline.presentationRevision)
+        let last = inputs.detailPresentationRevision
+        center.post(name: NSWindow.willStartLiveResizeNotification, object: window)
+        timeline.apply(detail(4)); await settle()
+        center.post(name: NSWindow.willCloseNotification, object: window)
+        center.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        XCTAssertEqual(inputs.detailPresentationRevision, last)
+        XCTAssertFalse(inputs.acceptsPresentationUpdates)
+    }
+
     func testHiddenPageDisconnectsSourcesAndResumesLatestValues() async {
         let (inputs, source, client, timeline) = makeInputs()
         defer { inputs.retire() }
@@ -142,6 +223,20 @@ import CorptieConversation
             XCTAssertEqual(inputs.subscriptionCount, countAfterResume)
         }
         await settle()
+    }
+
+    func testVisiblePageCatchesUpBeforeAnotherNetworkOrPublisherTurn() {
+        let (inputs, _, _, timeline) = makeInputs()
+        defer { inputs.retire() }
+        timeline.apply(detail(1), timelineRevision: 249)
+        inputs.resume()
+        let oldItems = inputs.detail?.items
+        timeline.apply(detail(6), timelineRevision: 563)
+        XCTAssertEqual(inputs.detail?.items, oldItems)
+        inputs.reconcileVisibleTimeline()
+        XCTAssertEqual(inputs.detail?.items, timeline.presentationDetail?.items)
+        XCTAssertNotEqual(inputs.detail?.items, oldItems)
+        XCTAssertEqual(inputs.detailPresentationRevision, timeline.presentationRevision)
     }
 
     func testInactiveViewPublisherDoesNotSubscribeUpstream() {

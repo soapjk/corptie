@@ -95,18 +95,31 @@ final class ChatImageModelTests: XCTestCase {
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("gallery-test-\(UUID()).png")
-        try data.write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
+        let endpoint = try BackendEndpoint(URL(string: "http://127.0.0.1")!)
+        let url = try XCTUnwrap(endpoint.request(path: ["sessions", "gallery-test", "images"],
+            query: [.init(name: "path", value: "gallery.png")]).url)
+        let transport = BackendTransport(endpoint: endpoint, data: { _ in throw URLError(.unsupportedURL) },
+            bytes: { request in
+                let requestURL = try XCTUnwrap(request.url)
+                XCTAssertEqual(requestURL.path, url.path)
+                let response = try XCTUnwrap(HTTPURLResponse(url: requestURL, statusCode: 200, httpVersion: nil,
+                    headerFields: ["Content-Type": "image/png", "Content-Length": String(data.count)]))
+                let stream = AsyncThrowingStream<Data, Error> { continuation in
+                    continuation.yield(data)
+                    continuation.finish()
+                }
+                return (BackendByteStream(chunks: stream), response)
+            })
+        let loader = ChatTimelineImageLoader(transport: transport)
         let image = await withCheckedContinuation { continuation in
-            ChatTimelineImageLoader.shared.load(url) { continuation.resume(returning: $0) }
+            loader.load(url) { continuation.resume(returning: $0) }
         }
         let decoded = try XCTUnwrap(image)
         let cg = try XCTUnwrap(decoded.cgImage(forProposedRect: nil, context: nil, hints: nil))
         XCTAssertLessThanOrEqual(cg.width, 1024)
-        XCTAssertEqual(ChatTimelineImageLoader.shared.geometry(for: url), MessageImageGeometry(pixelWidth: 4096, pixelHeight: 64))
+        XCTAssertEqual(loader.geometry(for: url), MessageImageGeometry(pixelWidth: 4096, pixelHeight: 64))
         let cached = await withCheckedContinuation { continuation in
-            ChatTimelineImageLoader.shared.load(url) { continuation.resume(returning: $0) }
+            loader.load(url) { continuation.resume(returning: $0) }
         }
         XCTAssertTrue(cached === decoded)
     }

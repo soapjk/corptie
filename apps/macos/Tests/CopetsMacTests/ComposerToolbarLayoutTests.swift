@@ -113,6 +113,13 @@ final class ComposerToolbarLayoutTests: XCTestCase {
         // a live resize from flapping the composer between two densities.
         XCTAssertLessThan(ComposerToolbarDensity.collapseBelow, ComposerToolbarDensity.restoreAbove)
         XCTAssertEqual(ComposerToolbarDensity.restoreAbove - ComposerToolbarDensity.collapseBelow, 80)
+        XCTAssertNil(ComposerToolbarDensity.compactPreference(for: .infinity))
+        XCTAssertNil(ComposerToolbarDensity.compactPreference(for: 0))
+        XCTAssertEqual(ComposerToolbarDensity.compactPreference(for: 519.5), true)
+        for width: CGFloat in [520, 560, 600] {
+            XCTAssertNil(ComposerToolbarDensity.compactPreference(for: width))
+        }
+        XCTAssertEqual(ComposerToolbarDensity.compactPreference(for: 600.5), false)
     }
 
     private func buttons(in view: NSView) -> [NSButton] {

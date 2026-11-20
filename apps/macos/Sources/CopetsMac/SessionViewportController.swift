@@ -4,6 +4,7 @@ import Foundation
 extension Notification.Name {
     static let consoleComposerFocusRequested = Notification.Name("consoleComposerFocusRequested")
     static let captureSessionTimelinePositions = Notification.Name("captureSessionTimelinePositions")
+    static let sessionTimelineBecameVisible = Notification.Name("sessionTimelineBecameVisible")
     static let sessionTimelineSubmissionAccepted = Notification.Name("sessionTimelineSubmissionAccepted")
 }
 
