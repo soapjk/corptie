@@ -6,6 +6,19 @@ import Testing
 @testable import CorptieMac
 
 struct FirstRunSetupTests {
+    @Test func providerAccountShowsIdentifyingLabelAcrossLegacyAndRenamedAccounts() {
+        func label(_ name: String, _ identity: String) -> String {
+            ProviderAccount(id: "profile-42", name: name, accountLabel: identity, state: "ready",
+                origin: "legacy", runtimeDirectory: "", credentialPath: "", importedFrom: nil,
+                sessionCount: 0, canSelect: true, canDelete: false, removesListingOnly: nil,
+                canReauthorize: true, deletionReason: nil).displayName
+        }
+        #expect(label("原有账号", "a***@example.com") == "a***@example.com")
+        #expect(label("工作", "a***@example.com") == "工作 · a***@example.com")
+        #expect(label("a***@example.com", "a***@example.com") == "a***@example.com")
+        #expect(label("原有账号", "API 凭证") == "API 凭证 · profile-42")
+    }
+
     @Test @MainActor
     func closedProviderDropdownFitsItsContentsInAWideCard() {
         let button = ProviderSelectionDropdown(title: "Executable", value: "0.169.0-alpha.11.1",

@@ -404,7 +404,7 @@ struct FirstRunProviderSummary {
         let hasAccount: Bool
         if let accounts = provider.accounts {
             let selected = accounts.accounts.first { $0.id == value?.accountId }
-            account = selected?.name ?? L10n("尚未指定账号")
+            account = selected?.displayName ?? L10n("尚未指定账号")
             hasAccount = draft.hasSpecifiedAccount(provider.id)
         } else if let runtime = provider.runtime {
             let source = value?.source ?? runtime.source
@@ -556,7 +556,7 @@ struct FirstRunProviderCard: View {
 
     private var selectedAccountName: String? {
         guard let id = settingsDraft.values[provider.id]?.accountId else { return nil }
-        return result.accounts?.accounts.first(where: { $0.id == id })?.name
+        return result.accounts?.accounts.first(where: { $0.id == id })?.displayName
     }
 
     private var available: Bool {
