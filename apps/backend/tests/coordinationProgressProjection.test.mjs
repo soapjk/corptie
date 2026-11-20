@@ -5,6 +5,13 @@ import {coordinationProgressSchema,projectCoordinationAssignment,projectCoordina
 const row=(id,dispatchState,extra={})=>({assignmentId:id,title:id,dispatchState,updatedAt:'2026-11-04T00:00:00Z',...extra});
 const batch=assignments=>projectCoordinationProgress({batchId:'batch:one',parentSessionId:'logical:parent',revision:1,
  updatedAt:'2026-11-04T00:00:00Z',assignments});
+test('delivery contention waits without displaying a failed task or a user decision', () => {
+  for (const state of [{deliveryState:'waiting',deliveryErrorCode:'TASK_HIERARCHY_BUSY'},
+    {reclamationError:'REPOSITORY_COMMIT_IN_PROGRESS'}]) {
+    assert.equal(projectCoordinationAssignment(row('a','completed',state)).state, 'waiting_dependency');
+  }
+  assert.equal(projectCoordinationAssignment(row('a','completed',{reclamationError:'GIT_ARTIFACT_POLICY_REJECTED · nested/README.md'})).state, 'blocked');
+});
 test('finished model executions and unknown data never imply delivery or acceptance',()=>{
  for(const state of ['completed','unknown','future-status'])assert.equal(projectCoordinationAssignment(row('a',state)).state,'needs_review');
  assert.equal(projectCoordinationAssignment(row('a','completed',{deliveryVerified:true})).state,'delivered');

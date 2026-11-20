@@ -20,6 +20,8 @@ public struct ClientResourceSummary: Decodable, Sendable, Identifiable, Equatabl
     public let previewHash: String?
     public let previewState: String?
     public let capabilities: [String]
+    public var matchedVersion: Int? = nil
+    public var matchedHash: String? = nil
 }
 
 public struct ClientResourcePage: Decodable, Sendable {
@@ -62,6 +64,7 @@ public struct ClientResourceDetail: Decodable, Sendable {
         public let mimeType: String
         public let approvalStatus: String
         public let createdAt: String
+        public var isKept: Bool? = nil
     }
     public struct Reference: Decodable, Sendable, Identifiable {
         public let id: String; public let taskId: String?; public let sessionId: String?

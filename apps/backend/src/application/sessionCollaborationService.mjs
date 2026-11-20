@@ -556,9 +556,14 @@ export class SessionCollaborationService {
 
   prepareCoordinationDispatch(scope, item, { replay = false } = {}) {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw coded("INVALID_DISPATCH", "Invalid dispatch.", 400);
-    assertKnown(item, ["action", "taskId", "text", "idempotencyKey", "creation"]);
+    assertKnown(item, ["action", "taskId", "text", "idempotencyKey", "creation", "requiredFileTypes"]);
     const request = { action: item.action, taskId: item.taskId ?? null, text: required(item.text, "text"),
       idempotencyKey: required(item.idempotencyKey, "idempotencyKey"), creation: null };
+    if (item.requiredFileTypes != null) {
+      if (!Array.isArray(item.requiredFileTypes) || !item.requiredFileTypes.every(type => typeof type === "string"
+        && /^(?:[A-Za-z0-9.+_-]+\/[A-Za-z0-9.+_-]+|\*\/\*)$/.test(type))) throw coded("INVALID_DISPATCH", "必交文件须使用 MIME 类型。", 400);
+      request.requiredFileTypes = item.requiredFileTypes.map(type => type.toLowerCase());
+    }
     if (Buffer.byteLength(request.text) > 48 * 1024 || request.idempotencyKey.length > 200) throw coded("DISPATCH_TOO_LARGE", "Dispatch exceeds its input budget.", 400);
     if (request.action === "send") {
       required(request.taskId, "taskId");

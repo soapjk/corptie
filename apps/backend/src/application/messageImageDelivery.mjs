@@ -1,4 +1,4 @@
-import { messageResourceLinks } from "./messageResources.mjs";
+import { messageResourceLinks, parseArtifactDestination } from "./messageResources.mjs";
 
 const unavailable = () => Object.assign(new Error("Message image is unavailable."),
   { code: "MESSAGE_IMAGE_UNAVAILABLE", statusCode: 404 });
@@ -24,19 +24,9 @@ export async function readDeliveredMessageImage({ store, artifacts, reference, i
     const resource = await readImage(images[0].managedPath);
     return { ...resource, fileName: images[0].fileName ?? "image" };
   }
-  let url;
-  try { url = new URL(destination); } catch { throw unavailable(); }
-  if (url.protocol !== "artifact:" || url.hash || url.host
-      || [...url.searchParams.keys()].some(key => !["version", "hash"].includes(key) || url.searchParams.getAll(key).length !== 1)) throw unavailable();
-  const artifactId = `artifact:${url.pathname}`;
-  if (!/^artifact:[A-Za-z0-9:_-]+$/.test(artifactId)) throw unavailable();
-  const requestedVersion = url.searchParams.get("version"), hash = url.searchParams.get("hash");
-  if ((requestedVersion == null) !== (hash == null)
-      || (requestedVersion != null && (!/^[1-9][0-9]*$/.test(requestedVersion)
-        || !Number.isSafeInteger(Number(requestedVersion)) || !/^[a-f0-9]{64}$/.test(hash)))) throw unavailable();
+  const pin = parseArtifactDestination(destination);
+  if (!pin) throw unavailable();
   const session = reference.metadata?.session ?? store.getSession(sessionId);
   if (!session || !artifacts) throw unavailable();
-  return artifacts.readMessageImage({ session, sessionId, artifactId,
-    version: requestedVersion == null ? null : Number(requestedVersion), contentHash: hash,
-    messageCreatedAt: item.createdAt });
+  return artifacts.readMessageImage({ session, sessionId, ...pin, messageCreatedAt: item.createdAt });
 }

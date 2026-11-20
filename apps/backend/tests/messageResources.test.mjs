@@ -3,10 +3,24 @@ import test from "node:test";
 import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readMessageResource, messageResourceLinks } from "../src/application/messageResources.mjs";
+import { readMessageResource, messageResourceLinks, linkedArtifactVersions } from "../src/application/messageResources.mjs";
 
 test("explicit references only, no arbitrary text substring", () => {
   assert.deepEqual(messageResourceLinks("/tmp/a.png [chart](</tmp/b c.png>) ![chart](/tmp/d.png)"), ["/tmp/b c.png", "/tmp/d.png"]);
+});
+
+test("collects distinct fixed deliverables even after a large run of other links", () => {
+  const hash = "a".repeat(64);
+  const link = `[report](artifact:example?version=3&hash=${hash})`;
+  const text = [
+    ...Array.from({ length: 70 }, (_, i) => `[other](file${i}.txt)`),
+    link, link, "~~~", "[sample](artifact:sample)", "~~~",
+    "[bad](artifact:example?version=4)", "[old](artifact:old)"
+  ].join("\n");
+  assert.deepEqual(linkedArtifactVersions(text), [
+    { artifactId: "artifact:example", version: 3, contentHash: hash },
+    { artifactId: "artifact:old", version: null, contentHash: null }
+  ]);
 });
 
 test("Session resource read enforces reference, roots, type, symlinks and size", async () => {

@@ -1,3 +1,5 @@
+import { ChildArtifactCleanup } from "./childArtifactCleanup.mjs";
+import { indexDocumentPins, storeArtifactPins, notifyArtifactRetention } from "./artifactRetention.mjs";
 import { messageImageBytes } from "./messageImageBytes.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
@@ -41,6 +43,7 @@ export class ArtifactService {
     this.idFactory = options.idFactory ?? randomUUID;
     this.contentRoot = options.contentRoot ?? null;
     this.namingOperations = new Map();
+    this.childCleanup = new ChildArtifactCleanup(this.store, () => this.contentRoot, (id, child) => this.relocateRetiredArtifact(id, child));
     this.sessionAuthorizationResolver = options.sessionAuthorizationResolver
       ?? new SessionAuthorizationResolver({ store: this.store });
     this.referenceAuthorizer = options.referenceAuthorizer
@@ -61,6 +64,7 @@ export class ArtifactService {
 
   async runStartupMaintenance() {
     const recovered = await this.recoverContentOperations();
+    this.childCleanup.start();
     // Layout migration is explicit and bounded; never move production content
     // during startup or as a side effect of reading a version.
     const lastOrphanAudit = this.store.getRuntimeState?.(ARTIFACT_ORPHAN_AUDIT_STATE_KEY);
@@ -139,6 +143,7 @@ export class ArtifactService {
       return { kind: "child_delivery", actorId: operation.actor.id, sessionId: operation.actor.id,
         workId: operation.workId, taskId: operation.parentTaskId, childTaskId: operation.taskId,
         artifactIds: operation.snapshot.artifacts.map(item => item.artifactId),
+        readOnlyOutputIds: operation.snapshot.artifacts.filter(item => item.referenceOnly && item.disposition === "deliver").map(item => item.artifactId),
         childDeliveryOperationId: operation.operationId, revalidateUser: input.revalidateUser };
     }
     if (input.kind === "parent_task_deletion") return this.#parentDeletionContext(input);
@@ -612,6 +617,11 @@ export class ArtifactService {
         });
         this.#audit(context, artifactId, "artifact.created", { visibility, contentHash: prepared.hash }, null, 1);
         this.#defaultCreateReference(contextInput, artifactId, input);
+        const sourceTask = binding.boundTaskId ?? (binding.boundSessionId && this.store.getSession(
+          this.store.getLogicalSession(binding.boundSessionId)?.legacySessionId ?? binding.boundSessionId)?.taskId);
+        if (sourceTask && this.store.getTask(sourceTask)?.parent_task_id) this.store.db.run(
+          "INSERT INTO child_artifact_lifecycle(artifact_id,origin_task_id,source_class) VALUES(?,?,'original')", [artifactId, sourceTask]);
+        indexDocumentPins(this.store, artifactId, 1, context.workId, input.mimeType ?? "text/markdown", buffer, input.attachments);
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
       const created = this.store.getArtifact(artifactId);
@@ -673,7 +683,8 @@ export class ArtifactService {
     const versionPolicy = enumValue(input.versionPolicy ?? "fixed", VERSION_POLICIES, "ARTIFACT_VERSION_POLICY_INVALID");
     const contentHash = sha256(buffer);
     const requestFingerprint = sha256(Buffer.from(JSON.stringify({
-      title, summary, taxonomy, contentHash, mimeType, approvalStatus, relation, required, versionPolicy
+      title, summary, taxonomy, contentHash, mimeType, approvalStatus, relation, required, versionPolicy,
+      ...(input.attachments?.length ? { attachments: input.attachments } : {})
     }), "utf8"));
 
     const existing = this.store.getArtifactWorkerCreateOperation(context.sessionId, idempotencyKey);
@@ -720,6 +731,9 @@ export class ArtifactService {
           versionPolicy, pinnedVersion: 1, pinnedHash: prepared.hash,
           actorId: workerActorId, authorizedAt: createdAt
         });
+        if (currentTask.parent_task_id) this.store.db.run(
+          "INSERT INTO child_artifact_lifecycle(artifact_id,origin_task_id) VALUES(?,?)", [artifactId, context.taskId]);
+        indexDocumentPins(this.store, artifactId, 1, context.workId, mimeType, buffer, input.attachments);
         this.#audit(workerAuditContext, artifactId, "artifact.created", {
           visibility: "task_private", contentHash: prepared.hash, source: "worker"
         }, null, 1);
@@ -902,6 +916,7 @@ export class ArtifactService {
         this.#audit(context, artifact.artifactId, "artifact.version_published", {
           contentHash: prepared.hash, approvalStatus, affectedReferences: affected
         }, artifact.currentVersion, versionNumber);
+        indexDocumentPins(this.store, artifact.artifactId, versionNumber, context.workId, input.mimeType ?? "text/markdown", buffer, input.attachments);
         onPublished?.(versionNumber, prepared.hash);
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
@@ -960,7 +975,7 @@ export class ArtifactService {
     const requestFingerprint = sha256(Buffer.from(JSON.stringify({
       artifactId: artifact.artifactId, taskId, expectedResourceVersion,
       expectedPinnedVersion, expectedPinnedHash, contentHash, mimeType, summary, approvalStatus,
-      referenceId: optionalText(input.referenceId)
+      referenceId: optionalText(input.referenceId), ...(input.attachments?.length ? { attachments: input.attachments } : {})
     }), "utf8"));
     const replay = this.store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey);
     if (replay) return this.#publishAndRepinReplay(context, replay, requestFingerprint);
@@ -1031,6 +1046,7 @@ export class ArtifactService {
           referenceId: reference.referenceId, version: versionNumber,
           contentHash: prepared.hash, operationStatus: "completed", createdAt
         });
+        indexDocumentPins(this.store, artifact.artifactId, versionNumber, context.workId, mimeType, buffer, input.attachments);
         onPublished?.(versionNumber, prepared.hash);
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
@@ -1203,7 +1219,29 @@ export class ArtifactService {
       revokedAt: this.clock(), revokedByActorId: context.actorId, revocationReason: requiredText(reason, "reason")
     });
     this.#audit(context, reference.artifactId, "artifact.access_revoked", { referenceId, reason });
+    notifyArtifactRetention(this.store.db);
     return revoked;
+  }
+
+  setVersionKept(contextInput, id, version, hash, kept, expectedRevision) {
+    const updated = this.store.runInTransaction(() => {
+      const context = this.context(contextInput);
+      if (context.kind !== "local_user") throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "需要用户操作。", 403);
+      const row = this.#sameWorkArtifact(context, id);
+      const stored = Number.isSafeInteger(version) && this.store.getArtifactVersion(id, version);
+      if (!stored || stored.contentHash !== hash || row.status === "revoked") {
+        throw artifactError("RESOURCE_VERSION_NOT_FOUND", "找不到对应的固定版本。", 404);
+      }
+      const key = [id, version];
+      const already = Boolean(this.store.selectOne("SELECT 1 FROM artifact_consumer_pins WHERE kind='keep' AND artifact_id=? AND version=?", key));
+      if (already === kept) return false;
+      if (row.resourceVersion !== expectedRevision) throw artifactError("RESOURCE_REVISION_CONFLICT", "资源已更新。", 409);
+      if (kept) storeArtifactPins(this.store.db, "keep", "user", "", row.workId, [{ artifactId: id, version, contentHash: hash }]);
+      else this.store.db.run("DELETE FROM artifact_consumer_pins WHERE kind='keep' AND artifact_id=? AND version=?", key);
+      this.store.updateArtifact(id, { updatedAt: this.clock() });
+      return true;
+    });
+    if (updated && !kept) notifyArtifactRetention(this.store.db);
   }
 
   async transferChildDeliveryArtifact(operation,pin,revalidate) {
@@ -1212,11 +1250,38 @@ export class ArtifactService {
       || operation.snapshot.parentTaskId!==operation.parentTaskId) throw artifactError("ARTIFACT_WRITE_FORBIDDEN","Artifact is outside the accepted delivery.",403);
     const context={kind:operation.actor.type === "shadow_session" ? "child_delivery" : "local_user",actorId:operation.actor.id,workId:operation.workId,
       revalidateUser:revalidate,childDeliveryOperationId:operation.operationId};
-    const receipt=await this.transferOwnership(context,pin.artifactId,{scope:"task",taskId:operation.parentTaskId,
-      expectedResourceVersion:pin.resourceVersion,idempotencyKey:`child-delivery:${operation.operationId}:${pin.artifactId}`});
-    if(!this.store.listArtifactReferences({artifactId:pin.artifactId}).some(ref=>ref.taskId===operation.parentTaskId && !ref.revokedAt)) {
-      this.createReference(context,pin.artifactId,{taskId:operation.parentTaskId,relation:"handoff",versionPolicy:"fixed",version:pin.currentVersion});
+    const selected = pin.deliveryVersions ?? [{ version: pin.currentVersion,
+      contentHash: pin.versions?.find(version => version.version === pin.currentVersion)?.contentHash }];
+    for (const { version, contentHash } of selected) {
+      const stored = this.store.getArtifactVersion(pin.artifactId, version);
+      if (!stored || (contentHash && stored.contentHash !== contentHash)) {
+        throw artifactError("CHILD_ARTIFACT_VERSION_UNAVAILABLE", `无法读取「${pin.title}」的 v${version}。`, 409);
+      }
+      if (pin.disposition === "deliver" && stored.storageKey) {
+        const file = await stat(this.#safeStoragePath(stored.storageKey)).catch(error => {
+          if (error.code !== "ENOENT") throw error;
+        });
+        if (!file?.isFile() || file.size !== stored.byteLength) throw artifactError("CHILD_ARTIFACT_VERSION_UNAVAILABLE", `「${pin.title}」v${version} 正文不完整，已保留子任务。`, 409);
+      }
     }
+    revalidate();
+    const receipt = pin.referenceOnly ? this.#sameWorkArtifact(this.context(context), pin.artifactId)
+      : await this.transferOwnership(context,pin.artifactId,{scope:"task",taskId:operation.parentTaskId,
+          expectedResourceVersion:pin.resourceVersion,idempotencyKey:`child-delivery:${operation.operationId}:${pin.artifactId}`});
+    this.store.runInTransaction(() => {
+      revalidate();
+      const references = this.store.listArtifactReferences({ artifactId: pin.artifactId });
+      for (const { version } of selected) {
+        const stored = this.store.getArtifactVersion(pin.artifactId, version);
+        if (!references.some(ref => ref.taskId === operation.parentTaskId && !ref.revokedAt
+          && ref.relation === "handoff" && ref.versionPolicy === "fixed"
+          && ref.pinnedVersion === version && ref.pinnedHash === stored.contentHash)) {
+          this.createReference(context,pin.artifactId,{taskId:operation.parentTaskId,relation:"handoff",versionPolicy:"fixed",version});
+        }
+        if (pin.disposition === "deliver") storeArtifactPins(this.store.db, "delivery", operation.parentTaskId,
+          operation.taskId, operation.workId, [{ artifactId: pin.artifactId, version, contentHash: stored.contentHash }]);
+      }
+    });
     return {artifactId:pin.artifactId,resourceVersion:receipt.resourceVersion};
   }
 
@@ -1373,6 +1438,7 @@ export class ArtifactService {
     this.#assertCanManageArtifact(context, artifact);
     const updated = this.store.updateArtifact(artifact.artifactId, { status: "revoked", updatedAt: this.clock() });
     this.#indexArtifact(updated);
+    notifyArtifactRetention(this.store.db);
     this.#audit(context, artifact.artifactId, "artifact.revoked", { reason: requiredText(reason, "reason") });
     return this.present(updated);
   }
@@ -2026,7 +2092,7 @@ export class ArtifactService {
     })) {
       if (!entry.isFile()) continue;
       const storageKey = join("files", entry.name);
-      if (this.store.selectOne("SELECT 1 FROM artifact_versions WHERE storage_key = ?", [storageKey])) continue;
+      if (this.store.selectOne("SELECT 1 FROM artifact_versions WHERE storage_key=? UNION ALL SELECT 1 FROM child_artifact_cleanup_files WHERE storage_key=? LIMIT 1", [storageKey, storageKey])) continue;
       const path = this.#safeStoragePath(storageKey);
       if (this.store.selectOne("SELECT 1 FROM artifact_content_operations WHERE final_path = ? AND status IN ('prepared', 'file_committed')", [path])) continue;
       const buffer = await readFile(path);
@@ -2128,6 +2194,31 @@ export class ArtifactService {
       }
       return prepared;
     } catch (error) { await this.#rollbackPrepared(prepared, error); throw error; }
+  }
+
+  async relocateRetiredArtifact(id, child) {
+    const artifact = this.store.getArtifact(id);
+    const location = { ...artifact, scope: "work", boundTaskId: null, boundSessionId: null };
+    const copies = [];
+    try {
+      for (const version of this.store.listArtifactVersions(id)) {
+        if (!version.storageKey) continue;
+        const target = resolveArtifactVersionStorageKey(this.store, location, version.version, basename(version.storageKey));
+        if (dirname(target) !== dirname(version.storageKey)) copies.push({ version, prepared: await this.#prepareRenamedVersion(location, version, artifact.title) });
+      }
+      this.store.runInTransaction(() => {
+        if (this.store.getArtifact(id)?.resourceVersion !== artifact.resourceVersion) throw artifactError("ARTIFACT_RESOURCE_VERSION_CONFLICT", "文件在安置期间已更新。", 409);
+        for (const {version, prepared} of copies) {
+          this.store.relocateArtifactVersion(id, version.version, version.storageKey, prepared.storageKey);
+          this.store.updateArtifactContentOperation(prepared.operationId, "completed");
+          this.store.db.run("INSERT OR IGNORE INTO child_artifact_cleanup_files(storage_key,task_id,bytes) VALUES(?,?,?)", [version.storageKey, child, version.byteLength]);
+        }
+        this.store.db.run("UPDATE child_artifact_lifecycle SET relocated=1 WHERE artifact_id=? AND retired_task_id=?", [id, child]);
+      });
+    } catch (error) {
+      for (const { prepared } of copies) await this.#rollbackPrepared(prepared, error);
+      throw error;
+    }
   }
 
   async #renameStoredVersion(artifact, version) {
@@ -2235,13 +2326,15 @@ export class ArtifactService {
   }
 
   #canRead(context, artifact, relatedTaskIds = null) {
-    if (context.kind === "child_delivery") return this.#canManageArtifact(context, artifact);
+    if (context.kind === "child_delivery") return this.#canManageArtifact(context, artifact) ||
+      (artifact.workId === context.workId && artifact.status === "active" && context.readOnlyOutputIds.includes(artifact.artifactId));
     return artifact.status !== "revoked"
       && ["assistantChat", "workChat", "worker", "local_user", "platform_admin"].includes(context.kind);
   }
 
   #canAuthorizeReference(context, artifact) {
-    if (context.kind === "child_delivery") return this.#canManageArtifact(context, artifact);
+    if (context.kind === "child_delivery") return this.#canManageArtifact(context, artifact) ||
+      (artifact.workId === context.workId && artifact.status === "active" && context.readOnlyOutputIds.includes(artifact.artifactId));
     if (artifact.status === "revoked") return false;
     if (["workChat", "local_user", "platform_admin"].includes(context.kind)) return true;
     if (context.kind !== "worker") return false;
@@ -2410,7 +2503,7 @@ export class ArtifactService {
       const storageKey = join(dirname(desired), number === 1 ? filename : `${stem}_${number}${extension}`);
       const finalPath = await ensureArtifactStorageParent(this.contentRoot, storageKey);
       // Reserve existing names even when a user has deleted their file.
-      if (this.store.selectOne("SELECT 1 FROM artifact_versions WHERE storage_key = ?", [storageKey])) continue;
+      if (this.store.selectOne("SELECT 1 FROM artifact_versions WHERE storage_key=? UNION ALL SELECT 1 FROM child_artifact_cleanup_files WHERE storage_key=? LIMIT 1", [storageKey, storageKey])) continue;
       const operationId = `artifact_content_operation:${this.idFactory()}`;
       const tempPath = await ensureArtifactStorageParent(this.contentRoot, join("tmp", `${operationId.replaceAll(":", "-")}.tmp`));
       this.store.createArtifactContentOperation({ operationId, artifactId, version, contentHash: hash, tempPath, finalPath, createdAt: this.clock() });

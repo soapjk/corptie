@@ -107,7 +107,7 @@ struct ConversationNativeBusinessDetail: View {
         switch state.card.payload {
         case .coordinationProgress(let value):
             CoordinationProgressCard(progress: value, api: { guard let api else { throw ClientConnectionError.invalidResponse }; return api },
-                openSession: { adapters.openSession?($0) }).disabled(!store.isCurrent)
+                openArtifact: adapters.openArtifact, openSession: { adapters.openSession?($0) }).disabled(!store.isCurrent)
         case .provider:
             ConversationDetailProviderCard(configuration: adapters.configuration, scope: handle.scope.sessionID,
                 providerIcon: adapters.providerIcon, select: adapters.selectConfiguration, reload: adapters.reloadConfiguration).disabled(!store.isCurrent)

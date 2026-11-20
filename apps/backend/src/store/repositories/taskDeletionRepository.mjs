@@ -1,3 +1,4 @@
+import { retireArtifactReferenceTarget } from "../../application/artifactRetention.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
@@ -202,6 +203,7 @@ export class TaskDeletionRepository {
       // audit evidence with RESTRICT references to the Task identity. A
       // user-visible deletion therefore retires the live resource while
       // preserving the minimum parent identity required by those receipts.
+      retireArtifactReferenceTarget(this.db, "task", id);
       this.db.run(
         `UPDATE tasks SET deletion_status='deleted', deletion_error=NULL,
            current_session_id=NULL, main_agent_id=NULL,

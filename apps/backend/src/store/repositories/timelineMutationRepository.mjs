@@ -3,9 +3,12 @@ import { parseJson } from "../storedJson.mjs";
 import { quickMessageContribution } from "../../application/quickMessageRecommendations.mjs";
 import { isMailboxTimelineInput } from "../../application/mailboxTimelinePolicy.mjs";
 
+import { messageArtifactPins, replaceMessagePins, notifyArtifactRetention } from "../../application/artifactRetention.mjs";
+
 export class TimelineMutationRepository {
-  constructor({ getDatabase, normalizedSessionIdFilter, selectOne, selectAll, getSession, getSessionItem, scheduleSave, notifyTimelineDirty }) {
+  constructor({ getDatabase, runInTransaction = operation => operation(), normalizedSessionIdFilter, selectOne, selectAll, getSession, getSessionItem, scheduleSave, notifyTimelineDirty }) {
     this.getDatabase = getDatabase;
+    this.runInTransaction = runInTransaction;
     this.normalizedSessionIdFilter = normalizedSessionIdFilter;
     this.selectOne = selectOne;
     this.selectAll = selectAll;
@@ -22,6 +25,25 @@ export class TimelineMutationRepository {
   upsertTimelineItemProjection(sessionId, item) {
     if (isMailboxTimelineInput({ ...item, sessionId }, this.selectOne)) return false;
     if (this.selectOne("SELECT 1 FROM deleted_user_messages WHERE session_id=? AND message_id=?", [sessionId, item.id])) return false;
+    const authored = item.type === "agentMessage" || item.type === "userMessage";
+    const incomingLinks = authored && [item.text, item.presentationText, item.rawMetadataJSON].some(value => value?.includes("artifact:"));
+    const priorLinks = authored && !incomingLinks && this.selectOne(
+      "SELECT 1 FROM artifact_consumer_pins WHERE kind='message' AND source_id=? AND source_part=? LIMIT 1", [sessionId, item.id]);
+    if (!incomingLinks && !priorLinks) return this.writeProjection(sessionId, item);
+    return this.runInTransaction(() => {
+      const changed = this.writeProjection(sessionId, item);
+      if (changed) {
+        const row = this.selectOne(`SELECT i.text,i.presentation_text,i.raw_metadata_json,s.work_id FROM session_items i
+          JOIN sessions s ON s.id=i.session_id WHERE i.session_id=? AND i.id=?`, [sessionId, item.id]);
+        if (row) replaceMessagePins(this, sessionId, item.id, row.work_id,
+          messageArtifactPins(row.text, row.presentation_text, parseJson(row.raw_metadata_json, null)));
+      }
+      if (changed) notifyArtifactRetention(this.db);
+      return changed;
+    });
+  }
+
+  writeProjection(sessionId, item) {
     const createdAt = createdAtFromOrNow(item);
     const rawMetadataJSON = typeof item.rawMetadataJSON === "string" ? item.rawMetadataJSON : null;
     // Indexed reads only for user-message writes, never model streaming tokens.
@@ -125,6 +147,7 @@ export class TimelineMutationRepository {
     this.db.run("DELETE FROM session_items WHERE session_id = ? AND id = ?", [sessionId, itemId]);
     if (this.db.getRowsModified() > 0) {
       this.scheduleSave();
+      notifyArtifactRetention(this.db);
       this.notifyTimelineDirty(sessionId, { quickMessagesChanged: quickMessageContribution(previous) != null });
     }
   }
@@ -133,6 +156,7 @@ export class TimelineMutationRepository {
     this.db.run("DELETE FROM session_items WHERE session_id = ?", [sessionId]);
     if (this.db.getRowsModified() > 0) {
       this.scheduleSave();
+      notifyArtifactRetention(this.db);
       this.notifyTimelineDirty(sessionId, { quickMessagesChanged: true });
     }
   }

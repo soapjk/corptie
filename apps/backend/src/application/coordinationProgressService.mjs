@@ -43,9 +43,13 @@ export class CoordinationProgressService {
   schedule(batchId){if(this.pending.has(batchId))return;this.pending.add(batchId);setImmediate(()=>{this.pending.delete(batchId);if(!this.store.db)return;try{this.refresh(batchId);}catch(error){console.warn('[coordination-progress]',error.code??error.message);}});}
   facts(batch,offset=null){
     return this.store.selectAll(`SELECT a.*,d.status AS dispatch_state,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
-      t.title,t.current_session_id,t.lifecycle_state,s.status AS session_status,
+      t.title,t.current_session_id,t.lifecycle_state,t.deletion_status,s.status AS session_status,
+      CASE WHEN t.deletion_status='deleted' OR delivery.state='completed' THEN (
+        SELECT json_group_array(json_object('artifactId',p.artifact_id,'title',file.title,'version',p.version,'contentHash',p.content_hash))
+        FROM artifact_consumer_pins p JOIN artifacts file ON file.artifact_id=p.artifact_id AND file.status!='revoked'
+        WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id) END AS files_json,
       json_extract(d.request_json,'$.creation.title') AS requested_title,
-      delivery.state AS delivery_state,delivery.phase AS delivery_phase,delivery.error_message AS delivery_error,delivery.updated_at AS delivery_updated_at,
+      delivery.state AS delivery_state,delivery.phase AS delivery_phase,delivery.error_code AS delivery_error_code,delivery.error_message AS delivery_error,delivery.updated_at AS delivery_updated_at,
       json_extract(mm.authorization_json,'$.purpose') AS mailbox_purpose,
       r.phase AS reclamation_phase,r.last_error AS reclamation_error,
       CASE WHEN d.operation_id IS NULL AND (json_extract(mm.authorization_json,'$.purpose')='shadow_requirement'
@@ -57,20 +61,21 @@ export class CoordinationProgressService {
       LEFT JOIN child_task_delivery_operations delivery ON delivery.rowid=(SELECT recent.rowid FROM child_task_delivery_operations recent
         WHERE recent.child_task_id=COALESCE(d.target_task_id,a.task_id) AND recent.created_at>=COALESCE(d.created_at,a.created_at)
         ORDER BY recent.created_at DESC,recent.rowid DESC LIMIT 1)
-      WHERE a.batch_id=? AND (COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0)) ORDER BY a.assignment_id LIMIT ? OFFSET ?`,[batch.batch_id,offset===null?10001:21,offset??0]).map(row=>({
+      WHERE a.batch_id=? AND (COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`,[batch.batch_id,offset===null?10001:21,offset??0]).map(row=>({
       preparedState:row.state_json,assignmentId:row.assignment_id,taskId:row.target_task_id??row.task_id,sessionId:row.current_session_id,
-      title:row.title??row.requested_title??'准备子任务',
+      title:row.title || row.requested_title || JSON.parse(row.state_json || '{}')?.title || '准备子任务',
+      ...(row.files_json && row.files_json !== '[]' ? {deliverables: JSON.parse(row.files_json)} : {}),
       phase:row.reclamation_phase==='purge'||row.delivery_phase==='cleanup' ? 'reclamation'
         : row.delivery_phase||row.reclamation_phase==='delivery' ? 'delivery'
         : row.error_code==='SHADOW_REVIEW_PENDING'||(!row.operation_id&&row.mailbox_purpose==='shadow_requirement')||(row.runtime_json&&JSON.parse(row.runtime_json).managementExecutorSessionId&&!row.operation_id) ? 'shadow'
         : !row.target_task_id ? 'preparation' : !row.operation_id ? 'dispatch' : 'execution',
       previousExecutionStatus:row.latest_execution_status??null,
-      deliveryState:row.delivery_state,reclamationError:row.reclamation_error,
+      deliveryState:row.delivery_state,deliveryErrorCode:row.delivery_error_code,reclamationError:row.reclamation_error,
       dispatchState:row.dispatch_state??(row.lifecycle_state==='done'?'completed':row.session_status),
       executionState:row.session_status,waitingInput:row.session_status==='blocked' && (!row.dispatch_state || row.dispatch_state==='running'),
       continuationState:row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_task_id??row.task_id)?'paused_user':null,
       inconsistent:row.dispatch_state==='running' && ['complete','completed','failed','cancelled'].includes(row.session_status),
-      deliveryVerified:row.delivery_state==='completed',acceptanceVerified:row.delivery_state==='completed'&&row.lifecycle_state==='done',
+      deliveryVerified:row.delivery_state==='completed'||(row.deletion_status==='deleted' && row.files_json!=='[]' && !!row.files_json),acceptanceVerified:row.delivery_state==='completed'&&row.lifecycle_state==='done',
       summary:row.summary,reason:row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_task_id && !row.operation_id
         ? preparationFailureReason(row)
         : ['completed','queued','running'].includes(row.dispatch_state)?'':row.error_message??''),

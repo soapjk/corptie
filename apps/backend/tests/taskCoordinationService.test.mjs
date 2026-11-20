@@ -7,6 +7,7 @@ import { createSessionApplicationComposition } from "../src/application/sessionA
 import { AGENT_PROVIDER_CAPABILITIES as C } from "../src/agent-provider/contracts.mjs";
 import { createSessionToolBindingProjection } from "../src/application/sessionToolBindingProjection.mjs";
 import { coordinationCreationPolicy, coordinationExecutionPolicy } from "../src/domain/coordinationDelegation.mjs";
+import { conversationWorktreeBlocker } from "../src/application/workChatReadOnlyTurnService.mjs";
 import { SessionChannelService } from "../src/collaboration/sessionChannelService.mjs";
 import test from "node:test";
 import { CoordinationDecisionService } from "../src/application/coordinationDecisionService.mjs";
@@ -1607,6 +1608,193 @@ test('repeated unchanged reads do not generate an endless chain of continuation 
  assert.equal(result.continuation,undefined);assert.equal(f.terminals.at(-1).status,'failed');
  assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM agent_operations WHERE json_extract(source_json,'$.coordinationContinuation.version')=1").n,1);
 });
+
+async function shadowReviewTimeoutFixture(t, provider = "codex-app-server") {
+  const f = await recoveryFixture(t, provider);
+  const id = await f.finish("review_timeout");
+  f.coordinator.flushReports();
+  const dispatch = f.coordinator.get(id);
+  const logical = f.store.getLogicalSession(f.original.shadow_session_id);
+  const reference = { sessionId:logical.legacySessionId, logicalSessionId:logical.logicalSessionId,
+    bindingId:logical.activeBinding.bindingId, routingVersion:logical.routingVersion, providerId:provider };
+  const mail = f.mailbox.raw(reference.logicalSessionId, dispatch.report_message_id);
+  const root = f.store.getAgentTask(mail.operation_id);
+  f.workService.updateTask(f.parent.id, {coordinationEnabled:false});
+  let now = 0, plan;
+  const delivered = [];
+  f.shadow.deliverChild = async childId => { delivered.push(childId); return {operationId:"delivery:reviewed"}; };
+  const turns = new CoordinationTurnService({ store:f.store, dispatch:f.coordinator, resolveReference:() => reference,
+    now:() => now, registry:{supports:() => true, get:() => ({descriptor:{metadata:{backgroundExecutionPolicies:["no-tools"]}}})},
+    planner:{run:async input => { input.onStart(); return plan(input); }},
+    onTerminal:({turnId,status}) => {
+      const op = f.store.getAgentTaskForTurn(reference.sessionId, turnId);
+      if (op) f.coordinator.onRuntimeEvent(status === "failed" ? "AgentWorkFailed" : "AgentWorkCompleted",
+        {task:f.store.updateAgentTask(op.taskId, {status})});
+    } });
+  const start = (op, planner) => {
+    plan = planner;
+    const work = f.store.updateAgentTask(op.taskId, {status:"running"});
+    return turns.send(reference, work.text, {idempotencyKey:work.source.mailboxMessageId,source:work.source,options:{agentTask:work}});
+  };
+  const timeout = () => { throw Object.assign(new Error("planner timed out"), {code:"BACKGROUND_TIMEOUT"}); };
+  return {...f, turns, reference, root, dispatch, start, timeout, delivered, advance:ms => {now += ms;}};
+}
+
+async function blockedMergeFixture(t, provider) {
+  const f = await shadowReviewTimeoutFixture(t, provider);
+  const taskId = f.dispatch.target_task_id, shadowId = f.reference.logicalSessionId;
+  const report = f.shadow.publish({ shadowId, turnId:"merge-review", revision:0, body:"已验收，准备合入父工作树" });
+  f.shadow.recordDelivery({ shadowId, taskId, reportId:report.report_id, evidence:f.shadow.deliveryEvidence(taskId) });
+  const git = {repositoryId:"repo:shared", parentWorktreeId:"tree:parent", worktreeId:"tree:child", headOid:"accepted"};
+  const operation = {operationId:"delivery:merge", taskId, actor:{type:"shadow_session",id:shadowId}, phase:"code",
+    errorCode:"CHILD_DELIVERY_GIT_PAUSED", errorMessage:"合并作业暂停", progress:{gitJobId:"job:merge"}};
+  const now = new Date().toISOString();
+  f.store.createWorkspace({workspaceId:"workspace:shared",kind:"linkedLocal",ownership:"userManaged",rootPath:"/repo"});
+  f.store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES (?,?,?,?,?)",
+    [git.repositoryId,"workspace:shared","/repo/.git",now,now]);
+  f.store.db.run(`INSERT INTO child_task_delivery_operations
+    (operation_id,child_task_id,parent_task_id,work_id,approval_operation_id,snapshot_json,actor_json,state,phase,error_code,error_message,progress_json,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,'blocked','code',?,?,?,?,?)`, [operation.operationId,taskId,f.parent.id,f.work.id,report.report_id+":"+taskId,
+    JSON.stringify({git}),JSON.stringify(operation.actor),operation.errorCode,operation.errorMessage,JSON.stringify(operation.progress),now,now]);
+  const job = f.store.createWorktreeIntegrationJob({id:operation.progress.gitJobId,repositoryId:git.repositoryId,status:"paused",
+    phase:"conflict",planFingerprint:"fixed",details:{currentWorktreeId:git.worktreeId,dispatchSafety:{blockedWorktreeIds:[git.parentWorktreeId]},
+      plan:{mainWorktreeId:git.parentWorktreeId,targetWorktreeId:git.parentWorktreeId,sourceWorktreeIds:[git.worktreeId],
+        reservedWorktreeIds:[git.parentWorktreeId,git.worktreeId],
+        items:[{worktreeId:git.worktreeId,commitHead:git.headOid,mergeStatus:"conflict",conflictFiles:["packages/data/api.ts"]}]}}});
+  return {...f,job,git,operation};
+}
+
+for (const provider of ["codex-app-server","claude-sdk","openclacky"]) {
+  test(`a delegated shadow can inspect its pinned merge during a conflict while the native task stays queued (${provider})`, async t => {
+    const f = await blockedMergeFixture(t, provider);
+    const lookup = f.store.getLogicalSessionByLegacySessionId.bind(f.store);
+    f.store.getLogicalSessionByLegacySessionId = id => {
+      const logical = lookup(id);
+      return logical && {...logical,repositoryId:f.git.repositoryId,activeWorkspaceId:f.git.parentWorktreeId};
+    };
+    const registry=f.turns.registry, sessionId=f.reference.sessionId;
+    assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId}),null);
+    assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId:f.source.sessionId}).reason,"WORKTREE_CONFLICT_OR_RECOVERY");
+    assert.equal(conversationWorktreeBlocker(f.store,{supports:()=>false},{sessionId}).reason,"COORDINATION_ISOLATION_UNSUPPORTED");
+    const mail = await f.shadow.deliveryBlocked(f.operation,f.mailbox);
+    const row = f.mailbox.raw(f.reference.logicalSessionId,mail.messageId);
+    const first = await f.start(f.store.getAgentTask(row.operation_id), f.timeout);
+    assert.ok(first.continuation);
+    let input;
+    await f.start(f.store.getAgentTask(first.continuation.operationId), request => {
+      input = request;
+      return {text:JSON.stringify({kind:"discussion",items:[],reply:"请在原合并作业中处理冲突。"})};
+    });
+    assert.equal(input.executionPolicy,"no-tools");
+    const block = JSON.parse(input.prompt).deliveryBlock;
+    assert.equal(block.gitJobId,f.job.id);
+    assert.deepEqual(block.conflictFiles,["packages/data/api.ts"]);
+    assert.match(block.recoveryAction,/在会话中解决冲突/);
+    f.store.db.run("UPDATE coordination_shadow_sessions SET state='failed' WHERE shadow_session_id=?", [f.reference.logicalSessionId]);
+    assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId}).reason,"WORKTREE_CONFLICT_OR_RECOVERY");
+    assert.deepEqual(f.delivered,[]);
+  });
+}
+
+test("restart restores the original unsent conflict notice once, including one created by an older host", async t => {
+  const f = await blockedMergeFixture(t);
+  const shadowId=f.reference.logicalSessionId, op=f.operation;
+  const initial=f.mailbox.receiveEvent({recipientSessionId:shadowId,sourceType:"background",sourceId:op.operationId,
+    intent:"response_required",priority:5,idempotencyKey:`delivery-blocked:${op.operationId}:${op.errorCode}`,body:"旧版交付提示",
+    authorization:{ownerLogicalSessionId:shadowId,sourceId:op.operationId,purpose:"shadow_delivery_blocked",shadowDeliveryId:op.operationId}});
+  const id=f.mailbox.raw(shadowId,initial.messageId).operation_id, work=f.store.getAgentTask(id);
+  f.store.updateAgentTask(id,{lastError:"Git conflict",source:{...work.source,dispatchBlock:{kind:"waiting",code:"WORKTREE_CONFLICT_OR_RECOVERY"}}});
+  f.store.reconcileInterruptedSessionExecutionAtStartup();
+  assert.equal(f.store.getAgentTask(id).status,"failed");
+  const wakes=[];f.mailbox.wake=(...ids)=>wakes.push(ids);
+  await Promise.all([f.shadow.deliveryBlocked(op,f.mailbox),f.shadow.deliveryBlocked(op,f.mailbox)]);
+  assert.deepEqual(wakes,[[f.reference.sessionId,id]]);
+  assert.equal(f.mailbox.get(shadowId,initial.messageId).body,"旧版交付提示");
+  assert.equal(f.store.getAgentTask(id).status,"queued");
+  assert.equal(f.store.getAgentTask(id).source.dispatchBlock,undefined);
+  assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM session_mailbox_messages WHERE source_id=?",[op.operationId]).n,1);
+  f.store.updateAgentTask(id,{source:{...work.source,mailboxDispatchAttempted:true}});
+  f.store.reconcileInterruptedSessionExecutionAtStartup();
+  await f.shadow.deliveryBlocked(op,f.mailbox);
+  assert.equal(f.store.getAgentTask(id).status,"failed");
+  f.store.updateAgentTask(id,{status:"cancelled",source:work.source,cancellation:{actor:"user",reason:"user stop"}});
+  await f.shadow.deliveryBlocked(op,f.mailbox);
+  assert.equal(f.store.getAgentTask(id).status,"cancelled");
+  f.store.updateWorktreeIntegrationJob(f.job.id,{phase:"awaiting_session_idle",details:{...f.job.details,waitingForSession:{code:"TASK_HIERARCHY_BUSY"}}});
+  assert.equal(await f.shadow.deliveryBlocked(op,f.mailbox),null);
+  assert.equal(f.coordinator.pendingShadowReview(shadowId,initial.messageId),false);
+  assert.equal(wakes.length,1);
+});
+
+for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
+  test(`a shadow resumes a first-round timeout and reviews the original child once (${provider})`, async t => {
+    const f = await shadowReviewTimeoutFixture(t, provider);
+    const first = await f.start(f.root, f.timeout);
+    const resume = f.store.getAgentTask(first.continuation.operationId);
+    assert.equal(resume.source.coordinationContinuation.successfulReads, 0);
+    assert.equal(resume.source.coordinationContinuation.originalSource.mailboxMessageId, f.root.source.mailboxMessageId);
+    await f.start(resume, input => {
+      assert.equal(input.timeoutMs, 300_000);
+      f.advance(140_000);
+      return {text:JSON.stringify({kind:"discussion",items:[],reply:"已核对交付",progressUpdates:[
+        {taskId:f.dispatch.target_task_id,summary:"已核对",outcome:"ready"}]})};
+    });
+    await nextTick();
+    assert.deepEqual(f.delivered, [f.dispatch.target_task_id]);
+    assert.equal(f.coordinator.listForParent(f.parent.id).length, 1);
+    assert.equal(f.store.listAgentTasksForSession(f.source.sessionId).length, 0);
+  });
+}
+
+test("a second stalled inspection exposes the real reason and a scoped manual recovery; retired results cannot be replayed", async t => {
+  const f = await shadowReviewTimeoutFixture(t);
+  const first = await f.start(f.root, f.timeout);
+  const resumed = f.store.getAgentTask(first.continuation.operationId);
+  const failed = await f.start(resumed, f.timeout);
+  assert.equal(failed.continuation, undefined);
+  assert.equal(f.shadow.summary("logical:parent").recoveryReason, "COORDINATION_MODEL_TIMEOUT");
+  f.coordinator.unresolvedReviewError = mainId => f.turns.timedOutShadowReviews(mainId).next().value?.code;
+  f.coordinator.onRuntimeEvent("AgentWorkCompleted", {task:f.store.getAgentTask(f.root.taskId)});
+  assert.equal(f.shadow.summary("logical:parent").canRecover, true);
+  const registrations = [];
+  const register = (_session, op) => registrations.push(op);
+  assert.equal(f.turns.recoverShadowReviewTimeouts(register), 0);
+  assert.equal(f.turns.recoverShadowReviewTimeouts(register, "logical:other"), 0);
+  assert.equal(f.turns.recoverShadowReviewTimeouts(register, "logical:parent"), 1);
+  assert.equal(f.turns.recoverShadowReviewTimeouts(register, "logical:parent"), 0);
+  f.coordinator.update(f.dispatch.dispatch_id, {status:"failed",error_code:"OUTCOME_CHANGED"});
+  await f.start(f.store.getAgentTask(registrations[0]), () => assert.fail("an outdated inspection cannot call the planner"));
+  assert.equal(f.store.getAgentTask(registrations[0]).status, "completed");
+  assert.deepEqual(f.delivered, []);
+});
+
+for (const scenario of ["before admission", "uncertain admission", "cancelled", "already in delivery"]) {
+ test(`startup recovery of a historical first-round review: ${scenario}`, async t => {
+  const f = await shadowReviewTimeoutFixture(t);
+  const ref = f.reference, turnId = `coordination:${f.root.source.mailboxMessageId}`;
+  const saved = {version:1,rootTurnId:turnId,rootBindingId:ref.bindingId,segment:0,taskId:f.parent.id,workId:f.work.id,
+    logicalSessionId:ref.logicalSessionId,originalSource:f.root.source,message:f.root.text,readResults:[],pendingQueries:[],successfulReads:0,phase:"failed"};
+  f.store.updateAgentTask(f.root.taskId, {status:"failed",targetTurnId:turnId,source:{...f.root.source,coordinationContinuation:saved}});
+  const message = scenario === "uncertain admission" ? "已尝试受理操作，请核对实际回执。"
+    : "第 1 轮模型规划超时（本次预算 120 秒）。已成功完成 0 次只读查询。本轮尚未受理新的派发或清理操作。";
+  f.store.upsertSessionTurn({sessionId:ref.sessionId,bindingId:ref.bindingId,
+    routingVersion:ref.routingVersion,turnId,executionStatus:scenario === "cancelled" ? "cancelled" : "failed",
+    failure:{code:"COORDINATION_MODEL_TIMEOUT",message}});
+  if (scenario === "already in delivery") {
+    const now = new Date().toISOString();
+    f.store.db.run(`INSERT INTO child_task_delivery_operations
+      (operation_id,child_task_id,parent_task_id,work_id,approval_operation_id,snapshot_json,actor_json,created_at,updated_at)
+      VALUES ('user-delivery',?,?,?,'user-approval','{}','{}',?,?)`, [f.dispatch.target_task_id,f.parent.id,f.work.id,now,now]);
+  }
+  const registrations = [];
+  const register = (_session, op) => registrations.push(op);
+  f.turns.recover(register);
+  assert.deepEqual(registrations, scenario === "before admission" ? [turnId+":continue:1"] : []);
+  assert.equal(f.store.getAgentTask(f.root.taskId).status, "failed");
+  assert.equal(f.turns.recoverShadowReviewTimeouts(register), 0);
+  assert.deepEqual(f.delivered, []);
+ });
+}
 
 test('restart restores only interrupted read checkpoints, never an uncertain write admission',async t=>{
  const f=await restrictedFixture(t);const ref=f.reference();

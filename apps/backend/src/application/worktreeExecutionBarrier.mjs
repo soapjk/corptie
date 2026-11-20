@@ -1,5 +1,15 @@
 // Project-level scheduling policy shared by every Provider. Plan reservations
 // serialize integration jobs; only execution barriers hold Session dispatch.
+export function unresolvedMergeTarget(job) {
+  if (!["queued", "running", "paused", "cancellation_requested", "replanning"].includes(job?.status)) return null;
+  const plan = job.details?.plan;
+  if (!plan || plan.operationType === "sync") return null;
+  const item = plan.items?.find(item => item.worktreeId === job.details.currentWorktreeId);
+  // Other paused jobs can observe the same MERGE_HEAD in dispatchSafety. Only
+  // the job whose own merge stopped in conflict owns the target.
+  return item?.mergeStatus === "conflict" ? plan.targetWorktreeId ?? plan.mainWorktreeId : null;
+}
+
 export function worktreeDispatchBlocker(store, reference) {
   const logical = reference.logicalSession ?? (reference.logicalSessionId ? store.getLogicalSession?.(reference.logicalSessionId) : null)
     ?? store.getLogicalSessionByLegacySessionId?.(reference.sessionId);

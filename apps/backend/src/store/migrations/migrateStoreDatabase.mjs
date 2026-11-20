@@ -1,3 +1,4 @@
+import { artifactRetentionTriggers } from "./artifactSchemaSql.mjs";
 import { migrateAgentClaimReceipts } from "../agentClaimOperation.mjs";
 import { migrateDispatchReadIndexes } from "./dispatchReadIndexes.mjs";
 import { migrateExecutionChecklist } from "./executionChecklistMigrations.mjs";
@@ -319,5 +320,6 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     migrateDispatchReadIndexes(db);
     migrateAgentClaimReceipts(db);
     db.run("CREATE INDEX IF NOT EXISTS idx_child_discard_approvals ON session_items(status,created_at DESC,session_id,id) WHERE type='choice' AND id GLOB 'child-discard:*'");
+    db.run(artifactRetentionTriggers);
 
 }

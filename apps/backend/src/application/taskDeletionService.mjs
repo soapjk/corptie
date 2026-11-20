@@ -44,6 +44,7 @@ export class TaskDeletionService {
         return { accepted: true, pendingDelivery: true, deliveryOperationId: operation.operationId, operation: null };
       }
     }
+    if (operation.snapshot?.version === 2) this.stageChildArtifacts(operation);
     return this.request(operation.taskId,{mode:"safe",deleteWorktree:true,artifactDisposition:"retain",
       idempotencyKey:`child-delivery:${operation.operationId}:cleanup:${operation.progress.cleanupAttempt ?? 0}`},
     {type:"child_delivery",id:operation.operationId});

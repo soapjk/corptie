@@ -12,6 +12,7 @@ final class ResourceBrowserStore {
     var error: String?
     var invalidItems = 0
     var canCreate = false
+    var canFilterRetention = false
     private var generation = UUID()
     func load(api: ClientResourceAPI, query: String, work: String, status: String, sort: String, more: Bool = false) async {
         if more && (loading || cursor == nil || items.count >= 1000) { return }
@@ -30,6 +31,7 @@ final class ResourceBrowserStore {
             } else { items = page.items; invalidItems = page.invalidItemCount }
             cursor = page.nextCursor
             canCreate = page.capabilities.contains("create")
+            canFilterRetention = page.capabilities.contains("artifactRetention")
         } catch is CancellationError { }
         catch {
             if generation == token {
@@ -38,7 +40,7 @@ final class ResourceBrowserStore {
             }
         }
     }
-    func reset() { generation = UUID(); items = []; cursor = nil; loading = false; error = nil; invalidItems = 0; canCreate = false }
+    func reset() { generation = UUID(); items = []; cursor = nil; loading = false; error = nil; invalidItems = 0; canCreate = false; canFilterRetention = false }
     static func message(_ error: Error) -> String {
         if let failure = error as? ClientServiceFailure {
             if failure.statusCode == 409 { return "资源已变化，请刷新后重试" }
@@ -193,7 +195,12 @@ public struct ResourceBrowser: View {
             }
             if let worksError { Text(worksError).font(.caption).foregroundStyle(.secondary); Button("重试 Work 列表") { Task { await loadWorks() } } }
             HStack {
-                Picker("状态", selection: $status) { Text("全部状态").tag("all"); Text("草稿").tag("draft"); Text("已批准").tag("approved") }
+                Picker("状态", selection: $status) {
+                    Text("全部状态").tag("all"); Text("草稿").tag("draft"); Text("已批准").tag("approved")
+                    if store.canFilterRetention {
+                        Text("交付物", bundle: .module).tag("delivered"); Text("已保留", bundle: .module).tag("kept")
+                    }
+                }
                 Picker("排序", selection: $sort) { Text("最近更新").tag("updated"); Text("最近创建").tag("created") }
             }.font(.caption)
             if !connected { Text("请连接主机以查看资源").foregroundStyle(.secondary) }
@@ -207,11 +214,15 @@ public struct ResourceBrowser: View {
                         if !query.isEmpty || !work.isEmpty || status != "all" { Button("清除筛选") { query = ""; work = ""; status = "all" } }
                     }
                     ForEach(store.items) { item in
-                        Button { focus = .init(id: item.id) } label: {
+                        Button { focus = .init(id: item.id, version: item.matchedVersion, hash: item.matchedHash) } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(2)
                                 if !item.summary.isEmpty { Text(item.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                                HStack { Text(item.workName.isEmpty ? "会话资源" : item.workName); Spacer(); Text(item.previewState == "draft" ? "草稿" : "v\(item.currentVersion)") }.font(.caption2).foregroundStyle(.secondary)
+                                HStack {
+                                    Text(item.workName.isEmpty ? "会话资源" : item.workName); Spacer()
+                                    if let version = item.matchedVersion { Text("v\(version)") }
+                                    else { Text(item.previewState == "draft" ? "草稿" : "v\(item.currentVersion)") }
+                                }.font(.caption2).foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
                                 .background(focus?.id == item.id ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                         }.buttonStyle(.plain).id(item.id)
@@ -335,6 +346,21 @@ private struct ResourceDetail: View {
                             }.disabled(offset != nil || binary || chunks.isEmpty || version != detail.resource.currentVersion)
                         }
                         Menu {
+                            if detail.resource.capabilities.contains("keep"), let pin = selectedVersion {
+                                Button {
+                                    Task {
+                                        await command("keep", fields: ["version": .number(Double(pin.version)), "hash": .string(pin.contentHash)]) {
+                                            copyResourceText("\(detail.resource.id)?version=\(pin.version)&hash=\(pin.contentHash)")
+                                        }
+                                    }
+                                } label: { Label { Text("保留并复制链接", bundle: .module) } icon: { Image(systemName: "link") } }
+                                Button {
+                                    Task { await command(pin.isKept == true ? "unkeep" : "keep", fields: ["version": .number(Double(pin.version)), "hash": .string(pin.contentHash)]) }
+                                } label: {
+                                    if pin.isKept == true { Label { Text("取消保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark.slash") } }
+                                    else { Label { Text("保留此版本", bundle: .module) } icon: { Image(systemName: "bookmark") } }
+                                }
+                            }
                             if revealFile != nil {
                                 Button("打开所在文件夹", systemImage: "folder") { Task { await revealSelectedFile() } }
                                     .disabled(selectedVersion == nil || !detail.resource.capabilities.contains("read"))
@@ -485,14 +511,16 @@ private struct ResourceDetail: View {
         } catch is CancellationError { }
         catch { if active, version == expectedVersion, readID == expectedRead { fail(error) } }
     }
-    private func command(_ action: String, fields: [String: ClientInspectorValue]) async {
+    private func command(_ action: String, fields: [String: ClientInspectorValue], onSuccess: (() -> Void)? = nil) async {
         guard !busy, let detail else { return }
         busy = true; error = nil; defer { busy = false }
         do {
             let resource = ["metadata", "publish"].contains(action) ? editingResource ?? detail.resource : detail.resource
             try await api().command(resource, action: action, fields: fields); try Task.checkCancellation()
+            onSuccess?()
             changed(); NotificationCenter.default.post(name: .corptieResourceCatalogChanged, object: nil)
-            if action == "revoke" { removed() } else { await loadDetail() }
+            if action == "revoke" { removed() }
+            else { await loadDetail(preserveVersion: action == "keep" || action == "unkeep") }
         } catch is CancellationError { } catch { fail(error) }
     }
     private func openSelectedFile() async {

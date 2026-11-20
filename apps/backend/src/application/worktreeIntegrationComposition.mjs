@@ -178,7 +178,7 @@ export function createWorktreeIntegrationServices({
     },
     inspectCommitProtection: (path) => gitCommitProtection.inspect(path),
     assertRepositoryWritable:repositoryId=>{
-      if(gitWorkspaces.directCommitRepositories?.has(repositoryId)) throw Object.assign(new Error("A standalone commit is running. Wait for it to finish before integrating."),{code:"REPOSITORY_BUSY",statusCode:409});
+      if(gitWorkspaces.directCommitRepositories?.has(repositoryId)) throw Object.assign(new Error("A standalone commit is running. Wait for it to finish before integrating."),{code:"REPOSITORY_BUSY",statusCode:409,waitingForDirectCommit:true});
     },
     inspectCommitPolicyFiles: (input) => gitWorkspaces.inspectIntegrationMarkdownFiles(input),
     ignoreCommitPolicyFile: (input) => gitWorkspaces.ignoreIntegrationMarkdownFile(input),

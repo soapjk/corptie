@@ -71,7 +71,8 @@ export class TaskCoordinationService {
     const original = JSON.parse(row.request_json);
     const originalText = original.text ?? (row.mailbox_message_id
       ? this.store.selectOne("SELECT body FROM session_mailbox_messages WHERE message_id=?", [row.mailbox_message_id])?.body : null);
-    const definitionChanged = JSON.stringify(original.creation) !== JSON.stringify(request.creation) || originalText !== request.text;
+    const definitionChanged = JSON.stringify(original.creation) !== JSON.stringify(request.creation) || originalText !== request.text
+      || JSON.stringify(original.requiredFileTypes) !== JSON.stringify(request.requiredFileTypes);
     return { ...this.receipt(row), reused: true, definitionChanged,
       reuseMessage: definitionChanged
         ? "已有同名同角色的创建请求，本次未重复创建；新定义与原请求不同，未覆盖或投递新增要求，请核对原请求后补充指令。"
@@ -320,6 +321,39 @@ export class TaskCoordinationService {
     const recipient = this.store.getLogicalSession(row.recipient_session_id);
     if (!recipient || this.store.getSession(recipient.legacySessionId)?.taskId !== child.id || terminal.has(dispatch.status)) fail("COORDINATION_INSTRUCTION_STALE");
   }
+  pendingShadowReview(shadowId, messageId) {
+    const shadow = this.shadow?.forShadow(shadowId);
+    if (!shadow || !messageId) return false;
+    const mail = this.store.selectOne(`SELECT * FROM session_mailbox_messages WHERE message_id=? AND recipient_session_id=?
+      AND source_type='background' AND disposition='pending' AND adopted_turn_id IS NULL`, [messageId,shadowId]);
+    if (!mail) return false;
+    const auth = JSON.parse(mail.authorization_json);
+    if (auth.ownerLogicalSessionId !== shadowId) return false;
+    try {
+      if (auth.purpose === "shadow_delivery_blocked") return Boolean(this.shadow.deliveryBlockContext(mail, auth));
+      if (auth.purpose !== "shadow_report") return false;
+      this.validateMailbox(mail, auth);
+    } catch (error) {
+      if (error.statusCode >= 400 && error.statusCode < 500) return false;
+      throw error;
+    }
+    // One report can cover multiple dispatches. Only current, unreviewed
+    // results still owned by this parent can resume child management.
+    const targets = auth.observedOperationId
+      ? this.store.selectAll(`SELECT t.id FROM tasks t WHERE t.id=? AND t.parent_task_id=? AND t.archived=0 AND t.deletion_status IS NULL
+          AND (SELECT op.task_id FROM agent_operations op WHERE op.session_id=t.current_session_id ORDER BY op.created_at DESC,op.rowid DESC LIMIT 1)=?
+          AND NOT EXISTS (SELECT 1 FROM coordination_shadow_reclamation r WHERE r.task_id=t.id AND r.updated_at>=?)`,
+        [auth.childTaskId,shadow.parent_task_id,auth.observedOperationId,mail.created_at])
+      : this.store.selectAll(`SELECT d.target_task_id AS id FROM task_coordination_dispatches d JOIN tasks t ON t.id=d.target_task_id
+          WHERE d.parent_task_id=? AND t.parent_task_id=d.parent_task_id AND d.report_message_id=? AND t.archived=0 AND t.deletion_status IS NULL
+          AND d.dispatch_id=(SELECT recent.dispatch_id FROM task_coordination_dispatches recent WHERE recent.parent_task_id=d.parent_task_id
+            AND recent.target_task_id=t.id ORDER BY recent.created_at DESC,recent.dispatch_id DESC LIMIT 1)
+          AND NOT EXISTS (SELECT 1 FROM coordination_shadow_reclamation r WHERE r.task_id=t.id AND json_extract(r.recovery_json,'$.latestDispatchId')=d.dispatch_id)`,
+        [shadow.parent_task_id,messageId]);
+    return targets.some(({id}) => !manualChildHold(this.store, id) && !this.store.selectOne(
+      "SELECT 1 FROM child_task_delivery_operations WHERE child_task_id=? AND state<>'superseded' AND created_at>=? LIMIT 1",
+      [id,mail.created_at]));
+  }
   adoptedExecution(operation) {
     if (!operation?.taskId) return operation;
     const message = this.store.selectOne(`SELECT * FROM session_mailbox_messages
@@ -428,8 +462,15 @@ export class TaskCoordinationService {
       const logical = this.store.getLogicalSessionByLegacySessionId(work.sessionId);
       const shadow = logical && this.shadow?.forShadow(logical.logicalSessionId);
       if (shadow) {
+        const turn = work.status === "failed" && work.targetTurnId && logical.activeBinding
+          ? this.store.getSessionTurn(work.sessionId, logical.activeBinding.bindingId, work.targetTurnId) : null;
+        const cause = turn?.failure_json && JSON.parse(turn.failure_json);
+        let lastError = work.status === "failed" ? cause?.code ?? work.lastError ?? "SHADOW_EXECUTION_FAILED" : null;
+        if (!lastError && ["COORDINATION_MODEL_TIMEOUT","COORDINATION_TOTAL_TIMEOUT"].includes(shadow.last_error)) {
+          lastError = this.unresolvedReviewError?.(shadow.main_session_id) ?? null;
+        }
         this.store.db.run("UPDATE coordination_shadow_sessions SET last_error=? WHERE main_session_id=?",
-          [work.status === "failed" ? work.lastError ?? "SHADOW_EXECUTION_FAILED" : null, shadow.main_session_id]);
+          [lastError,shadow.main_session_id]);
         this.store.scheduleSave();this.shadow.changed(shadow.main_session_id);
       }
     }

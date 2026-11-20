@@ -163,6 +163,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       listTasksByWork: (...args) => ports.listTasksByWork(...args)
     });
     const timelineMutationRepository = new TimelineMutationRepository({
+      runInTransaction: operation => ports.runInTransaction(operation),
       getDatabase: () => getDatabase(),
       normalizedSessionIdFilter,
       selectOne: (...args) => ports.selectOne(...args),

@@ -1,10 +1,13 @@
 import Foundation
 
 public struct ClientChildDelivery: Decodable, Sendable, Identifiable {
-    public struct Artifact: Decodable, Sendable {
+    public struct Artifact: Codable, Sendable, Equatable, Identifiable {
         public let artifactId: String
         public let title: String
         public let version: Int
+        public var contentHash: String? = nil
+        public var id: String { "\(artifactId)@\(version)" }
+        public var focus: ClientResourceFocus { .init(id: artifactId, version: version, hash: contentHash) }
     }
     public let operationId: String
     public let taskId: String
@@ -14,6 +17,7 @@ public struct ClientChildDelivery: Decodable, Sendable, Identifiable {
     public let phase: String
     public let errorMessage: String?
     public let canRetry: Bool
+    public var cleanupPending: Bool? = nil
     public let artifacts: [Artifact]
     public var id: String { operationId }
 }
@@ -26,9 +30,14 @@ public struct ClientChildDeliveryStatus: Decodable, Sendable {
     public let title: String
     public let parentTaskId: String?
     public let operation: ClientChildDelivery?
+    public var canPreviewArtifacts: Bool? = nil
     public init(taskId: String,title: String,parentTaskId: String?,operation: ClientChildDelivery?) {
         self.taskId=taskId; self.title=title; self.parentTaskId=parentTaskId; self.operation=operation
     }
+}
+public struct ClientChildArtifactPreview: Decodable, Sendable {
+    public let counts: [String: Int]
+    public let deliverables: [ClientChildDelivery.Artifact]
 }
 public struct ClientChildCompletionIntent: Codable, Sendable {
     public let intentToken: String
@@ -37,6 +46,9 @@ public struct ClientChildCompletionIntent: Codable, Sendable {
 }
 
 extension ClientTaskHierarchyAPI {
+    public func childArtifactPreview(taskID: String) async throws -> ClientChildArtifactPreview {
+        try await deliveryRequest(path: ["tasks", taskID, "child-delivery"], query: [.init(name: "preview", value: "artifacts")])
+    }
     public func childDelivery(taskID: String) async throws -> ClientChildDeliveryStatus {
         try await deliveryRequest(path:["tasks",taskID,"child-delivery"])
     }

@@ -207,7 +207,7 @@ struct CorptieTaskDetailView: View {
                     }
                 }, deliveryTaskID:task.id,deliveryRefreshID:String(task.resourceVersion),deliveryAPI:{
                     ClientTaskHierarchyAPI(transport:try BackendTransport(endpoint:BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),surface:.local)
-                }) {
+                }, openDeliveryArtifact: { AppTabRouter.shared.openResource($0) }) {
                 Button { showEdit = true } label: { ConversationDetailHeaderIcon(systemName: "pencil") }
                     .buttonStyle(.plain)
                     .help(L10n("编辑工作项"))

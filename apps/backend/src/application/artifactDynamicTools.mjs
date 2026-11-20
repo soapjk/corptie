@@ -11,6 +11,11 @@ const artifactId = { type: "string", pattern: "^artifact:", description: "Stable
 const version = { type: "integer", minimum: 1 };
 const contentHash = { type: "string", pattern: "^[a-f0-9]{64}$", description: "Exact SHA-256 pinned by the active Artifact Reference." };
 
+const attachments = { type: "array", description: "Fixed Artifact dependencies embedded in this document (optional).",
+  items: { type: "object", properties: { artifact_id: artifactId, version, content_hash: contentHash },
+    required: ["artifact_id", "version", "content_hash"], additionalProperties: false } };
+const attachmentPins = values => values?.map(pin => ({ artifactId: pin.artifact_id, version: pin.version, contentHash: pin.content_hash }));
+
 export const artifactDynamicTools = Object.freeze([
   tool("corptie_artifact_list", "List project Artifacts readable by every authenticated Session, with per-Artifact management permissions derived from ownership.", {
     include_revoked: { type: "boolean", description: "Include logically deleted Artifacts that this Session is allowed to restore." }
@@ -47,13 +52,13 @@ export const artifactDynamicTools = Object.freeze([
     artifact_id: artifactId, version, content_hash: contentHash,
     path: { type: "string", minLength: 1, pattern: "^artifacts/.+", description: "Must start with artifacts/, e.g. artifacts/report.pdf, within project .corptie/artifacts/. No absolute paths or parent traversal." }
   }, ["artifact_id", "version", "content_hash", "path"]),
-  tool("corptie_artifact_create", "Create an Artifact using runtime-bound ownership: assistantChat defaults to its own Session, Worker to its Task, Work Chat to its Work. Workers may also create Work-scoped Artifacts. Other owners' Artifacts are read-only; creation uses a Session-scoped idempotency key. To deliver an image to the user, include ![description](artifact:ID?version=VERSION&hash=CONTENT_HASH) in the final reply using the returned immutable version/hash. Tool image inspection alone is not image delivery; preserve PNG/JPEG bytes rather than wrapping screenshots in SVG.", {
+  tool("corptie_artifact_create", "Create requested files or final file deliverables. Ordinary code and verification can deliver zero files. Use patch or publish for revisions. Runtime-bound ownership: assistantChat defaults to its own Session, Worker to its Task, Work Chat to its Work. Workers may also create Work-scoped Artifacts. Other owners' Artifacts are read-only; creation uses a Session-scoped idempotency key. To deliver an image to the user, include ![description](artifact:ID?version=VERSION&hash=CONTENT_HASH) in the final reply using the returned immutable version/hash. Tool image inspection alone is not image delivery; preserve PNG/JPEG bytes rather than wrapping screenshots in SVG.", {
     title: { type: "string", minLength: 1 }, summary: { type: "string" }, content: { type: "string" },
     content_encoding: { type: "string", enum: ["utf-8", "base64"], description: "Use base64 for original raster image bytes, bounded to 16 MiB decoded; default utf-8 preserves document creation." },
     visibility: { type: "string", enum: ["work_private", "task_private", "session_private", "repository_tracked"] },
     bound_task_id: { type: "string" }, bound_session_id: { type: "string" },
     repository_locator: { type: "string" }, confirmed_repository_tracked: { type: "boolean" },
-    mime_type: { type: "string" }, approval_status: { type: "string", enum: ["draft", "approved"] },
+    attachments, mime_type: { type: "string" }, approval_status: { type: "string", enum: ["draft", "approved"] },
     scope: { type: "string", enum: ["work", "task", "session"] },
     kind: { type: "string" }, category_path: { type: "string" },
     tags: { type: "array", items: { type: "string" } },
@@ -78,7 +83,7 @@ export const artifactDynamicTools = Object.freeze([
   }, ["artifact_id"]),
   tool("corptie_artifact_publish_version", "Publish a new immutable version. For the current Task's private Artifact, expected_resource_version, expected_pinned_version, expected_pinned_hash, and idempotency_key are required and the active fixed Reference is atomically repinned. Work-public Artifacts use their normal shared management policy.", {
     artifact_id: artifactId, content: { type: "string" }, summary: { type: "string" },
-    mime_type: { type: "string" }, approval_status: { type: "string", enum: ["draft", "approved"] },
+    attachments, mime_type: { type: "string" }, approval_status: { type: "string", enum: ["draft", "approved"] },
     reference_id: { type: "string", pattern: "^artifact_reference:" },
     expected_resource_version: { type: "integer", minimum: 1 },
     expected_pinned_version: { type: "integer", minimum: 1 },
@@ -148,7 +153,7 @@ export async function callArtifactDynamicTool(service, input = {}, options = {})
       title: args.title, summary: args.summary, content: artifactCreateContent(args), visibility: args.visibility,
       boundTaskId: args.bound_task_id, boundSessionId: args.bound_session_id,
       repositoryLocator: args.repository_locator, confirmedRepositoryTracked: args.confirmed_repository_tracked,
-      mimeType: args.mime_type, approvalStatus: args.approval_status,
+      mimeType: args.mime_type, attachments: attachmentPins(args.attachments), approvalStatus: args.approval_status,
       scope: args.scope, kind: args.kind, categoryPath: args.category_path,
       tags: args.tags, aliases: args.aliases, keywords: args.keywords,
       relation: args.relation, required: args.required, versionPolicy: args.version_policy,
@@ -159,7 +164,7 @@ export async function callArtifactDynamicTool(service, input = {}, options = {})
       tags: args.tags, aliases: args.aliases, keywords: args.keywords
     });
     case "corptie_artifact_publish_version": return service.publishVersion(context, args.artifact_id, {
-      content: args.content, summary: args.summary, mimeType: args.mime_type, approvalStatus: args.approval_status,
+      content: args.content, summary: args.summary, mimeType: args.mime_type, attachments: attachmentPins(args.attachments), approvalStatus: args.approval_status,
       referenceId: args.reference_id, expectedResourceVersion: args.expected_resource_version,
       expectedPinnedVersion: args.expected_pinned_version, expectedPinnedHash: args.expected_pinned_hash,
       idempotencyKey: args.idempotency_key

@@ -1,5 +1,7 @@
 import { parseJson } from "./storedJson.mjs";
 
+export const RESTART_INTERRUPTION = "Execution interrupted by application restart; the message was not resent.";
+
 export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, runInTransaction, db, scheduleSave }, timestamp = new Date().toISOString()) {
   const counts = {
     tasks: Number(selectOne(
@@ -22,7 +24,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, runIn
     )?.count ?? 0)
   };
   if (Object.values(counts).every((count) => count === 0)) return counts;
-  const interruption = "Execution interrupted by application restart; the message was not resent.";
+  const interruption = RESTART_INTERRUPTION;
   runInTransaction(() => {
     db.run(
       `UPDATE agent_operations
