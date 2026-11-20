@@ -501,6 +501,7 @@ struct FirstRunProviderCard: View {
     let compact: Bool
     let isDefault: Bool
     let updated: (FirstRunProvider) -> Void
+    @State private var showsPrograms = false
     @State private var path: String
     @State private var addedProgramPaths: [String] = []
     @State private var result: FirstRunProvider
@@ -598,11 +599,7 @@ struct FirstRunProviderCard: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if presentation.expanded {
                         cardHeader
-                        // Avoid laying out a whole inventory just to test whether it fits.
-                        FirstRunProviderConfigurationViewport(allowsNaturalHeight:
-                            (result.program?.candidates.count ?? 0) <= 6
-                            && (result.accounts?.accounts.count ?? 0) <= 6
-                            && addedProgramPaths.count <= 6) {
+                        FirstRunProviderConfigurationViewport {
                             configurationFields
                         }
                         .accessibilityIdentifier("provider.editor." + provider.id)
@@ -753,7 +750,6 @@ struct FirstRunProviderCard: View {
 
     private var configurationFields: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 16) {
-            Text(L10n("执行程序")).font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
             programList
             if isDefault && !displayEnabled {
                 Text(L10n("当前默认执行引擎已关闭；请启用或手动更改默认设置，不会自动改用其他引擎。"))
@@ -761,8 +757,6 @@ struct FirstRunProviderCard: View {
             }
             if result.accounts != nil || result.runtime != nil {
                 Divider()
-                Text(L10n(result.runtime?.connection == nil ? "账号" : "账号与模型来源"))
-                    .font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
             }
             if let accounts = result.accounts {
                 ProviderAccountsView(provider: result, projection: accounts, draft: settingsDraft,
@@ -772,6 +766,8 @@ struct FirstRunProviderCard: View {
                         updated(row)
                     }, compact: compact)
             } else if let runtime = result.runtime {
+                Text(L10n(runtime.connection == nil ? "账号" : "账号与模型来源"))
+                    .font(.callout.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 ProviderRuntimeSettingsView(providerId: provider.id, runtime: runtime, busy: controlsBusy || testing,
                     sourceDraft: settingsDraft.values[provider.id]?.source,
                     sourceEdited: { source in settingsDraft.edit(provider.id, source: source) },
@@ -819,15 +815,14 @@ struct FirstRunProviderCard: View {
 
     @ViewBuilder
     private var programList: some View {
-        Group {
-            if compact {
-                LazyVStack(alignment: .leading, spacing: 0) { programRows }
-            } else {
-                VStack(alignment: .leading, spacing: 0) { programRows }
-            }
+        let version = result.program?.candidates.first { $0.path == path }?.version
+        ProviderSelectionDropdown(title: L10n("执行程序"),
+            value: version ?? (path.isEmpty ? L10n("未选择") : path),
+            compact: compact, isPresented: $showsPrograms) {
+            programRows
         }
-        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.10)))
+        .disabled(controlsBusy || testing || result.program?.mode == "controlled")
+        .help(path)
         .accessibilityIdentifier("provider.program.list")
 
         if result.program?.mode == "controlled" {
@@ -841,11 +836,12 @@ struct FirstRunProviderCard: View {
     private var programRows: some View {
             ForEach(ProviderProgramChoice.rows(program: result.program, selectedPath: path, addedPaths: addedProgramPaths)) { choice in
                 Button {
+                    showsPrograms = false
                     selectionMode = choice.recommended ? "auto" : "manual"
                     path = choice.path
                 } label: {
                     HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: path == choice.path ? "largecircle.fill.circle" : "circle")
+                        Image(systemName: path == choice.path ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(path == choice.path ? Color.accentColor : Color.secondary)
                             .padding(.top, 2)
                         VStack(alignment: .leading, spacing: compact ? 2 : 4) {
@@ -876,7 +872,10 @@ struct FirstRunProviderCard: View {
                 .disabled(controlsBusy || testing || result.program?.mode == "controlled")
                 Divider()
             }
-            Button { chooseBinary() } label: {
+            Button {
+                showsPrograms = false
+                chooseBinary()
+            } label: {
                 Label(L10n("添加指定二进制文件路径"), systemImage: "plus")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(compact ? 6 : 10).contentShape(Rectangle())
