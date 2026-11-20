@@ -447,11 +447,9 @@ typealias AppKitChatTimelinePosition = ConversationViewportPosition
 enum LiveResizeRowReflowPolicy {
     static func indexes(
         rowCount: Int,
-        visibleRows: NSRange,
-        isLiveResize: Bool
+        visibleRows: NSRange
     ) -> IndexSet {
         guard rowCount > 0 else { return [] }
-        guard isLiveResize else { return IndexSet(integersIn: 0..<rowCount) }
         guard visibleRows.location != NSNotFound else { return [] }
         let lowerBound = min(rowCount, visibleRows.location)
         let upperBound = min(rowCount, visibleRows.location + visibleRows.length)

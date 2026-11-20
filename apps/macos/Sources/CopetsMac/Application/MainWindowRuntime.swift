@@ -163,14 +163,15 @@ private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
     private var rebuildWindowUntil: TimeInterval = 0
     private var baseMethod: Method?
     private var installedMethods: Set<OpaquePointer> = []
-    /// `class_getName` + `contains("NSHostingView")` is stable for a Class's
-    /// lifetime. Cache it so repeated walks only hash an ObjectIdentifier.
-    private var classHostingCache: [ObjectIdentifier: Bool] = [:]
+    // An inherited method may be overridden after SwiftUI realizes the class.
+    // Only those hosting classes need another method lookup on a later walk.
+    private enum Discovery { case settled, inheritedHostingMethod(Method?) }
+    @MainActor private var discoveryByClass: [ObjectIdentifier: Discovery] = [:]
     /// objc_getClassList grows monotonically as SwiftUI realizes generic
     /// hosting classes. Skip the full sweep when the class count is unchanged;
     /// newly gained overrides on an existing class are still picked up by
     /// `discoverIfNeeded` on the next walk.
-    private var lastScannedClassCount = 0
+    @MainActor private var lastScannedClassCount = 0
 
     private var seen = 0
     private var seenBase = 0
@@ -178,11 +179,22 @@ private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
     private var suppressed = 0
 
     private static let logger = Logger(subsystem: "com.corptie.mac", category: "key-view-loop")
+    private static let traceQueue = DispatchQueue(label: "com.corptie.key-view-loop.trace", qos: .utility)
+    private let diagnostics = DispatchSource.makeUserDataAddSource(queue: FocusBridgeKeyViewLoopGate.traceQueue)
+    private let discoveryRequests = DispatchSource.makeUserDataAddSource(queue: .main)
+
+    private init() {
+        diagnostics.setEventHandler { [weak self] in self?.writeCounters() }
+        discoveryRequests.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.patchLoadedHostingClasses() }
+        }
+        diagnostics.resume()
+        discoveryRequests.resume()
+    }
 
     /// unified logging is not readable from an agent session on this machine,
     /// so mirror the counters into a plain file that can be inspected without
-    /// elevated privileges. One append per 2,000 entries keeps the file I/O
-    /// off the walk hot path.
+    /// elevated privileges. Writes run on the serial diagnostic queue.
     private static let tracePath: String = {
         let directory = NSHomeDirectory() + "/Library/Logs/Corptie"
         try? FileManager.default.createDirectory(atPath: directory,
@@ -223,7 +235,7 @@ private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
 
     // MARK: - Installation
 
-    func installOnce() {
+    @MainActor func installOnce() {
         lock.lock()
         guard !isInstalled else { lock.unlock(); return }
         isInstalled = true
@@ -242,58 +254,57 @@ private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
         let count = installedMethods.count
         lock.unlock()
         Self.logger.notice("kvl installed patchedMethods=\(count)")
-        trace("installed patchedMethods=\(count)")
+        Self.traceQueue.async { self.trace("installed patchedMethods=\(count)") }
     }
 
-    private func patchLoadedHostingClasses() {
+    @MainActor private func patchLoadedHostingClasses() {
         let estimated = Int(objc_getClassList(nil, 0))
-        guard estimated > 0 else { return }
-        lock.lock()
-        guard estimated > lastScannedClassCount else { lock.unlock(); return }
-        lastScannedClassCount = estimated
-        lock.unlock()
+        guard estimated > lastScannedClassCount else { return }
         let buffer = UnsafeMutablePointer<AnyClass>.allocate(capacity: estimated)
         buffer.initialize(repeating: NSObject.self, count: estimated)
         let list = AutoreleasingUnsafeMutablePointer<AnyClass>(buffer)
         let actual = Int(objc_getClassList(list, Int32(estimated)))
-        for i in 0..<actual {
-            let cls: AnyClass = buffer[i]
-            if isHostingClass(cls) { patch(cls: cls) }
+        // The runtime returns the total class count even if the buffer filled.
+        // In that case it supplied an arbitrary subset. Retry on the main queue.
+        lastScannedClassCount = min(actual, estimated)
+        for i in 0..<lastScannedClassCount {
+            discoverIfNeeded(buffer[i])
         }
         buffer.deinitialize(count: estimated)
         buffer.deallocate()
+        if actual > estimated { discoveryRequests.add(data: 1) }
     }
 
     /// New generic hosting classes (and KVO-derived subclasses) appear after
     /// installation. Patch them on first use so a newly mounted SwiftUI root
     /// never escapes the gate.
-    private func discoverIfNeeded(_ object: AnyObject) {
-        guard let cls: AnyClass = object_getClass(object) else { return }
-        guard isHostingClass(cls) else { return }
-        patch(cls: cls)
-    }
-
-    /// Class names never change at runtime. Cache the string check so the
-    /// walk hot path only hashes an ObjectIdentifier under the lock.
-    private func isHostingClass(_ cls: AnyClass) -> Bool {
+    @MainActor private func discoverIfNeeded(_ cls: AnyClass) {
         let id = ObjectIdentifier(cls)
-        lock.lock()
-        if let cached = classHostingCache[id] {
-            lock.unlock()
-            return cached
+        let previous = discoveryByClass[id]
+        switch previous {
+        case .settled: return
+        case .inheritedHostingMethod: break
+        case nil:
+            guard String(cString: class_getName(cls)).contains("NSHostingView") else {
+                discoveryByClass[id] = .settled
+                return
+            }
         }
-        let result = String(cString: class_getName(cls)).contains("NSHostingView")
-        classHostingCache[id] = result
-        lock.unlock()
-        return result
-    }
-
-    private func patch(cls: AnyClass) {
         // Deduplicate by Method, not by class: several SwiftUI hosting classes
         // (and their KVO subclasses) share one inherited Method, and a class
         // that had no own override during the startup sweep may gain one after
         // it is realized. Re-scanning must be able to pick those up.
-        guard let method = class_getInstanceMethod(cls, selector) else { return }
+        let current = class_getInstanceMethod(cls, selector)
+        if case let .inheritedHostingMethod(known) = previous, known == current { return }
+        guard let method = current else {
+            discoveryByClass[id] = .inheritedHostingMethod(nil)
+            return
+        }
+        if let parent = class_getSuperclass(cls), method != class_getInstanceMethod(parent, selector) {
+            discoveryByClass[id] = .settled
+        } else {
+            discoveryByClass[id] = .inheritedHostingMethod(method)
+        }
         lock.lock()
         let base = baseMethod
         let alreadyInstalled = installedMethods.contains(method)
@@ -311,10 +322,10 @@ private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
             let gate = FocusBridgeKeyViewLoopGate.shared
             gate.noteSeen(isHosting: isHosting)
             guard Thread.isMainThread else { return originalFn(object, selector) }
-            gate.discoverIfNeeded(object)
 
             let target = Target(object)
             let shouldSuppress: Bool = MainActor.assumeIsolated {
+                if let cls: AnyClass = object_getClass(target.object) { gate.discoverIfNeeded(cls) }
                 guard let view = target.object as? NSView,
                       let window = view.window,
                       window is MainWindow else { return false }
@@ -353,19 +364,21 @@ private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
         seen += 1
         if isHosting { seenHosting += 1 } else { seenBase += 1 }
         let shouldLog = seen % 2_000 == 0
-        let snapshot = (seen, seenBase, seenHosting, suppressed, installedMethods.count)
         lock.unlock()
         if shouldLog {
-            Self.logger.notice(
-                "kvl entries=\(snapshot.0) base=\(snapshot.1) hosting=\(snapshot.2) suppressed=\(snapshot.3) patchedMethods=\(snapshot.4)")
-            trace("entries=\(snapshot.0) base=\(snapshot.1) hosting=\(snapshot.2) suppressed=\(snapshot.3) patchedMethods=\(snapshot.4)")
-            // SwiftUI realizes generic NSHostingView classes lazily. A
-            // startup-only sweep sees almost none of them; the class-count
-            // gate makes this cadence cheap (it returns immediately unless
-            // new classes appeared) while first-use discovery covers the
-            // rest on the next walk.
-            patchLoadedHostingClasses()
+            // Merge requests when a walk crosses several reporting intervals.
+            diagnostics.add(data: 1)
+            discoveryRequests.add(data: 1)
         }
+    }
+
+    private func writeCounters() {
+        lock.lock()
+        let snapshot = (seen, seenBase, seenHosting, suppressed, installedMethods.count)
+        lock.unlock()
+        Self.logger.notice(
+            "kvl entries=\(snapshot.0) base=\(snapshot.1) hosting=\(snapshot.2) suppressed=\(snapshot.3) patchedMethods=\(snapshot.4)")
+        trace("entries=\(snapshot.0) base=\(snapshot.1) hosting=\(snapshot.2) suppressed=\(snapshot.3) patchedMethods=\(snapshot.4)")
     }
 
     private func noteSuppressed() {

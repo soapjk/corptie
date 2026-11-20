@@ -162,6 +162,7 @@ private struct ResidentSessionPageHeader: View {
     private(set) var capacity = SessionSwitchingPreferences.maximumResidentPages
     private var pressure: (any DispatchSourceMemoryPressure)?
     private var observations: [NSObjectProtocol] = []
+    private var liveResizing = false
 
     init(fallback: ConsolePaneContent<Fallback>,
          isVisible: @escaping @MainActor (NSView) -> Bool = {
@@ -181,20 +182,8 @@ private struct ResidentSessionPageHeader: View {
     }
     override func loadView() {
         let container = SessionPageContainerView()
+        container.windowChanged = { [weak self] window in self?.observeWindow(window) }
         view = container
-        for name in [NSWindow.didMiniaturizeNotification, NSWindow.willCloseNotification, NSWindow.didChangeOcclusionStateNotification] {
-            observations.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
-                guard let window = notification.object as? NSWindow else { return }
-                Task { @MainActor [weak self] in
-                    guard let self, self.view.window === window else { return }
-                    if !window.isVisible || !window.occlusionState.contains(.visible) {
-                        self.cancelPendingPresentation(); self.entries.forEach { $0.inputs.freeze() }
-                    } else if self.isActive {
-                        self.update(fallback: self.fallbackRoot, selectedSessionID: self.selectedSessionID, isActive: true)
-                    }
-                }
-            })
-        }
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
@@ -203,6 +192,54 @@ private struct ResidentSessionPageHeader: View {
             }
         }
         pressure = source; source.resume()
+    }
+
+    private func observeWindow(_ window: NSWindow?) {
+        for token in observations { NotificationCenter.default.removeObserver(token) }
+        observations.removeAll()
+        guard let window else {
+            cancelPendingPresentation()
+            entries.forEach { $0.inputs.freeze() }
+            liveResizing = false
+            current?.inputs.setLiveResizing(false)
+            return
+        }
+        liveResizing = window.inLiveResize
+        current?.inputs.setLiveResizing(liveResizing)
+        if isActive, isVisible(view) {
+            Task { @MainActor [weak self, weak window] in
+                guard let self, let window, self.view.window === window, self.isActive, self.isVisible(self.view) else { return }
+                self.current?.inputs.resume()
+            }
+        }
+        for name in [NSWindow.willStartLiveResizeNotification, NSWindow.didEndLiveResizeNotification,
+                     NSWindow.didMiniaturizeNotification, NSWindow.willCloseNotification, NSWindow.didChangeOcclusionStateNotification] {
+            observations.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window, self.view.window === window else { return }
+                    switch name {
+                    case NSWindow.willStartLiveResizeNotification, NSWindow.didEndLiveResizeNotification:
+                        self.liveResizing = name == NSWindow.willStartLiveResizeNotification
+                        self.current?.inputs.setLiveResizing(self.liveResizing)
+                    case NSWindow.willCloseNotification:
+                        self.cancelPendingPresentation()
+                        self.entries.forEach { $0.inputs.freeze() }
+                        self.liveResizing = false
+                        self.current?.inputs.setLiveResizing(false)
+                    default:
+                        Task { @MainActor [weak self, weak window] in
+                            guard let self, let window, self.view.window === window else { return }
+                            if !window.isVisible || !window.occlusionState.contains(.visible) {
+                                self.cancelPendingPresentation()
+                                self.entries.forEach { $0.inputs.freeze() }
+                            } else if self.isActive {
+                                self.update(fallback: self.fallbackRoot, selectedSessionID: self.selectedSessionID, isActive: true)
+                            }
+                        }
+                    }
+                }
+            })
+        }
     }
 
     func handleMemoryPressure(_ event: DispatchSource.MemoryPressureEvent) {
@@ -279,6 +316,7 @@ private struct ResidentSessionPageHeader: View {
             // Pressure-mode surplus is removed after the target is visible.
             trim(to: min(SessionSwitchingPreferences.maximumResidentPages - 1, max(1, capacity - 1)))
             guard let inputs = makeInputs(sessionID) else { return false }
+            inputs.setLiveResizing(liveResizing)
             inputs.resume()
             entry = Entry(inputs: inputs, root: root(inputs))
             SessionSwitchTrace.shared.mark(.pageHostCreated, sessionID: sessionID)
@@ -287,6 +325,7 @@ private struct ResidentSessionPageHeader: View {
             // inactive page so the window only ever lays out one page tree.
             entries.append(entry)
         }
+        entry.inputs.setLiveResizing(liveResizing)
         current = entry; sequence &+= 1; entry.lastUsed = sequence
         if entry.surface.frame != view.bounds { entry.surface.frame = view.bounds }
         if entry.host.view.frame != entry.surface.bounds { entry.host.view.frame = entry.surface.bounds }
@@ -457,6 +496,11 @@ struct SessionPageHostSwitcher<Content: View>: NSViewControllerRepresentable {
 }
 
 @MainActor private final class SessionPageContainerView: NSView {
+    var windowChanged: ((NSWindow?) -> Void)?
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        windowChanged?(window)
+    }
     override var fittingSize: NSSize { NSSize(width: 1000, height: 700) }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
 }

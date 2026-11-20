@@ -47,12 +47,14 @@ final class SessionTimelineState: ObservableObject {
         let previousContext = retainedTurnContext
         // Auxiliary events can arrive after the active turn. They must not
         // evict the retained prompt before a newer user input replaces it.
-        let contextTurn = detail.items.last { $0.type == "userMessage" }?.turnId
+        let items = detail.items
+        let prompt = items.indices.last { items[$0].type == "userMessage" }.map { items[$0] }
+        let contextTurn = prompt?.turnId
             ?? retainedTurnContext.first { $0.type == "userMessage" }?.turnId
-            ?? detail.items.last?.turnId
-        if !detail.items.isEmpty, let contextTurn {
-            let context = [detail.items.last { $0.turnId == contextTurn && $0.type == "userMessage" },
-                detail.items.last { $0.turnId == contextTurn && $0.type == "executionPlan" }].compactMap { $0 }
+            ?? items.last?.turnId
+        if !items.isEmpty, let contextTurn {
+            let plan = items.indices.last { items[$0].type == "executionPlan" && items[$0].turnId == contextTurn }
+            let context = [prompt, plan.map { items[$0] }].compactMap { $0 }
             retainedTurnContext = (context + retainedTurnContext.filter { old in
                 old.turnId == contextTurn && !context.contains { $0.type == old.type }
             }).sorted { $0.type == "userMessage" && $1.type != "userMessage" }
@@ -69,13 +71,17 @@ final class SessionTimelineState: ObservableObject {
         // provider identity), even when it retains exactly the same messages.
         let bindingChanged = self.detail?.id != detail.id || self.detail?.cwd != detail.cwd
             || self.detail?.source != detail.source
-        let contentChanged = bindingChanged || (self.detail?.items ?? []) != detail.items
+        let contentChanged = bindingChanged || !Self.sameItems(self.detail?.items ?? [], detail.items)
             || retainedTurnContext != previousContext
         let messageCursorChanged = self.detail?.lastAgentMessageSequence != detail.lastAgentMessageSequence
         guard contentChanged || messageCursorChanged || self.timelineRevision != nextRevision else { return }
         self.timelineRevision = nextRevision
-        let ids = Set(detail.items.map(\.id))
-        let context = retainedTurnContext.filter { !ids.contains($0.id) }
+        // Only a prompt and a plan can outlive the resident window. Both
+        // normally appear near its tail. Avoid indexing every event per publish.
+        let residentItems = detail.items
+        let context = retainedTurnContext.filter { retained in
+            !residentItems.indices.reversed().contains { residentItems[$0].id == retained.id }
+        }
         presentationDetail = context.isEmpty ? detail
             : ResidentTimelineWindow.replacingItems(in: detail, with: context + detail.items)
         // Publish only after every scalar used to invalidate the display cache
@@ -86,6 +92,17 @@ final class SessionTimelineState: ObservableObject {
             tailContentRevision = timelineTailContentRevision(for: detail.items)
         }
         self.detail = detail
+    }
+
+    /// Streaming usually replaces the last event. Compare from that end while
+    /// still detecting historical edits and cheaply accepting shared storage.
+    private static func sameItems(_ previous: [CodexThreadItem], _ next: [CodexThreadItem]) -> Bool {
+        guard previous.count == next.count else { return false }
+        return previous.withUnsafeBufferPointer { lhs in
+            next.withUnsafeBufferPointer { rhs in
+                lhs.baseAddress == rhs.baseAddress || lhs.indices.reversed().allSatisfy { lhs[$0] == rhs[$0] }
+            }
+        }
     }
 }
 

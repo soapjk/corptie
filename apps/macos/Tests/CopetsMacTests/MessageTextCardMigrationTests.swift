@@ -384,7 +384,7 @@ final class MessageTextCardMigrationTests: XCTestCase {
         let configurations = first.contentConfigurationCount
         XCTAssertTrue(first.updateLayoutIfContentUnchanged(row("First message"), availableWidth: 360))
         XCTAssertEqual(first.contentConfigurationCount, configurations)
-        XCTAssertEqual(first.widthLayoutUpdateCount, 1)
+        XCTAssertEqual(first.widthLayoutUpdateCount, 0, "Moving a short card must not republish its SwiftUI layout")
         first.copyRepresentedMessage()
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "First message")
 
