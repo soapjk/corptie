@@ -132,10 +132,13 @@ final class CollaborationConfirmationController: ObservableObject {
     nonisolated static func pendingCollaborationConfirmation(
         in detail: CodexThreadDetail
     ) -> PendingCollaborationConfirmation? {
-        guard let item = detail.items.last(where: {
-            $0.type == "collaborationConfirmation"
-                && ($0.collaborationConfirmationStatus ?? $0.status ?? "pending").lowercased() == "pending"
-        }), let confirmationID = item.collaborationConfirmationId else { return nil }
+        let items = detail.items
+        guard let index = items.indices.last(where: {
+            items[$0].type == "collaborationConfirmation"
+                && (items[$0].collaborationConfirmationStatus ?? items[$0].status ?? "pending").lowercased() == "pending"
+        }) else { return nil }
+        let item = items[index]
+        guard let confirmationID = item.collaborationConfirmationId else { return nil }
         return PendingCollaborationConfirmation(
             confirmationId: confirmationID,
             initiatorRoleId: item.collaborationSenderAgentId,

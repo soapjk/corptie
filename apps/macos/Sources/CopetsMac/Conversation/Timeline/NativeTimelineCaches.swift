@@ -311,6 +311,20 @@ final class NativeTimelineLayoutCache {
 
     static let shared = NativeTimelineLayoutCache()
 
+    func cardWidth(for row: AppKitChatTimelineRow, columnWidth: CGFloat, skin: ConversationSkin,
+                   typography: ConversationTypography, metrics: ChatBubbleWidthPolicy.NaturalWidthMetrics?) -> CGFloat {
+        let width = columnWidth - ReplyLeadingLayout.additionalCardInset(for: row, skin: skin)
+        if row.withdrawnMessageID != nil {
+            return min(164, max(120, width - 8))
+        } else if let plan = row.executionPlan, plan.taskId != nil {
+            return min(780, max(120, width - 14))
+        } else if row.userInput != nil || row.executionPlan != nil {
+            return min(ChatBubbleWidthPolicy.functionalCardMaximumWidth, max(120, width - 8))
+        } else {
+            return ChatBubbleWidthPolicy.cardWidth(for: row, availableWidth: max(120, width), typography: typography, prepared: metrics)
+        }
+    }
+
     func intrinsicContent(for row: AppKitChatTimelineRow, columnWidth: CGFloat,
                           skin: ConversationSkin, reusing previous: Layout? = nil) -> Layout {
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
@@ -320,17 +334,8 @@ final class NativeTimelineLayoutCache {
         }
         let naturalWidthMetrics = ChatBubbleWidthPolicy.prepareWidth(for: row, typography: typography,
             reusing: reusable?.naturalWidthMetrics)
-        let width = columnWidth - ReplyLeadingLayout.additionalCardInset(for: row, skin: skin)
-        let cardWidth: CGFloat
-        if row.withdrawnMessageID != nil {
-            cardWidth = min(164, max(120, width - 8))
-        } else if let plan = row.executionPlan, plan.taskId != nil {
-            cardWidth = min(780, max(120, width - 14))
-        } else if row.userInput != nil || row.executionPlan != nil {
-            cardWidth = min(ChatBubbleWidthPolicy.functionalCardMaximumWidth, max(120, width - 8))
-        } else {
-            cardWidth = ChatBubbleWidthPolicy.cardWidth(for: row, availableWidth: max(120, width), typography: typography, prepared: naturalWidthMetrics)
-        }
+        let cardWidth = self.cardWidth(for: row, columnWidth: columnWidth, skin: skin,
+            typography: typography, metrics: naturalWidthMetrics)
         let textWidth = max(20, cardWidth - ChatBubbleWidthPolicy.horizontalPadding)
         let processBlocks: [Layout.ProcessBlock] = reusable?.processBlocks ?? (row.nativeStyle == .process && row.isExpanded
             ? row.processSteps.map { step in

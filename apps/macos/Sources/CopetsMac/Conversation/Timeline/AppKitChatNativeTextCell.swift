@@ -690,23 +690,26 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     /// buttons, and constraint topology. TextKit still receives the quantized
     /// width-derived height, while expensive content configuration is reserved
     /// for an actual row/revision change.
-    @discardableResult
-    func updateLayoutIfContentUnchanged(
+    func reflow(
         _ row: AppKitChatTimelineRow,
         availableWidth: CGFloat
-    ) -> Bool {
-        guard representedRowID == row.id,
+    ) -> TimelineCellReflow {
+        guard representedRowID == row.id, renderedRow?.sessionID == row.sessionID,
               representedContentRevision == row.contentRevision,
               representedReplyIdentity == row.replyIdentity,
               renderedRow?.followsReplyProcess == row.followsReplyProcess,
-              representedImageGeometries == row.imageGeometries else { return false }
+              representedImageGeometries == row.imageGeometries else { return .needsContent }
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
-        guard renderedWidth != availableWidth || measuredTypography != typography || measuredSkin != skin else {
-            return true
+        let sameStyle = measuredTypography == typography && measuredSkin == skin
+        if sameStyle, renderedWidth == availableWidth { return .unchanged }
+        renderedWidth = availableWidth
+        if sameStyle, let measuredLayout,
+           NativeTimelineLayoutCache.shared.cardWidth(for: row, columnWidth: availableWidth, skin: skin,
+                typography: typography, metrics: measuredLayout.naturalWidthMetrics) == measuredLayout.cardWidth {
+            return .unchanged
         }
         measuredSkin = skin
         let layout = NativeTimelineLayoutCache.shared.intrinsicContent(for: row, columnWidth: availableWidth, skin: skin, reusing: measuredLayout)
-        renderedWidth = availableWidth
         if measuredTypography != layout.typography {
             let selection = label.selectedRanges
             label.textStorage?.setAttributedString(layout.attributedText)
@@ -718,7 +721,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         if representedImageLayout != layout.imageLayout { resizeImages(layout.imageLayout) }
         widthLayoutUpdateCount += 1
         ChatPerformanceRecorder.shared.increment(.appKitRowWidthUpdates)
-        return true
+        return .resized
     }
 
     private func apply(layout: NativeTimelineLayoutCache.Layout) {
