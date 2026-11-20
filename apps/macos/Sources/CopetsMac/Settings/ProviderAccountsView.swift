@@ -25,6 +25,18 @@ struct ProviderAccount: Decodable, Identifiable {
     let canReauthorize: Bool
     let deletionReason: String?
 
+    var displayName: String {
+        let alias = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let identity = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultNames = ["原有账号", "原有原生环境", "Codex 账号", "ChatGPT 账号", "API 凭证", "未验证账号"]
+        let hasAlias = !alias.isEmpty && !defaultNames.contains(alias)
+        if identity.contains("@") {
+            return hasAlias && alias != identity ? "\(alias) · \(identity)" : identity
+        }
+        if hasAlias { return alias }
+        return identity.isEmpty ? id : "\(identity) · \(id)"
+    }
+
     @MainActor var status: String {
         switch state {
         case "ready": L10n("凭证已保存")
@@ -170,7 +182,7 @@ struct ProviderAccountsView: View {
 
     private var accountList: some View {
         ProviderSelectionDropdown(title: L10n("账号"),
-            value: projection.accounts.first { $0.id == selection }?.name ?? L10n("请指定账号"),
+            value: projection.accounts.first { $0.id == selection }?.displayName ?? L10n("请指定账号"),
             compact: compact, isPresented: $showsAccounts) {
             accountRows
         }
@@ -222,7 +234,7 @@ struct ProviderAccountsView: View {
                         if editing == account.id {
                             TextField(L10n("账号名称"), text: $name).onSubmit { rename(account) }
                         } else {
-                            Text(account.name)
+                            Text(verbatim: account.displayName)
                         }
                         Text(originLabel(account)).font(.caption).foregroundStyle(.secondary)
                         if account.state != "ready" {
