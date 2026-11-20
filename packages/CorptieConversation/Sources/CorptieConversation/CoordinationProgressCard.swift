@@ -6,12 +6,13 @@ import CorptieClientCore
 public struct CoordinationProgressCard: View {
     public let progress: ClientCoordinationProgress
     public let openSession: (String) -> Void
+    private let openArtifact: ((ClientResourceFocus) -> Void)?
     public var api: (() async throws -> ClientDetailAPI)?
     @State private var selection: ClientCoordinationProgressItem?
     @State private var showingAll = false
     public init(progress: ClientCoordinationProgress, api: (() async throws -> ClientDetailAPI)? = nil,
-                openSession: @escaping (String) -> Void) {
-        self.progress = progress; self.api = api; self.openSession = openSession
+                openArtifact: ((ClientResourceFocus) -> Void)? = nil, openSession: @escaping (String) -> Void) {
+        self.progress = progress; self.api = api; self.openSession = openSession; self.openArtifact = openArtifact
     }
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -29,7 +30,7 @@ public struct CoordinationProgressCard: View {
                 Button { selection = item } label: { CoordinationProgressRow(item: item) }
                     #if os(macOS)
                     .popover(isPresented: Binding(get: { selection?.id == item.id }, set: { if !$0 { selection = nil } })) {
-                        CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession)
+                        CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact)
                             .frame(width: 460)
                     }
                     #endif
@@ -48,12 +49,12 @@ public struct CoordinationProgressCard: View {
         .modifier(ConversationSkinSurface(role: .structured, radius: 12, legacyFill: WorkbenchCanvasSurface.defaultColor, legacyBorder: Color.primary.opacity(0.10)))
         #if os(iOS)
         .sheet(item: $selection) { item in
-            CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession)
+            CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact)
                 .presentationDragIndicator(.visible)
         }
         #endif
         .sheet(isPresented: $showingAll) {
-            CoordinationProgressList(progress: progress, api: api, openSession: openSession)
+            CoordinationProgressList(progress: progress, api: api, openSession: openSession, openArtifact: openArtifact)
                 .frame(minWidth: 280, minHeight: 360)
         }
     }
@@ -98,6 +99,7 @@ private struct CoordinationProgressList: View {
     let progress: ClientCoordinationProgress
     let api: (() async throws -> ClientDetailAPI)?
     let openSession: (String) -> Void
+    let openArtifact: ((ClientResourceFocus) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var items: [ClientCoordinationProgressItem] = []
     @State private var nextOffset: Int? = 0
@@ -108,7 +110,7 @@ private struct CoordinationProgressList: View {
         NavigationStack {
             List {
                 ForEach(items) { item in
-                    NavigationLink { CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession) }
+                    NavigationLink { CoordinationProgressItemDetail(item: item, progress: progress, api: api, openSession: openSession, openArtifact: openArtifact) }
                         label: { CoordinationProgressRow(item: item) }
                 }
                 if let error { Text(error).foregroundStyle(.red) }
@@ -135,6 +137,7 @@ private struct CoordinationProgressItemDetail: View {
     let progress: ClientCoordinationProgress
     let api: (() async throws -> ClientDetailAPI)?
     let openSession: (String) -> Void
+    let openArtifact: ((ClientResourceFocus) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var report = ""
     @State private var nextOffset: Int? = 0
@@ -157,6 +160,11 @@ private struct CoordinationProgressItemDetail: View {
                 if !item.previewSummary.isEmpty { Text(item.previewSummary).font(.callout).textSelection(.enabled) }
                 if !item.reason.isEmpty, item.reason != item.previewSummary {
                     Text(item.reason).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                if let files = item.deliverables, !files.isEmpty {
+                    DeliveryArtifactLinks(files: files, openArtifact: openArtifact.map { open in
+                        { focus in dismiss(); open(focus) }
+                    })
                 }
                 if !report.isEmpty { Text(report).font(.callout).textSelection(.enabled) }
                 if loading { ProgressView().controlSize(.small) }

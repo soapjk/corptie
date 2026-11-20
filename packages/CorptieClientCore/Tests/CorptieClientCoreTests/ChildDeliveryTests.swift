@@ -3,6 +3,18 @@ import Testing
 @testable import CorptieClientCore
 
 struct ChildDeliveryTests {
+    @Test func resourceLinksSelectDeliveredVersionsAndDecodeOlderReceipts() throws {
+        let hash = String(repeating: "a", count: 64)
+        let fixed = Data(#"{"artifactId":"artifact:child","title":"Report","version":3,"contentHash":"HASH"}"#.replacingOccurrences(of: "HASH", with: hash).utf8)
+        let current = try JSONDecoder().decode(ClientChildDelivery.Artifact.self, from: fixed)
+        #expect(current.focus.version == 3)
+        #expect(current.focus.hash == hash)
+        let legacy = try JSONDecoder().decode(ClientChildDelivery.Artifact.self,
+            from: Data(#"{"artifactId":"artifact:child","title":"Report","version":1}"#.utf8))
+        #expect(legacy.focus.version == 1)
+        #expect(legacy.focus.hash == nil)
+    }
+
     @Test func bothNativeSurfacesUseUserAcceptanceAndOneStableSubmission() async throws {
         for surface in [ClientTaskHierarchyAPI.Surface.local, .pairedDevice] {
             let transport=BackendTransport(endpoint:try BackendEndpoint(URL(string:"https://unit-test.invalid")!),data:{ request in

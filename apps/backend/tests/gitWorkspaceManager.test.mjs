@@ -45,6 +45,24 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
         f.store.db.run(`INSERT INTO task_delivery_worktrees (task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
           VALUES (?,?,?,'test:delivery','now','now')`,[task.id,f.repositoryId,tree.worktreeId]);
       }
+      if (!interruptBranchCleanup) {
+        const relativePath = "packages/server-auth/node_modules/better-sqlite3/README.md";
+        const dependency = join(childPath, "packages/server-auth/node_modules/better-sqlite3");
+        await mkdir(dependency, { recursive: true });
+        await writeFile(join(childPath, relativePath), "dependency documentation");
+        const binding = f.store.getTaskDeliveryBinding(child.id);
+        const releases = [];
+        manager.onDirectCommitReleased = id => releases.push(id);
+        await assert.rejects(manager.prepareChildDeliveryCommit({
+          taskId:child.id,parentTaskId:parent.id,repositoryId:f.repositoryId,worktreeId:binding.worktree_id,
+          bindingRevision:binding.binding_revision,path:await realpath(childPath),revalidate:()=>{},verifyPromotion:async()=>false
+        }), error => error.code === "GIT_ARTIFACT_POLICY_REJECTED" && error.message.includes(relativePath)
+          && error.violations.some(v => v.path === relativePath && v.code === "GIT_MARKDOWN_PROMOTION_REQUIRED"));
+        assert.deepEqual(releases, [f.repositoryId]);
+        assert.equal(await readFile(join(childPath, relativePath), "utf8"), "dependency documentation");
+        assert.equal((await gitOutput(["diff","--cached","--name-only"], childPath)).trim(), "");
+        await rm(dependency, { recursive: true });
+      }
       const ops=createTaskWorktreeOperations({store:f.store,gitWorkspaces:manager,projectApplicationService:{requireProject:async()=>({mainPath:f.repository})},emitEvent(){}});
       let delivery;
       const deletion=new TaskDeletionService({store:f.store,

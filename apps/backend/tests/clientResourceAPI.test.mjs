@@ -88,9 +88,10 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.equal(Buffer.from(exported.dataBase64, "base64").toString(), page.content);
       assert.ok(api.detail(identity, created.artifactId).references.every(ref => ref.taskId || ref.sessionId));
       await assert.rejects(api.command(identity, created.artifactId, { action: "metadata", title: "bad", expectedRevision: -1 }), { code: "RESOURCE_REVISION_CONFLICT" });
+      const storedVersions = store.listArtifactVersions(created.artifactId).map(version => [version.storageKey, version.contentHash]);
       await api.command(identity, created.artifactId, { action: "metadata", title: "SDK updated", expectedRevision: detail.resource.revision });
       assert.equal(store.getArtifact(created.artifactId).title, "SDK updated");
-      assert.ok(store.listArtifactVersions(created.artifactId).every(version => version.storageKey.startsWith("files/SDK updated")));
+      assert.deepEqual(store.listArtifactVersions(created.artifactId).map(version => [version.storageKey, version.contentHash]), storedVersions);
       await assert.rejects(api.read({ ...identity, revalidate: () => { throw Object.assign(Error("revoked"), { status: 403 }); } }, created.artifactId,
         new URLSearchParams({ version: "1", hash: old.contentHash, readId: "revoked-resource-read" })), { status: 403 });
     });
@@ -139,7 +140,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       const parallel = await Promise.all(Array.from({ length: 4 }, () => api.create(identity, input)));
       assert.equal(new Set(parallel.map(row => row.resource.id)).size, 1);
       const readonly = new ClientResourceAPI({ store, artifacts, writesAllowed: false });
-      assert.deepEqual(readonly.list(new URLSearchParams()).capabilities, []);
+      assert.deepEqual(readonly.list(new URLSearchParams()).capabilities, ["artifactRetention"]);
       await assert.rejects(readonly.create(identity, input), { status: 403 });
       await assert.rejects(readonly.command(identity, a.resource.id, { action: "revoke", confirmed: true, expectedRevision: a.resource.revision }), { status: 403 });
     });

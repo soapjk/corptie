@@ -39,15 +39,16 @@ export class ClientResourceAPI {
       sourceSessionId: source && !source.deletedAt ? source.id : null, sourceTitle: bounded(source?.title),
       updatedAt: row.updatedAt, createdAt: row.createdAt, revision: row.resourceVersion,
       status: row.status, currentVersion: row.currentVersion, approvedVersion: row.approvedVersion,
+      ...(row.matchedVersion ? { matchedVersion: row.matchedVersion, matchedHash: row.matchedHash } : {}),
       previewHash: row.previewHash ?? null, previewState: row.previewState ?? null,
-      capabilities: ["read", ...(this.writesAllowed ? ["metadata", "reference", "revoke", ...(row.visibility !== "repository_tracked" ? ["publish", "export"] : [])] : [])] };
+      capabilities: ["read", ...(this.writesAllowed ? ["metadata", "reference", "revoke", "keep", ...(row.visibility !== "repository_tracked" ? ["publish", "export"] : [])] : [])] };
   }
   list(params) {
     const allowed = ["workId", "query", "status", "sort", "cursor", "limit", "sourceSessionId"];
     if ([...params.keys()].some(key => !allowed.includes(key) || params.getAll(key).length !== 1)) throw deviceError("INVALID_QUERY", 400);
     const workId = params.get("workId") || null, query = params.get("query") ?? "", status = params.get("status") ?? "all", sort = params.get("sort") ?? "updated";
     const limit = Number(params.get("limit") ?? 50);
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || query.length > 256 || !["all", "draft", "approved"].includes(status) || !["updated", "created"].includes(sort)) throw deviceError("INVALID_QUERY", 400);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || query.length > 256 || !["all", "draft", "approved", "delivered", "kept"].includes(status) || !["updated", "created"].includes(sort)) throw deviceError("INVALID_QUERY", 400);
     const sourceSessionId = params.get("sourceSessionId") || null;
     const source = sourceSessionId ? this.store.getSession(sourceSessionId) : null;
     if (sourceSessionId && !source) throw deviceError("SESSION_NOT_FOUND", 404);
@@ -65,7 +66,7 @@ export class ClientResourceAPI {
     const rows = this.store.resourceArtifactPage({ workId, query, status, sort, after, sourceSessionId, taskId: source?.taskId, limit: limit + 1 });
     const items = rows.slice(0, limit).map(row => this.summary(row));
     const last = items.at(-1), hasMore = rows.length > limit;
-    return { schemaVersion: 1, items, capabilities: this.writesAllowed ? ["create"] : [], hasMore, nextCursor: hasMore ? Buffer.from(JSON.stringify({ v: 1, filter, id: last.id, time: sort === "created" ? last.createdAt : last.updatedAt })).toString("base64url") : null };
+    return { schemaVersion: 1, items, capabilities: ["artifactRetention", ...(this.writesAllowed ? ["create"] : [])], hasMore, nextCursor: hasMore ? Buffer.from(JSON.stringify({ v: 1, filter, id: last.id, time: sort === "created" ? last.createdAt : last.updatedAt })).toString("base64url") : null };
   }
   async create(identity, input) {
     if (!this.writesAllowed) throw deviceError("RESOURCE_READ_ONLY", 403);
@@ -93,10 +94,11 @@ export class ClientResourceAPI {
       if (!selected) throw deviceError("RESOURCE_VERSION_NOT_FOUND", 404);
       versions.push(selected);
     }
+    const kept = new Set(this.store.selectAll("SELECT version FROM artifact_consumer_pins WHERE kind='keep' AND artifact_id=?", [id]).map(pin => pin.version));
     const current = versions.find(v => v.version === row.currentVersion);
     const references = this.store.listArtifactReferences({ artifactId: id, limit: 101, targetedOnly: true });
     return { schemaVersion: 1, resource: this.summary({ ...row, previewHash: current?.contentHash, previewState: current?.approvalStatus }),
-      versions: versions.map(({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt }) => ({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt })),
+      versions: versions.map(({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt }) => ({ version, contentHash, byteLength, mimeType, approvalStatus, createdAt, isKept: kept.has(version) })),
       versionsTruncated: row.currentVersion > 100, referencesTruncated: references.length > 100,
       references: references.slice(0, 100).map(ref => ({ id: ref.referenceId, taskId: ref.taskId,
         sessionId: ref.sessionId ?? (ref.taskId ? this.store.getTask(ref.taskId)?.current_session_id : null) ?? null,
@@ -117,6 +119,10 @@ export class ClientResourceAPI {
   async command(identity, id, input) {
     if (!this.writesAllowed) throw deviceError("RESOURCE_READ_ONLY", 403);
     const row = this.row(id), context = this.context(row, identity);
+    if (input.action === "keep" || input.action === "unkeep") {
+      this.artifacts.setVersionKept(context, id, input.version, input.hash, input.action === "keep", input.expectedRevision);
+      return this.detail(identity, id, input.version);
+    }
     if (input.expectedRevision !== row.resourceVersion) throw deviceError("RESOURCE_REVISION_CONFLICT", 409);
     if (input.action === "metadata") await this.artifacts.updateMetadata(context, id, { title: input.title, summary: input.summary });
     else if (input.action === "export") return this.artifacts.downloadForUser(context, id, { version: input.version, contentHash: input.hash, confirmed: input.confirmed });

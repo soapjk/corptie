@@ -24,7 +24,7 @@ test("strict coordination output permits unused fields without inventing evidenc
   const query = { tool: "list_children", taskId: null, sessionId: null, query: null, cursor: null,
     messageId: null, offset: 0, limit: 6, targetType: null, targetId: null, section: null };
   assert.ok(validate({ ...base, kind: "read", queries: [query] }), JSON.stringify(validate.errors));
-  const item = { action: "create", taskId: null, title: "测试", text: "执行", agentId: "role:test", evidence: null };
+  const item = { action: "create", taskId: null, title: "测试", text: "执行", agentId: "role:test", evidence: null, requiredFileTypes: null };
   assert.ok(validate({ ...base, kind: "dispatch", items: [item] }), JSON.stringify(validate.errors));
   assert.equal(validate({ ...base, kind: "cleanup", items: [{ ...item, action: "delete", taskId: "task:child" }] }), false);
   assert.equal(validate({ ...base, kind: "dispatch", items: [{ ...item, action: "delete", taskId: "task:child" }] }), false);

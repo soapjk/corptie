@@ -1265,7 +1265,7 @@ private struct MacCoordinationProgressCard: View {
     var body: some View {
         CoordinationProgressCard(progress: progress, api: {
             ClientDetailAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), route: .desktop)
-        }, openSession: { AppTabRouter.shared.openSession($0, source: .userSelection) })
+        }, openArtifact: { AppTabRouter.shared.openResource($0) }, openSession: { AppTabRouter.shared.openSession($0, source: .userSelection) })
         .environment(\.locale, language.locale)
     }
 }

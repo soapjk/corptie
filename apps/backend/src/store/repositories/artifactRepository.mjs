@@ -64,16 +64,22 @@ export class ArtifactRepository {
       const pattern = `%${query.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
       params.push(pattern, pattern, pattern);
     }
+    const match = status === "delivered" ? "delivery" : status === "kept" ? "keep" : null;
+    const matchJoin = match ? `JOIN artifact_versions selected ON selected.artifact_id=a.artifact_id AND selected.version=(
+      SELECT MAX(p.version) FROM artifact_consumer_pins p WHERE p.artifact_id=a.artifact_id AND p.kind=?)` : "";
+    if (match) params.unshift(match);
     if (status === "draft") clauses.push("v.approval_status = 'draft'");
     if (status === "approved") clauses.push("v.approval_status = 'approved'");
     if (after) { clauses.push(`(a.${column} < ? OR (a.${column} = ? AND a.artifact_id > ?))`); params.push(after.time, after.time, after.id); }
     return this.selectAll(`SELECT a.*, w.name AS work_name, s.title AS source_title, s.deleted_at AS source_deleted,
+        ${match ? "selected.version AS matched_version,selected.content_hash AS matched_hash," : ""}
         v.content_hash AS preview_hash, v.mime_type AS preview_mime, v.approval_status AS preview_state
-      FROM artifacts a LEFT JOIN works w ON w.id = a.work_id
+      FROM artifacts a ${matchJoin} LEFT JOIN works w ON w.id = a.work_id
       LEFT JOIN sessions s ON s.id = a.source_session_id
       LEFT JOIN artifact_versions v ON v.artifact_id = a.artifact_id AND v.version = a.current_version
       WHERE ${clauses.join(" AND ")} ORDER BY a.${column} DESC, a.artifact_id LIMIT ? OFFSET ?`, [...params, limit, offset])
       .map(row => ({ ...artifactFromRow(row), workName: row.work_name, sourceTitle: row.source_title, sourceDeleted: row.source_deleted,
+        ...(match ? { matchedVersion: row.matched_version, matchedHash: row.matched_hash } : {}),
         previewHash: row.preview_hash, previewMime: row.preview_mime, previewState: row.preview_state }));
   }
 

@@ -1,7 +1,7 @@
 // Reclaim payloads after the existing delivery/deletion services have released
 // runtime and Git ownership. Referential tombstones contain no chat archive.
 export class ChildTaskReclamationService {
-  constructor({ store, resources, beforePurge = () => {} }) { Object.assign(this, { store, resources, beforePurge }); this.running = new Map(); this.retries = new Map(); }
+  constructor({ store, resources, artifacts, beforePurge = () => {} }) { Object.assign(this, { store, resources, artifacts, beforePurge }); this.running = new Map(); this.retries = new Map(); }
   schedule(taskId) {
     if (this.running.has(taskId)) return this.running.get(taskId);
     if (this.retries.has(taskId)) return Promise.resolve();
@@ -23,6 +23,7 @@ export class ChildTaskReclamationService {
     if (!task?.parent_task_id || task.deletion_status !== "deleted") {
       throw Object.assign(new Error("Child deletion is not complete."), { code: "CHILD_RECLAMATION_NOT_READY" });
     }
+    if (this.artifacts?.childCleanup.pending(taskId)) await this.artifacts.childCleanup.drain(taskId);
     await this.resources.reclaimDeletedTask(taskId);
     this.beforePurge(taskId);
     const sessions = this.store.selectAll("SELECT id FROM sessions WHERE task_id=?", [taskId]);

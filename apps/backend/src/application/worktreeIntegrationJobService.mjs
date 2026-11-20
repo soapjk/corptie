@@ -4,6 +4,7 @@ import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 import { ensureProjectLocalState, inspectProjectLocalState, rollbackProjectLocalState, verifyProjectLocalState } from "../runtime/projectLocalStateDirectory.mjs";
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 import { WorktreeIntegrationGraph } from "./worktreeIntegrationGraph.mjs";
+import { unresolvedMergeTarget } from "./worktreeExecutionBarrier.mjs";
 import { MARKDOWN_COMMIT_ACTIONS, validateDecisions } from "./markdownCommitPolicyService.mjs";
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import { integrationRollbackTargets } from "../domain/integrationRollbackPlan.mjs";
@@ -1902,9 +1903,13 @@ export class WorktreeIntegrationJobService {
   async #run(jobId) {
     if (this.activeJobs.has(jobId)) return;
     const admitted=this.#requireJob(jobId),scope=this.#writeScope(admitted);
-    const collision=this.store.listWorktreeIntegrationJobs(admitted.repositoryId).find(other=>other.id!==jobId
-      && (this.activeJobs.has(other.id) || other.status==="paused" && other.details?.conflictResolution?.status==="running")
-      && [...this.#writeScope(other)].some(id=>scope.has(id)));
+    const delivery = admitted.idempotencyKey?.startsWith("child-delivery:") && ["queued","running"].includes(admitted.status);
+    const collision=this.store.listWorktreeIntegrationJobs(admitted.repositoryId).find(other=>{
+      if (other.id === jobId) return false;
+      if (delivery && scope.has(unresolvedMergeTarget(other))) return true;
+      return (this.activeJobs.has(other.id) || other.status === "paused" && other.details?.conflictResolution?.status === "running")
+        && [...this.#writeScope(other)].some(id=>scope.has(id));
+    });
     if(collision) return; // The predecessor's finally block schedules the queue.
     this.activeJobs.add(jobId);
     try {
@@ -2701,16 +2706,20 @@ export class WorktreeIntegrationJobService {
     const currentItem = job.details.plan.items.find((item) => item.worktreeId === job.details.currentWorktreeId);
     const automation = job.details.conflictAutomation;
     const shouldBlockAutomation = automation?.status === "running" && error.code !== "MERGE_CONFLICT";
+    const sessionBusy = ["TASK_HIERARCHY_BUSY", "ACTIVE_SESSION_IN_PROGRESS"].includes(error.code);
+    let phase = error.code === "MERGE_CONFLICT" ? "conflict" : "failed";
+    if (sessionBusy) phase = "awaiting_session_idle";
+    if (error.code === "REPOSITORY_BUSY" && error.waitingForDirectCommit && job.idempotencyKey?.startsWith("child-delivery:")) {
+      phase = "awaiting_repository_commit";
+    }
     const updated = this.#update(job, {
       status: "paused",
-      phase: ["TASK_HIERARCHY_BUSY", "ACTIVE_SESSION_IN_PROGRESS"].includes(error.code)
-        ? "awaiting_session_idle" : error.code === "MERGE_CONFLICT" ? "conflict" : "failed",
+      phase,
       error: error.message,
       details: {
         ...job.details,
         failureDiagnostic: integrationFailureDiagnostic(job, error),
-        waitingForSession: ["TASK_HIERARCHY_BUSY", "ACTIVE_SESSION_IN_PROGRESS"].includes(error.code)
-          ? { code: error.code, ...error.busyContext } : null,
+        waitingForSession: sessionBusy ? { code: error.code, ...error.busyContext } : null,
         ...(error.code === "INTEGRATION_STAGED_TREE_REJECTED" ? {
           stagedTreeBlocker: {
             worktreeId: currentItem?.worktreeId ?? job.details.currentWorktreeId ?? null,
@@ -2845,6 +2854,14 @@ export class WorktreeIntegrationJobService {
     }
     const updated = this.store.updateWorktreeIntegrationJob(job.id, { ...patch, details });
     this.onEvent("WorktreeIntegrationJobChanged", { job: presentJob(updated) });
+    const previousTarget = unresolvedMergeTarget(stored);
+    if (previousTarget && !unresolvedMergeTarget(updated)) {
+      // Cancellation and manual resolution can release the target outside #run.
+      for (const next of this.store.listWorktreeIntegrationJobs(updated.repositoryId)) {
+        if (next.id !== job.id && next.status === "queued" && next.idempotencyKey?.startsWith("child-delivery:")
+          && this.#writeScope(next).has(previousTarget)) this.#schedule(next.id);
+      }
+    }
     if (patch.status === "completed") {
       this.onDispatchReleased(updated.details.plan.reservedWorktreeIds ?? updated.details.plan.items.map(item => item.worktreeId));
     }

@@ -1,3 +1,4 @@
+import { retireArtifactReferenceTarget } from "../../application/artifactRetention.mjs";
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { inferSessionKind, assertExplicitSessionKind, SESSION_KIND } from "../../utils/sessionKinds.mjs";
@@ -369,6 +370,7 @@ export class SessionMutationRepository {
          WHERE session_id = ? AND unbound_at IS NULL`,
         [timestamp, id]
       );
+      retireArtifactReferenceTarget(this.db, "session", id);
       this.db.run("DELETE FROM session_items WHERE session_id = ?", [id]);
       this.db.run(
         `UPDATE sessions

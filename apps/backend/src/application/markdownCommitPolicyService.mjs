@@ -137,7 +137,9 @@ export class MarkdownCommitPolicyService {
     if(this.gitWorkspaces.directCommitRepositories.has(context.project.id)) throw fail("REPOSITORY_BUSY","Another commit is already running.");
     review.inFlightKey=requestKey;
     const promise=this.execute(context,review,input,prepareProtection).finally(()=>{
-      this.inFlight.delete(review.id);delete review.inFlightKey;this.gitWorkspaces.directCommitRepositories.delete(context.project.id);
+      this.inFlight.delete(review.id);
+      delete review.inFlightKey;
+      this.gitWorkspaces.releaseDirectCommit(context.project.id, review.result ? review.worktreeId : null);
     });
     this.inFlight.set(review.id,promise);this.gitWorkspaces.directCommitRepositories.add(context.project.id);
     return promise;

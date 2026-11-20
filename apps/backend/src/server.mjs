@@ -1209,6 +1209,8 @@ const { clearCodexAppServerSession } = createCodexConversationClear({
 });
 const gitWorkspaces = new GitWorkspaceManager({
   store,
+  onDirectCommitReleased: (repositoryId, reviewedWorktreeId) =>
+    setImmediate(() => childTaskDeliveryService?.onRepositoryCommitReleased(repositoryId, reviewedWorktreeId)),
   transitions: workspaceTransitionManager,
   ensureCommitGate: assertRepositoryArtifactCommit,
   taskWorktreesRoot: ({ repositoryId }) => resolve(
@@ -1941,11 +1943,14 @@ const coordinationRequestService = new CoordinationRequestService({ store,
 sessionApplicationService.coordinationRequests = coordinationRequestService;
 sessionApplicationService.coordinationTurns.requests = coordinationRequestService;
 taskCoordinationService.requests = coordinationRequestService;
+taskCoordinationService.unresolvedReviewError = mainId => sessionApplicationService.coordinationTurns.timedOutShadowReviews(mainId).next().value?.code;
 workService.controlCoordinationRequest = (mainId, requestId, action) => action === "cancel"
   ? coordinationRequestService.cancel(mainId, requestId) : coordinationRequestService.retry(mainId, requestId);
 workService.recoverCoordinationShadow = async mainId => {
   const result = await shadowSessionService.requestRecovery(mainId, { force: true });
   shadowSessionService.recover(sessionMailbox, mainId);
+  if (result) sessionApplicationService.coordinationTurns.recoverShadowReviewTimeouts(
+    (sessionId, operationId) => sessionMailbox.wake(sessionId, operationId), mainId);
   taskCoordinationService.scheduleReports();
   return { recovered: Boolean(result), shadow: shadowSessionService.summary(mainId) };
 };
@@ -2024,7 +2029,7 @@ childTaskDeliveryService.onShadowBlocked = operation => {
   void shadowSessionService.deliveryBlocked(operation, sessionMailbox)
     .catch(error => console.warn(`[shadow-delivery-report] ${error.code ?? error.message}`));
 };
-const childTaskReclamationService = new ChildTaskReclamationService({ store, resources: chatResourceService,beforePurge:taskId=>checklistContinuationService.recordDeliveredChild(taskId) });
+const childTaskReclamationService = new ChildTaskReclamationService({ store, artifacts:artifactService, resources: chatResourceService,beforePurge:taskId=>checklistContinuationService.recordDeliveredChild(taskId) });
 childTaskDeliveryService.reclaimChild = taskId => childTaskReclamationService.schedule(taskId);
 worktreeIntegrationJobService.authorizeShadowDelivery = id => {
   try { return childTaskDeliveryService.assertAuthority(id).actor.type === "shadow_session"; } catch { return false; }

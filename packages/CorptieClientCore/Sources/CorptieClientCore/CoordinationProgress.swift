@@ -36,6 +36,7 @@ public struct ClientCoordinationProgressItem: Codable, Equatable, Identifiable, 
     public let reason: String
     public let reportMessageId: String?
     public let updatedAt: String
+    public var deliverables: [ClientChildDelivery.Artifact]? = nil
 }
 
 public struct ClientCoordinationProgressPage: Decodable, Sendable {

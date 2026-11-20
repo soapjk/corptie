@@ -3,6 +3,25 @@ import { ChildTaskDeliveryRepository } from "../store/repositories/childTaskDeli
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { assertChildAutomationAllowed, manualChildHold, MANUAL_CHILD_STOP } from "./manualChildStop.mjs";
+import { unresolvedMergeTarget } from "./worktreeExecutionBarrier.mjs";
+import { hasSurvivingConsumer } from "./artifactRetention.mjs";
+import { childArtifactDisposition, childResultArtifactPins, fixedDeliveryVersions } from "./childArtifactSelection.mjs";
+
+const COMMIT_WAIT = "REPOSITORY_COMMIT_IN_PROGRESS";
+const deliveryWaits = new Set([COMMIT_WAIT, "REPOSITORY_BUSY", "TASK_HIERARCHY_BUSY", MANUAL_CHILD_STOP]);
+
+function matchesDeliveryJob(job, git) {
+  if (!job || !git || job.repositoryId !== git.repositoryId || job.plan?.targetWorktreeId !== git.parentWorktreeId
+    || job.plan.sourceWorktreeIds?.length !== 1 || job.plan.sourceWorktreeIds[0] !== git.worktreeId) return false;
+  const source = job.plan.items?.find(item => item.worktreeId === git.worktreeId);
+  return Boolean(git.headOid) && (source?.commitHead ?? source?.sourceHeadBefore) === git.headOid;
+}
+
+function waitingForDeliveryResource(job, git) {
+  if (job?.status !== "paused" || !matchesDeliveryJob(job, git)) return false;
+  return job.phase === "awaiting_repository_commit"
+    || (job.phase === "awaiting_session_idle" && job.waitingForSession?.code === "TASK_HIERARCHY_BUSY");
+}
 
 export class ChildTaskDeliveryService {
   constructor({ store, gitWorkspaces, jobs, artifactService, deletionService, prepareProtection, onEvent = () => {}, schedule = setTimeout, cancelTimer = clearTimeout }) {
@@ -11,9 +30,10 @@ export class ChildTaskDeliveryService {
     this.hierarchy = new TaskWorktreeHierarchyService({store});
     this.inFlight = new Map(); this.pending = new Set(); this.preparing = new Map(); this.cleanupRetries = new Map();
     this.prepareProtection=prepareProtection;
+    this.deletionService.stageChildArtifacts = operation => this.artifactService.childCleanup.stage(operation);
     this.deletionService.prepareChildDelivery = id => this.prepareCleanup(id);
   }
-  async prepareVersion(taskId,{revalidate=()=>{},operationId=null}={}) {
+  async prepareVersion(taskId,{revalidate=()=>{},operationId=null,policyVersion=2}={}) {
     revalidate();
     const binding=this.store.getTaskDeliveryBinding(taskId);
     if(binding) {
@@ -30,9 +50,9 @@ export class ChildTaskDeliveryService {
           revalidate:()=>{revalidate();this.hierarchy.assertIdle([binding.worktree_id],true);}});
       }
     }
-    return this.captureVersion(taskId);
+    return this.captureVersion(taskId, policyVersion);
   }
-  async captureVersion(taskId) {
+  async captureVersion(taskId, policyVersion = 2) {
     const task = this.store.getTask(taskId), parent = task?.parent_task_id && this.store.getTask(task.parent_task_id);
     if (!task || !parent || parent.work_id !== task.work_id || parent.deletion_status || parent.archived
       || task.deletion_status || task.archived) throw failure("CHILD_DELIVERY_SCOPE_INVALID","子任务或父任务已不可用。");
@@ -52,20 +72,84 @@ export class ChildTaskDeliveryService {
         path, branchName: (await this.gitWorkspaces.gitOutput(path,["symbolic-ref","--short","HEAD"])).trim(),
         headOid: (await this.gitWorkspaces.gitOutput(path,["rev-parse","--verify","HEAD"])).trim() };
     } else if (workspace?.repository) throw failure("TASK_DELIVERY_BINDING_CHANGED","仓库任务缺少可证明的交付绑定。");
-    const artifacts = this.ownedArtifacts(taskId,sessionIds).filter(artifact=>artifact?.status==="active").map(artifact => ({ artifactId: artifact.artifactId,
-      title: artifact.title, resourceVersion: artifact.resourceVersion, currentVersion: artifact.currentVersion,
-      status: artifact.status, boundTaskId: artifact.boundTaskId, boundSessionId: artifact.boundSessionId,
-      versions: this.store.listArtifactVersions(artifact.artifactId).map(version => ({ version:version.version,contentHash:version.contentHash })) }));
-    return { version:1,taskId,parentTaskId:parent.id,workId:task.work_id,title:task.title,taskRevision:task.revision,
+    const selection = policyVersion === 1 ? null : this.selectArtifacts(task, sessionIds);
+    if (selection) this.checkRequiredOutputs(task.id, selection);
+    const owned = selection ? selection.filter(item => ["deliver","legacy"].includes(item.disposition))
+      : this.ownedArtifacts(taskId,sessionIds).filter(artifact => artifact.status === "active");
+    const artifacts = [];
+    for (let offset = 0; offset < owned.length; offset += 400) {
+      const batch = owned.slice(offset, offset + 400);
+      const versions = new Map(batch.filter(item => !item.deliveryVersions).map(item => [item.artifactId, []]));
+      for (const row of versions.size ? this.store.listArtifactVersionsByArtifactIds([...versions.keys()]) : []) {
+        versions.get(row.artifactId).push({ version: row.version, contentHash: row.contentHash });
+      }
+      for (const item of batch) artifacts.push({ artifactId: item.artifactId, title: item.title,
+        resourceVersion: item.resourceVersion, currentVersion: item.currentVersion, status: item.status,
+        boundTaskId: item.boundTaskId, boundSessionId: item.boundSessionId, versions: item.deliveryVersions ?? versions.get(item.artifactId),
+        ...(selection ? { disposition: item.disposition, ...(item.deliveryVersions ? { deliveryVersions: item.deliveryVersions } : {}),
+          ...(item.referenceOnly ? { referenceOnly: true } : {}) } : {}) });
+    }
+    return { version:policyVersion,taskId,parentTaskId:parent.id,workId:task.work_id,title:task.title,taskRevision:task.revision,
       git,artifacts,sessionIds };
   }
-  ownedArtifacts(taskId,sessionIds) {
-    const ids=new Set(this.store.selectAll("SELECT artifact_id FROM artifacts WHERE bound_task_id=?",[taskId]).map(row=>row.artifact_id));
-    for(let offset=0;offset<sessionIds.length;offset+=400) {
-      const batch=sessionIds.slice(offset,offset+400);
-      for(const row of this.store.selectAll(`SELECT artifact_id FROM artifacts WHERE bound_session_id IN (${batch.map(()=>"?").join(",")})`,batch)) ids.add(row.artifact_id);
+  ownedArtifacts(taskId,sessionIds, outputIds = null) {
+    return this.store.selectAll(`SELECT a.artifact_id AS artifactId,a.title,a.status,a.resource_version AS resourceVersion,
+      a.current_version AS currentVersion,a.approved_version AS approvedVersion,a.bound_task_id AS boundTaskId,
+      a.bound_session_id AS boundSessionId,l.source_class AS sourceClass FROM artifacts a
+      LEFT JOIN child_artifact_lifecycle l ON l.artifact_id=a.artifact_id
+      WHERE (a.bound_task_id=? OR a.bound_session_id IN (SELECT value FROM json_each(?)))
+        ${outputIds ? "AND (l.artifact_id IS NULL OR a.artifact_id IN (SELECT value FROM json_each(?)))" : ""}
+      ORDER BY a.artifact_id`, [taskId, JSON.stringify(sessionIds), ...(outputIds ? [JSON.stringify(outputIds)] : [])]);
+  }
+
+  selectArtifacts(task, sessionIds, { preview = false } = {}) {
+    const outputs = childResultArtifactPins(this.store, task);
+    const candidates = this.ownedArtifacts(task.id, sessionIds, preview ? null : [...outputs.keys()]).filter(item => item.status === "active");
+    const owned = new Set(candidates.map(item => item.artifactId));
+    for (const id of outputs.keys()) {
+      if (owned.has(id)) continue;
+      const existing = this.store.getArtifact(id);
+      if (!existing || existing.workId !== task.work_id || existing.status !== "active") {
+        throw failure("CHILD_ARTIFACT_VERSION_UNAVAILABLE", `成果链接 ${id} 无法在本 Work 读取，请在最终回复中补齐有效的固定链接。`);
+      }
+      candidates.push({ ...existing, referenceOnly: true });
     }
-    return [...ids].sort().map(id=>this.store.getArtifact(id));
+    return candidates.map(item => {
+      const deliveryVersions = fixedDeliveryVersions(this.store, item, outputs.get(item.artifactId)?.values() ?? []);
+      const original = item.sourceClass === "original";
+      const disposition = childArtifactDisposition({ outputs: deliveryVersions, userKept: original,
+        externallyReferenced: preview && hasSurvivingConsumer(this.store, item.artifactId, task.id),
+        managedWorkingFile: item.sourceClass === "worker" });
+      return { ...item, disposition, referenceOnly: item.referenceOnly || original,
+        ...(deliveryVersions.length ? { deliveryVersions } : {}) };
+    }).sort((left, right) => left.artifactId < right.artifactId ? -1 : left.artifactId > right.artifactId ? 1 : 0);
+  }
+
+  checkRequiredOutputs(taskId, selected) {
+    const requirement = this.store.selectOne(`SELECT json_extract(request_json,'$.requiredFileTypes') AS types
+      FROM task_coordination_dispatches WHERE target_task_id=? AND status NOT IN ('failed','cancelled')
+        AND json_type(request_json,'$.requiredFileTypes')='array' ORDER BY created_at DESC,rowid DESC LIMIT 1`, [taskId]);
+    if (!requirement) return;
+    const types = JSON.parse(requirement.types);
+    const files = selected.filter(item => item.deliveryVersions?.length).map(item =>
+      new Set(item.deliveryVersions.map(pin => this.store.getArtifactVersion(item.artifactId, pin.version).mimeType.toLowerCase().split(";")[0])));
+    for (const type of [...types.filter(value => value !== "*/*"), ...types.filter(value => value === "*/*")]) {
+      const index = files.findIndex(formats => type === "*/*" || formats.has(type));
+      if (index < 0) throw failure("CHILD_ARTIFACT_DELIVERABLE_MISSING", `仍缺少要求交付的文件（${type}）。请在最终成果中提供对应的固定版本链接后继续交付；子任务及文件已保留。`);
+      files.splice(index, 1);
+    }
+  }
+
+  previewArtifacts(task) {
+    const sessionIds = this.store.listSessionsByTask(task.id).flatMap(session =>
+      [session.id, this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId].filter(Boolean));
+    const counts = { deliver: 0, retain: 0, purge: 0, legacy: 0 };
+    const deliverables = [];
+    for (const item of this.selectArtifacts(task, sessionIds, { preview: true })) {
+      counts[item.disposition]++;
+      for (const version of item.deliveryVersions ?? []) deliverables.push({ artifactId: item.artifactId, title: item.title, ...version });
+    }
+    return { counts, deliverables };
   }
   recordApproval(approval,snapshot,actor) { return this.repository.createFromApproval(approval,snapshot,actor); }
   requestShadowDelivery(taskId) {
@@ -73,8 +157,10 @@ export class ChildTaskDeliveryService {
     if (this.preparing.has(taskId)) return this.preparing.get(taskId);
     const flight = this.prepareShadowDelivery(taskId).catch(error => {
       if (this.store.db) {
+        const reason = ["GIT_ARTIFACT_POLICY_REJECTED","CHILD_ARTIFACT_DELIVERABLE_MISSING","CHILD_ARTIFACT_VERSION_UNAVAILABLE"].includes(error.code)
+          ? `${error.code} · ${error.message}` : error.waitingForDirectCommit ? COMMIT_WAIT : error.code ?? error.message;
         this.store.db.run("UPDATE coordination_shadow_reclamation SET last_error=?,updated_at=? WHERE task_id=? AND phase='delivery'",
-          [String(error.code ?? error.message).slice(0,1000),new Date().toISOString(),taskId]);
+          [String(reason).slice(0,1000),new Date().toISOString(),taskId]);
         this.store.scheduleSave();
         this.onEvent("TaskChanged",{action:"child-delivery-preparation",entity:this.store.getTask(taskId)});
       }
@@ -88,7 +174,15 @@ export class ChildTaskDeliveryService {
     const review = this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE task_id=?", [taskId]);
     if (!review || review.phase !== "delivery") throw failure("SHADOW_REVIEW_REQUIRED", "缺少影子会话的技术验收记录。");
     const existing = this.store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE approval_operation_id=?", [review.report_id + ":" + taskId]);
-    if (existing) { this.wake(existing.operation_id); return this.repository.getOperation(existing.operation_id); }
+    if (existing) {
+      const operation = this.repository.getOperation(existing.operation_id);
+      if (operation.state === "blocked" && operation.errorCode === "SHADOW_REVIEW_CHANGED" && this.reviewMatchesLatestDispatch(review)) {
+        this.retry(operation.operationId);
+      } else {
+        this.wake(operation.operationId);
+      }
+      return this.repository.getOperation(operation.operationId);
+    }
     this.assertChildIdle(taskId);
     const revalidate = () => assertChildAutomationAllowed(this.store, taskId);
     const snapshot = await this.prepareVersion(taskId, { revalidate });
@@ -99,12 +193,19 @@ export class ChildTaskDeliveryService {
     this.wake(operation.operationId);
     return operation;
   }
-  assertChildIdle(taskId) {
+  assertChildIdle(taskId, includeQueued = true) {
     for(const session of this.store.listSessionsByTask(taskId)) {
-      if(sessionHasActiveRun(session) || this.store.getSessionRuntimeBlocker?.(session.id,{includeQueued:true})) {
+      if(sessionHasActiveRun(session) || this.store.getSessionRuntimeBlocker?.(session.id,{includeQueued})) {
         throw failure("TASK_HIERARCHY_BUSY","子会话尚未结束；结束后会自动继续交付。");
       }
     }
+  }
+  assertDeliveryIdle(operation) {
+    const job = operation.phase === "code" && operation.progress.gitJobId
+      ? this.jobs.get(operation.progress.gitJobId) : null;
+    // A queued message can be waiting on this very Git job. It still blocks
+    // Artifact transfer and cleanup once the original merge has finished.
+    this.assertChildIdle(operation.taskId, !waitingForDeliveryResource(job, operation.snapshot.git));
   }
   wake(operationId) {
     if(this.inFlight.has(operationId)) { this.pending.add(operationId); return this.inFlight.get(operationId); }
@@ -133,9 +234,9 @@ export class ChildTaskDeliveryService {
       throw failure("CHILD_DELIVERY_SCOPE_INVALID","父子任务已不存在或不在当前交付范围。");
     if(task.deletion_status && operation.progress.previousDeletionOperationId || task.deletion_status==="deleting" || task.deletion_worktree_removed_at || operation.progress.deletionOperationId
       || operation.progress.previousDeletionOperationId && this.deletionService.getOperation(operation.progress.previousDeletionOperationId)?.result?.cleanup?.worktreeRemoved) return operation;
-    this.assertChildIdle(task.id);
+    this.assertDeliveryIdle(operation);
     const revalidate = () => this.assertAuthority(operation.operationId);
-    const current=await this.prepareVersion(task.id,{operationId:operation.operationId,revalidate});
+    const current=await this.prepareVersion(task.id,{operationId:operation.operationId,revalidate,policyVersion:operation.snapshot.version ?? 1});
     revalidate();
     const progress={...operation.progress};
     const moved=new Map((progress.artifacts ?? []).map(item=>[item.artifactId,item]));
@@ -144,14 +245,17 @@ export class ChildTaskDeliveryService {
     for(const pin of operation.snapshot.artifacts) {
       const artifact=this.store.getArtifact(pin.artifactId);
       const saved=this.store.selectOne("SELECT receipt_json FROM artifact_ownership_operations WHERE session_id=? AND idempotency_key=?",
-        [`local-actor:${operation.actor.id}`,`child-delivery:${operation.operationId}:${pin.artifactId}`]);
+        [operation.actor.type === "shadow_session" ? operation.actor.id : `local-actor:${operation.actor.id}`,`child-delivery:${operation.operationId}:${pin.artifactId}`]);
       if(artifact?.boundTaskId===parent.id && (moved.has(pin.artifactId) || saved)) {
         if(!moved.has(pin.artifactId)) {
           const receipt=JSON.parse(saved.receipt_json);moved.set(pin.artifactId,{artifactId:pin.artifactId,resourceVersion:receipt.resourceVersion});
         }
-        if(!current.artifacts.some(item=>item.artifactId===pin.artifactId)) current.artifacts.push(pin);
+        const index = current.artifacts.findIndex(item => item.artifactId === pin.artifactId);
+        if (index >= 0) current.artifacts[index] = pin;
+        else current.artifacts.push(pin);
       }
     }
+    if (current.version >= 2) current.artifacts.sort((a,b) => a.artifactId < b.artifactId ? -1 : a.artifactId > b.artifactId ? 1 : 0);
     progress.artifacts=[...moved.values()].filter(item=>current.artifacts.some(pin=>pin.artifactId===item.artifactId));
     const gitChanged=JSON.stringify(current.git)!==JSON.stringify(operation.snapshot.git);
     const artifactsChanged=JSON.stringify(current.artifacts)!==JSON.stringify(operation.snapshot.artifacts);
@@ -186,6 +290,11 @@ export class ChildTaskDeliveryService {
       const source=job.plan?.items?.find(item=>item.worktreeId===git.worktreeId);
       if((source?.commitHead ?? source?.sourceHeadBefore)!==git.headOid) job=null;
     }
+    if (!job || waitingForDeliveryResource(job, git)) {
+      const owner = this.store.listWorktreeIntegrationJobsForWorktree(git.repositoryId, git.parentWorktreeId)
+        .find(other => other.id !== job?.id && unresolvedMergeTarget(other) === git.parentWorktreeId);
+      if (owner) throw failure("REPOSITORY_BUSY", `父工作树正在处理合并冲突（作业 ${owner.id}）。该作业释放工作树后自动继续交付。`);
+    }
     if(!job) {
       this.assertAuthority(operation.operationId);
       this.hierarchy.assertIdle([git.worktreeId,git.parentWorktreeId],true);
@@ -193,7 +302,19 @@ export class ChildTaskDeliveryService {
       operation=this.advance(operation,{progress:{...operation.progress,gitJobId:job.id}});
       job=this.jobs.get(job.id);
     }
-    if(["failed","canceled"].includes(job.status) || job.status==="paused") throw failure("CHILD_DELIVERY_GIT_PAUSED","代码交付已暂停，请处理对应 Git 作业后重试。");
+    if (waitingForDeliveryResource(job, git)) {
+      if (this.gitWorkspaces.directCommitRepositories?.has(git.repositoryId)) {
+        throw Object.assign(failure("REPOSITORY_BUSY", "仓库正在提交，提交结束后会继续原有合并作业。"), {waitingForDirectCommit:true});
+      }
+      this.hierarchy.assertIdle([git.worktreeId, git.parentWorktreeId], false);
+      this.assertAuthority(operation.operationId);
+      this.jobs.retry(job.id);
+      return false;
+    }
+    if (["failed","canceled","paused"].includes(job.status)) {
+      const detail = job.failureDiagnostic?.message || job.error || job.phase || job.status;
+      throw failure("CHILD_DELIVERY_GIT_PAUSED", `Git 作业 ${job.id} 暂停交付：${detail}`);
+    }
     if(job.status==="completed") {
       if(snapshotBase ? !await verifyReceipt(job) : !await this.gitWorkspaces.gitSucceeds(path,["merge-base","--is-ancestor",git.headOid,"HEAD"])) throw failure("CHILD_DELIVERY_GIT_UNPROVEN","Git 作业未证明子版本已进入父分支。");
       return true;
@@ -208,6 +329,10 @@ export class ChildTaskDeliveryService {
       operation=this.advance(operation,{progress:{...operation.progress,artifacts:[...(operation.progress.artifacts ?? []).filter(item=>item.artifactId!==pin.artifactId),receipt]}});
     }
     return operation;
+  }
+  reviewMatchesLatestDispatch(review) {
+    const latest = this.store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? ORDER BY created_at DESC,dispatch_id DESC LIMIT 1", [review.task_id]);
+    return (JSON.parse(review.recovery_json).latestDispatchId ?? null) === (latest?.dispatch_id ?? null);
   }
   assertAuthority(id) {
     const operation=this.repository.getOperation(id), approval=operation && this.store.getTaskCompletionOperation(operation.approvalOperationId);
@@ -228,9 +353,8 @@ export class ChildTaskDeliveryService {
         JOIN tasks parent ON parent.id=main.task_id AND parent.current_session_id=main.id
         WHERE r.task_id=? AND r.shadow_session_id=? AND parent.id=?
           AND main.deleted_at IS NULL AND main.archived=0 AND parent.archived=0 AND parent.deletion_status IS NULL`, [operation.taskId, operation.actor.id, operation.parentTaskId]);
-      const latestDispatchId = this.store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? ORDER BY created_at DESC,dispatch_id DESC LIMIT 1", [operation.taskId])?.dispatch_id ?? null;
       if (review && `${review.report_id}:${operation.taskId}` === operation.approvalOperationId
-        && (JSON.parse(review.recovery_json).latestDispatchId ?? null) === latestDispatchId) return operation;
+        && this.reviewMatchesLatestDispatch(review)) return operation;
       throw failure("SHADOW_REVIEW_CHANGED", "影子验收依据已变化，等待重新核对。");
     }
     if(!operation || !["running","waiting"].includes(operation.state) || approval?.result!=="succeeded"
@@ -293,7 +417,7 @@ export class ChildTaskDeliveryService {
       if(operation.phase!=="cleanup" || !operation.progress.deletionOperationId) await this.assertVersion(operation);
       operation=this.repository.getOperation(id);
       this.assertAuthority(id);
-      this.assertChildIdle(operation.taskId);
+      this.assertDeliveryIdle(operation);
       if(operation.phase==="code") {
         if(!await this.ensureCodeDelivered(operation)) {
           operation=this.repository.getOperation(id);
@@ -303,6 +427,7 @@ export class ChildTaskDeliveryService {
         operation=this.advance(operation,{phase:"artifacts",progress:{...operation.progress,codeDelivered:true}});
       }
       if(operation.phase==="artifacts") {
+        this.assertChildIdle(operation.taskId);
         operation=await this.ensureArtifactsDelivered(operation);
         operation=await this.assertVersion(operation);
         if(operation.phase==="code" || operation.snapshot.artifacts.some(pin=>!operation.progress.artifacts?.some(receipt=>receipt.artifactId===pin.artifactId))) {
@@ -321,6 +446,10 @@ export class ChildTaskDeliveryService {
       const completed = this.advance(operation,{state:"completed",phase:"completed",progress:{...operation.progress,completedAt:new Date().toISOString()}});
       // Purge has its own durable recovery record. A purge error cannot turn
       // delivered code/Artifacts back into a blocked execution or replay Git.
+      if (operation.snapshot.version === 2) {
+        try { await this.artifactService.childCleanup.drain(operation.taskId); }
+        catch { this.artifactService.childCleanup.schedule(30_000); }
+      }
       if (operation.actor.type === "shadow_session") {
         try { await this.reclaimChild?.(operation.taskId); }
         catch (error) { console.warn(`[shadow-purge] ${error.code ?? error.message}`); }
@@ -329,8 +458,9 @@ export class ChildTaskDeliveryService {
     } catch(error) {
       operation=this.repository.getOperation(id);
       if (operation?.state === "superseded") return operation;
-      const failed = this.advance(operation,{state:["TASK_HIERARCHY_BUSY", MANUAL_CHILD_STOP].includes(error.code) ? "waiting" : "blocked",
-        errorCode:error.code ?? "CHILD_DELIVERY_FAILED",errorMessage:String(error.message).slice(0,1000)});
+      const errorCode = error.waitingForDirectCommit ? COMMIT_WAIT : error.code ?? "CHILD_DELIVERY_FAILED";
+      const failed = this.advance(operation,{state:deliveryWaits.has(errorCode) ? "waiting" : "blocked",
+        errorCode,errorMessage:String(error.message).slice(0,1000)});
       if (failed.state === "blocked" && failed.actor.type === "shadow_session") {
         this.scheduleCleanupRetry(failed);
         this.onShadowBlocked?.(failed);
@@ -367,13 +497,49 @@ export class ChildTaskDeliveryService {
     operation=this.advance(operation,{state:"queued",progress,errorCode:null,errorMessage:null});
     void this.wake(id); return this.present(operation);
   }
+  onRepositoryCommitReleased(repositoryId, reviewedWorktreeId = null) {
+    if (!this.store.db) return;
+    if (reviewedWorktreeId) this.onRuntimeEvent("GitWorktreeChanged", {worktreeId:reviewedWorktreeId});
+    if (this.gitWorkspaces.directCommitRepositories?.has(repositoryId)) return;
+    for (const row of this.store.selectAll(`SELECT d.operation_id FROM child_task_delivery_operations d
+      JOIN task_delivery_worktrees b ON b.task_id=d.child_task_id
+      WHERE b.repository_id=? AND d.state='waiting' AND d.error_code=?`, [repositoryId, COMMIT_WAIT])) {
+      void this.wake(row.operation_id);
+    }
+    for (const row of this.store.selectAll(`SELECT r.task_id FROM coordination_shadow_reclamation r
+      JOIN task_delivery_worktrees b ON b.task_id=r.task_id
+      WHERE b.repository_id=? AND r.phase='delivery' AND r.last_error=?`, [repositoryId, COMMIT_WAIT])) {
+      void this.requestShadowDelivery(row.task_id).catch(error => console.warn(`[shadow-delivery-resume] ${error.code ?? error.message}`));
+    }
+  }
   async recover() {
     for(const operation of this.repository.listRecoverableOperations()) void this.wake(operation.operationId);
-    // Restore the actionable mailbox item, not the Git/Artifact operation. The
-    // original operation/error key makes repeated startup delivery idempotent.
+    // Reconcile recoverable waits from older hosts. Actual failures keep their
+    // original mailbox item and must not replay Git or Artifact transfers.
     for (const row of this.store.selectAll(`SELECT operation_id FROM child_task_delivery_operations
-      WHERE state='blocked' AND json_extract(actor_json,'$.type')='shadow_session'`)) {
+      WHERE state='blocked' AND (json_extract(actor_json,'$.type')='shadow_session'
+        OR (phase='code' AND error_code IN ('REPOSITORY_BUSY','CHILD_DELIVERY_GIT_PAUSED')))`)) {
       const blocked = this.repository.getOperation(row.operation_id);
+      if (blocked.phase === "code") {
+        // Older hosts parked a temporary checkout or commit wait as a terminal failure.
+        // Resume only the original delivery and its own recorded job.
+        const job = blocked.errorCode === "CHILD_DELIVERY_GIT_PAUSED" && blocked.progress.gitJobId
+          ? this.store.getWorktreeIntegrationJob(blocked.progress.gitJobId) : null;
+        const linked = job && { ...job, ...job.details };
+        if (blocked.errorCode === "REPOSITORY_BUSY" || waitingForDeliveryResource(linked, blocked.snapshot.git)
+          || (linked?.status === "completed" && matchesDeliveryJob(linked, blocked.snapshot.git))) {
+          this.retry(blocked.operationId);
+          continue;
+        }
+      }
+      if (blocked.actor.type !== "shadow_session") continue;
+      if (blocked.errorCode === "SHADOW_REVIEW_CHANGED") {
+        const review = this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE task_id=?", [blocked.taskId]);
+        if (review && review.report_id + ":" + blocked.taskId === blocked.approvalOperationId && this.reviewMatchesLatestDispatch(review)) {
+          this.retry(blocked.operationId);
+          continue;
+        }
+      }
       this.scheduleCleanupRetry(blocked);
       this.onShadowBlocked?.(blocked);
     }
@@ -383,7 +549,7 @@ export class ChildTaskDeliveryService {
     }
     for (const row of this.store.selectAll(`SELECT r.task_id FROM coordination_shadow_reclamation r
       JOIN tasks t ON t.id=r.task_id WHERE COALESCE(t.deletion_status,'')<>'deleted' AND r.phase='delivery'
-      AND NOT EXISTS(SELECT 1 FROM child_task_delivery_operations d WHERE d.child_task_id=r.task_id)`)) {
+      AND NOT EXISTS(SELECT 1 FROM child_task_delivery_operations d WHERE d.approval_operation_id=r.report_id||':'||r.task_id)`)) {
       try { await this.requestShadowDelivery(row.task_id); }
       catch (error) { console.warn(`[shadow-delivery-recovery] ${error.code ?? error.message}`); }
     }
@@ -391,26 +557,44 @@ export class ChildTaskDeliveryService {
   onRuntimeEvent(type,payload) {
     if(type==="TaskChanged" && payload?.action==="child-delivery-state") return;
     // Never scan durable deliveries for token deltas or timeline updates.
-    if(!["WorktreeIntegrationJobChanged","SessionRunCompleted","SessionRunFailed","SessionRunInterrupted",
+    if(!["WorktreeIntegrationJobChanged","SessionRunCompleted","SessionRunFailed","SessionRunInterrupted","SessionCoordinationCompleted",
       "SessionTurnCompleted","TurnCompleted","AgentTurnCompleted","CodexThreadCompleted","AgentTurnFailed",
       "AgentWorkCompleted","AgentWorkFailed","MessageDeliveryChanged","ArtifactChanged","GitWorktreeChanged","WorkspaceChanged"].includes(type)) return;
     const id=payload?.job?.id ?? payload?.entity?.id ?? payload?.jobId ?? payload?.id;
     const sessionId=payload?.sessionId ?? payload?.session?.id ?? id;
-    const session=sessionId ? this.store.getSession(sessionId) : null;
+    const session=typeof sessionId === "string" ? this.store.getSession(sessionId) ??
+      (sessionId.startsWith("logical:") ? this.store.getSession(this.store.getLogicalSession(sessionId)?.legacySessionId ?? sessionId) : null) : null;
     const resource=payload?.artifact ?? payload?.entity;
     const artifactTaskId=resource?.boundTaskId ?? (resource?.boundSessionId ? this.store.getSession(resource.boundSessionId)?.taskId : null);
     const affected = new Set([session?.taskId, artifactTaskId].filter(Boolean));
+    const job = type === "WorktreeIntegrationJobChanged" ? payload?.job ?? payload?.entity : null;
+    const worktreeId = payload?.worktreeId ?? payload?.worktree?.worktreeId ?? payload?.entity?.worktreeId ?? id;
     // Resume reviews admitted before Git preparation, including the crash window
     // before a delivery operation existed. Only lifecycle/resource events reach here.
-    for (const row of this.store.selectAll(`SELECT r.task_id,t.parent_task_id FROM coordination_shadow_reclamation r
-      JOIN tasks t ON t.id=r.task_id WHERE r.phase='delivery' AND COALESCE(t.deletion_status,'')=''
-      AND NOT EXISTS(SELECT 1 FROM child_task_delivery_operations d WHERE d.child_task_id=r.task_id)`)) {
-      if (affected.has(row.task_id) || affected.has(row.parent_task_id) || ["WorktreeIntegrationJobChanged","GitWorktreeChanged","WorkspaceChanged"].includes(type)) {
+    for (const row of this.store.selectAll(`SELECT r.task_id,t.parent_task_id,r.last_error,b.repository_id,b.worktree_id FROM coordination_shadow_reclamation r
+      JOIN tasks t ON t.id=r.task_id LEFT JOIN task_delivery_worktrees b ON b.task_id=t.id WHERE r.phase='delivery' AND COALESCE(t.deletion_status,'')=''
+      AND NOT EXISTS(SELECT 1 FROM child_task_delivery_operations d WHERE d.approval_operation_id=r.report_id||':'||r.task_id)`)) {
+      if (row.last_error === COMMIT_WAIT && (!affected.has(row.task_id) || this.gitWorkspaces.directCommitRepositories?.has(row.repository_id))) continue;
+      const ownTreeChanged = ["GitWorktreeChanged","WorkspaceChanged"].includes(type) && worktreeId && worktreeId === row.worktree_id;
+      const affectedResource = ownTreeChanged || (type === "ArtifactChanged" && artifactTaskId === row.task_id);
+      if (row.last_error?.startsWith("GIT_ARTIFACT_POLICY_REJECTED") && !affectedResource) continue;
+      if (affectedResource || affected.has(row.task_id) || affected.has(row.parent_task_id) || (job?.repositoryId && job.repositoryId === row.repository_id)) {
         void this.requestShadowDelivery(row.task_id).catch(error => console.warn(`[shadow-delivery-resume] ${error.code ?? error.message}`));
       }
     }
+    if (job?.status === "completed") {
+      for (const row of this.store.selectAll(`SELECT operation_id FROM child_task_delivery_operations
+        WHERE state='blocked' AND phase='code' AND error_code='CHILD_DELIVERY_GIT_PAUSED'
+          AND json_extract(progress_json,'$.gitJobId')=?`, [job.id])) {
+        const operation = this.repository.getOperation(row.operation_id);
+        if (matchesDeliveryJob(job, operation.snapshot.git)) this.retry(operation.operationId);
+      }
+    }
     for(const op of this.repository.listRecoverableOperations()) {
-      if((id && op.progress.gitJobId===id) || session?.taskId===op.taskId || session?.taskId===op.parentTaskId || artifactTaskId===op.taskId) void this.wake(op.operationId);
+      if (op.errorCode === COMMIT_WAIT && (!affected.has(op.taskId)
+        || this.gitWorkspaces.directCommitRepositories?.has(op.snapshot.git?.repositoryId ?? this.store.getTaskDeliveryBinding(op.taskId)?.repository_id))) continue;
+      if((id && op.progress.gitJobId===id) || affected.has(op.taskId) || affected.has(op.parentTaskId)
+        || (op.errorCode === "REPOSITORY_BUSY" && job?.repositoryId && job.repositoryId === op.snapshot.git?.repositoryId)) void this.wake(op.operationId);
     }
   }
   read(id) { const op=this.repository.getOperation(id); return op && this.present(op); }
@@ -419,10 +603,15 @@ export class ChildTaskDeliveryService {
     return {...page,items:page.items.map(op=>this.present(op))};
   }
   present(op) {
+    const cleanupPending = op.state === "completed" && (this.artifactService.childCleanup?.pending(op.taskId) || (op.actor?.type === "shadow_session" &&
+      Boolean(this.store.selectOne("SELECT 1 FROM coordination_shadow_reclamation WHERE task_id=?", [op.taskId]))));
     return {operationId:op.operationId,taskId:op.taskId,parentTaskId:op.parentTaskId,title:op.snapshot.title,
       state:op.state,phase:op.phase,errorCode:op.errorCode,errorMessage:op.errorMessage,createdAt:op.createdAt,updatedAt:op.updatedAt,
+      cleanupPending,
       gitJobId:op.progress.gitJobId ?? null,acceptedHeadOid:this.store.getTaskCompletionOperation(op.approvalOperationId)?.details?.childDelivery?.git?.headOid ?? null,
-      artifacts:op.snapshot.artifacts.map(pin=>({artifactId:pin.artifactId,title:pin.title,version:pin.currentVersion})),
+      artifacts:op.snapshot.artifacts.filter(pin => pin.disposition !== "legacy").flatMap(pin=>(pin.deliveryVersions ?? [
+        {version:pin.currentVersion,contentHash:pin.versions?.find(item=>item.version===pin.currentVersion)?.contentHash}
+      ]).map(version=>({artifactId:pin.artifactId,title:pin.title,...version}))),
       canRetry:op.state==="blocked" || op.state==="waiting"};
   }
 }

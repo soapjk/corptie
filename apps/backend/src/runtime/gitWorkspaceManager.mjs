@@ -92,6 +92,7 @@ export class GitWorkspaceManager {
   constructor(options) {
     this.store = options.store;
     this.directCommitRepositories = new Set();
+    this.onDirectCommitReleased = options.onDirectCommitReleased;
     this.transitions = options.transitions;
     this.execFile = options.execFile ?? execFileAsync;
     this.inspectionConcurrency = options.inspectionConcurrency ?? 8;
@@ -711,10 +712,14 @@ export class GitWorkspaceManager {
     return { committed: true, recovered: false, headOid, legacyHookPollutionRepaired: legacyHookRepair.repaired };
   }
 
+  releaseDirectCommit(repositoryId, reviewedWorktreeId = null) {
+    if (this.directCommitRepositories.delete(repositoryId)) this.onDirectCommitReleased?.(repositoryId, reviewedWorktreeId);
+  }
+
   // Native human acceptance prepares only its exact child. This is a separate
   // hierarchy operation, not an escape hatch in standalone Git mutation APIs.
   async prepareChildDeliveryCommit(input) {
-    if(this.directCommitRepositories.has(input.repositoryId)) throw integrationGitError("REPOSITORY_BUSY","Another commit is running.");
+    if(this.directCommitRepositories.has(input.repositoryId)) throw integrationGitError("REPOSITORY_BUSY","Another commit is running.", { waitingForDirectCommit: true });
     this.directCommitRepositories.add(input.repositoryId);
     try {
       const assertScope=()=>{
@@ -744,7 +749,12 @@ export class GitWorkspaceManager {
       assertScope();
       if(await this.integrationOperationState(input.path)) throw integrationGitError("GIT_OPERATION_IN_PROGRESS","Finish the existing Git operation first.");
       const before=await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
-      if(before.files.length || before.violations.length) throw integrationGitError("GIT_ARTIFACT_POLICY_REJECTED","交付包含尚未授权入库的文档或不安全路径，请先在 Worktree 提交检查中处理；没有提交或删除文件。");
+      if (before.files.length || before.violations.length) {
+        const violations = [...before.files, ...before.violations];
+        const examples = violations.slice(0, 3).map(({ path, code }) => path ? `${path} (${code})` : code);
+        throw integrationGitError("GIT_ARTIFACT_POLICY_REJECTED",
+          `有 ${violations.length} 项未通过 Worktree 提交检查：${examples.join("、")}。请在子工作树处理后继续交付。`, { violations });
+      }
       await input.prepareProtection(input.path);
       const after=await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
       if(after.state!==before.state) throw integrationGitError("COMMIT_REVIEW_CHANGED","The child files changed during preparation.");
@@ -760,7 +770,7 @@ export class GitWorkspaceManager {
       if((await this.gitOutput(input.path,["rev-parse","HEAD"])).trim()!==before.headOid) throw integrationGitError("WORKTREE_HEAD_CHANGED","The child HEAD changed during preparation.");
       await this.runGit(input.path,["commit","-m",`Corptie: prepare accepted child ${input.taskId}`]);
       return {headOid:(await this.gitOutput(input.path,["rev-parse","HEAD"])).trim()};
-    } finally { this.directCommitRepositories.delete(input.repositoryId); }
+    } finally { this.releaseDirectCommit(input.repositoryId); }
   }
 
   async repairLegacyArtifactHookPollution(path) {

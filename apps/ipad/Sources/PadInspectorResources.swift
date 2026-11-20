@@ -445,7 +445,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
                 deliveryTaskID:store.snapshot?.taskId ?? task?.id,
                 deliveryRefreshID:String(task?.resourceVersion ?? 0),deliveryAPI:{
                     ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
-                }) {
+                }, openDeliveryArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) }) {
                 if let parentID=definition?["parentTaskId"].text ?? task?.parentTaskId,
                    let parentSession=workspace.sessionIDByTaskID[parentID] {
                     Button { workspace.selection=parentSession } label: {

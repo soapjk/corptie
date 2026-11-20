@@ -184,3 +184,22 @@
 "当前页面为只读，无法修改预算" = "This view is read-only; budget changes are unavailable";
 
 "开启后还可验证 %lld 次，保留已有记录" = "Allow %lld more rounds when enabled; retain existing records";
+
+"收起文件" = "Show fewer files";
+
+"查看全部 %lld 个文件" = "Show all %lld files";
+
+"未指定交付文件" = "No files selected for delivery";
+
+"沿用旧规则保留 %lld 个文件" = "%lld files kept under the previous policy";
+
+"预览交付文件" = "Preview delivery files";
+
+"交付物" = "Deliverables";
+
+"已保留" = "Kept";
+
+"取消保留此版本" = "Unkeep this version";
+
+"保留此版本" = "Keep this version";
+"保留并复制链接" = "Keep and copy link";

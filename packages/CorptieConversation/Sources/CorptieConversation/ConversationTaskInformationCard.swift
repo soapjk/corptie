@@ -152,6 +152,7 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
     private let deliveryTaskID: String?
     private let deliveryRefreshID: String
     private let deliveryAPI: (@MainActor () async throws -> ClientTaskHierarchyAPI)?
+    private let openDeliveryArtifact: ((ClientResourceFocus) -> Void)?
     private let onAutoTitleChange: ((Bool) -> Void)?
     private let actions: Actions
     @State private var isExpanded = false
@@ -168,6 +169,7 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
                 hierarchy: TaskHierarchySummary? = nil,
                 deliveryTaskID: String? = nil, deliveryRefreshID: String = "",
                 deliveryAPI: (@MainActor () async throws -> ClientTaskHierarchyAPI)? = nil,
+                openDeliveryArtifact: ((ClientResourceFocus) -> Void)? = nil,
                 @ViewBuilder actions: () -> Actions) {
         self.summary = summary
         self.title = title
@@ -185,6 +187,7 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
         self.onCoordinationChange = onCoordinationChange
         self.hierarchy = hierarchy
         self.deliveryTaskID=deliveryTaskID; self.deliveryRefreshID=deliveryRefreshID; self.deliveryAPI=deliveryAPI
+        self.openDeliveryArtifact = openDeliveryArtifact
         self.actions = actions()
     }
 
@@ -202,7 +205,7 @@ public struct ConversationTaskInformationCard<Actions: View>: View {
                             updating: coordinationUpdating, dispatches: coordinationDispatches, onChange: onCoordinationChange)
                     }
                     if let deliveryTaskID, let deliveryAPI {
-                        ConversationChildDelivery(taskID:deliveryTaskID,refreshID:deliveryRefreshID,api:deliveryAPI)
+                        ConversationChildDelivery(taskID:deliveryTaskID,refreshID:deliveryRefreshID,api:deliveryAPI,openArtifact:openDeliveryArtifact)
                             .id(deliveryTaskID)
                     }
                     if isExpanded {

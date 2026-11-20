@@ -2,6 +2,7 @@ import { childManagementRelation } from "./childManagementRoute.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 import { randomUUID } from "node:crypto";
 import { assertChildAutomationAllowed, manualChildHold } from "./manualChildStop.mjs";
+import { RESTART_INTERRUPTION } from "../store/startupExecutionRepair.mjs";
 
 const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 409 }); };
 export const SHADOW_SCOPE = Object.freeze(["read_children", "dispatch_children", "review_results", "deliver_children", "reclaim_children", "publish_reports"]);
@@ -411,17 +412,73 @@ export class ShadowSessionService {
     const review = this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE task_id=?", [operation.taskId]);
     if (!review || review.shadow_session_id !== operation.actor.id) fail("SHADOW_DELIVERY_EVENT_INVALID");
     const target = await this.readyRecipient(review.main_session_id);
+    const idempotencyKey = `delivery-blocked:${operation.operationId}:${operation.errorCode}`;
+    const authorization = { ownerLogicalSessionId: target.sessionId, sourceId: operation.operationId,
+      purpose: "shadow_delivery_blocked", shadowDeliveryId: operation.operationId, idempotencyKey };
+    const row = { recipient_session_id: target.sessionId, source_id: operation.operationId };
+    if (!this.deliveryBlockContext(row, authorization)) return null; // Already resolved during recipient recovery.
+    const existing = this.store.selectOne(`SELECT * FROM session_mailbox_messages WHERE source_type='background'
+      AND source_id=? AND recipient_session_id=? AND json_extract(authorization_json,'$.idempotencyKey')=?`,
+      [operation.operationId, target.sessionId, idempotencyKey]);
+    if (existing) {
+      // The notice is immutable. A later host may phrase it differently; the
+      // planner reads the current job diagnostic separately when it runs.
+      this.restoreUnstartedDeliveryNotice(existing, mailbox);
+      return mailbox.get(target.sessionId, existing.message_id);
+    }
     return mailbox.receiveEvent({ recipientSessionId: target.sessionId, sourceType: "background", sourceId: operation.operationId,
-      intent: "response_required", priority: 5, idempotencyKey: `delivery-blocked:${operation.operationId}:${operation.errorCode}`,
-      body: `子任务交付需要处理。请核对原因并派发修复或向用户集中提问，不重复发送原派发。\n${JSON.stringify({ taskId: operation.taskId, operationId: operation.operationId, phase: operation.phase, errorCode: operation.errorCode })}`,
-      authorization: { ownerLogicalSessionId: target.sessionId, sourceId: operation.operationId,
-        purpose: "shadow_delivery_blocked", shadowDeliveryId: operation.operationId } });
+      intent: "response_required", priority: 5, idempotencyKey,
+      body: `子任务交付需要处理。请核对原因并派发修复或向用户集中提问，不重复发送原派发。\n${JSON.stringify({ taskId: operation.taskId, operationId: operation.operationId, phase: operation.phase, errorCode: operation.errorCode,
+        errorMessage: operation.errorMessage, gitJobId: operation.progress?.gitJobId })}`,
+      authorization });
   }
-  validateDeliveryEvent(row, authorization) {
+  restoreUnstartedDeliveryNotice(row, mailbox) {
+    const work = this.store.getAgentTask(row.operation_id);
+    const source = work?.source;
+    const logical = this.store.getLogicalSession(row.recipient_session_id);
+    if (row.disposition !== "pending" || row.adopted_turn_id || row.intent !== "response_required"
+      || work?.sessionId !== logical?.legacySessionId || work?.status !== "failed" || work.startedAt || work.targetTurnId
+      || source?.type !== "mailbox_event" || source.coordinationPurpose !== "shadow_delivery_blocked"
+      || source.sourceId !== row.source_id || source.mailboxMessageId !== row.message_id
+      || source.mailboxDispatchAttempted || source.coordinationContinuation || source.deleted || source.withdrawnMessage
+      || work.executionEvidence?.cancellation || !work.lastError?.endsWith(RESTART_INTERRUPTION)
+      || this.store.getMessageDelivery(source.deliveryId ?? row.message_id)) return;
+    const { dispatchBlock, ...restoredSource } = source;
+    this.store.updateAgentTask(work.taskId, { status: "queued", source: restoredSource, completedAt: null, lastError: null });
+    mailbox.notify(logical);
+    mailbox.wakeAfterCommit(work.sessionId, work.taskId);
+  }
+  deliveryBlockContext(row, authorization) {
     const operation = this.store.selectOne("SELECT * FROM child_task_delivery_operations WHERE operation_id=?", [authorization.shadowDeliveryId]);
     const review = operation && this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE task_id=?", [operation.child_task_id]);
-    if (!review || row.source_id !== operation.operation_id || JSON.parse(operation.actor_json).id !== review.shadow_session_id) fail("SHADOW_DELIVERY_EVENT_INVALID");
+    const actor = operation && JSON.parse(operation.actor_json);
+    if (!review || authorization.purpose !== "shadow_delivery_blocked" || row.source_id !== operation.operation_id
+      || authorization.sourceId !== row.source_id || authorization.ownerLogicalSessionId !== row.recipient_session_id
+      || actor?.type !== "shadow_session" || actor.id !== review.shadow_session_id || actor.id !== row.recipient_session_id) fail("SHADOW_DELIVERY_EVENT_INVALID");
     this.assertRecipient(row, review.main_session_id);
+    if (operation.state !== "blocked" || review.phase !== "delivery"
+      || (operation.approval_operation_id !== `${review.report_id}:${operation.child_task_id}` && operation.error_code !== "SHADOW_REVIEW_CHANGED")
+      || authorization.idempotencyKey !== `delivery-blocked:${operation.operation_id}:${operation.error_code}`
+      || manualChildHold(this.store, operation.child_task_id)) return null;
+    const diagnostic = { taskId: operation.child_task_id, operationId: operation.operation_id, phase: operation.phase,
+      errorCode: operation.error_code, errorMessage: operation.error_message };
+    const git = JSON.parse(operation.snapshot_json).git;
+    const jobId = JSON.parse(operation.progress_json).gitJobId;
+    if (!git || !jobId || operation.phase !== "code" || operation.error_code !== "CHILD_DELIVERY_GIT_PAUSED") return diagnostic;
+    const job = this.store.getWorktreeIntegrationJob(jobId), plan = job?.details?.plan;
+    if (job?.repositoryId !== git.repositoryId || plan?.targetWorktreeId !== git.parentWorktreeId
+      || plan?.sourceWorktreeIds?.length !== 1 || plan.sourceWorktreeIds[0] !== git.worktreeId) return diagnostic;
+    const item = plan.items.find(item => item.worktreeId === git.worktreeId);
+    if (!item || (item.commitHead ?? item.sourceHeadBefore) !== git.headOid) return diagnostic;
+    if (["queued","running","completed","replanning","cancellation_requested"].includes(job.status)
+      || job.phase === "awaiting_repository_commit" || (job.phase === "awaiting_session_idle"
+        && job.details.waitingForSession?.code === "TASK_HIERARCHY_BUSY")) return null;
+    return { ...diagnostic, gitJobId: job.id, gitStatus: job.status, gitPhase: job.phase,
+      conflictFiles: item.conflictFiles ?? [], recoveryAction: job.phase === "conflict" && item.mergeStatus === "conflict"
+        ? "在工作树管理中打开此集成作业，选择「在会话中解决冲突」，或手动解决后重试原作业。" : null };
+  }
+  validateDeliveryEvent(row, authorization) {
+    if (!this.deliveryBlockContext(row, authorization)) fail("SHADOW_DELIVERY_EVENT_RETIRED");
   }
   publish({ shadowId, turnId, revision, body, decision = null, batchId = null, planId = null }) {
     const row = this.assertDelegate(shadowId, "publish_reports");

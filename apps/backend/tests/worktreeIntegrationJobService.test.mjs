@@ -780,6 +780,30 @@ test("a resumed ordinary merge waits for already running target work before touc
   assert.equal(calls.some(call => call.startsWith("merge:")), false);
 });
 
+test("a standalone commit that starts after child delivery admission pauses the original merge until release", async () => {
+  const { service, store, calls } = memoryFixture({ featureDirty: false });
+  const job = await service.preflight("repository:1");
+  store.updateWorktreeIntegrationJob(job.id, {
+    idempotencyKey: "child-delivery:accepted:merge:feature", status: "paused", phase: "awaiting_session_idle"
+  });
+  let commitRunning = true;
+  service.assertRepositoryWritable = repositoryId => {
+    assert.equal(repositoryId, "repository:1");
+    if (commitRunning) throw Object.assign(new Error("A standalone commit is running."), {
+      code: "REPOSITORY_BUSY", waitingForDirectCommit: true
+    });
+  };
+  service.retry(job.id);
+  const waiting = await waitForJob(service, job.id, "paused");
+  assert.equal(waiting.phase, "awaiting_repository_commit");
+  assert.equal(waiting.failureDiagnostic.code, "REPOSITORY_BUSY");
+  assert.equal(calls.some(call => call.startsWith("merge:")), false);
+  commitRunning = false;
+  service.retry(job.id);
+  await waitForJob(service, job.id, "completed");
+  assert.equal(calls.filter(call => call.startsWith("merge:")).length, 1);
+});
+
 async function waitForJobWhere(service, id, predicate) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const job = service.get(id);
@@ -1475,6 +1499,28 @@ test("merge conflict preserves a paused item and retry resumes the same idempote
   const completed = await waitForJob(service, plan.id, "completed");
   assert.equal(completed.plan.items[1].mergeStatus, "recovered");
   assert.equal(completed.plan.items[0].commitStatus, "not_needed");
+});
+
+test("a queued child merge lets the owner of an unresolved merge finish first", async () => {
+  const {service,store,calls}=memoryFixture({conflictAttempts:[1,0],featureDirty:false});
+  const options=id=>({operationType:"merge",sourceWorktreeIds:[id],targetWorktreeId:"wt:main"});
+  const start=async (id,key)=>{
+    const input=options(id);
+    const candidate=await service.createCandidate("repository:1",input);
+    return service.startCandidate("repository:1",{...input,candidateId:candidate.id,
+      candidateFingerprint:candidate.planFingerprint,idempotencyKey:key});
+  };
+  const first=await start("wt:feature","child-delivery:first");
+  assert.equal((await waitForJob(service,first.id,"paused")).phase,"conflict");
+  const second=await start("wt:feature-two","child-delivery:second");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(service.get(second.id).status,"queued");
+  assert.ok(!calls.includes("merge:feature:2"));
+  service.retry(first.id);
+  await waitForJob(service,first.id,"completed");
+  await waitForJob(service,second.id,"completed");
+  assert.equal(calls.filter(call=>call==="merge:feature:2").length,1);
+  assert.equal(store.listWorktreeIntegrationJobs("repository:1").length,2);
 });
 
 test("stop and re-preflight aborts the task-owned main merge before creating a replacement plan", async () => {

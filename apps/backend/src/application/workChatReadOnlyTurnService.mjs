@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AGENT_PROVIDER_CAPABILITIES } from '../agent-provider/contracts.mjs';
+import { coordinationDelegation } from '../domain/coordinationDelegation.mjs';
 import { worktreeDispatchBlocker } from './worktreeExecutionBarrier.mjs';
 
 export function workChatReadOnlyRestriction(store, reference) {
@@ -15,9 +16,18 @@ export function supportsReadOnlyDiscussion(registry, providerId) {
 }
 export function conversationWorktreeBlocker(store, registry, reference) {
   const blocker = worktreeDispatchBlocker(store, reference);
-  if (!blocker || !workChatReadOnlyRestriction(store, reference)) return blocker;
-  const session = store.getSession(reference.sessionId);
+  if (!['WORKTREE_CONFLICT_OR_RECOVERY', 'WORKTREE_INTEGRATION_IN_PROGRESS'].includes(blocker?.reason)) return blocker;
+  const session = store.getSession(reference.sessionId ?? reference.legacySessionId);
   const providerId = reference.providerId ?? session?.external?.provider ?? session?.provider;
+  if (session?.taskId) {
+    // Summary shadows only run the host's no-tools coordinator. Git actions it
+    // admits are rechecked by the integration job on its own target worktree.
+    const logical = store.getLogicalSessionByLegacySessionId(session.id);
+    if (!logical || coordinationDelegation(store, logical.logicalSessionId)?.kind !== 'summary-shadow') return blocker;
+    return supportsReadOnlyDiscussion(registry, providerId) ? null : { ...blocker,
+      reason: 'COORDINATION_ISOLATION_UNSUPPORTED', message: '当前 Provider 无法在工作树被占用时运行隔离的汇总影子。' };
+  }
+  if (session?.sessionKind !== 'workChat') return blocker;
   return supportsReadOnlyDiscussion(registry, providerId) ? null : { ...blocker,
     reason: 'WORK_CHAT_READ_ONLY_UNSUPPORTED', message: '主目录正在合并或处理冲突；当前 Provider 不支持隔离的只读对话，请等待占用解除。' };
 }

@@ -13,8 +13,14 @@ export async function handleChildTaskDeliveryHttp({request,response,url,prefix="
   if(request.method==="GET" && status) {
     const task=service.store.getTask(decodeURIComponent(status[1]));
     if(!task) throw error("TASK_NOT_FOUND","Task not found.",404);
+    if (url.searchParams.get("preview") === "artifacts") {
+      if (!task.parent_task_id) throw error("CHILD_DELIVERY_SCOPE_INVALID","只有子任务可以预览交付。",409);
+      sendJson(response,200,service.previewArtifacts(task));
+      return true;
+    }
     const latest=service.store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE child_task_id=? ORDER BY rowid DESC LIMIT 1",[task.id]);
     sendJson(response,200,{taskId:task.id,title:task.title,parentTaskId:task.parent_task_id ?? null,
+      canPreviewArtifacts:Boolean(task.parent_task_id && !task.deletion_status),
       operation:latest ? service.read(latest.operation_id) : null});
   } else if(request.method==="GET" && page) {
     if([...url.searchParams.keys()].some(key=>!["cursor","limit"].includes(key))) throw error("INVALID_QUERY","Invalid query.",400);

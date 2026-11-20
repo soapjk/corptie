@@ -1,4 +1,6 @@
 // Schema text is ordered by migrations/index.mjs; execution remains owned by CorptieStore.
+import { queueArtifactDependents } from "../artifactRetentionSql.mjs";
+
 export const artifactSchemaSql = `
       CREATE TABLE IF NOT EXISTS artifact_storage_directories (
         entity_kind TEXT NOT NULL CHECK (entity_kind IN ('work', 'task', 'session', 'artifact')),
@@ -292,7 +294,54 @@ export const artifactSchemaSql = `
       CREATE INDEX IF NOT EXISTS idx_artifact_read_receipts_boundary
       ON artifact_read_receipts(logical_session_id, artifact_id, version, content_hash, byte_offset, byte_length);
 
+      -- Only new, runtime-owned child files get a lifecycle row. Older content
+      -- and user imports have no such row and retain their existing behavior.
+      CREATE TABLE IF NOT EXISTS child_artifact_lifecycle (
+        artifact_id TEXT PRIMARY KEY REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
+        origin_task_id TEXT NOT NULL, source_class TEXT NOT NULL DEFAULT 'worker', retired_task_id TEXT, relocated INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS child_artifact_retired ON child_artifact_lifecycle(retired_task_id,artifact_id);
+      CREATE INDEX IF NOT EXISTS child_artifact_owner ON artifacts(bound_task_id,artifact_id);
+      CREATE INDEX IF NOT EXISTS child_artifact_session ON artifacts(bound_session_id,artifact_id);
+      CREATE TABLE IF NOT EXISTS artifact_consumer_pins (
+        kind TEXT NOT NULL CHECK(kind IN ('message','document','keep','delivery')),
+        source_id TEXT NOT NULL, source_part TEXT NOT NULL,
+        artifact_id TEXT NOT NULL REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
+        version INTEGER NOT NULL, content_hash TEXT NOT NULL,
+        PRIMARY KEY(kind,source_id,source_part,artifact_id,version)
+      );
+      CREATE INDEX IF NOT EXISTS artifact_pin_target ON artifact_consumer_pins(artifact_id,kind,source_id);
+      CREATE INDEX IF NOT EXISTS artifact_delivery_source ON artifact_consumer_pins(source_part,kind,artifact_id);
+      CREATE INDEX IF NOT EXISTS artifact_live_reference ON artifact_references(artifact_id) WHERE revoked_at IS NULL;
+      CREATE INDEX IF NOT EXISTS artifact_storage_key_consumer ON artifact_versions(storage_key) WHERE storage_key IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS child_artifact_sweep (
+        artifact_id TEXT PRIMARY KEY REFERENCES artifacts(artifact_id) ON DELETE CASCADE, last_error TEXT
+      );
+      CREATE TABLE IF NOT EXISTS child_artifact_cleanup_files (
+        storage_key TEXT PRIMARY KEY, task_id TEXT NOT NULL, bytes INTEGER NOT NULL, last_error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS child_artifact_cleanup_task ON child_artifact_cleanup_files(task_id);
       CREATE INDEX IF NOT EXISTS idx_tasks_work_id ON tasks(work_id);
       CREATE INDEX IF NOT EXISTS idx_tasks_lifecycle_state ON tasks(lifecycle_state);
+
+`;
+
+export const artifactRetentionTriggers = `
+      CREATE TRIGGER IF NOT EXISTS artifact_pin_released AFTER DELETE ON artifact_consumer_pins BEGIN
+        ${queueArtifactDependents("SELECT OLD.artifact_id")}
+      END;
+      CREATE TRIGGER IF NOT EXISTS artifact_reference_released AFTER UPDATE OF revoked_at ON artifact_references
+      WHEN NEW.revoked_at IS NOT NULL BEGIN
+        ${queueArtifactDependents("SELECT OLD.artifact_id")}
+      END;
+      CREATE TRIGGER IF NOT EXISTS artifact_message_removed AFTER DELETE ON session_items
+      WHEN OLD.type IN ('userMessage','agentMessage') BEGIN
+        DELETE FROM artifact_consumer_pins WHERE kind='message' AND source_id=OLD.session_id AND source_part=OLD.id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS artifact_document_revoked AFTER UPDATE OF status ON artifacts
+      WHEN NEW.status='revoked' AND OLD.status!='revoked' BEGIN
+        ${queueArtifactDependents("SELECT OLD.artifact_id")}
+      END;
 
 `;
