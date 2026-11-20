@@ -12,6 +12,25 @@ import CorptieClientCore
         }
         XCTFail("Image state did not settle")
     }
+    func testOutgoingPreviewReachesManagedAttachmentWithoutTransport() async throws {
+        let connection = PadConnection()
+        let store = PadMessageImageStore()
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 10)).pngData { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 20, height: 10))
+        }
+        let draft = ClientDraftImage(fileName: "photo.png", data: data)
+        let decoded = await PadOutgoingPreviews.draft(draft)
+        let preview = try XCTUnwrap(decoded)
+        let key = PadOutgoingPreviews.key(server: "mac", device: "phone", session: "s", message: "m", index: 1)
+        PadOutgoingPreviews.bind(preview, to: key)
+        XCTAssertNil(PadOutgoingPreviews.get(PadOutgoingPreviews.key(server: "mac", device: "phone",
+            session: "s", message: "m", index: 0)))
+        store.ensure(sessionID: "s", managedPath: "owned", connection: connection,
+                     localPreview: PadOutgoingPreviews.get(key))
+        try await waitUntil { store.entry(sessionID: "s", managedPath: "owned") == .loaded(preview) }
+    }
+
     func testPreviewIsImmediateAndOriginalNeedsExplicitSingleRequest() async throws {
         let preview = UIImage(systemName: "photo")!
         let png = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { _ in UIColor.red.setFill(); UIRectFill(CGRect(x: 0,y: 0,width: 2,height: 2)) }

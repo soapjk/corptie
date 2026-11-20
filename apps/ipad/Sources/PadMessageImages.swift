@@ -80,6 +80,44 @@ struct PadResourceQuickLook: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: QLPreviewController, context: Context) { }
 }
 
+/// Only decoded, bounded thumbnails are retained. Scope follows the reliable outbox identity.
+@MainActor
+enum PadOutgoingPreviews {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let result = NSCache<NSString, UIImage>()
+        result.totalCostLimit = 24 * 1024 * 1024
+        result.countLimit = 192
+        return result
+    }()
+
+    static func draft(_ image: ClientDraftImage) async -> UIImage? {
+        let key = image.id.uuidString as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let bitmap = await Task.detached(priority: .utility) {
+            guard let source = CGImageSourceCreateWithData(image.data as CFData, nil) else { return nil as CGImage? }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 480
+            ] as CFDictionary)
+        }.value
+        guard let bitmap else { return nil }
+        let preview = UIImage(cgImage: bitmap)
+        cache.setObject(preview, forKey: key, cost: bitmap.bytesPerRow * bitmap.height)
+        return preview
+    }
+
+    static func key(server: String, device: String, session: String, message: String, index: Int) -> NSString {
+        [server, device, session, message, String(index)].joined(separator: "\u{0}") as NSString
+    }
+
+    static func bind(_ image: UIImage, to key: NSString) {
+        cache.setObject(image, forKey: key, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0)
+    }
+
+    static func get(_ key: NSString) -> UIImage? { cache.object(forKey: key) }
+}
+
 /// Message attachment thumbnails for the iPad timeline. Bytes are fetched once per
 /// (session, managedPath), downsampled off the main actor, and the card reads a
 /// ready `UIImage` (or a terminal "missing" mark). Same role as the desktop
@@ -131,7 +169,7 @@ final class PadMessageImageStore {
     }
 
     /// Idempotent per (scope, session, path): safe to call from every card appearance.
-    func ensure(sessionID: String, managedPath: String, connection: PadConnection, itemID: String? = nil) {
+    func ensure(sessionID: String, managedPath: String, connection: PadConnection, itemID: String? = nil, localPreview: UIImage? = nil) {
         let currentScope = connection.messageImageOwnerID
         if currentScope != scope {
             scope = currentScope
@@ -155,6 +193,7 @@ final class PadMessageImageStore {
         let resource = Self.resource(sessionID: sessionID, path: managedPath, itemID: itemID)
         if case .publicRemote = resource.source { entries[key] = .missing; return }
         pending.append((key, {
+                if let localPreview { return localPreview }
                 do {
                     let data = try await connection.messageImageData(resource.withVariant(.preview))
                     return await self.decodeAndRemember(data, key: key)
