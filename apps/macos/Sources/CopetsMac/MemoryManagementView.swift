@@ -53,6 +53,38 @@ private struct MemoryMultiChoiceMenu: View {
     }
 }
 
+enum ScopedMemoryPreference {
+    static func isAvailable(ownerType: String, kind: String) -> Bool {
+        ownerType == "global" && kind == "preference"
+    }
+
+    static func deliveryMode(enabled: Bool, contexts: Set<String>) -> String {
+        enabled && !contexts.isEmpty ? "applicable_preference" : "on_demand"
+    }
+
+    static func contextTitles(_ contexts: [String]) -> String {
+        contexts.map { id in MemoryTopicChoices.contexts.first { $0.id == id }?.title ?? id }
+            .joined(separator: " · ")
+    }
+}
+
+private struct ScopedMemoryPreferenceControls: View {
+    @Binding var contexts: Set<String>
+    @Binding var enabled: Bool
+
+    var body: some View {
+        MemoryMultiChoiceMenu(title: "适用场景", choices: MemoryTopicChoices.contexts,
+            excluded: nil, limit: 4, selection: $contexts)
+            .accessibilityIdentifier("memory.preference.contexts")
+        Toggle("在适用场景主动提供", isOn: $enabled)
+            .disabled(contexts.isEmpty)
+            .accessibilityIdentifier("memory.preference.delivery")
+            .onChange(of: contexts) { _, next in
+                if next.isEmpty { enabled = false }
+            }
+    }
+}
+
 @MainActor
 enum MemoryScopeLayer: String, CaseIterable {
     case task = "task"
@@ -421,7 +453,7 @@ struct MemoryManagementView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if memory.deliveryMode == "applicable_preference" {
-                Text("主动适用：\((memory.appliesTo ?? []).joined(separator: "、"))")
+                Text("主动适用：\(ScopedMemoryPreference.contextTitles(memory.appliesTo ?? []))")
                     .font(.caption).foregroundStyle(.secondary)
             }
             DisclosureGroup(L10n("来源与技术详情")) {
@@ -680,11 +712,8 @@ struct MemoryCreationSheet: View {
                 MemoryMultiChoiceMenu(title: "辅助主题", choices: MemoryTopicChoices.values,
                     excluded: primaryTopic, limit: 2, selection: $secondaryTopics)
                 TextField("项目或技术关键词，逗号分隔", text: $tags)
-                if ownerType == "global" && kind == "preference" {
-                    MemoryMultiChoiceMenu(title: "适用场景", choices: MemoryTopicChoices.contexts,
-                        excluded: nil, limit: 4, selection: $applicability)
-                    Toggle("在适用场景主动提供", isOn: $activePreference)
-                        .disabled(applicability.isEmpty)
+                if ScopedMemoryPreference.isAvailable(ownerType: ownerType, kind: kind) {
+                    ScopedMemoryPreferenceControls(contexts: $applicability, enabled: $activePreference)
                 }
             }
 
@@ -753,14 +782,16 @@ struct MemoryCreationSheet: View {
         let parsedTags = tags.split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        let supportsPreference = ScopedMemoryPreference.isAvailable(ownerType: ownerType, kind: kind)
+        let contexts = supportsPreference ? applicability : []
         if let created = await client.createMemory(
             ownerType: ownerType,
             ownerId: ownerId,
             kind: kind,
             content: content.trimmingCharacters(in: .whitespacesAndNewlines),
             tags: [], keywords: parsedTags, primaryTopic: primaryTopic,
-            secondaryTopics: secondaryTopics.sorted(), appliesTo: applicability.sorted(),
-            deliveryMode: activePreference && !applicability.isEmpty ? "applicable_preference" : "on_demand",
+            secondaryTopics: secondaryTopics.sorted(), appliesTo: contexts.sorted(),
+            deliveryMode: ScopedMemoryPreference.deliveryMode(enabled: activePreference, contexts: contexts),
             sourceSessionId: sourceSessionId
         ) {
             onCreate(created)
@@ -926,11 +957,8 @@ struct MemoryTagEditor: View {
             MemoryMultiChoiceMenu(title: "辅助主题", choices: MemoryTopicChoices.values,
                 excluded: primaryTopic, limit: 2, selection: $secondaryTopics)
             TextField("项目或技术关键词，逗号分隔", text: $text)
-            if memory.ownerType == "global" && memory.kind == "preference" {
-                MemoryMultiChoiceMenu(title: "适用场景", choices: MemoryTopicChoices.contexts,
-                    excluded: nil, limit: 4, selection: $applicability)
-                Toggle("在适用场景主动提供", isOn: $activePreference)
-                    .disabled(applicability.isEmpty)
+            if ScopedMemoryPreference.isAvailable(ownerType: memory.ownerType, kind: memory.kind) {
+                ScopedMemoryPreferenceControls(contexts: $applicability, enabled: $activePreference)
             }
             HStack {
                 Spacer()
@@ -938,7 +966,7 @@ struct MemoryTagEditor: View {
                 Button(L10n("Save")) {
                     let tags = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
                     let contexts = applicability.sorted()
-                    let mode = activePreference && !contexts.isEmpty ? "applicable_preference" : "on_demand"
+                    let mode = ScopedMemoryPreference.deliveryMode(enabled: activePreference, contexts: applicability)
                     Task {
                         isSaving = true
                         saveError = nil

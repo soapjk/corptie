@@ -2686,3 +2686,8 @@
 "验证预算耗尽" = "验证预算耗尽";
 
 "停止后台进程并删除" = "停止后台进程并删除";
+
+"Related memories: %@" = "相关记忆：%@";
+"Source message %@ · %@" = "来源消息 %@ · %@";
+"Message source" = "消息来源";
+"Clear message source" = "清除消息来源";

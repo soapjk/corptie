@@ -4,6 +4,7 @@ import Observation
 struct MemoryCenterQuery: Equatable, Sendable {
     var ownerType: String?
     var ownerID: String?
+    var source: MessageMemorySource?
     var text = ""
     var kind = "all"
     var topic = "all"
@@ -16,14 +17,16 @@ struct MemoryCenterQuery: Equatable, Sendable {
     func parameters(cursor: String? = nil) -> [URLQueryItem] {
         var values = [URLQueryItem(name: "limit", value: "50"),
                       URLQueryItem(name: "includeRevoked", value: includeRevoked && !reviewOnly ? "true" : "false")]
-        if let ownerType, let ownerID {
+        if let source {
+            values += [.init(name: "sourceSessionId", value: source.sessionID), .init(name: "sourceItemId", value: source.itemID)]
+        } else if let ownerType, let ownerID {
             values += [.init(name: "ownerType", value: ownerType), .init(name: "ownerId", value: ownerID)]
         } else { values.append(.init(name: "global", value: "true")) }
         if !text.isEmpty { values.append(.init(name: "query", value: text)) }
         if kind != "all" { values.append(.init(name: "kind", value: kind)) }
         if topic != "all" { values.append(.init(name: "primaryTopic", value: topic)) }
         let effectiveStatus = reviewOnly ? "candidate" : status
-        if effectiveStatus != "all" { values.append(.init(name: "status", value: effectiveStatus)) }
+        if effectiveStatus != "all" && (source == nil || effectiveStatus != "current") { values.append(.init(name: "status", value: effectiveStatus)) }
         if reviewOnly { values.append(.init(name: "sourceType", value: "extracted")) }
         else if sourceType != "all" { values.append(.init(name: "sourceType", value: sourceType)) }
         if trustLevel != "all" { values.append(.init(name: "trustLevel", value: trustLevel)) }
@@ -134,6 +137,13 @@ final class MemoryCenterStore {
         generation += 1
         let requestGeneration = generation
         let cursor = more ? nextCursor : nil
+        if loadedQuery?.source != query.source {
+            rows = []
+            rowsByID = [:]
+            nextCursor = nil
+            loadedQuery = nil
+            updatedAt = nil
+        }
         isLoading = true
         error = nil
         defer { if generation == requestGeneration { isLoading = false } }

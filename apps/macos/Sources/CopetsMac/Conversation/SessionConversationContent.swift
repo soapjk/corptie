@@ -76,6 +76,7 @@ struct SessionConversationSurface: View {
     @State private var cachedSourceTailItem: CodexThreadItem?
     @State private var cachedDisplayEntries: [ChatDisplayEntry] = []
     @State private var cachedRowsRevision: UInt64 = 0
+    @State private var messageMemoryMarkers = MessageMemoryMarkerStore()
     @State private var dismissedDeliveryNoticeIDs: Set<String> = []
     @State private var updatingDisclosureRow = false
     private var cachedDisclosureRowIndices: [String: Int] { cachedChecklistDock.disclosureRowIndices }
@@ -482,6 +483,19 @@ struct SessionConversationSurface: View {
             guard renderInputs == nil, backendClient.selectedSession?.id == sessionId else { return }
             displayedWorkspaceRecoveryStatus = status
         }
+        .onAppear { reconcileMessageMemoryMarkers() }
+        .onDisappear { messageMemoryMarkers.deactivate() }
+        .onChange(of: cachedRowsRevision) { _, _ in reconcileMessageMemoryMarkers() }
+        .onChange(of: sessionId) { _, _ in reconcileMessageMemoryMarkers() }
+        .onChange(of: acceptsPresentationUpdates) { _, _ in reconcileMessageMemoryMarkers() }
+        .onChange(of: displayedOnline) { _, _ in reconcileMessageMemoryMarkers() }
+        .onReceive(NotificationCenter.default.publisher(for: .messageMemorySourcesChanged).whilePresented(acceptsPresentationUpdates)) { notification in
+            guard let change = notification.object as? MessageMemorySourcesChanged else { return }
+            messageMemoryMarkers.invalidate(sessionID: change.sessionId, itemIDs: change.itemIds)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .messageMemorySourcesNeedRefresh).whilePresented(acceptsPresentationUpdates)) { _ in
+            messageMemoryMarkers.invalidate()
+        }
         .task(id: displayedSearchTarget?.token) { await applySearchTargetIfNeeded() }
         .onReceive(NotificationCenter.default.publisher(for: .executionChecklistChanged).whilePresented(acceptsPresentationUpdates), perform: receiveChecklistChange)
         .onReceive(NotificationCenter.default.publisher(for: .scrollSessionTimelineToTurn).whilePresented(acceptsPresentationUpdates)) { notification in
@@ -490,6 +504,13 @@ struct SessionConversationSurface: View {
             scrollTargetTurnID = turnID
             scrollTargetTurnRevision &+= 1
         }
+    }
+
+    private func reconcileMessageMemoryMarkers() {
+        let rows = cachedSessionId == sessionId ? cachedAppKitRows : []
+        messageMemoryMarkers.reconcile(sessionID: sessionId, itemIDs: Set(rows.flatMap(\.memorySourceItemIDs)),
+            active: acceptsPresentationUpdates && ChatTimelineFeatureFlags.current.fixtureMode == .disabled,
+            online: displayedOnline)
     }
 
     private func receiveChecklistChange(_ event: Notification) {
@@ -819,6 +840,7 @@ struct SessionConversationSurface: View {
                 rows: rows,
                 scrollToBottomRevision: appKitScrollToBottomRevision,
                 contentRevision: searchRowID == nil && cachedSessionId == sessionId && cachedAppKitRows.count == displayEntries.count ? cachedRowsRevision : nil,
+                memoryMarkerCounts: messageMemoryMarkers.counts(for: sessionId),
                 renderInputs: renderInputs,
                 baseDirectory: displayedDetail?.cwd,
                 canAdvanceProcessClock: displayedOnline && (renderInputs?.activity.isActive ?? true)
@@ -1140,6 +1162,8 @@ struct SessionConversationSurface: View {
                 }
                 await backendClient.reloadSelectedSessionMessages()
             }
+        case .openMessageMemories(let itemID):
+            AppTabRouter.shared.openMessageMemories(sessionID: sessionId, itemID: itemID)
         case .locateMessage(let messageID):
             navigateToUserMessage(messageID)
         case .toggleMessageExpansion(let id):

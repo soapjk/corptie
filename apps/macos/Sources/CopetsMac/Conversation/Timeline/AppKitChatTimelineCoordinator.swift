@@ -43,6 +43,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     private var needsPresentationLayout = false
     private var pendingSDKRowResetIDs: Set<String> = []
     private var lastAppliedContentRevision: UInt64?
+    private var lastAppliedMemoryMarkerCounts: [String: Int] = [:]
     private var lastAppliedContentSessionID: String?
     private var canAdvanceProcessClock: Bool
     /// The live elapsed clock is a chain of one-shot ticks, not a retained
@@ -819,11 +820,22 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         return result
     }
 
-    func apply(rows nextRows: [AppKitChatTimelineRow], contentRevision: UInt64? = nil, animated: Bool = false) {
+    func apply(rows nextRows: [AppKitChatTimelineRow], contentRevision: UInt64? = nil,
+               memoryMarkerCounts: [String: Int] = [:], animated: Bool = false) {
         if let contentRevision, lastAppliedContentRevision == contentRevision,
-           lastAppliedContentSessionID == representedSessionID { return }
+           lastAppliedContentSessionID == representedSessionID,
+           lastAppliedMemoryMarkerCounts == memoryMarkerCounts { return }
+        lastAppliedMemoryMarkerCounts = memoryMarkerCounts
+        let decoratedRows = memoryMarkerCounts.isEmpty ? nextRows : nextRows.map { source in
+            guard !source.memorySourceItemIDs.isEmpty else { return source }
+            var row = source
+            row.memoryMarkers = source.memorySourceItemIDs.compactMap { id in
+                memoryMarkerCounts[id].map { .init(itemID: id, count: $0) }
+            }
+            return row
+        }
         withoutRowGeometryAnimation {
-            applyRows(nextRows, contentRevision: contentRevision)
+            applyRows(decoratedRows, contentRevision: contentRevision)
         }
     }
 
@@ -975,6 +987,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
 
         let changed = IndexSet(nextRows.indices.filter { index in
             oldRevisions[nextRows[index].id] != nextRows[index].contentRevision
+                || previousRows[index].memoryMarkers != nextRows[index].memoryMarkers
                 || oldReplyIdentities[index] != nextRows[index].replyIdentity
                 || previousRows[index].followsReplyProcess != nextRows[index].followsReplyProcess
         })
@@ -1003,11 +1016,18 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
 
             }
         }
+        let geometryChanges = IndexSet(changed.filter {
+            let previous = previousRows[$0], next = nextRows[$0]
+            return previous.contentRevision != next.contentRevision || previous.replyIdentity != next.replyIdentity
+                || previous.followsReplyProcess != next.followsReplyProcess
+                || previous.memoryMarkers.isEmpty != next.memoryMarkers.isEmpty
+        })
+        guard !geometryChanges.isEmpty else { return }
         resetSDKRowContainers(resetSDKRows, in: tableView)
-        invalidateRowHeights(changed, in: tableView)
+        invalidateRowHeights(geometryChanges, in: tableView)
         // The reset classification above already checked the suffix. Reuse
         // that result instead of scanning an appended body a second time.
-        let onlyStableAppend = resetSDKRows.isEmpty && changed.allSatisfy {
+        let onlyStableAppend = resetSDKRows.isEmpty && geometryChanges.allSatisfy {
             oldRevisions[nextRows[$0].id] != nextRows[$0].contentRevision
         }
         if !onlyStableAppend || !shouldFollowAfterUpdate || hasPendingInitialViewport {
@@ -1031,6 +1051,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         (previous.contentRevision != next.contentRevision
             && !(usesSharedCard(previous) && usesSharedCard(next)
                 && SDKRowContainerResetPolicy.canRetainForAppend(previous: previous, next: next)))
+            || previous.memoryMarkers.isEmpty != next.memoryMarkers.isEmpty
             || (previous.replyIdentity == nil) != (next.replyIdentity == nil)
             || previous.followsReplyProcess != next.followsReplyProcess
     }
@@ -1058,6 +1079,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                 processExpansionChanged = true
             }
             guard previous.contentRevision != row.contentRevision
+                || previous.memoryMarkers != row.memoryMarkers
                 || previous.replyIdentity != row.replyIdentity
                 || previous.followsReplyProcess != row.followsReplyProcess else { continue }
             changedRows.insert(index)

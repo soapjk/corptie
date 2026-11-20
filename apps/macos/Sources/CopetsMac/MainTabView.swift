@@ -378,9 +378,9 @@ private struct MainTabPageHost: NSViewRepresentable {
     }
 }
 
-struct MemoryFocus: Equatable, Hashable {
-    let ownerType: String
-    let ownerId: String
+enum MemoryFocus: Equatable, Hashable {
+    case owner(type: String, id: String)
+    case message(MessageMemorySource, requestID: UUID)
 }
 
 @MainActor
@@ -729,7 +729,12 @@ final class AppTabRouter: ObservableObject {
 
     func openMemory(ownerType: String, ownerId: String) {
         selectTab(.memory)
-        memoryNavigation.focus = MemoryFocus(ownerType: ownerType, ownerId: ownerId)
+        memoryNavigation.focus = .owner(type: ownerType, id: ownerId)
+    }
+
+    func openMessageMemories(sessionID: String, itemID: String) {
+        selectTab(.memory)
+        memoryNavigation.focus = .message(.init(sessionID: sessionID, itemID: itemID), requestID: UUID())
     }
 
     func consumeAutomation(_ automationId: String) {

@@ -65,6 +65,9 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     private var queuedMessageTaskID: String?
     private var deletableMessageID: String?
     private var forkUnavailableReason: String?
+    private var memoryMarkerButton: NSButton?
+    private var memoryMarkerConstraints: [NSLayoutConstraint] = []
+    private var titleTopConstraint: NSLayoutConstraint!
     private let messageActionBar = ReplyActionBar(frame: .zero)
     private let actionStack = NSStackView()
     private let collaborationSentStatus = NSStackView()
@@ -296,6 +299,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         labelBottomToCardConstraint = label.bottomAnchor.constraint(lessThanOrEqualTo: cardView.bottomAnchor, constant: -10)
         rawStatusTopConstraint = rawStatusScrollView.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 8)
         rawStatusBottomConstraint = rawStatusScrollView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -10)
+        titleTopConstraint = titleLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 9)
         NSLayoutConstraint.activate([
             cardWidthConstraint,
             cardLeadingConstraint,
@@ -310,7 +314,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             disclosureButton.widthAnchor.constraint(equalToConstant: 16),
             disclosureButton.heightAnchor.constraint(equalToConstant: 16),
             titleLabel.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
-            titleLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 9),
+            titleTopConstraint,
             metadataLabel.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10),
             metadataLabel.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
             messageActionBar.topAnchor.constraint(equalTo: cardView.bottomAnchor, constant: 2),
@@ -422,15 +426,18 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     ) {
         if representedRowID == row.id, representedContentRevision == row.contentRevision,
            representedImageGeometries == row.imageGeometries,
-           representedReplyIdentity != row.replyIdentity,
-           renderedRow?.followsReplyProcess == row.followsReplyProcess {
-            // Identity updates are exterior chrome. Keep the native text
-            // storage, glyph layout, selection and attachment views untouched.
+           (representedReplyIdentity != row.replyIdentity || renderedRow?.memoryMarkers != row.memoryMarkers),
+           renderedRow?.followsReplyProcess == row.followsReplyProcess,
+           renderedWidth == availableWidth, let measuredLayout {
+            // Update chrome without rebinding the message's text or attachments.
+            let markerChanged = renderedRow?.memoryMarkers != row.memoryMarkers
             renderedRow = row
-            representedReplyIdentity = row.replyIdentity
-            updateReplyIdentityHeader(row.replyIdentity)
-            cardTopConstraint.constant = (skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0)
-                + row.replyIdentityHeight + (row.followsReplyProcess ? MessageCardMetrics.rowInset : measuredTypography.rowInset)
+            if representedReplyIdentity != row.replyIdentity {
+                representedReplyIdentity = row.replyIdentity
+                updateReplyIdentityHeader(row.replyIdentity)
+            }
+            if markerChanged { configureMemoryMarkers(row) }
+            apply(layout: measuredLayout)
             updateCallbacks(onToggleExpansion: onToggleExpansion, onAction: onAction)
             updateLinkContext(baseDirectory: baseDirectory)
             needsLayout = true
@@ -484,6 +491,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         self.onToggleExpansion = onToggleExpansion
         self.onAction = onAction
         configureActions(row.actions)
+        configureMemoryMarkers(row)
         configureCollaborationSentStatus(row.showsCollaborationSentStatus)
         configureImages(row.images, rowID: row.id, galleryLayout: layout.imageLayout)
         labelTopToImagesConstraint.constant = row.nativeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 7
@@ -699,6 +707,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
               representedContentRevision == row.contentRevision,
               representedReplyIdentity == row.replyIdentity,
               renderedRow?.followsReplyProcess == row.followsReplyProcess,
+              renderedRow?.memoryMarkers == row.memoryMarkers,
               representedImageGeometries == row.imageGeometries else { return false }
         let typography = row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
         guard renderedWidth != availableWidth || measuredTypography != typography || measuredSkin != skin else {
@@ -730,7 +739,16 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         cardTopConstraint.constant = layout.timeSeparatorHeight + (renderedRow?.replyIdentityHeight ?? 0) + (renderedRow?.followsReplyProcess == true ? MessageCardMetrics.rowInset : layout.typography.rowInset)
         cardBottomStandardConstraint.constant = -layout.typography.rowInset
         cardBottomWithMessageActionsConstraint.constant = -26 - layout.typography.rowInset
-        labelTopToCardConstraint.constant = renderedRow?.followsReplyProcess == true ? AppKitChatTimelineRow.processProseTopInset : MessageCardMetrics.contentInset
+        let markerInset = renderedRow?.memoryMarkers.isEmpty == false ? AppKitChatTimelineRow.memoryMarkerInset : 0
+        let topInset = renderedRow?.nativeStyle == .user ? markerInset : 0
+        let bottomInset = renderedRow?.nativeStyle == .user ? 0 : markerInset
+        let proseInset = renderedRow?.followsReplyProcess == true ? AppKitChatTimelineRow.processProseTopInset : MessageCardMetrics.contentInset
+        labelTopToCardConstraint.constant = proseInset + topInset
+        imageTopToCardConstraint.constant = MessageCardMetrics.contentInset + topInset
+        titleTopConstraint.constant = 9 + topInset
+        labelBottomToCardConstraint.constant = -MessageCardMetrics.contentInset - bottomInset
+        rawStatusBottomConstraint.constant = -MessageCardMetrics.contentInset - bottomInset
+        processButtonBottomConstraint.constant = -3 - bottomInset
         label.prepareIntrinsicWidth(max(20, layout.cardWidth - ChatBubbleWidthPolicy.horizontalPadding))
         rawStatusScrollView.invalidateIntrinsicContentSize()
         invalidateIntrinsicContentSize()
@@ -739,6 +757,64 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         rawStatusScrollView.isHidden = renderedRow?.rawStatusText.isEmpty != false
         cardWidthConstraint.constant = layout.cardWidth
         needsLayout = true
+    }
+
+    private func configureMemoryMarkers(_ row: AppKitChatTimelineRow) {
+        guard !row.memoryMarkers.isEmpty else {
+            memoryMarkerButton?.isHidden = true
+            return
+        }
+        let button = memoryMarkerButton ?? NSButton(
+            title: "", target: self, action: #selector(openMemoryMarker(_:)))
+        if memoryMarkerButton == nil {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.isBordered = false
+            button.font = .systemFont(ofSize: 11, weight: .medium)
+            button.image = NSImage(systemSymbolName: "brain", accessibilityDescription: nil)
+            button.imagePosition = .imageLeading
+            button.contentTintColor = .controlAccentColor
+            button.identifier = NSUserInterfaceItemIdentifier("chat.timeline.memory-marker")
+            cardView.addSubview(button)
+            button.heightAnchor.constraint(equalToConstant: AppKitChatTimelineRow.memoryMarkerInset).isActive = true
+            memoryMarkerButton = button
+        }
+        NSLayoutConstraint.deactivate(memoryMarkerConstraints)
+        memoryMarkerConstraints = row.nativeStyle == .user ? [
+            button.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 4),
+            button.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10)
+        ] : [
+            button.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -4),
+            button.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10)
+        ]
+        NSLayoutConstraint.activate(memoryMarkerConstraints)
+        let count = row.memoryMarkers.reduce(0) { $0 + $1.count }
+        button.title = String(count)
+        let label = L10nFormat("Related memories: %@", String(count))
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        button.isHidden = false
+    }
+
+    @objc private func openMemoryMarker(_ sender: NSButton) {
+        guard let markers = renderedRow?.memoryMarkers, let first = markers.first else { return }
+        if markers.count == 1 {
+            onAction?(first.action)
+        } else {
+            let menu = NSMenu()
+            for (index, marker) in markers.enumerated() {
+                let item = NSMenuItem(title: L10nFormat("Source message %@ · %@", String(index + 1), marker.action.label),
+                                      action: #selector(openMemorySource(_:)), keyEquivalent: "")
+                item.tag = index
+                item.target = self
+                menu.addItem(item)
+            }
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)
+        }
+    }
+
+    @objc private func openMemorySource(_ sender: NSMenuItem) {
+        guard let markers = renderedRow?.memoryMarkers, markers.indices.contains(sender.tag) else { return }
+        onAction?(markers[sender.tag].action)
     }
 
     private func configureActions(_ actions: [AppKitChatTimelineRow.Action]) {

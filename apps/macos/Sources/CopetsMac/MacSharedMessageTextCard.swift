@@ -293,6 +293,7 @@ struct MacSharedMessageTextCard: View {
                         followsReplyProcess: row.followsReplyProcess,
                         cardWidth: layout.cardWidth, text: layout.attributedText, blocks: layout.richBlocks,
                         imageLayout: layout.imageLayout, images: row.images, actions: row.actions,
+                        memoryMarkers: row.memoryMarkers,
                         source: row.scheduledMessageSource,
                         canCopy: row.copyText.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) },
                         forkItemID: row.forkItemID, scrollsUserContent: layout.scrollsUserContent,
@@ -334,6 +335,7 @@ private struct MacOrdinaryMessageCardRegion: View {
     let imageLayout: MessageImageGalleryLayout.Layout
     let images: [ChatTimelineImage]
     let actions: [AppKitChatTimelineRow.Action]
+    let memoryMarkers: [AppKitChatTimelineRow.MessageMemoryBadge]
     let source: String?
     let canCopy: Bool
     let forkItemID: String?
@@ -353,7 +355,8 @@ private struct MacOrdinaryMessageCardRegion: View {
             cardHeight: nil,
             status: presentedMessageStatus, rendersStatusGlow: false,
             surfaceRole: surfaceRole, scrollsContent: scrollsUserContent,
-            contentTopInset: followsReplyProcess ? AppKitChatTimelineRow.processProseTopInset : MessageCardMetrics.contentInset, copy: copy) {
+            contentTopInset: (followsReplyProcess ? AppKitChatTimelineRow.processProseTopInset : MessageCardMetrics.contentInset)
+                + (style == .user && !memoryMarkers.isEmpty ? AppKitChatTimelineRow.memoryMarkerInset : 0), copy: copy) {
             VStack(alignment: .leading, spacing: 0) {
                 if let source = source {
                     Label(source, systemImage: "clock").font(.system(size: 10, weight: .medium))
@@ -387,11 +390,21 @@ private struct MacOrdinaryMessageCardRegion: View {
                     .frame(width: cardWidth - 20, height: 30, alignment: .leading)
                     .padding(.top, 4)
                 }
+                if style != .user && !memoryMarkers.isEmpty {
+                    memoryMarkerControl
+                }
             }
             .background {
                 if style == .user {
                     ConsoleOverlayScroller()
                 }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if style == .user && !memoryMarkers.isEmpty {
+                memoryMarkerControl
+                    .padding(.trailing, MessageCardMetrics.contentInset)
+                    .padding(.top, 4)
             }
         }
         .accessibilityActions {
@@ -407,6 +420,38 @@ private struct MacOrdinaryMessageCardRegion: View {
             Button(L10n("Select Text"), action: selectText)
         }
     }
+
+    @ViewBuilder private var memoryMarkerControl: some View {
+        if let marker = memoryMarkers.first {
+            let count = memoryMarkers.reduce(0) { $0 + $1.count }
+            let label = L10nFormat("Related memories: %@", String(count))
+            Group {
+                if memoryMarkers.count == 1 {
+                    Button { performAction(marker.action) } label: {
+                        Label(String(count), systemImage: "brain")
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Menu {
+                        ForEach(Array(memoryMarkers.enumerated()), id: \.element.itemID) { index, item in
+                            Button(L10nFormat("Source message %@ · %@", String(index + 1), item.action.label)) {
+                                performAction(item.action)
+                            }
+                        }
+                    } label: { Label(String(count), systemImage: "brain") }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Color.accentColor)
+            .frame(height: AppKitChatTimelineRow.memoryMarkerInset)
+            .help(label)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier("chat.timeline.memory-marker")
+        }
+    }
+
 }
 
 private struct MacMessageAttachmentStrip: View {
@@ -858,6 +903,7 @@ final class AppKitSharedMessageTextCell: NSTableCellView, AppKitChatRowRendering
         guard self.row?.id == row.id, self.row?.contentRevision == row.contentRevision,
               self.row?.replyIdentity == row.replyIdentity,
               self.row?.followsReplyProcess == row.followsReplyProcess,
+              self.row?.memoryMarkers == row.memoryMarkers,
               representedImageGeometries == row.imageGeometries else { return false }
         guard measuredWidth != availableWidth || measuredLayout?.typography != row.readingTypography(skin.typography(for: row.nativeStyle == .user ? .user : .assistant))
             || measuredLayout?.timeSeparatorHeight != (skin.showsTimelineTimeSeparators ? row.timeSeparatorHeight : 0) else { return true }
