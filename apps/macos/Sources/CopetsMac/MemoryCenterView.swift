@@ -95,9 +95,10 @@ struct MemoryCenterView: View {
                     if mode == "queue" {
                         MemoryCenterQueueView()
                     } else {
-                        if query.source != nil {
+                        if let source = query.source {
                             HStack {
                                 Label(L10n("Message source"), systemImage: "brain.head.profile")
+                                    .help(source.sessionID + " / " + source.itemID)
                                 Spacer()
                                 Button(L10n("Clear message source"), action: leaveMessageSource)
                             }
