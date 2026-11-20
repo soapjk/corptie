@@ -299,9 +299,9 @@ final class SessionTimelineBackgroundSyncTests: XCTestCase {
         var deliveredRevision = 3
         let engine = ActiveTimelineSyncEngine(
             localRevision: { revisions[$0] ?? 0 },
-            synchronize: { session, _ in
+            synchronize: { session, _, _ in
                 revisions[session.id] = deliveredRevision
-                return true
+                return deliveredRevision
             }
         )
 
@@ -318,6 +318,29 @@ final class SessionTimelineBackgroundSyncTests: XCTestCase {
         engine.schedule(fixture.session, desiredRevision: 4)
         for _ in 0..<20 where engine.scheduledSessionCount != 0 { await Task.yield() }
         XCTAssertEqual(revisions[fixture.session.id], 4, "A restored Session must rejoin active Timeline sync")
+        XCTAssertEqual(engine.scheduledSessionCount, 0)
+    }
+
+    @MainActor
+    func testVisibleProbeRecoversMissedWakeAcrossPagesAndCoalescesClicks() async {
+        let session = ChatPerformanceFixture.make(configuration: .init(
+            turnCount: 1, rawItemCount: 3, longMessageCharacters: 8)).session
+        var local = 249
+        var reads: [Int] = []
+        let engine = ActiveTimelineSyncEngine(foregroundSessionID: { session.id },
+            localRevision: { _ in local }, synchronize: { _, after, _ in
+                reads.append(after)
+                await Task.yield()
+                local = min(after + 200, 563)
+                return 563
+            })
+        for _ in 0..<4 { engine.schedule(session, desiredRevision: 249, foregroundProbe: true) }
+        for _ in 0..<200 where engine.scheduledSessionCount > 0 { await Task.yield() }
+        XCTAssertEqual(reads, [249, 449])
+        XCTAssertEqual(local, 563)
+        engine.schedule(session, desiredRevision: 249, foregroundProbe: true)
+        for _ in 0..<200 where engine.scheduledSessionCount > 0 { await Task.yield() }
+        XCTAssertEqual(reads, [249, 449, 563])
         XCTAssertEqual(engine.scheduledSessionCount, 0)
     }
 

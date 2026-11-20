@@ -226,6 +226,13 @@ final class SessionPageRenderInputs {
         guard active || activity.isActive else { return }
         active = false; stopSubscriptions(); suspendNativePresentation?(); retainedEditor?.suspendPresentation(); activity.deactivate()
     }
+    func reconcileVisibleTimeline() {
+        guard acceptsPresentationUpdates, detailPresentationRevision != timeline.presentationRevision,
+              validBinding() else { return }
+        pending.formUnion([.timeline, .projection])
+        flush()
+    }
+
     func resume() {
         guard !retired else { return }
         guard validBinding() else { retire(); return }

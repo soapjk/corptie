@@ -8,6 +8,8 @@ struct AppKitChatTimelineView: NSViewRepresentable {
     let sessionID: String
     let rows: [AppKitChatTimelineRow]
     let scrollToBottomRevision: Int
+    var projectionSource: String? = nil
+    var visibleCheck: UInt64? = nil
     var contentRevision: UInt64? = nil
     var renderInputs: SessionPageRenderInputs? = nil
     var baseDirectory: String? = nil
@@ -97,7 +99,7 @@ struct AppKitChatTimelineView: NSViewRepresentable {
         } else {
             context.coordinator.prepareInitialScrollToBottom()
         }
-        context.coordinator.apply(rows: rows, contentRevision: contentRevision, animated: false)
+        context.coordinator.apply(rows: rows, contentRevision: contentRevision, projectionSource: projectionSource, animated: false)
         context.coordinator.setTopClearance(topClearance)
         context.coordinator.setBottomClearance((scrollView as? FirstLayoutRestoringScrollView)?.currentFloatingClearance ?? bottomClearance)
         context.coordinator.lastScrollToBottomRevision = scrollToBottomRevision
@@ -185,7 +187,8 @@ struct AppKitChatTimelineView: NSViewRepresentable {
         context.coordinator.onUnderfilledHistory = onUnderfilledHistory
         context.coordinator.updateHistoryAvailability(hasMoreHistory)
         context.coordinator.onPositionChange = onPositionChange
-        context.coordinator.apply(rows: rows, contentRevision: contentRevision, animated: context.transaction.animation != nil)
+        context.coordinator.reconcileVisibleViewport(check: visibleCheck)
+        context.coordinator.apply(rows: rows, contentRevision: contentRevision, projectionSource: projectionSource, animated: context.transaction.animation != nil)
         // Decide whether to follow new rows against the previous stable
         // viewport before changing the document's chrome clearances.
         context.coordinator.setTopClearance(topClearance)

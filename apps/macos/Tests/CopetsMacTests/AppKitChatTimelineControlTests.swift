@@ -3446,6 +3446,37 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertEqual(returned.contentConfigurationCount, configurations)
     }
 
+    func testReopenedNativeTimelineAcceptsNewProjectionWithSameRowCounter() throws {
+        let harness = makeHarness(followsLatest: false, useSharedTextCards: false, height: 360)
+        defer { harness.window.contentView = nil; harness.window.close() }
+        harness.coordinator.apply(rows: [row(id: "morning", text: "Earlier desktop message")],
+                                  contentRevision: 1, projectionSource: "old-window")
+        harness.coordinator.apply(rows: [row(id: "mobile", text: "Latest mobile reply")],
+                                  contentRevision: 1, projectionSource: "latest-window")
+        let cell = try XCTUnwrap(harness.coordinator.tableView(harness.tableView, viewFor: nil, row: 0))
+        XCTAssertEqual(try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body")).string,
+                       "Latest mobile reply")
+    }
+
+    func testReopeningCorrectsStaleFollowingViewportAndPreservesReaderPosition() async {
+        let harness = makeHarness(followsLatest: true, height: 240)
+        defer { harness.window.contentView = nil; harness.window.close() }
+        harness.coordinator.apply(rows: (0..<30).map { row(id: "mobile-\($0)", text: "Mobile reply \($0)") })
+        await settleMainQueue()
+        let clip = harness.scrollView.contentView
+        clip.scroll(to: .zero)
+        harness.coordinator.followsLatest = true
+        harness.coordinator.reconcileVisibleViewport(check: 1)
+        await settleMainQueue()
+        XCTAssertGreaterThan(clip.bounds.minY, 0)
+        XCTAssertLessThanOrEqual((harness.scrollView.documentView?.frame.maxY ?? 0) - clip.bounds.maxY, 8)
+        clip.scroll(to: .zero)
+        harness.coordinator.followsLatest = false
+        harness.coordinator.reconcileVisibleViewport(check: 2)
+        await settleMainQueue()
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+    }
+
     func testRetainedProjectionRevisionSkipsApplyButAcceptsNewRowsAndSessionIdentity() throws {
         guard CorptieAppEnvironment.isDevelopment,
               ProcessInfo.processInfo.environment["CORPTIE_SESSION_SWITCH_TRACE"] == "1" else {

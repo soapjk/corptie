@@ -3,6 +3,7 @@ import Foundation
 extension BackendClient {
     func select(session: TaskSession, focusComposer: Bool = false) {
         guard sessionSelectionController.selectedSessionID != session.id else {
+            reconcileVisibleConversation(session)
             if focusComposer { ComposerDraftRepository.requestUserFocus(for: session.id) }
             return
         }
@@ -10,8 +11,6 @@ extension BackendClient {
         let trace = SessionSwitchTrace.shared.start(.backendSelection, sessionID: session.id)
         defer { SessionSwitchTrace.shared.finish(trace) }
         PerfStopwatch.event("会话切换.select", value: 1)
-        coldTimelineLoadTask?.cancel()
-        coldTimelineLoadTask = nil
         deferredDetailPublishTask?.cancel()
         deferredDetailPublishTask = nil
         viewingHistoricalThreadId = nil
@@ -40,6 +39,7 @@ extension BackendClient {
         workspaceStatusController.invalidateRequests()
         workspaceRecoveryStatus = nil
         workspaceStatusController.stopRefreshing()
+        reconcileVisibleConversation(session)
         Task { [weak self] in
             await self?.prioritizeVisibleTimeline()
             await Task.yield()
@@ -73,24 +73,6 @@ extension BackendClient {
                 // References are supplementary metadata. Do not put them in
                 // front of the message snapshot on the critical click path.
                 Task { [weak self] in await self?.loadContextReferences(for: session) }
-            }
-            // Active Sessions are normally resident before selection. A cold
-            // cache (notably an archived Session) performs one Corptie-local
-            // snapshot load after selection has committed; it never opens a
-            // Provider connection or a second selected-detail stream.
-            let needsMessageSnapshot = SessionMessageCursorReconciliation.requiresSnapshot(
-                serverSequence: self.selectedSession?.lastAgentMessageSequence,
-                cachedSequence: self.cachedDetail(for: session.id)?.lastAgentMessageSequence
-            )
-            if cachedDetail == nil || needsMessageSnapshot {
-                self.coldTimelineLoadTask = Task { [weak self] in
-                    guard !Task.isCancelled, let self,
-                          self.sessionSelectionController.generation == generation,
-                          self.selectedSession?.id == session.id else { return }
-                    _ = await self.synchronizeStoredTimeline(
-                        for: session, localRevision: 0, forceSnapshot: true
-                    )
-                }
             }
         }
     }
@@ -126,8 +108,6 @@ extension BackendClient {
 
     func reloadSelectedSessionMessages() async {
         guard let session = selectedSession else { return }
-        coldTimelineLoadTask?.cancel()
-        coldTimelineLoadTask = nil
         selectedTimelineLoadError = nil
         isLoadingDetail = cachedDetail(for: session.id) == nil
         let localRevision = SessionTimelineRepository.shared.detail(for: session.id) == nil
