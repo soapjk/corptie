@@ -72,7 +72,7 @@ test("model can return zero or uncertain candidates; no keyword fallback advance
     assert.equal(f.store.getMemoryExtractionProgress("session:a"), 1);
     userEvent(f.store, "second", "I prefer concise replies.");
     const review = new MemoryExtractor({ store: f.store, classifyMany: async (events) => [
-      proposal(events[0], { scope: "task", confidence: 0.8 })
+      proposal(events.find((event) => !event.contextOnly), { scope: "task", confidence: 0.8 })
     ] });
     const [candidate] = await review.extractFromSession("session:a");
     assert.equal(candidate.owner_type, "task");
@@ -119,6 +119,8 @@ test("explicit scope is independent of kind and Global is available without a Wo
 test("model output must be bounded JSON", () => {
   assert.deepEqual(parseMemoryModelOutput('{"memories":[]}'), []);
   assert.throws(() => parseMemoryModelOutput("not JSON"), { code: "MEMORY_MODEL_INVALID_OUTPUT" });
+  assert.throws(() => parseMemoryModelOutput('{"memories":[{"action":"delete"}]}'),
+    { code: "MEMORY_MODEL_INVALID_OUTPUT" });
 });
 
 test("legacy batch classifies personal facts without making them always-on", async () => {
@@ -148,32 +150,179 @@ test("model extraction uses the selected background Provider instead of the sour
     }
   }, cwd: "/tmp" });
   assert.deepEqual(await classify([{ sequence: 1, role: "user", text: "Preference" }], {
-    scope: { providerId: "test-provider", taskId: "task:a" }, existing: []
+    scope: { providerId: "test-provider", taskId: "task:a" },
+    existing: [
+      { id: "memory:active", owner_type: "task", kind: "fact", content: "Stable fact", promotion_status: "active" },
+      { id: "memory:revoked", owner_type: "task", kind: "fact", content: "Old fact", revoked_at: "now" }
+    ]
   }), []);
   assert.equal(request.executionPolicy, "no-tools");
   assert.equal(request.preferredProviderId, "claude-sdk");
   assert.equal(request.allowProviderFallback, false);
   assert.deepEqual(request.allowedRoots, []);
+  const prompt = JSON.parse(request.prompt);
+  assert.deepEqual(prompt.existing.map((memory) => memory.id), ["memory:active"]);
+  assert.deepEqual(prompt.suppressed.map((memory) => memory.id), ["memory:revoked"]);
 });
 
-test("a rejected no-tools runtime refunds the Memory call reservation", async () => {
+test("a rejected no-tools runtime propagates its failure on each attempted classification", async () => {
+  let attempts = 0;
+  const classify = createMemoryModelClassifier({ backgroundAgent: {
+    async run(input) {
+      assert.equal(input.executionPolicy, "no-tools");
+      attempts += 1;
+      throw Object.assign(new Error("Unverified runtime"), {
+        code: "BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED"
+      });
+    }
+  } });
+  const input = { scope: { providerId: "test-provider" }, existing: [] };
+  await assert.rejects(classify([], input), { code: "BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED" });
+  await assert.rejects(classify([], input), { code: "BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED" });
+  assert.equal(attempts, 2);
+});
+
+function exactRange(segment, quote = segment.text) {
+  const start = segment.start + segment.text.indexOf(quote);
+  return { eventSequence: segment.sequence, start, end: start + quote.length, quote };
+}
+
+test("history keeps absolute evidence near the tail of a long message and respects its high water mark", async () => {
   const f = await fixture();
   try {
-    let dispatched = 0;
-    const classify = createMemoryModelClassifier({ backgroundAgent: {
-      async run() {
-        dispatched += 1;
-        throw Object.assign(new Error("Unverified runtime"), {
-          code: "BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED"
-        });
-      }
-    }, claimBudget: (day) => f.store.claimMemoryExtractionDailyCall(day, 1),
-    refundBudget: (day) => f.store.refundMemoryExtractionDailyCall(day) });
-    const input = { scope: { providerId: "test-provider" }, existing: [] };
-    await assert.rejects(classify([], input), { code: "BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED" });
-    await assert.rejects(classify([], input), { code: "BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED" });
-    assert.equal(dispatched, 2);
-    assert.equal(f.store.selectOne("SELECT calls FROM memory_extraction_daily_budget").calls, 0);
+    const suffix = "Use Chinese in all my projects.";
+    const text = "🌏".repeat(12_000) + suffix;
+    const source = userEvent(f.store, "long", text);
+    const tool = f.store.appendSessionEvent({ eventId: "tool", sessionId: "session:a", type: "tool.completed",
+      payload: { text: "tool output" } });
+    userEvent(f.store, "later", "This message is outside the history page.");
+    const advanced = [];
+    f.store.advanceMemoryExtractionHistory = (sessionId, sequence) => advanced.push([sessionId, sequence]);
+    const requests = [];
+    const extractor = new MemoryExtractor({ store: f.store, classifyMany: async (events) => {
+      requests.push(events);
+      const tail = events.find((event) => !event.contextOnly && event.text.includes(suffix));
+      if (!tail) return [{ action: "skip" }];
+      const range = exactRange(tail, suffix);
+      return [proposal(tail, { action: "create", content: suffix, evidenceRanges: [range],
+        scopeEvidence: [range] })];
+    } });
+    const result = await extractor.extractPageFromSession("session:a", {}, {
+      afterSequence: 0, throughSequence: tool.sequence, history: true
+    });
+    assert.ok(requests.length > 1);
+    assert.ok(requests.flat().every((event) => event.sequence === source.sequence));
+    assert.equal(result.nextSequence, tool.sequence);
+    assert.equal(result.hasMore, false);
+    assert.deepEqual(advanced, [["session:a", tool.sequence]]);
+    assert.equal(f.store.getMemoryExtractionProgress("session:a"), 0);
+    assert.equal(f.store.getMemoryBackfillProgress("session:a"), 0);
+    assert.equal(result.memories.length, 1);
+    assert.deepEqual(JSON.parse(result.memories[0].structured_json).extraction.evidenceRanges, [{
+      eventSequence: source.sequence, start: text.length - suffix.length, end: text.length, quote: suffix
+    }]);
+  } finally { await f.close(); }
+});
+
+test("scope evidence can refer to a neighboring message and invalid ranges leave progress unchanged", async () => {
+  const f = await fixture();
+  try {
+    const initial = userEvent(f.store, "previous", "This preference is for every project.");
+    const current = userEvent(f.store, "current", "Use Chinese for replies.");
+    f.store.setMemoryExtractionProgress("session:a", initial.sequence);
+    let valid = false;
+    const extractor = new MemoryExtractor({ store: f.store, classifyMany: async (events) => {
+      const [previous, message] = events;
+      assert.equal(previous.contextOnly, true);
+      assert.equal(message.sequence, current.sequence);
+      const scope = exactRange(previous);
+      if (!valid) scope.start += 1;
+      return [proposal(message, { action: "create", evidenceRanges: [exactRange(message)], scopeEvidence: [scope] })];
+    } });
+    await assert.rejects(extractor.extractFromSession("session:a"), { code: "MEMORY_MODEL_INVALID_OUTPUT" });
+    assert.equal(f.store.getMemoryExtractionProgress("session:a"), initial.sequence);
+    valid = true;
+    const [memory] = await extractor.extractFromSession("session:a");
+    assert.deepEqual(JSON.parse(memory.source_event_seqs_json), [current.sequence, initial.sequence]);
+  } finally { await f.close(); }
+});
+
+test("repeated and equivalent evidence links to the same memory without changing its version", async () => {
+  const f = await fixture();
+  try {
+    const links = [];
+    f.store.linkMemorySource = (source) => links.push(source);
+    const append = (id, text) => f.store.appendSessionEvent({
+      eventId: id, sessionId: "session:a", type: "SessionUserMessageCreated",
+      payload: { message: { id, text } }
+    });
+    append("first", "I prefer concise replies.");
+    const extractor = new MemoryExtractor({ store: f.store, classifyMany: async (events, { existing }) => {
+      const event = events.find((item) => !item.contextOnly);
+      if (event.itemId !== "third") return [proposal(event)];
+      return [proposal(event, { action: "link", memoryId: existing[0].id })];
+    } });
+    const [memory] = await extractor.extractFromSession("session:a");
+    append("second", "I prefer concise replies.");
+    assert.deepEqual(await extractor.extractFromSession("session:a"), []);
+    append("third", "Keep your responses brief.");
+    assert.deepEqual(await extractor.extractFromSession("session:a"), []);
+    assert.deepEqual(links, ["first", "second", "third"].map((itemId, index) => ({
+      sessionId: "session:a", itemId, memoryId: memory.id, eventSequence: index + 1
+    })));
+    assert.equal(f.store.getMemory(memory.id).version, memory.version);
+  } finally { await f.close(); }
+});
+
+test("source association failure rolls back Memory creation and leaves the history cursor untouched", async () => {
+  const f = await fixture();
+  try {
+    f.store.appendSessionEvent({ eventId: "user", sessionId: "session:a", type: "SessionUserMessageCreated",
+      payload: { message: { id: "user", text: "Keep all project replies brief." } } });
+    f.store.linkMemorySource = () => { throw new Error("Source association failed"); };
+    let advanced = false;
+    f.store.advanceMemoryExtractionHistory = () => { advanced = true; };
+    const extractor = new MemoryExtractor({ store: f.store, classifyMany: async ([message]) => [proposal(message)] });
+    await assert.rejects(extractor.extractPageFromSession("session:a", {}, {
+      afterSequence: 0, throughSequence: 1, history: true
+    }), /Source association failed/);
+    assert.equal(advanced, false);
+    assert.deepEqual(f.store.listMemoriesByOwner("global", "user:local"), []);
+  } finally { await f.close(); }
+});
+
+test("explicit newer evidence can correct and revoke a memory while old history preserves it", async () => {
+  const f = await fixture();
+  try {
+    const older = userEvent(f.store, "older", "Keep using English for all projects.");
+    const original = userEvent(f.store, "original", "Use Chinese in all projects.");
+    f.store.setMemoryExtractionProgress("session:a", older.sequence);
+    const extractor = new MemoryExtractor({ store: f.store, classifyMany: async (events, { existing }) => {
+      const message = events.find((event) => !event.contextOnly);
+      if (!existing.length) return [proposal(message)];
+      const range = exactRange(message);
+      return [proposal(message, { action: message.eventId === "revoke" ? "revoke" : "correct",
+        memoryId: existing[0].id, evidenceRanges: [range], scopeEvidence: [range] })];
+    } });
+    const [memory] = await extractor.extractFromSession("session:a");
+    f.store.advanceMemoryExtractionHistory = () => {};
+    const oldPage = await extractor.extractPageFromSession("session:a", {}, {
+      afterSequence: 0, throughSequence: older.sequence, history: true
+    });
+    assert.deepEqual(oldPage.memories, []);
+    assert.equal(f.store.getMemory(memory.id).version, 1);
+    assert.equal(f.store.getMemoryExtractionProgress("session:a"), original.sequence);
+    const correction = userEvent(f.store, "correct", "Switch to English in all projects.");
+    const [corrected] = await extractor.extractFromSession("session:a");
+    assert.equal(corrected.id, memory.id);
+    assert.equal(corrected.version, 2);
+    assert.equal(corrected.content, correction.payload.message.text);
+    assert.equal(JSON.parse(corrected.structured_json).extraction.eventSequence, original.sequence);
+    userEvent(f.store, "revoke", "Withdraw my language preference across projects.");
+    const [revoked] = await extractor.extractFromSession("session:a");
+    assert.equal(revoked.version, 3);
+    assert.ok(revoked.revoked_at);
+    assert.ok(f.store.listMemoryAudit({ memoryId: memory.id }).some((entry) => entry.action === "extract_revoke"));
   } finally { await f.close(); }
 });
 
