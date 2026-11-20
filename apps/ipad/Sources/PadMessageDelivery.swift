@@ -45,6 +45,14 @@ extension PadWorkspace {
             sessionID: sessionID, displaySessionID: displaySessionID, text: text, images: images, mentions: mentions)
         do {
             try await messageOutbox.save(message)
+            #if canImport(UIKit)
+            for (index, image) in images.enumerated() {
+                if let preview = await PadOutgoingPreviews.draft(image) {
+                    PadOutgoingPreviews.bind(preview, to: PadOutgoingPreviews.key(server: message.serverID,
+                        device: deviceID, session: displaySessionID, message: message.messageID, index: index))
+                }
+            }
+            #endif
             if clearsDraft, drafts[displaySessionID] == text,
                (draftImages[displaySessionID] ?? []).map(\.id) == images.map(\.id),
                (draftMentions[displaySessionID] ?? []).map(\.id) == mentions.map(\.id) {
