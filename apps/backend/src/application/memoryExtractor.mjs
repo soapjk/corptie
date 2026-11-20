@@ -144,23 +144,25 @@ export class MemoryExtractor {
         throw failure("MEMORY_MODEL_UNAVAILABLE", "A background Memory model is required for extraction.");
       }
       let context;
-      for (const segments of conversationBatches(conversational, [])) {
+      for (const segments of conversationBatches(conversational)) {
         const primary = segments.filter(item => !item.contextOnly);
         let batch = primary;
         let raw = await this.classifyMany(batch, { scope, existing });
         if (!Array.isArray(raw)) throw failure("MEMORY_MODEL_INVALID_OUTPUT", "Memory model output must be an array.");
         if (raw.some(item => item.action === "needs_context")) {
           if (!context) {
-            const first = primary[0].sequence;
-            const last = primary.at(-1).sequence;
+            const first = conversational[0].sequence;
             const [before, after] = await Promise.all([
               this.#neighbors(sessionId, Math.max(0, first - NEARBY_EVENT_RANGE - 1), first - 1, NEARBY_EVENT_RANGE),
-              this.#neighbors(sessionId, last, Math.min(throughSequence ?? Infinity, last + NEARBY_EVENT_RANGE), NEARBY_EVENT_RANGE)
+              hasMore ? this.#neighbors(sessionId, endSequence,
+                Math.min(throughSequence ?? Infinity, endSequence + NEARBY_EVENT_RANGE), NEARBY_EVENT_RANGE) : []
             ]);
-            context = [...before.slice(-NEARBY_MESSAGES), ...after.slice(0, NEARBY_MESSAGES)]
-              .filter(item => !seenItems.has(conversationKey(item))).map(item => ({ ...item, start: 0, contextOnly: true }));
+            const markContext = items => items.filter(item => !seenItems.has(conversationKey(item)))
+              .map(item => ({ ...item, start: 0, contextOnly: true }));
+            context = { before: markContext(before).slice(-NEARBY_MESSAGES),
+              after: markContext(after).slice(0, NEARBY_MESSAGES) };
           }
-          batch = [...context, ...segments];
+          batch = [...context.before, ...segments, ...context.after];
           raw = await this.classifyMany(batch, { scope, existing });
           if (!Array.isArray(raw)) throw invalidProposal("Invalid Memory decision set.");
         }
@@ -344,10 +346,7 @@ function conversationKey(item) {
   return item.itemId ? `${item.role}:${item.itemId}` : item.sequence;
 }
 
-function* conversationBatches(messages, context) {
-  const first = messages[0].sequence;
-  const before = context.filter((item) => item.sequence < first);
-  const after = context.filter((item) => item.sequence > first);
+function* conversationBatches(messages) {
   const segments = [];
   for (const item of messages) {
     for (let start = 0; start < item.text.length;) {
@@ -366,8 +365,8 @@ function* conversationBatches(messages, context) {
       chars += segments[end].text.length;
       end += 1;
     }
-    const previous = offset ? segments.slice(Math.max(0, offset - NEARBY_MESSAGES), offset) : before;
-    const following = end < segments.length ? segments.slice(end, end + NEARBY_MESSAGES) : after;
+    const previous = segments.slice(Math.max(0, offset - NEARBY_MESSAGES), offset);
+    const following = segments.slice(end, end + NEARBY_MESSAGES);
     yield [
       ...previous.map((item) => ({ start: 0, ...item, contextOnly: true })),
       ...segments.slice(offset, end),
