@@ -60,10 +60,42 @@ struct DiscoveredAccountSource: Decodable, Identifiable {
     var id: String { "\(kind)|\(path)" }
 }
 
-/// Account selection lives inline in the provider card. Registered accounts and
-/// locally discovered logins are listed together so either can be used with a
-/// single click. There is no separate "管理账号" sheet: the trailing plus is
-/// the only entry point for adding an account.
+/// The program and account controls share one closed row and transient choice list.
+struct ProviderSelectionDropdown<Rows: View>: View {
+    let title: String
+    let value: String
+    let compact: Bool
+    @Binding var isPresented: Bool
+    @ViewBuilder let rows: () -> Rows
+
+    var body: some View {
+        Button { isPresented.toggle() } label: {
+            HStack(spacing: 10) {
+                Text(title).font(.callout.weight(.semibold)).fixedSize(horizontal: true, vertical: false)
+                Text(verbatim: value).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, compact ? 6 : 8)
+            .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.10)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: 0) { rows() }.fixedSize(horizontal: false, vertical: true)
+                ScrollView { LazyVStack(alignment: .leading, spacing: 0) { rows() } }
+            }
+            .padding(8)
+            .frame(width: 350)
+            .frame(maxHeight: 340)
+        }
+    }
+}
+
 struct ProviderAccountsView: View {
     let provider: FirstRunProvider
     let projection: ProviderAccountsProjection
@@ -76,6 +108,7 @@ struct ProviderAccountsView: View {
     var compact = false
 
     private enum AddPage { case hidden, method, local }
+    @State private var showsAccounts = false
     @State private var addPage = AddPage.hidden
     @State private var sources: [DiscoveredAccountSource] = []
     @State private var target: ProviderAccount?
@@ -136,13 +169,12 @@ struct ProviderAccountsView: View {
     }
 
     private var accountList: some View {
-        Group {
-            if compact {
-                LazyVStack(alignment: .leading, spacing: 0) { accountRows }
-            } else {
-                VStack(alignment: .leading, spacing: 0) { accountRows }
-            }
+        ProviderSelectionDropdown(title: L10n("账号"),
+            value: projection.accounts.first { $0.id == selection }?.name ?? L10n("请指定账号"),
+            compact: compact, isPresented: $showsAccounts) {
+            accountRows
         }
+        .accessibilityIdentifier("provider.account.list")
         .disabled(disabled || busy)
     }
 
@@ -157,6 +189,7 @@ struct ProviderAccountsView: View {
                 Divider()
             }
             Button {
+                showsAccounts = false
                 target = nil
                 error = nil
                 addPage = .method
@@ -173,6 +206,7 @@ struct ProviderAccountsView: View {
     private func accountRow(_ account: ProviderAccount) -> some View {
         HStack(spacing: 8) {
             Button {
+                showsAccounts = false
                 if account.canSelect {
                     select(account.id)
                 } else if account.origin == "native", projection.sourceKinds.contains("directory") {
@@ -209,9 +243,10 @@ struct ProviderAccountsView: View {
                 Menu {
                     Button(L10n("改名")) { name = account.name; editing = account.id }
                     if account.canReauthorize {
-                        Button(L10n("更新凭证…")) { target = account; error = nil; addPage = .method }
+                        Button(L10n("更新凭证…")) { showsAccounts = false; target = account; error = nil; addPage = .method }
                     }
                     Button(L10n("删除"), role: .destructive) {
+                        showsAccounts = false
                         if account.canDelete { deletion = account; showDelete = true }
                         else { error = account.deletionReason ?? L10n("此账号暂时不能删除。") }
                     }
@@ -227,6 +262,7 @@ struct ProviderAccountsView: View {
 
     private func localSourceRow(_ source: DiscoveredAccountSource) -> some View {
         Button {
+            showsAccounts = false
             target = nil
             importSource(kind: source.kind, path: source.path)
         } label: {

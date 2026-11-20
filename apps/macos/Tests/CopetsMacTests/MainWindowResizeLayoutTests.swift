@@ -277,13 +277,13 @@ struct MainWindowResizeLayoutTests {
 
     @Test
     func windowMinimumSizeIsSumOfVisibleColumnMinimums() {
-        // Navigation rail 64 + Work column 284 + transcript 360 + 12 padding.
+        // Navigation rail 64 + Work column 189 + transcript 360 + 12 padding.
         // The toolbar folds to its icon-only compact form below this floor, so
         // the `+` and placeholder stay inside the glass shell at 360pt.
         #expect(MainWindowMinimumSizePolicy.contentMinSize(
             workColumnCollapsed: false, navigationShowsLabels: false
-        ) == NSSize(width: 720, height: 480))
-        // Collapsing the Work column gives its 284pt back to the user.
+        ) == NSSize(width: 625, height: 480))
+        // Collapsing the Work column gives its 189pt back to the user.
         #expect(MainWindowMinimumSizePolicy.contentMinSize(
             workColumnCollapsed: true, navigationShowsLabels: false
         ) == NSSize(width: 436, height: 480))
@@ -291,7 +291,7 @@ struct MainWindowResizeLayoutTests {
             workColumnCollapsed: true, navigationShowsLabels: true
         ) == NSSize(width: 540, height: 480))
         #expect(MainWindowMinimumSizePolicy.defaultContentMinSize
-                == NSSize(width: 720, height: 480))
+                == NSSize(width: 625, height: 480))
         // The startup floor is deliberately larger than the resizable floor.
         #expect(MainWindowInitialLayout.minimumContentSize.width
                 > MainWindowMinimumSizePolicy.defaultContentMinSize.width)

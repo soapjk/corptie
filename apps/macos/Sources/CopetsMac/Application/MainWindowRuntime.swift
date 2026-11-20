@@ -76,7 +76,8 @@ enum MainWindowInitialLayout {
 /// Keep one derived window floor and refresh it whenever a column collapses.
 enum MainWindowMinimumSizePolicy {
     /// Work/Task outline column. Also used as the split item's minimumThickness.
-    static let workColumnMinimumWidth: CGFloat = 284
+    static let workColumnMinimumWidth: CGFloat = 189
+    static let workColumnDefaultWidth: CGFloat = 284
     /// Conversation transcript plus composer. The optional 324pt detail rail
     /// is an overlay that hides itself in narrow viewports, so it is not part
     /// of the floor.
