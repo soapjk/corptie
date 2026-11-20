@@ -221,15 +221,19 @@ test("unrelated, sibling, stale and cross-Work endpoints do not inherit parent-c
   const siblings = { ...f.input, recipientSessionId: "session:sibling", idempotencyKey: "siblings" };
   const siblingError = { code: "SIBLING_SESSION_DIRECT_MESSAGE_UNAVAILABLE" };
   assert.throws(() => f.service.requestChannel(siblings), siblingError);
-  // Cover Channels opened before the two Tasks became siblings.
-  f.store.db.run("UPDATE tasks SET parent_task_id=NULL WHERE id='task:sibling'");
-  const pending = f.service.requestChannel(siblings);
-  const previous = f.service.confirmRequest(pending.requestId);
-  f.store.db.run("UPDATE tasks SET parent_task_id='task:a' WHERE id='task:sibling'");
-  assert.throws(() => f.service.sendMessage({ channelId: previous.channelId, senderSessionId: "session:sibling",
-    body: "reply", inReplyToMessageId: previous.firstMessageId, idempotencyKey: "old-channel-reply" }), siblingError);
-  const delivery = f.store.selectOne("SELECT delivery_id FROM session_collaboration_deliveries WHERE message_id=?", [previous.firstMessageId]);
-  assert.throws(() => f.service.resolveDeliveryRoute(delivery.delivery_id), siblingError);
+  // Seed a persisted channel from before sibling messaging was restricted.
+  f.store.db.run(`INSERT INTO session_collaboration_channels
+    (channel_id,session_a_id,session_b_id,status,requested_by_session_id,authorized_at,created_at,updated_at)
+    VALUES ('channel:old','session:child','session:sibling','active','session:child',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`);
+  f.store.db.run(`INSERT INTO session_collaboration_messages
+    (message_id,channel_id,sender_session_id,recipient_session_id,body,idempotency_key,created_at)
+    VALUES ('message:old','channel:old','session:child','session:sibling','Original message','old',CURRENT_TIMESTAMP)`);
+  f.store.db.run(`INSERT INTO session_collaboration_deliveries
+    (delivery_id,message_id,recipient_session_id,created_at,updated_at)
+    VALUES ('delivery:old','message:old','session:sibling',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`);
+  assert.throws(() => f.service.sendMessage({ channelId: "channel:old", senderSessionId: "session:sibling",
+    body: "reply", inReplyToMessageId: "message:old", idempotencyKey: "old-channel-reply" }), siblingError);
+  assert.throws(() => f.service.resolveDeliveryRoute("delivery:old"), siblingError);
   f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id='task:a'");
   assert.equal(f.service.requestChannel(f.input).status, "pending");
   f.store.db.run("UPDATE tasks SET current_session_id='provider:a' WHERE id='task:a'");
