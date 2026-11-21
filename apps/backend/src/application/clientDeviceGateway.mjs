@@ -472,7 +472,7 @@ export class ClientDeviceGateway {
         } else if (request.method === "GET" && worktreeService) {
           result = await this.worktreeAPI.developmentService(decode(worktreeService[1], "INVALID_REPOSITORY_ID"));
         } else if (request.method === "GET" && worktreeJob) {
-          result = this.worktreeAPI.job(decode(worktreeJob[1], "INVALID_JOB_ID"));
+          result = await this.worktreeAPI.job(decode(worktreeJob[1], "INVALID_JOB_ID"));
         } else if (request.method === "POST") {
           const input = await body(request, 64 * 1024);
           this.authenticateRequest(request);

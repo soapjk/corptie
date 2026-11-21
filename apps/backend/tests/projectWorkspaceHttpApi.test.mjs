@@ -6,11 +6,11 @@ function fixture() {
   const calls = [];
   const events = [];
   const result = { id: "result" };
-  const service = (names, sync = []) => Object.fromEntries(names.split(" ").map((name) => [name,
-    (...args) => { calls.push([name, ...args]); return sync.includes(name) ? result : Promise.resolve(result); }
+  const service = names => Object.fromEntries(names.split(" ").map((name) => [name,
+    async (...args) => { calls.push([name, ...args]); return name === "repositories" ? [result] : result; }
   ]));
   const dependencies = {
-    worktreeIntegrationJobService: service("worktreeLocalState repositories repository worktreeGitHubPushStatus handleWorktreeGitOperation preflight createCandidate startCandidate cleanupMergedWorktrees deleteWorktree get confirm cancel resolveConflictWithAgent retry prepareCommitPolicyResolution resolveCommitPolicy resolveCommitPolicyResidue", ["repositories", "get"]),
+    worktreeIntegrationJobService: service("worktreeLocalState repositories repository worktreeGitHubPushStatus handleWorktreeGitOperation preflight createCandidate startCandidate cleanupMergedWorktrees deleteWorktree get confirm cancel resolveConflictWithAgent retry prepareCommitPolicyResolution resolveCommitPolicy resolveCommitPolicyResidue"),
     projectWorktreeIntegrationService: service("status integrateCompleted createConflictTask"),
     projectApplicationService: service("listWorkspaces runWorkspaceAction readDevelopmentService runDevelopmentServiceAction readProject")
   };
@@ -89,7 +89,7 @@ for (const [path, method, call, status, envelope, event] of cases) {
     const f = fixture();
     const request = f.dispatch(path, method);
     assert.equal(request.handled, true);
-    assert.deepEqual(await request.response, { status, body: envelope ? { [envelope]: f.result } : f.result });
+    assert.deepEqual(await request.response, { status, body: envelope ? { [envelope]: envelope === "repositories" ? [f.result] : f.result } : f.result });
     assert.deepEqual(f.calls, [call]);
     assert.deepEqual(f.events.map(([type]) => type), event ? [event] : []);
   });
@@ -227,3 +227,16 @@ test("integration busy errors expose only public diagnosis on preparation, confi
     assert.deepEqual(result.body.busyContext,{worktreeId:"tree",sessionId:"session",sessionTitle:"Busy",reason:"UNSETTLED_DELIVERY",count:3});
   }
 });
+
+
+for (const [path, method] of [["/worktree-management/repositories", "repositories"], ["/worktree-management/jobs/id", "get"]]) {
+  test(`GET ${path} reports a database rejection before sending any success response`, async () => {
+    const f = fixture();
+    f.dependencies.worktreeIntegrationJobService[method] = async () => {
+      throw Object.assign(new Error("worker unavailable"), { statusCode: 503, code: "STORE_NOT_READY" });
+    };
+    assert.deepEqual(await f.dispatch(path).response, {
+      status: 503, body: { error: "worker unavailable", code: "STORE_NOT_READY" }
+    });
+  });
+}

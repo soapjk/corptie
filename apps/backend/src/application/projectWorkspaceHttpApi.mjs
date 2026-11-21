@@ -66,7 +66,9 @@ export function handleProjectWorkspaceHttpRequest({
   );
   const projectMatch = url.pathname.match(/^\/projects\/([^/]+)$/);
   if (request.method === "GET" && url.pathname === "/worktree-management/repositories") {
-    sendJson(response, 200, { repositories: worktreeIntegrationJobService.repositories() });
+    worktreeIntegrationJobService.repositories()
+      .then(repositories => sendJson(response, 200, { repositories }))
+      .catch(error => sendJson(response, error.statusCode ?? unifiedErrorStatus(error), { error: error.message, code: error.code }));
     return true;
   }
   if (request.method === "GET" && worktreeManagementRepositoryMatch) {
@@ -158,13 +160,10 @@ export function handleProjectWorkspaceHttpRequest({
     return true;
   }
   if (request.method === "GET" && worktreeManagementJobMatch) {
-    try {
-      sendJson(response, 200, { job: worktreeIntegrationJobService.get(
-        decodeURIComponent(worktreeManagementJobMatch[1])
-      ) });
-    } catch (error) {
-      sendJson(response, error.statusCode ?? unifiedErrorStatus(error), { error: error.message, code: error.code });
-    }
+    Promise.resolve()
+      .then(() => worktreeIntegrationJobService.get(decodeURIComponent(worktreeManagementJobMatch[1])))
+      .then(job => sendJson(response, 200, { job }))
+      .catch(error => sendJson(response, error.statusCode ?? unifiedErrorStatus(error), { error: error.message, code: error.code }));
     return true;
   }
   if (request.method === "POST" && worktreeManagementJobActionMatch) {

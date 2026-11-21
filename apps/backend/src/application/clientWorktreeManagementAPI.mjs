@@ -21,8 +21,8 @@ export class ClientWorktreeManagementAPI {
     this.emit = emit;
   }
 
-  repositories() {
-    return { repositories: this.worktrees.repositories() };
+  async repositories() {
+    return { repositories: await this.worktrees.repositories() };
   }
 
   async repository(repositoryId, { forceFresh = false } = {}) {
@@ -49,8 +49,8 @@ export class ClientWorktreeManagementAPI {
     return this.projects.readDevelopmentService(validId(repositoryId, "INVALID_REPOSITORY_ID"));
   }
 
-  job(jobId) {
-    return { job: this.worktrees.get(validId(jobId, "INVALID_JOB_ID")) };
+  async job(jobId) {
+    return { job: await this.worktrees.get(validId(jobId, "INVALID_JOB_ID")) };
   }
 
   async createPlan(repositoryId, input) {

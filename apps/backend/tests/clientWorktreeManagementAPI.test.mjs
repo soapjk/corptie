@@ -45,10 +45,10 @@ test("paired Worktree facade uses project services and a closed action allowlist
   const calls = [];
   const api = new ClientWorktreeManagementAPI({
     worktrees: {
-      repositories: () => [{ id: "repo:one" }],
+      repositories: async () => [{ id: "repo:one" }],
       repository: async (id, options) => ({ repository: { id }, options }),
       worktreeGitHubPushStatus: async (repositoryId, worktreeId) => ({ repositoryId, worktreeId }),
-      get: id => ({ id }),
+      get: async id => ({ id }),
       preflight: async (repositoryId, input) => ({ id: "job:one", repositoryId, input }),
       createCandidate: async (repositoryId, input) => ({ id: "candidate:one", repositoryId, input }),
       startCandidate: async (repositoryId, input) => ({ id: "job:started", repositoryId, input }),
@@ -68,7 +68,8 @@ test("paired Worktree facade uses project services and a closed action allowlist
     }
   });
 
-  assert.deepEqual(api.repositories(), { repositories: [{ id: "repo:one" }] });
+  assert.deepEqual(await api.repositories(), { repositories: [{ id: "repo:one" }] });
+  assert.equal((await api.job("job:one")).job.id, "job:one");
   assert.equal((await api.repository("repo:one", { forceFresh: true })).options.forceFresh, true);
   assert.equal((await api.createPlan("repo:one", { operationType: "merge" })).job.id, "job:one");
   assert.equal((await api.createCandidate("repo:one", {})).candidate.id, "candidate:one");
