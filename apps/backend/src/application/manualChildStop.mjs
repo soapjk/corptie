@@ -24,20 +24,21 @@ export function recordManualChildStop(store, sessionId, turnId, source) {
 
 export function manualChildHold(store, taskId) {
   if (!taskId) return null;
+  // Read operations through the relevant Sessions' indexes, including past bindings.
   return store.selectOne(`WITH child AS (SELECT id,parent_task_id FROM tasks WHERE id=? AND parent_task_id IS NOT NULL),
     stops AS (
       SELECT op.task_id AS operationId,json_extract(op.execution_evidence_json,'$.manualChildStop.occurredAt') AS stoppedAt
-      FROM child JOIN sessions s ON s.task_id=child.id JOIN agent_operations op ON op.session_id=s.id
+      FROM child CROSS JOIN sessions s ON s.task_id=child.id CROSS JOIN agent_operations op ON op.session_id=s.id
       WHERE json_extract(op.execution_evidence_json,'$.manualChildStop.actor')='user'
       UNION ALL
       SELECT op.task_id,json_extract(op.execution_evidence_json,'$.parentChildStop.occurredAt')
-      FROM child JOIN sessions s ON s.task_id=child.parent_task_id JOIN agent_operations op ON op.session_id=s.id
+      FROM child CROSS JOIN sessions s ON s.task_id=child.parent_task_id CROSS JOIN agent_operations op ON op.session_id=s.id
       WHERE EXISTS (SELECT 1 FROM json_each(json_extract(op.execution_evidence_json,'$.parentChildStop.taskIds')) target WHERE target.value=child.id)
     )
     SELECT operationId,stoppedAt FROM stops,child
     WHERE stoppedAt IS NOT NULL
       AND NOT EXISTS (
-        SELECT 1 FROM agent_operations resumed JOIN sessions target ON target.id=resumed.session_id
+        SELECT 1 FROM sessions target CROSS JOIN agent_operations resumed ON resumed.session_id=target.id
         WHERE target.task_id=child.id AND resumed.kind='user'
           AND resumed.status IN ('running','completed')
           AND json_extract(resumed.source_json,'$.type') IN ('desktop','remote-client','user','local_user','legacy-task-api')

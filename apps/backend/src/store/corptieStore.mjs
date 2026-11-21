@@ -189,13 +189,13 @@ export class CorptieStore {
     }
   }
 
-  reconcileInterruptedSessionExecutionAtStartup(timestamp = new Date().toISOString()) {
+  reconcileInterruptedSessionExecutionAtStartup(timestamp = new Date().toISOString(), retainedQueuedIds = []) {
     return reconcileInterruptedSessionExecutionAtStartup({
       selectOne: (...args) => this.selectOne(...args),
       runInTransaction: (...args) => this.runInTransaction(...args),
       db: this.db,
       scheduleSave: (...args) => this.scheduleSave(...args)
-    }, timestamp);
+    }, timestamp, retainedQueuedIds);
   }
 
   async resolveDataPath() {

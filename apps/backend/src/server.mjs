@@ -2945,7 +2945,6 @@ function startBackendRuntime() {
   sessionMailbox.importQueuedAutomations();
   executionChecklistService.retireLegacyContinuations();
   if (!developmentPreview) verificationBudgetService.recover();
-  sessionApplicationService.coordinationTurns.recover(registerRuntimeQueuedWork);
   coordinationRequestService.recover();
   checklistContinuationService.recover();
   void coordinationDecisionService.recoverLegacy().catch(error=>console.warn('[legacy-decisions]',error.code??error.message));
@@ -2981,6 +2980,7 @@ function startBackendRuntime() {
     onReady: gateway => { clientDeviceGateway = gateway; }
   });
   scheduleBackendStartupMaintenance({
+    coordinationTurns: sessionApplicationService.coordinationTurns, registerQueuedWork: registerRuntimeQueuedWork,
     store, taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
     knownActiveWorktrees, worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
     reconcileWorkChatsAtStartup, scheduledSessionTaskService, runtimeActivity,

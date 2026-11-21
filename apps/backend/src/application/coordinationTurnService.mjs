@@ -3,6 +3,7 @@ import { checklistStepCoverage } from "../domain/executionChecklistPolicy.mjs";
 import { randomUUID } from "node:crypto";
 import Ajv from "ajv";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
+import { RESTART_INTERRUPTION } from "../store/startupExecutionRepair.mjs";
 
 const text = { type: "string", maxLength: 16000 };
 export const COORDINATION_PLAN_SCHEMA = {
@@ -238,12 +239,38 @@ export class CoordinationTurnService {
       } });
     return result.task;
   }
+  isUnsentContinuation(operation) {
+    const { source, taskId } = operation;
+    const saved = source.coordinationContinuation;
+    if (source.type !== "mailbox_event" || saved?.version !== 1 || saved.phase !== "reading"
+      || !Number.isInteger(saved.segment) || saved.segment < 1 || taskId !== `${saved.rootTurnId}:continue:${saved.segment}`
+      || operation.startedAt || operation.targetTurnId || source.mailboxDispatchAttempted
+      || source.deleted || source.withdrawnMessage || operation.executionEvidence?.cancellation) return false;
+    return Boolean(this.store.selectOne(`SELECT 1 FROM session_mailbox_messages
+      WHERE operation_id=? AND message_id=? AND recipient_session_id=? AND source_type='system' AND source_id=?
+        AND disposition='pending' AND adopted_turn_id IS NULL AND json_extract(authorization_json,'$.purpose')='coordination_continuation'
+        AND json_extract(authorization_json,'$.ownerLogicalSessionId')=recipient_session_id
+        AND json_extract(authorization_json,'$.sourceId')=source_id`, [taskId, source.mailboxMessageId, saved.logicalSessionId, taskId]));
+  }
+  shadowReviewReference(operation, saved) {
+    const root = this.store.getSessionTurn(operation.sessionId, saved.rootBindingId, saved.rootTurnId);
+    const rootFailure = root?.failure_json && JSON.parse(root.failure_json);
+    if (!root || (root.execution_status === "cancelled" && rootFailure?.code !== "COORDINATION_READ_INTERRUPTED")) return null;
+    if (!this.dispatch.pendingShadowReview(saved.logicalSessionId, saved.originalSource?.mailboxMessageId,
+      { requirementChanged: rootFailure?.code === "SHADOW_REQUIREMENT_CHANGED" })) return null;
+    const reference = this.resolveReference(saved.logicalSessionId);
+    const task = this.taskFor(reference);
+    if (reference.sessionId !== operation.sessionId || reference.bindingId !== saved.rootBindingId
+      || task?.id !== saved.taskId || task.work_id !== saved.workId) return null;
+    return reference;
+  }
   *recoverableShadowReviews(mainId = null) {
-    // Only a still-current mailbox result can receive another review.
-    const rows = this.store.selectAll(`SELECT op.task_id, t.binding_id, t.failure_json
-      FROM coordination_shadow_sessions sh JOIN logical_sessions l ON l.logical_session_id=sh.shadow_session_id
-      JOIN agent_operations op ON op.session_id=l.legacy_session_id AND op.status='failed'
-      JOIN session_turns t ON t.session_id=op.session_id AND t.turn_id=op.target_turn_id
+    // Recover a still-current review through its original mailbox receipt.
+    const rows = this.store.selectAll(`SELECT op.task_id, t.failure_json
+      FROM coordination_shadow_sessions sh CROSS JOIN logical_sessions l ON l.logical_session_id=sh.shadow_session_id
+      CROSS JOIN agent_operations op ON op.session_id=l.legacy_session_id AND op.status='failed'
+      CROSS JOIN session_turns t ON t.session_id=op.session_id AND t.turn_id=op.target_turn_id
+        AND t.binding_id=json_extract(op.source_json,'$.coordinationContinuation.rootBindingId')
       WHERE sh.state='ready' ${mainId ? "AND sh.main_session_id=?" : ""}
         AND t.execution_status='failed' AND json_extract(t.failure_json,'$.code') IN ('COORDINATION_MODEL_TIMEOUT','COORDINATION_TOTAL_TIMEOUT','SHADOW_REQUIREMENT_CHANGED')
         AND json_extract(op.source_json,'$.coordinationContinuation.originalSource.coordinationPurpose') IN ('shadow_report','shadow_delivery_blocked')
@@ -263,19 +290,39 @@ export class CoordinationTurnService {
       if (revised) {
         if (saved.segment !== 0 || saved.phase !== "failed") continue;
       } else if (saved.phase !== "review_timeout" && !legacy) continue;
-      if (!this.dispatch.pendingShadowReview(saved.logicalSessionId, saved.originalSource.mailboxMessageId, { requirementChanged: revised })) continue;
-      const reference = this.resolveReference(saved.logicalSessionId);
-      const task = this.taskFor(reference);
-      if (reference.sessionId !== operation.sessionId || reference.bindingId !== row.binding_id || reference.bindingId !== saved.rootBindingId
-        || task?.id !== saved.taskId || task.work_id !== saved.workId
-        || !this.store.getSessionTurn(reference.sessionId, saved.rootBindingId, saved.rootTurnId)) continue;
+      const reference = this.shadowReviewReference(operation, saved);
+      if (!reference) continue;
       yield { reference, saved:revised ? {...saved, readResults:[], pendingQueries:[], successfulReads:0} : saved, code:failure.code };
+    }
+    // Older startup sweeps failed even untouched system mail. The root may
+    // already be completed because it successfully handed off to this segment.
+    const interrupted = this.store.selectAll(`SELECT op.task_id
+      FROM coordination_shadow_sessions sh CROSS JOIN logical_sessions l ON l.logical_session_id=sh.shadow_session_id
+      CROSS JOIN agent_operations op ON op.session_id=l.legacy_session_id AND op.status='failed'
+      WHERE sh.state='ready' ${mainId ? "AND sh.main_session_id=?" : ""}
+        AND op.started_at IS NULL AND op.target_turn_id IS NULL
+        AND json_extract(op.source_json,'$.coordinationContinuation.originalSource.coordinationPurpose') IN ('shadow_report','shadow_delivery_blocked')
+        AND NOT EXISTS (SELECT 1 FROM agent_operations next
+          WHERE next.task_id=json_extract(op.source_json,'$.coordinationContinuation.rootTurnId') || ':continue:' ||
+            (json_extract(op.source_json,'$.coordinationContinuation.segment')+1))`, mainId ? [mainId] : []);
+    for (const row of interrupted) {
+      const operation = this.store.getAgentTask(row.task_id);
+      if (!operation.lastError?.endsWith(RESTART_INTERRUPTION) || !this.isUnsentContinuation(operation)) continue;
+      const saved = operation.source.coordinationContinuation;
+      const reference = this.shadowReviewReference(operation, saved);
+      if (reference) yield { reference, saved, operation, code: "PROCESS_RESTART_INTERRUPTED" };
     }
   }
   recoverPendingShadowReviews(register, mainId = null) {
     let count = 0;
-    for (const {reference, saved} of this.recoverableShadowReviews(mainId)) {
-      const next = this.queueContinuation(reference, saved);
+    for (const {reference, saved, operation} of this.recoverableShadowReviews(mainId)) {
+      let next;
+      if (operation) {
+        const { dispatchBlock, ...source } = operation.source;
+        next = this.store.updateAgentTask(operation.taskId, { status: "queued", source, lastError: null });
+      } else {
+        next = this.queueContinuation(reference, saved);
+      }
       register(next.sessionId, next.taskId);
       count++;
     }
@@ -294,7 +341,14 @@ export class CoordinationTurnService {
         this.store.updateAgentTask(operation.taskId, { status: "cancelled", lastError: "COORDINATION_CONTINUATION_RETIRED" });
         continue;
       }
-      if (operation.status === "queued") { register(operation.sessionId, operation.taskId); continue; }
+      if (operation.status === "queued") {
+        if (!this.isUnsentContinuation(operation)) continue;
+        const saved = resume.checkpoint;
+        if (["shadow_report", "shadow_delivery_blocked"].includes(saved.originalSource?.coordinationPurpose)
+          && !this.shadowReviewReference(operation, saved)) continue;
+        register(operation.sessionId, operation.taskId);
+        continue;
+      }
       // Only host-mediated reads can be replayed after interruption. Once
       // admission began, the original dispatch receipts remain authoritative.
       if (resume.checkpoint.phase !== "reading") continue;
@@ -313,8 +367,13 @@ export class CoordinationTurnService {
           external: { ...session.external, activeTurnId: null, lastSettledTurnId: operation.targetTurnId }
         });
         this.store.updateAgentTask(operation.taskId, { status: "cancelled", lastError: "COORDINATION_READ_INTERRUPTED" });
-        this.store.db.run("UPDATE session_mailbox_messages SET disposition='adopted',read_at=?,updated_at=? WHERE operation_id=?",
-          [new Date().toISOString(), new Date().toISOString(), operation.taskId]);
+        const original = resume.checkpoint.originalSource;
+        // The successor still needs the original child-result receipt to be pending.
+        if (operation.source.mailboxMessageId !== original?.mailboxMessageId
+          || !["shadow_report", "shadow_delivery_blocked"].includes(original?.coordinationPurpose)) {
+          this.store.db.run("UPDATE session_mailbox_messages SET disposition='adopted',read_at=?,updated_at=? WHERE operation_id=?",
+            [new Date().toISOString(), new Date().toISOString(), operation.taskId]);
+        }
       });
       register(next.sessionId, next.taskId);
     }

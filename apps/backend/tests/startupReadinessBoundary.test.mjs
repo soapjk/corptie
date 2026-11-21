@@ -163,11 +163,11 @@ test("startup settles durable nonterminal work before runtime queue draining", a
   const listenIndex = source.indexOf('server.listen(port, "127.0.0.1"');
   const scheduleIndex = source.indexOf("scheduleBackendStartupMaintenance({", listenIndex);
   const startup = await readFile(new URL("../src/application/backendStartupMaintenance.mjs", import.meta.url), "utf8");
-  const reconcileIndex = startup.indexOf("store.reconcileInterruptedSessionExecutionAtStartup()");
+  const reconcileIndex = startup.indexOf("const reconciled = reconcileStartupQueue(");
   const providerMaintenanceIndex = startup.indexOf("trackStartupMaintenance(runProviderStartupMaintenance");
   const firstQueueTickIndex = startup.indexOf("tickAgentWorkQueue().catch");
   const queueSource = await readFile(new URL("../src/runtime/runtimeAgentWorkQueue.mjs", import.meta.url), "utf8");
-  const tickDefinitionIndex = queueSource.indexOf("async function tickAgentWorkQueue()");
+  const tickDefinitionIndex = queueSource.indexOf("async function tickAgentWorkQueue(");
   assert.ok(tickDefinitionIndex >= 0);
   assert.match(source, /createRuntimeAgentWorkQueue\(\{/);
   const tickDefinition = queueSource.slice(tickDefinitionIndex);

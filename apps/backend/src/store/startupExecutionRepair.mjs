@@ -2,10 +2,14 @@ import { parseJson } from "./storedJson.mjs";
 
 export const RESTART_INTERRUPTION = "Execution interrupted by application restart; the message was not resent.";
 
-export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, runInTransaction, db, scheduleSave }, timestamp = new Date().toISOString()) {
+export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, runInTransaction, db, scheduleSave }, timestamp = new Date().toISOString(), retainedQueuedIds = []) {
+  const interruptedOperations = retainedQueuedIds.length
+    ? "status IN ('queued','running') AND (status='running' OR task_id NOT IN (SELECT value FROM json_each(?)))"
+    : "status IN ('queued','running')";
+  const retainedArgs = retainedQueuedIds.length ? [JSON.stringify(retainedQueuedIds)] : [];
   const counts = {
     tasks: Number(selectOne(
-      "SELECT COUNT(*) AS count FROM agent_operations WHERE status IN ('queued','running')"
+      `SELECT COUNT(*) AS count FROM agent_operations WHERE ${interruptedOperations}`, retainedArgs
     )?.count ?? 0),
     deliveries: Number(selectOne(
       `SELECT COUNT(*) AS count FROM message_deliveries
@@ -31,8 +35,8 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, runIn
        SET status='failed', completed_at=COALESCE(completed_at, ?),
            last_error=CASE WHEN last_error IS NULL THEN ? ELSE last_error || '; ' || ? END,
            source_json=CASE WHEN json_type(source_json,'$.dispatchBlock')='object' THEN json_set(source_json,'$.dispatchBlock.kind','settled') ELSE source_json END, updated_at=?
-       WHERE status IN ('queued','running')`,
-      [timestamp, interruption, interruption, timestamp]
+       WHERE ${interruptedOperations}`,
+      [timestamp, interruption, interruption, timestamp, ...retainedArgs]
     );
     db.run(
       `UPDATE message_deliveries
