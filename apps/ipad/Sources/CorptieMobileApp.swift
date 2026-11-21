@@ -1737,7 +1737,7 @@ private struct PadProcessCard: View {
     }
 
     private func processCard(summary: String, liveSummary: ((Date) -> String)? = nil) -> some View {
-        PadProcessCardLayout(expanded: expanded, laneWidth: laneWidth) {
+        ProcessCardLayout(expanded: expanded, laneWidth: laneWidth) {
             ProcessCard(summary: summary, liveSummary: liveSummary,
                         secondary: presentation.currentStepTitle,
                         symbol: state.symbolName, tint: tint, expanded: expanded,
@@ -1776,28 +1776,6 @@ private struct PadProcessCard: View {
         }
     }
 }
-
-/// Measures only this card, using its actual scaled fonts and current summary.
-/// No preference round-trip, extra timer, or timeline-wide state invalidation.
-private struct PadProcessCardLayout: Layout {
-    let expanded: Bool
-    let laneWidth: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let card = subviews.first else { return .zero }
-        let available = laneWidth > 0 ? laneWidth : (proposal.width ?? MessageBubbleWidthPolicy.maximumWidth)
-        let natural = expanded ? 0 : card.sizeThatFits(.unspecified).width
-        let width = MessageBubbleWidthPolicy.processCardLayoutWidth(
-            naturalWidth: natural, expanded: expanded, laneWidth: available)
-        return CGSize(width: width, height: card.sizeThatFits(.init(width: width, height: proposal.height)).height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
-            proposal: .init(width: bounds.width, height: bounds.height))
-    }
-}
-
 
 private struct PadExecutionStepCard: View {
     let step: ConversationExecutionStep

@@ -314,6 +314,11 @@ final class NativeTimelineLayoutCache {
     func cardWidth(for row: AppKitChatTimelineRow, columnWidth: CGFloat, skin: ConversationSkin,
                    typography: ConversationTypography, metrics: ChatBubbleWidthPolicy.NaturalWidthMetrics?) -> CGFloat {
         let width = columnWidth - ReplyLeadingLayout.additionalCardInset(for: row, skin: skin)
+        // The live title can grow without another row projection. Give its intrinsic
+        // layout an explicit lane even when AppKit asks for an unconstrained row height.
+        if row.processState == .running, !row.isExpanded, MacSharedMessageTextCard.supportsProcess(row) {
+            return min(MessageBubbleWidthPolicy.maximumWidth, max(0, width - ReplyLeadingLayout.processLeadingAdjustment))
+        }
         if row.withdrawnMessageID != nil {
             return min(164, max(120, width - 8))
         } else if let plan = row.executionPlan, plan.taskId != nil {

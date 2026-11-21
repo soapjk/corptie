@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 
 /// Independent hosts joined by system edge constraints. Only the flexible
@@ -49,28 +50,43 @@ struct ConversationRegionStack<Content: View, Accessory: View>: NSViewRepresenta
     var floatingClearanceDidLayout: ((CGFloat) -> Void)? { get set }
 }
 
-/// AppKit asks for an ideal height with an unspecified SwiftUI proposal. Bind
-/// that measurement to the same native width used to place the accessory.
-/// Only the frame wrapper changes on resize; the content and editor stay put.
+@MainActor @Observable
+final class ConversationAccessoryWidth {
+    var value: CGFloat?
+    @ObservationIgnored fileprivate(set) var rootGeneration = 0
+}
+
+/// AppKit measures an intrinsic height with an unspecified width proposal.
+/// Only this layout modifier observes the placement width used for that measurement.
+private struct ConversationAccessoryWidthFrame: ViewModifier {
+    let proposal: ConversationAccessoryWidth?
+
+    func body(content: Content) -> some View {
+        content.frame(width: proposal?.value, alignment: .topLeading)
+    }
+}
+
 struct ConversationWidthBoundRoot<Content: View>: View {
     var content: Content
-    var width: CGFloat?
-    var body: some View { content.frame(width: width, alignment: .topLeading) }
+    let proposal: ConversationAccessoryWidth?
+    init(content: Content, proposal: ConversationAccessoryWidth?) {
+        self.content = content
+        self.proposal = proposal
+        proposal?.rootGeneration += 1
+    }
+    var body: some View { content.modifier(ConversationAccessoryWidthFrame(proposal: proposal)) }
 }
 
 final class ConversationWidthBoundHost<Content: View>: NSHostingView<ConversationWidthBoundRoot<Content>> {
-    private let measuresIntrinsicHeight: Bool
     var contentRoot: Content {
         get { rootView.content }
-        set { rootView = .init(content: newValue, width: rootView.width) }
+        set { rootView = .init(content: newValue, proposal: rootView.proposal) }
     }
 
     init(content: Content, measuresIntrinsicHeight: Bool) {
-        self.measuresIntrinsicHeight = measuresIntrinsicHeight
-        super.init(rootView: .init(content: content, width: nil))
+        super.init(rootView: .init(content: content, proposal: measuresIntrinsicHeight ? .init() : nil))
     }
     required init(rootView: ConversationWidthBoundRoot<Content>) {
-        measuresIntrinsicHeight = true
         super.init(rootView: rootView)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -80,10 +96,11 @@ final class ConversationWidthBoundHost<Content: View>: NSHostingView<Conversatio
         // Fixed-height headers already receive their placement width from
         // AppKit. Only an intrinsic-height accessory needs a width proposal
         // for the separate ideal-height measurement.
-        guard measuresIntrinsicHeight, newSize.width.isFinite else { return }
+        guard let proposal = rootView.proposal, newSize.width.isFinite else { return }
         let width = max(0, newSize.width)
-        guard rootView.width != width else { return }
-        rootView = .init(content: rootView.content, width: width)
+        guard proposal.value != width else { return }
+        proposal.value = width
+        invalidateIntrinsicContentSize()
     }
 }
 

@@ -67,6 +67,8 @@ struct MainWindowResizeLayoutTests {
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac")
         let runtime = try String(contentsOf: root.appendingPathComponent("Application/MainWindowRuntime.swift"), encoding: .utf8)
+        #expect(!runtime.contains("objc_getClassList"), "Dragging after new views load must never enumerate process-wide classes")
+        #expect(runtime.contains("NSWindow.willStartLiveResizeNotification"))
         #expect(runtime.contains("autorecalculatesKeyViewLoop = false"))
         #expect(runtime.contains("override func recalculateKeyViewLoop()"))
         #expect(runtime.contains("guard !inLiveResize else { return }"))

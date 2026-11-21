@@ -134,15 +134,9 @@ final class MainWindowPresentationState: ObservableObject {
 ///   and hosting IMPs 21 times, so patching only NSView misses ~95% of the
 ///   walk. A 90s interaction sample recorded 404 base / 205 hosting entries.
 ///
-/// The gate patches the base Method and every loaded hosting class Method,
-/// then patches newly minted hosting classes on first use. Inside a
-/// `MainWindow` it drops every walk except inside a short rebuild window
-/// opened by an explicit `recalculateKeyViewLoop()` (gesture end, activation,
-/// Tab). The idle SwiftUI preference flood therefore costs one ObjectIdentifier
-/// lookup and one lock, not an O(views) Tab-chain walk every 100ms. Class-name
-/// checks are cached per Class, so the hot path never re-runs `class_getName`
-/// or substring matching. Other windows and off-main-thread calls keep the
-/// original IMP.
+/// Discover hosting overrides on the window's mounted view classes. SwiftUI may
+/// introduce a new specialization when another page opens. Refresh at gesture
+/// and focus boundaries, and discover inherited overrides on first use.
 private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
     static let shared = FocusBridgeKeyViewLoopGate()
 
@@ -167,40 +161,7 @@ private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
     // Only those hosting classes need another method lookup on a later walk.
     private enum Discovery { case settled, inheritedHostingMethod(Method?) }
     @MainActor private var discoveryByClass: [ObjectIdentifier: Discovery] = [:]
-    /// objc_getClassList grows monotonically as SwiftUI realizes generic
-    /// hosting classes. Skip the full sweep when the class count is unchanged;
-    /// newly gained overrides on an existing class are still picked up by
-    /// `discoverIfNeeded` on the next walk.
-    @MainActor private var lastScannedClassCount = 0
-
-    private var seen = 0
-    private var seenBase = 0
-    private var seenHosting = 0
-    private var suppressed = 0
-
-    private static let logger = Logger(subsystem: "com.corptie.mac", category: "key-view-loop")
-    private static let traceQueue = DispatchQueue(label: "com.corptie.key-view-loop.trace", qos: .utility)
-    private let diagnostics = DispatchSource.makeUserDataAddSource(queue: FocusBridgeKeyViewLoopGate.traceQueue)
-    private let discoveryRequests = DispatchSource.makeUserDataAddSource(queue: .main)
-
-    private init() {
-        diagnostics.setEventHandler { [weak self] in self?.writeCounters() }
-        discoveryRequests.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.patchLoadedHostingClasses() }
-        }
-        diagnostics.resume()
-        discoveryRequests.resume()
-    }
-
-    /// unified logging is not readable from an agent session on this machine,
-    /// so mirror the counters into a plain file that can be inspected without
-    /// elevated privileges. Writes run on the serial diagnostic queue.
-    private static let tracePath: String = {
-        let directory = NSHomeDirectory() + "/Library/Logs/Corptie"
-        try? FileManager.default.createDirectory(atPath: directory,
-                                                  withIntermediateDirectories: true)
-        return directory + "/kvl-gate.log"
-    }()
+    private init() {}
 
     // MARK: - Gesture window
 
@@ -247,32 +208,22 @@ private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
         installedMethods.insert(base)
         lock.unlock()
 
-        install(original: method_getImplementation(base), on: base, isHosting: false)
-        patchLoadedHostingClasses()
-
-        lock.lock()
-        let count = installedMethods.count
-        lock.unlock()
-        Self.logger.notice("kvl installed patchedMethods=\(count)")
-        Self.traceQueue.async { self.trace("installed patchedMethods=\(count)") }
+        install(original: method_getImplementation(base), on: base)
     }
 
-    @MainActor private func patchLoadedHostingClasses() {
-        let estimated = Int(objc_getClassList(nil, 0))
-        guard estimated > lastScannedClassCount else { return }
-        let buffer = UnsafeMutablePointer<AnyClass>.allocate(capacity: estimated)
-        buffer.initialize(repeating: NSObject.self, count: estimated)
-        let list = AutoreleasingUnsafeMutablePointer<AnyClass>(buffer)
-        let actual = Int(objc_getClassList(list, Int32(estimated)))
-        // The runtime returns the total class count even if the buffer filled.
-        // In that case it supplied an arbitrary subset. Retry on the main queue.
-        lastScannedClassCount = min(actual, estimated)
-        for i in 0..<lastScannedClassCount {
-            discoverIfNeeded(buffer[i])
+    @MainActor func discoverHostingViews(in window: NSWindow) {
+        guard isInstalled, let content = window.contentView else { return }
+        var views = [content.superview ?? content]
+        var classes = Set<ObjectIdentifier>()
+        while let view = views.popLast() {
+            var cls: AnyClass? = object_getClass(view)
+            while let current = cls, current !== NSView.self,
+                  classes.insert(ObjectIdentifier(current)).inserted {
+                discoverIfNeeded(current)
+                cls = class_getSuperclass(current)
+            }
+            views.append(contentsOf: view.subviews)
         }
-        buffer.deinitialize(count: estimated)
-        buffer.deallocate()
-        if actual > estimated { discoveryRequests.add(data: 1) }
     }
 
     /// New generic hosting classes (and KVO-derived subclasses) appear after
@@ -312,15 +263,14 @@ private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
         lock.unlock()
         guard method != base, !alreadyInstalled else { return }
 
-        install(original: method_getImplementation(method), on: method, isHosting: true)
+        install(original: method_getImplementation(method), on: method)
     }
 
-    private func install(original: IMP, on method: Method, isHosting: Bool) {
+    private func install(original: IMP, on method: Method) {
         let selector = self.selector
         let originalFn = unsafeBitCast(original, to: RecursiveIMP.self)
         let block: @convention(block) (AnyObject) -> UnsafeMutableRawPointer? = { object in
             let gate = FocusBridgeKeyViewLoopGate.shared
-            gate.noteSeen(isHosting: isHosting)
             guard Thread.isMainThread else { return originalFn(object, selector) }
 
             let target = Target(object)
@@ -337,54 +287,11 @@ private final class FocusBridgeKeyViewLoopGate: @unchecked Sendable {
             guard shouldSuppress else {
                 return originalFn(object, selector)
             }
-            gate.noteSuppressed()
             // The walk is dropped for this frame. Returning a valid object
             // keeps the `@16@0:8` contract intact for any caller that reads it.
             return Unmanaged.passUnretained(object).toOpaque()
         }
         method_setImplementation(method, imp_implementationWithBlock(block))
-    }
-
-    // MARK: - Observability
-
-    private func trace(_ message: String) {
-        let line = "\(Date().timeIntervalSince1970) pid=\(ProcessInfo.processInfo.processIdentifier) \(message)\n"
-        guard let data = line.data(using: .utf8) else { return }
-        if let handle = FileHandle(forWritingAtPath: Self.tracePath) {
-            handle.seekToEndOfFile()
-            try? handle.write(contentsOf: data)
-            try? handle.close()
-        } else {
-            try? data.write(to: URL(fileURLWithPath: Self.tracePath))
-        }
-    }
-
-    private func noteSeen(isHosting: Bool) {
-        lock.lock()
-        seen += 1
-        if isHosting { seenHosting += 1 } else { seenBase += 1 }
-        let shouldLog = seen % 2_000 == 0
-        lock.unlock()
-        if shouldLog {
-            // Merge requests when a walk crosses several reporting intervals.
-            diagnostics.add(data: 1)
-            discoveryRequests.add(data: 1)
-        }
-    }
-
-    private func writeCounters() {
-        lock.lock()
-        let snapshot = (seen, seenBase, seenHosting, suppressed, installedMethods.count)
-        lock.unlock()
-        Self.logger.notice(
-            "kvl entries=\(snapshot.0) base=\(snapshot.1) hosting=\(snapshot.2) suppressed=\(snapshot.3) patchedMethods=\(snapshot.4)")
-        trace("entries=\(snapshot.0) base=\(snapshot.1) hosting=\(snapshot.2) suppressed=\(snapshot.3) patchedMethods=\(snapshot.4)")
-    }
-
-    private func noteSuppressed() {
-        lock.lock()
-        suppressed += 1
-        lock.unlock()
     }
 }
 
@@ -410,6 +317,7 @@ class MainWindow: NSWindow {
     /// this window supplies the gesture state and the explicit rebuild
     /// moments (resize end, activation, Tab) that are the only times a
     /// Tab-chain walk is worth its O(views) cost.
+    private var keyViewLoopResizeStartObserver: NSObjectProtocol?
     private var keyViewLoopResizeObserver: NSObjectProtocol?
     private var keyViewLoopMoveObserver: NSObjectProtocol?
     private var keyViewLoopActivationObserver: NSObjectProtocol?
@@ -443,6 +351,13 @@ class MainWindow: NSWindow {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.recalculateKeyViewLoop() }
         }
+        keyViewLoopResizeStartObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willStartLiveResizeNotification, object: self, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                if let self { FocusBridgeKeyViewLoopGate.shared.discoverHostingViews(in: self) }
+            }
+        }
         keyViewLoopResizeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didEndLiveResizeNotification,
             object: self,
@@ -458,6 +373,9 @@ class MainWindow: NSWindow {
     }
 
     isolated deinit {
+        if let keyViewLoopResizeStartObserver {
+            NotificationCenter.default.removeObserver(keyViewLoopResizeStartObserver)
+        }
         if let keyViewLoopResizeObserver {
             NotificationCenter.default.removeObserver(keyViewLoopResizeObserver)
         }
@@ -471,6 +389,7 @@ class MainWindow: NSWindow {
 
     override func recalculateKeyViewLoop() {
         guard !inLiveResize else { return }
+        FocusBridgeKeyViewLoopGate.shared.discoverHostingViews(in: self)
         FocusBridgeKeyViewLoopGate.shared.clearSuppression()
         super.recalculateKeyViewLoop()
     }

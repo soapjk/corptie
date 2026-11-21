@@ -25,7 +25,7 @@ struct PadTimelineProjectionTests {
             .appendingPathComponent("Sources/CorptieMobileApp.swift")
         let contents = try String(contentsOf: source, encoding: .utf8)
         let start = try #require(contents.range(of: "private struct PadProcessCard: View"))
-        let end = try #require(contents.range(of: "private struct PadProcessCardLayout"))
+        let end = try #require(contents.range(of: "private struct PadExecutionStepCard"))
         let card = contents[start.lowerBound..<end.lowerBound]
         #expect(card.contains("@Environment(\\.locale) private var locale"))
         #expect(card.contains("locale.identifier"))

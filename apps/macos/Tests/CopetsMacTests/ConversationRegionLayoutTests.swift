@@ -108,7 +108,7 @@ import XCTest
         }
         let region = try XCTUnwrap(find(host))
         XCTAssertEqual(region.accessory.frame.height, 0, accuracy: 0.5)
-        XCTAssertNil(region.accessory.rootView.width)
+        XCTAssertNil(region.accessory.rootView.proposal)
     }
     func testHeaderKeepsTopEdgeAcrossContainerResize() {
         let view = ConversationRegionContainer(content: Color.clear, accessory: Text("Title"), atTop: true, height: 64)
@@ -118,7 +118,7 @@ import XCTest
             XCTAssertEqual(view.accessory.frame.maxY, view.bounds.maxY, accuracy: 0.5)
             XCTAssertEqual(view.accessory.frame.height, 64, accuracy: 0.5)
             XCTAssertEqual(view.accessory.frame.width, size.width, accuracy: 0.5)
-            XCTAssertNil(view.accessory.rootView.width, "Fixed-height headers must resize without replacing the SwiftUI root")
+            XCTAssertNil(view.accessory.rootView.proposal, "A fixed-height header needs no intrinsic width proposal")
             XCTAssertEqual(view.content.frame.maxY, view.accessory.frame.minY, accuracy: 0.5)
         }
     }
@@ -161,8 +161,12 @@ import XCTest
             return view.subviews.lazy.compactMap { find(id, in: $0) }.first
         }
         var editor: NSView?
+        let mountedProposal = try XCTUnwrap(view.accessory.rootView.proposal)
+        var rootGeneration = mountedProposal.rootGeneration
         for editorHeight: CGFloat in [44, 96] {
             view.applyRoots(content: Color.clear, accessory: ResponsiveToolbarFixture(editorHeight: editorHeight), overlap: 0)
+            rootGeneration += 1
+            XCTAssertEqual(mountedProposal.rootGeneration, rootGeneration)
             for width: CGFloat in [1233, 340, 1233] {
                 window.setContentSize(.init(width: width, height: 700)); view.layoutSubtreeIfNeeded()
                 let current = try XCTUnwrap(find("responsive-editor", in: view))
@@ -171,7 +175,8 @@ import XCTest
                 let topGap = view.accessory.isFlipped ? frame.minY : view.accessory.bounds.maxY - frame.maxY
                 XCTAssertEqual(topGap, 10, accuracy: 0.5)
                 XCTAssertEqual(view.accessory.frame.height, editorHeight + (width == 1233 ? 60 : 98), accuracy: 0.5)
-                XCTAssertEqual(view.accessory.rootView.width ?? -1, width, accuracy: 0.5)
+                XCTAssertEqual(mountedProposal.value ?? -1, width, accuracy: 0.5)
+                XCTAssertEqual(mountedProposal.rootGeneration, rootGeneration)
                 XCTAssertEqual(view.content.frame.minY, view.accessory.frame.maxY, accuracy: 0.5)
                 XCTAssertEqual(view.accessory.frame.minY, 0, accuracy: 0.5)
                 print("WIDTH_BOUND window=\(width) editorHeight=\(editorHeight) accessory=\(view.accessory.frame) editorLocal=\(frame) topGap=\(topGap)")
@@ -180,7 +185,8 @@ import XCTest
     }
     func testAccessoryWidthBindingSettlesAfterFirstProposalAndHiddenResize() async throws {
         let view = ConversationRegionContainer(content: Color.clear, accessory: ResponsiveToolbarFixture(), atTop: false, height: nil)
-        XCTAssertNil(view.accessory.rootView.width, "Before native constraints there is no invented viewport width")
+        let mountedProposal = try XCTUnwrap(view.accessory.rootView.proposal)
+        XCTAssertNil(mountedProposal.value, "Before native constraints there is no invented viewport width")
         XCTAssertTrue(view.accessory.intrinsicContentSize.height.isFinite)
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1233, height: 700),
             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -209,7 +215,7 @@ import XCTest
             XCTAssertFalse(view.needsLayout)
             XCTAssertFalse(view.accessory.needsLayout)
             XCTAssertFalse(view.needsUpdateConstraints)
-            XCTAssertEqual(view.accessory.rootView.width ?? -1, width, accuracy: 0.5)
+            XCTAssertEqual(mountedProposal.value ?? -1, width, accuracy: 0.5)
             XCTAssertEqual(view.accessory.frame.height, width == 1233 ? 104 : 142, accuracy: 0.5)
             XCTAssertEqual(view.rootCommitCount, commits)
             XCTAssertTrue(editor(in: view) === original)

@@ -4,6 +4,55 @@ import Combine
 
 @MainActor
 final class SessionTimelineRepositoryTests: XCTestCase {
+    func testStreamingDetailsPublishLoadingCompletionOnlyForARealTransition() {
+        let store = AppStateStore()
+        let client = BackendClient(appState: store)
+        let firstID = UUID().uuidString
+        let secondID = UUID().uuidString
+        let repository = SessionTimelineRepository.shared
+        for id in [firstID, secondID] {
+            store.acceptCreatedSession(TaskSession(
+                id: id, title: id, agent: "Fixture", roleId: nil, status: .running,
+                progress: 0, summary: "", suggestedOptions: nil, suggestedPrompt: nil,
+                activityStatus: nil, updatedAt: "2026-08-19T00:00:00Z", accent: .cyan,
+                archived: false, pinned: false, sortOrder: nil, capabilities: nil, external: nil))
+        }
+        defer {
+            repository.remove(firstID)
+            repository.remove(secondID)
+        }
+        var transitions: [Bool] = []
+        let observer = client.$isLoadingDetail.dropFirst().sink { transitions.append($0) }
+        defer { observer.cancel() }
+
+        let fixture = ChatPerformanceFixture.make(configuration: .init(
+            turnCount: 1, rawItemCount: 3, longMessageCharacters: 8))
+        client.sessionSelectionController.select(firstID)
+        client.isLoadingDetail = true
+        client.storeCachedDetail(fixture.detail, for: firstID, timelineRevision: 1)
+        XCTAssertEqual(transitions, [true, false])
+
+        var streaming = fixture.detail
+        for step in 1...20 {
+            streaming = ChatPerformanceFixture.appendingStreamStep(step, to: streaming, finalStep: 20)
+            client.storeCachedDetail(streaming, for: firstID, timelineRevision: step + 1)
+        }
+        XCTAssertEqual(repository.detail(for: firstID)?.items.last?.text, streaming.items.last?.text)
+        XCTAssertEqual(repository.timelineRevision(for: firstID), 21)
+        XCTAssertEqual(transitions, [true, false])
+
+        client.sessionSelectionController.select(secondID)
+        client.isLoadingDetail = true
+        client.storeCachedDetail(streaming, for: firstID, timelineRevision: 22)
+        client.viewingHistoricalThreadId = "history"
+        client.storeCachedDetail(fixture.detail, for: secondID, timelineRevision: 1)
+        XCTAssertEqual(transitions, [true, false, true])
+
+        client.viewingHistoricalThreadId = nil
+        client.storeCachedDetail(fixture.detail, for: secondID, timelineRevision: 2)
+        XCTAssertEqual(transitions, [true, false, true, false])
+    }
+
     func testAuthoritativeCursorAdvancesWithoutRebuildingUnchangedRows() {
         let state = SessionTimelineState(sessionID: "session")
         var snapshot = detail(id: "provider")

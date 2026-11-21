@@ -961,9 +961,14 @@ import CorptieConversation
         let native = try XCTUnwrap(region(host))
         native.liveResizeOverride = true
         let commits = native.rootCommitCount
+        let mountedProposal = try XCTUnwrap(native.accessory.rootView.proposal)
+        let rootGeneration = mountedProposal.rootGeneration
         for width: CGFloat in [1000, 740, 560, 340, 560, 740, 1000, 1233] {
             window.setContentSize(.init(width: width, height: 700))
             host.layoutSubtreeIfNeeded(); await settle(); host.layoutSubtreeIfNeeded()
+            XCTAssertTrue(native.accessory.rootView.proposal === mountedProposal)
+            XCTAssertEqual(mountedProposal.value ?? -1, native.accessory.bounds.width, accuracy: 0.5)
+            XCTAssertEqual(mountedProposal.rootGeneration, rootGeneration)
             XCTAssertTrue(findEditor(host) === editor)
             XCTAssertTrue(window.firstResponder === editor)
             XCTAssertEqual(editor.string, text); XCTAssertEqual(editor.selectedRange(), selection)

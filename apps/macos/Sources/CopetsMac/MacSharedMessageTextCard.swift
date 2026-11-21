@@ -662,6 +662,14 @@ private struct MacProcessCardRegion: View {
     var hasVirtualChildren = false
 
     var body: some View {
+        if !expanded && state == .running {
+            ProcessCardLayout(expanded: false, laneWidth: cardWidth) { card }
+        } else {
+            card.frame(width: cardWidth, alignment: .topLeading)
+        }
+    }
+
+    private var card: some View {
         ProcessCard(summary: summary, summaryOverride: summaryOverride, secondary: secondary,
                     symbol: state.symbolName,
                     tint: Color(nsColor: state.color), expanded: expanded,
@@ -694,7 +702,6 @@ private struct MacProcessCardRegion: View {
                 }
             }
         }
-        .frame(width: cardWidth, height: nil, alignment: .topLeading)
     }
 }
 

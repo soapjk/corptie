@@ -16,7 +16,7 @@ extension Notification.Name {
 final class BackendClient: ObservableObject {
     static let shared = BackendClient()
 
-    let appState = AppStateStore.shared
+    let appState: AppStateStore
     let detailBusinessRepository = ClientDetailBusinessRepository()
     let detailBusinessOwnerID = UUID().uuidString
     private let timelineDeltaProcessor = SessionTimelineDeltaProcessor()
@@ -518,7 +518,8 @@ final class BackendClient: ObservableObject {
     private var residentSelectedSessionID: String?
     private(set) var residentCachePruneCount = 0
 
-    init() {
+    init(appState: AppStateStore = .shared) {
+        self.appState = appState
         // Only Session commits can change this projection. Subscribing to
         // `$state` used to re-walk and deep-compare the entire active Session
         // array on every entity update — including unrelated Task/Agent frames
@@ -929,7 +930,7 @@ final class BackendClient: ObservableObject {
             timelineRevision: timelineRevision
         )
         collaborationConfirmationController.updatePendingConfirmation(from: detail, for: sessionId)
-        if viewingHistoricalThreadId == nil,
+        if isLoadingDetail, viewingHistoricalThreadId == nil,
            selectedSession?.id == sessionId {
             isLoadingDetail = false
         }

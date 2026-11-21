@@ -60,6 +60,32 @@ public enum ProcessCollapsePlacementPolicy {
     }
 }
 
+/// Measures only this card, using its actual scaled fonts and current summary.
+/// No preference round-trip, extra timer, or timeline-wide state invalidation.
+public struct ProcessCardLayout: Layout {
+    private let expanded: Bool
+    private let laneWidth: CGFloat
+
+    public init(expanded: Bool, laneWidth: CGFloat) {
+        self.expanded = expanded
+        self.laneWidth = laneWidth
+    }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let card = subviews.first else { return .zero }
+        let available = laneWidth > 0 ? laneWidth : (proposal.width ?? MessageBubbleWidthPolicy.maximumWidth)
+        let natural = expanded ? 0 : card.sizeThatFits(.unspecified).width
+        let width = MessageBubbleWidthPolicy.processCardLayoutWidth(
+            naturalWidth: natural, expanded: expanded, laneWidth: available)
+        return CGSize(width: width, height: card.sizeThatFits(.init(width: width, height: proposal.height)).height)
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+            proposal: .init(width: bounds.width, height: bounds.height))
+    }
+}
+
 public struct ProcessCard<Details: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var summarySize: CGFloat = 12
@@ -158,7 +184,7 @@ public struct ProcessCard<Details: View>: View {
     }
 }
 
-/// Only this text leaf observes elapsed-time changes; details and geometry stay static.
+/// Only this text leaf observes elapsed-time changes.
 private struct ProcessCardSummaryLabel: View {
     let summary: String
     let override: ProcessCardSummary?
