@@ -1,6 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { reconcileStartupQueue } from "../src/application/backendStartupMaintenance.mjs";
+
+test("restart retains the original undelivered chat and never replays cancelled, attempted, ambiguous or autonomous work", async t => {
+  const store = new CorptieStore({dbPath:":memory:",configPath:"/unused-chat-restart",manageProcessEnvironment:false});
+  await store.initialize({resolveDataPath:false});
+  t.after(()=>store.close());
+  store.createAgent({id:"agent:test",name:"Test"});
+  const sessionId="session:worker";
+  store.upsertSession({id:sessionId,title:"Worker",agentId:"agent:test",provider:"test",status:"complete"});
+  const add=(id,type="desktop")=>store.createUserMessageDelivery({deliveryId:`d:${id}`,messageId:id,sessionId,
+    agentId:"agent:test",binding:{bindingId:"b",providerId:"test",providerSessionId:"p",routingVersion:1},
+    text:"继续",source:{type,dispatchBlock:{kind:"waiting",code:"WORKTREE_CONFLICT_OR_RECOVERY"}}});
+  add("current");add("mobile","remote-client");add("auto","scheduled_session_task");
+  add("withdrawn");store.updateAgentTask("withdrawn",{status:"cancelled"});store.updateMessageDelivery("d:withdrawn",{status:"cancelled"});
+  add("attempted");store.updateMessageDelivery("d:attempted",{attemptCount:1,lastAttemptAt:new Date().toISOString()});
+  add("unknown");store.updateMessageDelivery("d:unknown",{status:"delivery_unknown",providerTurnId:"turn:unknown"});
+  add("running");store.updateAgentTask("running",{status:"running"});
+  for (let boot=0;boot<2;boot++) {
+    const registrations = [];
+    reconcileStartupQueue(store,{recover(){}},(session,id)=>{assert.equal(session,sessionId);registrations.push(id);});
+    assert.deepEqual(registrations.sort(),["current","mobile"]);
+    for (const id of registrations) {
+      assert.equal(store.getAgentTask(id).status,"queued");
+      assert.equal(store.getMessageDelivery(`d:${id}`).status,"queued");
+      assert.notEqual(store.getSessionItem(sessionId,id).status,"failed");
+    }
+  }
+  for(const id of ["auto","attempted","unknown","running"]) assert.equal(store.getAgentTask(id).status,"failed");
+  assert.equal(store.getAgentTask("withdrawn").status,"cancelled");
+});
 
 test("startup repair rolls back partial failure and a successful retry is idempotent", async () => {
   const store = new CorptieStore({

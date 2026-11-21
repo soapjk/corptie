@@ -709,6 +709,11 @@ export class SessionApplicationService {
     }
   }
 
+  requiresWorkspaceDiscussion(reference, context) {
+    if (!this.workChatReadOnlyTurns?.required(reference, context)) return false;
+    return !reference.metadata?.session?.taskId || !this.coordinationTurns?.enabled(reference);
+  }
+
   async sendMessage(sessionId, message, context = {}) {
     let reference;
     try {
@@ -722,7 +727,7 @@ export class SessionApplicationService {
     if (executionPolicy === "host-coordination" && !this.coordinationTurns?.enabled(reference)) {
       throw Object.assign(new Error("Coordination executor is unavailable."), { code: "COORDINATION_EXECUTOR_UNAVAILABLE" });
     }
-    if (this.workChatReadOnlyTurns?.required(reference)) return this.workChatReadOnlyTurns.send(reference, message, context);
+    if (this.requiresWorkspaceDiscussion(reference, context)) return this.workChatReadOnlyTurns.send(reference, message, context);
     // This check precedes native tool preparation and ordinary Provider send.
     // The host owns the route: a failed restricted turn never falls back.
     this.coordinationTurns?.continuationFor?.(reference, context);
@@ -791,7 +796,7 @@ export class SessionApplicationService {
         contextReceipt.reject();
         return this.coordinationTurns.send(dispatchReference, message, context);
       }
-      if (this.workChatReadOnlyTurns?.required(dispatchReference)) {
+      if (this.requiresWorkspaceDiscussion(dispatchReference, context)) {
         contextReceipt.reject();
         return this.workChatReadOnlyTurns.send(dispatchReference, message, context);
       }

@@ -2,18 +2,21 @@ import { parseJson } from "./storedJson.mjs";
 
 export const RESTART_INTERRUPTION = "Execution interrupted by application restart; the message was not resent.";
 
-export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, runInTransaction, db, scheduleSave }, timestamp = new Date().toISOString(), retainedQueuedIds = []) {
+export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, runInTransaction, db, scheduleSave }, timestamp = new Date().toISOString(), retainedQueuedIds = [], retainedDeliveryIds = []) {
   const interruptedOperations = retainedQueuedIds.length
     ? "status IN ('queued','running') AND (status='running' OR task_id NOT IN (SELECT value FROM json_each(?)))"
     : "status IN ('queued','running')";
   const retainedArgs = retainedQueuedIds.length ? [JSON.stringify(retainedQueuedIds)] : [];
+  const interruptedDeliveries = `status IN ('queued','dispatching','accepted','processing','delivery_unknown')`
+    + (retainedDeliveryIds.length ? " AND delivery_id NOT IN (SELECT value FROM json_each(?))" : "");
+  const deliveryArgs = retainedDeliveryIds.length ? [JSON.stringify(retainedDeliveryIds)] : [];
   const counts = {
     tasks: Number(selectOne(
       `SELECT COUNT(*) AS count FROM agent_operations WHERE ${interruptedOperations}`, retainedArgs
     )?.count ?? 0),
     deliveries: Number(selectOne(
       `SELECT COUNT(*) AS count FROM message_deliveries
-       WHERE status IN ('queued','dispatching','accepted','processing','delivery_unknown')`
+       WHERE ${interruptedDeliveries}`, deliveryArgs
     )?.count ?? 0),
     collaborationDeliveries: Number(selectOne(
       `SELECT COUNT(*) AS count FROM collaboration_deliveries
@@ -41,8 +44,8 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, runIn
     db.run(
       `UPDATE message_deliveries
        SET status='failed', last_error=COALESCE(last_error, ?), updated_at=?
-       WHERE status IN ('queued','dispatching','accepted','processing','delivery_unknown')`,
-      [interruption, timestamp]
+       WHERE ${interruptedDeliveries}`,
+      [interruption, timestamp, ...deliveryArgs]
     );
     // Collaboration delivery scanners deliberately retry ordinary failures.
     // A process-restart interruption is terminal, so exhaust its retry budget

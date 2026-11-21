@@ -61,6 +61,21 @@ test("restricted Work Chat routes before coordination and native dispatch withou
   assert.deepEqual(calls, []);
 });
 
+test("a task in host coordination keeps handling the user message during a workspace conflict", async () => {
+  const { service, calls } = fixture();
+  const resolve = service.resolveSessionReference;
+  service.resolveSessionReference = async (...args) => {
+    const reference = await resolve(...args);
+    return {...reference, metadata:{...reference.metadata,session:{...reference.metadata?.session,taskId:"parent"}}};
+  };
+  service.resolveExecutionPolicy = () => "host-coordination";
+  service.workChatReadOnlyTurns = {required:()=>true,send:()=>assert.fail("must preserve coordination routing")};
+  const receipt={turnId:"coordination:one",delivery:"accepted"};
+  service.coordinationTurns = {enabled:()=>true,send:async()=>receipt};
+  assert.equal(await service.sendMessage("logical-a","继续",{source:{type:"desktop"}}),receipt);
+  assert.deepEqual(calls,[]);
+});
+
 test("model selection persists only after the Provider acknowledges it", async () => {
   const calls = [];
   let reject = false;

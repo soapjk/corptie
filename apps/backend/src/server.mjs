@@ -2099,7 +2099,8 @@ const {
   scheduleAgentWorkDrain, dispatchSessionChannelDelivery, sendUnifiedSessionMessage, emitEvent,
   syncSessionChannelDeliveriesIntoAgentWorkQueue, syncCollaborationDeliveriesIntoAgentWorkQueue,
   isWorkspaceMutationActive: sessionId => automaticWorktreeMutationActive(store, { sessionId }),
-  inspectWorkspaceDispatchBlocker: sessionId => conversationWorktreeBlocker(store, agentProviderRegistry, {sessionId})
+  inspectWorkspaceDispatchBlocker: (sessionId, operation) =>
+    conversationWorktreeBlocker(store, agentProviderRegistry, {sessionId}, operation)
 });
 function cancelQueuedUserMessage(sessionId, taskId) {
   const request = store.selectOne("SELECT request_id,main_session_id FROM coordination_requests WHERE operation_id=?", [taskId]);

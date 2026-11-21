@@ -1666,7 +1666,7 @@ async function blockedMergeFixture(t, provider) {
 }
 
 for (const provider of ["codex-app-server","claude-sdk","openclacky"]) {
-  test(`a delegated shadow can inspect its pinned merge during a conflict while the native task stays queued (${provider})`, async t => {
+  test(`a shadow can inspect a pinned merge and the parent can receive user messages while automatic work waits (${provider})`, async t => {
     const f = await blockedMergeFixture(t, provider);
     const lookup = f.store.getLogicalSessionByLegacySessionId.bind(f.store);
     f.store.getLogicalSessionByLegacySessionId = id => {
@@ -1676,6 +1676,7 @@ for (const provider of ["codex-app-server","claude-sdk","openclacky"]) {
     const registry=f.turns.registry, sessionId=f.reference.sessionId;
     assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId}),null);
     assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId:f.source.sessionId}).reason,"WORKTREE_CONFLICT_OR_RECOVERY");
+    assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId:f.source.sessionId},{kind:"user",source:{type:"desktop"}}),null);
     assert.equal(conversationWorktreeBlocker(f.store,{supports:()=>false},{sessionId}).reason,"COORDINATION_ISOLATION_UNSUPPORTED");
     const mail = await f.shadow.deliveryBlocked(f.operation,f.mailbox);
     const row = f.mailbox.raw(f.reference.logicalSessionId,mail.messageId);

@@ -57,7 +57,8 @@ export function createSessionReadinessProjection({
       : store.getLogicalSessionByLegacySessionId(decorated.id);
     decorated.verificationPause=readVerificationPause?.(logical?.logicalSessionId ?? session.id) ?? readVerificationPause?.(session.id) ?? null;
     decorated.executionWait = decorated.deliveryStatus === "queued"
-      ? conversationWorktreeBlocker(store, agentProviderRegistry, { sessionId: decorated.id, logicalSession: logical }) : null;
+      ? conversationWorktreeBlocker(store, agentProviderRegistry, { sessionId: decorated.id, logicalSession: logical },
+        store.listQueuedAgentTasksForSession(decorated.id, 1)[0]) : null;
     if (decorated.executionWait && !["running", "blocked"].includes(decorated.executionStatus ?? decorated.status)) {
       decorated.activityStatus = decorated.executionWait.message;
     }

@@ -1,6 +1,6 @@
 import { isMissingProviderSession } from "./automaticSessionRecovery.mjs";
 import { randomUUID } from "node:crypto";
-import { normalizeConversationMessage } from "./conversationMessage.mjs";
+import { isUserConversation, normalizeConversationMessage } from "./conversationMessage.mjs";
 import { AGENT_PROVIDER_CAPABILITIES, validateConversationSendReceipt } from "../agent-provider/contracts.mjs";
 import { assertAgentWorkSessionReference, shouldReportAgentWorkQueued } from "../utils/agentWorkQueue.mjs";
 import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
@@ -27,7 +27,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   const message = normalizeConversationMessage(input);
   const value = message.text;
   let reference = requireSessionReference(sessionId);
-  assertSessionRecoveryMessageBoundary(reference);
+  const directAdmission = !options.fromAgentWorkQueue && !options.agentTask && isUserConversation({ kind: "user", source });
+  if (!directAdmission) assertSessionRecoveryMessageBoundary(reference);
   if (message.images.length > 0 && !agentProviderRegistry.supports(
     reference.providerId,
     AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_IMAGE
@@ -74,6 +75,11 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     );
     return { accepted: true, mode: "collaboration-confirmation", sessionId: publicSessionId, collaborationConfirmation: confirmation };
   }
+  const slashCommand = parseSlashCommand(value);
+  if (directAdmission && !slashCommand && !isClearCommand(value)) {
+    return admitReliableMessage(sessionId, message, source, latencyTrace);
+  }
+  if (directAdmission) assertSessionRecoveryMessageBoundary(reference);
 
   // A successful probe is scoped to the exact logical Session + Binding
   // generation. Reuse that proof until Provider restart, route replacement,
@@ -93,7 +99,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
       code: "PROVIDER_CAPABILITY_UNSUPPORTED", dispatchState: "not_sent"
     });
   }
-  const bindingVerification = hostExecution ? { ready: true }
+  const discussion = sessionApplicationService.requiresWorkspaceDiscussion?.(reference, { source, options });
+  const bindingVerification = hostExecution || discussion ? { ready: true }
     : await sessionBindingReadinessProbe.verify(routedSessionId, { reuseReady: true, triggerDeliveryId: source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null });
   logSessionMessageLatency(latencyTrace, "binding_verification_completed", { durationMs: Date.now() - bindingStartedAt });
   if (bindingVerification.ready !== true) {
@@ -119,7 +126,6 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     if (recoveredDeliveryId) store.rerouteUnsentMessageDelivery(recoveredDeliveryId, reference);
   }
 
-  const slashCommand = parseSlashCommand(value);
   if (slashCommand && !(isClearCommand(value) && message.images.length === 0) && options.fromAgentWorkQueue !== true && !options.agentTask
       && ["desktop", "feishu", "remote-client"].includes(source.type)) {
     if (message.images.length > 0) {
@@ -202,6 +208,17 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null;
   const delivery = deliveryId ? store.getMessageDelivery(deliveryId) : null;
   if (delivery) {
+    // A saved message follows the same product Session across a workspace
+    // switch only before its first attempt. Never retarget an ambiguous send.
+    if (delivery.bindingId && reference.bindingId && delivery.bindingId !== reference.bindingId) {
+      if (delivery.sessionId !== routedSessionId || delivery.status !== "queued" || delivery.attemptCount !== 0
+          || delivery.lastAttemptAt || delivery.providerAcknowledgedAt || delivery.providerTurnId) {
+        throw Object.assign(new Error("消息已有投递记录，无法在新的会话绑定中自动重发。"), {
+          code: "MESSAGE_DELIVERY_REROUTE_UNSAFE", dispatchState: "unknown"
+        });
+      }
+      store.rerouteUnsentMessageDelivery(deliveryId, reference);
+    }
     store.updateMessageDelivery(deliveryId, {
       status: "dispatching",
       attemptCount: delivery.attemptCount + 1,
@@ -355,17 +372,18 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
 // Durable admission is independent of Provider startup. The existing queue
 // verifies runtime readiness when it dispatches. This entry point never treats
 // chat text as a command or an authorization response.
-function admitReliableMessage(sessionId, input, source) {
+function admitReliableMessage(sessionId, input, source, latencyTrace = null) {
   const reference = requireSessionReference(sessionId);
   const message = normalizeConversationMessage(input);
   if (parseSlashCommand(message.text)) throw Object.assign(new Error("Use the explicit command endpoint"), {
     code: "INVALID_MESSAGE", statusCode: 400
   });
   const logical = store.getLogicalSessionByLegacySessionId(reference.sessionId);
-  if (logical?.archived || !logical?.activeBinding || logical.activeBinding.state !== "active") {
+  if (reference.metadata.session.archived || reference.metadata.session.deletedAt || logical?.archived || logical?.deletedAt
+      || !logical?.activeBinding || logical.activeBinding.state !== "active") {
     throw Object.assign(new Error("Session is not available"), { code: "SESSION_NOT_AVAILABLE", statusCode: 409 });
   }
-  if (logical?.transitionState !== "sessionRecovery" && workspaceTransitionBlocksWork(logical)) throw Object.assign(new Error("Session is transitioning"), {
+  if (!isUserConversation({ kind: "user", source }) && logical?.transitionState !== "sessionRecovery" && workspaceTransitionBlocksWork(logical)) throw Object.assign(new Error("Session is transitioning"), {
     code: "SESSION_BUSY", statusCode: 503
   });
   if (parentStopCommand(reference.metadata.session, message, { kind: "user", source })) {
@@ -377,7 +395,7 @@ function admitReliableMessage(sessionId, input, source) {
       throw Object.assign(new Error("Provider capability unavailable"), { code: "CAPABILITY_UNSUPPORTED", statusCode: 409 });
     }
   }
-  return enqueueUserAgentWork(reference.metadata.session, message, source, null, reference);
+  return enqueueUserAgentWork(reference.metadata.session, message, source, latencyTrace, reference);
 }
 
 function assertSessionRecoveryMessageBoundary(reference) {

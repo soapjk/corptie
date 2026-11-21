@@ -21,6 +21,7 @@ function fixture(overrides = {}) {
       }
     },
     sessionApplicationService: {},
+    agentProviderRegistry: { supports: () => true },
     requireSessionReference: () => reference,
     sessionBindingReadinessProbe: {
       verify: async (...args) => { calls.push(["verify", ...args]); return { ready: true }; }
@@ -66,14 +67,13 @@ test("local context failures settle unsent deliveries without invalidating healt
   }
 });
 
-test("ordinary text verifies readiness before admission to the existing queue", async () => {
+test("ordinary desktop text is saved and acknowledged before any execution probe", async () => {
   const { operation, calls } = fixture();
   assert.deepEqual(await operation.sendUnifiedSessionMessage("session", "hello"), {
     accepted: true, queued: false, queuePosition: 0, sessionId: "session", task: { taskId: "task" }
   });
-  assert.deepEqual(calls.map(([name]) => name), ["verify", "persist", "register", "outbox", "event", "drain"]);
-  assert.deepEqual(calls[0].slice(1), ["session", { reuseReady: true, triggerDeliveryId: null }]);
-  assert.equal(calls[1][1].text, "hello");
+  assert.deepEqual(calls.map(([name]) => name), ["persist", "register", "outbox", "event", "drain"]);
+  assert.equal(calls[0][1].text, "hello");
 });
 
 test("authenticated parent stop bypasses the planner and ordinary work queue on desktop and paired clients", async () => {
@@ -130,26 +130,46 @@ test("reliable admission is Provider-neutral and never waits for startup or inte
   }
 });
 
-test("recovery rejects messages before readiness probes and queue writes", async () => {
+test("a missing route cannot accept a message even while the Session is recovering", async () => {
   const { operation, calls } = fixture({
-    store: { getLogicalSession: () => ({ transitionState: "sessionRecovery" }) }
+    store: { getLogicalSessionByLegacySessionId: () => ({ transitionState: "sessionRecovery" }) }
   });
   await assert.rejects(operation.sendUnifiedSessionMessage("session", "hello"), {
-    code: "SESSION_BUSY", reason: "sessionRecovery"
+    code: "SESSION_NOT_AVAILABLE"
   });
   assert.equal(calls.length, 0);
 });
 
-test("failed binding verification never admits queued work", async () => {
+test("a pending binding probe cannot lose the direct user message", async () => {
   const { operation, calls } = fixture({
     sessionBindingReadinessProbe: {
       verify: async () => ({ ready: false, readiness: { message: "not ready", reasonCode: "missing" } })
     }
   });
-  await assert.rejects(operation.sendUnifiedSessionMessage("session", "hello"), {
-    code: "SESSION_NOT_READY", reason: "missing"
-  });
-  assert.equal(calls.length, 0);
+  assert.equal((await operation.sendUnifiedSessionMessage("session", "hello")).accepted,true);
+  assert.ok(calls.some(([name])=>name==="persist"));
+  assert.ok(!calls.some(([name])=>name==="verify"));
+});
+
+test("after a route switch only the original never-attempted message may follow its Session", async () => {
+  for (const attempts of [0, 1]) {
+    const actions=[];
+    const current={sessionId:"session",logicalSessionId:"logical",bindingId:"new",routingVersion:2,
+      providerId:"provider",providerSessionId:"thread",metadata:{session:{id:"session",status:"complete"}}};
+    const delivery={sessionId:"session",bindingId:"old",status:"queued",attemptCount:attempts};
+    const {operation}=fixture({requireSessionReference:()=>current,
+      store:{getLogicalSession:()=>({}),listUnsettledSessionTurns:()=>[],getMessageDelivery:()=>delivery,
+        rerouteUnsentMessageDelivery:(id,ref)=>{assert.equal(id,"d");delivery.bindingId=ref.bindingId;actions.push("reroute");},
+        updateMessageDelivery:(_id,patch)=>Object.assign(delivery,patch),getSessionTurn:()=>({execution_status:"completed"}),
+        getAgentSessionBinding:()=>current,settleMessageDeliveryFromTurn:()=>delivery},
+      sessionApplicationService:{sendMessage:async()=>{actions.push("send");return {turnId:"turn",delivery:"accepted",bindingId:"new"};}}});
+    const send=operation.sendUnifiedSessionMessage("session","继续",{type:"desktop",deliveryId:"d"},{fromAgentWorkQueue:true});
+    if (attempts) {
+      await assert.rejects(send,{code:"MESSAGE_DELIVERY_REROUTE_UNSAFE"});assert.deepEqual(actions,[]);
+    } else {
+      await send;assert.deepEqual(actions,["reroute","send"]);assert.equal(delivery.attemptCount,1);
+    }
+  }
 });
 
 test("pre-dispatch readiness failure settles the queued Delivery for every Provider", async () => {
@@ -388,7 +408,7 @@ test("background coordination does not resume an empty native thread for any Pro
 test("unsupported coordination fails without falling back to native execution", async () => {
   const {operation}=fixture({sessionApplicationService:{coordinationTurns:{enabled:()=>true,supported:()=>false}},
     sessionBindingReadinessProbe:{verify:()=>assert.fail("no fallback")}});
-  await assert.rejects(operation.sendUnifiedSessionMessage("session","instruction"),{code:"PROVIDER_CAPABILITY_UNSUPPORTED"});
+  await assert.rejects(operation.sendUnifiedSessionMessage("session","instruction",{type:"desktop"},{fromAgentWorkQueue:true}),{code:"PROVIDER_CAPABILITY_UNSUPPORTED"});
 });
 
 test("reliable admission persists during recovery without probing or dispatching", async () => {

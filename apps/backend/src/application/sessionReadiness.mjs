@@ -4,17 +4,19 @@ const NOT_READY = "not_ready";
 export function withSessionReadiness(session, context = {}) {
   if (!session || typeof session !== "object") return session;
   let readiness = resolveSessionReadiness(session, context);
-  const recovering = readiness.reason?.code === "BINDING_RECOVERING";
-  // Product readiness admits durable messages, not Provider execution. The
-  // recovery transition continues to block the dispatch queue independently.
-  if (recovering) readiness = { state: READY, reason: null };
-
   const send = session.actions?.send ?? null;
+  const binding = context.logicalSession?.activeBinding;
+  const canQueue = readiness.reason?.retryable && binding && (!binding.state || binding.state === "active")
+    && (send?.available !== false || send.retryable) && !session.deletedAt && !context.logicalSession.archived && !context.logicalSession.deletedAt;
+  const wait = canQueue ? readiness.reason : null;
+  if (canQueue) readiness = { state: READY, reason: null };
+  const admissionAction = wait && send?.available === false
+    ? { ...send, available: true, reason: null, retryable: false } : send;
   const actions = session.actions
     ? {
         ...session.actions,
         send: readiness.state === READY
-          ? send
+          ? admissionAction
           : {
               available: false,
               reason: readiness.reason.code,
@@ -24,7 +26,8 @@ export function withSessionReadiness(session, context = {}) {
     : session.actions;
   return {
     ...session,
-    ...(recovering ? { activityStatus: "正在根据历史上下文恢复会话；新消息将保存并等待恢复完成。" } : {}),
+    ...(wait && !session.activityStatus ? { activityStatus: wait.code === "BINDING_RECOVERING"
+      ? "正在根据历史上下文恢复会话；新消息将保存并等待恢复完成。" : wait.message } : {}),
     readiness: readiness.state,
     notReadyReason: readiness.reason,
     canSend: readiness.state === READY,

@@ -1,10 +1,28 @@
+import { isUserConversation } from "./conversationMessage.mjs";
+
 export function reconcileStartupQueue(store, coordinationTurns, registerQueuedWork) {
-  // The coordinator owns its read checkpoints. Settle everything else before
-  // handing the exact recovered operations to the process-local queue.
+  // A durable user message which has never been attempted still belongs to
+  // its original queue. An attempted or ambiguous send is never replayed here.
   const queued = new Map();
   const counts = store.runInTransaction(() => {
     coordinationTurns.recover((sessionId, operationId) => queued.set(operationId, sessionId));
-    return store.reconcileInterruptedSessionExecutionAtStartup(undefined, [...queued.keys()]);
+    const deliveries = [];
+    const unsent = store.selectAll(`SELECT op.task_id, op.session_id, d.delivery_id,
+        json_extract(op.source_json,'$.type') AS source_type
+      FROM message_deliveries d JOIN agent_operations op ON op.task_id=d.message_id AND op.session_id=d.session_id
+      JOIN sessions s ON s.id=op.session_id AND s.deleted_at IS NULL AND s.archived=0
+      WHERE d.status='queued' AND d.attempt_count=0 AND d.last_attempt_at IS NULL
+        AND d.provider_acknowledged_at IS NULL AND d.provider_turn_id IS NULL
+        AND op.kind='user' AND op.status='queued' AND op.started_at IS NULL AND op.target_turn_id IS NULL
+        AND json_extract(op.source_json,'$.mailboxMessageId') IS NULL
+        AND json_extract(op.source_json,'$.automationId') IS NULL AND json_extract(op.source_json,'$.scheduledTaskId') IS NULL
+        AND json_extract(op.source_json,'$.deliveryId')=d.delivery_id`);
+    for (const row of unsent) {
+      if (!isUserConversation({ kind: "user", source: { type: row.source_type } })) continue;
+      queued.set(row.task_id, row.session_id);
+      deliveries.push(row.delivery_id);
+    }
+    return store.reconcileInterruptedSessionExecutionAtStartup(undefined, [...queued.keys()], deliveries);
   });
   for (const [operationId, sessionId] of queued) registerQueuedWork(sessionId, operationId);
   return counts;

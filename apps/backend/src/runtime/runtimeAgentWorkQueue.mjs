@@ -91,11 +91,13 @@ export function createRuntimeAgentWorkQueue({
     }
   }
 
-  function holdForWorkspace(sessionId) {
-    const blocker=inspectWorkspaceDispatchBlocker?.(sessionId);
-    if(inspectWorkspaceDispatchBlocker ? !blocker : !isWorkspaceMutationActive(sessionId)) return false;
-    reportSessionWait(sessionId,dispatchBlocked(blocker?.reason ?? "WORKTREE_MUTATION_IN_PROGRESS","waiting",blocker?.message));
-    return true;
+  function operationDecision(item) {
+    const decision = mailboxDecision(item);
+    if (!decision.allowed) return decision;
+    const blocker = inspectWorkspaceDispatchBlocker
+      ? inspectWorkspaceDispatchBlocker(item.sessionId, item)
+      : isWorkspaceMutationActive(item.sessionId) && { reason: "WORKTREE_MUTATION_IN_PROGRESS" };
+    return blocker ? dispatchBlocked(blocker.reason, "waiting", blocker.message) : decision;
   }
 
   function clearBlocked(item) {
@@ -120,7 +122,7 @@ export function createRuntimeAgentWorkQueue({
     if (!queued?.size) return null;
     for (const item of store.listQueuedAgentTasksForSession(sessionId, Math.max(queued.size, 1))) {
       if (!queued.has(item.taskId)) continue;
-      const decision=mailboxDecision(item);
+      const decision=operationDecision(item);
       if(decision.allowed) return item;
       recordBlocked(item,decision);
     }
@@ -152,9 +154,6 @@ export function createRuntimeAgentWorkQueue({
   }
 
   async function drainAgentWorkSession(sessionId) {
-    // Do not claim a queued message or spend its dispatch retry budget while
-    // project-level Git is mutating this Session's Worktree.
-    if (holdForWorkspace(sessionId)) return;
     const boundAgent = collaborationCore.getAgentForSession(sessionId);
     if (!boundAgent) { reportSessionWait(sessionId,dispatchBlocked("SESSION_ROLE_UNBOUND","blocked")); return; }
 
@@ -304,11 +303,6 @@ export function createRuntimeAgentWorkQueue({
       reportSessionWait(sessionId,dispatchBlocked("WORKSPACE_TRANSITION_IN_PROGRESS")); return;
     }
 
-    // Route verification and stale-run reconciliation above may await. Check
-    // again immediately before the claim, which reserves dispatch
-    // against integration's final idle check.
-    if (holdForWorkspace(sessionId)) return;
-
     if (next.source?.type === "session_channel" && channelMailbox) {
       const waitMs = channelMailbox.waitMs(next.deliveryId, next.taskId);
       if (waitMs > 0) {
@@ -326,7 +320,7 @@ export function createRuntimeAgentWorkQueue({
     }
     const pendingTimer = mailboxTimers.get(sessionId);
     if (pendingTimer) { clearTimeout(pendingTimer); mailboxTimers.delete(sessionId); }
-    const admissionDecision = mailboxDecision(next);
+    const admissionDecision = operationDecision(next);
     if (!admissionDecision.allowed) { recordBlocked(next, admissionDecision); return; }
     const asynchronousClaim = typeof store.claimAgentTaskAsync === "function";
     let claimed = asynchronousClaim ? await store.claimAgentTaskAsync(next) : store.claimAgentTask(next.taskId);
@@ -350,14 +344,13 @@ export function createRuntimeAgentWorkQueue({
       }
       const current = store.getAgentTask(claimed.taskId);
       if (!current || current.status !== "running" || current.startedAt !== claimed.startedAt || current.targetTurnId) return;
-      const decision = mailboxDecision(current);
+      const decision = operationDecision(current);
       const liveSession = store.getSession(sessionId);
       const liveRun = JSON.stringify([liveSession?.status, liveSession?.external?.activeTurnId,
         liveSession?.rawStatus?.activeTurnId, liveSession?.external?.workspace?.continuationState]);
       if (current.sessionId !== sessionId || collaborationCore.getAgentForSession(sessionId)?.agentId !== current.agentId
           || !decision.allowed || !liveSession || (sessionHasActiveRun(liveSession) && !(reconciledIdle && observedRun === liveRun))
-          || workspaceTransitionBlocksWork(store.getLogicalSessionByLegacySessionId(sessionId))
-          || (inspectWorkspaceDispatchBlocker ? inspectWorkspaceDispatchBlocker(sessionId) : isWorkspaceMutationActive(sessionId))) {
+          || workspaceTransitionBlocksWork(store.getLogicalSessionByLegacySessionId(sessionId))) {
         const paused = store.updateAgentTask(current.taskId, { status: "queued", startedAt: null });
         recordBlocked(paused, decision.allowed ? dispatchBlocked("SESSION_STATE_CHANGED") : decision);
         return;

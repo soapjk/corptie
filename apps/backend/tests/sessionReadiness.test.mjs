@@ -47,15 +47,15 @@ test("an interrupted Session remains reusable when no separate readiness boundar
   assert.equal(availability.available, true);
 });
 
-test("Provider preparation and Tool confirmation produce explicit Not Ready reasons", () => {
+test("provider preparation and tool confirmation do not disable the composer for a live route", () => {
   const initializing = withSessionReadiness(sendable, {
     logicalSession: { activeBinding: { bindingId: "binding:one" } },
     requireActiveBinding: true,
     providerRuntime: { state: "not_ready", reasonCode: "PROVIDER_INITIALIZING", message: "Preparing" }
   });
-  assert.equal(initializing.readiness, "not_ready");
-  assert.equal(initializing.notReadyReason.code, "PROVIDER_INITIALIZING");
-  assert.equal(initializing.actions.send.available, false);
+  assert.equal(initializing.readiness, "ready");
+  assert.equal(initializing.activityStatus, "Preparing");
+  assert.equal(initializing.actions.send.available, true);
 
   const toolFailure = withSessionReadiness(sendable, {
     logicalSession: { activeBinding: { bindingId: "binding:one" } },
@@ -71,8 +71,8 @@ test("Provider preparation and Tool confirmation produce explicit Not Ready reas
       lastErrorSummary: "Tool schema was not confirmed."
     }
   });
-  assert.equal(toolFailure.readiness, "not_ready");
-  assert.equal(toolFailure.notReadyReason.code, "PROVIDER_TOOL_APPLICATION_UNCONFIRMED");
+  assert.equal(toolFailure.readiness, "ready");
+  assert.equal(toolFailure.activityStatus, "Tool schema was not confirmed.");
 });
 
 test("compatible stale Tool guidance does not block Session readiness", () => {
@@ -136,7 +136,7 @@ test("generated MCP materialization awaiting its first Turn remains sendable", (
   }
 });
 
-test("an unverified post-restart binding blocks sending independently from Provider readiness", () => {
+test("an unverified live binding accepts a message and displays the execution wait", () => {
   const session = withSessionReadiness(sendable, {
     logicalSession: { activeBinding: { bindingId: "binding:empty" } },
     requireActiveBinding: true,
@@ -149,9 +149,19 @@ test("an unverified post-restart binding blocks sending independently from Provi
     }
   });
 
-  assert.equal(session.readiness, "not_ready");
-  assert.equal(session.notReadyReason.code, "BINDING_RUNTIME_VERIFYING");
-  assert.equal(session.actions.send.available, false);
+  assert.equal(session.readiness, "ready");
+  assert.equal(session.actions.send.available, true);
+  assert.match(session.activityStatus, /Verifying/);
+});
+
+test("accepting messages during a transition still requires a writable live destination", () => {
+  const logicalSession = { transitionState: "forking", activeBinding: { bindingId: "b", state: "active" } };
+  assert.equal(withSessionReadiness(sendable, {logicalSession}).canSend, true);
+  const temporarilyOffline={...sendable,actions:{send:{available:false,reason:"PROVIDER_UNAVAILABLE",retryable:true}}};
+  assert.equal(withSessionReadiness(temporarilyOffline, {logicalSession}).actions.send.available, true);
+  assert.equal(withSessionReadiness(sendable, {logicalSession,readOnly:true}).canSend, false);
+  assert.equal(withSessionReadiness({...sendable,archived:true}, {logicalSession}).canSend, false);
+  assert.equal(withSessionReadiness(sendable, {logicalSession:{...logicalSession,activeBinding:null},requireActiveBinding:true}).canSend, false);
 });
 
 test("recovering bindings admit durable messages while explaining the execution wait", () => {

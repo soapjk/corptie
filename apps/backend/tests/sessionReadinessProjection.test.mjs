@@ -49,8 +49,10 @@ test("execution waits explain the queue without disabling admission or mutating 
   const logical = { repositoryId: "repo", activeWorkspaceId: "tree", logicalSessionId: "logical", activeBinding: { bindingId: "binding" } };
   const job = { id: "job", status: "running", details: { plan: { orchestration: {}, reservedWorktreeIds: ["tree"] } } };
   const session = { id: "session", status: "complete", deliveryStatus: "queued", activityStatus: null };
+  let queued = {kind:"user",source:{type:"mailbox_event"}};
   const store = { listSessions: () => [], getLogicalSessionByLegacySessionId: () => logical,
     getSession: (id) => id === session.id ? session : null,
+    listQueuedAgentTasksForSession: () => [queued],
     getLatestWorktreeIntegrationJob: () => job, getSessionToolCatalogMaterialization: () => null };
   const { decorateSessionForClient } = createSessionReadinessProjection({ store,
     agentProviderRegistry: { descriptors: () => [], resolveId: () => null },
@@ -60,6 +62,8 @@ test("execution waits explain the queue without disabling admission or mutating 
   assert.equal(waiting.activityStatus, waiting.executionWait.message);
   assert.equal(waiting.canSend, true);
   assert.equal(session.activityStatus, null);
+  queued = {kind:"user",source:{type:"desktop"}};
+  assert.equal(decorateSessionForClient(session).executionWait, null);
   job.status = "completed";
   assert.equal(decorateSessionForClient(session).executionWait, null);
   assert.equal(decorateSessionForClient(session).activityStatus, null);

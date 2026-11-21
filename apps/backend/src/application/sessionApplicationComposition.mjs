@@ -54,7 +54,8 @@ export function createSessionApplicationComposition({
     resolveSessionBinding: (sessionId, bindingId) => sessionBindingRepository.resolveBinding(sessionId, bindingId),
     assertMessageDispatchAllowed: (reference, context) => {
       assertForkDispatchAllowed(reference.sessionId);
-      const blocker = conversationWorktreeBlocker(store, agentProviderRegistry, reference);
+      const blocker = conversationWorktreeBlocker(store, agentProviderRegistry, reference,
+        context?.options?.agentTask ?? { kind: "user", source: context?.source });
       if (blocker) throw Object.assign(new Error(blocker.message), { code: "SESSION_BUSY", reason: blocker.reason, statusCode: 409 });
       return assertSessionRecoveryMessageBoundary(reference);
     },
@@ -215,8 +216,9 @@ export function createSessionApplicationComposition({
       if (globalPreferenceContext) globalPreferenceContext.contextKey = "global-preferences";
       const workflowContext = { prompt: DEVELOPMENT_WORKFLOW_INSTRUCTIONS };
       const verificationContext=readVerificationContext(reference.logicalSessionId ?? reference.sessionId);
+      const discussion = sessionApplicationService.workChatReadOnlyTurns?.handoffContext(session, messageContext.source?.messageId);
       const contexts = [workflowContext, verificationContext, directUserIntentContext, globalPreferenceContext, baseContext, discoveryContext, skillRoutingContext,
-        presentationContext, mentionContext, memoryContext]
+        presentationContext, mentionContext, memoryContext, discussion]
         .filter((item) => item?.prompt);
       const recordInjection = (globalIncluded, recallIncluded) => {
         if (globalPreferences && globalIncluded) memoryRecallService.markInjection?.(globalPreferences, "context_included");
@@ -236,7 +238,7 @@ export function createSessionApplicationComposition({
           memoryContext,
           mentionContext,
           referenceContext,
-          requiredContexts: [verificationContext, globalPreferenceContext, discoveryContext, skillRoutingContext, presentationContext,
+          requiredContexts: [verificationContext, globalPreferenceContext, discoveryContext, skillRoutingContext, presentationContext, discussion,
             sessionApplicationService.coordinationTurns?.handoffContext(reference)].filter(Boolean)
         });
         recordInjection(Boolean(result), Boolean(result.memoryRecall));
@@ -257,7 +259,8 @@ export function createSessionApplicationComposition({
           { id: "skill-routing", prompt: skillRoutingContext.prompt, reusable: true },
           { id: "presentation", prompt: presentationContext.prompt, reusable: true },
           { id: "mentions", prompt: mentionContext?.prompt ?? "", reusable: false },
-          { id: "memory-recall", prompt: memoryContext?.prompt ?? "", reusable: false }
+          { id: "memory-recall", prompt: memoryContext?.prompt ?? "", reusable: false },
+          ...(discussion ? [{ id: discussion.contextKey, prompt: discussion.prompt, reusable: false }] : [])
         ],
         memoryRecall: memoryContext?.memoryRecall ?? null,
         globalPreferenceRecall: globalPreferences
