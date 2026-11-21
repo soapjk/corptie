@@ -153,7 +153,14 @@ export function createCloudAuth(
       if (typeof payload.sid !== "string" || payload.sid.length === 0) {
         throw new AuthenticationError("Access token is not bound to an authorization session");
       }
-      const authTime = typeof payload.auth_time === "number" ? new Date(payload.auth_time * 1_000) : null;
+      // Access tokens carry sid. The interactive login time belongs to its
+      // account-bound session; refreshing an access token must not reset it.
+      let authTime = typeof payload.auth_time === "number" ? new Date(payload.auth_time * 1_000) : null;
+      if (!authTime && requiredScopes.includes("devices:manage")) {
+        const row = database.prepare('SELECT createdAt, expiresAt FROM "session" WHERE id = ? AND userId = ?')
+          .get(payload.sid, payload.sub) as { createdAt: string; expiresAt: string } | undefined;
+        if (row && Date.parse(row.expiresAt) > Date.now()) authTime = new Date(row.createdAt);
+      }
       return {
         accountId: payload.sub,
         authorizationSessionId: payload.sid,

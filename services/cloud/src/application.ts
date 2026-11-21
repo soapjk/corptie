@@ -222,7 +222,8 @@ function enforceOrigin(request: Request, trustedOrigins: readonly string[]): voi
 
 function requireRecentAuthentication(reauthenticatedAt: Date | null, now: Date): void {
   const maximumAgeMs = 5 * 60 * 1_000;
-  if (!reauthenticatedAt || now.getTime() - reauthenticatedAt.getTime() > maximumAgeMs) {
+  const age = reauthenticatedAt ? now.getTime() - reauthenticatedAt.getTime() : NaN;
+  if (!Number.isFinite(age) || age < 0 || age > maximumAgeMs) {
     const error = new AuthorizationError("Recent authentication is required");
     Object.defineProperty(error, "code", { value: "RECENT_AUTHENTICATION_REQUIRED" });
     throw error;

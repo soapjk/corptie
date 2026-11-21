@@ -174,7 +174,7 @@ test("native OAuth bearer token can register and list its Cloud device", async (
     const challenge = createHash("sha256").update(verifier).digest("base64url");
     const query = new URLSearchParams({
       client_id: "corptie-ios", redirect_uri: "corptie://oauth/callback", response_type: "code",
-      scope: "openid profile email offline_access devices:read devices:write",
+      scope: "openid profile email offline_access devices:read devices:write devices:manage",
       resource: `${baseUrl}/v1`, code_challenge: challenge, code_challenge_method: "S256", state: "b".repeat(43)
     });
     const authorization = await fetch(`${baseUrl}/api/auth/oauth2/authorize?${query}`, {
@@ -218,6 +218,19 @@ test("native OAuth bearer token can register and list its Cloud device", async (
       headers: { authorization: `Bearer ${accessToken}` }
     });
     assert.equal(listed.status, 200, JSON.stringify(await listed.json()));
+    const remove = () => fetch(`${baseUrl}/v1/devices/${device.id}`, {
+      method: "DELETE", headers: { authorization: `Bearer ${accessToken}` }
+    });
+    const signInAt = database.prepare('SELECT createdAt FROM "session" WHERE id = ?').get(claims.sid) as { createdAt: string };
+    database.prepare('UPDATE "session" SET createdAt = ? WHERE id = ?')
+      .run(new Date(Date.now() - 6 * 60_000).toISOString(), claims.sid);
+    const stale = await remove();
+    assert.equal(stale.status, 403);
+    assert.equal((await stale.json() as { code: string }).code, "RECENT_AUTHENTICATION_REQUIRED");
+    database.prepare('UPDATE "session" SET createdAt = ? WHERE id = ?').run(signInAt.createdAt, claims.sid);
+    const removed = await remove();
+    assert.equal(removed.status, 200);
+    assert.ok((await removed.json() as { device: { revokedAt: string } }).device.revokedAt);
     const tampered = await fetch(`${baseUrl}/v1/devices`, {
       headers: { authorization: `Bearer ${accessToken.slice(0, -2)}aa` }
     });
