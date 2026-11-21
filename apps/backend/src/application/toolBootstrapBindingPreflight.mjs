@@ -1,63 +1,21 @@
-import {
-  TOOL_HOST_BOOTSTRAP_CONTRACT_HASH,
-  TOOL_HOST_BOOTSTRAP_SCHEMA_HASH
-} from "./hostToolCatalog.mjs";
-
 const REPLACEMENT_ERROR = "PROVIDER_TOOL_APPLICATION_UNCONFIRMED";
 const RECOVERY_REQUIRED_CODE = "PROVIDER_TOOL_RECOVERY_REQUIRED";
 const RECOVERY_REQUIRED_SUMMARY = "The existing Provider Thread was preserved, but its Tool schema must be upgraded. Start Session Recovery to replace it safely.";
 
 export class ToolBootstrapBindingPreflight {
   constructor(options = {}) {
-    this.store = options.store;
+    this.readCandidates = options.readCandidates;
     this.coordinator = options.coordinator;
-    this.isSessionBusy = options.isSessionBusy ?? (() => false);
-    this.isAppliedProofCurrent = options.isAppliedProofCurrent ?? (() => true);
     this.maxCandidates = positiveInteger(options.maxCandidates ?? 32, "maxCandidates");
     this.concurrency = positiveInteger(options.concurrency ?? 2, "concurrency");
-    this.bootstrapContractHash = options.bootstrapContractHash ?? TOOL_HOST_BOOTSTRAP_CONTRACT_HASH;
-    if (!this.store?.listSessions || !this.store?.getLogicalSessionByLegacySessionId) {
-      throw new TypeError("Tool Bootstrap preflight requires a Session Store.");
-    }
+    if (typeof this.readCandidates !== "function") throw new TypeError("Tool Bootstrap preflight requires a candidate reader.");
     if (typeof this.coordinator?.ensureApplied !== "function") {
       throw new TypeError("Tool Bootstrap preflight requires a materialization coordinator.");
     }
   }
 
-  candidates() {
-    const candidates = [];
-    for (const session of this.store.listSessions({ archived: false })) {
-      if (this.isSessionBusy(session)) continue;
-      const logical = this.store.getLogicalSessionByLegacySessionId(session.id);
-      const binding = logical?.activeBinding ?? null;
-      if (!binding || binding.state !== "active" || logical.archived) continue;
-      const record = this.store.getSessionToolCatalogMaterialization(
-        logical.logicalSessionId,
-        binding.bindingId
-      );
-      const claimsCurrentBootstrap = record?.status === "applied"
-        && record.appliedVersion === record.desiredVersion
-        && (record.exposurePlan?.bootstrapContractHash === this.bootstrapContractHash
-          || record.exposurePlan?.bootstrapSchemaHash === TOOL_HOST_BOOTSTRAP_SCHEMA_HASH);
-      const appliedProofCurrent = claimsCurrentBootstrap
-        && this.isAppliedProofCurrent({ session, logical, binding, record });
-      if (appliedProofCurrent) {
-        continue;
-      }
-      candidates.push(Object.freeze({
-        session,
-        logical,
-        binding,
-        record,
-        untrustedAppliedProof: claimsCurrentBootstrap && !appliedProofCurrent
-      }));
-      if (candidates.length >= this.maxCandidates) break;
-    }
-    return candidates;
-  }
-
   async run() {
-    const candidates = this.candidates();
+    const candidates = await this.readCandidates(this.maxCandidates);
     const results = new Array(candidates.length);
     let cursor = 0;
     const worker = async () => {

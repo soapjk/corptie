@@ -19,7 +19,7 @@ export function createCodexTurnDispatcher({
     const latencyTrace = normalizeSessionMessageLatencyTrace(context.latencyTrace ?? {}, {
       sessionId: reference.logicalSessionId ?? sessionId
     });
-    const logicalRoute = store.getLogicalSessionByLegacySessionId(sessionId);
+    const logicalRoute = await store.getLogicalSessionByLegacySessionId(sessionId);
     if (workspaceTransitionBlocksWork(logicalRoute)) {
       const error = new Error("The Session is switching workspaces; queued work will resume after the route commits.");
       error.code = "SESSION_BUSY";
@@ -34,10 +34,10 @@ export function createCodexTurnDispatcher({
       cacheHit: routeResolution?.cacheHit === true
     });
     bumpChoiceGeneration(sessionId);
-    store.clearActiveChoicePrompt(sessionId);
+    await store.clearActiveChoicePrompt(sessionId);
     const permissionsStartedAt = Date.now();
-    const managed = await ensureCodexSessionPermissions(sessionWithLogicalWorkspace(
-      store.getSession(sessionId) ?? before,
+    const managed = await ensureCodexSessionPermissions(await sessionWithLogicalWorkspace(
+      await store.getSession(sessionId) ?? before,
       logicalRoute
     ));
     logSessionMessageLatency(latencyTrace, "permissions_resolved", {

@@ -1,5 +1,4 @@
-import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
-import { isDirectUserOperation, manualChildHold } from "./manualChildStop.mjs";
+import { isDirectUserOperation } from "./manualChildStop.mjs";
 
 export function parseParentChildStop(message) {
   if (message.images?.length || message.mentions?.length) return null;
@@ -14,78 +13,27 @@ export function parseParentChildStop(message) {
 
 export function createParentChildStop({ store, interrupt, notifyChild, readOnly = false, now = () => new Date().toISOString() }) {
   const flights = new Map();
-  function save(operation, value) {
-    const current = store.getAgentTask(operation.taskId);
-    store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?",
-      [JSON.stringify({ ...current.executionEvidence, parentChildStop: value }), operation.taskId]);
-    store.scheduleSave();
-  }
-  function getActive(session) {
-    if (!session) return null;
-    const work = store.getRunningAgentTaskForSession(session.id);
-    const turnId = session.external?.activeTurnId ?? session.rawStatus?.activeTurnId
-      ?? store.listUnsettledSessionTurns(session.id).at(-1)?.turn_id ?? work?.targetTurnId ?? null;
-    return work || turnId || sessionHasActiveRun(session) ? { work, turnId } : null;
-  }
-  function availableChild(child, parent) {
-    return child?.parent_task_id === parent.id && child.work_id === parent.work_id
-      && !child.archived && !child.deletion_status && child.lifecycle_state !== "done";
-  }
   async function execute(reference, operation, command) {
-    const parent = store.getTask(reference.metadata.session.taskId);
-    const route = store.getLogicalSession(reference.logicalSessionId);
-    if (readOnly || !parent || parent.archived || parent.deletion_status || parent.current_session_id !== operation.sessionId
-      || route?.activeBinding?.bindingId !== reference.bindingId) {
-      return { results: [], message: "当前会话无法停止子任务。" };
-    }
-    const existing = operation.executionEvidence?.parentChildStop;
-    if (existing?.results) return existing;
-    const children = store.selectAll("SELECT * FROM tasks WHERE parent_task_id=? ORDER BY created_at,id", [parent.id])
-      .filter(child => availableChild(child, parent));
-    const selected = command.selector === null ? children :
-      children.filter(child => child.id === command.selector || child.title === command.selector);
-    if (!existing && command.selector !== null && selected.length !== 1) {
-      return { results: [], message: selected.length ? "有多个同名子任务，请在「停止子任务：」后使用任务 ID。" : "没有找到这个直属子任务。" };
-    }
-    // Freeze precisely the original targets before any Provider calls. This
-    // also holds idle children with queued work and survives a host restart.
-    const intent = existing ?? {
-      taskIds: selected.map(child => child.id),
-      occurredAt: now(),
-      targets: selected.map(child => {
-        const session = child.current_session_id && store.getSession(child.current_session_id);
-        const active = getActive(session);
-        return { taskId: child.id, sessionId: session?.id ?? null, active: Boolean(active),
-          operationId: active?.work?.taskId ?? null, turnId: active?.turnId ?? null };
-      })
-    };
-    if (!existing) save(operation, intent);
-    const results = await Promise.all(intent.targets.map(async target => {
-      const { taskId } = target;
-      const child = store.getTask(taskId);
-      const base = { taskId, title: child?.title ?? taskId };
-      if (!availableChild(child, parent)) return { ...base, state: "unavailable", queued: 0 };
-      const session = child.current_session_id && store.getSession(child.current_session_id);
-      const queued = session ? store.selectOne("SELECT COUNT(*) AS count FROM agent_operations WHERE session_id=? AND status='queued'", [session.id]).count : 0;
-      const active = getActive(session);
-      notifyChild?.(child);
-      if (!active) return { ...base, state: "paused_idle", queued };
-      if (!target.active || target.sessionId !== session.id || target.operationId !== (active.work?.taskId ?? null)
-        || target.turnId !== active.turnId || !manualChildHold(store, taskId)) {
-        return { ...base, state: "target_changed", queued };
-      }
+    if (readOnly) return {results:[], message:"当前会话无法停止子任务。"};
+    const scope = { operationId:operation.taskId, sessionId:operation.sessionId,
+      taskId:reference.metadata.session.taskId, logicalSessionId:reference.logicalSessionId, bindingId:reference.bindingId };
+    const intent = await store.beginParentChildStop(scope, command, now());
+    if (intent.results) return intent;
+    const results = [];
+    for (const target of intent.targets) {
+      const {child, interrupt: action, ...base} = await store.inspectParentChildStopTarget(scope, target);
+      if (child) notifyChild?.(child);
+      if (!action) { results.push(base); continue; }
       try {
-        const binding = store.getLogicalSessionByLegacySessionId(session.id)?.activeBinding;
-        if (!binding || binding.state !== "active") return { ...base, state: "stop_unconfirmed", code: "RECIPIENT_SESSION_UNAVAILABLE", queued };
-        await interrupt(session.id, operation.source, { expectedBindingId: binding.bindingId,
-          expectedTurnId: active.turnId, reason: "parent_user_interrupt" });
-        const settled = !getActive(store.getSession(session.id));
-        return { ...base, state: settled ? "stopped" : "stop_requested", queued };
+        await interrupt(action.sessionId, operation.source, {expectedBindingId:action.bindingId,
+          expectedTurnId:action.turnId, reason:"parent_user_interrupt"});
+        const after = await store.inspectParentChildStopTarget(scope, target);
+        results.push({...base, state:after.state === "paused_idle" ? "stopped" : "stop_requested"});
       } catch (error) {
-        return { ...base, state: error.code === "SESSION_INTERRUPT_TIMEOUT" ? "stop_requested" : "stop_unconfirmed",
-          code: error.code ?? "SESSION_INTERRUPT_FAILED", queued };
+        results.push({...base, state:error.code === "SESSION_INTERRUPT_TIMEOUT" ? "stop_requested" : "stop_unconfirmed",
+          code:error.code ?? "SESSION_INTERRUPT_FAILED"});
       }
-    }));
+    }
     const descriptions = {
       paused_idle: "已暂停自动推进，当前没有运行回合",
       stopped: "当前回合已停止，自动推进已暂停",
@@ -98,9 +46,7 @@ export function createParentChildStop({ store, interrupt, notifyChild, readOnly 
       const queue = result.queued ? `，${result.queued} 条排队指令已保留` : "";
       return `${result.title}：${descriptions[result.state]}${queue}${result.code ? `（${result.code}）` : ""}。`;
     }).join("\n") : "当前没有可暂停的直属子任务。";
-    const receipt = { ...intent, results, message };
-    save(operation, receipt);
-    return receipt;
+    return store.completeParentChildStop(scope, results, message);
   }
   return (reference, operation, command) => {
     if (!operation || operation.sessionId !== reference.sessionId || !isDirectUserOperation(operation)) {

@@ -186,6 +186,25 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       return store.getSession(reference.sessionId);
     },
     persistSessionModelConfiguration(input) { currentRoute(input.reference); return persistSessionModelSelection(store, input); },
+    applyProviderChoicePrompt({sessionId, threadId, text, options, updatedAt}) {
+      const session = store.getSession(sessionId);
+      const route = store.getLogicalSessionByProviderThreadId(threadId);
+      if (!session || session.archived || session.status === "running" ||
+          (route ? route.legacySessionId !== sessionId || route.activeThreadId !== threadId : session.external?.threadId !== threadId)) return null;
+      const summary = String(session.summary ?? "").replace(/\s+/g," ").trim();
+      const message = text.replace(/\s+/g," ").trim();
+      if (summary && summary !== message && !summary.includes(message.slice(0,120)) && !message.includes(summary.slice(0,120))) return null;
+      const next = {...session,summary:text || session.summary,suggestedOptions:options,updatedAt};
+      upsertManagedProviderSession(next);
+      store.setActiveChoicePrompt(sessionId, text, options);
+      return next;
+    },
+    readSessionWorkspacePresentation(session, logical) {
+      if (!session || !logical) return session;
+      const route = currentRoute({sessionId:logical.legacySessionId, logicalSessionId:logical.logicalSessionId,
+        bindingId:logical.activeBinding?.bindingId, routingVersion:logical.activeBinding?.routingVersion});
+      return sessionWithLogicalWorkspace(session, route);
+    },
     retireProjectWorktreeSessions(worktreeId, bindings, reason) {
       const retired = [];
       for (const {sessionId, logicalSessionId} of bindings) {

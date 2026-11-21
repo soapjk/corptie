@@ -24,15 +24,15 @@ function fixture({
   return { preflight, changes };
 }
 
-test("startup preflight marks only zero-Turn active Provider bindings Not Ready", () => {
+test("startup preflight marks only zero-Turn active Provider bindings Not Ready", async () => {
   const f = fixture();
-  assert.deepEqual(f.preflight.prepare(), { candidates: 1 });
+  assert.deepEqual(await f.preflight.prepare(), { candidates: 1 });
   assert.equal(f.preflight.readiness("logical:empty").reasonCode, "BINDING_RUNTIME_VERIFYING");
 });
 
 test("successful background repair removes the readiness block and wakes projection", async () => {
   const f = fixture();
-  f.preflight.prepare();
+  await f.preflight.prepare();
 
   const result = await f.preflight.recover("logical:empty");
 
@@ -47,7 +47,7 @@ test("failed background repair remains explicitly Not Ready", async () => {
     code: "PROVIDER_SESSION_UNAVAILABLE"
   });
   const f = fixture({ ensureUsable: async () => { throw error; } });
-  f.preflight.prepare();
+  await f.preflight.prepare();
 
   await assert.rejects(
     f.preflight.recover("logical:empty"),
@@ -82,7 +82,7 @@ test("a proven unavailable zero-Turn binding is replaced and the new route is ve
       };
     }
   });
-  f.preflight.prepare();
+  await f.preflight.prepare();
 
   const result = await f.preflight.recover("logical:empty");
 
@@ -102,7 +102,7 @@ test("an ordinary runtime failure never replaces the Provider binding", async ()
     ensureUsable: async () => { throw error; },
     recoverUnavailable: async () => { recoveryCalls += 1; }
   });
-  f.preflight.prepare();
+  await f.preflight.prepare();
 
   await assert.rejects(f.preflight.recover("logical:empty"), { code: "PROVIDER_TIMEOUT" });
 
@@ -121,7 +121,7 @@ test("a replacement that fails authoritative verification remains Not Ready", as
     },
     recoverUnavailable: async () => ({ candidate: { bindingId: "binding:replacement" } })
   });
-  f.preflight.prepare();
+  await f.preflight.prepare();
 
   await assert.rejects(f.preflight.recover("logical:empty"), {
     message: "replacement missing"
@@ -135,7 +135,7 @@ test("startup discovery is Store-only and the post-listen run proactively repair
   let calls = 0;
   const f = fixture({ ensureUsable: async () => { calls += 1; } });
 
-  assert.deepEqual(f.preflight.prepare(), { candidates: 1 });
+  assert.deepEqual(await f.preflight.prepare(), { candidates: 1 });
   await Promise.resolve();
   assert.equal(calls, 0);
 
@@ -154,7 +154,7 @@ test("concurrent preparation coalesces one Session recovery", async () => {
       await new Promise((resolve) => { release = resolve; });
     }
   });
-  f.preflight.prepare();
+  await f.preflight.prepare();
 
   const first = f.preflight.recover("logical:empty");
   const second = f.preflight.recover("logical:empty");

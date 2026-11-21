@@ -33,7 +33,9 @@ const reads = [
   "readDetailFocusTasks", "readDetailRecentRecalls", "readDetailMemoryHits", "readDetailMemoryPage",
   "readDetailInvalidations", "readClientInspectorScope", "readClientInspectorArtifact", "readClientInspectorMemoryAudit",
   "readClientInspectorOverview", "readClientInspectorRecalls", "readClientInspectorMemoryPage",
-  "listProviderSessionBindings", "listProviderActiveThreads", "providerHasActiveRun",
+  "readStartupBootstrapCandidates", "readWorkspaceTransitionCheckpoint", "listEmptyActiveProviderBindings", "listLegacyHistoryRepairCandidates",
+  "listUnusableReplacedTaskSessionIds", "listResumableSessionRecoveryAttempts", "listPendingWorkspaceTransitions",
+  "listMemoryPage", "listProviderSessionBindings", "listProviderActiveThreads", "providerHasActiveRun",
   "readProviderWorkspaceProof", "firstRunHasWorks", "firstRunHasProviderUsage", "firstRunWorkSession", "firstRunAssistantSession",
   "getCoordinationRequestForUserOperation", "getSessionReferenceData", "getHistoricalSessionReferenceData", "getSession", "getTask", "getWork", "getAgent", "getWorkspace",
   "listAgents", "listRegistrySkills", "listScheduledSessionTasks", "latestFailedSessionTurn",
@@ -51,7 +53,7 @@ const reads = [
   "getRuntimeState", "getSessionContextReference", "listSessionContextReferences"
 ];
 const writes = [
-  "invalidateProviderSessionProjections",
+  "recordLegacyHistoryRepair", "importLegacyHistoryRepair", "failSessionRecoveryAttempt", "createAgent", "deleteAgent", "deleteSession", "invalidateProviderSessionProjections",
   "claimDueScheduledSessionTasks", "createScheduledSessionRun", "createScheduledSessionTask", "recordScheduledSessionEvent", "updateScheduledSessionRun", "updateScheduledSessionTask",
   "sshWorkspaceRegisterConnection", "sshWorkspaceRegisterWorkspace", "sshWorkspaceRecordObservation", "sshWorkspaceRecordConnectionState",
   "adoptCompatibleSessionToolCatalogDefinition", "applySessionToolCatalogReceipt", "beginSessionToolCatalogRefresh", "cancelSessionToolCatalogMaterialization", "failSessionToolCatalogRefresh", "invalidateSessionToolCatalogAppliedProof", "markSessionToolCatalogRecoveryRequired", "recordSessionToolCatalogPendingReceipt", "writeSessionToolCatalogDesired",
@@ -103,9 +105,9 @@ export const storeDomainOperationInventory = Object.freeze({
   // migrations/index maintenance require their own bounded Worker commands.
   deferredCoreDomainMethods: Object.freeze([
     "assertAssignableAgent", "assertSessionAssociation", "claimDispatchingMessageDeliveryForProviderTurn",
-    "clearSessionRuntimeReleaseReceipt", "deleteSession", "finalizeConflictResolutionLaunch",
-    "listArchivedSessionsPendingRuntimeRelease", "listEmptyActiveProviderBindings",
-    "listUnusableReplacedTaskSessionIds", "markSessionRuntimeReleased", "oldestStateChangeRevision",
+    "clearSessionRuntimeReleaseReceipt", "finalizeConflictResolutionLaunch",
+    "listArchivedSessionsPendingRuntimeRelease",
+    "markSessionRuntimeReleased", "oldestStateChangeRevision",
     "readContextConversationPage", "readContextMessageChunk",
     "sessionAssociationIssues", "stateChangesAfter", "stateConsistencyIssues", "stateRevision"
   ]),

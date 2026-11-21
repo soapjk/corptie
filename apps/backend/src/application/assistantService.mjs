@@ -154,7 +154,7 @@ export class AssistantService {
         return [{ role: "user", content }, { role: "assistant", content: "请使用“新建 Task”表单创建。Task 和会话必须一起完成创建。" }];
       }
       case "agent.create": {
-        const agent = this.store.createAgent({
+        const agent = await this.store.createAgent({
           name: args.name || "未命名 Agent"
         });
         this.onEntityChanged?.("AgentChanged", { action: "created", entity: agent });
@@ -169,7 +169,7 @@ export class AssistantService {
         ];
       }
       case "agent.list": {
-        const agents = this.store.listAgents();
+        const agents = await this.store.listAgents();
         const names = agents.map((a) => a.name).join("、");
         return [
           { role: "user", content },
@@ -183,14 +183,14 @@ export class AssistantService {
       }
       case "agent.delete": {
         const name = args.name;
-        const agent = this.store.listAgents().find((a) => a.name === name);
+        const agent = (await this.store.listAgents()).find((a) => a.name === name);
         if (!agent) {
           return [
             { role: "user", content },
             { role: "assistant", content: `未找到名为「${name}」的 Agent`, data: null }
           ];
         }
-        this.store.deleteAgent(agent.agentId);
+        await this.store.deleteAgent(agent.agentId);
         this.onEntityChanged?.("AgentChanged", { action: "deleted", entity: { agentId: agent.agentId } });
         return [
           { role: "user", content },
@@ -203,7 +203,7 @@ export class AssistantService {
         ];
       }
       case "memory.list": {
-        const page = this.store.listMemoryPage({ limit: 20, includeRevoked: true });
+        const page = await this.store.listMemoryPage({ limit: 20, includeRevoked: true });
         const memories = page.items;
         return [
           { role: "user", content },

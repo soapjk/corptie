@@ -26,7 +26,7 @@ export class LegacySessionHistoryRepairService {
   }
 
   async run({ limit = 200 } = {}) {
-    const candidates = this.store.listLegacyHistoryRepairCandidates({
+    const candidates = await this.store.listLegacyHistoryRepairCandidates({
       createdBefore: this.createdBefore,
       limit
     });
@@ -70,7 +70,7 @@ export class LegacySessionHistoryRepairService {
     const importer = providerId ? this.importers.get(providerId) : null;
     if (!importer) {
       if (candidate.repair?.status !== "unsupported") {
-        this.store.recordLegacyHistoryRepair({
+        await this.store.recordLegacyHistoryRepair({
           sessionId: session.id,
           providerId: providerId ?? "unknown",
           status: "unsupported",
@@ -91,7 +91,7 @@ export class LegacySessionHistoryRepairService {
       validateReference(session.id, providerId, reference);
       const imported = await importer(reference, session);
       const items = validatedImportResult(imported);
-      const receipt = this.store.importLegacyHistoryRepair({
+      const receipt = await this.store.importLegacyHistoryRepair({
         sessionId: session.id,
         providerId,
         bindingId: reference.bindingId,
@@ -103,7 +103,7 @@ export class LegacySessionHistoryRepairService {
     } catch (error) {
       const unavailable = legacyHistoryUnavailable(error);
       const status = unavailable ? "unavailable" : "failed";
-      this.store.recordLegacyHistoryRepair({
+      await this.store.recordLegacyHistoryRepair({
         sessionId: session.id,
         providerId,
         bindingId: reference?.bindingId ?? null,

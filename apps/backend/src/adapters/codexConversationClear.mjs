@@ -66,9 +66,9 @@ export function createCodexConversationClear({
         activeTurnId: null
       }
     }, permissions);
-    store.deleteSession(sessionId);
+    await store.deleteSession(sessionId);
     const logicalRoute = await ensureLogicalRouteForCodexSession(replacement, started);
-    replacement = sessionWithLogicalWorkspace(replacement, logicalRoute);
+    replacement = await sessionWithLogicalWorkspace(replacement, logicalRoute);
     await upsertManagedCodexSession(replacement, previousAgent?.agentId ?? null);
     emitEvent("SessionCleared", {
       previousSessionId: sessionId,

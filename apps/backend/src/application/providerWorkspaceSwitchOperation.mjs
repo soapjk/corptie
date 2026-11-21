@@ -9,7 +9,7 @@ export async function switchProviderWorkspaceRoute(reference, input, {
   const logical = await resolveLogical(reference);
   if (!logical) throw new Error(missingRouteMessage);
   const sessionId = reference.sessionId;
-  const checkpoint = checkpointFor(sessionId, logical.activeBinding?.bindingId);
+  const checkpoint = await checkpointFor(sessionId, logical.activeBinding?.bindingId);
   const result = await transitionManager.switchWorkspace({
     transitionId: input.transitionId,
     logicalSessionId: logical.logicalSessionId,
@@ -35,20 +35,20 @@ export function createProviderWorkspaceSwitches({
   openClackyWorkspaceTransitionManager,
   collaborationThreadOptionsForSession, emitEvent
 }) {
-  function resolveBoundLogical(reference) {
+  async function resolveBoundLogical(reference) {
     const logical = (reference.logicalSessionId
-      ? store.getLogicalSession(reference.logicalSessionId)
-      : null) ?? store.getLogicalSessionByLegacySessionId(reference.sessionId);
+      ? await store.getLogicalSession(reference.logicalSessionId)
+      : null) ?? await store.getLogicalSessionByLegacySessionId(reference.sessionId);
     return logical?.activeBinding ? logical : null;
   }
 
   async function switchCodexProviderWorkspace(reference, input = {}) {
     return switchProviderWorkspaceRoute(reference, input, {
       resolveLogical: async (currentReference) => {
-        const session = currentReference.metadata?.session ?? store.getSession(currentReference.sessionId);
+        const session = currentReference.metadata?.session ?? await store.getSession(currentReference.sessionId);
         if (!session) throw new Error("Session not found.");
         return (currentReference.logicalSessionId
-          ? store.getLogicalSession(currentReference.logicalSessionId)
+          ? await store.getLogicalSession(currentReference.logicalSessionId)
           : null) ?? ensureLogicalRouteForCodexSession(session);
       },
       checkpointFor: sessionTransitionCheckpoint,

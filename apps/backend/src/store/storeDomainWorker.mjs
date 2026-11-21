@@ -1,3 +1,5 @@
+import { readBootstrapCandidates } from "./toolBootstrapCandidates.mjs";
+import { codexAppliedToolProofIsCurrent } from "../application/codexToolPlanConfirmation.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { createTaskSummaryDomain } from "./taskSummaryDomain.mjs";
 import { createSessionToolBindingProjection } from "../application/sessionToolBindingProjection.mjs";
@@ -120,6 +122,22 @@ handlers = {
   readDataRootMigrationBlockers: () => readDataRootMigrationBlockers(store),
   readDshTimelineRevisions: ids => [...store.listSessionTimelineRevisions(ids)],
   readProviderWorkspaceProof: input => persistedProviderWorkspaceProof(store, input),
+  readStartupBootstrapCandidates(limit, capabilityRevision) {
+    return readBootstrapCandidates(store, {maxCandidates:limit, isSessionBusy:sessionHasActiveRun,
+      isAppliedProofCurrent:({binding, record}) => codexAppliedToolProofIsCurrent(binding, record, capabilityRevision)});
+  },
+  readWorkspaceTransitionCheckpoint(sessionId, bindingId) {
+    const unsettled = store.listUnsettledSessionTurns(sessionId);
+    const active = [...unsettled].reverse().find((turn) => !bindingId || turn.binding_id === bindingId)
+      ?? unsettled.at(-1)
+      ?? null;
+    const completed = store.latestCompletedSessionTurn(sessionId, bindingId)
+      ?? store.latestCompletedSessionTurn(sessionId);
+    return {
+      activeTurnId: active?.turn_id ?? null,
+      lastCompletedTurnId: completed?.turn_id ?? null
+    };
+  },
   listProviderSessionBindings(providerId) {
     return [false, true].flatMap(archived => store.listSessions({archived})
       .filter(session => session.external?.provider === providerId && session.external.threadId)

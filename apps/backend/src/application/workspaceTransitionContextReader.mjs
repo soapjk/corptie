@@ -26,21 +26,12 @@ export function createWorkspaceTransitionContextReader({
   }
 
   function sessionTransitionCheckpoint(sessionId, bindingId = null) {
-    const unsettled = store.listUnsettledSessionTurns(sessionId);
-    const active = [...unsettled].reverse().find((turn) => !bindingId || turn.binding_id === bindingId)
-      ?? unsettled.at(-1)
-      ?? null;
-    const completed = store.latestCompletedSessionTurn(sessionId, bindingId)
-      ?? store.latestCompletedSessionTurn(sessionId);
-    return {
-      activeTurnId: active?.turn_id ?? null,
-      lastCompletedTurnId: completed?.turn_id ?? null
-    };
+    return store.readWorkspaceTransitionCheckpoint(sessionId, bindingId);
   }
 
   async function storedTransitionTimelineItems({ sessionId, lastCompletedTurnId }) {
     if (!sessionId) return [];
-    const items = store.getItems(sessionId, 500);
+    const items = await store.getItems(sessionId, 500);
     if (!lastCompletedTurnId) return items;
     const lastIndex = items.findLastIndex((item) => item.turnId === lastCompletedTurnId);
     return lastIndex >= 0 ? items.slice(0, lastIndex + 1) : items;

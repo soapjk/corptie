@@ -31,13 +31,13 @@ export function createCodexSessionCommands({
     }
     // Command acknowledgement is not an execution-state event. The persisted
     // turn.cancelled Provider event owns the terminal Session projection.
-    return store.getSession(reference.sessionId) ?? summary;
+    return await store.getSession(reference.sessionId) ?? summary;
   }
 
   async function updateCodexProviderConfiguration(reference, updates) {
     const sessionId = reference.sessionId;
     const threadId = reference.providerSessionId;
-    const previous = store.getSession(sessionId);
+    const previous = await store.getSession(sessionId);
     const timestamp = now();
     const session = previous ?? {
       id: sessionId,
@@ -72,7 +72,7 @@ export function createCodexSessionCommands({
 
   async function updateCodexProviderPermissions(reference, permissions) {
     const previous = reference.metadata?.session
-      ?? store.getSession(reference.sessionId);
+      ?? await store.getSession(reference.sessionId);
     if (!previous) {
       const error = new Error("Session not found.");
       error.code = "SESSION_NOT_FOUND";
@@ -94,10 +94,10 @@ export function createCodexSessionCommands({
       optionId: input.optionId,
       itemId: input.itemId ?? input.choiceId
     });
-    store.clearActiveChoicePrompt(reference.sessionId);
+    await store.clearActiveChoicePrompt(reference.sessionId);
     // Do not guess that the Provider resumed. approval.resolved and subsequent
     // turn events own execution state; the command response is transport-only.
-    return store.getSession(reference.sessionId) ?? summary;
+    return await store.getSession(reference.sessionId) ?? summary;
   }
 
   async function respondCodexProviderUserInput(reference, input = {}, context = {}) {
@@ -108,12 +108,12 @@ export function createCodexSessionCommands({
       answers: input.answers
     });
     // The transport acknowledgement is not evidence that the Provider resumed.
-    return store.getSession(reference.sessionId) ?? summary;
+    return await store.getSession(reference.sessionId) ?? summary;
   }
 
   async function resumeCodexProviderSession(reference, context = {}) {
     const previous = reference.metadata?.session
-      ?? store.getSession(reference.sessionId);
+      ?? await store.getSession(reference.sessionId);
     if (!previous) throw new Error("Session not found.");
     const attachment = await withPersistedCodexToolConfirmation(
       reference,
@@ -123,8 +123,8 @@ export function createCodexSessionCommands({
     // Tool attachment does not own execution configuration. Finalization must
     // retain the workspace identity established by thread/start.
     const logical = reference.logicalSessionId
-      ? store.getLogicalSession?.(reference.logicalSessionId)
-      : store.getLogicalSessionByLegacySessionId?.(reference.sessionId);
+      ? await store.getLogicalSession?.(reference.logicalSessionId)
+      : await store.getLogicalSessionByLegacySessionId?.(reference.sessionId);
     const cwd = logical?.activeBinding?.boundCwd ?? previous.external?.cwd;
     const runtimeOptions = {
       ...attachment,
@@ -154,8 +154,8 @@ export function createCodexSessionCommands({
 
   async function probeCodexProviderBinding(reference, context = {}) {
     const logical = reference.logicalSessionId
-      ? store.getLogicalSession(reference.logicalSessionId)
-      : store.getLogicalSessionByLegacySessionId(reference.sessionId);
+      ? await store.getLogicalSession(reference.logicalSessionId)
+      : await store.getLogicalSessionByLegacySessionId(reference.sessionId);
     const binding = logical?.activeBinding ?? null;
     if (!binding || binding.bindingId !== reference.bindingId) {
       const error = new Error("The Provider binding changed before its readiness probe.");
@@ -199,7 +199,7 @@ export function createCodexSessionCommands({
 
   async function renameCodexProviderSession(reference, title) {
     const previous = reference.metadata?.session
-      ?? store.getSession(reference.sessionId);
+      ?? await store.getSession(reference.sessionId);
     if (!previous) throw new Error("Session not found.");
     await codexRuntime.setThreadName(reference.providerSessionId, title);
     const session = { ...previous, title, updatedAt: new Date().toISOString() };

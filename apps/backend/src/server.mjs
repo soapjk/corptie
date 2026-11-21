@@ -303,7 +303,7 @@ import { createProviderEventPublisher } from "./application/providerEventPublish
 import { createTimelineChangeDispatcher } from "./application/timelineChangeDispatcher.mjs";
 import { createScheduledSessionBoundary } from "./application/scheduledSessionBoundary.mjs";
 import { createProjectActionHandlers } from "./application/projectActionHandlers.mjs";
-import { createSessionWorkspacePresentation, historicalDetailProjection } from "./application/sessionWorkspacePresentation.mjs";
+import { historicalDetailProjection } from "./application/sessionWorkspacePresentation.mjs";
 import { createProjectToolsetStatusReader } from "./application/projectToolsetStatusReader.mjs";
 import { createProviderSessionRouteBootstrap } from "./application/providerSessionRouteBootstrap.mjs";
 import { createSessionProviderAttachments } from "./application/sessionProviderAttachments.mjs";
@@ -474,9 +474,10 @@ const providerEventIngestion = new AsyncProviderEventIngestionService({
 });
 const workspaceRoutePreparationCache = new WorkspaceRoutePreparationCache({ ttlMs: 15_000 });
 let codexResetForecastMonitor = null;
-const { sessionWithLogicalWorkspace } = createSessionWorkspacePresentation({ store });
+const sessionWithLogicalWorkspace = (session, logical) => session && logical
+  ? domainStore.readSessionWorkspacePresentation(session, logical) : session;
 const codexChoiceProjection = createCodexChoiceProjection({
-  store, developmentPreview, upsertManagedCodexSession, emitEvent, now
+  store: domainStore, readSettings: () => store.settings(), developmentPreview, emitEvent, now
 });
 const { scheduleCodexChoiceParseForText, bumpChoiceGeneration } = codexChoiceProjection;
 const sessionTitleReservations = createSessionTitleReservations({ store: domainStore });
@@ -605,7 +606,7 @@ const handleCommittedProviderTerminalLifecycle = createProviderTerminalLifecycle
   onTurnSettled: (entry) => settleMcpTurn(entry),checklistSettled:entry=>checklistContinuationService?.onTurnSettled(entry)
 });
 const assistantService = new AssistantService({
-  store,
+  store: domainStore,
   workService,
   intentResolver: createAssistantIntentResolver(store.choiceParserSettings()),
   onEntityChanged: (type, payload) => emitEvent(type, payload)
@@ -633,7 +634,7 @@ const {
   requiredWorkspaceInstructionSources, knownGlobalInstructionSources,
   sessionTransitionCheckpoint, storedTransitionTimelineItems
 } = createWorkspaceTransitionContextReader({
-  store, bundledAgentMemoryPath, corptieCodexRuntimePaths,
+  store: domainStore, bundledAgentMemoryPath, corptieCodexRuntimePaths,
   corptieClaudeRuntimePaths
 });
 const {
@@ -859,7 +860,7 @@ async function codexEnvironmentHasActiveSession(profile) {
   return threads.some(id => codexEnvironmentRegistry.forThread(id).profileId === profile.profileId);
 }
 const { loadCodexModels, loadClaudeModels, invalidateProviderModels } = createProviderModelCatalogLoaders({
-  store, codexAppServerCommand, corptieCodexRuntimePaths, environmentForCommand,
+  store: domainStore, codexAppServerCommand, corptieCodexRuntimePaths, environmentForCommand,
   codexHome: () => codexEnvironmentRegistry.current.home,
   execFileAsync, readCodexDefaultConfig: () => readCodexDefaultConfig(codexEnvironmentRegistry.current.home), defaultWorkspacePath,
   claudeCommand: () => firstRunSetup.command("claude-sdk", () => resolveExternalCommand("claude")),
@@ -1043,7 +1044,7 @@ const openClackyWorkspaceTransitionManager = new ForkingWorkspaceTransitionManag
     const previous = await domainStore.getSession(sessionId);
     if (previous) {
       emitEvent("SessionWorkspaceSwitched", {
-        session: sessionWithLogicalWorkspace(previous, logical),
+        session: await sessionWithLogicalWorkspace(previous, logical),
         ...event
       }, { sessionId });
     }
@@ -1067,7 +1068,7 @@ const claudeWorkspaceTransitionManager = new ForkingWorkspaceTransitionManager({
   }
 });
 const providerWorkspaceSwitches = createProviderWorkspaceSwitches({
-  store, ensureLogicalRouteForCodexSession, sessionTransitionCheckpoint,
+  store: domainStore, ensureLogicalRouteForCodexSession, sessionTransitionCheckpoint,
   workspaceTransitionManager, claudeWorkspaceTransitionManager,
   openClackyWorkspaceTransitionManager,
   collaborationThreadOptionsForSession, emitEvent
@@ -1078,16 +1079,16 @@ const {
   interruptCodexProviderSession, updateCodexProviderConfiguration,
   updateCodexProviderPermissions, respondCodexProviderApproval, respondCodexProviderUserInput
 } = createCodexSessionCommands({
-  store, codexRuntime, now, codexAppServerSessionCapabilities, upsertManagedCodexSession,
+  store: domainStore, codexRuntime, now, codexAppServerSessionCapabilities, upsertManagedCodexSession,
   withPersistedCodexToolConfirmation, collaborationThreadOptionsForSession,
   invalidateWorkspaceRoute: (logicalSessionId) => workspaceRoutePreparationCache.invalidate(logicalSessionId)
 });
 const { sendCodexProviderMessage } = createCodexTurnDispatcher({
-  store, codexRuntime, resolvePreparedWorkspaceRoute, bumpChoiceGeneration,
+  store: domainStore, codexRuntime, resolvePreparedWorkspaceRoute, bumpChoiceGeneration,
   ensureCodexSessionPermissions, sessionWithLogicalWorkspace, collaborationThreadOptionsForSession
 });
 const { clearCodexAppServerSession } = createCodexConversationClear({
-  store, codexRuntime, collaborationCore, ensureCodexSessionPermissions,
+  store: domainStore, codexRuntime, collaborationCore, ensureCodexSessionPermissions,
   reserveSessionTitle, collaborationThreadOptionsForSession, codexAppServerSessionCapabilities,
   ensureLogicalRouteForCodexSession, sessionWithLogicalWorkspace, upsertManagedCodexSession, emitEvent
 });
@@ -1420,8 +1421,8 @@ async function closeInteractiveReadPools() {
   await Promise.all([closeTimelineReadPool(), closeMessageReceiptReadPool()]);
 }
 const legacySessionHistoryRepairService = new LegacySessionHistoryRepairService({
-  store,
-  resolveReference: (sessionId) => sessionBindingRepository.resolve(sessionId),
+  store: domainStore,
+  resolveReference: requireAsyncSessionReference,
   importers: new Map([
     ["codex-app-server", async (reference) => {
       const result = await codexRuntime.readThreadForLegacyHistoryRepair(reference.providerSessionId);
@@ -1505,8 +1506,8 @@ sessionRecoveryCoordinator = createSessionRecoveryComposition({
   toolHostMaterializationCoordinator, emitEvent
 });
 const { toolBootstrapBindingPreflight, emptyCodexBindingPreflight } = createProviderStartupPreflights({
-  store, toolHostMaterializationCoordinator, sessionRecoveryCoordinator,
-  requireSessionReference, sessionApplicationService
+  store: domainStore, toolHostMaterializationCoordinator, sessionRecoveryCoordinator,
+  requireSessionReference: requireAsyncSessionReference, sessionApplicationService
 });
 sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
   // Composition precedes Store.initialize(); restore only during startup
@@ -2411,7 +2412,7 @@ const sessionMessageOperation = createSessionMessageOperation({
   onTurnAccepted: (entry) => turnExecutionProbe.observe({ event: { ...entry, type: "turn.started" }, binding: entry }),
   ensureCollaborationAgentForSession, registerRuntimeQueuedWork,
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
-  stopChildren: createParentChildStop({store, readOnly:developmentPreview, interrupt:interruptUnifiedSession,
+  stopChildren: createParentChildStop({store:domainStore, readOnly:developmentPreview, interrupt:interruptUnifiedSession,
     notifyChild: child => emitEvent("TaskChanged",{action:"child-paused-by-user",entity:child})}),
   memoryTopicService,
   scheduleMemoryExtraction: (sessionId, reason) => memoryExtractionScheduler.request(sessionId, reason)
@@ -3009,8 +3010,8 @@ const {
   resumeSessionRecoveryAttemptsAtStartup, deleteHistoricalUnusableTaskSessionsAtStartup,
   recoverPendingWorkspaceTransitions
 } = createStartupRecoveryOperations({
-  store, sessionApplicationService, sessionRecoveryCoordinator,
-  sessionBindingRepository, sessionProviderSwitchCoordinator,
+  store: domainStore, sessionApplicationService, sessionRecoveryCoordinator,
+  sessionBindingRepository: {resolve:requireAsyncSessionReference}, sessionProviderSwitchCoordinator,
   workspaceTransitionRuntimeForLogicalSession
 });
 const { runProviderStartupMaintenance } = createProviderStartupMaintenance({

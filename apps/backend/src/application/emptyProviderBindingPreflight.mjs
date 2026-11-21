@@ -28,8 +28,8 @@ export class EmptyProviderBindingPreflight {
   /// Runs after the loopback listener opens, while the Provider is still
   /// globally Not Ready. Candidate discovery is one indexed Store query, so
   /// it can never turn application connection into an N+1 startup gate.
-  prepare() {
-    const candidates = this.store.listEmptyActiveProviderBindings(this.providerId)
+  async prepare() {
+    const candidates = (await this.store.listEmptyActiveProviderBindings(this.providerId))
       .map((candidate) => Object.freeze({ ...candidate }));
     for (const candidate of candidates) {
       this.pending.set(candidate.logicalSessionId, DEFAULT_REASON);
@@ -104,7 +104,7 @@ export class EmptyProviderBindingPreflight {
       }
       this.pending.delete(candidate.logicalSessionId);
       this.candidates.delete(candidate.logicalSessionId);
-      this.onChanged(candidate, null);
+      await this.onChanged(candidate, null);
       return Object.freeze({
         ...activeCandidate,
         status: "ready",
@@ -119,7 +119,7 @@ export class EmptyProviderBindingPreflight {
         retryable: true
       });
       this.pending.set(candidate.logicalSessionId, readiness);
-      this.onChanged(candidate, readiness);
+      await this.onChanged(candidate, readiness);
       throw error;
     }
   }

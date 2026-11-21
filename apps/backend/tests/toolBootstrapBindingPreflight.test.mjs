@@ -1,3 +1,4 @@
+import {readBootstrapCandidates} from "../src/store/toolBootstrapCandidates.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TOOL_HOST_BOOTSTRAP_SCHEMA_HASH } from "../src/application/hostToolCatalog.mjs";
@@ -39,8 +40,7 @@ function fixture(options = {}) {
   const calls = [];
   const invalidations = [];
   const recoveryMarkers = [];
-  const service = new ToolBootstrapBindingPreflight({
-    store: {
+  const store = {
       listSessions: ({ archived }) => sessions.filter((session) => archived
         ? session.id === "session:archived"
         : session.id !== "session:archived"),
@@ -48,7 +48,9 @@ function fixture(options = {}) {
       getSessionToolCatalogMaterialization: (logicalSessionId, bindingId) => (
         records.get(`${logicalSessionId}\0${bindingId}`) ?? null
       )
-    },
+    };
+  const service = new ToolBootstrapBindingPreflight({
+    readCandidates: maxCandidates => readBootstrapCandidates(store, {maxCandidates,isSessionBusy: session => session.status === "running", isAppliedProofCurrent: options.isAppliedProofCurrent ?? (() => true)}),
     coordinator: {
       ensureApplied: async (input) => {
         calls.push(input);
@@ -64,10 +66,8 @@ function fixture(options = {}) {
         return { status: "error", lastErrorCode: args[2] };
       }
     },
-    isSessionBusy: (session) => session.status === "running",
-    isAppliedProofCurrent: options.isAppliedProofCurrent,
   });
-  return { service, calls, invalidations, recoveryMarkers };
+  return { store, service, calls, invalidations, recoveryMarkers };
 }
 
 test("startup preflight hot-applies only stale idle bindings and preserves desired domains", async () => {
@@ -95,7 +95,7 @@ test("startup preflight does not skip a claimed applied record with obsolete Pro
     isAppliedProofCurrent: ({ record }) => !String(record.providerReceipt?.providerRevision ?? "")
       .startsWith("thread-fork:")
   });
-  const current = value.service.store.getSessionToolCatalogMaterialization("logical:1", "binding:1");
+  const current = value.store.getSessionToolCatalogMaterialization("logical:1", "binding:1");
   current.providerReceipt = { providerRevision: "thread-fork:provider-thread:claimed" };
 
   const result = await value.service.run();

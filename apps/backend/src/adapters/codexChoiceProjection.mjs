@@ -4,7 +4,7 @@ import { choiceParserBackoffKey, choiceParserRetryDelayMs } from "../utils/choic
 // Codex-specific legacy projection adapter. The provider-neutral parser remains
 // separate; this owner controls pending work, cache eviction and generation checks.
 export function createCodexChoiceProjection({
-  store, developmentPreview, upsertManagedCodexSession, emitEvent, now,
+  store, readSettings, developmentPreview, emitEvent, now,
   parseChoices = parseChoiceStageWithConfiguredParser,
   shouldUseModel = choiceParserShouldUseModel
 }) {
@@ -17,11 +17,6 @@ export function createCodexChoiceProjection({
     return choiceGenerations.get(sessionId) ?? 0;
   }
 
-  function sessionIdForProviderThread(threadId) {
-    return store.getLogicalSessionByProviderThreadId(threadId)?.legacySessionId
-      ?? `codex:${threadId}`;
-  }
-
   function bumpChoiceGeneration(sessionId) {
     const next = currentChoiceGeneration(sessionId) + 1;
     choiceGenerations.set(sessionId, next);
@@ -29,7 +24,7 @@ export function createCodexChoiceProjection({
   }
 
 
-  function scheduleCodexChoiceParse(threadId, text, choiceParser, cacheKey, generation = currentChoiceGeneration(sessionIdForProviderThread(threadId))) {
+  function scheduleCodexChoiceParse(sessionId, threadId, text, choiceParser, cacheKey, generation) {
     if (developmentPreview) return;
     const parserBackoffKey = choiceParserBackoffKey(choiceParser);
     const retryAfter = Math.max(
@@ -66,7 +61,7 @@ export function createCodexChoiceProjection({
         if (codexChoiceOptionsCache.size > 200) {
           codexChoiceOptionsCache.delete(codexChoiceOptionsCache.keys().next().value);
         }
-        await applyCodexChoiceOptionsToManagedSession(threadId, text, options, generation);
+        if (!await applyCodexChoiceOptionsToManagedSession(sessionId, threadId, text, options, generation)) return;
         console.log(`[choice-parser] event=codex-app-server-detail-accepted session=codex:${threadId} ${JSON.stringify({ at: new Date().toISOString(), queuedMs: Date.now() - scheduledAt, options: options.length, confidence: parsed.confidence, source: parsed.source, async: true })}`);
         emitEvent("CodexThreadChoiceOptionsUpdated", { threadId, optionsCount: options.length });
       })
@@ -91,15 +86,15 @@ export function createCodexChoiceProjection({
     });
   }
 
-  function scheduleCodexChoiceParseForText(threadId, text) {
+  function scheduleCodexChoiceParseForText(threadId, text, sessionId) {
     const cleanText = typeof text === "string" ? text.trim() : "";
-    if (!cleanText) {
+    if (!sessionId || !cleanText) {
       return;
     }
     if (!shouldUseModel(cleanText)) {
       return;
     }
-    const settings = store.settings();
+    const settings = readSettings();
     const choiceParser = {
       ...(settings.choiceParser ?? {}),
       agentProxy: settings.agentProxy
@@ -108,43 +103,17 @@ export function createCodexChoiceProjection({
       return;
     }
     const cacheKey = choiceOptionsCacheKey(cleanText, choiceParser);
-    const generation = currentChoiceGeneration(sessionIdForProviderThread(threadId));
+    const generation = currentChoiceGeneration(sessionId);
     if (codexChoiceOptionsCache.has(cacheKey)) {
-      void applyCodexChoiceOptionsToManagedSession(threadId, cleanText, codexChoiceOptionsCache.get(cacheKey), generation).catch(error => console.warn("[choice-parser] cached projection failed", error.code ?? error.message));
+      void applyCodexChoiceOptionsToManagedSession(sessionId, threadId, cleanText, codexChoiceOptionsCache.get(cacheKey), generation).catch(error => console.warn("[choice-parser] cached projection failed", error.code ?? error.message));
       return;
     }
-    scheduleCodexChoiceParse(threadId, cleanText, choiceParser, cacheKey, generation);
+    scheduleCodexChoiceParse(sessionId, threadId, cleanText, choiceParser, cacheKey, generation);
   }
 
-  async function applyCodexChoiceOptionsToManagedSession(threadId, text, options, generation = currentChoiceGeneration(sessionIdForProviderThread(threadId))) {
-    const sessionId = sessionIdForProviderThread(threadId);
-    const session = store.getSession(sessionId);
-    if (!session) {
-      return null;
-    }
-    if (generation !== currentChoiceGeneration(sessionId) || session.status === "running") {
-      console.log(`[choice-parser] event=codex-app-server-options-stale-generation session=${sessionId} ${JSON.stringify({ at: new Date().toISOString(), generation, currentGeneration: currentChoiceGeneration(sessionId), status: session.status })}`);
-      return null;
-    }
-    const normalizedSessionSummary = String(session.summary ?? "").replace(/\s+/g, " ").trim();
-    const normalizedText = String(text ?? "").replace(/\s+/g, " ").trim();
-    const summaryMatches = !normalizedSessionSummary
-      || normalizedSessionSummary === normalizedText
-      || normalizedSessionSummary.includes(normalizedText.slice(0, 120))
-      || normalizedText.includes(normalizedSessionSummary.slice(0, 120));
-    if (!summaryMatches) {
-      console.log(`[choice-parser] event=codex-app-server-options-stale session=codex:${threadId} ${JSON.stringify({ at: new Date().toISOString(), sessionSummaryChars: normalizedSessionSummary.length, textChars: normalizedText.length })}`);
-      return null;
-    }
-    const nextSession = {
-      ...session,
-      summary: text || session.summary,
-      suggestedOptions: options.map((option) => ({ ...option })),
-      updatedAt: now()
-    };
-    await upsertManagedCodexSession(nextSession);
-    store.setActiveChoicePrompt(sessionId, text, nextSession.suggestedOptions);
-    return nextSession;
+  async function applyCodexChoiceOptionsToManagedSession(sessionId, threadId, text, options, generation) {
+    if (generation !== currentChoiceGeneration(sessionId)) return null;
+    return store.applyProviderChoicePrompt({sessionId, threadId, text, options, updatedAt:now()});
   }
 
   return {

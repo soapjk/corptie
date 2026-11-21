@@ -103,7 +103,7 @@ export function createProviderModelCatalogLoaders({
         ? normalized.filter((model) => /gateway/i.test(model.description))
         : normalized;
       const available = advertised.length ? advertised : normalized;
-      const activeSession = store.listSessions({ archived: false })
+      const activeSession = (await store.listSessions({ archived: false }))
         .find((session) => session.external?.provider === "claude-sdk" && session.external?.currentModel);
       // configured.model and stored session models may hold a gateway display name
       // instead of the id that setModel() accepts (e.g. "WorkBuddy Local/hy4free"

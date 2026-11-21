@@ -51,7 +51,7 @@ export function createProviderStartupMaintenance({
         // Candidate discovery is deliberately post-listen and happens while the
         // Provider is still globally Not Ready. This preserves immediate App ↔
         // Backend connection without exposing zero-Turn bindings as sendable.
-        const preparation = emptyCodexBindingPreflight.prepare();
+        const preparation = await emptyCodexBindingPreflight.prepare();
         if (preparation.candidates > 0) {
           console.info(`[empty-binding-preflight] pending=${preparation.candidates}`);
         }

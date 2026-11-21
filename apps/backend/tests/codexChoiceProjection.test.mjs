@@ -10,14 +10,13 @@ function fixture(overrides = {}) {
   let finish;
   let parses = 0;
   const projection = createCodexChoiceProjection({
-    store: {
-      settings: () => ({ choiceParser: { provider: "openai", openaiModel: "model" } }),
-      getLogicalSessionByProviderThreadId: () => ({ legacySessionId: session.id }),
-      getSession: () => session,
-      setActiveChoicePrompt: (...args) => writes.push(["prompt", ...args])
-    },
+    readSettings: () => ({ choiceParser: { provider: "openai", openaiModel: "model" } }),
+    store: { applyProviderChoicePrompt({sessionId,text,options,updatedAt}) {
+      if (session.status === "running" || session.summary !== text) return null;
+      const next = {...session,summary:text,suggestedOptions:options,updatedAt};
+      writes.push(["session",next],["prompt",sessionId,text,options]); return next;
+    } },
     developmentPreview: false,
-    upsertManagedCodexSession: (value) => writes.push(["session", value]),
     emitEvent: () => {},
     now: () => "2026-01-01T00:00:00Z",
     shouldUseModel: () => true,
@@ -35,8 +34,8 @@ function fixture(overrides = {}) {
 
 test("duplicate pending parses are coalesced and accepted results become cached", async () => {
   const f = fixture();
-  f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B");
-  f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B");
+  f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B", "stored");
+  f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B", "stored");
   assert.equal(f.parseCount(), 1);
   assert.equal(f.projection.pendingCount, 1);
   f.finish();
@@ -44,14 +43,14 @@ test("duplicate pending parses are coalesced and accepted results become cached"
   assert.equal(f.projection.pendingCount, 0);
   assert.deepEqual(f.writes.map(([kind]) => kind), ["session", "prompt"]);
   assert.equal(f.writes[0][1].suggestedOptions[0].selected, true);
-  f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B");
+  f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B", "stored");
   assert.equal(f.parseCount(), 1);
   assert.equal(f.writes.length, 4);
 });
 
 test("a newer message generation prevents an earlier asynchronous result from changing the session", async () => {
   const f = fixture();
-  f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B");
+  f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B", "stored");
   f.projection.bumpChoiceGeneration("stored");
   f.finish();
   await drain();
@@ -65,7 +64,7 @@ test("running sessions and replaced summaries reject stale choices", async () =>
     (session) => { session.summary = "Unrelated replacement message"; }
   ]) {
     const f = fixture();
-    f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B");
+    f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B", "stored");
     mutate(f.session);
     f.finish();
     await drain();
@@ -75,7 +74,7 @@ test("running sessions and replaced summaries reject stale choices", async () =>
 
 test("development preview does not schedule background model work", () => {
   const f = fixture({ developmentPreview: true });
-  f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B");
+  f.projection.scheduleCodexChoiceParseForText("thread", "Choose A or B", "stored");
   assert.equal(f.parseCount(), 0);
   assert.equal(f.projection.pendingCount, 0);
 });

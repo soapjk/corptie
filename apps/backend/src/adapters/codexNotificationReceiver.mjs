@@ -182,7 +182,7 @@ export function createCodexNotificationReceiver({
       && item.text.trim()
     );
     if (!failed && !cancelled && latestAgentMessage?.text) {
-      await scheduleCodexChoiceParseForText(threadId, latestAgentMessage.text);
+      await scheduleCodexChoiceParseForText(threadId, latestAgentMessage.text, nextSession.id);
     }
 
     await handleCommittedProviderTerminalLifecycle({ event, projection, logicalRoute });
