@@ -1933,13 +1933,13 @@ const coordinationRequestService = new CoordinationRequestService({ store,
 sessionApplicationService.coordinationRequests = coordinationRequestService;
 sessionApplicationService.coordinationTurns.requests = coordinationRequestService;
 taskCoordinationService.requests = coordinationRequestService;
-taskCoordinationService.unresolvedReviewError = mainId => sessionApplicationService.coordinationTurns.timedOutShadowReviews(mainId).next().value?.code;
+taskCoordinationService.unresolvedReviewError = mainId => sessionApplicationService.coordinationTurns.recoverableShadowReviews(mainId).next().value?.code;
 workService.controlCoordinationRequest = (mainId, requestId, action) => action === "cancel"
   ? coordinationRequestService.cancel(mainId, requestId) : coordinationRequestService.retry(mainId, requestId);
 workService.recoverCoordinationShadow = async mainId => {
   const result = await shadowSessionService.requestRecovery(mainId, { force: true });
   shadowSessionService.recover(sessionMailbox, mainId);
-  if (result) sessionApplicationService.coordinationTurns.recoverShadowReviewTimeouts(
+  if (result) sessionApplicationService.coordinationTurns.recoverPendingShadowReviews(
     (sessionId, operationId) => sessionMailbox.wake(sessionId, operationId), mainId);
   taskCoordinationService.scheduleReports();
   return { recovered: Boolean(result), shadow: shadowSessionService.summary(mainId) };

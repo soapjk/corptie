@@ -1753,15 +1753,15 @@ test("a second stalled inspection exposes the real reason and a scoped manual re
   const failed = await f.start(resumed, f.timeout);
   assert.equal(failed.continuation, undefined);
   assert.equal(f.shadow.summary("logical:parent").recoveryReason, "COORDINATION_MODEL_TIMEOUT");
-  f.coordinator.unresolvedReviewError = mainId => f.turns.timedOutShadowReviews(mainId).next().value?.code;
+  f.coordinator.unresolvedReviewError = mainId => f.turns.recoverableShadowReviews(mainId).next().value?.code;
   f.coordinator.onRuntimeEvent("AgentWorkCompleted", {task:f.store.getAgentTask(f.root.taskId)});
   assert.equal(f.shadow.summary("logical:parent").canRecover, true);
   const registrations = [];
   const register = (_session, op) => registrations.push(op);
-  assert.equal(f.turns.recoverShadowReviewTimeouts(register), 0);
-  assert.equal(f.turns.recoverShadowReviewTimeouts(register, "logical:other"), 0);
-  assert.equal(f.turns.recoverShadowReviewTimeouts(register, "logical:parent"), 1);
-  assert.equal(f.turns.recoverShadowReviewTimeouts(register, "logical:parent"), 0);
+  assert.equal(f.turns.recoverPendingShadowReviews(register), 0);
+  assert.equal(f.turns.recoverPendingShadowReviews(register, "logical:other"), 0);
+  assert.equal(f.turns.recoverPendingShadowReviews(register, "logical:parent"), 1);
+  assert.equal(f.turns.recoverPendingShadowReviews(register, "logical:parent"), 0);
   f.coordinator.update(f.dispatch.dispatch_id, {status:"failed",error_code:"OUTCOME_CHANGED"});
   await f.start(f.store.getAgentTask(registrations[0]), () => assert.fail("an outdated inspection cannot call the planner"));
   assert.equal(f.store.getAgentTask(registrations[0]).status, "completed");
@@ -1791,7 +1791,7 @@ for (const scenario of ["before admission", "uncertain admission", "cancelled", 
   f.turns.recover(register);
   assert.deepEqual(registrations, scenario === "before admission" ? [turnId+":continue:1"] : []);
   assert.equal(f.store.getAgentTask(f.root.taskId).status, "failed");
-  assert.equal(f.turns.recoverShadowReviewTimeouts(register), 0);
+  assert.equal(f.turns.recoverPendingShadowReviews(register), 0);
   assert.deepEqual(f.delivered, []);
  });
 }
@@ -2905,10 +2905,47 @@ test("host owns batch and receipt even if legacy planner returns an arbitrary ba
  const request=f.admit("implement");await f.requests.running.get(request.request_id);
  const row=f.requests.get(request.request_id);
  assert.equal(row.status,"completed");assert.match(row.response_item_id,/^coordination-progress:/);
+ assert.ok(f.store.getSessionItem(f.source.sessionId,row.response_item_id));
  assert.equal(f.store.getSessionItem(f.source.sessionId,`${request.request_id}:reply`),null);
  const dispatches=JSON.parse(row.dispatch_json);assert.equal(dispatches.length,1);
  assert.notEqual(f.coordinator.get(dispatches[0].dispatchId).progress_batch_id,"progress:foreign-or-invented");
  await Promise.all([...f.requests.reclaiming.values()]);
+});
+
+test("a supplement to a grouped batch gets one receipt beside its own message, including on history repair", async t => {
+  const f=await requestFixture(t);
+  f.requests.schedule=()=>{};
+  const owner="logical:parent",sessionId=f.source.sessionId;
+  const first=f.admit("first"),next=f.admit("continue");
+  for(const r of [first,next]) f.store.upsertTimelineItemProjection(sessionId,{id:r.message_id,type:"userMessage",text:r.message_id,createdAt:r.created_at});
+  const checklists=new ExecutionChecklistService({store:f.store});
+  f.coordinator.progress.checklists=checklists;
+  const plan=checklists.mutate(f.parent.id,{action:"create",operationId:"group-receipt",expectedRevision:0,steps:[{text:"Implement"}]},
+    {logicalSessionId:owner,instructionId:first.message_id,turnId:"original",bindingId:f.source.providerBindingId}).checklist;
+  const child=f.child("Group_receipt_child"); f.open("group_receipt_child",child.id);
+  const accepted=f.coordinator.acceptDispatch(f.source,f.role.agentId,{items:[{action:"send",taskId:child.id,text:"implement",idempotencyKey:"group-receipt:child"}]});
+  checklists.repository.bindBatch(plan.planId,accepted.batchId);
+  checklists.mutate(f.parent.id,{action:"assign",planId:plan.planId,itemId:plan.steps[0].stepId,dispatchId:accepted.dispatches[0].dispatchId,
+    operationId:"group-receipt:assign",expectedRevision:plan.revision},{logicalSessionId:owner});
+  f.requests.publishDispatch(first.request_id,accepted);
+  const groupId=`coordination-progress:${plan.planId}`;
+  assert.equal(f.requests.get(first.request_id).response_item_id,groupId);
+  assert.ok(f.store.getSessionItem(sessionId,groupId));
+  f.requests.publishDispatch(next.request_id,{...accepted,dispatches:[{...accepted.dispatches[0],reused:true}]});
+  const replyId=next.request_id+":reply";
+  assert.equal(f.requests.get(next.request_id).response_item_id,replyId);
+  assert.match(f.store.getSessionItem(sessionId,replyId).text,/复用 1/);
+  assert.equal(f.requests.dependency(next.request_id).dispatches[0].dispatchId,accepted.dispatches[0].dispatchId);
+  assert.equal(f.events.filter(e=>e.scope?.sessionId===sessionId && e.payload.item?.id===replyId).length,1);
+  f.store.removeItem(sessionId,replyId);
+  f.requests.update(next.request_id,{response_item_id:`coordination-progress:${accepted.batchId}`});
+  const {migrateDispatchResponses}=await import("../src/store/migrations/mailboxTimelineMigrations.mjs");
+  for(let i=0;i<2;i++) migrateDispatchResponses({db:f.store.db,selectAll:(...args)=>f.store.selectAll(...args),selectOne:(...args)=>f.store.selectOne(...args),runDataMigrationOnce:(_key,fn)=>fn()});
+  const repaired=f.store.getSessionItem(sessionId,replyId);
+  assert.equal(JSON.parse(repaired.rawMetadataJSON).replyToMessageId,next.message_id);
+  assert.equal(JSON.parse(repaired.rawMetadataJSON).coordinationEvent.kind,"receipt");
+  assert.equal(f.requests.get(next.request_id).response_item_id,replyId);
+  assert.equal(f.store.getItems(sessionId).filter(item=>item.type==="coordinationProgress").length,1);
 });
 
 test("request failure without any partial reply remains visible after request reclamation", async t => {
@@ -2933,6 +2970,29 @@ test("terminal child executions with no final prose reach the summary mailbox on
  const msg=f.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?",[row.report_message_id]);
  assert.match(msg.body,/execution_failed/);assert.match(msg.body,/provider crashed/);
  f.coordinator.flushReports();assert.equal(f.coordinator.get(id).report_message_id,msg.message_id);
+});
+
+test("historical idle-probe cancellations are corrected only for an unambiguous completed child turn",async t=>{
+  const f=await fixture(t),{repairCompletedDispatchTurns}=await import("../src/store/migrations/taskCoordinationMigrations.mjs");
+  const meta=f.open("settled_work",f.child("Settled_work").id);
+  for(const kind of ["idle","manual","ambiguous"]){
+    const id="operation:"+kind,turnId="turn:"+kind;
+    f.store.enqueueAgentTask({taskId:id,sessionId:meta.sessionId,agentId:f.role.agentId,kind:"user",text:"work",priority:1});
+    f.store.updateAgentTask(id,{status:"running",targetTurnId:turnId});
+    const timestamp=new Date().toISOString(),finalId="final:"+kind;
+    f.store.upsertTimelineItemProjection(meta.sessionId,{type:"agentMessage",id:finalId,turnId,status:"completed",createdAt:timestamp,text:"finished"});
+    const turn={sessionId:meta.sessionId,bindingId:meta.providerBindingId,routingVersion:1,turnId,executionStatus:"completed",endedAt:timestamp,finalItemId:finalId};
+    f.store.upsertSessionTurn(turn);
+    if(kind==="ambiguous")f.store.upsertSessionTurn({...turn,bindingId:"other-binding"});
+    assert.equal(f.store.terminalTurnForAgentWork(f.store.getAgentTask(id))?.status,kind==="ambiguous"?undefined:"completed");
+    f.store.updateAgentTask(id,{status:"cancelled",lastError:"Provider stopped after dispatch; message was not resent.",
+      cancellation:{actor:kind==="manual"?"user":"runtime_recovery",reason:"PROVIDER_STOPPED_AFTER_DISPATCH"}});
+  }
+  repairCompletedDispatchTurns({db:f.store.db,selectAll:(...args)=>f.store.selectAll(...args),runDataMigrationOnce:(_key,fn)=>fn()});
+  assert.equal(f.store.getAgentTask("operation:idle").status,"completed");
+  assert.equal(f.store.getAgentTask("operation:idle").executionEvidence.cancellation,undefined);
+  assert.equal(f.store.getAgentTask("operation:manual").status,"cancelled");
+  assert.equal(f.store.getAgentTask("operation:ambiguous").status,"cancelled");
 });
 
 test("host batch resolution ignores unrelated and ambiguous batches",async t=>{
@@ -3265,6 +3325,49 @@ test('plan reports update in place instead of appending a summary for each stop'
   const cards=f.store.getItems(f.source.sessionId).filter(i=>i.type==='coordinationProgress');assert.equal(cards.length,1);
   assert.match(cards[0].coordinationProgress.summary,/final checks/);
   assert.ok(!f.store.getSessionItem(f.source.sessionId,first.report_id));
+});
+
+for (const provider of ["codex-app-server","claude-sdk","openclacky"]) test(provider+": a revised plan can deliver its fresh review without authorizing an older report", async t => {
+  const f=await shadowReviewTimeoutFixture(t,provider),checklists=new ExecutionChecklistService({store:f.store});
+  f.shadow.checklists=checklists;
+  const shadowId=f.reference.logicalSessionId,main=f.store.getLogicalSession("logical:parent");
+  const plan=checklists.mutate(f.parent.id,{action:"create",expectedRevision:0,operationId:"revised-report",steps:[{text:"Deliver reviewed results"}]},
+    {logicalSessionId:main.logicalSessionId,turnId:"request",bindingId:main.activeBinding.bindingId}).checklist;
+  const input={shadowId,planId:plan.planId,revision:0,turnId:"first",body:"Reviewed result"};
+  const first=f.shadow.publish(input);
+  f.shadow.revise(main.logicalSessionId);
+  assert.throws(()=>f.shadow.publish(input),{code:"SHADOW_REQUIREMENT_CHANGED"});
+  const next=f.shadow.publish({...input,revision:1,turnId:"second"});
+  assert.notEqual(next.report_id,first.report_id);
+  assert.equal(next.requirement_revision,1);
+  const delivery={shadowId,taskId:f.dispatch.target_task_id,evidence:f.shadow.deliveryEvidence(f.dispatch.target_task_id)};
+  assert.throws(()=>f.shadow.recordDelivery({...delivery,reportId:first.report_id}),{code:"SHADOW_REQUIREMENT_CHANGED"});
+  f.shadow.recordDelivery({...delivery,reportId:next.report_id});
+  assert.equal(f.shadow.publish({...input,revision:1,turnId:"third",body:"Updated result"}).report_id,next.report_id);
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM coordination_shadow_reports WHERE source_turn_id=?",["summary-plan:"+plan.planId]).n,1);
+});
+
+test("an unconsumed revision failure rechecks current results once, without redispatching children",async t=>{
+  const f=await shadowReviewTimeoutFixture(t),ref=f.reference,rootTurnId="coordination:"+f.root.source.mailboxMessageId;
+  const saved={version:1,rootTurnId,rootBindingId:ref.bindingId,segment:0,taskId:f.parent.id,workId:f.work.id,
+    logicalSessionId:ref.logicalSessionId,originalSource:f.root.source,message:f.root.text,
+    readResults:[{stale:true}],pendingQueries:[],successfulReads:1,phase:"failed"};
+  f.store.updateAgentTask(f.root.taskId,{status:"failed",targetTurnId:rootTurnId,source:{...f.root.source,coordinationContinuation:saved}});
+  f.store.upsertSessionTurn({sessionId:ref.sessionId,bindingId:ref.bindingId,routingVersion:ref.routingVersion,turnId:rootTurnId,
+    executionStatus:"failed",failure:{code:"SHADOW_REQUIREMENT_CHANGED",message:"SHADOW_REQUIREMENT_CHANGED"}});
+  const queued=[];
+  assert.equal(f.turns.recoverPendingShadowReviews((_s,id)=>queued.push(id)),1);
+  assert.equal(f.turns.recoverPendingShadowReviews(()=>assert.fail("duplicate recovery")),0);
+  const before=f.coordinator.listForParent(f.parent.id).length;
+  await f.start(f.store.getAgentTask(queued[0]),input=>{
+    const payload=JSON.parse(input.prompt);
+    assert.deepEqual(payload.reviewTaskIds,[f.dispatch.target_task_id]);
+    assert.deepEqual(payload.readResults,[]);
+    return {text:JSON.stringify({kind:"discussion",reply:"按当前需求重新核对",items:[],progressUpdates:[{taskId:f.dispatch.target_task_id,summary:"已复核",outcome:"needs_work"}]})};
+  });
+  assert.equal(f.store.getAgentTask(queued[0]).status,"completed");
+  assert.equal(f.coordinator.listForParent(f.parent.id).length,before);
+  assert.deepEqual(f.delivered,[]);
 });
 
 test('summary recovery moves the exact unstarted checklist operation and updates its responsible Session',async t=>{

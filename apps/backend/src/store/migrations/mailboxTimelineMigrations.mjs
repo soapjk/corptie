@@ -1,5 +1,6 @@
 import { isMailboxTimelineInput } from "../../application/mailboxTimelinePolicy.mjs";
 import { TimelineMutationRepository } from "../repositories/timelineMutationRepository.mjs";
+import { repairDispatchResponse } from "../../application/coordinationDispatchResponse.mjs";
 
 // Projection-only upgrade: originals, delivery receipts and Turns stay intact.
 // The existing delete triggers generate revisions for every connected client.
@@ -50,4 +51,32 @@ export function migrateMailboxTimeline({ db, selectAll, selectOne, runDataMigrat
     }
   });
 
+}
+
+export function migrateDispatchResponses({ db, selectAll, selectOne, runDataMigrationOnce }) {
+  runDataMigrationOnce("request-dispatch-response-v2", () => {
+    const timeline = new TimelineMutationRepository({getDatabase:()=>db,selectAll,selectOne,scheduleSave(){},notifyTimelineDirty(){}});
+    let cursor = 0;
+    for (;;) {
+      const rows = selectAll(`SELECT r.rowid AS cursor,r.*,l.legacy_session_id FROM coordination_requests r
+        JOIN logical_sessions l ON l.logical_session_id=r.main_session_id
+        JOIN sessions s ON s.id=l.legacy_session_id AND s.task_id=r.parent_task_id AND s.deleted_at IS NULL
+        JOIN session_items input ON input.session_id=s.id AND input.id=r.message_id AND input.type='userMessage'
+        WHERE r.rowid>? AND r.status='completed' AND json_valid(r.dispatch_json) AND json_array_length(r.dispatch_json)>0
+          AND (r.response_item_id GLOB 'coordination-progress:*' OR
+            (r.response_item_id IS NULL OR r.response_item_id=r.request_id||':reply') AND NOT EXISTS
+             (SELECT 1 FROM session_items reply WHERE reply.session_id=s.id AND reply.id=r.request_id||':reply'))
+        ORDER BY r.rowid LIMIT 100`, [cursor]);
+      if (!rows.length) break;
+      for (const row of rows) {
+        cursor = row.cursor;
+        const dispatches = JSON.parse(row.dispatch_json);
+        const batch = selectOne(`SELECT MIN(d.progress_batch_id) AS id FROM json_each(?) item
+          JOIN task_coordination_dispatches d ON d.dispatch_id=json_extract(item.value,'$.dispatchId')
+          WHERE d.parent_task_id=? AND d.source_session_id=? HAVING COUNT(DISTINCT d.progress_batch_id)=1`,
+        [row.dispatch_json,row.parent_task_id,row.main_session_id]);
+        repairDispatchResponse(timeline,row.legacy_session_id,row,batch?.id ?? null,dispatches);
+      }
+    }
+  });
 }

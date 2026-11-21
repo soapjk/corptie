@@ -84,7 +84,7 @@ const foundationalDelegates = Object.freeze({
   ],
   agentWorkQueueRepository: [
     "enqueueAgentTask", "enqueueAgentTaskWithResult", "getAgentTask",
-    "getAgentTaskForDelivery", "getAgentTaskForTurn",
+    "getAgentTaskForDelivery", "getAgentTaskForTurn", "terminalTurnForAgentWork",
     "claimRunningAgentTaskForProviderTurn", "getRunningAgentTaskForSession",
     "getRunningAgentTask", "listAgentTasksForSession", "listQueuedAgentTasks",
     "listQueuedAgentTasksForSession", "listAgentIdsWithQueuedWork",

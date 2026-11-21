@@ -82,3 +82,23 @@ export function migrateTaskCoordination({ db, ensureColumn }) {
   ensureColumn("coordination_progress_assignments", "state_json", "TEXT");
   ensureColumn("coordination_progress_batches", "milestones_json", "TEXT NOT NULL DEFAULT '[]'");
 }
+
+export function repairCompletedDispatchTurns({ db, selectAll, runDataMigrationOnce }) {
+  runDataMigrationOnce("completed-dispatch-turn-overruled-by-idle-probe-v1", () => {
+    const rows = selectAll(`SELECT op.task_id,t.ended_at FROM agent_operations op JOIN session_turns t
+      ON t.session_id=op.session_id AND t.turn_id=op.target_turn_id
+      JOIN session_items final ON final.session_id=t.session_id AND final.id=t.final_item_id AND final.turn_id=t.turn_id
+      WHERE op.status='cancelled' AND json_extract(op.execution_evidence_json,'$.cancellation.actor')='runtime_recovery'
+        AND json_extract(op.execution_evidence_json,'$.cancellation.reason')='PROVIDER_STOPPED_AFTER_DISPATCH'
+        AND json_extract(op.execution_evidence_json,'$.manualChildStop') IS NULL
+        AND t.execution_status='completed' AND t.ended_at IS NOT NULL AND final.type='agentMessage'
+        AND NOT EXISTS (SELECT 1 FROM session_turns other WHERE other.session_id=t.session_id AND other.turn_id=t.turn_id
+          AND other.binding_id<>t.binding_id)`);
+    for (const row of rows) {
+      db.run(`UPDATE agent_operations SET status='completed',last_error=NULL,completed_at=?,
+        execution_evidence_json=json_remove(execution_evidence_json,'$.cancellation') WHERE task_id=?`,[row.ended_at,row.task_id]);
+      db.run(`UPDATE task_coordination_dispatches SET status='completed',error_code=NULL,error_message=NULL
+        WHERE operation_id=? AND status='cancelled' AND error_message='Provider stopped after dispatch; message was not resent.'`,[row.task_id]);
+    }
+  });
+}

@@ -161,10 +161,22 @@ export function createRuntimeAgentWorkQueue({
     const runningWork = store.getRunningAgentTaskForSession(sessionId);
     if (runningWork) {
       const liveState = await inspectRunState(sessionId);
+      // The terminal handler can run while the Provider probe is pending.
+      const current = store.getAgentTask(runningWork.taskId);
+      if (current?.status !== "running" || current.sessionId !== sessionId || current.targetTurnId !== runningWork.targetTurnId) return;
       if (liveState === "running" || liveState === "missing") {
         reportSessionWait(sessionId,dispatchBlocked(liveState === "running" ? "SESSION_BUSY" : "SESSION_STATE_UNAVAILABLE")); return;
       }
-      const patch = interruptedAgentWorkRecoveryPatch(runningWork);
+      const terminal = store.terminalTurnForAgentWork(current);
+      if (terminal) {
+        const task = store.updateAgentTask(current.taskId, {status:terminal.status,lastError:terminal.failure?.message ?? null,
+          ...(terminal.status === "cancelled" && current.executionEvidence?.manualChildStop?.actor === "user"
+            ? {cancellation:{actor:"user",reason:"CHILD_PAUSED_BY_USER"}} : {})});
+        emitEvent("AgentWorkCompleted", {sessionId,task}, {sessionId,source:task.source});
+        workspaceContinuationCoordinator.recordWorkSettled(task);
+        return;
+      }
+      const patch = interruptedAgentWorkRecoveryPatch(current);
       const recoveredWork = patch ? store.updateAgentTask(runningWork.taskId, patch) : null;
       if (recoveredWork?.status === "cancelled") {
         emitEvent("AgentWorkCompleted", { sessionId: runningWork.sessionId, task: recoveredWork }, {

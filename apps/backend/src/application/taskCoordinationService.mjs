@@ -322,19 +322,25 @@ export class TaskCoordinationService {
     if (!recipient || this.store.getSession(recipient.legacySessionId)?.taskId !== child.id || terminal.has(dispatch.status)) fail("COORDINATION_INSTRUCTION_STALE");
   }
   pendingShadowReview(shadowId, messageId) {
+    return this.pendingShadowReviewTargets(shadowId, messageId).length > 0;
+  }
+  pendingShadowReviewTargets(shadowId, messageId) {
     const shadow = this.shadow?.forShadow(shadowId);
-    if (!shadow || !messageId) return false;
+    if (!shadow || !messageId) return [];
     const mail = this.store.selectOne(`SELECT * FROM session_mailbox_messages WHERE message_id=? AND recipient_session_id=?
       AND source_type='background' AND disposition='pending' AND adopted_turn_id IS NULL`, [messageId,shadowId]);
-    if (!mail) return false;
+    if (!mail) return [];
     const auth = JSON.parse(mail.authorization_json);
-    if (auth.ownerLogicalSessionId !== shadowId) return false;
+    if (auth.ownerLogicalSessionId !== shadowId) return [];
     try {
-      if (auth.purpose === "shadow_delivery_blocked") return Boolean(this.shadow.deliveryBlockContext(mail, auth));
-      if (auth.purpose !== "shadow_report") return false;
+      if (auth.purpose === "shadow_delivery_blocked") {
+        const context = this.shadow.deliveryBlockContext(mail, auth);
+        return context ? [context.taskId] : [];
+      }
+      if (auth.purpose !== "shadow_report") return [];
       this.validateMailbox(mail, auth);
     } catch (error) {
-      if (error.statusCode >= 400 && error.statusCode < 500) return false;
+      if (error.statusCode >= 400 && error.statusCode < 500) return [];
       throw error;
     }
     // One report can cover multiple dispatches. Only current, unreviewed
@@ -350,9 +356,9 @@ export class TaskCoordinationService {
             AND recent.target_task_id=t.id ORDER BY recent.created_at DESC,recent.dispatch_id DESC LIMIT 1)
           AND NOT EXISTS (SELECT 1 FROM coordination_shadow_reclamation r WHERE r.task_id=t.id AND json_extract(r.recovery_json,'$.latestDispatchId')=d.dispatch_id)`,
         [shadow.parent_task_id,messageId]);
-    return targets.some(({id}) => !manualChildHold(this.store, id) && !this.store.selectOne(
+    return targets.filter(({id}) => !manualChildHold(this.store, id) && !this.store.selectOne(
       "SELECT 1 FROM child_task_delivery_operations WHERE child_task_id=? AND state<>'superseded' AND created_at>=? LIMIT 1",
-      [id,mail.created_at]));
+      [id,mail.created_at])).map(target => target.id);
   }
   adoptedExecution(operation) {
     if (!operation?.taskId) return operation;
@@ -466,7 +472,7 @@ export class TaskCoordinationService {
           ? this.store.getSessionTurn(work.sessionId, logical.activeBinding.bindingId, work.targetTurnId) : null;
         const cause = turn?.failure_json && JSON.parse(turn.failure_json);
         let lastError = work.status === "failed" ? cause?.code ?? work.lastError ?? "SHADOW_EXECUTION_FAILED" : null;
-        if (!lastError && ["COORDINATION_MODEL_TIMEOUT","COORDINATION_TOTAL_TIMEOUT"].includes(shadow.last_error)) {
+        if (!lastError && ["COORDINATION_MODEL_TIMEOUT","COORDINATION_TOTAL_TIMEOUT","SHADOW_REQUIREMENT_CHANGED"].includes(shadow.last_error)) {
           lastError = this.unresolvedReviewError?.(shadow.main_session_id) ?? null;
         }
         this.store.db.run("UPDATE coordination_shadow_sessions SET last_error=? WHERE main_session_id=?",

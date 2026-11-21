@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { projectCoordinationAssignment, projectCoordinationProgress } from './coordinationProgressProjection.mjs';
 import { manualChildHold, MANUAL_CHILD_STOP, MANUAL_CHILD_STOP_MESSAGE } from './manualChildStop.mjs';
+import { repairDispatchResponse } from './coordinationDispatchResponse.mjs';
 const instances=new WeakMap();
 function preparationFailureReason(row) {
   const detail = row.error_code === 'START_WORKTREE_PREPARATION_FAILED'
@@ -82,6 +83,17 @@ export class CoordinationProgressService {
       reportMessageId:row.report_message_id,updatedAt:row.delivery_updated_at??row.updated_at??row.created_at
     }));
   }
+  removeBatchCard(sessionId,batch) {
+    const id = `coordination-progress:${batch.batch_id}`;
+    if (!this.store.removeItem(sessionId,id)) return false;
+    const requestId = /^coordination:(request:[^:]+):\d+$/.exec(batch.source_turn_id)?.[1];
+    const request = requestId && this.store.selectOne(`SELECT r.* FROM coordination_requests r
+      JOIN session_items i ON i.session_id=? AND i.id=r.message_id AND i.type='userMessage'
+      WHERE r.request_id=? AND r.main_session_id=? AND r.response_item_id=? AND r.status='completed'`,
+    [sessionId,requestId,batch.source_session_id,id]);
+    if (request) repairDispatchResponse(this.store,sessionId,request,batch.batch_id,JSON.parse(request.dispatch_json));
+    return true;
+  }
   refresh(batchId){
     const batch=this.batch(batchId);if(!batch)return null;
     const route=this.store.getLogicalSession(batch.source_session_id),session=route&&this.store.getSession(route.legacySessionId);
@@ -92,22 +104,24 @@ export class CoordinationProgressService {
     let preparedChanged=false;
     for(const fact of facts){const data=JSON.stringify(projectCoordinationAssignment(fact));if(data!==fact.preparedState){
       this.store.db.run('UPDATE coordination_progress_assignments SET state_json=?,task_id=COALESCE(task_id,?) WHERE batch_id=? AND assignment_id=?',[data,fact.taskId,batchId,fact.assignmentId]);preparedChanged=true;}}
-    if(snapshot.total===0)this.store.removeItem(session.id,`coordination-progress:${batchId}`);
-    if(batch.snapshot_json===JSON.stringify(snapshot)){if(preparedChanged)this.store.scheduleSave();return snapshot;}
+    const planId=this.checklists?.repository.planForBatch(batchId);
+    if(batch.snapshot_json===JSON.stringify(snapshot)){
+      if ((planId || !snapshot.total) && this.removeBatchCard(session.id,batch) && planId) this.refreshGroup(planId);
+      if(preparedChanged)this.store.scheduleSave();return snapshot;
+    }
     snapshot.revision++;
     this.store.runInTransaction(()=>{
       this.store.db.run('UPDATE coordination_progress_batches SET revision=?,snapshot_json=? WHERE batch_id=?',[snapshot.revision,JSON.stringify(snapshot),batchId]);
       const text=['子任务进展',...snapshot.items.map(item=>`${item.title} · ${item.state}${item.summary?'：'+item.summary:''}`),snapshot.focus,snapshot.decision].filter(Boolean).join('\n');
       const item={id:`coordination-progress:${batchId}`,turnId:`coordination-progress:${batchId}`,type:'coordinationProgress',title:'子任务进展',text,
         presentationRole:'system_event',status:'completed',turnStatus:'completed',createdAt:batch.created_at,coordinationProgress:snapshot};
-      const planId=this.checklists?.repository.planForBatch(batchId);
       if(snapshot.total>0&&!planId)this.store.upsertTimelineItemProjection(session.id,{...item,rawMetadataJSON:JSON.stringify(item)});
     });
     const stage=snapshot.total>0&&snapshot.counts.accepted===snapshot.total?'accepted'
       :snapshot.total>0&&snapshot.counts.delivered+snapshot.counts.accepted===snapshot.total?'delivered':null;
     if(stage)this.milestone(batchId,stage,stage==='accepted'?'本批子任务已有验收依据；父任务整体状态以集成验收为准。':'本批子任务已交付，可以安排整体集成验证；交付不代表整体验收通过。');
-    const planId=this.checklists?.repository.planForBatch(batchId);
-    if(planId){this.store.removeItem(session.id,`coordination-progress:${batchId}`);this.refreshGroup(planId);}
+    if(planId)this.refreshGroup(planId);
+    if(planId||!snapshot.total)this.removeBatchCard(session.id,batch);
     this.store.touchSessionProjectionDependency?.(session.id);this.store.scheduleSave();this.onChanged?.(batch.parent_task_id);return snapshot;
   }
   refreshGroup(planId,{readOnly=false,all=false}={}){

@@ -10,7 +10,7 @@ import { migrateArtifactTaxonomy } from "./artifactTaxonomyMigrations.mjs";
 import { migrateStartupOperations } from "./startupOperationMigrations.mjs";
 import { migrateTaskHierarchy } from "./taskHierarchyMigrations.mjs";
 import { migrateChildTaskDelivery } from "./childTaskDeliveryMigrations.mjs";
-import { migrateTaskCoordination } from "./taskCoordinationMigrations.mjs";
+import { migrateTaskCoordination, repairCompletedDispatchTurns } from "./taskCoordinationMigrations.mjs";
 import { migrateTaskCreationState } from "./taskCreationStateMigrations.mjs";
 import { migrateCollaborationProtocol } from "./collaborationProtocolMigrations.mjs";
 import { migrateSessionEventStorage } from "./sessionEventEvolutionMigrations.mjs";
@@ -23,7 +23,7 @@ import { sessionRuntimeSchemaSql, workDomainSchemaSql } from "./index.mjs";
 import { migrateTaskDomainV1, migrateTaskGoalRemovalV1, migrateTaskDefinitionRemovalV1 } from "../taskSchemaMigration.mjs";
 import { migrateSshWorkspaces } from "../sshWorkspaceRepository.mjs";
 import { migrateAutomationTimelineV2 } from "./automationTimelineV2.mjs";
-import { migrateMailboxTimeline } from "./mailboxTimelineMigrations.mjs";
+import { migrateDispatchResponses, migrateMailboxTimeline } from "./mailboxTimelineMigrations.mjs";
 
 // Ordered schema/data upgrade composition. Store retains connection and transaction ownership.
 // Steps are explicit migration capabilities, not the Store object.
@@ -321,5 +321,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     migrateAgentClaimReceipts(db);
     db.run("CREATE INDEX IF NOT EXISTS idx_child_discard_approvals ON session_items(status,created_at DESC,session_id,id) WHERE type='choice' AND id GLOB 'child-discard:*'");
     db.run(artifactRetentionTriggers);
+    migrateDispatchResponses({ db, selectAll, selectOne, runDataMigrationOnce });
+    repairCompletedDispatchTurns({ db, selectAll, runDataMigrationOnce });
 
 }
