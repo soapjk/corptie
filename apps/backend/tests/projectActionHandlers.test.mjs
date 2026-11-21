@@ -28,10 +28,10 @@ function fixture(overrides={}) {
   return { calls, handlers, workspace, project: { id: "project", mainPath: "/main" } };
 }
 
-test("project context resolves the available main worktree canonical path", () => {
+test("project context resolves the available main worktree canonical path", async () => {
   const f = fixture();
-  assert.deepEqual(f.handlers.resolveProjectContext("project"), {
-    id: "project", mainPath: "/canonical", mainWorkspaceId: "main"
+  assert.deepEqual(await f.handlers.resolveProjectContext("project"), {
+    id: "project", mainPath: "/canonical", mainWorkspaceId: "main", mainBranch: undefined, workspaceCount: 1
   });
 });
 
@@ -59,12 +59,13 @@ test("project-level initialization cannot bypass authenticated Work Session setu
   assert.deepEqual(f.calls, []);
 });
 
-test("workspace mutations require fresh management inspection and commit protection", async () => {
+test("workspace mutations require fresh target-worktree inspection and commit protection", async () => {
   const f = fixture();
   await f.handlers.performProjectWorkspaceAction(f.project, "tree", "commit", { commitMessage: "commit" });
   assert.deepEqual(f.calls.map(([name]) => name), ["inspect", "protection", "commit"]);
   assert.equal(f.calls[0][3].forceFresh, true);
-  assert.equal(f.calls[0][3].inspectionLevel, "management");
+  assert.equal(f.calls[0][3].inspectionLevel, "session");
+  assert.equal(f.calls[0][3].activeWorkspaceId, "tree");
   assert.equal(f.calls[2][1].sourceWorktreeId, "tree");
 });
 

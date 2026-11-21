@@ -23,13 +23,17 @@ import { storeRepositoryDelegateMap } from "./storeRepositoryDelegates.mjs";
 // and accept/return data only. Authorization is owned by the calling Session;
 // commands must also revalidate mutable database preconditions in that transaction.
 const reads = [
+  "countActiveScheduledSessionRuns", "countPendingScheduledSessionRunsForLogicalSession", "getScheduledSessionRun", "getScheduledSessionRunByKey", "getScheduledSessionRunForAgentTask", "getScheduledSessionTask", "listExpiredActiveScheduledSessionTasks", "listExpiredScheduledSessionRuns", "listScheduledSessionEvents", "listScheduledSessionRuns", "listAllGitWorktrees",
   "sshWorkspaceConnection", "sshWorkspaceListConnections", "sshWorkspaceLocation", "sshWorkspaceObservation",
   "readSessionToolMetadata", "readSessionToolBinding", "readProspectiveSessionToolBinding", "readSessionToolInvocation",
   "assertLogicalWorkSessionBinding", "readProjectCodeContext", "requireProjectCodeStartupReceipt", "readProjectStartupReceiptByReference",
   "getLatestProjectCodeSnapshot", "getProjectCodeReceipt", "getProjectCodeReceiptById", "readTaskCollaborationEdges",
   "getSessionEvent", "taskSummaryPendingPage", "taskSummaryBasis", "taskSummaryGet", "summaryRunningJobs", "summaryMissingJobs", "summaryOutdatedPage", "summaryBlockedJobs", "summaryContextMessages",
   "lastSessionEventSequence", "readDshTimelineRevisions", "readDataRootMigrationBlockers",
+  "readDetailFocusTasks", "readDetailRecentRecalls", "readDetailMemoryHits", "readDetailMemoryPage",
+  "readDetailInvalidations", "readClientInspectorScope", "readClientInspectorArtifact", "readClientInspectorMemoryAudit",
   "readClientInspectorOverview", "readClientInspectorRecalls", "readClientInspectorMemoryPage",
+  "listProviderSessionBindings", "listProviderActiveThreads", "providerHasActiveRun",
   "readProviderWorkspaceProof", "firstRunHasWorks", "firstRunHasProviderUsage", "firstRunWorkSession", "firstRunAssistantSession",
   "getCoordinationRequestForUserOperation", "getSessionReferenceData", "getHistoricalSessionReferenceData", "getSession", "getTask", "getWork", "getAgent", "getWorkspace",
   "listAgents", "listRegistrySkills", "listScheduledSessionTasks", "latestFailedSessionTurn",
@@ -47,6 +51,8 @@ const reads = [
   "getRuntimeState", "getSessionContextReference", "listSessionContextReferences"
 ];
 const writes = [
+  "invalidateProviderSessionProjections",
+  "claimDueScheduledSessionTasks", "createScheduledSessionRun", "createScheduledSessionTask", "recordScheduledSessionEvent", "updateScheduledSessionRun", "updateScheduledSessionTask",
   "sshWorkspaceRegisterConnection", "sshWorkspaceRegisterWorkspace", "sshWorkspaceRecordObservation", "sshWorkspaceRecordConnectionState",
   "adoptCompatibleSessionToolCatalogDefinition", "applySessionToolCatalogReceipt", "beginSessionToolCatalogRefresh", "cancelSessionToolCatalogMaterialization", "failSessionToolCatalogRefresh", "invalidateSessionToolCatalogAppliedProof", "markSessionToolCatalogRecoveryRequired", "recordSessionToolCatalogPendingReceipt", "writeSessionToolCatalogDesired",
   "taskSummaryRequest", "taskSummaryCancel", "taskSummaryBlock", "taskSummaryComplete", "taskSummaryFail", "taskSummaryClaim",
@@ -56,7 +62,7 @@ const writes = [
   "createTask", "setTaskArchived", "createWork", "updateWork", "createWorkspace",
   "bindSessionToTask", "bindSessionToWork", "setSessionKind", "createUserMessageDelivery",
   "upsertTimelineItemProjection", "markSessionMessagesRead", "updateMessageDelivery",
-  "setRuntimeState", "createSessionContextReference", "updateSessionContextReference",
+  "touchSessionProjectionDependency", "setRuntimeState", "createSessionContextReference", "updateSessionContextReference",
   "deleteSessionContextReference"
 ];
 
@@ -101,8 +107,7 @@ export const storeDomainOperationInventory = Object.freeze({
     "listArchivedSessionsPendingRuntimeRelease", "listEmptyActiveProviderBindings",
     "listUnusableReplacedTaskSessionIds", "markSessionRuntimeReleased", "oldestStateChangeRevision",
     "readContextConversationPage", "readContextMessageChunk",
-    "sessionAssociationIssues", "stateChangesAfter", "stateConsistencyIssues", "stateRevision",
-    "touchSessionProjectionDependency"
+    "sessionAssociationIssues", "stateChangesAfter", "stateConsistencyIssues", "stateRevision"
   ]),
   forbiddenEntries: Object.freeze(["db", "database", "selectAll", "selectOne", "iterate",
     "runInTransaction", "afterCommit", "run", "all", "get", "exec", "prepare"]),

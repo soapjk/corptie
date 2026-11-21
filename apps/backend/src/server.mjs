@@ -399,8 +399,8 @@ const reportedUnclassifiedProviderSessionIds = new Set();
 const sessionCollaborationV2Enabled = process.env.CORPTIE_SESSION_COLLABORATION_V2 !== "0";
 const store = new CorptieStore();
 const domainStore = new AsyncCorptieStore({ maintainQuickMessageIndex: true });
-const detailMigration = detailMigrationConfiguration({ developmentPreview,
-  webCardIDs: parseDetailWebCards(process.env.CORPTIE_DETAIL_WEB_CARDS) });
+const detailMigration = { databaseStore:domainStore, ...detailMigrationConfiguration({ developmentPreview,
+  webCardIDs: parseDetailWebCards(process.env.CORPTIE_DETAIL_WEB_CARDS) }) };
 const {
   sessionToolMetadata, resolveToolHostBinding,
   prospectiveToolHostBinding, prepareDesiredWorkspaceToolMaterialization
@@ -486,7 +486,7 @@ const {
   workspaceInventory, requireAgentLogicalSession,
   callWorkspaceDynamicTool
 } = createWorkspaceSessionToolAuthority({
-  store, collaborationCore,
+  store: domainStore, collaborationCore,
   getSessionWorkspaceOperations: () => sessionWorkspaceOperations
 });
 const managedProviderSessionProjection = createManagedProviderSessionProjection({
@@ -725,8 +725,8 @@ const skillMcpGateway = new SkillMcpGateway({
     input.metadata?.logicalSessionId ?? input.metadata?.sessionId, input.tool),
   resolveRevision: mcpAssignmentRevisionForAgent
 });
-settleMcpTurn = ({ event, logicalRoute, session }) => {
-  const logicalId = logicalRoute?.logicalSessionId ?? store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId;
+settleMcpTurn = async ({ event, logicalRoute, session }) => {
+  const logicalId = logicalRoute?.logicalSessionId ?? (await domainStore.getLogicalSessionByLegacySessionId(session.id))?.logicalSessionId;
   if (!logicalId) return;
   mcpInteractions.cancelSession(logicalId, event.turnId);
   void skillMcpGateway.endTurn(logicalId, event.turnId, event.type === "turn.cancelled" ? "Interrupt" : "Stop")
@@ -750,38 +750,28 @@ const collaborationDispatcher = new CollaborationDeliveryDispatcher({
     resume: resumeCollaborationSession,
     startTurn: startCollaborationTurn
   },
-  routeResolver: collaborationDeliveryRouteResolver,
-  onEvent: (type, payload) => {
-    const routed = payload?.sessionId
-      ? (store.getLogicalSession(payload.sessionId)
-        ?? store.getLogicalSessionByLegacySessionId(payload.sessionId))
-      : null;
-    emitEvent(type, payload, {
-      sessionId: routed?.legacySessionId ?? (store.getSession(payload?.sessionId) ? payload.sessionId : null),
-      source: { type: "collaboration", taskId: payload?.taskId ?? null, deliveryId: payload?.deliveryId ?? null }
-    });
-  }
+  routeResolver: collaborationDeliveryRouteResolver
 });
-const resolveScheduledSessionRoute = createScheduledSessionRouteResolver({ store, collaborationCore });
+const resolveScheduledSessionRoute = createScheduledSessionRouteResolver({ store: domainStore, collaborationCore });
 const {
   authorizeScheduledSessionTask, enqueueScheduledSessionWork,
   scheduledSessionHttpActor, scheduledSessionHttpLogicalSessionId
 } = createScheduledSessionBoundary({
-  store, environmentName, collaborationCore, emitEvent, scheduleAgentWorkDrain, sessionMailbox,
+  store: domainStore, environmentName, collaborationCore, emitEvent, scheduleAgentWorkDrain, sessionMailbox,
   canDeliverScheduledMessage: (deviceId) => clientDeviceGateway?.authority.canDeliverScheduledMessage(deviceId),
   registerRuntimeQueuedWork: (...args) => registerRuntimeQueuedWork(...args),
   runtimeQueuePosition: (...args) => runtimeQueuePosition(...args)
 });
 const scheduledSessionTaskService = new ScheduledSessionTaskService({
-  store,
+  store: domainStore,
   environment: environmentName,
   observeListPerformance: (measurement) => {
     console.info(`[scheduled-task-performance] ${JSON.stringify({ stage: "service", ...measurement })}`);
   },
   authorize: authorizeScheduledSessionTask,
   resolveRoute: resolveScheduledSessionRoute,
-  resolveActorLogicalSessionId: (actor) => actor?.type === "agent"
-    ? requireAgentLogicalSession(actor.id).logical.logicalSessionId
+  resolveActorLogicalSessionId: async (actor) => actor?.type === "agent"
+    ? (await requireAgentLogicalSession(actor.id)).logical.logicalSessionId
     : null,
   enqueue: enqueueScheduledSessionWork,
   activate: async (payload) => {
@@ -802,9 +792,9 @@ const scheduledSessionTaskService = new ScheduledSessionTaskService({
       authorization: { ownerLogicalSessionId: owner.logicalSessionId, sourceId: payload.taskId ?? payload.runId } });
     return { delivered: true };
   },
-  onEvent: (type, payload) => emitEvent(type, payload, {
+  onEvent: async (type, payload) => emitEvent(type, payload, {
     sessionId: payload.task?.logicalSessionId
-      ? store.getLogicalSession(payload.task.logicalSessionId)?.legacySessionId ?? null
+      ? (await domainStore.getLogicalSession(payload.task.logicalSessionId))?.legacySessionId ?? null
       : null,
     source: { type: "scheduled_session_task", taskId: payload.task?.taskId ?? null }
   })
@@ -831,8 +821,7 @@ let toolHostService = null;
 const codexAppServerCommand = () => firstRunSetup.command("codex-app-server", resolveCodexCommand);
 const codexEnvironmentRegistry = new CodexEnvironmentRegistry({
   path: () => join(store.dataRoot, "codex-environments.json"),
-  isolatedHome: corptieCodexRuntimePaths.codexHome,
-  hasExistingSessions: () => store.listSessions().some(session => session.external?.provider === "codex-app-server")
+  isolatedHome: corptieCodexRuntimePaths.codexHome
 });
 const codexRuntimeOptions = { environmentName, corptieHome: store.dataRoot, bundledMemoryPath: bundledAgentMemoryPath,
   bundledSkillPath: bundledCollaborationSkillPath, bundledProjectToolsReferencePath: bundledProjectToolsetReferencePath,
@@ -865,11 +854,9 @@ async function codexEnvironmentInstructions() {
   ), "# Corptie collaboration instructions", skill].join("\n\n"));
   return nativeCodexInstructions;
 }
-function codexEnvironmentHasActiveSession(profile) {
-  return store.listSessions({ archived: false }).some((session) =>
-    session.external?.provider === "codex-app-server"
-    && (session.external?.activeTurnId || session.activeTurnId || session.rawStatus?.activeTurnId)
-    && codexEnvironmentRegistry.forThread(session.external?.threadId ?? session.id).profileId === profile.profileId);
+async function codexEnvironmentHasActiveSession(profile) {
+  const threads = await domainStore.listProviderActiveThreads("codex-app-server");
+  return threads.some(id => codexEnvironmentRegistry.forThread(id).profileId === profile.profileId);
 }
 const { loadCodexModels, loadClaudeModels, invalidateProviderModels } = createProviderModelCatalogLoaders({
   store, codexAppServerCommand, corptieCodexRuntimePaths, environmentForCommand,
@@ -889,10 +876,10 @@ const codexRuntime = createCodexEnvironmentRuntime({
   assertProfileReady: (profile) => codexAccounts.assertProfileReady(profile),
   accountAuthentication: (profile, refresh, storageProfile) => codexAccounts.executionAuthentication(profile, refresh, storageProfile),
   prepare: prepareCodexEnvironment, instructions: codexEnvironmentInstructions,
-  canRelease: (profile) => !codexEnvironmentHasActiveSession(profile),
-  resolveSourceThread: (input) => {
+  canRelease: async profile => !await codexEnvironmentHasActiveSession(profile),
+  resolveSourceThread: async (input) => {
     const logicalSessionId = input.dynamicToolMetadata?.logicalSessionId;
-    const logical = logicalSessionId ? store.getLogicalSession(logicalSessionId) : null;
+    const logical = logicalSessionId ? await domainStore.getLogicalSession(logicalSessionId) : null;
     return logical?.activeBinding?.providerId === "codex-app-server" ? logical.activeThreadId : null;
   },
   command: codexAppServerCommand,
@@ -920,8 +907,8 @@ const codexEnvironmentSetup = createCodexEnvironmentSetup({
   // Legacy helper subprocesses inherit the selected default; ordinary Session
   // execution and recovery always use the explicit per-thread profile port.
   onEnvironmentChanged: (profile) => { process.env.CODEX_HOME = profile.home; },
-  canImport: (profile) => codexRuntime.canRefreshAuthentication(profile)
-    && !codexEnvironmentHasActiveSession(profile)
+  canImport: async profile => await codexRuntime.canRefreshAuthentication(profile)
+    && !await codexEnvironmentHasActiveSession(profile)
 });
 const workspaceContinuationCoordinator = new WorkspaceContinuationCoordinator({
   store: domainStore,
@@ -955,9 +942,9 @@ const workspaceTransitionManager = new ForkingWorkspaceTransitionManager({
     binding,
     dynamicToolConfirmation
   }) => {
-    const session = sessionId ? store.getSession(sessionId) : null;
+    const session = sessionId ? await domainStore.getSession(sessionId) : null;
     const source = sourceBinding?.bindingId
-      ? store.getSessionToolCatalogMaterialization(logicalSessionId, sourceBinding.bindingId)
+      ? await domainStore.getSessionToolCatalogMaterialization(logicalSessionId, sourceBinding.bindingId)
       : null;
     return toolHostMaterializationCoordinator.prepareAppliedReplacement({
       binding: await prospectiveToolHostBinding({ logicalSessionId, binding, session }),
@@ -1165,9 +1152,8 @@ providerRuntimeSettings = new ProviderRuntimeSettings({
   adapters: createProviderCredentialAdapters({ codexPaths: corptieCodexRuntimePaths,
     claudePaths: corptieClaudeRuntimePaths, openClackyPaths: corptieOpenClackyRuntimePaths,
     nativeCodexHome: codexEnvironmentRegistry.nativeHome }),
-  isBusy: (providerId) => (agentProviderRegistry.activeExecutions.get(providerId) ?? 0) > 0
-    || store.listSessions().some(session => session.external?.provider === providerId
-      && (session.external?.activeTurnId || session.activeTurnId || session.rawStatus?.activeTurnId)),
+  isBusy: async providerId => (await domainStore.listProviderActiveThreads(providerId)).length > 0
+    || (agentProviderRegistry.activeExecutions.get(providerId) ?? 0) > 0,
   onChanged: (providerId) => {
     invalidateProviderModels(providerId);
     return firstRunSetup.invalidateConnectionTest(providerId);
@@ -1183,15 +1169,11 @@ const codexAccounts = new CodexAccountManager({
   prepare: prepareCodexEnvironment,
   environment: codexEnvironment,
   command: codexAppServerCommand,
-  isBusy: (profile) => !codexRuntime.canUpdateExecutionAccount(profile) || codexEnvironmentHasActiveSession(profile),
-  bindingCount: (profile) => {
+  isBusy: async profile => !await codexRuntime.canUpdateExecutionAccount(profile) || await codexEnvironmentHasActiveSession(profile),
+  bindingCount: async (profile) => {
     const threads = new Set(Object.keys(codexEnvironmentRegistry.state.threads));
     if (profile.profileId === codexEnvironmentRegistry.legacy.profileId) {
-      for (const archived of [false, true]) {
-        for (const session of store.listSessions({ archived })) {
-          if (session.external?.provider === "codex-app-server" && session.external.threadId) threads.add(session.external.threadId);
-        }
-      }
+      for (const id of await domainStore.listProviderSessionBindings("codex-app-server")) threads.add(id);
     }
     return [...threads].filter(id => codexEnvironmentRegistry.forThread(id).profileId === profile.profileId).length;
   },
@@ -1200,11 +1182,7 @@ const codexAccounts = new CodexAccountManager({
     process.env.CODEX_HOME = profile.home;
     await firstRunSetup.invalidateConnectionTest("codex-app-server");
     sessionBindingReadinessProbe.invalidateProvider("codex-app-server");
-    for (const archived of [false, true]) {
-      for (const session of store.listSessions({ archived })) {
-        if (session.external?.provider === "codex-app-server") store.touchSessionProjectionDependency(session.id);
-      }
-    }
+    await domainStore.invalidateProviderSessionProjections("codex-app-server");
   }
 });
 agentProviderRegistry.executionPolicy = {
@@ -1262,7 +1240,7 @@ const firstRunSetup = new FirstRunSetupService({
         const saved = firstRunSetup.state.providers["codex-app-server"];
         if (codexAppServerCommand() === path && saved?.probe?.fingerprint === probe.fingerprint) return;
         codexAccounts.assertNoPendingLogin();
-        if (codexEnvironmentHasActiveSession(codexEnvironmentRegistry.current)) {
+        if (await codexEnvironmentHasActiveSession(codexEnvironmentRegistry.current)) {
           throw new Error("此 Provider 正在执行，请结束后再更改程序。");
         }
         await codexRuntime.close();
@@ -1281,7 +1259,7 @@ const firstRunSetup = new FirstRunSetupService({
           bundledSkillPath: bundledCollaborationSkillPath, bundledProjectToolsReferencePath: bundledProjectToolsetReferencePath });
         setProviderRuntimeReadiness("claude-sdk", { state: "ready" });
       },
-      configure: async (path) => { assertSetupPathChangeAllowed("claude-sdk", path); } },
+      configure: async (path) => { await assertSetupPathChangeAllowed("claude-sdk", path); } },
     { id: "openclacky", name: "OpenClacky",
       programDiscovery: new ProviderExecutableDiscovery({ budgetMs: 3000, perCandidateMs: 1000, maxCandidates: 8, preserveLegacySelection: true, candidates: () => [
         process.env.OPENCLACKY_COMMAND, resolveOpenClackyCommand(), ...externalCommandCandidates("openclacky")
@@ -1297,7 +1275,7 @@ const firstRunSetup = new FirstRunSetupService({
       },
       discover: () => resolveExternalCommand("openclacky", { environmentVariables: ["OPENCLACKY_COMMAND"], extraCandidates: [resolveOpenClackyCommand()] }),
       configure: async (path) => {
-        assertSetupPathChangeAllowed("openclacky", path);
+        await assertSetupPathChangeAllowed("openclacky", path);
         const current = firstRunSetup.command("openclacky", () => resolveExternalCommand("openclacky", {
           environmentVariables: ["OPENCLACKY_COMMAND"], extraCandidates: [resolveOpenClackyCommand()]
         }));
@@ -1305,11 +1283,11 @@ const firstRunSetup = new FirstRunSetupService({
       } }
   ]
 });
-function assertSetupPathChangeAllowed(providerId, path) {
+async function assertSetupPathChangeAllowed(providerId, path) {
   const saved = firstRunSetup.state.providers?.[providerId];
   const previous = saved?.configuredPath ?? (saved?.confirmed ? saved.path : null);
   if (previous === path) return;
-  if (store.listSessions({ archived: false }).some((session) => session.external?.provider === providerId && sessionHasActiveRun(session))) {
+  if (await domainStore.providerHasActiveRun(providerId)) {
     throw new Error("该执行引擎正在运行，请等待当前请求结束后再更改程序。");
   }
 }
@@ -1535,13 +1513,13 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
   // maintenance (or the first admitted request) after the Store is open.
   preparationLimits: { deferRestore: true },
   preparationPersistence: {
-    read: () => store.getRuntimeState("session-preparations/v1"),
-    write: snapshot => store.setRuntimeState("session-preparations/v1", snapshot)
+    read: () => domainStore.getRuntimeState("session-preparations/v1"),
+    write: snapshot => domainStore.setRuntimeState("session-preparations/v1", snapshot)
   },
   resolveReference: async sessionId => {
     const reference = await sessionApplicationService.referenceFor(sessionId);
     const materialization = reference.logicalSessionId && reference.bindingId
-      ? store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId) : null;
+      ? await domainStore.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId) : null;
     return { ...reference, readinessContractRevision: materialization ? JSON.stringify([
       materialization.appliedVersion, materialization.appliedCatalogVersion,
       materialization.providerReceipt?.providerDefinitionsHash, materialization.providerReceipt?.providerRevision
@@ -1557,7 +1535,7 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
     },
     resolveReference: id => sessionApplicationService.referenceFor(id)
   }),
-  onChanged: (sessionId) => store.touchSessionProjectionDependency(sessionId)
+  onChanged: (sessionId) => domainStore.touchSessionProjectionDependency(sessionId)
 });
 
 const workInitializationService = createWorkInitializationComposition({
@@ -1758,7 +1736,7 @@ const { prepareGitHubPush, generateGitHubPushCommitMessage, confirmGitHubPush } 
   generateSessionCommitMessage, emitEvent
 });
 const { completeProjectWorktree, operateProjectWorktree } = createProjectWorktreeOperations({
-  store, gitWorkspaces, projectToolsets, collaborationCore,
+  store: domainStore, gitWorkspaces, projectToolsets,
   resolveProjectCommitProtection, commitMessageForProjectWorktree,
   rebuildAndRestartProjectService, emitEvent
 });
@@ -1766,7 +1744,7 @@ const {
   taskDeletionService, taskExecutionOrchestrator: composedTaskExecutionOrchestrator,
   restartTaskForEntityRoutes, setTaskArchivedForEntityRoutes
 } = createTaskExecutionComposition({
-  store: domainStore, legacyStore: store, inspectTaskWorktree, removeTaskDeletionWorktree,
+  store: domainStore, inspectTaskWorktree, removeTaskDeletionWorktree,
   sessionApplicationService, artifactService, emitEvent,
   workService, sessionRuntimeReleaseService, sessionWorktrees,
   ensureTaskWorkspace,
@@ -1908,10 +1886,10 @@ const { projectWorktreeIntegrationService, worktreeIntegrationJobService } = cre
     }
   },
   emitEvent, presentTaskForClient,
-  authorizeAutomaticFollow: job => worktreeAutoFollowService?.authorizes(job) === true
+  authorizeAutomaticFollow: job => worktreeAutoFollowService?.authorizes(job) ?? false
 });
 worktreeAutoFollowService = new WorktreeAutoFollowService({
-  store, readDetail: id => projectWorktreeStatusReader.worktreeDetail(id), jobs: worktreeIntegrationJobService,
+  store: domainStore, readDetail: id => projectWorktreeStatusReader.worktreeDetail(id), jobs: worktreeIntegrationJobService,
   readHead: path => gitWorkspaces.gitOutput(path, ["rev-parse", "--verify", "HEAD"]),
   onEvent: emitEvent
 });
@@ -2038,7 +2016,7 @@ const {
   createProviderWorkSession, launchAgentSession, launchWorkChatSession,
   ensureWorkChatSession, reconcileWorkChatsAtStartup
 } = createEntitySessionLaunchers({
-  store, workService, collaborationCore, workChatContextService, workDiscussionService,
+  store: domainStore, workService, collaborationCore, workChatContextService, workDiscussionService,
   agentProviderRegistry, environmentName, resolveSessionProviderId, createSessionThroughApplication
 });
 const { listGatewaySessions, listGatewaySessionPage, describeGatewaySession, listGatewayWorkspaces } = createGatewayInventoryReader({
@@ -2917,7 +2895,7 @@ await seedDevelopmentFixtures({
 });
 detailServiceFor(store, detailMigration).coordinationState = id => sessionApplicationService.coordinationTurns.state(requireSessionReference(id));
 detailServiceFor(store, detailMigration).configureBusinessPorts(createDetailBusinessReadPorts({
-  store, references: sessionContextReferenceService, artifacts: artifactService,
+  databaseStore: domainStore, references: sessionContextReferenceService, artifacts: artifactService,
   schedules: scheduledSessionTaskService, observability: turnObservability,
   providerRegistry: agentProviderRegistry, verificationBudgetService,
   readWorktree: id => projectWorktreeStatusReader.worktreeDetail(id)

@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { createServer, get } from "node:http";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { sendDetailV2Snapshot, DETAIL_COMPRESSION_THRESHOLD } from "../src/application/detailSnapshotTransport.mjs";
-import { createDetailBusinessReadPorts } from "../src/application/detailBusinessReadPorts.mjs";
+import { fixtureDetailBusinessReadPorts as createDetailBusinessReadPorts } from "./helpers/detailBusinessPorts.mjs";
 import { DetailDocumentService, detailDocumentCacheScope } from "../src/application/detailDocumentService.mjs";
 import { DETAIL_COMPONENTS_CATALOG, DETAIL_COMPONENT_CAPABILITIES } from "../src/application/detailV2Catalog.mjs";
 import { DETAIL_RICH_BUSINESS_MODULES } from "../src/application/detailBusinessRichProjection.mjs";

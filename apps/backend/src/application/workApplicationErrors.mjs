@@ -40,4 +40,3 @@ export class DependencyCycleError extends Error {
     this.code = "CYCLE_DETECTED";
   }
 }
-

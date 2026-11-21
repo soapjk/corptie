@@ -9,7 +9,7 @@ import { conversationWorktreeBlocker } from "../application/workChatReadOnlyTurn
 import { WorkChatContextService } from "./workChatContextDatabaseService.mjs";
 import { createWorkTaskDatabaseDomain } from "./workTaskDomainCommands.mjs";
 import { isProductSessionKind } from "../utils/sessionKinds.mjs";
-import { mergeStoredSessionPresentation } from "../utils/sessionPresentation.mjs";
+import { mergeStoredSessionPresentation, sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { createSessionWorkspacePresentation } from "../application/sessionWorkspacePresentation.mjs";
 import { readWorkspaceDiscussionHandoff } from "./workChatReadOnlyDomain.mjs";
 
@@ -186,6 +186,25 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       return store.getSession(reference.sessionId);
     },
     persistSessionModelConfiguration(input) { currentRoute(input.reference); return persistSessionModelSelection(store, input); },
+    retireProjectWorktreeSessions(worktreeId, bindings, reason) {
+      const retired = [];
+      for (const {sessionId, logicalSessionId} of bindings) {
+        if (!sessionId) continue;
+        const session = store.getSession(sessionId);
+        if (!session) continue;
+        const logical = currentRoute({sessionId, logicalSessionId});
+        if (logical.activeWorkspaceId !== worktreeId) fail("SESSION_BINDING_CHANGED");
+        if (sessionHasActiveRun(session) || store.hasUnsettledSessionRuntimeWork(sessionId)) fail("SESSION_BUSY");
+        core.detachSession(sessionId);
+        store.deleteLogicalSessionByLegacySessionId(sessionId);
+        store.deleteSession(sessionId);
+        productEvents.recordProductEvent({ type: "SessionDeleted", eventId: `session-deleted:${sessionId}:${logicalSessionId}`,
+          createdAt: new Date().toISOString(), payload: {sessionId, logicalSessionId, provider: logical.activeBinding?.providerId ?? session.external?.provider, reason},
+          options: {detachedSession:true} });
+        retired.push(sessionId);
+      }
+      return retired;
+    },
     removeSessionApplicationBinding(reference) {
       const logical = currentRoute(reference, { allowMissing: true });
       if (!reference.bindingId && store.hasUnsettledSessionRuntimeWork(reference.sessionId)) fail("SESSION_BINDING_CHANGED");

@@ -1,0 +1,35 @@
+import { isDeepStrictEqual } from "node:util";
+const STATE_KEY = "worktree:auto-follow:v1";
+const sameScope = (left, right) => (left?.rootTaskId ?? null) === (right?.rootTaskId ?? null)
+  && (left?.action ?? null) === (right?.action ?? null);
+
+export function authorizeWorktreeAutoFollow(store, job) {
+    const grant = job.details?.automaticFollow;
+    const entry = grant && (store.getRuntimeState(STATE_KEY) ?? {})[grant.worktreeId];
+    const plan = job.details?.plan;
+    const logical = entry && (store.getLogicalSessionByLegacySessionId(entry.sessionId)
+      ?? store.getLogicalSession(entry.sessionId));
+    const session = logical && store.getSession(logical.legacySessionId);
+    const task = session?.taskId ? store.getTask(session.taskId) : null;
+    return Boolean(entry?.enabled === true && entry.revision === grant.revision
+      && logical?.activeWorkspaceId === entry.worktreeId && logical.repositoryId === entry.repositoryId
+      && Boolean(logical.activeBinding?.boundCwd) && session && !session.archived
+      && !task?.deletion_status && !task?.archived && task?.lifecycle_state !== "done"
+      && job.repositoryId === entry.repositoryId && plan?.operationType === "sync"
+      && plan.targetWorktreeId === entry.mainWorktreeId
+      && sameScope(plan.taskScope,entry.taskScope)
+      && plan.items.filter(item => !item.isMain).length === 1
+      && plan.items.some(item => !item.isMain && item.worktreeId === entry.worktreeId && item.branchName === entry.sourceBranch)
+      && plan.items.some(item => item.isMain && item.worktreeId === entry.mainWorktreeId && item.branchName === entry.targetBranch));
+  }
+
+export function changeWorktreeAutoFollow(store, id, expected, fields, replace) {
+  const entries = store.getRuntimeState(STATE_KEY) ?? {};
+  const current = entries[id] ?? null;
+  if (replace ? !isDeepStrictEqual(current, expected) : !current || current.revision !== expected)
+    return { changed: false, entry: current, conflict: true };
+  const entry = replace ? fields : { ...current, ...fields };
+  if (isDeepStrictEqual(entry, current)) return { changed: false, entry };
+  store.setRuntimeState(STATE_KEY, { ...entries, [id]: entry });
+  return { changed: true, entry };
+}

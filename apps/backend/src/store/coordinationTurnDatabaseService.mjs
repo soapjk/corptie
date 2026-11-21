@@ -467,7 +467,7 @@ export class CoordinationTurnDatabaseService {
       if (plan.kind === "dispatch") saveCheckpoint("admitting");
       if (plan.kind === "dispatch") {
         executionPlan=this.ensureDispatchPlan(task,reference,ownerId,originalSource,request,rootTurnId,plan);
-        this.assertCurrent(reference, task); 
+        this.assertCurrent(reference, task);
         admissionStarted = true;
         const admitted = this.dispatch.acceptDispatch({ sessionId: reference.logicalSessionId ?? reference.sessionId,
           providerBindingId: reference.bindingId }, session.agentId, { items: plan.items.map((item, index) => ({

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { projectDetailBusinessRich } from "../src/application/detailBusinessRichProjection.mjs";
 import { DETAIL_COMPONENTS_CATALOG, DETAIL_COMPONENT_CAPABILITIES } from "../src/application/detailV2Catalog.mjs";
 import { validateDetailV2, diffDetailV2, applyDetailV2, canonicalDetailV2 } from "../src/application/detailSyncV2.mjs";
-import { createDetailBusinessReadPorts } from "../src/application/detailBusinessReadPorts.mjs";
+import { fixtureDetailBusinessReadPorts as createDetailBusinessReadPorts } from "./helpers/detailBusinessPorts.mjs";
 import { DetailBusinessReadCache } from "../src/application/detailBusinessReadCache.mjs";
 import { detailBusinessDate } from "../src/application/detailBusinessDate.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
@@ -149,7 +149,7 @@ test("pages are bounded, stable IDs unique, and unsupported modules are not sile
   reads.data.items = Array.from({ length: 21 }, (_, i) => ({ resource: { resourceType: "reference", id: String(i) } }));
   assert.throws(() => projectDetailBusinessRich(scope, { references: reads }, options));
 });
-test("Work projection uses the same immutable content structure; identity changes reset revisions", () => {
+test("Work projection uses the same immutable content structure; identity changes reset revisions", async () => {
   const worker = projectDetailBusinessRich(scope, {}, options);
   const workScope = { session: { sessionKind: "workChat" }, logicalSessionId: "logical:work",
     work: { id: "work", name: "Work title", description: "Work body", path: "/private" } };
@@ -234,7 +234,7 @@ test("new modules distinguish unavailable/denied/error/empty and never publish r
   }
 });
 
-test("dates keep exact offset and reject absent timezone, rollover, malformed offsets or oversized values", () => {
+test("dates keep exact offset and reject absent timezone, rollover, malformed offsets or oversized values", async () => {
   const valid = ["2024-02-29T23:59:59.123+08:00", "2026-10-11T00:00:00-07:00", "2026-10-11T00:00:00Z"];
   for (const value of valid) assert.equal(detailBusinessDate(value), value);
   const invalid = ["2026-02-29T00:00:00Z", "2026-04-31T00:00:00Z", "2026-10-11T24:00:00Z", "2026-10-11T00:00:00",
@@ -246,7 +246,7 @@ test("dates keep exact offset and reject absent timezone, rollover, malformed of
     ] } } }, options), /DETAIL_BUSINESS_DATE_INVALID/);
   }
   const ports = createDetailBusinessReadPorts({ schedules: { list: () => invalid.map((runAt, i) => ({ taskId: String(i), runAt })) } });
-  assert.ok(ports.schedules.read(scope, {}).items.every(row => row.runAt === null));
+  assert.ok((await ports.schedules.read(scope, {})).items.every(row => row.runAt === null));
 });
 
 test("new dated templates require actual declared caps; collection size remains bounded", () => {

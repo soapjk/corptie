@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { detailBusinessNavigationTarget } from "../src/application/detailBusinessNavigationTargets.mjs";
-import { createDetailBusinessReadPorts } from "../src/application/detailBusinessReadPorts.mjs";
+import { fixtureDetailBusinessReadPorts as createDetailBusinessReadPorts } from "./helpers/detailBusinessPorts.mjs";
 
 test("focus Task target preserves exact authorized read-port Session, never Task/current Session fallback", () => {
   const task = { id: "task", title: "Task", current_session_id: "session-b" };

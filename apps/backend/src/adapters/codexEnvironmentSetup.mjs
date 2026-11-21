@@ -86,7 +86,7 @@ export function createCodexEnvironmentSetup({ registry, environment, prepare, ru
     const profile = await registry.validate(resolveEnvironment(input.environment));
     if (input.action === "import") {
       if (profile.mode !== "isolated" || input.confirmed !== true) throw new Error("仅可在独立环境中确认导入本机登录。");
-      if (!canImport(profile)) throw new Error("此环境有正在执行的任务，请结束后再导入登录。");
+      if (!await canImport(profile)) throw new Error("此环境有正在执行的任务，请结束后再导入登录。");
       await prepare(profile);
       const imported = await importAuthentication({ ...runtimeOptions, codexHome: profile.home,
         sourceAuthPath: join(registry.nativeHome, "auth.json"), allowKeychainImport: input.allowKeychainImport === true });

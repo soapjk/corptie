@@ -126,7 +126,7 @@ class TaskCompletionDatabase {
         const delivery=childSnapshot && this.childDelivery.recordApproval(completed.operation,childSnapshot,actor);
         return {...completed,...(delivery ? {childDelivery:this.childDelivery.present(delivery)} : {})};
       });
-      
+
       if(result.childDelivery) void this.childDelivery.wake(result.childDelivery.operationId);
       return result;
     } catch (error) {
@@ -197,7 +197,7 @@ class TaskCompletionDatabase {
         const delivery=childSnapshot && this.childDelivery.recordApproval(completed.operation,childSnapshot,actor);
         return {...completed,...(delivery ? {childDelivery:this.childDelivery.present(delivery)} : {})};
       });
-      
+
       if(result.childDelivery) void this.childDelivery.wake(result.childDelivery.operationId);
       return result;
     } catch (error) {

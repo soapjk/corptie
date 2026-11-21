@@ -26,34 +26,34 @@ function fixture() {
   return { boundary, calls, revoke: () => { allowed = false; }, duplicate: () => { inserted = false; } };
 }
 
-test("authorization rechecks environment, current binding and device grant", () => {
+test("authorization rechecks environment, current binding and device grant", async () => {
   const f = fixture();
   const scope = { logicalSessionId: "logical", environment: "development" };
-  assert.throws(() => f.boundary.authorizeScheduledSessionTask({
+  await assert.rejects(() => f.boundary.authorizeScheduledSessionTask({
     ...scope, environment: "production", actor: { type: "user", id: "user:local-macos" }
   }), { code: "ENVIRONMENT_MISMATCH" });
-  assert.throws(() => f.boundary.authorizeScheduledSessionTask({
+  await assert.rejects(() => f.boundary.authorizeScheduledSessionTask({
     ...scope, actor: { type: "agent", id: "other" }
   }), { code: "AUTHORIZATION_REVOKED" });
   const actor = { type: "user", id: "user:paired-device:one" };
-  assert.equal(f.boundary.authorizeScheduledSessionTask({ ...scope, actor }).workId, "work");
+  assert.equal((await f.boundary.authorizeScheduledSessionTask({ ...scope, actor })).workId, "work");
   f.revoke();
-  assert.throws(() => f.boundary.authorizeScheduledSessionTask({ ...scope, actor }), { code: "AUTHORIZATION_REVOKED" });
+  await assert.rejects(() => f.boundary.authorizeScheduledSessionTask({ ...scope, actor }), { code: "AUTHORIZATION_REVOKED" });
 });
 
-test("deduplicated deliveries do not register, emit or schedule work again", () => {
+test("deduplicated deliveries do not register, emit or schedule work again", async () => {
   const f = fixture();
   const input = { sessionId: "session", source: { deliveryId: "delivery" } };
-  f.boundary.enqueueScheduledSessionWork(input);
+  await f.boundary.enqueueScheduledSessionWork(input);
   assert.deepEqual(f.calls.map(([name]) => name), ["register", "event", "drain"]);
   assert.equal(f.calls[1][2].queuePosition, 2);
   f.calls.length = 0;
   f.duplicate();
-  assert.equal(f.boundary.enqueueScheduledSessionWork(input).inserted, false);
+  assert.equal((await f.boundary.enqueueScheduledSessionWork(input)).inserted, false);
   assert.deepEqual(f.calls, []);
 });
 
-test("HTTP identity retains loopback admission and resolves session scope", () => {
+test("HTTP identity retains loopback admission and resolves session scope", async () => {
   const f = fixture();
   assert.deepEqual(f.boundary.scheduledSessionHttpActor({
     headers: {}, socket: { remoteAddress: "::1" }
@@ -61,7 +61,7 @@ test("HTTP identity retains loopback admission and resolves session scope", () =
   assert.throws(() => f.boundary.scheduledSessionHttpActor({
     headers: {}, socket: { remoteAddress: "192.0.2.1" }
   }), { code: "ACTOR_REQUIRED" });
-  assert.equal(f.boundary.scheduledSessionHttpLogicalSessionId({
+  assert.equal(await f.boundary.scheduledSessionHttpLogicalSessionId({
     headers: { "x-corptie-session-id": " logical " }
   }), "logical");
 });

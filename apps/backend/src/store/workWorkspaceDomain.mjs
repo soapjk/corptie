@@ -1,3 +1,6 @@
+import * as autoFollow from "./worktreeAutoFollowDomain.mjs";
+import {commitScheduledWorkEvent, commitScheduledDispatch, readScheduledRunGroups} from "./scheduledSessionEventDomain.mjs";
+import * as childDiscardDomain from "./childTaskDiscardDomain.mjs";
 import {isMainThread} from 'node:worker_threads';
 import {workSessionStartupDomainHandlers} from './workSessionStartupDomain.mjs';
 import {workTaskDomainHandlers} from './workTaskDomainCommands.mjs';
@@ -12,6 +15,6 @@ import {workWorkspaceDataHandlers} from './workWorkspaceDataCommands.mjs';
 import {initialMessageTitleDomainHandlers} from './initialMessageTitleDomain.mjs';
 export function createWorkWorkspaceDomain(store) {
  if(isMainThread)throw new Error("Work/Workspace database commands require the central database Worker.");
- const handlers={...workWorkspaceDataHandlers,...initialMessageTitleDomainHandlers,...workSessionStartupDomainHandlers,...workTaskDomainHandlers,...taskCompletionDomainHandlers,...taskWorktreeDomainHandlers,...taskIntegrationDomainHandlers,...sessionWorkspaceDomainHandlers,...sessionForkDomainHandlers,...managedSandboxDomainHandlers,...workspaceContinuationDomainHandlers};
+ const handlers={...autoFollow,commitScheduledWorkEvent, commitScheduledDispatch, readScheduledRunGroups,...childDiscardDomain,...workWorkspaceDataHandlers,...initialMessageTitleDomainHandlers,...workSessionStartupDomainHandlers,...workTaskDomainHandlers,...taskCompletionDomainHandlers,...taskWorktreeDomainHandlers,...taskIntegrationDomainHandlers,...sessionWorkspaceDomainHandlers,...sessionForkDomainHandlers,...managedSandboxDomainHandlers,...workspaceContinuationDomainHandlers};
  return Object.fromEntries(Object.entries(handlers).map(([name,handler])=>[name,(...args)=>handler(store,...args)]));
 }

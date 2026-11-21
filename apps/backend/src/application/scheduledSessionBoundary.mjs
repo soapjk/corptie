@@ -4,19 +4,19 @@ export function createScheduledSessionBoundary({
   store, environmentName, collaborationCore, canDeliverScheduledMessage,
   registerRuntimeQueuedWork, runtimeQueuePosition, emitEvent, scheduleAgentWorkDrain, sessionMailbox
 }) {
-  function authorizeScheduledSessionTask({ actor, logicalSessionId, environment }) {
+  async function authorizeScheduledSessionTask({ actor, logicalSessionId, environment }) {
     if (environment !== environmentName) {
       const error = new Error("计划任务 belongs to another Corptie environment.");
       error.code = "ENVIRONMENT_MISMATCH";
       throw error;
     }
-    const logical = store.getLogicalSession(logicalSessionId);
+    const logical = await store.getLogicalSession(logicalSessionId);
     if (!logical) {
       const error = new Error(`Logical Session ${logicalSessionId} does not exist.`);
       error.code = "SESSION_NOT_FOUND";
       throw error;
     }
-    const session = logical.legacySessionId ? store.getSession(logical.legacySessionId) : null;
+    const session = logical.legacySessionId ? await store.getSession(logical.legacySessionId) : null;
     if (!session) {
       const error = new Error(`Logical Session ${logicalSessionId} has no current Session projection.`);
       error.code = "SESSION_NOT_FOUND";
@@ -28,11 +28,11 @@ export function createScheduledSessionBoundary({
     // A paired client acts for its user, never impersonates a Session or local admin.
     // Recheck durable device authority on each scheduler operation/delivery.
     if (actor.type === "user" && actor.id?.startsWith("user:paired-device:")
-        && canDeliverScheduledMessage(actor.id.slice("user:paired-device:".length))) {
+        && await canDeliverScheduledMessage(actor.id.slice("user:paired-device:".length))) {
       return { workId: session.workId ?? null, session };
     }
-    const actorAgent = actor.type === "agent" ? store.getAgent(actor.id) : null;
-    const boundAgent = collaborationCore.getAgentForSession(session.id);
+    const actorAgent = actor.type === "agent" ? await store.getAgent(actor.id) : null;
+    const boundAgent = await collaborationCore.getAgentForSession(session.id);
     if (!actorAgent || boundAgent?.agentId !== actorAgent.agentId) {
       const error = new Error(`Actor ${actor.id} is not authorized for logical Session ${logicalSessionId}.`);
       error.code = "AUTHORIZATION_REVOKED";
@@ -41,10 +41,10 @@ export function createScheduledSessionBoundary({
     return { workId: session.workId ?? null, session };
   }
 
-  function enqueueScheduledSessionWork(input) {
+  async function enqueueScheduledSessionWork(input) {
     const { task, inserted } = sessionMailbox
-      ? sessionMailbox.enqueueExternalOperation(input, { sourceType: "automation", authorization: { sourceId: input.source?.scheduledTaskId } })
-      : store.enqueueAgentTaskWithResult(input);
+      ? await sessionMailbox.enqueueExternalOperation(input, { sourceType: "automation", authorization: { sourceId: input.source?.scheduledTaskId } })
+      : await store.enqueueAgentTaskWithResult(input);
     const deliveryId = input.source?.deliveryId ?? input.taskId;
     console.info(
       `[automation-delivery] result=${inserted ? "inserted" : "deduplicated"}`
@@ -53,8 +53,8 @@ export function createScheduledSessionBoundary({
       + ` deliveryId=${deliveryId}`
     );
     if (!inserted) return { task, inserted };
-    registerRuntimeQueuedWork(input.sessionId, task.taskId);
-    const queuePosition = runtimeQueuePosition(input.sessionId, task.taskId);
+    await registerRuntimeQueuedWork(input.sessionId, task.taskId);
+    const queuePosition = await runtimeQueuePosition(input.sessionId, task.taskId);
     emitEvent("AgentWorkQueued", {
       sessionId: input.sessionId,
       task,
@@ -79,13 +79,13 @@ export function createScheduledSessionBoundary({
     throw error;
   }
 
-  function scheduledSessionHttpLogicalSessionId(request) {
+  async function scheduledSessionHttpLogicalSessionId(request) {
     const sessionId = typeof request.headers["x-corptie-session-id"] === "string"
       ? request.headers["x-corptie-session-id"].trim()
       : "";
     if (!sessionId) return null;
-    const logical = store.getLogicalSession(sessionId)
-      ?? store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = await store.getLogicalSession(sessionId)
+      ?? await store.getLogicalSessionByLegacySessionId(sessionId);
     if (!logical) {
       const error = new Error(`Logical Session not found for authenticated Session ${sessionId}.`);
       error.code = "SESSION_NOT_FOUND";

@@ -1,21 +1,15 @@
-import { createHash } from "node:crypto";
+import { detailSessionMetadata as metadata } from "./detailSessionMetadata.mjs";
 
 export const DETAIL_RESOURCE_TYPES = Object.freeze(["session", "sessionMetadata", "task", "work", "artifact", "reference", "memory", "recall", "schedule", "provider", "agent", "turn", "worktree", "workspace", "repository"]);
-const metadata = session => createHash("sha256").update(JSON.stringify(session ? {
-  taskId: session.taskId, workId: session.workId, kind: session.sessionKind, archived: session.archived,
-  agentId: session.agentId, cwd: session.cwd, provider: session.external?.provider,
-  model: session.external?.currentModel, reasoning: session.external?.currentReasoningLevel,
-  externalCwd: session.external?.cwd, connectionStatus: session.external?.connectionStatus,
-  routingVersion: session.external?.routingVersion, workspaceId: session.external?.workspace?.workspaceId,
-  capabilities: Object.fromEntries(Object.entries(session.capabilities ?? {}).filter(([, value]) => typeof value === "boolean"))
-} : null)).digest("hex");
+
 
 /** Durable log routes store changes; supplementary events route their own
  * dependencies. Never retain Session rows or scan event/token payloads. */
 export class DetailBusinessInvalidation {
-  constructor(store, invalidate) {
-    this.store = store; this.invalidate = invalidate;
-    this.revision = store.stateRevision?.() ?? null;
+  constructor(reader, invalidate, revision = null) {
+    this.reader = reader;
+    this.invalidate = invalidate;
+    this.revision = revision;
     this.sessions = new Map();
   }
   observe(session) {
@@ -25,20 +19,36 @@ export class DetailBusinessInvalidation {
   }
   clear() { this.sessions.clear(); }
   publishStateChanges() {
-    if (this.revision === null || !this.store.stateChangesAfter) { this.invalidate(); return; }
-    const revision = this.store.stateRevision();
-    if (revision === this.revision) return;
-    if (revision < this.revision || this.store.oldestStateChangeRevision?.() > this.revision + 1) {
-      this.revision = revision; this.sessions.clear(); this.invalidate(); return;
-    }
-    const changes = this.store.stateChangesAfter(this.revision);
-    this.revision = revision;
-    if (!changes.length) { this.sessions.clear(); this.invalidate(); return; }
-    for (const change of new Map(changes.map(row => [`${row.entityType}:${row.entityId}`, row])).values()) {
+    this.pending = true;
+    if (this.flight) return this.flight;
+    const drain = async () => {
+      try {
+        while (this.pending) {
+          this.pending = false;
+          if (!this.reader?.readDetailInvalidations) { this.invalidate(); continue; }
+          const page = await this.reader.readDetailInvalidations(this.revision);
+          this.revision = page.revision;
+          if (page.reset) { this.sessions.clear(); this.invalidate(); }
+          else this.applyChanges(page.changes);
+        }
+      } catch {
+        this.revision = null;
+        this.sessions.clear();
+        this.invalidate();
+      }
+    };
+    this.flight = drain().finally(() => {
+      this.flight = null;
+      if (this.pending) return this.publishStateChanges();
+    });
+    return this.flight;
+  }
+  applyChanges(changes) {
+    for (const change of changes) {
       const resourceType = change.entityType;
       if (resourceType === "session") {
         this.invalidate({ resourceType, sessionId: change.entityId });
-        const session = this.store.getSession(change.entityId), fingerprint = metadata(session);
+        const {session, fingerprint} = change;
         if (this.sessions.get(change.entityId) !== fingerprint) {
           this.invalidate({ resourceType: "sessionMetadata", sessionId: change.entityId });
           // A Work focus list belongs to a different Session. Its navigation
@@ -49,10 +59,10 @@ export class DetailBusinessInvalidation {
           while (this.sessions.size > 64) this.sessions.delete(this.sessions.keys().next().value);
         }
       } else if (resourceType === "task") {
-        const task = this.store.getTask?.(change.entityId);
+        const workId = change.workId;
         // Task deletion may no longer have a readable owner. In that case
         // invalidate Task-dependent ports, not unrelated heavy modules.
-        this.invalidate({ resourceType, ...(task?.work_id ? { workId: task.work_id } : {}) });
+        this.invalidate({ resourceType, ...(workId ? { workId } : {}) });
       } else if (DETAIL_RESOURCE_TYPES.includes(resourceType)) {
         this.invalidate({ resourceType, ...(resourceType === "task" ? { taskId: change.entityId }
           : resourceType === "work" ? { workId: change.entityId } : {}) });

@@ -1,3 +1,4 @@
+import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { createTaskSummaryDomain } from "./taskSummaryDomain.mjs";
 import { createSessionToolBindingProjection } from "../application/sessionToolBindingProjection.mjs";
 import { createSessionToolContextResolver } from "../application/sessionToolScope.mjs";
@@ -119,6 +120,27 @@ handlers = {
   readDataRootMigrationBlockers: () => readDataRootMigrationBlockers(store),
   readDshTimelineRevisions: ids => [...store.listSessionTimelineRevisions(ids)],
   readProviderWorkspaceProof: input => persistedProviderWorkspaceProof(store, input),
+  listProviderSessionBindings(providerId) {
+    return [false, true].flatMap(archived => store.listSessions({archived})
+      .filter(session => session.external?.provider === providerId && session.external.threadId)
+      .map(session => session.external.threadId));
+  },
+  listProviderActiveThreads(providerId) {
+    return store.listSessions().filter(session => session.external?.provider === providerId
+      && (session.external.activeTurnId || session.activeTurnId || session.rawStatus?.activeTurnId))
+      .map(session => session.external.threadId ?? session.id);
+  },
+  providerHasActiveRun(providerId) {
+    return store.listSessions().some(session => session.external?.provider === providerId && sessionHasActiveRun(session));
+  },
+  invalidateProviderSessionProjections(providerId) {
+    for (const archived of [false, true]) {
+      for (const session of store.listSessions({archived})) {
+        if (session.external?.provider === providerId) store.touchSessionProjectionDependency(session.id);
+      }
+    }
+    return true;
+  },
   firstRunHasWorks: () => Boolean(store.selectOne("SELECT 1 FROM works LIMIT 1")),
   firstRunHasProviderUsage: id => store.sessionReadRepository.hasVisibleProvider(id),
   firstRunWorkSession: () => {

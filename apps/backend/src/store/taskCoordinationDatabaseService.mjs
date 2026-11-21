@@ -398,7 +398,12 @@ export class TaskCoordinationDatabaseService {
       }
     }
     if (["WorktreeIntegrationJobChanged", "GitWorktreeChanged", "WorkspaceChanged"].includes(type)) {
-      for (const row of this.store.selectAll("SELECT dispatch_id FROM task_coordination_dispatches WHERE status='waiting_workspace'")) {
+      for (const row of this.store.selectAll("SELECT dispatch_id,request_json FROM task_coordination_dispatches WHERE status='waiting_workspace'")) {
+        // Only an explicit pre-start workspace refusal can reach this state.
+        // Consume the wait once so duplicate inventory events share an intent.
+        const request = JSON.parse(row.request_json);
+        request.executionGeneration = (request.executionGeneration ?? 0) + 1;
+        this.update(row.dispatch_id, {status:"accepted", request_json:JSON.stringify(request)});
         this.runDispatch(row.dispatch_id);
       }
     }

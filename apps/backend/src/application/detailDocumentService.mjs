@@ -92,7 +92,7 @@ export class DetailDocumentService {
   #richNativeEditorsEnabled;
   #businessActionRegistry;
   #webCardIDs;
-  constructor(store, { modules = DEFAULT_DETAIL_MODULES, richReadEnabled = false, richWritesEnabled = false, richNativeEditorsEnabled = false, webCardIDs = [] } = {}) {
+  constructor(store, { databaseStore, modules = DEFAULT_DETAIL_MODULES, richReadEnabled = false, richWritesEnabled = false, richNativeEditorsEnabled = false, webCardIDs = [] } = {}) {
     if ([richReadEnabled, richWritesEnabled, richNativeEditorsEnabled].some(value => typeof value !== "boolean")) throw failure("DETAIL_GATE_INVALID", 500);
     this.#richReadEnabled = richReadEnabled;
     this.#richNavigationEnabled = richReadEnabled;
@@ -101,7 +101,7 @@ export class DetailDocumentService {
     this.#webCardIDs = Object.freeze(parseDetailWebCards(webCardIDs));
     this.store = store; this.generation = randomUUID(); this.cache = new Map();
     this.modules = detailModuleNames(modules);
-    this.businessInvalidation = new DetailBusinessInvalidation(store, change => this.invalidate(change));
+    this.businessInvalidation = new DetailBusinessInvalidation(databaseStore, change => this.invalidate(change));
     this.events = new ClientInspectorStream({ snapshot: (identity, id) => this.snapshot(id, { identity, invalidatedOnly: true }),
       eventPrefix: "detail", sessionScopedLimit: true, maxFrameBytes: 256 * 1024 + 1024,
       eventForSnapshot: (previous, next) => previous && previous.generation === next.generation
@@ -661,7 +661,7 @@ export class DetailDocumentService {
     guard(pending.journal);
     return state;
   }
-  invalidateStateChanges() { this.businessInvalidation.publishStateChanges(); }
+  invalidateStateChanges() { return this.businessInvalidation.publishStateChanges(); }
   invalidateProductEvent(type, payload, sessionId) { this.businessInvalidation.publishEvent(type, payload, sessionId); }
   async readBusinessModule(id, name, { identity = {}, force = true, catalog = "native-v2", clientCapabilities } = {}) {
     const profile = detailV2CatalogOptions({ catalog, clientCapabilities });

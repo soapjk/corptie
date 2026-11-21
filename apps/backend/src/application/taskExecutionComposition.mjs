@@ -4,7 +4,7 @@ import { TaskDeletionService } from "./taskDeletionService.mjs";
 import { TaskExecutionOrchestrator } from "./taskExecutionOrchestrator.mjs";
 
 export function createTaskExecutionComposition({
-  store, legacyStore, inspectTaskWorktree, removeTaskDeletionWorktree,
+  store, inspectTaskWorktree, removeTaskDeletionWorktree,
   sessionApplicationService, artifactService, emitEvent,
   workService, sessionRuntimeReleaseService, sessionWorktrees,
   ensureTaskWorkspace, cancelTaskStartup, cancelTaskIntegration, cleanupTaskExecutionSpaces
@@ -49,7 +49,7 @@ export function createTaskExecutionComposition({
     onChanged: (type, payload) => emitEvent(type, payload)
   });
 
-  const childTaskDiscardService = new ChildTaskDiscardConfirmationService({ store:legacyStore, deletion: taskDeletionService, emitEvent });
+  const childTaskDiscardService = new ChildTaskDiscardConfirmationService({ store, deletion: taskDeletionService, emitEvent });
   workService.childTaskDiscardService = childTaskDiscardService;
 
   async function restartTaskForEntityRoutes(taskId, context) {

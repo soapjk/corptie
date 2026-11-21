@@ -133,7 +133,9 @@ test("commands share durable receipts, reject field injection and never replay s
 test("reads validate ownership and keep one immutable per-document paging identity", async () => {
   const f = await fixture();
   try {
-    f.store.getArtifact = id => ({ artifactId: id, workId: id === "own" ? "work:test" : "other" });
+    f.store.createWork({id:"other",name:"Other",contributorAgentIds:["agent:test"]});
+    for (const [artifactId,workId] of [["own","work:test"],["outside","other"]])
+      f.store.createArtifactMetadata({artifactId,workId,title:artifactId,visibility:"work_private",actorId:"fixture",createdAt:new Date().toISOString()});
     await assert.rejects(() => f.inspector.read(identity, "s", "artifact", { id: "outside" }), { code: "ARTIFACT_NOT_FOUND" });
     await assert.rejects(() => f.inspector.read(identity, "s", "artifact", { id: "own" }), { code: "INVALID_READ_ID" });
     const args = await f.inspector.read(identity, "s", "artifact", { id: "own", readId: "document-12345", version: 3, contentHash: "abc", offset: 10 });

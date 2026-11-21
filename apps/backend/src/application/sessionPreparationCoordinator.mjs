@@ -31,16 +31,21 @@ export class SessionPreparationCoordinator {
     this.active = 0;
     this.persistence = persistence;
     this.storageError = null;
+    this.restoreTask = null;
     this.restored = false;
+    this.writes = Promise.resolve(true);
     if (!deferRestore) this.#restore();
   }
 
   #restore() {
-    if (this.restored) return;
-    this.restored = true;
+    this.restoreTask ??= this.#load().finally(() => { this.restored = true; });
+    return this.restoreTask;
+  }
+
+  async #load() {
     if (!this.persistence) return;
     try {
-      const snapshot = this.persistence.read();
+      const snapshot = await this.persistence.read();
       if (snapshot == null) return;
       if (snapshot.version !== 1 || !Array.isArray(snapshot.records)
           || snapshot.records.length > this.recordLimit) throw new Error("Invalid preparation snapshot");
@@ -65,7 +70,7 @@ export class SessionPreparationCoordinator {
         }
         this.records.set(record.key, record);
       }
-      this.#persist();
+      await this.#persist();
     } catch (error) {
       this.records.clear();
       this.storageError = error;
@@ -73,10 +78,8 @@ export class SessionPreparationCoordinator {
   }
 
   #persist() {
-    if (!this.persistence) return true;
-    if (this.storageError) return false;
-    try {
-      this.persistence.write({ version: 1, records: [...this.records.values()].map(record => ({
+    if (!this.persistence) return this.writes;
+    const snapshot = { version: 1, records: [...this.records.values()].map(record => ({
         id: record.id, key: record.key, stamp: record.stamp,
         reference: {
           sessionId: record.reference.sessionId, logicalSessionId: record.reference.logicalSessionId,
@@ -87,12 +90,18 @@ export class SessionPreparationCoordinator {
         state: record.state, reasonCode: record.reasonCode,
         remoteDisposition: record.remoteDisposition, createdAt: record.createdAt,
         deadlineAtMs: record.deadlineAtMs
-      })) });
-      return true;
-    } catch (error) {
-      this.storageError = error;
-      return false;
-    }
+      })) };
+    this.writes = this.writes.then(async () => {
+      if (this.storageError) return false;
+      try {
+        await this.persistence.write(snapshot);
+        return true;
+      } catch (error) {
+        this.storageError = error;
+        return false;
+      }
+    });
+    return this.writes;
   }
 
   #assertStorage() {
@@ -102,22 +111,22 @@ export class SessionPreparationCoordinator {
   }
 
   #changed(sessionId) {
-    try { this.onChanged(sessionId); }
+    try { Promise.resolve(this.onChanged(sessionId)).catch(error => { this.storageError = error; }); }
     catch (error) { this.storageError = error; }
   }
 
   resumeAtStartup({ sleep = milliseconds => new Promise(resolve => {
     const timer = setTimeout(resolve, milliseconds); timer.unref?.();
   }) } = {}) {
-    this.#restore();
     if (this.startupTask) return this.startupTask;
     // Only recover attempts that the user previously requested, not all
     // historical Sessions. Cancellation is deliberately never auto-resumed.
-    const candidates = [...this.records.values()].filter(record =>
+    this.startupTask = (async () => {
+      await this.#restore();
+      const candidates = [...this.records.values()].filter(record =>
       ["failed", "superseded"].includes(record.state)
       && (record.remoteDisposition === "unknown"
         || record.reasonCode === "SESSION_PREPARATION_RESTARTED"));
-    this.startupTask = (async () => {
       const summary = { candidates: candidates.length, scheduled: 0, skipped: 0 };
       if (!candidates.length) return summary;
       for (const backoff of [0, 30000, 60000]) {
@@ -144,7 +153,7 @@ export class SessionPreparationCoordinator {
   }
 
   async start(sessionId) {
-    this.#restore();
+    await this.#restore();
     const reference = await this.resolveReference(sessionId);
     this.#assertStorage();
     const key = identity(reference);
@@ -154,7 +163,7 @@ export class SessionPreparationCoordinator {
     }
     if (existing?.remoteDisposition === "unknown" && !existing.running && this.reconcile) {
       if (existing.reconcileAfter > Date.now()) return this.#view(existing);
-      if (this.active >= this.concurrency && this.queue.length >= this.queueLimit) return this.#view(existing);
+      if (this.active + this.queue.length >= this.concurrency + this.queueLimit) return this.#view(existing);
       existing.mode = "reconcile";
       existing.reference = reference;
       existing.stamp = sessionReadinessStamp(reference);
@@ -169,7 +178,7 @@ export class SessionPreparationCoordinator {
       }, this.deadlineMs);
       existing.timer.unref?.();
       this.queue.push(existing);
-      this.#persist();
+      await this.#persist();
       this.#assertStorage();
       this.#drain();
       return this.#view(existing);
@@ -178,7 +187,7 @@ export class SessionPreparationCoordinator {
         || existing.remoteDisposition === "unknown" || existing.state === "ready")) {
       return this.#view(existing);
     }
-    if (this.active >= this.concurrency && this.queue.length >= this.queueLimit) {
+    if (this.active + this.queue.length >= this.concurrency + this.queueLimit) {
       throw Object.assign(new Error("Session preparation queue is full."), {
         code: "SESSION_PREPARATION_BUSY", statusCode: 429
       });
@@ -203,7 +212,7 @@ export class SessionPreparationCoordinator {
     }, this.deadlineMs);
     record.timer.unref?.();
     this.queue.push(record);
-    this.#persist();
+    await this.#persist();
     this.#assertStorage();
     this.#changed(reference.sessionId);
     this.#drain();
@@ -211,7 +220,7 @@ export class SessionPreparationCoordinator {
   }
 
   async current(sessionId) {
-    this.#restore();
+    await this.#restore();
     const reference = await this.resolveReference(sessionId);
     this.#assertStorage();
     const record = this.records.get(identity(reference));
@@ -219,11 +228,13 @@ export class SessionPreparationCoordinator {
       this.#finish(record, "superseded", "SESSION_BINDING_CHANGED", "not_sent");
       this.invalidate(reference);
     }
+    await this.writes;
+    this.#assertStorage();
     return record ? this.#view(record) : null;
   }
 
   async cancel(sessionId, attemptId) {
-    this.#restore();
+    await this.#restore();
     const reference = await this.resolveReference(sessionId);
     const record = this.records.get(identity(reference));
     if (!record || record.id !== attemptId) throw Object.assign(new Error("Preparation attempt changed."), {
@@ -235,11 +246,17 @@ export class SessionPreparationCoordinator {
       this.queue = this.queue.filter(value => value !== record);
       if (record.running) this.invalidate(reference);
     }
+    await this.writes;
+    this.#assertStorage();
     return this.#view(record);
   }
 
   // Called by the same authoritative invalidation that retires readiness.
   invalidateWhere(matches, { runtimeChanged = false } = {}) {
+    if (!this.restored) {
+      if (this.restoreTask) void this.restoreTask.then(() => this.invalidateWhere(matches, { runtimeChanged }));
+      return;
+    }
     for (const record of this.records.values()) {
       if (!matches(record.reference)) continue;
       if (record.state === "cancelled") {
@@ -270,11 +287,12 @@ export class SessionPreparationCoordinator {
   #finish(record, state, reasonCode, remoteDisposition) {
     clearTimeout(record.timer);
     Object.assign(record, { state, reasonCode, remoteDisposition });
-    if (!this.#persist()) {
+    void this.#persist().then(saved => {
+      if (saved) return;
       Object.assign(record, { state: "failed", reasonCode: "SESSION_PREPARATION_STORAGE_UNAVAILABLE",
         remoteDisposition: record.running ? "unknown" : remoteDisposition });
       this.invalidate(record.reference);
-    }
+    });
     this.#changed(record.reference.sessionId);
   }
 
@@ -286,17 +304,17 @@ export class SessionPreparationCoordinator {
       record.running = true;
       record.state = "verifying";
       record.remoteDisposition = "unknown";
-      // Commit intent with FULL-synchronous Store before any Provider RPC.
-      if (!this.#persist()) {
-        record.running = false;
-        this.active--;
-        this.#finish(record, "failed", "SESSION_PREPARATION_STORAGE_UNAVAILABLE", "not_sent");
-        continue;
-      }
-      this.#changed(record.reference.sessionId);
-      // Keep the slot occupied until the underlying operation actually settles,
-      // even after local timeout/cancel; otherwise concurrency is only cosmetic.
-      this.#run(record).finally(() => {
+      // Reserve the slot synchronously, then confirm durable intent on the
+      // Worker before the Provider can observe the request.
+      this.#persist().then(saved => {
+        if (!saved) {
+          this.#finish(record, "failed", "SESSION_PREPARATION_STORAGE_UNAVAILABLE", "not_sent");
+          return;
+        }
+        if (TERMINAL.has(record.state)) return;
+        this.#changed(record.reference.sessionId);
+        return this.#run(record);
+      }).finally(() => {
         record.running = false;
         this.active--;
         if (record.retired && this.records.get(record.key) === record) this.records.delete(record.key);

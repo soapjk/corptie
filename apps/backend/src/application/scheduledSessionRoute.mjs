@@ -4,7 +4,7 @@ export function createScheduledSessionRouteResolver({ store, collaborationCore }
   }
 
   return async function resolveScheduledSessionRoute(logicalSessionId) {
-    const logical = store.getLogicalSession(logicalSessionId);
+    const logical = await store.getLogicalSession(logicalSessionId);
     if (!logical) {
       routeError("SESSION_NOT_FOUND", `Logical Session ${logicalSessionId} no longer exists.`);
     }
@@ -14,11 +14,11 @@ export function createScheduledSessionRouteResolver({ store, collaborationCore }
     if (!logical.activeBinding || logical.activeBinding.state !== "active") {
       routeError("ROUTE_UNAVAILABLE", `Logical Session ${logicalSessionId} has no active Provider binding.`);
     }
-    const session = logical.legacySessionId ? store.getSession(logical.legacySessionId) : null;
+    const session = logical.legacySessionId ? await store.getSession(logical.legacySessionId) : null;
     if (session?.archived) {
       routeError("SESSION_ARCHIVED", `Session ${session.id} is archived.`);
     }
-    const agent = session ? collaborationCore.getAgentForSession(session.id) : null;
+    const agent = session ? await collaborationCore.getAgentForSession(session.id) : null;
     if (!session || !agent) {
       routeError(
         session ? "AGENT_NOT_FOUND" : "SESSION_NOT_FOUND",

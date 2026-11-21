@@ -12,7 +12,7 @@ import { detailServiceFor } from "../src/application/detailDocumentService.mjs";
 import { createDetailBusinessActionService } from "../src/application/detailBusinessActionComposition.mjs";
 import { routeBackendHttpRequest } from "../src/application/backendHttpRouter.mjs";
 import { validateDetailV2 } from "../src/application/detailSyncV2.mjs";
-import { createDetailBusinessReadPorts } from "../src/application/detailBusinessReadPorts.mjs";
+import { fixtureDetailBusinessReadPorts as createDetailBusinessReadPorts } from "./helpers/detailBusinessPorts.mjs";
 import { AsyncSessionContextReferenceService } from "../src/application/asyncSessionContextReferenceService.mjs";
 import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import { DETAIL_COMPONENTS_CATALOG, DETAIL_COMPONENT_CAPABILITIES } from "../src/application/detailV2Catalog.mjs";

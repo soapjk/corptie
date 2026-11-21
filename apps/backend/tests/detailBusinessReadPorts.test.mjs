@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createDetailBusinessReadPorts } from "../src/application/detailBusinessReadPorts.mjs";
+import { fixtureDetailBusinessReadPorts as createDetailBusinessReadPorts } from "./helpers/detailBusinessPorts.mjs";
 import { DetailBusinessReadCache } from "../src/application/detailBusinessReadCache.mjs";
 
 const scope = { session: { id: "legacy", sessionKind: "worker" }, logicalSessionId: "logical:sample",
@@ -32,11 +32,11 @@ test("focus task navigation only targets its exact non-archived associated Sessi
   assert.deepEqual(result.items[0].sessionTarget, { resourceType: "session", id: "logical:session-a" });
   assert.equal(result.items[1].sessionTarget, null);
 });
-test("bounded reads preserve ISO timezone, use paired user authorization and perform no implicit Git/URL reads", () => {
+test("bounded reads preserve ISO timezone, use paired user authorization and perform no implicit Git/URL reads", async () => {
   let actor;
   const ports = createDetailBusinessReadPorts({ schedules: { list: (_, value) => { actor = value;
     return Array.from({ length: 25 }, (_, i) => ({ taskId: `schedule:${i}`, nextRunAt: "2026-10-11T12:00:00+08:00", timezone: "Asia/Shanghai", message: "secret" })); } } });
-  const result = ports.schedules.read(scope, identity);
+  const result = await ports.schedules.read(scope, identity);
   assert.equal(result.items.length, 20); assert.equal(result.hasMore, true);
   assert.equal(result.items[0].nextRunAt, "2026-10-11T12:00:00+08:00");
   assert.equal(actor.id, "user:paired-device:a");
@@ -77,8 +77,8 @@ test("scope and byte bounds evict cached pages without preserving raw source row
 });
 
 
-test("performance budget is visible before the first observed turn",()=>{
+test("performance budget is visible before the first observed turn",async ()=>{
   const verification={sessionId:'logical:s',available:true,policy:{enabled:false,limit:3},budgets:[]};
   const ports=createDetailBusinessReadPorts({observability:{latestSummary:()=>null},verificationBudgetService:{snapshot:id=>{assert.equal(id,'logical:s');return verification;}}});
-  assert.deepEqual(ports.turn.read({logicalSessionId:'logical:s'}),{verification});
+  assert.deepEqual(await ports.turn.read({logicalSessionId:'logical:s'}),{verification});
 });

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { CoordinationReadService, COORDINATION_READ_QUERY_SCHEMA, COORDINATION_READ_TOOLS } from "./coordinationReadService.mjs";
 import { AsyncCoordinationPort, installCoordinationMethods } from "./asyncCoordinationServices.mjs";
 import { randomUUID } from "node:crypto";
@@ -7,9 +8,15 @@ export {COORDINATION_PLAN_SCHEMA} from "../domain/coordinationPlanContract.mjs";
 import {COORDINATION_PLAN_SCHEMA,validateCoordinationPlan as validate} from "../domain/coordinationPlanContract.mjs";
 const planningTimeouts = new Set(["COORDINATION_MODEL_TIMEOUT", "COORDINATION_TOTAL_TIMEOUT"]);
 const failure = (code, message) => Object.assign(new Error(message), { code, statusCode: 409, dispatchState: "not_sent" });
-const readEvidence = result => {
+const readEvidence = (result, executorId) => {
   const { observedAt, ...evidence } = result;
-  return JSON.stringify(evidence);
+  if (result.tool === "read_task" && result.task?.sessionId === executorId) {
+    // Settling the planner's own previous segment changes its execution status.
+    // This cannot justify queuing the same read in a fresh segment.
+    const { executionStatus, ...task } = result.task;
+    evidence.task = task;
+  }
+  return evidence;
 };
 const instructions = `Return only the requested JSON decision in the user's language. You coordinate; execution uses child Sessions.
 Use requiredFileTypes=null for ordinary work. Only when files are requested or a patch is the sole implementation, list one MIME type per required file (or */* for any format).
@@ -137,10 +144,11 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
         catch(error) { output = { tool: query.tool, referenceOnly: true, errorCode: error.code ?? "COORDINATION_READ_FAILED",
           message: /^(ARTIFACT_|CONTEXT_)/.test(error.code ?? "") ? error.message : "查询未成功；请核对目标和范围，不要编造结果。",
           targetId:query.targetId ?? null,section:query.section ?? null }; }
-        const duplicate = reads.some(entry => JSON.stringify(entry.query) === JSON.stringify(query)
-          && readEvidence(entry.result) === readEvidence(output));
+        const duplicate = reads.find(entry => queryKey(entry.query) === queryKey(query)
+          && isDeepStrictEqual(readEvidence(entry.result, reference.sessionId), readEvidence(output, reference.sessionId)));
         if (!output.errorCode) { successfulReads++; if (!duplicate) usefulReads++; }
-        if(!duplicate)reads.push({query,result:output});
+        if (duplicate) duplicate.result = output;
+        else reads.push({query,result:output});
         pendingQueries.shift(); processedQueries++;
         await saveCheckpoint("reading");
         console.info("[coordination-performance]", JSON.stringify({ turnId, phase: "reading", tool: query.tool,

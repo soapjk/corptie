@@ -4,7 +4,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { gunzipSync } from "node:zlib";
 import { detailServiceFor, handleDesktopDetail, handleDesktopDetailSync } from "../src/application/detailDocumentService.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
-import { createDetailBusinessReadPorts } from "../src/application/detailBusinessReadPorts.mjs";
+import { fixtureDetailBusinessReadPorts as createDetailBusinessReadPorts } from "./helpers/detailBusinessPorts.mjs";
 import { DETAIL_COMPONENTS_CATALOG, DETAIL_COMPONENT_CAPABILITIES } from "../src/application/detailV2Catalog.mjs";
 import { validateDetailV2, canonicalDetailV2 } from "../src/application/detailSyncV2.mjs";
 import { routeBackendHttpRequest } from "../src/application/backendHttpRouter.mjs";

@@ -3,12 +3,12 @@ import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 // Coordinates explicitly requested project worktree operations.
 // Dependencies are project/session services, never concrete Provider adapters.
 export function createProjectWorktreeOperations({
-  store, gitWorkspaces, projectToolsets, collaborationCore,
+  store, gitWorkspaces, projectToolsets,
   resolveProjectCommitProtection, commitMessageForProjectWorktree,
   rebuildAndRestartProjectService, emitEvent
 }) {
   async function completeProjectWorktree(sessionId, sourceWorktreeId, input = {}) {
-    const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
     if (!logical) throw new Error("The Session no longer has an active workspace route.");
     const before = await gitWorkspaces.projectStatus(logical.logicalSessionId);
     const source = before.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);
@@ -18,7 +18,7 @@ export function createProjectWorktreeOperations({
     }
     for (const binding of source.sessions) {
       const session = binding.sessionId
-        ? store.getSession(binding.sessionId)
+        ? await store.getSession(binding.sessionId)
         : null;
       if (sessionHasActiveRun(session)) {
         const error = new Error(`Session ${session.title || binding.sessionId} is busy. Wait for it before completing the worktree.`);
@@ -45,19 +45,7 @@ export function createProjectWorktreeOperations({
       ignoreLogicalSessionIds: logicalSessionIds,
       deleteBranch: input.deleteBranch !== false
     });
-    const deletedSessionIds = [];
-    for (const binding of source.sessions) {
-      if (!binding.sessionId) continue;
-      collaborationCore.detachSession(binding.sessionId);
-      store.deleteLogicalSessionByLegacySessionId(binding.sessionId);
-      store.deleteSession(binding.sessionId);
-      deletedSessionIds.push(binding.sessionId);
-      emitEvent("SessionDeleted", {
-        sessionId: binding.sessionId,
-        provider: "codex-app-server",
-        reason: "worktreeCompleted"
-      }, { detachedSession: true });
-    }
+    const deletedSessionIds = await store.retireProjectWorktreeSessions(source.worktreeId, source.sessions, "worktreeCompleted");
     let restart = null;
     if (input.restartService !== false) {
       restart = await rebuildAndRestartProjectService(before.mainPath);
@@ -74,7 +62,7 @@ export function createProjectWorktreeOperations({
   }
 
   async function operateProjectWorktree(sessionId, sourceWorktreeId, input = {}) {
-    const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
     if (!logical) throw new Error("The Session no longer has an active workspace route.");
     const operations = {
       mergeIntoMain: input.mergeIntoMain === true,
@@ -101,7 +89,7 @@ export function createProjectWorktreeOperations({
     if (operations.deleteSessions) {
       for (const binding of source.sessions) {
         const session = binding.sessionId
-          ? store.getSession(binding.sessionId)
+          ? await store.getSession(binding.sessionId)
           : null;
         if (sessionHasActiveRun(session)) {
           const error = new Error(`Session ${session?.title || binding.sessionId} is busy. Wait for it before deleting associated Sessions.`);
@@ -150,22 +138,8 @@ export function createProjectWorktreeOperations({
       });
     }
 
-    const deletedSessionIds = [];
-    if (operations.deleteSessions) {
-      for (const binding of source.sessions) {
-        if (!binding.sessionId) continue;
-        collaborationCore.detachSession(binding.sessionId);
-        store.deleteLogicalSessionByLegacySessionId(binding.sessionId);
-        store.deleteSession(binding.sessionId);
-        deletedSessionIds.push(binding.sessionId);
-        emitEvent("SessionDeleted", {
-          sessionId: binding.sessionId,
-          provider: "codex-app-server",
-          reason: "worktreeOperation"
-        }, { detachedSession: true });
-      }
-    }
-
+    const deletedSessionIds = operations.deleteSessions
+      ? await store.retireProjectWorktreeSessions(source.worktreeId, source.sessions, "worktreeOperation") : [];
     let restart = null;
     if (operations.restartService) {
       restart = await rebuildAndRestartProjectService(before.mainPath);

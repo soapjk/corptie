@@ -44,8 +44,11 @@ export class ClientInspectorAPI {
       task, workId, actor: { type: "user", id: `client-device:${identity.deviceId}` },
       context: { kind: "local_user", actorId: `client-device:${identity.deviceId}`, workId } };
   }
+  readScope(id, identity) {
+    return this.databaseStore.readClientInspectorScope(id, `client-device:${identity.deviceId}`);
+  }
   async snapshot(identity, id) {
-    const scope = this.scope(id, identity);
+    const scope = await this.readScope(id, identity);
     const { session, task, workId, sessionId } = scope;
     const sections = {};
     const errors = {};
@@ -89,7 +92,7 @@ export class ClientInspectorAPI {
     return this.databaseStore.readClientInspectorMemoryPage(databaseScope(scope), cursor ?? null);
   }
   async read(identity, sessionId, resource, input = {}) {
-    const scope = this.scope(sessionId, identity);
+    const scope = await this.readScope(sessionId, identity);
     if (resource === "abilities" && this.abilities) return this.abilities.inspect(scope.logicalSessionId ?? scope.sessionId);
     if (resource === "session-worktree") {
       if (!this.readSessionWorktree) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
@@ -113,7 +116,7 @@ export class ClientInspectorAPI {
     }
     if (resource === "memories") return this.memoryPage(scope, input.cursor);
     if (resource === "artifact") {
-      this.artifact(scope, input.id);
+      await this.databaseStore.readClientInspectorArtifact(databaseScope(scope), input.id);
       if (!/^[A-Za-z0-9_-]{8,128}$/.test(input.readId ?? "")) throw deviceError("INVALID_READ_ID", 400);
       return this.artifacts.get(scope.context, input.id, {
         version: input.version, contentHash: input.contentHash, referenceId: input.referenceId,
@@ -126,8 +129,7 @@ export class ClientInspectorAPI {
       return this.observability.spans(input.id, { cursor: input.cursor, limit: 100, context: { kind: "local_user" } });
     }
     if (resource === "memory-audit") {
-      this.memory(scope, input.id);
-      return { items: await this.databaseStore.readUserMemoryAudit({ memoryId: input.id }) };
+      return { items: await this.databaseStore.readClientInspectorMemoryAudit(databaseScope(scope), input.id) };
     }
     if (resource === "task-worktree") {
       if (!scope.task) throw deviceError("TASK_REQUIRED", 409);
@@ -147,16 +149,15 @@ export class ClientInspectorAPI {
     return memory;
   }
   command(api, identity, sessionId, input, revalidate) {
-    const scope = this.scope(sessionId, identity);
     const fields = ACTION_FIELDS[input?.action];
     if (!fields || !/^[A-Za-z0-9_-]{8,128}$/.test(input?.requestId ?? "")
         || !input.fields || typeof input.fields !== "object" || Array.isArray(input.fields)
         || Object.keys(input.fields).some(key => !fields.includes(key))) throw deviceError("INVALID_INSPECTOR_COMMAND", 400);
-    return executeClientCommand(api, identity, revalidate, {
+    return this.readScope(sessionId, identity).then(scope => executeClientCommand(api, identity, revalidate, {
       kind: `inspector:${input.action}`, entityId: scope.sessionId, requestId: input.requestId,
       fields: input.fields, uncertainCode: "INSPECTOR_OUTCOME_UNCERTAIN",
-      run: fingerprint => this.perform(this.scope(sessionId, identity), input.action, input.fields, fingerprint)
-    });
+      run: async fingerprint => this.perform(await this.readScope(sessionId, identity), input.action, input.fields, fingerprint)
+    }));
   }
   async perform(scope, action, fields, fingerprint) {
     const { sessionId, context, task } = scope;
@@ -170,7 +171,7 @@ export class ClientInspectorAPI {
       case "worktree.autoFollow": return this.setWorktreeAutoFollow(sessionId, fields);
       case "reference.import": case "artifact.import": return this.importFile(scope, action, fields);
       case "reference.create": return this.references.create(sessionId, fields.targetType === "session"
-        ? { ...fields, targetId: this.resolveSession(fields.targetId).sessionId } : fields);
+        ? { ...fields, targetId: (await this.databaseStore.readClientInspectorScope(fields.targetId, scope.actor.id)).sessionId } : fields);
       case "reference.update": {
         if (fields.enabled !== undefined && typeof fields.enabled !== "boolean") throw deviceError("INVALID_ENABLED", 400);
         if (fields.locator !== undefined && typeof fields.locator !== "string") throw deviceError("INVALID_FILE_REFERENCE", 400);
@@ -195,7 +196,7 @@ export class ClientInspectorAPI {
         return { artifactId: artifact.artifactId };
       }
       case "artifact.publish": {
-        const artifact = this.artifact(scope, fields.id);
+        const artifact = await this.databaseStore.readClientInspectorArtifact(databaseScope(scope), fields.id);
         if (task && artifact.visibility === "task_private" && artifact.boundTaskId === task.id) {
           return this.artifacts.publishAndRepin(context, fields.id,
             { ...fields, taskId: task.id, idempotencyKey: fingerprint });
@@ -204,7 +205,7 @@ export class ClientInspectorAPI {
         return this.artifacts.publishVersion(context, fields.id, fields);
       }
       case "artifact.reference": {
-        this.artifact(scope, fields.id);
+        await this.databaseStore.readClientInspectorArtifact(databaseScope(scope), fields.id);
         if (!task) throw deviceError("TASK_REQUIRED", 409);
         return this.artifacts.createReference(context, fields.id, { ...fields, taskId: task.id, versionPolicy: "fixed" });
       }
@@ -216,7 +217,7 @@ export class ClientInspectorAPI {
           : this.artifacts.revokeReference(context, fields.id, fields.reason);
       }
       case "artifact.supersede": case "artifact.revoke": {
-        this.artifact(scope, fields.id);
+        await this.databaseStore.readClientInspectorArtifact(databaseScope(scope), fields.id);
         if (fields.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);
         return action === "artifact.supersede" ? this.artifacts.supersede(context, fields.id)
           : this.artifacts.revokeArtifact(context, fields.id, fields.reason);

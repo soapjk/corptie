@@ -1,3 +1,5 @@
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { authorizeWorktreeAutoFollow, changeWorktreeAutoFollow } from "../src/store/worktreeAutoFollowDomain.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { WorktreeAutoFollowService, assertNoAutomaticWorktreeMutation } from "../src/application/worktreeAutoFollowService.mjs";
@@ -67,6 +69,20 @@ function fixture() {
     getLogicalSessionByLegacySessionId: () => logical, getLogicalSession: () => logical,
     getSession: () => session, getTask: () => null, getGitWorktree: id => id === "main" ? main : source,
     listWorktreeIntegrationJobs: () => [...jobs.values()] };
+  Object.assign(store, {
+    authorizeWorktreeAutoFollow(job) { return authorizeWorktreeAutoFollow(this, job); },
+    changeWorktreeAutoFollow(...args) { return changeWorktreeAutoFollow(this, ...args); },
+    getSessionReferenceData(id) {
+      const logical = this.getLogicalSessionByLegacySessionId(id) ?? this.getLogicalSession(id);
+      return logical ? {logical, session:this.getSession(logical.legacySessionId)} : null;
+    },
+    listWorktreeIntegrationJobsForWorktree(repo, id) {
+      return this.listWorktreeIntegrationJobs(repo).filter(job => {
+        const plan = job.details?.plan ?? job.plan;
+        return plan?.reservedWorktreeIds?.includes(id) || plan?.items?.some(item => item.worktreeId === id);
+      });
+    }
+  });
   const jobService = {
     preflight: async (repo, options) => {
       calls.push(["preflight", repo, options]);
@@ -88,18 +104,18 @@ function fixture() {
 
 test("default off performs no Git work and a persisted opt-in survives service recreation", async () => {
   const f = fixture();
-  assert.equal(f.service.state("tree").enabled, false);
+  assert.equal((await f.service.state("tree")).enabled, false);
   await f.service.tick(); assert.equal(f.reads(), 0); assert.equal(f.heads(), 0);
   await f.enable();
   const restored = new WorktreeAutoFollowService(f.options);
-  assert.equal(restored.state("tree").enabled, true);
+  assert.equal((await restored.state("tree")).enabled, true);
   await restored.tick();
   assert.deepEqual(f.calls[0], ["preflight", "repo", { operationType: "one_way_sync", sourceWorktreeIds: ["tree"], targetWorktreeId: "main",
     automaticFollow: { worktreeId: "tree", revision: 1 } }]);
   assert.equal(f.calls[1][2].confirmed, true);
   assert.equal(f.calls[1][2].planFingerprint, "proof");
   assert.deepEqual(f.calls[1][2].commitProtectionDecisions, []);
-  assert.equal(restored.state("tree").status, "running");
+  assert.equal((await restored.state("tree")).status, "running");
 });
 
 test("all Providers share a dispatch barrier only for the affected automatic Git job", () => {
@@ -151,14 +167,14 @@ test("SQLite persists opt-in through Store close and reopen", async () => {
     const first = new WorktreeAutoFollowService(f.options);
     await first.set("session", { enabled: true, expectedWorktreeId: "tree" });
     store.close(); store = await open();
-    assert.equal(new WorktreeAutoFollowService(f.options).state("tree").enabled, true);
+    assert.equal((await new WorktreeAutoFollowService(f.options).state("tree")).enabled, true);
   } finally { store?.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test("actual active execution and Git operation wait then resume", async () => {
   for (const reason of ["SESSION_BUSY", "GIT_OPERATION_IN_PROGRESS", "DETACHED_HEAD", "WORKTREE_UNAVAILABLE"]) {
     const f = fixture(); await f.enable(); f.detail.blockedReason = reason;
-    await f.service.tick(); assert.equal(f.calls.length, 0); assert.equal(f.service.state("tree").reason, reason);
+    await f.service.tick(); assert.equal(f.calls.length, 0); assert.equal((await f.service.state("tree")).reason, reason);
     f.detail.blockedReason = null; await f.service.tick(); assert.equal(f.calls.filter(call => call[0] === "confirm").length, 1);
   }
 });
@@ -167,7 +183,7 @@ test("an aligned branch avoids full Git inspections until its tips change", asyn
   const f = fixture(); f.source.behindMain = 0; await f.enable(); await f.service.tick();
   const reads = f.reads();
   await f.service.tick(); assert.equal(f.reads(), reads); assert.equal(f.calls.length, 0);
-  assert.equal(f.service.state("tree").status, "aligned");
+  assert.equal((await f.service.state("tree")).status, "aligned");
   f.service.readHead = async () => "new-main-head"; f.source.behindMain = 1;
   await f.service.tick(); assert.equal(f.calls[0][0], "preflight");
 });
@@ -176,7 +192,7 @@ test("replacement binding, target branch changes and archived Sessions do not in
   for (const change of [f => f.logical.activeWorkspaceId = "replacement", f => f.main.branchName = "other",
     f => f.session.archived = true, f => f.logical.repositoryId = "other"]) {
     const f = fixture(); await f.enable(); change(f); await f.service.tick();
-    assert.equal(f.calls.length, 0); assert.equal(f.service.state("tree").status, "paused");
+    assert.equal(f.calls.length, 0); assert.equal((await f.service.state("tree")).status, "paused");
   }
   const f = fixture();
   await assert.rejects(f.service.set("session", { enabled: true, expectedWorktreeId: "other" }), { code: "WORKTREE_STATE_CHANGED" });
@@ -185,31 +201,31 @@ test("replacement binding, target branch changes and archived Sessions do not in
 
 test("a conflict pauses indefinitely, never generates automatic recovery or duplicate jobs", async () => {
   const f = fixture(); await f.enable(); await f.service.tick();
-  const id = f.service.state("tree").jobId; f.jobs.get(id).status = "paused";
+  const id = (await f.service.state("tree")).jobId; f.jobs.get(id).status = "paused";
   const restored = new WorktreeAutoFollowService(f.options);
   for (let i = 0; i < 3; i++) await restored.tick();
-  assert.equal(f.calls.length, 2); assert.equal(restored.state("tree").status, "paused");
+  assert.equal(f.calls.length, 2); assert.equal((await restored.state("tree")).status, "paused");
   f.jobs.get(id).status = "completed"; f.source.behindMain = 0;
-  await restored.tick(); assert.equal(restored.state("tree").status, "aligned");
+  await restored.tick(); assert.equal((await restored.state("tree")).status, "aligned");
 });
 
 test("re-enabling automatic follow releases a canceled predecessor but retains active conflicts", async () => {
   const f = fixture();
   await f.enable(); await f.service.tick();
-  const oldId = f.service.state("tree").jobId;
+  const oldId = (await f.service.state("tree")).jobId;
   f.jobs.get(oldId).status = "canceled";
   await f.service.tick();
-  assert.equal(f.service.state("tree").status, "paused");
+  assert.equal((await f.service.state("tree")).status, "paused");
   await f.service.set("session", { enabled: false, expectedWorktreeId: "tree" });
   await f.enable();
-  assert.equal(f.service.state("tree").jobId, null);
+  assert.equal((await f.service.state("tree")).jobId, null);
   await f.service.tick();
-  const nextId = f.service.state("tree").jobId;
+  const nextId = (await f.service.state("tree")).jobId;
   assert.notEqual(nextId, oldId);
   f.jobs.get(nextId).status = "paused";
   await f.service.set("session", { enabled: false, expectedWorktreeId: "tree" });
   await f.enable();
-  assert.equal(f.service.state("tree").jobId, nextId);
+  assert.equal((await f.service.state("tree")).jobId, nextId);
 });
 
 test("turning off during preflight cancels the draft without confirm or rebase", async () => {
@@ -254,21 +270,21 @@ test("parent baseline authorization follows actual relationships rather than hie
   await f.service.tick();
   assert.equal(f.calls[0][2].taskScope.rootTaskId,"task:parent");
   assert.equal(f.calls[0][2].taskScope.expectedHierarchyRevision,9);
-  const job=f.jobs.get(f.service.state("tree").jobId);
+  const job=f.jobs.get((await f.service.state("tree")).jobId);
   job.details.plan={...job.plan,taskScope:f.calls[0][2].taskScope};
-  assert.equal(f.service.authorizes(job),true);
+  assert.equal(await f.service.authorizes(job),true);
 });
 
 test("restart discards only its own unconfirmed auto draft and creates a fresh safe plan", async () => {
   for (const recorded of [true, false]) {
     const f = fixture(); await f.enable();
     const draft = await f.jobService.preflight("repo", { automaticFollow: { worktreeId: "tree", revision: 1 } });
-    if (recorded) f.service.save("tree", { jobId: draft.id });
+    if (recorded) await f.service.save("tree", { jobId: draft.id }, draft.details.automaticFollow.revision);
     const restored = new WorktreeAutoFollowService(f.options);
     await restored.tick();
     assert.equal(f.jobs.get(draft.id).status, "canceled");
     assert.deepEqual(f.calls.map(call => call[0]), ["preflight", "cancel", "preflight", "confirm"]);
-    assert.equal(restored.state("tree").status, "running");
+    assert.equal((await restored.state("tree")).status, "running");
   }
 });
 
@@ -296,15 +312,15 @@ test("desktop and paired commands use the same exact-bound setting service", asy
 
 test("persisted authorization covers one exact sync, not merge, another tree or a stale grant", async () => {
   const f = fixture(); await f.enable();
-  const entry = f.service.entries().tree;
+  const entry = (await f.service.entries()).tree;
   const draft = await f.jobService.preflight("repo", {});
   const job = { repositoryId: "repo", details: { plan: draft.plan, automaticFollow: { worktreeId: "tree", revision: entry.revision } } };
-  assert.equal(f.service.authorizes(job), true);
-  job.details.plan.operationType = "merge"; assert.equal(f.service.authorizes(job), false);
+  assert.equal(await f.service.authorizes(job), true);
+  job.details.plan.operationType = "merge"; assert.equal(await f.service.authorizes(job), false);
   job.details.plan.operationType = "sync"; f.logical.activeWorkspaceId = "another";
-  assert.equal(f.service.authorizes(job), false); f.logical.activeWorkspaceId = "tree";
+  assert.equal(await f.service.authorizes(job), false); f.logical.activeWorkspaceId = "tree";
   await f.service.set("session", { enabled: false, expectedWorktreeId: "tree" });
-  assert.equal(f.service.authorizes(job), false);
+  assert.equal(await f.service.authorizes(job), false);
 });
 
 for (const conflict of [false, true]) {
@@ -332,7 +348,7 @@ for (const conflict of [false, true]) {
       const f = fixture(); f.source.path = source; f.main.path = main; f.logical.activeBinding.boundCwd = source;
       f.service.readHead = path => git(path, "rev-parse", "HEAD");
       const original = f.jobService.confirm;
-      const manager = new GitWorkspaceManager({ store: {} });
+      const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore({}) });
       f.jobService.confirm = async (id, input) => {
         const job = await original(id, input);
         try {
@@ -345,13 +361,13 @@ for (const conflict of [false, true]) {
       await f.enable(); await f.service.tick(); await f.service.tick();
       assert.equal(await git(main, "rev-parse", "HEAD"), mainHead);
       if (conflict) {
-        assert.equal(f.service.state("tree").status, "paused");
+        assert.equal((await f.service.state("tree")).status, "paused");
         assert.equal(await git(source, "diff", "--name-only", "--diff-filter=U"), "shared.txt");
         const calls = f.calls.length; await f.service.tick(); assert.equal(f.calls.length, calls);
       } else {
         await git(source, "merge-base", "--is-ancestor", mainHead, "HEAD");
         assert.equal(await git(source, "status", "--porcelain"), "");
-        assert.equal(f.service.state("tree").status, "aligned");
+        assert.equal((await f.service.state("tree")).status, "aligned");
         assert.equal(await git(source, "log", "-1", "--format=%s"), "feature");
       }
     } finally { await rm(dir, { recursive: true, force: true }); }

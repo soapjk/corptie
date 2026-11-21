@@ -3,22 +3,29 @@ import assert from "node:assert/strict";
 import { DetailBusinessInvalidation } from "../src/application/detailBusinessInvalidation.mjs";
 import { DetailBusinessReadCache } from "../src/application/detailBusinessReadCache.mjs";
 
-test("durable token changes invalidate session display but not metadata reads; binding/provider changes do", () => {
+import { createClientInspectorDatabase } from "../src/store/clientInspectorDatabase.mjs";
+
+function invalidationRouter(store, emit) {
+  const reader = createClientInspectorDatabase({oldestStateChangeRevision:() => 0, ...store});
+  return new DetailBusinessInvalidation(reader, emit, store.stateRevision());
+}
+
+test("durable token changes invalidate session display but not metadata reads; binding/provider changes do", async () => {
   let revision = 0, oldest = 1;
   const session = { id: "session", taskId: "task", external: { provider: "provider", currentModel: "model" } };
   const changes = [], received = [];
-  const router = new DetailBusinessInvalidation({ stateRevision: () => revision,
+  const router = invalidationRouter({ stateRevision: () => revision,
     oldestStateChangeRevision: () => oldest, stateChangesAfter: after => changes.filter(row => row.revision > after),
     getSession: () => session }, change => received.push(change));
   router.observe(session);
-  const publish = () => { changes.push({ revision: ++revision, entityType: "session", entityId: "session" }); router.publishStateChanges(); };
-  session.progress = "token"; publish();
+  const publish = async () => { changes.push({ revision: ++revision, entityType: "session", entityId: "session" }); await router.publishStateChanges(); };
+  session.progress = "token"; await publish();
   assert.deepEqual(received, [{ resourceType: "session", sessionId: "session" }]);
-  session.external.currentModel = "new"; publish();
+  session.external.currentModel = "new"; await publish();
   assert.deepEqual(received.at(-2), { resourceType: "sessionMetadata", sessionId: "session" });
   assert.deepEqual(received.at(-1), { resourceType: "task" });
-  received.length = 0; router.publishStateChanges(); assert.equal(received.length, 0);
-  revision += 100; oldest = revision; router.publishStateChanges(); assert.deepEqual(received, [undefined]);
+  received.length = 0; await router.publishStateChanges(); assert.equal(received.length, 0);
+  revision += 100; oldest = revision; await router.publishStateChanges(); assert.deepEqual(received, [undefined]);
 });
 test("Task changes invalidate Work focus lists in other Sessions without touching other Works", async () => {
   const reads = [];
@@ -26,19 +33,19 @@ test("Task changes invalidate Work focus lists in other Sessions without touchin
   const a = { session: { id: "work-chat-a" }, work: { id: "work-a" } }, b = { session: { id: "work-chat-b" }, work: { id: "work-b" } };
   await cache.read(a, "focus", { sessionId: a.session.id }); await cache.read(b, "focus", { sessionId: b.session.id });
   let revision = 0;
-  const router = new DetailBusinessInvalidation({ stateRevision: () => revision, getTask: () => ({ work_id: "work-a" }),
+  const router = invalidationRouter({ stateRevision: () => revision, getTask: () => ({ work_id: "work-a" }),
     stateChangesAfter: () => [{ revision, entityType: "task", entityId: "task-a" }] }, change => cache.invalidate(change));
-  revision++; router.publishStateChanges();
+  revision++; await router.publishStateChanges();
   await cache.read(a, "focus", { sessionId: a.session.id }, { force: false });
   await cache.read(b, "focus", { sessionId: b.session.id }, { force: false });
   assert.deepEqual(reads, ["work-a", "work-b", "work-a"]);
 });
-test("reading another identity before publication does not erase pending metadata changes", () => {
+test("reading another identity before publication does not erase pending metadata changes", async () => {
   let revision = 0; const session = { id: "s", cwd: "/old" }, received = [];
-  const router = new DetailBusinessInvalidation({ stateRevision: () => revision,
+  const router = invalidationRouter({ stateRevision: () => revision,
     stateChangesAfter: () => [{ entityType: "session", entityId: "s", revision }], getSession: () => session }, change => received.push(change));
   router.observe(session); session.cwd = "/new"; router.observe(session); revision++;
-  router.publishStateChanges(); assert.equal(received.at(-1).resourceType, "sessionMetadata");
+  await router.publishStateChanges(); assert.equal(received.at(-1).resourceType, "sessionMetadata");
 });
 test("authorities without complete mutation notifications never return stale cache facts", async () => {
   let calls = 0;

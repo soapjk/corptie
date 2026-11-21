@@ -9,6 +9,9 @@ import {managedSandboxDomainOperations} from './managedSandboxDomainContract.mjs
 import {workspaceContinuationDomainOperations} from './workspaceContinuationDomainContract.mjs';
 // Fixed entries join the central Store catalog; no per-domain connection or fallback.
 const reads=[
+  "authorizeWorktreeAutoFollow",
+  "readScheduledRunGroups",
+  "readChildDiscardNotices",
   "readInitialMessageTitleSnapshot",
   "resolveWorkspaceRoot",
   "resolveWorkspacePath",
@@ -78,6 +81,9 @@ const reads=[
   "readTaskDeletionAuthorization"
 ];
 const writes=[
+  "changeWorktreeAutoFollow",
+  "commitScheduledWorkEvent", "commitScheduledDispatch",
+  "prepareChildDiscard", "recordChildDiscardDecision", "finishChildDiscardDecision",
   "commitInitialMessageTitle",
   "restoreLogicalSessionWorkspace",
   "grantSessionCapability",

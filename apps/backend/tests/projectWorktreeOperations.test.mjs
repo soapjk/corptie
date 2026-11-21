@@ -16,8 +16,10 @@ function fixture() {
         logicalSessionId: "logical:one", activeBinding: { boundCwd: "/worktree" }
       }),
       getSession: () => session,
-      deleteLogicalSessionByLegacySessionId: (id) => calls.push(["deleteRoute", id]),
-      deleteSession: (id) => calls.push(["deleteSession", id])
+      retireProjectWorktreeSessions: async (worktreeId, bindings, reason) => {
+        calls.push(["retire", worktreeId, bindings, reason]);
+        return bindings.map(row => row.sessionId);
+      }
     },
     gitWorkspaces: {
       projectStatus: async () => ({ repositoryId: "repository:one", mainPath: "/main", worktrees: [source] }),
@@ -26,13 +28,12 @@ function fixture() {
       removeMergedWorktree: record("remove")
     },
     projectToolsets: { inspect: async () => ({ configured: true }) },
-    collaborationCore: { detachSession: (id) => calls.push(["detach", id]) },
     resolveProjectCommitProtection: record("protect"),
     commitMessageForProjectWorktree: async () => "Commit task",
     rebuildAndRestartProjectService: record("restart"),
     emitEvent: (type, payload, options) => calls.push(["event", type, payload, options])
   });
-  return { calls, session, operations };
+  return { calls, session, source, operations };
 }
 
 test("rejects empty or conflicting operation selections before mutation", async () => {
@@ -60,12 +61,12 @@ test("completion preserves protection, merge, cleanup, session retirement and re
     deleteSessions: true
   });
   assert.deepEqual(f.calls.map((call) => call[0]), [
-    "protect", "merge", "remove", "detach", "deleteRoute", "deleteSession", "event", "restart", "event"
+    "protect", "merge", "remove", "retire", "restart", "event"
   ]);
   assert.deepEqual(result.deletedSessionIds, ["session:one"]);
   assert.deepEqual(f.calls[2][1].ignoreLogicalSessionIds, ["logical:one"]);
-  assert.deepEqual(f.calls[6][3], { detachedSession: true });
-  assert.equal(f.calls[8][1], "ProjectWorktreeCompleted");
+  assert.deepEqual(f.calls[3], ["retire", f.source.worktreeId, f.source.sessions, "worktreeCompleted"]);
+  assert.equal(f.calls[5][1], "ProjectWorktreeCompleted");
 });
 
 test("synchronizing alone does not merge, delete sessions, remove worktrees or restart", async () => {

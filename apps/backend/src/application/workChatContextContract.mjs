@@ -7,4 +7,3 @@ export const WORK_CHAT_REPOSITORY_CHANGE_RULE = Object.freeze([
   "- When the direct user explicitly requests a new Task, its title, description, and acceptance criteria must record the concrete scope and verification expected. Task creation starts its Worker Session automatically; never request or perform a separate start action.",
   "- Continue handling discussion, planning, status review, and non-code Work changes normally."
 ].join("\n"));
-

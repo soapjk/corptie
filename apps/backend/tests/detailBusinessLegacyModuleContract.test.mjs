@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createDetailBusinessReadPorts } from "../src/application/detailBusinessReadPorts.mjs";
+import { fixtureDetailBusinessReadPorts as createDetailBusinessReadPorts } from "./helpers/detailBusinessPorts.mjs";
 import { DetailBusinessReadCache } from "../src/application/detailBusinessReadCache.mjs";
 import { projectDetailBusinessRich } from "../src/application/detailBusinessRichProjection.mjs";
 import { DETAIL_COMPONENTS_CATALOG, DETAIL_COMPONENT_CAPABILITIES } from "../src/application/detailV2Catalog.mjs";
@@ -54,17 +54,17 @@ test("Worktree read facts strip host paths/plans and do not silently grow a stal
   assert.equal(contract.boundary.nodeTestsAreNotDevicePerformance, true);
 });
 
-test("Turn summary enforces canonical scope and only bounded finite numeric facts survive", () => {
+test("Turn summary enforces canonical scope and only bounded finite numeric facts survive", async () => {
   let logicalSessionId = scope.logicalSessionId;
   const ports = createDetailBusinessReadPorts({ observability: { latestSummary: () => ({ identity: { logicalSessionId, turnExecutionId: "turn" },
     wall: { totalMs: 12, negative: -1, invalid: Infinity, privateText: "do-not-export" },
     wallPartition: { activeMs: 8 }, inclusive: { toolsMs: 5 }, completeness: { state: "partial", providerMetadata: "do-not-export" } }) } });
-  const data = ports.turn.read(scope); assert.equal(ports.turn.cacheable, false);
+  const data = await ports.turn.read(scope); assert.equal(ports.turn.cacheable, false);
   assert.deepEqual(data.wall, { totalMs: "12" }); assert.equal(data.completeness, "partial");
   assert.doesNotMatch(JSON.stringify(data), /do-not-export|providerMetadata/);
   const state = project({ turn: { state: "ready", data } }); validateDetailV2(state, profile);
   assert.deepEqual(state.instances["business-turn"].actions, {});
-  logicalSessionId = "foreign"; assert.throws(() => ports.turn.read(scope), { status: 403 });
+  logicalSessionId = "foreign"; await assert.rejects(() => ports.turn.read(scope), { status: 403 });
 });
 
 test("Recall port is explicitly an eight-entry recent preview, not a complete history or paginated UI", () => {
@@ -81,12 +81,12 @@ test("Recall port is explicitly an eight-entry recent preview, not a complete hi
   assert.deepEqual(state.instances["business-recalls"].actions, {});
 });
 
-test("Schedule read display preserves timezone and bounded truncation; it does not imply command availability", () => {
+test("Schedule read display preserves timezone and bounded truncation; it does not imply command availability", async () => {
   let actor;
   const ports = createDetailBusinessReadPorts({ schedules: { list: (_, who) => { actor = who; return Array.from({ length: 45 }, (_, i) => ({
     taskId: `schedule-${i}`, name: "Schedule", status: "active", scheduleType: "once", nextRunAt: "2026-11-01T01:30:00-08:00",
     timezone: "America/Los_Angeles", message: "do-not-export", resourceVersion: 2 })); } } });
-  const data = ports.schedules.read(scope, identity);
+  const data = await ports.schedules.read(scope, identity);
   assert.equal(data.items.length, contract.modules.schedules.maximumRows); assert.equal(data.hasMore, true);
   assert.equal(actor.id, "user:paired-device:device");
   assert.equal(data.items[0].nextRunAt, "2026-11-01T01:30:00-08:00"); assert.doesNotMatch(JSON.stringify(data), /do-not-export/);

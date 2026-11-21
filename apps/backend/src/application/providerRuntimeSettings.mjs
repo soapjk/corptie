@@ -36,8 +36,8 @@ export class ProviderRuntimeSettings {
     }
   }
 
-  isBusy(id) {
-    return (this.leases.get(id) ?? 0) > 0 || this.externalBusy(id);
+  async isBusy(id) {
+    return await this.externalBusy(id) || (this.leases.get(id) ?? 0) > 0;
   }
 
   acquire(id) {
@@ -112,7 +112,7 @@ export class ProviderRuntimeSettings {
     if (!managedConnection && (canonicalSource === canonicalRuntime || canonicalSource.startsWith(`${canonicalRuntime}/`))) {
       throw failure("PROVIDER_SOURCE_INVALID", "凭证来源必须是官方工具的登录环境，不能是 Corptie 的目标目录。");
     }
-    if (this.isBusy(id)) throw failure("PROVIDER_BUSY", "此引擎有正在执行的请求，请结束后再更改凭证来源。");
+    if (await this.isBusy(id)) throw failure("PROVIDER_BUSY", "此引擎有正在执行的请求，请结束后再更改凭证来源。");
     const check = await this.inspect(id, source);
     if (!check.value) throw failure("PROVIDER_SOURCE_UNAVAILABLE", check.message);
     return { adapter, source, check };
@@ -148,10 +148,10 @@ export class ProviderRuntimeSettings {
       adapter.sourceManagesConnection?.(source) ? "connection" : "", { mode: 0o600 });
   }
 
-  validateConnection(id, input) {
+  async validateConnection(id, input) {
     const adapter = this.adapter(id);
     if (!adapter.validateConnection || !adapter.stageConnection) throw failure("PROVIDER_CONNECTION_UNSUPPORTED", "此执行引擎不支持手动模型来源。");
-    if (this.isBusy(id)) throw failure("PROVIDER_BUSY", "此引擎正在执行，请结束后再修改模型来源。");
+    if (await this.isBusy(id)) throw failure("PROVIDER_BUSY", "此引擎正在执行，请结束后再修改模型来源。");
     const normalized = adapter.validateConnection(input);
     if (normalized.credential == null) {
       const current = this.connectionMetadata(id);
@@ -164,7 +164,7 @@ export class ProviderRuntimeSettings {
 
   saveConnection(id, input) {
     return this.serialize(async () => {
-      const normalized = this.validateConnection(id, input);
+      const normalized = await this.validateConnection(id, input);
       const adapter = this.adapter(id);
       const previous = this.sources;
       const staged = await adapter.stageConnection(normalized, previous[id]);
@@ -242,7 +242,7 @@ export class ProviderRuntimeSettings {
       const revision = digest(sourceContent);
       // Preserve tokens refreshed by the Provider while the official source is unchanged.
       if (previous !== null && source.revision === revision && source.syncedRevision === revision) return;
-      if (this.isBusy(id)) throw failure("PROVIDER_BUSY", "凭证来源已更新，请等待当前请求结束后重试。");
+      if (await this.isBusy(id)) throw failure("PROVIDER_BUSY", "凭证来源已更新，请等待当前请求结束后重试。");
       await mkdir(dirname(target), { recursive: true, mode: 0o700 });
       const temporary = `${target}.source-${process.pid}`;
       await writeFile(temporary, content, { mode: 0o600 });

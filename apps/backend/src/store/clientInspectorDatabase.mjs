@@ -1,3 +1,6 @@
+import { focusTasks, recentRecalls, memoryHits, memoryPage } from "./detailBusinessDatabase.mjs";
+import {detailSessionMetadata} from "../application/detailSessionMetadata.mjs";
+import { getSessionReferenceData } from "./sessionReferenceDomain.mjs";
 import { deviceError } from "../application/clientDeviceAuthority.mjs";
 import { presentMemory, createUserMemory, reviewExtractedMemory } from "../application/memoryOperationService.mjs";
 import { validateMemoryClassification, parseMemoryClassification } from "../application/memoryTaxonomy.mjs";
@@ -10,7 +13,7 @@ function currentScope(store, { sessionId, taskId, workId, actorId }) {
   const task = session.taskId ? store.getTask(session.taskId) : null;
   const currentWork = task?.work_id ?? session.workId ?? null;
   if ((task?.id ?? null) !== taskId || currentWork !== workId) throw deviceError("DETAIL_SCOPE_CHANGED", 403);
-  return { task, workId, sessionId, actor: { id: actorId } };
+  return { session, task, workId, sessionId, actor: { id: actorId } };
 }
 
 function ownedMemory(store, scope, id) {
@@ -21,7 +24,51 @@ function ownedMemory(store, scope, id) {
 }
 
 export function createClientInspectorDatabase(store) {
+  function detailScope(input) {
+    const { session, task, workId } = currentScope(store, input);
+    return { session, task, work: workId ? { id: workId } : null };
+  }
   return {
+    readDetailFocusTasks: input => focusTasks(store, detailScope(input)),
+    readDetailRecentRecalls: input => recentRecalls(store, detailScope(input)),
+    readDetailMemoryHits: (input, cursor, limit) => memoryHits(store, detailScope(input), cursor, limit),
+    readDetailMemoryPage: (input, cursor, limit, options) => memoryPage(store, detailScope(input), cursor, limit, options),
+    readDetailInvalidations(after) {
+      const revision = store.stateRevision();
+      if (after == null || revision < after || revision - after > 256 || store.oldestStateChangeRevision() > after + 1)
+        return {revision, reset:true};
+      if (after === revision) return {revision, changes:[]};
+      const rows = store.stateChangesAfter(after);
+      const unique = new Map(rows.map(row => [JSON.stringify([row.entityType,row.entityId]), row]));
+      const changes = [...unique.values()].map(({entityType, entityId}) => {
+        if (entityType === "session") {
+          const session = store.getSession(entityId);
+          return {entityType,entityId, fingerprint:detailSessionMetadata(session),
+            session:session ? {taskId:session.taskId,workId:session.workId} : null};
+        }
+        return {entityType,entityId, ...(entityType === "task" ? {workId:store.getTask(entityId)?.work_id} : {})};
+      });
+      return {revision, changes, reset:!rows.length};
+    },
+    readClientInspectorScope(id, actorId) {
+      const reference = getSessionReferenceData(store, id);
+      if (!reference || reference.session.archived) throw deviceError("SESSION_NOT_FOUND", 404);
+      const { session, logical, sessionId } = reference;
+      const task = session.taskId ? store.getTask(session.taskId) : null;
+      const workId = task?.work_id ?? session.workId ?? null;
+      return {session, sessionId, logicalSessionId:logical?.logicalSessionId ?? sessionId,
+        routingVersion:logical?.routingVersion ?? null, task, workId, actor:{type:"user",id:actorId},
+        context:{kind:"local_user",actorId,workId}};
+    },
+    readClientInspectorArtifact(input, id) {
+      const scope = currentScope(store, input), artifact = store.getArtifact(id);
+      if (!artifact || artifact.workId !== scope.workId) throw deviceError("ARTIFACT_NOT_FOUND", 404);
+      return artifact;
+    },
+    readClientInspectorMemoryAudit(input, id) {
+      ownedMemory(store, currentScope(store, input), id);
+      return store.listMemoryAudit({memoryId:id});
+    },
     readClientInspectorOverview: input => overview(store, currentScope(store, input)),
     readClientInspectorRecalls(input) {
       const { sessionId } = currentScope(store, input);

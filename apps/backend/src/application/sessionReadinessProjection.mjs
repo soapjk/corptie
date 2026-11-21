@@ -61,7 +61,7 @@ export function createSessionReadinessProjection({
       logicalSession: logical, requireActiveBinding: options.requireActiveBinding !== false,
       providerRuntime: providerId ? providerRuntimeReadiness.get(providerId) : null,
       bindingRuntime: bindingRuntime ?? (providerId
-        ? agentProviderRegistry.get(providerId).accountSwitchReadiness?.(binding?.providerThreadId ?? decorated.external?.threadId) : null),
+        ? await agentProviderRegistry.get(providerId).accountSwitchReadiness?.(binding?.providerThreadId ?? decorated.external?.threadId) : null),
       toolMaterialization: facts.toolMaterialization, readOnly: options.readOnly === true
     });
   }

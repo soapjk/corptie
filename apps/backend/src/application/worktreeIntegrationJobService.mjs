@@ -356,7 +356,7 @@ export class WorktreeIntegrationJobService {
     const repository = (await this.#requireRepository(repositoryId));
     this.#assertNoActiveJob(repository.id, options.ignoreJobId, true);
     const built = await this.#buildPlan(repository, options);
-    if (options.automaticFollow && !this.authorizeAutomaticFollow({ repositoryId: repository.id,
+    if (options.automaticFollow && !await this.authorizeAutomaticFollow({ repositoryId: repository.id,
       details: { plan: built.plan, automaticFollow: options.automaticFollow } })) {
       throw new WorktreeIntegrationJobError("AUTO_FOLLOW_NOT_AUTHORIZED", "Automatic follow is disabled or its binding changed.", 409);
     }
@@ -884,7 +884,7 @@ export class WorktreeIntegrationJobService {
         409
       );
     }
-    if (input.automaticFollow && !this.authorizeAutomaticFollow({ ...job,
+    if (input.automaticFollow && !await this.authorizeAutomaticFollow({ ...job,
       details: { ...job.details, automaticFollow: input.automaticFollow } })) {
       throw new WorktreeIntegrationJobError("AUTO_FOLLOW_NOT_AUTHORIZED", "Automatic follow is disabled or its binding changed.", 409);
     }
@@ -2649,7 +2649,7 @@ export class WorktreeIntegrationJobService {
 
   async #assertAutomaticFollowSafe(job) {
     if (!job.details.automaticFollow) return;
-    if (!this.authorizeAutomaticFollow(job)) {
+    if (!await this.authorizeAutomaticFollow(job)) {
       throw new WorktreeIntegrationJobError("AUTO_FOLLOW_NOT_AUTHORIZED", "Automatic follow is disabled or its binding changed.", 409);
     }
     const inspection = (await this.#associate(await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: [job.details.plan.mainWorktreeId, ...job.details.plan.items.map(item => item.worktreeId)] })));

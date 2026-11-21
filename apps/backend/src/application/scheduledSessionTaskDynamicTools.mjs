@@ -225,7 +225,7 @@ export async function callScheduledSessionTaskDynamicTool(service, input = {}) {
   switch (args.action) {
     case "create": return service.create(toTaskInput(args), actor);
     case "get": return service.get(required(args.task_id, "task_id"), actor);
-    case "list": return { tasks: service.list({ logicalSessionId: args.logical_session_id, status: args.status }, actor) };
+    case "list": return { tasks: await service.list({ logicalSessionId: args.logical_session_id, status: args.status }, actor) };
     case "update": return service.update(required(args.task_id, "task_id"), toTaskPatch(args), actor);
     case "pause": return service.pause(required(args.task_id, "task_id"), actor);
     case "resume": return service.resume(required(args.task_id, "task_id"), actor);

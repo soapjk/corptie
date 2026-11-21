@@ -1,24 +1,12 @@
-import { presentMemory } from "./memoryOperationService.mjs";
-import { presentMemoryRecallAudit, presentSessionMemoryHitsPage } from "./memoryRecallService.mjs";
-import { presentTaskSummary } from "./taskSummaryContract.mjs";
 import { pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { detailBusinessDate as date } from "./detailBusinessDate.mjs";
-import { encodeMemoryContinuation, decodeMemoryContinuation } from "./detailBusinessMemoryCursor.mjs";
 
 const string = (value, limit = 2000) => typeof value === "string" ? value.slice(0, limit) : "";
 const id = value => string(value, 512);
 const integer = value => Number.isSafeInteger(value) ? value : null;
 const ref = (resourceType, value) => ({ resourceType, id: id(value) });
 const page = (items, hasMore = false) => ({ items, hasMore });
-function summary(task) {
-  const value = presentTaskSummary(task), content = value?.content;
-  return { state: string(value?.state, 64), focus: string(content?.focus), progress: string(content?.progress),
-    current: value?.state === "ready" && content?.basis?.taskRevision === task.revision,
-    messageSummary: string(content?.messageSummary), intervention: value?.state === "ready" ? string(content?.intervention, 64) : "unknown",
-    reason: string(content?.reason), nextAction: value?.state === "ready" ? string(content?.nextAction) : "",
-    generatedAt: date(content?.generatedAt) };
-}
 function safeReference(row) {
   const displayName = row.displayName === row.locator ? "" : string(row.displayName, 512);
   return { resource: ref("contextReference", row.referenceId), displayName,
@@ -41,41 +29,20 @@ function artifact(row, scope) {
       resourceVersion: integer(value.resourceVersion) })),
     audit: (row.audit ?? []).slice(0, 20).map(value => ({ id: id(value.auditId), action: string(value.action, 128), createdAt: date(value.createdAt) })) };
 }
-function memory(row, { fullContent = false } = {}) {
-  const value = presentMemory(row);
-  return { resource: ref("memory", value.id), kind: string(value.kind, 64), content: fullContent ? value.content ?? "" : string(value.content),
-    sourceType: string(value.sourceType, 64), trustLevel: string(value.trustLevel, 64),
-    promotionStatus: string(value.promotionStatus, 64), version: integer(value.version),
-    revokedAt: date(value.revokedAt), updatedAt: date(value.updatedAt),
-    primaryTopic: string(value.primaryTopic, 64), deliveryMode: string(value.deliveryMode, 64),
-    tags: value.tags.slice(0, 16).map(value => string(value, 128)) };
-}
 const durations = value => Object.fromEntries(Object.entries(value ?? {}).filter(([key, duration]) =>
   /^[A-Za-z0-9_.]{1,64}$/.test(key) && typeof duration === "number" && Number.isFinite(duration) && duration >= 0)
   .slice(0, 20).map(([key, duration]) => [key, String(duration)]));
 
 /** Internal read ports, not a new wire schema or a second renderer. No loaders,
  * remote URLs, Artifact bodies, Provider events or arbitrary metadata escape. */
-export function createDetailBusinessReadPorts({ store, references, artifacts, schedules, observability,
+export function createDetailBusinessReadPorts({ databaseStore, references, artifacts, schedules, observability,
   providerRegistry, readWorktree, verificationBudgetService = null, localScheduleActor = { type: "user", id: "user:local-macos" } }) {
   const context = (scope, identity) => ({ kind: "local_user", actorId: identity.principalId
     ?? (identity.deviceId ? `client-device:${identity.deviceId}` : "local-user"), workId: scope.work?.id });
+  const binding = scope => ({ sessionId: scope.session.id, taskId: scope.task?.id ?? null, workId: scope.work?.id ?? null });
   const ports = {
-    focusTasks: { dependencies: ["task", "work", "sessionMetadata"], read: scope => {
-      if (scope.session.sessionKind !== "workChat" || !scope.work) return page([]);
-      const rows = store.listTasksByWork(scope.work.id).filter(row => !row.archived && !row.deletion_status && row.lifecycle_state !== "done")
-        .map(row => ({ row, summary: summary(row) })).sort((a, b) =>
-          Number(b.summary.intervention === "required") - Number(a.summary.intervention === "required")
-          || String(b.row.updated_at).localeCompare(String(a.row.updated_at)) || a.row.id.localeCompare(b.row.id));
-      return page(rows.slice(0, 3).map(({ row, summary }) => {
-        const logical = row.current_session_id ? (store.getLogicalSession?.(row.current_session_id)
-          ?? store.getLogicalSessionByLegacySessionId?.(row.current_session_id)) : null;
-        const session = row.current_session_id ? store.getSession(logical?.legacySessionId ?? row.current_session_id) : null;
-        const target = session && !session.archived && !logical?.archived && session.taskId === row.id
-          ? ref("session", logical?.logicalSessionId ?? session.id) : null;
-        return { resource: ref("task", row.id), title: string(row.title, 512), sessionTarget: target, summary };
-      }));
-    } },
+    focusTasks: { dependencies: ["task", "work", "sessionMetadata"], read: scope =>
+      scope.session.sessionKind === "workChat" && scope.work ? databaseStore.readDetailFocusTasks(binding(scope)) : page([]) },
     references: { dependencies: ["reference"], read: async scope => {
       const rows = await references.list(scope.session.id);
       return page(rows.slice(0, 20).map(safeReference), rows.length > 20);
@@ -89,31 +56,18 @@ export function createDetailBusinessReadPorts({ store, references, artifacts, sc
     } },
     // These authorities have mutation paths outside the state log. Until all
     // notifications are connected, explicit reads must not reuse cached facts.
-    memories: { cacheable: false, dependencies: ["memory"], read: scope => {
-      const ownerType = scope.task ? "task" : "work", ownerId = scope.task?.id ?? scope.work?.id;
-      if (!ownerId) return page([]);
-      const result = store.listMemoryPage({ ownerType, ownerId, includeRevoked: true, limit: 20 });
-      return page(result.items.map(memory), result.hasMore);
+    memories: { cacheable: false, dependencies: ["memory"], read: async scope => {
+      const { items, hasMore } = await databaseStore.readDetailMemoryPage(binding(scope), null, 20, {});
+      return page(items, hasMore);
     } },
-    recalls: { cacheable: false, dependencies: ["memory", "recall"], read: scope => page(store.listMemoryRecallAudit({ sessionId: scope.session.id, limit: 8 })
-      .map(row => presentMemoryRecallAudit(store, row)).map(value => ({ resource: ref("memoryRecall", value.id),
-        phase: string(value.phase, 64), mode: string(value.mode, 64), reason: string(value.reason, 128),
-        injectionStatus: string(value.injectionStatus, 64), createdAt: date(value.createdAt),
-        selectedEntries: value.selectedEntries.slice(0, 20).map(entry => ({ resource: ref("memory", entry.id),
-          kind: string(entry.kind, 64), content: entry.content == null ? null : string(entry.content), snapshotAtRecall: entry.snapshotAtRecall === true })) }))) },
-    schedules: { dependencies: ["schedule"], read: (scope, identity) => {
-      const rows = schedules.list({ logicalSessionId: scope.logicalSessionId, status: "active" }, identity.deviceId ? pairedDeviceActor(identity) : localScheduleActor);
+    recalls: { cacheable: false, dependencies: ["memory", "recall"], read: scope => databaseStore.readDetailRecentRecalls(binding(scope)) },
+    schedules: { dependencies: ["schedule"], read: async (scope, identity) => {
+      const rows = await schedules.list({ logicalSessionId: scope.logicalSessionId, status: "active" }, identity.deviceId ? pairedDeviceActor(identity) : localScheduleActor);
       return page(rows.slice(0, 20).map(row => ({ resource: ref("automation", row.taskId), name: string(row.name, 512),
         scheduleType: string(row.scheduleType, 64), status: string(row.status, 64), runAt: date(row.runAt), nextRunAt: date(row.nextRunAt),
         scheduleTimezone: string(row.timezone, 128), resourceVersion: integer(row.resourceVersion) })), rows.length > 20);
     } },
-    memoryHits: { cacheable: false, dependencies: ["memory", "recall"], read: scope => {
-      const result = presentSessionMemoryHitsPage(store, scope.session.id, { limit: 1 });
-      return { items: result.items.map(entry => ({ resource: ref("memory", entry.id), kind: string(entry.kind, 64),
-        content: entry.content ?? "", snapshotAtRecall: entry.snapshotAtRecall, unavailable: entry.unavailable,
-        lastHitAt: date(entry.lastHitAt), primaryTopic: string(entry.primaryTopic, 64),
-        hitReason: string(entry.hitReason, 128) })), hasMore: result.hasMore, sourceCursor: result.nextCursor };
-    } },
+    memoryHits: { cacheable: false, dependencies: ["memory", "recall"], read: scope => databaseStore.readDetailMemoryHits(binding(scope), null, 1) },
     provider: { cacheable: false, dependencies: ["provider", "sessionMetadata", "agent"], read: scope => {
       const descriptors = providerRegistry.descriptors();
       const current = descriptors.find(descriptor => descriptor.id === scope.session.external?.provider);
@@ -175,25 +129,16 @@ export function createDetailBusinessReadPorts({ store, references, artifacts, sc
       sourceCursor: rows.length > limit ? String(start + limit) : null };
   };
   ports.memories.readPage = (scope, _identity, cursor = undefined, limit = 20, options = {}) => {
-    bounds(cursor, limit); const ownerType = scope.task ? "task" : "work", ownerId = scope.task?.id ?? scope.work?.id;
-    if (!ownerId) return { items: [], hasMore: false, sourceCursor: null };
-    const continuation = decodeMemoryContinuation(cursor);
-    const result = store.listMemoryPage({ ownerType, ownerId, includeRevoked: true, limit, ...(continuation !== null ? { cursor: continuation } : {}) });
-    const sourceCursor = result.hasMore ? encodeMemoryContinuation(result.nextCursor) : null;
-    if (result.hasMore && sourceCursor === null) throw Object.assign(new Error("Missing memory continuation"), { code: "DETAIL_SOURCE_CURSOR_INVALID", status: 500 });
-    return { items: result.items.map(row => memory(row, options)), hasMore: result.hasMore, sourceCursor };
+    bounds(cursor, limit);
+    return databaseStore.readDetailMemoryPage(binding(scope), cursor, limit, { fullContent: options.fullContent === true });
   };
   ports.memoryHits.readPage = (scope, _identity, cursor = null, limit = 1) => {
     bounds(cursor, limit);
-    const result = presentSessionMemoryHitsPage(store, scope.session.id, { limit, cursor });
-    return { items: result.items.map(entry => ({ resource: ref("memory", entry.id), kind: string(entry.kind, 64),
-      content: entry.content ?? "", snapshotAtRecall: entry.snapshotAtRecall, unavailable: entry.unavailable,
-      lastHitAt: date(entry.lastHitAt), primaryTopic: string(entry.primaryTopic, 64),
-      hitReason: string(entry.hitReason, 128) })), hasMore: result.hasMore, sourceCursor: result.nextCursor };
+    return databaseStore.readDetailMemoryHits(binding(scope), cursor, limit);
   };
-  ports.schedules.readPage = (scope, identity, cursor = null, limit = 20) => {
+  ports.schedules.readPage = async (scope, identity, cursor = null, limit = 20) => {
     bounds(cursor, limit); const start = offset(cursor);
-    const rows = schedules.list({ logicalSessionId: scope.logicalSessionId, status: "active" }, identity.deviceId ? pairedDeviceActor(identity) : localScheduleActor);
+    const rows = await schedules.list({ logicalSessionId: scope.logicalSessionId, status: "active" }, identity.deviceId ? pairedDeviceActor(identity) : localScheduleActor);
     const hasMore = start + limit < rows.length;
     return { items: rows.slice(start, start + limit).map(row => ({ resource: ref("automation", row.taskId), name: string(row.name, 512),
       scheduleType: string(row.scheduleType, 64), status: string(row.status, 64), runAt: date(row.runAt), nextRunAt: date(row.nextRunAt),

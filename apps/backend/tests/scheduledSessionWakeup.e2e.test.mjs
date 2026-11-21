@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -51,20 +52,20 @@ test("short-delay HTTP schedule wakes the same logical Session in a new queued T
 
     let resolveCompleted;
     const completed = new Promise((resolve) => { resolveCompleted = resolve; });
-    const drain = () => {
+    const drain = async () => {
       if (store.getRunningAgentTaskForSession("session:e2e")) return;
       const next = store.listQueuedAgentTasksForSession("session:e2e", 1)[0];
       if (!next) return;
       const claimed = store.claimAgentTask(next.taskId);
       if (!claimed) return;
       const started = store.updateAgentTask(claimed.taskId, { targetTurnId: "turn:scheduled-wakeup" });
-      service.handleAgentWorkEvent("AgentWorkStarted", started);
+      await service.handleAgentWorkEvent("AgentWorkStarted", started);
       const finished = store.updateAgentTask(claimed.taskId, { status: "completed" });
-      service.handleAgentWorkEvent("AgentWorkCompleted", finished);
+      await service.handleAgentWorkEvent("AgentWorkCompleted", finished);
       resolveCompleted(finished);
     };
     service = new ScheduledSessionTaskService({
-      store,
+      store: workWorkspaceTestStore(store),
       environment: "development",
       tickMs: 10,
       missedGraceMs: 500,
@@ -118,7 +119,7 @@ test("short-delay HTTP schedule wakes the same logical Session in a new queued T
     assert.equal(store.listQueuedAgentTasksForSession("session:e2e")
       .every((item) => item.source.type === "scheduled_session_task"), true);
     store.updateAgentTask("work:original-turn", { status: "completed" });
-    drain();
+    await drain();
 
     const finished = await Promise.race([
       completed,

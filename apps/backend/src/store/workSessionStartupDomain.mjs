@@ -1041,4 +1041,3 @@ function readRecoveryScope(store, taskId, sourceSessionId) {
       WHERE task_id=? ORDER BY rowid DESC LIMIT 1`, [taskId]);
     return { task, operation };
   }
-

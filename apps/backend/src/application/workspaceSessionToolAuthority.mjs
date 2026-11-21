@@ -1,12 +1,12 @@
 export function createWorkspaceSessionToolAuthority({
   store, collaborationCore, getSessionWorkspaceOperations
 }) {
-  function workspaceInventory(logical) {
+  async function workspaceInventory(logical) {
     return {
       logicalSessionId: logical.logicalSessionId,
       activeWorktreeId: logical.activeWorkspaceId,
       activeRepositoryId: logical.repositoryId,
-      workspaces: store.listAllGitWorktrees().map((worktree) => ({
+      workspaces: (await store.listAllGitWorktrees()).map((worktree) => ({
         id: worktree.worktreeId,
         repositoryId: worktree.repositoryId,
         path: worktree.canonicalPath || worktree.path,
@@ -19,10 +19,10 @@ export function createWorkspaceSessionToolAuthority({
     };
   }
 
-  function requireAgentLogicalSession(agentId) {
-    const agent = collaborationCore.getAgent(agentId);
+  async function requireAgentLogicalSession(agentId) {
+    const agent = await collaborationCore.getAgent(agentId);
     const sessionId = agent?.currentSessionId;
-    const logical = sessionId ? store.getLogicalSessionByLegacySessionId(sessionId) : null;
+    const logical = sessionId ? await store.getLogicalSessionByLegacySessionId(sessionId) : null;
     if (!sessionId || !logical?.activeBinding) {
       const error = new Error("The Corptie Agent is not bound to an active logical Session.");
       error.code = "SESSION_NOT_FOUND";

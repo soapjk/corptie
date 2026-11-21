@@ -119,7 +119,7 @@ test('reply probes hold credential changes until the client has finished', async
   await assert.rejects(f.select(), { code: 'PROVIDER_BUSY' });
   release(); release();
   await f.select();
-  assert.equal(f.service.isBusy('test'), false);
+  assert.equal(await f.service.isBusy('test'), false);
 });
 
 test('explicit sources remove inherited credential overrides without changing the parent environment', () => {

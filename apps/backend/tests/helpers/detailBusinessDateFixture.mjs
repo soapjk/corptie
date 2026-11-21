@@ -1,4 +1,4 @@
-import { createDetailBusinessReadPorts } from "../../src/application/detailBusinessReadPorts.mjs";
+import { fixtureDetailBusinessReadPorts as createDetailBusinessReadPorts } from "./detailBusinessPorts.mjs";
 import { DetailBusinessReadCache } from "../../src/application/detailBusinessReadCache.mjs";
 import { projectDetailBusinessRich, DETAIL_RICH_BUSINESS_MODULES } from "../../src/application/detailBusinessRichProjection.mjs";
 import { DETAIL_COMPONENTS_CATALOG, DETAIL_COMPONENT_CAPABILITIES } from "../../src/application/detailV2Catalog.mjs";

@@ -226,7 +226,7 @@ test("switches execution credentials without changing storage or thread ID, afte
   await assert.rejects(runtime.ensureThreadResumed("original"), { code: "CODEX_ACCOUNT_SWITCH_BUSY" });
   assert.equal(processes.length, 1);
   processes[0].onNotification({ method: "turn/completed", params: { turn: { id: "running" } } });
-  assert.equal(runtime.accountSwitchReadiness("original")?.reasonCode, "CODEX_ACCOUNT_RESUME_REQUIRED");
+  assert.equal((await runtime.accountSwitchReadiness("original"))?.reasonCode, "CODEX_ACCOUNT_RESUME_REQUIRED");
   const resumed = await runtime.ensureThreadResumed("original");
   assert.equal(resumed.thread.id, "original");
   assert.deepEqual(actions, [
@@ -234,7 +234,7 @@ test("switches execution credentials without changing storage or thread ID, afte
     "closed",
     { account: "B", home: storage.home, id: "original" }
   ]);
-  assert.equal(runtime.accountSwitchReadiness("original"), null);
+  assert.equal(await runtime.accountSwitchReadiness("original"), null);
   assert.deepEqual(await runtime.startTurn("original"), { threadId: "original", auth: { account: "B", home: storage.home } });
   assert.equal(registry.forThread("original"), storage);
 });

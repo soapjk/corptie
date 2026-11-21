@@ -22,11 +22,11 @@ export function handleScheduledSessionTaskHttpRequest({
       const startedAt = performance.now();
       const requestedLogicalSessionId = url.searchParams.get("logicalSessionId") ?? undefined;
       const currentLogicalSessionId = !requestedLogicalSessionId && url.searchParams.get("currentSession") === "true"
-        ? resolveCurrentLogicalSessionId?.(request, actor) ?? undefined
+        ? await resolveCurrentLogicalSessionId?.(request, actor) ?? undefined
         : undefined;
       const includeRuns = url.searchParams.get("includeRuns") === "true";
       const serviceStartedAt = performance.now();
-      const tasks = service.list({
+      const tasks = await service.list({
         logicalSessionId: requestedLogicalSessionId ?? currentLogicalSessionId,
         status: url.searchParams.get("status") ?? undefined,
         overview: url.searchParams.get("overview") === "true",
@@ -58,7 +58,7 @@ export function handleScheduledSessionTaskHttpRequest({
     if (request.method === "POST" && path === basePath) {
       const input = await readJson(request);
       if (!input.logicalSessionId && typeof resolveCurrentLogicalSessionId === "function") {
-        input.logicalSessionId = resolveCurrentLogicalSessionId(request, actor);
+        input.logicalSessionId = await resolveCurrentLogicalSessionId(request, actor);
       }
       const task = await service.create(input, actor);
       return sendJson(response, 201, { task });
@@ -70,11 +70,11 @@ export function handleScheduledSessionTaskHttpRequest({
       const taskId = decodeURIComponent(actionMatch[1]);
       const action = actionMatch[2];
       const result = action === "pause"
-        ? service.pause(taskId, actor)
+        ? await service.pause(taskId, actor)
         : action === "resume"
-          ? service.resume(taskId, actor)
+          ? await service.resume(taskId, actor)
           : action === "cancel"
-            ? service.cancel(taskId, actor)
+            ? await service.cancel(taskId, actor)
             : await service.runNow(taskId, actor);
       return sendJson(response, 200, action === "run" ? { run: result } : { task: result });
     }
@@ -82,9 +82,9 @@ export function handleScheduledSessionTaskHttpRequest({
     const itemMatch = relativePath.match(/^\/([^/]+)$/);
     if (itemMatch) {
       const taskId = decodeURIComponent(itemMatch[1]);
-      if (request.method === "GET") return sendJson(response, 200, service.get(taskId, actor));
+      if (request.method === "GET") return sendJson(response, 200, await service.get(taskId, actor));
       if (request.method === "PATCH") {
-        return sendJson(response, 200, { task: service.update(taskId, await readJson(request), actor) });
+        return sendJson(response, 200, { task: await service.update(taskId, await readJson(request), actor) });
       }
     }
     return sendJson(response, 405, { error: "Method not allowed", code: "METHOD_NOT_ALLOWED" });

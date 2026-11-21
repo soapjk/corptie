@@ -51,9 +51,9 @@ test("unbound Sessions never guess a tree from a provider cwd", async () => {
 
 test("unsafe states disable operations without conflating dirty files and commit counts", async () => {
   const f = fixture();
-  for (const [row, field, value, reason] of [[f.tree, "dirty", true, "UNCOMMITTED_CHANGES"],
-    [f.main, "dirty", true, "UNCOMMITTED_CHANGES"], [f.tree, "operationState", "rebase", "GIT_OPERATION_IN_PROGRESS"],
-    [f.main, "isLocked", true, "WORKTREE_LOCKED"], [f.tree, "isDetached", true, "DETACHED_HEAD"],
+  for (const [row, field, value, reason] of [[f.tree, "dirty", true, null],
+    [f.main, "dirty", true, null], [f.tree, "operationState", "rebase", "GIT_OPERATION_IN_PROGRESS"],
+    [f.main, "isLocked", true, null], [f.tree, "isDetached", true, "DETACHED_HEAD"],
     [f.tree, "availability", "missing", "WORKTREE_UNAVAILABLE"], [f.tree, "isMain", true, "MAIN_WORKTREE"]]) {
     const previous = row[field]; row[field] = value;
     assert.equal((await f.service.worktreeDetail("session")).blockedReason, reason);

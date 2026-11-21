@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -41,7 +42,7 @@ async function fixture(options = {}) {
   let authorizationActive = true;
   const queued = [];
   const service = new ScheduledSessionTaskService({
-    store,
+    store: workWorkspaceTestStore(store),
     environment: options.environment ?? "development",
     now: () => new Date(current),
     missedGraceMs: options.missedGraceMs ?? 2_000,
@@ -97,11 +98,11 @@ async function cleanup(value) {
 test("scoped scheduled-task reads distinguish empty results from revoked authorization", async () => {
   const f = await fixture();
   try {
-    assert.deepEqual(f.service.list({ logicalSessionId: "logical:stable", status: "active" }, f.actor), []);
+    assert.deepEqual(await f.service.list({ logicalSessionId: "logical:stable", status: "active" }, f.actor), []);
     f.revokeAuthorization();
-    assert.throws(() => f.service.list({ logicalSessionId: "logical:stable", status: "active" }, f.actor),
+    await assert.rejects(() => f.service.list({ logicalSessionId: "logical:stable", status: "active" }, f.actor),
       { code: "AUTHORIZATION_REVOKED" });
-    assert.deepEqual(f.service.list({}, f.actor), []);
+    assert.deepEqual(await f.service.list({}, f.actor), []);
   } finally { await cleanup(f); }
 });
 
@@ -111,14 +112,14 @@ test("overview counts history without embedding runs and respects authorization"
     const task = await f.service.create({ logicalSessionId: "logical:stable", message: "check",
       scheduleType: "once", runAt: "2026-08-22T12:01:00Z" }, f.actor);
     const overview = () => f.service.list({ overview: true, includeRuns: true }, f.actor);
-    assert.equal(overview()[0].historyCount, 0);
+    assert.equal((await overview())[0].historyCount, 0);
     await f.service.runNow(task.taskId, f.actor);
-    const [summary] = overview();
+    const [summary] = await overview();
     assert.equal(summary.historyCount, 1);
     assert.equal(summary.runs, undefined);
-    assert.equal(f.service.get(task.taskId, f.actor).runs.length, 1);
+    assert.equal((await f.service.get(task.taskId, f.actor)).runs.length, 1);
     f.revokeAuthorization();
-    assert.deepEqual(overview(), []);
+    assert.deepEqual(await overview(), []);
   } finally { await cleanup(f); }
 });
 
@@ -131,10 +132,10 @@ test("cancelling a queued instruction cancels its run, not completes it", async 
     const operation = f.queued[0];
     assert.equal(operation.source.automationName, "Test automation");
     const cancelled = f.store.cancelQueuedUserAgentTask(operation.sessionId, operation.taskId);
-    const result = f.service.handleAgentWorkEvent("AgentWorkCompleted", cancelled);
+    const result = await f.service.handleAgentWorkEvent("AgentWorkCompleted", cancelled);
     assert.equal(result.status, "cancelled");
     assert.ok(result.completedAt);
-    assert.equal(f.service.handleAgentWorkEvent("AgentWorkStarted", operation).status, "cancelled");
+    assert.equal((await f.service.handleAgentWorkEvent("AgentWorkStarted", operation)).status, "cancelled");
   } finally { await cleanup(f); }
 });
 
@@ -195,16 +196,16 @@ test("validates time zones, schedule fields, authorization, and full lifecycle o
     assert.equal(created.logicalSessionId, "logical:stable");
     assert.equal(created.intervalSeconds, 60);
     assert.equal(created.environment, "development");
-    assert.equal(f.service.list({}, f.actor).length, 1);
+    assert.equal((await f.service.list({}, f.actor)).length, 1);
 
-    assert.throws(() => f.service.pause(created.taskId, f.actor),
+    await assert.rejects(() => f.service.pause(created.taskId, f.actor),
       (error) => error.code === "TASK_PAUSE_UNSUPPORTED");
-    const updated = f.service.update(created.taskId, {
+    const updated = await f.service.update(created.taskId, {
       intervalSeconds: 120,
       resourceVersion: created.resourceVersion
     }, f.actor);
     assert.equal(updated.intervalSeconds, 120);
-    assert.throws(() => f.service.update(created.taskId, {
+    await assert.rejects(() => f.service.update(created.taskId, {
       intervalSeconds: 180,
       resourceVersion: created.resourceVersion
     }, f.actor), (error) => error.code === "RESOURCE_VERSION_CONFLICT");
@@ -213,16 +214,16 @@ test("validates time zones, schedule fields, authorization, and full lifecycle o
     assert.equal(f.store.getScheduledSessionTask(created.taskId).status, "active");
     const performance = [];
     f.service.observeListPerformance = (measurement) => performance.push(measurement);
-    const [enriched] = f.service.list({ includeRuns: true, requestId: "request:test" }, f.actor);
+    const [enriched] = await f.service.list({ includeRuns: true, requestId: "request:test" }, f.actor);
     assert.deepEqual(enriched.runs, f.store.listScheduledSessionRuns(created.taskId));
     assert.equal(enriched.runs.length, 1);
     assert.equal(performance[0].requestId, "request:test");
     assert.equal(performance[0].includeRuns, true);
     assert.equal(performance[0].phases.taskQueryMs >= 0, true);
     assert.equal(performance[0].phases.runQueryMs >= 0, true);
-    const cancelled = f.service.cancel(created.taskId, f.actor);
+    const cancelled = await f.service.cancel(created.taskId, f.actor);
     assert.equal(cancelled.status, "cancelled");
-    assert.ok(f.service.get(created.taskId, f.actor).events.length >= 3);
+    assert.ok((await f.service.get(created.taskId, f.actor)).events.length >= 3);
   } finally {
     await cleanup(f);
   }
@@ -247,7 +248,7 @@ test("a newly created Automation runs immediately through the production route a
     assert.deepEqual(run.stages.map((value) => value.name), [
       "trigger", "authorization", "routing", "action:0:queueSessionMessage", "dispatch"
     ]);
-    const [visible] = f.service.list({ includeRuns: true }, f.actor);
+    const [visible] = await f.service.list({ includeRuns: true }, f.actor);
     assert.equal(visible.status, "active");
     assert.equal(visible.lastRunStatus, "queued");
     assert.equal(visible.runs[0].runId, run.runId);
@@ -308,7 +309,7 @@ test("expiration is persisted, transitions before trigger evaluation, and permit
     assert.equal(expired.nextRunAt, null);
     assert.equal(observations, 0);
     assert.equal(f.queued.length, 0);
-    assert.equal(f.service.get(task.taskId, f.actor).status, "expired");
+    assert.equal((await f.service.get(task.taskId, f.actor)).status, "expired");
     const schema = f.store.selectOne(
       "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_session_tasks'"
     ).sql;
@@ -340,7 +341,7 @@ test("one-time and interval due runs enqueue stable work without interrupting a 
     f.advance(1_000);
     await f.service.tick();
     assert.equal(f.store.getScheduledSessionTask(once.taskId).status, "completed");
-    assert.throws(() => f.service.cancel(once.taskId, f.actor),
+    await assert.rejects(() => f.service.cancel(once.taskId, f.actor),
       (error) => error.code === "TASK_NOT_MUTABLE");
     assert.equal(f.queued.length, 1);
     assert.equal(f.store.getAgentTask(f.queued[0].taskId).status, "queued");
@@ -547,7 +548,7 @@ test("concurrent dispatch after a lease expires commits one delivery and records
   f.service.resolveRoute = route;
   f.service.enqueue = enqueue;
   const second = new ScheduledSessionTaskService({
-    store: f.store,
+    store: workWorkspaceTestStore(f.store),
     environment: "development",
     now: f.service.now,
     leaseOwner: "scheduler:concurrent-second",
@@ -642,7 +643,7 @@ test("atomic leases prevent concurrent ticks and cancellation wins the pre-deliv
     f.advance(1_000);
     const ticking = f.service.tick();
     await new Promise((resolve) => setImmediate(resolve));
-    f.service.cancel(task.taskId, f.actor);
+    await f.service.cancel(task.taskId, f.actor);
     releaseRoute();
     await ticking;
     assert.equal(f.queued.length, 0);
@@ -755,7 +756,7 @@ test("condition tasks poll scripts until exit zero, then wake exactly once with 
     await reopened.initialize();
     f.store = reopened;
     f.service = new ScheduledSessionTaskService({
-      store: reopened,
+      store: workWorkspaceTestStore(reopened),
       environment: "development",
       now,
       leaseOwner: "scheduler:condition-restart",
@@ -930,7 +931,7 @@ test("deleted logical Session keeps its schedule audit and records a diagnostic 
 test("Development and Production task claims and reads remain isolated even in one test database", async () => {
   const f = await fixture();
   const production = new ScheduledSessionTaskService({
-    store: f.store,
+    store: workWorkspaceTestStore(f.store),
     environment: "production",
     now: f.service.now,
     authorize: () => ({}),
@@ -942,8 +943,8 @@ test("Development and Production task claims and reads remain isolated even in o
       logicalSessionId: "logical:stable", message: "development only", scheduleType: "once",
       runAt: "2026-08-22T12:00:01Z", timezone: "UTC"
     }, f.actor);
-    assert.deepEqual(production.list({}, f.actor), []);
-    assert.throws(() => production.get(task.taskId, f.actor), (error) => error.code === "SCHEDULED_TASK_NOT_FOUND");
+    assert.deepEqual(await production.list({}, f.actor), []);
+    await assert.rejects(() => production.get(task.taskId, f.actor), (error) => error.code === "SCHEDULED_TASK_NOT_FOUND");
     f.advance(1_000);
     await production.tick();
     assert.equal(f.queued.length, 0);
@@ -1368,7 +1369,7 @@ test("host-owned management scope persists across schedule edits without changin
       runAt: "2026-08-22T12:01:00.000Z", message: { text: "collect result" } }, f.actor);
     assert.equal(task.logicalSessionId, "logical:stable");
     assert.equal(task.policySpec.childManagementMainSessionId, "logical:main");
-    const updated = f.service.update(task.taskId, { name: "Verification updated" }, f.actor);
+    const updated = await f.service.update(task.taskId, { name: "Verification updated" }, f.actor);
     assert.equal(updated.policySpec.childManagementMainSessionId, "logical:main");
   } finally { await cleanup(f); }
 });

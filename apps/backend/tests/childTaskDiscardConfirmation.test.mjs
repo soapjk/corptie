@@ -1,3 +1,5 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {AsyncCorptieStore} from "../src/store/asyncCorptieStore.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -16,23 +18,27 @@ async function fixture(t) {
   const agent = store.createAgent({ name: "Test", provider: "codex-app-server" });
   const work = store.createWork({ name: "Test", contributorAgentIds: [agent.agentId] });
   const parent = store.createTask({ title: "Parent", workId: work.id, mainAgentId: agent.agentId });
-  const child = store.createTask({ title: "Child", workId: work.id, mainAgentId: agent.agentId, parentTaskId: parent.id });
+  const child = store.createTask({ title: "Child", workId: work.id, mainAgentId: agent.agentId, parentTaskId: parent.id }, {},
+    { expectedParentResourceVersion: store.getTask(parent.id).resource_version });
   store.upsertSession({ id: "session:main", title: "Parent", provider: "codex-app-server", agentId: agent.agentId,
     workId: work.id, taskId: parent.id, sessionKind: "worker", status: "idle" });
   store.bindSessionToTask("session:main", parent.id, work.id);
+  store.createLogicalSessionRoute({logicalSessionId:"logical:parent",legacySessionId:"session:main",
+    providerThreadId:"thread:parent",providerSessionId:"session:main",providerId:"codex-app-server",boundCwd:directory,sessionName:"Parent"});
   const calls = [], events = [];
   let inspection = { status: "available", worktree: { worktreeId: "worktree:child", path: "/fixture/child", branchName: "task/child",
     dirty: false, statusSummary: "", mergedIntoMain: false, deliveryComparison: { delivered: false, commitCount: 1 } } };
-  const getBinding = store.getTaskDeliveryBinding.bind(store);
-  store.getTaskDeliveryBinding = id => id === child.id ? { worktree_id: "worktree:child" } : getBinding(id);
-  const deletion = new TaskDeletionService({ store,
+  store.db.run(`INSERT INTO task_delivery_worktrees(task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
+    VALUES (?, 'fixture', 'worktree:child', 'fixture', 'now', 'now')`, [child.id]);
+  const port = workWorkspaceTestStore(store);
+  const deletion = new TaskDeletionService({ store: port,
     authorize: ({ actor, task }) => task.work_id === work.id && (actor.type === "parent_session" && actor.id === "logical:parent"
       || actor.type === "user" && ["user:local-macos", "user:paired-device:device"].includes(actor.id)),
     inspectWorktree: async () => typeof inspection === "function" ? inspection() : inspection,
     removeWorktree: async () => { calls.push("remove"); return {}; },
     deleteSession: async id => { calls.push("session"); store.deleteSession(id); },
     handleArtifacts: async () => { calls.push("artifacts"); return {}; } });
-  const service = new ChildTaskDiscardConfirmationService({ store, deletion, emitEvent: (...args) => events.push(args) });
+  const service = new ChildTaskDiscardConfirmationService({ store: port, deletion, emitEvent: (...args) => events.push(args) });
   const actor = { type: "parent_session", id: "logical:parent" };
   const request = (patch = {}) => deletion.request(child.id, { idempotencyKey: "discard-one", stopRunning: true, ...patch }, actor);
   const reference = { sessionId: "session:main", logicalSessionId: "logical:parent" };
@@ -52,7 +58,7 @@ test("direct deletion only stages one durable approval and notification without 
   assert.equal(f.events.length, 1);
   assert.equal(f.events[0][0], "ChildTaskDiscardConfirmationRequested");
   assert.match(f.events[0][1].notice.body, /不会先合入/);
-  assert.equal(f.service.pendingNotices().length, 1);
+  assert.equal((await f.service.pendingNotices()).length, 1);
   await assert.rejects(f.request({ artifactDisposition: "delete" }), { code: "TASK_DELETE_IDEMPOTENCY_CONFLICT" });
 });
 
@@ -60,7 +66,7 @@ test("reject keeps the child; an Agent cannot approve by supplying a boolean", a
   const f = await fixture(t), receipt = await f.request();
   await assert.rejects(f.respond(receipt.confirmationId, "approve", { type: "agent" }), { code: "TASK_DELETE_USER_CONFIRMATION_REQUIRED" });
   await f.respond(receipt.confirmationId, "reject");
-  assert.equal(f.service.pendingNotices().length, 0);
+  assert.equal((await f.service.pendingNotices()).length, 0);
   assert.equal((await f.request()).status, "submitted");
   assert.equal(f.store.getTask(f.child.id).deletion_status, null);
   assert.deepEqual(f.calls, []);
@@ -74,15 +80,15 @@ test("explicit user click admits one existing deletion operation and replay does
   assert.equal(rows.length, 1);
   assert.equal(JSON.parse(rows[0].input_json).actor.id, "user:local-macos");
   await f.deletion.inFlight.get(rows[0].operation_id);
-  assert.equal(f.deletion.getOperation(rows[0].operation_id).state, "succeeded");
+  assert.equal((await f.deletion.getOperation(rows[0].operation_id)).state, "succeeded");
   await f.respond(receipt.confirmationId);
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM task_deletion_operations").n, 1);
 });
 
 test("pending confirmation survives service reconstruction and paired approval uses the authenticated user", async t => {
   const f = await fixture(t), receipt = await f.request();
-  const restored = new ChildTaskDiscardConfirmationService({ store: f.store, deletion: f.deletion });
-  assert.equal(restored.pendingNotices()[0].id, receipt.confirmationId);
+  const restored = new ChildTaskDiscardConfirmationService({ store: workWorkspaceTestStore(f.store), deletion: f.deletion });
+  assert.equal((await restored.pendingNotices())[0].id, receipt.confirmationId);
   const api = new ClientSessionAPI({ store: f.store, resolveSession: () => f.reference.sessionId,
     respondToApproval: (_session, input, source) => restored.respond(f.reference, input, source) });
   await api.approval({ deviceId: "device" }, "session:main", { itemId: receipt.confirmationId, optionId: "approve" });
@@ -90,28 +96,28 @@ test("pending confirmation survives service reconstruction and paired approval u
   assert.equal(rows.length, 1);
   assert.equal(JSON.parse(rows[0].input_json).actor.id, "user:paired-device:device");
   await f.deletion.inFlight.get(rows[0].operation_id);
-  assert.equal(f.deletion.getOperation(rows[0].operation_id).state, "succeeded");
+  assert.equal((await f.deletion.getOperation(rows[0].operation_id)).state, "succeeded");
 });
 
 
 test("restart of a legacy parent-owned deletion stages confirmation instead of continuing cleanup", async t => {
   const f = await fixture(t);
   const old = f.store.beginTaskDeletionOperation(f.child.id, { mode: "force", artifactDisposition: "retain", actor: f.actor }, "legacy-before-confirmation");
-  f.deletion.recoverInterruptedDeletions();
+  await f.deletion.recoverInterruptedDeletions();
   await f.deletion.inFlight.get(old.operationId);
-  await new Promise(resolve => setImmediate(resolve));
-  const current = f.deletion.getOperation(old.operationId);
+  await t.waitFor(async () => assert.ok((await f.service.pendingNotices()).length));
+  const current = await f.deletion.getOperation(old.operationId);
   assert.equal(current.state, "failed");
   assert.equal(current.errorCode, "TASK_DELETE_USER_CONFIRMATION_REQUIRED");
-  assert.equal(f.service.pendingNotices().length, 1);
+  assert.equal((await f.service.pendingNotices()).length, 1);
   assert.deepEqual(f.calls, []);
 });
 
 
-test("confirmation composition is safe before asynchronous Store initialization", () => {
+test("confirmation composition is safe before asynchronous Store initialization", async () => {
   const deletion = {};
-  const service = new ChildTaskDiscardConfirmationService({ store: { db: null }, deletion });
-  assert.deepEqual(service.pendingNotices(), []);
+  const service = new ChildTaskDiscardConfirmationService({ store: new AsyncCorptieStore(), deletion });
+  assert.deepEqual(await service.pendingNotices(), []);
   assert.equal(typeof deletion.requestUserConfirmation, "function");
 });
 
@@ -124,9 +130,9 @@ test("clean work already delivered to parent is deleted directly even before pro
   const result = await f.request();
   assert.equal(result.accepted, true);
   await f.deletion.inFlight.get(result.operation.operationId);
-  assert.equal(f.deletion.getOperation(result.operation.operationId).state, "succeeded");
+  assert.equal((await f.deletion.getOperation(result.operation.operationId)).state, "succeeded");
   assert.equal(f.calls.filter(x => x === "remove").length, 1);
-  assert.equal(f.service.pendingNotices().length, 0);
+  assert.equal((await f.service.pendingNotices()).length, 0);
   assert.equal(f.events.length, 0);
 });
 
@@ -134,7 +140,7 @@ test("a child without code resources needs no discard confirmation", async t => 
   const f = await fixture(t); f.setInspection({ status: "none", worktree: null });
   const result = await f.request();
   await f.deletion.inFlight.get(result.operation.operationId);
-  assert.equal(f.deletion.getOperation(result.operation.operationId).state, "succeeded");
+  assert.equal((await f.deletion.getOperation(result.operation.operationId)).state, "succeeded");
   assert.equal(f.events.length, 0);
 });
 
@@ -156,20 +162,21 @@ test("a pending confirmation expires when the child work has since been delivere
   f.setInspection(delivered());
   const result = await f.request();
   await f.deletion.inFlight.get(result.operation.operationId);
-  assert.equal(f.deletion.getOperation(result.operation.operationId).state, "succeeded");
+  assert.equal((await f.deletion.getOperation(result.operation.operationId)).state, "succeeded");
   assert.equal(f.store.getSessionItem("session:main", pending.confirmationId).status, "expired");
-  assert.equal(f.service.pendingNotices().length, 0);
+  assert.equal((await f.service.pendingNotices()).length, 0);
 });
 
 test("clean parent cleanup asks once if a cascaded descendant still has unmerged work", async t => {
   const f = await fixture(t);
-  const nested = f.store.createTask({ title: "Nested", parentTaskId: f.child.id, workId: f.child.work_id, mainAgentId: f.child.main_agent_id });
+  const nested = f.store.createTask({ title: "Nested", parentTaskId: f.child.id, workId: f.child.work_id, mainAgentId: f.child.main_agent_id }, {},
+    { expectedParentResourceVersion: f.store.getTask(f.child.id).resource_version });
   const inspect = f.deletion.inspectWorktree;
   f.setInspection(delivered());
   f.deletion.inspectWorktree = async id => id === nested.id ? delivered({ dirty: true, statusSummary: "?? pending.ts" }) : inspect(id);
   const result = await f.request();
   assert.equal(result.requiresUserConfirmation, true);
-  assert.equal(f.service.pendingNotices().length, 1);
+  assert.equal((await f.service.pendingNotices()).length, 1);
   assert.deepEqual(f.calls, []);
 });
 
@@ -178,8 +185,8 @@ test("new edits arriving after admission stop deletion and generate user confirm
   f.setInspection(() => delivered(++reads >= 5 ? { dirty: true, statusSummary: "?? late.ts" } : {}));
   const result = await f.request();
   await f.deletion.inFlight.get(result.operation.operationId);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(f.deletion.getOperation(result.operation.operationId).errorCode, "TASK_DELETE_USER_CONFIRMATION_REQUIRED");
-  assert.equal(f.service.pendingNotices().length, 1);
+  await t.waitFor(async () => assert.ok((await f.service.pendingNotices()).length));
+  assert.equal((await f.deletion.getOperation(result.operation.operationId)).errorCode, "TASK_DELETE_USER_CONFIRMATION_REQUIRED");
+  assert.equal((await f.service.pendingNotices()).length, 1);
   assert.deepEqual(f.calls, []);
 });

@@ -251,7 +251,7 @@ export class FirstRunSetupService {
           if (this.checks.has(provider.id)) throw new Error("请等待连接检测结束后再切换账号。");
           await provider.accounts.validateSelection(value.accountId);
         }
-        const connection = value.connection == null ? null : this.runtimeSettings?.validateConnection(provider.id, value.connection);
+        const connection = value.connection == null ? null : await this.runtimeSettings?.validateConnection(provider.id, value.connection);
         if (value.connection != null && !connection) throw new Error("此执行引擎不支持手动模型来源。");
         if (connection && provider.accounts) throw new Error("此执行引擎使用账号列表。");
         const oldSource = before.runtime?.source ?? null;
@@ -264,7 +264,7 @@ export class FirstRunSetupService {
           if (!this.runtimeSettings || !source || !isAbsolute(source.path ?? "")) throw new Error(`${provider.name}：请选择有效的凭证来源路径。`);
           await this.runtimeSettings.validateSource(provider.id, source);
         }
-        if ((programChanged || applySource || connection) && (this.checks.has(provider.id) || this.runtimeSettings?.isBusy(provider.id))) {
+        if ((programChanged || applySource || connection) && (await this.runtimeSettings?.isBusy(provider.id) || this.checks.has(provider.id))) {
           throw new Error(`${provider.name} 正在执行，请结束当前请求后再保存程序或凭证来源。`);
         }
         changes.push({ provider, value, before, path, programChanged, source, applySource, accountChanged, connection });
@@ -291,7 +291,7 @@ export class FirstRunSetupService {
       if (!fingerprint) throw new Error("请选择可执行的程序。");
       const controlled = provider.programDiscovery?.controlledPath();
       if (controlled && path !== controlled) throw new Error("程序路径由运行环境指定，不能覆盖。");
-      if (this.checks.has(provider.id) || this.runtimeSettings?.isBusy(provider.id)) throw new Error("请等待此引擎的当前请求结束。");
+      if (await this.runtimeSettings?.isBusy(provider.id) || this.checks.has(provider.id)) throw new Error("请等待此引擎的当前请求结束。");
       await provider.configure(path, { fingerprint });
       const saved = this.state.providers[provider.id] ?? {};
       await this.saveRow(provider.id, { ...saved, path, configuredPath: path,

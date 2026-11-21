@@ -72,7 +72,7 @@ export class CodexAccountManager {
     for (const profile of Object.values(this.registry.state.profiles)) {
       if (this.state.accounts[profile.profileId]) continue;
       const credential = await this.credential(profile).catch(() => null);
-      if (!credential && !this.bindingCount(profile)) continue;
+      if (!credential && !await this.bindingCount(profile)) continue;
       this.state.accounts[profile.profileId] = { id: profile.profileId, profileId: profile.profileId,
         name: profile.mode === "native" ? "原有原生环境" : "原有账号", legacy: true, owned: false,
         identity: credential?.identity ?? null, kind: credential?.kind ?? "legacy", createdAt: now() };
@@ -127,7 +127,7 @@ export class CodexAccountManager {
       if (record.deletedAt || record.removedFromListAt || record.state === "signing_in") continue;
       const profile = this.profile(record);
       if (!profile) continue;
-      const count = this.bindingCount(profile), busy = this.isBusy(profile);
+      const count = await this.bindingCount(profile), busy = await this.isBusy(profile);
       const status = await this.status(record);
       const signingIn = [...this.logins.values()].some(login => login.state === "pending" && login.record.updateFor === record.id);
       const removesListingOnly = record.legacy && profile.mode === "native";
@@ -245,10 +245,10 @@ export class CodexAccountManager {
 
   async replaceCredential(record, credential) {
     const profile = this.profile(record);
-    if (profile.mode !== "isolated" || this.isBusy(profile)) throw fail("CODEX_ACCOUNT_BUSY", "账号正在使用或属于原生环境，不能替换凭证。");
+    if (profile.mode !== "isolated" || await this.isBusy(profile)) throw fail("CODEX_ACCOUNT_BUSY", "账号正在使用或属于原生环境，不能替换凭证。");
     const target = join(profile.home, "auth.json");
     const original = await readFile(target).catch(error => { if (error.code === "ENOENT") return null; throw error; });
-    const newAccount = record.owned && !record.identity && !original && !this.bindingCount(profile);
+    const newAccount = record.owned && !record.identity && !original && !await this.bindingCount(profile);
     if (!newAccount && (!record.identity || record.identity !== credential.identity)) {
       throw fail("CODEX_ACCOUNT_MISMATCH", "凭证属于不同账号或无法确认身份，请添加为新账号；原账号未被覆盖。");
     }
@@ -298,7 +298,7 @@ export class CodexAccountManager {
   async startLogin(input) {
     if ([...this.logins.values()].some(login => login.state === "pending")) throw fail("CODEX_LOGIN_PENDING", "请先完成或取消正在进行的登录。");
     const target = input.accountId ? this.record(input.accountId) : null;
-    if (target && (this.profile(target).mode !== "isolated" || this.isBusy(this.profile(target)))) throw fail("CODEX_ACCOUNT_BUSY", "请等待该账号的当前请求结束后再重新授权。");
+    if (target && (this.profile(target).mode !== "isolated" || await this.isBusy(this.profile(target)))) throw fail("CODEX_ACCOUNT_BUSY", "请等待该账号的当前请求结束后再重新授权。");
     const record = await this.allocate(target?.name ?? input.name ?? "Codex 账号", { state: "signing_in", updateFor: target?.id ?? null });
     const profile = this.profile(record);
     const login = { id: randomUUID(), record, state: "pending", providerLoginId: null, started: false };
