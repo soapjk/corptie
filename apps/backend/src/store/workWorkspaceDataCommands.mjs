@@ -70,6 +70,24 @@ export const workWorkspaceDataHandlers={
  assertMarkdownCommitWritable,
  readCommitPolicyArtifactBinding,
  readConflictResolutionAgentContext(store,items){for(const item of items){const value=resolveConflictResolutionAgentContext(item,store);if(value)return value;}return null;},
+ readIntegrationWorkChatAuthority(store, workId) {
+   const session = store.getWorkChatSession(workId);
+   const logical = session && store.getLogicalSessionByLegacySessionId(session.id);
+   if (!session || session.workId !== workId || session.sessionKind !== "workChat" || session.archived
+       || session.deletedAt || !logical || logical.archived || logical.activeBinding?.state !== "active") {
+     throw Object.assign(new Error("请先打开此 Work 的讨论会话，待连接就绪后重试冲突处理。"), {
+       code: "INTEGRATION_WORK_CHAT_REQUIRED", statusCode: 409
+     });
+   }
+   return logical.logicalSessionId;
+ },
+ canResumeUnstartedIntegrationTask(store, taskId) {
+   const task = store.getTask(taskId);
+   if (!task || task.archived || task.deletion_status || task.current_session_id
+       || !(task.creation_state === "pending" || task.creation_state === "failed" && task.creation_error_code === "TASK_OUTSIDE_WORK")) return false;
+   return !store.selectOne("SELECT 1 FROM work_session_startup_operations WHERE task_id=? LIMIT 1", [taskId])
+     && !store.selectOne("SELECT 1 FROM sessions WHERE task_id=? LIMIT 1", [taskId]);
+ },
  readRecoverableIntegrationStartup(store,taskId,key){return store.selectOne("SELECT source_session_id,provider_id FROM work_session_startup_operations WHERE task_id=? AND idempotency_key=? AND state='provider_bound' LIMIT 1",[taskId,key]);},
  touchIntegrationSessionDependencies(store,ids){const sessions=new Set(ids.flatMap(id=>store.listLogicalSessionsByWorkspaceId(id).map(session=>session.legacySessionId)));for(const id of sessions)store.touchSessionProjectionDependency(id);return {count:sessions.size};},
  readTaskCreationPair:verifiedTaskCreationPair,

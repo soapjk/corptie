@@ -10,20 +10,20 @@ import UIKit
 /// Only visible chunks are rendered; opening details never parses the full log.
 public struct WorktreeErrorDetailsView: View {
     private let diagnosticText: String
-    private let summary: String
+    private let summary: String?
     private let localize: (String) -> String
     @State private var pages: [String] = []
     @State private var expanded = false
 
-    public init(_ diagnosticText: String, summary: String? = nil, localize: @escaping (String) -> String = { $0 }) {
+    public init(_ diagnosticText: String, summary: String? = nil, showSummary: Bool = true, localize: @escaping (String) -> String = { $0 }) {
         self.diagnosticText = diagnosticText
-        self.summary = summary ?? String(diagnosticText.prefix(240))
+        self.summary = showSummary ? (summary ?? String(diagnosticText.prefix(240))) : nil
         self.localize = localize
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: summary).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+            if let summary { Text(verbatim: summary).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
             HStack {
                 Button(localize("复制完整诊断")) {
                     #if os(macOS)

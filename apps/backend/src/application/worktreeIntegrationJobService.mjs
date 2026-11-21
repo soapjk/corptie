@@ -611,8 +611,8 @@ export class WorktreeIntegrationJobService {
   async createAcceptedChildDelivery(operation) {
     const row=(await this.store.readApprovedChildDeliveryRow(operation.operationId));
     if(!row || row.state!=="running" || row.phase!=="code") throw new WorktreeIntegrationJobError("CHILD_DELIVERY_APPROVAL_INVALID","No active approved child delivery.",403);
-    const snapshot=JSON.parse(row.snapshot_json), approval=(await this.store.getTaskCompletionOperation(row.approval_operation_id));
-    const shadowReview = JSON.parse(row.actor_json).type === "shadow_session" && this.authorizeShadowDelivery?.(operation.operationId) === true;
+    const snapshot=JSON.parse(row.snapshot_json), approval=row.approval;
+    const shadowReview = JSON.parse(row.actor_json).type === "shadow_session" && (await this.authorizeShadowDelivery?.(operation.operationId)) === true;
     if((!shadowReview && (approval?.result!=="succeeded" || approval.taskId!==row.child_task_id || approval.details?.childDelivery?.taskId!==row.child_task_id))
       || !snapshot.git) throw new WorktreeIntegrationJobError("CHILD_DELIVERY_APPROVAL_INVALID","Delivery evidence does not bind this child version.",403);
     const key=`child-delivery:${operation.operationId}:merge:${snapshot.git.headOid}`;

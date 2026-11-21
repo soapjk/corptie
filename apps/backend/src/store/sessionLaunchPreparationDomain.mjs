@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {isMainThread} from 'node:worker_threads';
 import {resolve} from 'node:path';
+import {authorizeStartupDatabase} from './workSessionStartupDomain.mjs';
 
 const fail=(code,message)=>{throw Object.assign(new Error(message),{code,statusCode:409});};
 
@@ -18,6 +19,9 @@ export function createSessionLaunchPreparationDomain(store){
       if(!inventory||inventory.repositoryId!==repositoryId||inventory.isMain===true||inventory.availability!=='available'
         ||resolve(inventory.canonicalPath||inventory.path)!==resolve(workspace?.path??''))
         fail('START_WORKTREE_INVENTORY_MISMATCH','Prepared Integration Worktree does not match the Task Repository inventory.');
+      const command = {taskId:task.id,assigneeAgentId,expectedTaskVersion:Number(task.resource_version??1),providerId,title,
+        idempotencyKey,sourceSessionId,dispatchInitialTurn,...(initialPrompt?{initialPrompt}:{})};
+      authorizeStartupDatabase(store, command);
       const startupOperationId=`startup:${createHash('sha256').update(`${task.id}\0${idempotencyKey}`).digest('hex').slice(0,32)}`;
       store.db.run(`UPDATE git_worktrees SET dedicated=1,created_by_startup_operation_id=?
         WHERE worktree_id=? AND repository_id=? AND (created_by_startup_operation_id IS NULL OR created_by_startup_operation_id=?)`,
@@ -25,8 +29,7 @@ export function createSessionLaunchPreparationDomain(store){
       if(store.db.getRowsModified()!==1||store.getGitWorktree(inventory.worktreeId)?.createdByStartupOperationId!==startupOperationId)
         fail('START_WORKTREE_COLLISION','Prepared Integration Worktree is already owned by another startup operation.');
       store.scheduleSave();
-      return {taskId:task.id,assigneeAgentId,expectedTaskVersion:Number(task.resource_version??1),providerId,title,
-        idempotencyKey,sourceSessionId,dispatchInitialTurn,...(initialPrompt?{initialPrompt}:{})};
+      return command;
     }
   };
 }

@@ -196,7 +196,7 @@ export class ProjectWorktreeIntegrationService {
         const presented = (await this.#present(scope, inspection, (await this.#candidates(scope, inspection)), run));
         return {
           run: presented.latestRun,
-          task: this.presentTask(existingTask),
+          task: await this.presentTask(existingTask),
           session: run.conflictSessionId ? (await this.store.getSession(run.conflictSessionId)) : null,
           reused: true
         };
@@ -222,6 +222,7 @@ export class ProjectWorktreeIntegrationService {
       );
     }
 
+    const sourceSessionId = await this.store.readIntegrationWorkChatAuthority(scope.work.id);
     const workspace = run.integrationWorktreeId
       ? {
           worktreeId: run.integrationWorktreeId,
@@ -264,8 +265,7 @@ export class ProjectWorktreeIntegrationService {
     const acceptanceCriteria = [
       "- 所有指定来源分支的有效修改均已进入 Integration 分支",
       "- 所有 Git 冲突均已按双方语义解决，且不存在冲突标记或未合并文件",
-      "- 相关测试通过",
-      "- Development APP 与后端能够成功启动并通过健康检查",
+      "- 按当前仓库的项目约定完成相关测试与构建",
       "- Integration 分支已安全合入最新 main",
       "- 所有来源分支均成为 main 的祖先",
       "- 未执行远程推送，未删除来源 Worktree"
@@ -278,7 +278,7 @@ export class ProjectWorktreeIntegrationService {
       "1. 确认当前工作目录是系统创建的 Integration Worktree。",
       "2. 按来源分支顺序逐个执行本地合并，分析并解决双方语义冲突。不得简单全选 ours 或 theirs。",
       "3. 每完成一个来源分支就创建一次清晰的本地提交。",
-      "4. 完成全部分支后运行相关测试，并执行项目规定的 Development 重建、启动和健康检查。",
+      "4. 完成全部分支后运行相关测试，并执行当前仓库约定的验证。",
       "5. 最后将 Integration 分支合入本地 main，并验证每个来源分支都是 main 的祖先。",
       "6. 不得推送远端，不得删除任何来源 Worktree 或分支。"
     ].join("\n");
@@ -290,7 +290,7 @@ export class ProjectWorktreeIntegrationService {
       title,
       prompt,
       integrationRunId: run.id,
-      sourceSessionId: (await this.#sourceSessionId(run))
+      sourceSessionId
     });
     const updatedRun = (await this.store.updateProjectIntegrationRun(run.id, {
       status: "conflict_resolution_running",
@@ -311,23 +311,6 @@ export class ProjectWorktreeIntegrationService {
     } finally {
       this.activeConflictRuns.delete(conflictRunKey);
     }
-  }
-
-  async #sourceSessionId(run) {
-    for (const item of run.items ?? []) {
-      const task = item.taskId ? (await this.store.getTask(item.taskId)) : null;
-      const logical = task?.current_session_id
-        ? (await this.store.getLogicalSessionByLegacySessionId(task.current_session_id))
-        : null;
-      if (logical?.logicalSessionId && !logical.archived && logical.activeBinding?.state === "active") {
-        return logical.logicalSessionId;
-      }
-    }
-    throw new ProjectWorktreeIntegrationError(
-      "SOURCE_SESSION_NOT_FOUND",
-      "Conflict resolution requires an active source Work Session from the Integration Run.",
-      409
-    );
   }
 
   async #scope(projectId, workId) {

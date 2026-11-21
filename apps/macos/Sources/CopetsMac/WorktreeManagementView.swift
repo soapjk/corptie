@@ -1460,7 +1460,7 @@ struct WorktreeManagementView: View {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
             if let diagnostic = job.diagnosticText ?? job.error {
-                WorktreeErrorDetailsView(diagnostic, summary: job.errorSummary, localize: L10n)
+                WorktreeErrorDetailsView(diagnostic, summary: job.errorSummary, showSummary: job.conflictAutomation?.status != "blocked", localize: L10n)
             }
             if job.status == "completed" {
                 if let evidence = job.completionEvidence {
@@ -1599,7 +1599,7 @@ struct WorktreeManagementView: View {
         if let automation = job.conflictAutomation,
            let worktreeId = automation.blockedWorktreeId,
            let item = job.plan.items.first(where: { $0.worktreeId == worktreeId }) {
-            Text(L10nFormat("Automatic conflict resolution is blocked at %@.", item.branchName ?? item.path))
+            Text(L10nFormat("Automatic conflict resolution is blocked at %@.", "\(item.branchName ?? item.path) → \(job.plan.targetBranchName ?? job.plan.mainPath)"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.red)
             Text(L10nFormat(
@@ -1608,7 +1608,9 @@ struct WorktreeManagementView: View {
             ))
             .font(.caption)
             .textSelection(.enabled)
-            Text(automation.failureReason ?? job.error ?? L10n("The conflict could not be resolved automatically."))
+            Text(automation.failureCode == "TASK_OUTSIDE_WORK" && automation.sessionId == nil
+                ? L10n("The conflict Session could not start. Restart it to continue with this Work’s chat.")
+                : automation.failureReason ?? job.error ?? L10n("The conflict could not be resolved automatically."))
                 .font(.caption)
                 .foregroundStyle(.red)
                 .textSelection(.enabled)

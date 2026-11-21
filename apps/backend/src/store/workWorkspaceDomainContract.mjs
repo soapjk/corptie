@@ -70,6 +70,7 @@ const reads=[
   "readCommitPolicyArtifactBinding",
   "readConflictResolutionAgentContext",
   "readRecoverableIntegrationStartup",
+  "readIntegrationWorkChatAuthority", "canResumeUnstartedIntegrationTask",
   "readTaskCreationPair",
   "readTaskDeletionAutomations",
   "readWorktreeIntegrationAncestors",

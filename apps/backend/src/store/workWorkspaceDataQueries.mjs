@@ -30,7 +30,10 @@ export function readSnapshotDeliveryReferences(store,p0,p1) { return store.selec
 export function readSnapshotStartupReferences(store,p0,p1) { return store.selectAll("SELECT startup_operation_id,worktree_base_context_json FROM work_session_startup_operations WHERE startup_operation_id<>? AND (worktree_id IS NULL OR worktree_id<>?)",[p0,p1]); }
 export function readSnapshotIntegrationReferences(store,p0) { return store.selectAll("SELECT details_json FROM worktree_integration_jobs WHERE repository_id=? AND status IN ('queued','running','paused','cancellation_requested','replanning')",[p0]); }
 export function readGitRepositoryForPath(store,p0,p1) { return store.selectOne("SELECT repository_id FROM git_worktrees WHERE path=? OR canonical_path=? LIMIT 1",[p0,p1]); }
-export function readApprovedChildDeliveryRow(store,p0) { return store.selectOne("SELECT * FROM child_task_delivery_operations WHERE operation_id=?",[p0]); }
+export function readApprovedChildDeliveryRow(store, operationId) {
+  const row = store.selectOne("SELECT * FROM child_task_delivery_operations WHERE operation_id=?", [operationId]);
+  return row && { ...row, approval: row.approval_operation_id ? store.getTaskCompletionOperation(row.approval_operation_id) : null };
+}
 export function readFailedTaskDeletion(store,p0) { return store.selectOne("SELECT operation_id FROM task_deletion_operations WHERE task_id=? AND state='failed' ORDER BY rowid DESC LIMIT 1",[p0]); }
 export function readPriorFailedTaskDeletion(store,p0) { return store.selectOne("SELECT operation_id FROM task_deletion_operations WHERE task_id=? AND state='failed' ORDER BY rowid DESC LIMIT 1",[p0]); }
 export function readTaskActiveStartup(store,p0) { return store.selectOne(`SELECT startup_operation_id FROM work_session_startup_operations WHERE task_id=?

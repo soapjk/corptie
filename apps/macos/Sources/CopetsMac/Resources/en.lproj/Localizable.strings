@@ -2350,3 +2350,5 @@
 "将当前分支同步到所有子分支" = "Sync this branch into all children";
 
 "同步" = "Sync";
+
+"The conflict Session could not start. Restart it to continue with this Work’s chat." = "The conflict Session could not start. Restart it to continue with this Work’s chat.";

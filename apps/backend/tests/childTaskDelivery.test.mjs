@@ -1,3 +1,4 @@
+import {drainChildEffects} from "./helpers/drainChildEffects.mjs";
 import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import {CoordinationEffectDispatcher} from "../src/application/coordinationEffectDispatcher.mjs";
 import { CoordinationProgressService } from "../src/application/coordinationProgressService.mjs";
@@ -48,15 +49,6 @@ async function fixture(t,provider="codex-app-server",nested=false) {
     uiSurface:"task_completion_confirmation",displayedTaskId:child.id,displayedTaskTitle:store.getTask(child.id).title},user));
   const accept=async(receipt,user=actor)=>(await completion.completeFromUser(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:`accept:${receipt.requestId}`},user));
   return {store,options,directory,grandparent,parent,child,agent,work,artifacts,service,deletion,completion,context,issue,accept};
-}
-async function drainChildEffects(service) {
-  const failures=[];
-  const dispatcher=new CoordinationEffectDispatcher({store:service.store,handlers:{
-    'child.delivery':async input=>(await service.executeDeliveryEffect(input)),
-    'shadow.deliver_child':async input=>(await service.executeShadowDeliveryEffect(input))
-  },onError:error=>failures.push(error)});
-  await dispatcher.drain();await dispatcher.close();
-  if(failures.length)throw failures[0];
 }
 async function settled(f,id) {
   await drainChildEffects(f.service);
