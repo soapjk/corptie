@@ -1,7 +1,15 @@
 import { isAbsolute } from "node:path";
 import { normalizedImageGeometry } from "./messageImageGeometry.mjs";
+import { isDirectUserMessageSource } from "./directUserTaskCreationAuthorization.mjs";
+import { isDirectUserOperation } from "./manualChildStop.mjs";
 
 export const MAX_CONVERSATION_IMAGES = 8;
+
+export function isUserConversation(operation) {
+  const source = operation?.source;
+  if (operation?.kind !== "user" || !source || source.mailboxMessageId || source.automationId || source.scheduledTaskId) return false;
+  return isDirectUserOperation(operation) || isDirectUserMessageSource(source.type) || source.type === "dsh";
+}
 
 export function normalizeConversationMessage(input) {
   if (typeof input === "string") return message(input, []);

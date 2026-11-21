@@ -295,7 +295,7 @@ export class SessionMailboxService {
 
   reportDispatchBlock(operation) {
     if(operation?.source?.dispatchBlock?.code==='VERIFICATION_BUDGET_EXHAUSTED') {
-      void this.verificationBudget?.notifyOperationPaused(operation).catch(error=>console.warn(`[verification-pause] ${error.code ?? error.message}`));
+      this.verificationBudget?.notifyOperationPaused(operation);
     }
     // Dispatch telemetry already lives on the original operation. It is not
     // a question or a result and must never create a parent mailbox operation.
@@ -379,6 +379,7 @@ export class SessionMailboxService {
         input.text, intent, input.priority, JSON.stringify(authorization), input.createdAt ?? this.clock(), this.clock()]);
     });
     this.notify(logical);
+    if(result.task?.status==="queued")this.wakeAfterCommit(result.task.sessionId,result.task.taskId);
     return result;
   }
 

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSessionApplicationComposition } from "../src/application/sessionApplicationComposition.mjs";
+import { createSessionApplicationComposition as createProductionComposition } from "../src/application/sessionApplicationComposition.mjs";
 import { AgentProviderRegistry } from "../src/agent-provider/agentProviderRegistry.mjs";
 import { CallbackAgentProvider } from "../src/agent-provider/callbackAgentProvider.mjs";
 import { AGENT_PROVIDER_CAPABILITIES as C } from "../src/agent-provider/contracts.mjs";
 import { ToolHostService } from "../src/application/toolHostService.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
 import { collaborationDynamicTools } from "../src/collaboration/collaborationDynamicTools.mjs";
+import { buildWorkSessionContext } from "../src/application/workSessionContext.mjs";
 import { EXECUTION_CHECKLIST_INSTRUCTIONS } from "../src/application/executionChecklistInstructions.mjs";
 
 for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
@@ -149,10 +150,10 @@ function fixture() {
   return { service, calls, session, reference };
 }
 
-test("construction does not invoke later-created services and dispatch preserves both guards", () => {
+test("construction does not invoke later-created services and dispatch preserves both guards", async () => {
   const f = fixture();
   assert.deepEqual(f.calls, []);
-  f.service.assertMessageDispatchAllowed(f.reference);
+  await f.service.assertMessageDispatchAllowed(f.reference);
   assert.deepEqual(f.calls, [
     ["fork-guard", "session:1"], ["recovery-guard", f.reference]
   ]);
@@ -193,15 +194,14 @@ test("restart recovery does not reroute a message delivery", async () => {
   assert.deepEqual(f.calls.map(([kind]) => kind), ["recover", "resume"]);
 });
 
-test("deletion detaches both identities and publishes a detached event after durable removal", async () => {
-  const f = fixture();
-  await f.service.removeSessionBinding({ reference: { ...f.reference, providerSessionId: "native:1" } });
-  assert.deepEqual(f.calls.slice(0, 4), [
-    ["detach", "session:1"], ["detach", "native:1"],
-    ["delete-logical", "session:1"], ["delete-session", "session:1"]
-  ]);
-  assert.equal(f.calls[4][1], "SessionDeleted");
-  assert.deepEqual(f.calls[4][3], { detachedSession: true });
+test("deletion delegates the exact binding to one durable command", async () => {
+  const calls = [];
+  const service = createProductionComposition({ store: {
+    removeSessionApplicationBinding: async reference => { calls.push(reference); return true; }
+  }, agentProviderRegistry: {}, sessionBindingRepository: {} });
+  await service.removeSessionBinding({ reference: { sessionId: 'one', bindingId: 'binding', providerSessionId: 'native' } });
+  assert.deepEqual(calls, [{ sessionId: 'one', bindingId: 'binding', providerSessionId: 'native',
+    providerId: null, logicalSessionId: null, routingVersion: null }]);
 });
 
 test("Worker message context injects bounded selected references after authoritative Task binding", async () => {
@@ -404,3 +404,25 @@ test('required references and skill capability reads overlap without dropping ei
   assert.match(context.prompt, /Required reference survives/);
   assert.match(context.prompt, /parallel-skill/);
 });
+
+// These tests exercise host prompt assembly with declared asynchronous snapshot
+// ports. Database authorization/atomicity belongs to the real Worker tests.
+function createSessionApplicationComposition(options) {
+  const seed = options.store;
+  const port = {
+    readSessionExecutionPolicy: async () => null,
+    readConversationWorktreeBlocker: async () => null,
+    readSessionDispatchContext: async ({ reference }) => {
+      const session = seed.getSession(reference.sessionId);
+      const task = session.taskId ? seed.getTask?.(session.taskId) : null;
+      const baseContext = session.sessionKind === 'worker'
+        ? buildWorkSessionContext({ session, task, work: seed.getWork?.(session.workId), artifactReferences: [] })
+        : session.sessionKind === 'workChat' ? await options.workChatContextService.build(session.workId, session) : null;
+      return { session, baseContext, mentionContext: null, directUserIntentContext: null };
+    },
+    getSession: async (...args) => seed.getSession(...args),
+    rerouteUnsentMessageDelivery: async (...args) => seed.rerouteUnsentMessageDelivery(...args),
+    renameSession: async (...args) => seed.renameSession(...args)
+  };
+  return createProductionComposition({ ...options, store: port, readSettings: options.readSettings ?? seed.settings });
+}

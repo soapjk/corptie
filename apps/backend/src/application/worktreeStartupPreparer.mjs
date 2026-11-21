@@ -21,9 +21,9 @@ export class WorktreeStartupPreparer {
   }
 
   async prepare(input) {
-    const task = input?.task ?? this.store.getTask(input?.taskId);
+    const task = input?.task ?? (await this.store.getTask(input?.taskId));
     if (!task || task.id !== input.taskId
-      || this.store.getTaskWorkspaceContext(task)?.repository?.id !== input.repositoryId) {
+      || (await this.store.getTaskWorkspaceContext(task))?.repository?.id !== input.repositoryId) {
       throw coded("START_REFERENCE_INVALID", "Task Repository binding changed before Worktree preparation.", false);
     }
     const timing = input.startupTiming;
@@ -32,12 +32,10 @@ export class WorktreeStartupPreparer {
       if (!workspace?.worktreeId || !workspace.path || !workspace.branchName) {
         throw coded("START_WORKTREE_INVENTORY_MISMATCH", "子任务工作区未准备完成，尚未开始执行；可重试原派发。", true);
       }
-      if (!this.store.getGitWorktree(workspace.worktreeId)) {
+      if (!(await this.store.getGitWorktree(workspace.worktreeId))) {
         throw coded("START_WORKTREE_INVENTORY_MISMATCH", "子任务工作区未登记，尚未开始执行；可重试原派发。", true);
       }
-      this.store.db.run(`UPDATE git_worktrees SET dedicated=1,created_by_startup_operation_id=? WHERE worktree_id=?`,
-        [input.startupOperationId, workspace.worktreeId]);
-      this.store.scheduleSave();
+      await this.store.claimWorktreeForStartup(input.startupOperationId,workspace.worktreeId,input.repositoryId);
       return { repositoryId: input.repositoryId, worktreeId: workspace.worktreeId,
         canonicalWorktreePath: workspace.path, headIdentity: { kind: "branch", branch: workspace.branchName },
         sourceCommitOid: workspace.headOid, sourceTreeOid: workspace.sourceTreeOid,
@@ -46,13 +44,8 @@ export class WorktreeStartupPreparer {
         baseContext: workspace.baseContext };
     }
     const baseContext = null;
-    const owned = this.store.selectOne(
-      `SELECT worktree_id FROM git_worktrees
-       WHERE repository_id=? AND created_by_startup_operation_id=? AND dedicated=1
-       ORDER BY rowid DESC LIMIT 1`,
-      [input.repositoryId, input.startupOperationId]
-    );
-    const prepared = owned ? this.store.getGitWorktree(owned.worktree_id) : null;
+    const owned = (await this.store.readWorktreeOwnedByStartup(input.repositoryId,input.startupOperationId));
+    const prepared = owned ? (await this.store.getGitWorktree(owned.worktree_id)) : null;
     const workspace = prepared ? {
       worktreeId: prepared.worktreeId,
       path: prepared.canonicalPath || prepared.path,
@@ -66,23 +59,14 @@ export class WorktreeStartupPreparer {
     if (workspace.workspaceMode === "unborn-main") {
       throw coded("START_SOURCE_IDENTITY_UNAVAILABLE", "Unborn Repository has no commit/tree for a dedicated Work Session.", false);
     }
-    let inventory = this.store.getGitWorktree(workspace.worktreeId);
+    let inventory = (await this.store.getGitWorktree(workspace.worktreeId));
     if (!inventory) throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Prepared Worktree was not registered.", true);
     if (workspace.reused === true) {
       if (inventory.createdByStartupOperationId !== input.startupOperationId || inventory.dedicated !== true) {
         throw coded("START_WORKTREE_COLLISION", "Existing Worktree is not owned by this startup operation.", false);
       }
     } else {
-      this.store.db.run(
-        `UPDATE git_worktrees SET dedicated=1, created_by_startup_operation_id=?
-         WHERE worktree_id=? AND repository_id=? AND created_by_startup_operation_id IS NULL`,
-        [input.startupOperationId, workspace.worktreeId, input.repositoryId]
-      );
-      const owned = this.store.getGitWorktree(workspace.worktreeId);
-      if (owned?.createdByStartupOperationId !== input.startupOperationId || owned.dedicated !== true) {
-        throw coded("START_WORKTREE_COLLISION", "Worktree ownership could not be claimed by this startup operation.", false);
-      }
-      this.store.scheduleSave();
+      await this.store.claimWorktreeForStartup(input.startupOperationId,workspace.worktreeId,input.repositoryId);
     }
     return measureStartup(timing, "worktree.verify-prepared", span => this.#verify({
       operationId: input.startupOperationId,
@@ -94,7 +78,7 @@ export class WorktreeStartupPreparer {
   }
 
   async inspect({ operation, allocation, startupTiming = null }) {
-    const row = this.store.getGitWorktree(allocation.worktreeId);
+    const row = (await this.store.getGitWorktree(allocation.worktreeId));
     if (!row) throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Worktree is absent from the authoritative inventory.", true);
     return this.#verify({
       operationId: operation.startup_operation_id,
@@ -113,8 +97,8 @@ export class WorktreeStartupPreparer {
   }
 
   async #verify({ operationId, repositoryId, workspace, reused, baseContext = null, startupTiming = null }) {
-    const repository = this.store.getGitRepository(repositoryId);
-    const inventory = this.store.getGitWorktree(workspace.worktreeId);
+    const repository = (await this.store.getGitRepository(repositoryId));
+    const inventory = (await this.store.getGitWorktree(workspace.worktreeId));
     if (!repository || !inventory || inventory.repositoryId !== repositoryId
       || inventory.availability !== "available" || inventory.isMain === true
       || inventory.dedicated !== true || inventory.createdByStartupOperationId !== operationId) {

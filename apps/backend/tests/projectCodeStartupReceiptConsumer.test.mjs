@@ -54,7 +54,7 @@ test("production Startup adapter reads the authoritative lifecycle tables withou
         }
       }
     });
-    assert.deepEqual(repository.require(fixture.sessionContext.logicalSessionId), fixture.startupReceipt);
+    assert.deepEqual(repository.requireReady(fixture.sessionContext.logicalSessionId), fixture.startupReceipt);
     assert.match(query, /work_session_startup_bindings/);
     assert.match(query, /status='ready'/);
     assert.equal(Object.hasOwn(repository, "issue"), false);
@@ -65,5 +65,5 @@ test("production Startup adapter fails closed while the upstream Startup tables 
   const repository = new ProjectCodeStartupReceiptRepository({
     store: { selectOne() { throw new Error("no such table: work_session_startup_receipts"); } }
   });
-  assert.throws(() => repository.require("logical:test"), { code: "STARTUP_BINDING_NOT_READY" });
+  assert.throws(() => repository.requireReady("logical:test"), { code: "STARTUP_BINDING_NOT_READY" });
 });

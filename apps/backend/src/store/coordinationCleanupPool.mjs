@@ -1,9 +1,10 @@
+import { Worker } from "node:worker_threads";
 import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseWorkerPool } from './databaseWorkerPool.mjs';
 
 export class CoordinationCleanupPool extends DatabaseWorkerPool {
   constructor(options) {
-    super({...options,size:1,maxQueueDepth:32,workerURL:new URL('./coordinationCleanupWorker.mjs',import.meta.url)});
+    super({...options,size:1,maxQueueDepth:32,createWorker: (workerData => new Worker(new URL('./coordinationCleanupWorker.mjs',import.meta.url), { workerData }))});
   }
   async reclaimSessionRows(sessionId) {
     for(const table of ['session_items','session_events','session_logs','provider_event_inbox','event_outbox',

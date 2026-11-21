@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -45,7 +46,7 @@ test("workspace transition waits for an active turn then atomically routes a for
     }
   };
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort,
     requiredInstructionSources: async () => [
       fixture.rootInstructions,
@@ -119,7 +120,7 @@ test("a Git workspace session restarts its thread while preserving context", asy
     return updateWorkspaceTransition(transitionId, update);
   };
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async forkThread(threadId, options) {
         calls.push({ threadId, options });
@@ -198,7 +199,7 @@ test("a Git workspace session restarts its thread while preserving context", asy
 test("a session in a regular directory restarts without a Git worktree", async () => {
   const fixture = await createDirectoryFixture("non-git-restart");
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async forkThread(threadId, options) {
         assert.equal(threadId, "thread-source");
@@ -241,7 +242,7 @@ test("invalid fork instruction sources preserve the original route and retain an
   const sourceProof = toolProof("thread-source", dynamicTools, "thread-start");
   const childProof = toolProof("thread-invalid", dynamicTools, "thread-fork-inherited");
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async forkThread() {
         return {
@@ -288,7 +289,7 @@ test("a source-thread deletion failure does not roll back the committed workspac
   const fixture = await createFixture("delete-failure");
   const events = [];
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async forkThread() {
         return {
@@ -333,7 +334,7 @@ test("a missing source Session falls back to a new thread with a bounded local h
   const fixture = await createFixture("handoff-fallback");
   const calls = [];
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async forkThread() {
         const error = new Error("The source Provider Session no longer exists.");
@@ -392,7 +393,7 @@ test("an incorrect source Tool proof fails before native fork and uses a confirm
   const dynamicTools = [{ name: "corptie_tool_call", inputSchema: { type: "object" } }];
   const calls = [];
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async forkThread() {
         assert.fail("an invalid Tool proof must fail before Provider fork mutation");
@@ -474,7 +475,7 @@ test("a cross-repository switch uses handoff without attempting a fork", async (
   });
   let forked = false;
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async forkThread() {
         forked = true;
@@ -565,7 +566,7 @@ test("a moved worktree path is rebound in place with updated sandbox roots and i
   const dynamicTools = [{ name: "corptie_tool_catalog_load" }];
   const toolConfirmation = toolProof("thread-source", dynamicTools, "thread-start");
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async updateThreadSettings(threadId, options) {
         calls.push({ method: "settings", threadId, options });
@@ -648,7 +649,7 @@ test("restart recovery defers Provider-native goal continuation to Corptie's dur
     phase: "waitingForTurn"
   });
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async forkThread(threadId, options) {
         assert.equal(threadId, "thread-source");
@@ -695,7 +696,7 @@ test("restart recovery resumes a validated fork and commits the stored transitio
     newThreadId: "thread-recovered"
   });
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async resumeThread(threadId, options) {
         assert.equal(threadId, "thread-recovered");
@@ -752,7 +753,7 @@ test("backend restart recovers a native fork only with its persisted child Tool 
   };
   const calls = [];
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async resumeThread(threadId, options) {
         calls.push({ threadId, options });
@@ -821,7 +822,7 @@ test("crash recovery rejects dynamic Tools when the child proof was not durably 
   });
   let resumes = 0;
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async resumeThread() {
         resumes += 1;
@@ -859,7 +860,7 @@ test("restart recovery starts a missing handoff turn before committing its route
   });
   const startedTurns = [];
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {
       async resumeThread() {
         return {
@@ -907,7 +908,7 @@ test("restart recovery fails an ambiguous forking journal without changing the s
     phase: "forking"
   });
   const manager = new ForkingWorkspaceTransitionManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     providerPort: {}
   });
 

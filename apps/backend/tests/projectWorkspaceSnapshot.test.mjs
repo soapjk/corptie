@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile as callback} from 'node:child_process';
@@ -23,7 +24,7 @@ async function fixture(t){
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const capture=(operationId='startup:test',extra={})=>service.captureParentWorkspace({path,operationId,...extra});
   const child=async(base)=>{const p=join(dir,'child');await git(path,['worktree','add','-b','child',p,base.baseCommitOid]);return p;};
-  const manager=new GitWorkspaceManager({store:{assertStandaloneWorktreeMutation(){},listGitRepositories:()=>[]}});
+  const manager=new GitWorkspaceManager({store:workWorkspaceTestStore({assertStandaloneWorktreeMutation(){},listGitRepositories:()=>[]})});
   return {dir,path,initial,service,capture,child,manager};
 }
 
@@ -104,8 +105,8 @@ test('snapshot synchronization replays child changes without replaying inherited
  await git(f.path,['add','.']);await git(f.path,['commit','-m','Parent inherited']);await writeFile(join(f.path,'later.txt'),'later\n');await git(f.path,['add','.']);await git(f.path,['commit','-m','Later']);
  await writeFile(join(c,'child.txt'),'child\n');await git(c,['add','.']);await git(c,['commit','-m','Child']);const head=await oid(c),target=await oid(f.path);
  let binding={base_commit_oid:base.baseCommitOid,base_tree_oid:base.baseTreeOid};
- f.manager.store.runInTransaction=fn=>fn();f.manager.store.getTaskDeliveryBinding=()=>binding;
- f.manager.store.db={run:(_sql,args)=>{binding={base_commit_oid:args[0],base_tree_oid:args[1]};}};f.manager.store.scheduleSave=()=>{};
+ f.manager.store.getTaskDeliveryBinding=async()=>binding;
+ f.manager.store.commitWorkspaceSnapshotBase=async input=>{assert.equal(input.bindingBefore.base_commit_oid,binding.base_commit_oid);binding={base_commit_oid:input.targetHead,base_tree_oid:input.targetTree};return binding;};
  const snapshotBase={...base,taskId:'task:child'};
  await synchronizeWorkspaceSnapshot(f.manager,{path:c,expectedSourceHead:head,targetHead:target,snapshotBase});
  assert.equal(await readFile(join(c,'later.txt'),'utf8'),'later\n');assert.equal(await readFile(join(c,'child.txt'),'utf8'),'child\n');

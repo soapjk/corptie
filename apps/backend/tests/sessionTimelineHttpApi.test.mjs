@@ -9,15 +9,13 @@ function fixture() {
   const record = (name, value) => (...args) => { calls.push([name, ...args]); return value; };
   const dependencies = {
     store: {
-      listSessions: record("sessions", [
-        { id: "stored", sessionKind: "workChat" },
-        { id: "legacy", sessionKind: "unknown" }
-      ]),
-      listSessionTimelineRevisions: record("revisions", new Map([["stored", 7]])),
-      getSession: record("session", { id: "stored" }),
-      listSessionEventPage: record("page", [{ sequence: 5 }, { sequence: 6 }]),
-      listSessionEvents: record("events", [{ sequence: 6 }]),
-      lastSessionEventSequence: () => 6,
+      readClientMemorySourceSession: record("memory-source", "stored"),
+      readClientTimelineRevisions: async () => {calls.push(["revisions"]); return [{sessionId:"stored", timelineRevision:7}];},
+      getSession: record("session", {id:"stored"}),
+      readClientTimelineEvents: async (id, options) => {
+        calls.push(["events", id, options]);
+        return {events: options.hasAfter ? [{sequence:6}] : [{sequence:5},{sequence:6}], lastEventSequence:6};
+      },
       markSessionMessagesRead: record("read", { throughSequence: 6 })
     },
     sessionApplicationService: { referenceFor: async (id) => {
@@ -48,7 +46,7 @@ test("timeline revisions and snapshots retain response envelopes", async () => {
   const f = fixture();
   assert.deepEqual(await f.dispatch("/session-timelines/revisions").result,
     { status: 200, body: { sessions: [{ sessionId: "stored", timelineRevision: 7 }] } });
-  assert.deepEqual(f.calls, [["sessions", { archived: false }], ["revisions", ["stored"]]]);
+  assert.deepEqual(f.calls, [["revisions"]]);
   assert.deepEqual(await f.dispatch("/sessions/public/stored-snapshot").result,
     { status: 200, body: { timelineRevision: 7, session: { id: "stored", timelineRevision: 7 } } });
 });
@@ -68,11 +66,11 @@ test("events preserve historical and incremental cursor selection", async () => 
   assert.equal(page.body.legacySessionId, "stored");
   assert.equal(page.body.beforeSequence, 5);
   assert.equal(page.body.hasMoreHistory, true);
-  assert.deepEqual(f.calls[1], ["page", "stored", { beforeSequence: null, limit: 2 }]);
+  assert.deepEqual(f.calls[1], ["events", "stored", { hasAfter:false, after:0, beforeSequence: null, limit: 2 }]);
   assert.equal((await f.dispatch("/sessions/public/events?after=5&limit=2").result).body.hasMoreHistory, false);
-  assert.deepEqual(f.calls[3], ["events", "stored", 5, 2]);
+  assert.deepEqual(f.calls[3], ["events", "stored", { hasAfter:true, after:5, beforeSequence: null, limit: 2 }]);
   await f.dispatch("/sessions/public/events?after=5&beforeSequence=8&limit=2").result;
-  assert.deepEqual(f.calls[5], ["page", "stored", { beforeSequence: "8", limit: 2 }]);
+  assert.deepEqual(f.calls[5], ["events", "stored", { hasAfter:true, after:5, beforeSequence: "8", limit: 2 }]);
 });
 
 test("history and anchor windows retain bounded page sizes and defaults", async () => {

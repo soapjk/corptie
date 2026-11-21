@@ -47,40 +47,49 @@ export class TurnExecutionProbeScheduler {
   }
   async run(entry) {
     if (this.closed || this.entries.get(this.key(entry)) !== entry) return;
-    if (!this.isCurrent(entry)) { this.entries.delete(this.key(entry)); return; }
     if (entry.busy || this.inflight >= this.maxConcurrent) { this.arm(entry, 5000); return; }
+    // Reserve before awaiting database validation, so overlapping timers cannot
+    // consume two Provider permits for the same execution.
     entry.busy = true;
     this.inflight++;
     const generation = entry.generation;
     let expired = false;
-    const current = () => !this.closed && this.entries.get(this.key(entry)) === entry
-      && generation === entry.generation && this.isCurrent(entry);
-    const timer = this.schedule(() => {
-      expired = true;
-      if (current()) this.deliver(entry, { state: "unknown", reasonCode: "PROBE_TIMEOUT" });
-    }, this.timeoutMs);
-    timer?.unref?.();
+    let timer;
+    const localCurrent = () => !this.closed && this.entries.get(this.key(entry)) === entry
+      && generation === entry.generation;
+    const current = async () => localCurrent() && await this.isCurrent(entry) && localCurrent();
     try {
+      if (!await current()) {
+        if (localCurrent()) this.entries.delete(this.key(entry));
+        return;
+      }
+      timer = this.schedule(() => {
+        expired = true;
+        void (async () => {
+          if (await current()) await this.deliver(entry, { state: "unknown", reasonCode: "PROBE_TIMEOUT" });
+        })().catch(() => {});
+      }, this.timeoutMs);
+      timer?.unref?.();
       const result = await this.probe(entry);
-      if (!expired && current()) {
+      if (!expired && await current()) {
         if (result?.turnId !== entry.turnId || result?.providerSessionId !== entry.providerSessionId) {
-          this.deliver(entry, { state: "unknown", reasonCode: "PROBE_IDENTITY_MISMATCH" });
-        } else this.deliver(entry, result);
+          await this.deliver(entry, { state: "unknown", reasonCode: "PROBE_IDENTITY_MISMATCH" });
+        } else await this.deliver(entry, result);
       }
     } catch {
-      if (!expired && current()) this.deliver(entry, { state: "unknown", reasonCode: "PROBE_FAILED" });
+      if (!expired && localCurrent()) await this.deliver(entry, { state: "unknown", reasonCode: "PROBE_FAILED" });
     } finally {
-      this.cancel(timer);
+      if (timer) this.cancel(timer);
       this.inflight--;
       entry.busy = false;
-      this.arm(entry, Math.min(120_000, 30_000 * 2 ** Math.min(entry.attempts++, 2)));
+      if (localCurrent()) this.arm(entry, Math.min(120_000, 30_000 * 2 ** Math.min(entry.attempts++, 2)));
     }
   }
-  deliver(entry, result) {
+  async deliver(entry, result) {
     entry.absentCount = result.state === "absent" ? entry.absentCount + 1 : 0;
     // Session-idle evidence must be independently observed twice without activity.
     const confirmation = result.state !== "absent" || entry.absentCount >= 2;
-    try { this.onResult(entry, { ...result, confirmed: confirmation }); }
+    try { await this.onResult(entry, { ...result, confirmed: confirmation }); }
     catch (error) { console.warn(`[turn-probe] result handler failed code=${error?.code ?? "UNKNOWN"}`); }
   }
   close() {

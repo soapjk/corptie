@@ -1,11 +1,11 @@
 import { connectCodexComputerUseRuntime } from "../../adapters/codexComputerUseRuntime.mjs";
 import { createAgentProviderRuntimeRegistry } from "./agentProviderBootstrap.mjs";
 import { createOpenClackyProvider } from "../providers/openClackyProvider.mjs";
-import { persistedProviderWorkspaceProof } from "../providerWorkspaceBindingService.mjs";
 import { confirmOrRestoreCodexToolPlan } from "../../application/codexToolPlanConfirmation.mjs";
 import { appliedToolMaterializationReceipt } from "../toolSchemaCapabilities.mjs";
 
 export function createProviderRuntimeRegistryComposition({
+  readProviderWorkspaceProof,
   store, claudeProviderRuntime, codexRuntime, openClackyManager, codexCommand,
   openClackyToolHostAttachment, applyOpenClackyToolPlanAtTurnBoundary,
   switchOpenClackyProviderWorkspace, prepareCodexProviderSessionInput,
@@ -26,8 +26,8 @@ export function createProviderRuntimeRegistryComposition({
     applyToolPlanAtTurnBoundary: applyOpenClackyToolPlanAtTurnBoundary,
     prepareWorkspaceTransition: (reference, input = {}) => switchOpenClackyProviderWorkspace(reference, input),
     readSessionUsage: async (reference) => store.getSessionContextUsage(reference.sessionId)?.context ?? null,
-    bindWorkspace: (input) => persistedProviderWorkspaceProof(store, input),
-    inspectWorkspaceBinding: (input) => persistedProviderWorkspaceProof(store, input)
+    bindWorkspace: (input) => readProviderWorkspaceProof(input),
+    inspectWorkspaceBinding: (input) => readProviderWorkspaceProof(input)
   });
   return createAgentProviderRuntimeRegistry({
     claudeProvider: claudeProviderRuntime,
@@ -70,11 +70,11 @@ export function createProviderRuntimeRegistryComposition({
       readAccountUsage: readCodexProviderAccountUsage,
       readSessionUsage: readCodexProviderSessionUsage,
       prepareWorkspaceTransition: switchCodexProviderWorkspace,
-      bindWorkspace: (input) => persistedProviderWorkspaceProof(store, input),
-      inspectWorkspaceBinding: (input) => persistedProviderWorkspaceProof(store, input),
+      bindWorkspace: (input) => readProviderWorkspaceProof(input),
+      inspectWorkspaceBinding: (input) => readProviderWorkspaceProof(input),
       attachTools: async (attachment) => codexToolHostAttachment(
         attachment,
-        withWorkChatCodexContext(
+        await withWorkChatCodexContext(
           await collaborationProviderRuntimeOptionsWithAgentContext(
             attachment.actorId, attachment.metadata
           ),

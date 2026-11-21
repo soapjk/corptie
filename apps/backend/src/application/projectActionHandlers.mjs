@@ -5,10 +5,10 @@ export function createProjectActionHandlers({
   rebuildAndRestartProjectService, generateUnownedWorktreeCommitMessage,
   resolveProjectCommitProtection, markdownCommitPolicy
 }) {
-  function resolveProjectContext(projectId) {
-    const repository = store.getGitRepository(projectId);
+  async function resolveProjectContext(projectId) {
+    const repository = await store.getGitRepository(projectId);
     if (!repository) return null;
-    const worktrees = store.listGitWorktrees(projectId);
+    const worktrees = await store.listGitWorktrees(projectId);
     const main = worktrees.find((worktree) => worktree.isMain && worktree.availability === "available");
     if (!main?.path) return null;
     return {

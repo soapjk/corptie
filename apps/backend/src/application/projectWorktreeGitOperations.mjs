@@ -24,7 +24,7 @@ export function createProjectWorktreeGitOperations({
   }
 
   async function mergeProjectWorktree(sessionId, sourceWorktreeId, input = {}) {
-    const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
     if (!logical) throw new Error("The Session no longer has an active workspace route.");
     const before = await gitWorkspaces.projectStatus(logical.logicalSessionId);
     const source = before.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);
@@ -52,7 +52,7 @@ export function createProjectWorktreeGitOperations({
   }
 
   async function restartProjectWorktree(sessionId, sourceWorktreeId) {
-    const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
     if (!logical) throw new Error("The Session no longer has an active workspace route.");
     const before = await gitWorkspaces.projectStatus(logical.logicalSessionId);
     const source = before.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);
@@ -69,7 +69,7 @@ export function createProjectWorktreeGitOperations({
   }
 
   async function commitProjectWorktree(sessionId, sourceWorktreeId, input = {}) {
-    const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
     if (!logical) throw new Error("The Session no longer has an active workspace route.");
     const before = await gitWorkspaces.projectStatus(logical.logicalSessionId);
     const source = before.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);
@@ -89,7 +89,7 @@ export function createProjectWorktreeGitOperations({
   }
 
   async function prepareProjectWorktreeCommit(sessionId, sourceWorktreeId) {
-    const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
     if (!logical) throw new Error("The Session no longer has an active workspace route.");
     const before = await gitWorkspaces.projectStatus(logical.logicalSessionId);
     const source = before.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);
@@ -101,7 +101,7 @@ export function createProjectWorktreeGitOperations({
   }
 
   async function generateProjectWorktreeCommitMessage(sessionId, sourceWorktreeId) {
-    const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
     if (!logical) throw new Error("The Session no longer has an active workspace route.");
     const before = await gitWorkspaces.projectStatus(logical.logicalSessionId);
     const source = before.worktrees.find((worktree) => worktree.worktreeId === sourceWorktreeId);

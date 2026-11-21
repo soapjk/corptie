@@ -36,22 +36,22 @@ export const sceneDynamicTools = Object.freeze([
   }
 ]);
 
-export function callSceneDynamicTool(service, input) {
+export async function callSceneDynamicTool(service, input) {
   const sessionId = input.metadata?.sessionId;
   if (!sessionId) throw toolError("SESSION_AUTHENTICATION_REQUIRED", "Scene tools require an authenticated Session.", 403);
   const args = input.arguments ?? {};
   if (input.tool === "corptie_scene_list") {
-    return { scenes: service.listScenes().filter((scene) => service.sessionCanAccess(scene.instanceId, sessionId)) };
+    return { scenes: await service.listForSession(sessionId) };
   }
   if (input.tool === "corptie_scene_commit_preview") {
     return service.commitPreview(args.preview_token, { sessionId, idempotencyKey: args.idempotency_key });
   }
   const instanceId = args.instance_id;
-  if (!service.sessionCanAccess(instanceId, sessionId)) {
+  if (!await service.sessionCanAccess(instanceId, sessionId)) {
     throw toolError("SCENE_ACCESS_DENIED", "Session is not bound to this scene instance.", 403);
   }
   if (input.tool === "corptie_scene_read_view") {
-    return service.readView(instanceId, args.view_id, { limit: args.limit, offset: args.offset });
+    return service.readViewForSession(sessionId, instanceId, args.view_id, { limit: args.limit, offset: args.offset });
   }
   if (input.tool === "corptie_scene_preview_command") {
     return service.previewCommand({

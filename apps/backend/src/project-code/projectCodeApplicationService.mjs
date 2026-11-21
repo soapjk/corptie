@@ -4,7 +4,7 @@ import { createValidatedSnapshotLease } from "./projectCodeValidationLease.mjs";
 
 export class ProjectCodeSearchApplicationService {
   constructor(options = {}) {
-    for (const field of ["store", "startupReceipts", "snapshotBuilder", "searchService"]) {
+    for (const field of ["store", "snapshotBuilder", "searchService"]) {
       if (!options[field]) throw new TypeError(`ProjectCodeSearchApplicationService requires ${field}.`);
       this[field] = options[field];
     }
@@ -19,16 +19,16 @@ export class ProjectCodeSearchApplicationService {
   }
 
   async createSnapshot(input = {}) {
-    const context = this.#context(input);
+    const context = await this.#context(input);
     const snapshot = await this.#buildCurrentSnapshot(context, input.sourceDeclarations ?? [], input.signal);
     await validateProjectCodeReceipt(snapshot.receipt, "RepositorySourceSnapshotReceipt");
-    this.#persist("RepositorySourceSnapshotReceipt", snapshot.receipt, context);
+    await this.#persist("RepositorySourceSnapshotReceipt", snapshot.receipt, context);
     this.#cacheSnapshot(snapshot);
     return Object.freeze({ receipt: snapshot.receipt, rejectedPaths: Object.freeze(snapshot.rejectedPaths) });
   }
 
   async search(input = {}) {
-    const context = this.#context(input);
+    const context = await this.#context(input);
     const responseDetail = normalizeChoice(input.responseDetail, "compact", ["compact", "full"], "responseDetail");
     const snapshotPolicy = normalizeChoice(input.snapshotPolicy, "reuse_current", ["reuse_current", "require_exact", "create_new"], "snapshotPolicy");
     let resolved = await this.#resolveSnapshot({ ...input, snapshotPolicy }, context);
@@ -48,7 +48,7 @@ export class ProjectCodeSearchApplicationService {
         minResults: input.minResults, timeoutMs: input.timeoutMs, signal: input.signal,
         toolsetValidationReceipt, toolsetRequired: input.toolsetRequired === true
       });
-      this.#persist("SearchReceipt", result.receipt, context);
+      await this.#persist("SearchReceipt", result.receipt, context);
       if (attempt > 0 || snapshotPolicy !== "reuse_current" || result.receipt.errorCode !== "SOURCE_SNAPSHOT_STALE") break;
       resolved = await this.#createCurrentSnapshot(input, context);
     }
@@ -60,7 +60,7 @@ export class ProjectCodeSearchApplicationService {
   }
 
   async pointRead(input = {}) {
-    const context = this.#context(input);
+    const context = await this.#context(input);
     const snapshotPolicy = normalizeChoice(input.snapshotPolicy,
       input.snapshotReceiptId ? "require_exact" : "reuse_current",
       ["require_exact", "reuse_current", "create_new"], "snapshotPolicy");
@@ -68,7 +68,7 @@ export class ProjectCodeSearchApplicationService {
     try { resolved=await this.#resolveSnapshot({ ...input, snapshotPolicy }, context); }
     catch(cause) {
       if(cause.code!=="SOURCE_SNAPSHOT_STALE" || snapshotPolicy!=="require_exact") throw cause;
-      const stored=this.store.getProjectCodeReceipt(input.snapshotReceiptId,context.sessionContext.logicalSessionId);
+      const stored=await this.store.getProjectCodeReceipt(input.snapshotReceiptId,context.sessionContext.logicalSessionId);
       if(!stored || stored.receiptType!=="RepositorySourceSnapshotReceipt") throw cause;
       return this.snapshotBuilder.pointReadHistorical({...context,receipt:stored.receipt,...input});
     }
@@ -87,8 +87,8 @@ export class ProjectCodeSearchApplicationService {
     }
   }
 
-  prewarm(input = {}) {
-    const context = this.#context(input);
+  async prewarm(input = {}) {
+    const context = await this.#context(input);
     const key = [context.startupReceipt.worktreeId, context.startupReceipt.startupOperationId,
       context.startupReceipt.bindingGeneration].join(":");
     const running = this.prewarmFlights.get(key);
@@ -128,20 +128,16 @@ export class ProjectCodeSearchApplicationService {
     });
   }
 
-  getReceipt(input = {}) {
-    const context = this.#context(input);
-    const stored = this.store.getProjectCodeReceipt(requiredText(input.receiptId, "receiptId"), context.sessionContext.logicalSessionId);
+  async getReceipt(input = {}) {
+    const context = await this.#context(input);
+    const stored = await this.store.getProjectCodeReceipt(requiredText(input.receiptId, "receiptId"), context.sessionContext.logicalSessionId);
     if (!stored) throw contractError("RECEIPT_NOT_FOUND", "The requested project-code receipt is unavailable.", 404);
     return Object.freeze({ receiptType: stored.receiptType, receipt: Object.freeze(stored.receipt) });
   }
 
-  #context(input) {
+  async #context(input) {
     const logicalSessionId = requiredText(input.logicalSessionId, "logicalSessionId");
-    const ownership = this.store.assertLogicalWorkSessionBinding(logicalSessionId);
-    const logical = this.store.getLogicalSession(logicalSessionId);
-    const session = ownership.sessionId ? this.store.getSession(ownership.sessionId) : null;
-    const task = this.store.getTask(ownership.taskId);
-    const startupReceipt = this.startupReceipts.require(logicalSessionId);
+    const { ownership, logical, session, task, startupReceipt } = await this.store.readProjectCodeContext(logicalSessionId);
     if (!logical?.activeBinding || !session || !task
       || startupReceipt.worktreeId !== logical.activeBinding.worktreeId
       || startupReceipt.canonicalWorktreePath !== logical.activeBinding.boundCwd
@@ -173,8 +169,8 @@ export class ProjectCodeSearchApplicationService {
     }
     if (input.snapshotPolicy === "reuse_current") {
       const stored = input.snapshotReceiptId
-        ? this.store.getProjectCodeReceipt(input.snapshotReceiptId, context.sessionContext.logicalSessionId)
-        : this.store.getLatestProjectCodeSnapshot?.(context.sessionContext.logicalSessionId);
+        ? await this.store.getProjectCodeReceipt(input.snapshotReceiptId, context.sessionContext.logicalSessionId)
+        : await this.store.getLatestProjectCodeSnapshot?.(context.sessionContext.logicalSessionId);
       if (stored?.receiptType === "RepositorySourceSnapshotReceipt") {
         try { return await this.#loadSnapshot(stored.receipt.receiptId, context, input.signal, true); }
         catch (error) { if (error?.code !== "SOURCE_SNAPSHOT_STALE") throw error; }
@@ -186,13 +182,13 @@ export class ProjectCodeSearchApplicationService {
   async #createCurrentSnapshot(input, context) {
     const snapshot = await this.#buildCurrentSnapshot(context, input.sourceDeclarations ?? [], input.signal);
     await validateProjectCodeReceipt(snapshot.receipt, "RepositorySourceSnapshotReceipt");
-    this.#persist("RepositorySourceSnapshotReceipt", snapshot.receipt, context);
+    await this.#persist("RepositorySourceSnapshotReceipt", snapshot.receipt, context);
     this.#cacheSnapshot(snapshot);
     return Object.freeze({ snapshot, validationLease: this.#validationLease(snapshot), reused: false });
   }
 
   async #loadSnapshot(receiptId, context, signal, reused = false) {
-    const stored = this.store.getProjectCodeReceipt(requiredText(receiptId, "snapshotReceiptId"), context.sessionContext.logicalSessionId);
+    const stored = await this.store.getProjectCodeReceipt(requiredText(receiptId, "snapshotReceiptId"), context.sessionContext.logicalSessionId);
     if (!stored || stored.receiptType !== "RepositorySourceSnapshotReceipt") {
       throw contractError("SOURCE_SNAPSHOT_REQUIRED", "The requested authoritative RepositorySourceSnapshotReceipt is unavailable.", 404);
     }
@@ -234,7 +230,7 @@ export class ProjectCodeSearchApplicationService {
     const snapshotStarted = performance.now();
     const snapshot = await this.#buildCurrentSnapshot(context, sourceDeclarations);
     await validateProjectCodeReceipt(snapshot.receipt, "RepositorySourceSnapshotReceipt");
-    this.#persist("RepositorySourceSnapshotReceipt", snapshot.receipt, context);
+    await this.#persist("RepositorySourceSnapshotReceipt", snapshot.receipt, context);
     this.#cacheSnapshot(snapshot);
     const snapshotMs = elapsedMilliseconds(snapshotStarted);
     const validationLease = this.#validationLease(snapshot);
@@ -291,8 +287,8 @@ export class ProjectCodeSearchApplicationService {
     return this.snapshotFlights.get(key);
   }
 
-  #persist(receiptType, receipt, context) {
-    this.store.putProjectCodeReceipt({
+  async #persist(receiptType, receipt, context) {
+    await this.store.putProjectCodeReceipt({
       receiptId: receipt.receiptId,
       receiptType,
       logicalSessionId: context.sessionContext.logicalSessionId,
@@ -309,10 +305,10 @@ export class ProjectCodeSearchApplicationService {
 
   async #resolveToolsetReceipt(receiptId, context) {
     if (receiptId == null) return null;
-    if (!this.toolsetReceipts?.require) {
+    if (!this.toolsetReceipts?.requireReceipt) {
       throw contractError("TOOLSET_CONTRACT_UNRESOLVED", "The authoritative Toolset receipt resolver is unavailable.", 503);
     }
-    const receipt = await this.toolsetReceipts.require({ receiptId, context });
+    const receipt = await this.toolsetReceipts.requireReceipt({ receiptId, context });
     if (!receipt || receipt.receiptId !== receiptId) {
       throw contractError("TOOLSET_CONTRACT_UNRESOLVED", "The authoritative ToolsetValidationReceipt is unavailable.", 404);
     }

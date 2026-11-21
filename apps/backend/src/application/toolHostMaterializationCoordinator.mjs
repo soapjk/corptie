@@ -44,7 +44,7 @@ export class ToolHostMaterializationCoordinator {
     const binding = await this.#binding(input.logicalSessionId, input.providerBindingId);
     const capability = await this.providerPort.probeToolSchemaCapabilities(binding);
     const context = catalogContext(binding);
-    let record = this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
+    let record = await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
     const desiredDomainIds = desiredDomains(binding, input.desiredDomains, record);
     const snapshot = this.catalog.snapshot();
     const phase = input.phase ?? "refresh";
@@ -85,7 +85,7 @@ export class ToolHostMaterializationCoordinator {
           observedAt: this.clock()
         }
       };
-      const adopted = this.store.adoptCompatibleSessionToolCatalogDefinition({
+      const adopted = await this.store.adoptCompatibleSessionToolCatalogDefinition({
         logicalSessionId: binding.logicalSessionId,
         providerBindingId: binding.providerBindingId,
         desiredVersion,
@@ -103,7 +103,7 @@ export class ToolHostMaterializationCoordinator {
       return Object.freeze({ status: "applied", record: adopted, plan: compatiblePlan, snapshot, joined: false });
     }
     if (!matchesDesired(record, desiredVersion, snapshot.catalogVersion, domainRecords, plan)) {
-      record = this.store.writeSessionToolCatalogDesired({
+      record = await this.store.writeSessionToolCatalogDesired({
         logicalSessionId: binding.logicalSessionId,
         providerBindingId: binding.providerBindingId,
         desiredVersion,
@@ -293,7 +293,7 @@ export class ToolHostMaterializationCoordinator {
         globallyExists ? 403 : 404
       );
     }
-    const current = this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
+    const current = await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
     const desired = new Set((current?.desiredDomains ?? []).map((domain) => domain.domainId));
     desired.add(input.domainId);
     return this.ensureApplied({
@@ -353,8 +353,8 @@ export class ToolHostMaterializationCoordinator {
     return { catalogVersion: snapshot.catalogVersion, domains: rankedDomains, durationMs };
   }
 
-  assertCanonicalToolApplied(logicalSessionId, providerBindingId, canonicalName, requiredSurface = null) {
-    const record = this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+  async assertCanonicalToolApplied(logicalSessionId, providerBindingId, canonicalName, requiredSurface = null) {
+    const record = await this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
     if (!record || record.status !== "applied" || record.appliedVersion !== record.desiredVersion) {
       throw toolError("TOOL_DOMAIN_NOT_APPLIED", "The Tool domain is not applied for this Session.", 409);
     }
@@ -375,11 +375,11 @@ export class ToolHostMaterializationCoordinator {
       throw toolError("SESSION_TOOL_CATALOG_REFRESH_FAILED", "Failing a pending application requires its exact expected generation.", 409);
     }
     const binding = await this.#binding(logicalSessionId, providerBindingId);
-    const current = this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+    const current = await this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
     if (!current || current.status !== "refreshing"
       || !matchesToolMaterializationGeneration(current, expectedGeneration)
       || current.resourceVersion !== expectedGeneration.resourceVersion) return current;
-    const failed = this.store.failSessionToolCatalogRefresh({
+    const failed = await this.store.failSessionToolCatalogRefresh({
       logicalSessionId,
       providerBindingId,
       errorCode,
@@ -392,9 +392,9 @@ export class ToolHostMaterializationCoordinator {
 
   async invalidateAppliedProof(logicalSessionId, providerBindingId, errorCode, errorSummary) {
     const binding = await this.#binding(logicalSessionId, providerBindingId);
-    const current = this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+    const current = await this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
     if (!current || current.status !== "applied") return current;
-    const failed = this.store.invalidateSessionToolCatalogAppliedProof({
+    const failed = await this.store.invalidateSessionToolCatalogAppliedProof({
       logicalSessionId,
       providerBindingId,
       errorCode,
@@ -407,9 +407,9 @@ export class ToolHostMaterializationCoordinator {
 
   async markBindingRecoveryRequired(logicalSessionId, providerBindingId, errorCode, errorSummary) {
     const binding = await this.#binding(logicalSessionId, providerBindingId);
-    const current = this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+    const current = await this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
     if (!current || !["applied", "error"].includes(current.status)) return current;
-    const failed = this.store.markSessionToolCatalogRecoveryRequired({
+    const failed = await this.store.markSessionToolCatalogRecoveryRequired({
       logicalSessionId,
       providerBindingId,
       errorCode,
@@ -422,7 +422,7 @@ export class ToolHostMaterializationCoordinator {
 
   async reconcile(logicalSessionId, providerBindingId) {
     const binding = await this.#binding(logicalSessionId, providerBindingId);
-    const record = this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+    const record = await this.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
     if (!record || record.status !== "refreshing" || !record.providerReceipt?.receiptId) return record;
     const result = await this.providerPort.reconcileToolReceipt(binding, record.providerReceipt.receiptId);
     if (result?.status !== "applied") return record;
@@ -431,7 +431,7 @@ export class ToolHostMaterializationCoordinator {
 
   async observeGeneratedMcpToolsList(input = {}) {
     const binding = await this.#binding(input.logicalSessionId, input.providerBindingId);
-    const current = this.store.getSessionToolCatalogMaterialization(
+    const current = await this.store.getSessionToolCatalogMaterialization(
       binding.logicalSessionId, binding.providerBindingId
     );
     if (!current || current.status !== "refreshing") {
@@ -476,21 +476,25 @@ export class ToolHostMaterializationCoordinator {
   }
 
   async #refresh(state) {
-    let refreshing = this.store.beginSessionToolCatalogRefresh(
+    let refreshing = await this.store.beginSessionToolCatalogRefresh(
       state.binding.logicalSessionId,
       state.binding.providerBindingId,
       state.record.resourceVersion,
       this.clock()
     );
     if (!refreshing) {
-      const winner = this.store.getSessionToolCatalogMaterialization(
+      const winner = await this.store.getSessionToolCatalogMaterialization(
         state.binding.logicalSessionId,
         state.binding.providerBindingId
       );
       if (winner?.status === "applied" && winner.appliedVersion === state.desiredVersion) {
         return { status: "applied", record: winner, plan: state.plan, snapshot: state.snapshot };
       }
-      return this.ensureApplied(state.input);
+      // This operation already owns the single-flight entry. A competing
+      // generation (or a pending Provider observation) owns the winning row.
+      const status = winner?.status === "refreshing" && winner.desiredVersion === state.desiredVersion
+        ? "applying" : "stale";
+      return { status, record: winner, plan: state.plan, snapshot: state.snapshot };
     }
     const started = performance.now();
     try {
@@ -504,7 +508,7 @@ export class ToolHostMaterializationCoordinator {
         phase: state.input.phase ?? "refresh"
       });
       if (receipt?.status === "awaiting_provider_observation") {
-        const pending = this.store.recordSessionToolCatalogPendingReceipt({
+        const pending = await this.store.recordSessionToolCatalogPendingReceipt({
           logicalSessionId: state.binding.logicalSessionId,
           providerBindingId: state.binding.providerBindingId,
           providerReceipt: {
@@ -518,7 +522,7 @@ export class ToolHostMaterializationCoordinator {
           updatedAt: this.clock()
         }, refreshing.resourceVersion);
         if (!pending) {
-          return { status: "stale", record: this.store.getSessionToolCatalogMaterialization(
+          return { status: "stale", record: await this.store.getSessionToolCatalogMaterialization(
             state.binding.logicalSessionId, state.binding.providerBindingId
           ), plan: state.plan, snapshot: state.snapshot };
         }
@@ -539,7 +543,7 @@ export class ToolHostMaterializationCoordinator {
     } catch (error) {
       if (error?.code === "TOOL_MATERIALIZATION_OUTCOME_UNKNOWN") {
         if (error.receipt && typeof error.receipt === "object") {
-          this.store.recordSessionToolCatalogPendingReceipt({
+          await this.store.recordSessionToolCatalogPendingReceipt({
             logicalSessionId: state.binding.logicalSessionId,
             providerBindingId: state.binding.providerBindingId,
             providerReceipt: error.receipt,
@@ -549,7 +553,7 @@ export class ToolHostMaterializationCoordinator {
         this.#emit("materialization_outcome_unknown", { binding: state.binding, desiredVersion: state.desiredVersion });
         throw error;
       }
-      this.store.failSessionToolCatalogRefresh({
+      await this.store.failSessionToolCatalogRefresh({
         logicalSessionId: state.binding.logicalSessionId,
         providerBindingId: state.binding.providerBindingId,
         errorCode: error?.code ?? "SESSION_TOOL_CATALOG_REFRESH_FAILED",
@@ -580,7 +584,7 @@ export class ToolHostMaterializationCoordinator {
   }
 
   async #commitReceipt({ binding, record, receipt }) {
-    const current = this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
+    const current = await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
     if (!current || current.status === "canceled" || current.desiredVersion !== record.desiredVersion) {
       this.#emit("MATERIALIZATION_RECEIPT_STALE", { binding, receiptId: receipt?.receiptId ?? null });
       return current;
@@ -598,7 +602,7 @@ export class ToolHostMaterializationCoordinator {
         : current.exposurePlan.providerDefinitions?.length,
       appliedDomains: current.desiredDomains
     });
-    const applied = this.store.applySessionToolCatalogReceipt({
+    const applied = await this.store.applySessionToolCatalogReceipt({
       logicalSessionId: binding.logicalSessionId,
       providerBindingId: binding.providerBindingId,
       appliedVersion: receipt.appliedVersion,
@@ -608,7 +612,7 @@ export class ToolHostMaterializationCoordinator {
       appliedAt: receipt.appliedAt
     }, current.resourceVersion);
     if (applied) return applied;
-    const winner = this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
+    const winner = await this.store.getSessionToolCatalogMaterialization(binding.logicalSessionId, binding.providerBindingId);
     if (winner?.status === "applied" && winner.appliedVersion === receipt.appliedVersion) return winner;
     this.#emit("MATERIALIZATION_RECEIPT_STALE", { binding, receiptId: receipt.receiptId });
     return winner;
@@ -620,7 +624,7 @@ export class ToolHostMaterializationCoordinator {
       throw toolError("SESSION_BINDING_CHANGED", "The authenticated Session binding changed.", 409);
     }
     if (binding.tombstoned || binding.state !== "active" || binding.isCurrent === false) {
-      this.cancelBinding(logicalSessionId, providerBindingId);
+      await this.cancelBinding(logicalSessionId, providerBindingId);
       throw toolError("SESSION_BINDING_TOMBSTONED", "The Session binding is no longer active.", 410);
     }
     if (binding.delegation?.executionPolicy === "host-coordination") {

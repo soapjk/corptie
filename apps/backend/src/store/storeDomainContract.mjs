@@ -1,8 +1,20 @@
+import { sessionLaunchPreparationDomainOperations } from "./sessionLaunchPreparationDomainContract.mjs";
+import { runtimeQueueDomainOperations } from "./runtimeQueueDomainContract.mjs";
+import { clientProjectionDomainOperations } from "./clientProjectionDomainContract.mjs";
+import { sessionApplicationDomainOperations } from "./sessionApplicationDomainContract.mjs";
+import { memoryUserDomainOperations } from "./memoryUserDomainContract.mjs";
+import { knowledgeDomainBundleOperations } from "./knowledgeDomainBundleContract.mjs";
+import { entityPresentationDomainOperations } from "./entityPresentationDomainContract.mjs";
+import { workWorkspaceDomainOperations } from "./workWorkspaceDomainContract.mjs";
+import { sessionInteractionDomainOperations } from "./sessionInteractionDomainContract.mjs";
+import { providerTerminalDomainOperations } from "./providerTerminalDomainContract.mjs";
+import { coordinationDomainContract } from "./coordinationDomainContract.mjs";
 import { productEventDomainOperations } from "./productEventDomainContract.mjs";
 import { clientImageUploadDomainOperations } from "./clientImageUploadDomainContract.mjs";
 import { messageDomainOperations } from "./messageDomainContract.mjs";
 import { sessionAbilityDomainOperations } from "./sessionAbilityDomainContract.mjs";
 import { providerSessionLifecycleDomainOperations } from "./providerSessionLifecycleDomainContract.mjs";
+import { providerEventDomainOperations } from "./providerEventDomainContract.mjs";
 import { storeRepositoryDelegateMap } from "./storeRepositoryDelegates.mjs";
 
 // This catalog is deliberately explicit. A newly added Store method is NOT
@@ -11,21 +23,34 @@ import { storeRepositoryDelegateMap } from "./storeRepositoryDelegates.mjs";
 // and accept/return data only. Authorization is owned by the calling Session;
 // commands must also revalidate mutable database preconditions in that transaction.
 const reads = [
-  "getCoordinationRequestForUserOperation", "getSessionReferenceData", "getSession", "getTask", "getWork", "getAgent", "getWorkspace",
+  "sshWorkspaceConnection", "sshWorkspaceListConnections", "sshWorkspaceLocation", "sshWorkspaceObservation",
+  "readSessionToolMetadata", "readSessionToolBinding", "readProspectiveSessionToolBinding", "readSessionToolInvocation",
+  "assertLogicalWorkSessionBinding", "readProjectCodeContext", "requireProjectCodeStartupReceipt", "readProjectStartupReceiptByReference",
+  "getLatestProjectCodeSnapshot", "getProjectCodeReceipt", "getProjectCodeReceiptById", "readTaskCollaborationEdges",
+  "getSessionEvent", "taskSummaryPendingPage", "taskSummaryBasis", "taskSummaryGet", "summaryRunningJobs", "summaryMissingJobs", "summaryOutdatedPage", "summaryBlockedJobs", "summaryContextMessages",
+  "lastSessionEventSequence", "readDshTimelineRevisions", "readDataRootMigrationBlockers",
+  "readClientInspectorOverview", "readClientInspectorRecalls", "readClientInspectorMemoryPage",
+  "readProviderWorkspaceProof", "firstRunHasWorks", "firstRunHasProviderUsage", "firstRunWorkSession", "firstRunAssistantSession",
+  "getCoordinationRequestForUserOperation", "getSessionReferenceData", "getHistoricalSessionReferenceData", "getSession", "getTask", "getWork", "getAgent", "getWorkspace",
+  "listAgents", "listRegistrySkills", "listScheduledSessionTasks", "latestFailedSessionTurn",
   "listSessions", "listSessionsByTask", "listSessionsByWork", "listSessionsByAgent",
   "getWorkChatSession", "listSessionPage", "listSessionTitleIdentities",
   "listTasks", "listTasksByWork", "listTaskPage", "listWorks", "listWorkspaces",
-  "getItems", "getSessionItem", "getDetail", "getItemsForTurn", "getFileChangeItemsForTurn",
+  "getItems", "getSessionItem", "getSessionContextUsage", "getDetail", "getItemsForTurn", "getFileChangeItemsForTurn",
   "getLatestTimelineItemWindow", "getTimelineItemWindow", "getSessionTimelineHistoryPage",
   "sessionTimelineRevision", "sessionTimelineChangesAfter", "listSessionTimelineRevisions",
   "getLogicalSession", "getLogicalSessionByLegacySessionId", "getProviderThreadBinding",
   "getMessageDelivery", "getMessageDeliveryForMessage", "getMessageDeliveryForProviderTurn",
   "getAgentTask", "getRunningAgentTaskForSession", "getSessionRuntimeBlocker",
   "getGitRepository", "getGitRepositoryForWorkspace", "getGitWorktree", "listGitWorktrees",
-  "getTaskDeliveryBinding", "getTaskWorkspaceContext", "getArtifact", "getArtifactVersion",
+  "getTaskDeliveryBinding", "getTaskWorkspaceContext", "getArtifact", "getArtifactVersion", "getArtifactReference", "countArtifactsReferencedByTask", "countArtifactsByWork",
   "getRuntimeState", "getSessionContextReference", "listSessionContextReferences"
 ];
 const writes = [
+  "sshWorkspaceRegisterConnection", "sshWorkspaceRegisterWorkspace", "sshWorkspaceRecordObservation", "sshWorkspaceRecordConnectionState",
+  "adoptCompatibleSessionToolCatalogDefinition", "applySessionToolCatalogReceipt", "beginSessionToolCatalogRefresh", "cancelSessionToolCatalogMaterialization", "failSessionToolCatalogRefresh", "invalidateSessionToolCatalogAppliedProof", "markSessionToolCatalogRecoveryRequired", "recordSessionToolCatalogPendingReceipt", "writeSessionToolCatalogDesired",
+  "taskSummaryRequest", "taskSummaryCancel", "taskSummaryBlock", "taskSummaryComplete", "taskSummaryFail", "taskSummaryClaim",
+  "putProjectCodeReceipt", "changeClientInspectorMemory", "upsertProviderModelUsage", "ensureAssistantAgent", "ensureFirstRunAssistantGreeting",
   "createSession", "upsertSession", "closeSession", "archiveSession", "pinSession",
   "reorderSessions", "renameSession", "setActiveChoicePrompt", "clearActiveChoicePrompt",
   "createTask", "setTaskArchived", "createWork", "updateWork", "createWorkspace",
@@ -42,7 +67,20 @@ export const storeDomainOperations = Object.freeze(Object.fromEntries([
   ...Object.entries(clientImageUploadDomainOperations),
   ...Object.entries(messageDomainOperations),
   ...Object.entries(sessionAbilityDomainOperations),
-  ...Object.entries(providerSessionLifecycleDomainOperations)
+  ...Object.entries(providerSessionLifecycleDomainOperations),
+  ...Object.entries(providerEventDomainOperations),
+  ...Object.entries(providerTerminalDomainOperations),
+  ...Object.entries(sessionInteractionDomainOperations),
+  ...Object.entries(coordinationDomainContract),
+  ...Object.entries(workWorkspaceDomainOperations),
+  ...Object.entries(entityPresentationDomainOperations),
+  ...Object.entries(memoryUserDomainOperations),
+  ...Object.entries(knowledgeDomainBundleOperations),
+  ...Object.entries(sessionApplicationDomainOperations),
+  ...Object.entries(workChatReadOnlyDomainOperations),
+  ...Object.entries(runtimeQueueDomainOperations),
+  ...Object.entries(sessionLaunchPreparationDomainOperations),
+  ...Object.entries(clientProjectionDomainOperations)
 ]));
 
 export const storeDomainOperationInventory = Object.freeze({
@@ -60,10 +98,9 @@ export const storeDomainOperationInventory = Object.freeze({
   deferredCoreDomainMethods: Object.freeze([
     "assertAssignableAgent", "assertSessionAssociation", "claimDispatchingMessageDeliveryForProviderTurn",
     "clearSessionRuntimeReleaseReceipt", "deleteSession", "finalizeConflictResolutionLaunch",
-    "getLatestProjectCodeSnapshot", "getProjectCodeReceipt", "getProjectCodeReceiptById",
     "listArchivedSessionsPendingRuntimeRelease", "listEmptyActiveProviderBindings",
     "listUnusableReplacedTaskSessionIds", "markSessionRuntimeReleased", "oldestStateChangeRevision",
-    "putProjectCodeReceipt", "readContextConversationPage", "readContextMessageChunk",
+    "readContextConversationPage", "readContextMessageChunk",
     "sessionAssociationIssues", "stateChangesAfter", "stateConsistencyIssues", "stateRevision",
     "touchSessionProjectionDependency"
   ]),
@@ -123,3 +160,4 @@ export function validateStoreDomainArguments(args, maximumBytes = 1024 * 1024) {
   visit(args, 0);
   if (bytes > maximumBytes) throw storeDomainError("STORE_ARGUMENTS_TOO_LARGE", "Store arguments exceed the byte limit.", 413);
 }
+import { workChatReadOnlyDomainOperations } from "./workChatReadOnlyDomainContract.mjs";

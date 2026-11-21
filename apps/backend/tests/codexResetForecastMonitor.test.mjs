@@ -72,7 +72,7 @@ test("monitor retains persisted forecast when the feed request fails", async () 
     sourceError: null
   };
   const writes = [];
-  const monitor = new CodexResetForecastMonitor({
+  const monitor = await CodexResetForecastMonitor.load({
     store: {
       getRuntimeState: () => saved,
       setRuntimeState: (_key, value) => writes.push(value)

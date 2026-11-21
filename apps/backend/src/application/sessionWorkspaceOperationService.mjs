@@ -1,3 +1,4 @@
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 
@@ -20,7 +21,7 @@ export class SessionWorkspaceOperationService {
   }
 
   async listWorkspaces(metadata, actorId) {
-    const scope = this.#scope(metadata, actorId);
+    const scope = (await this.#scope(metadata, actorId));
     const result = await this.inventory(scope.logical);
     return {
       ...result,
@@ -32,13 +33,14 @@ export class SessionWorkspaceOperationService {
   async createWorktree(metadata, actorId, input = {}) {
     let scope;
     try {
-      scope = this.#scope(metadata, actorId, { mutation: true });
+      scope = (await this.#scope(metadata, actorId, { mutation: true }));
       assertKnown(input, CREATE_FIELDS);
       required(input.target_path, "target_path", "WORKSPACE_TARGET_PATH_REQUIRED");
       if (!isAbsolute(input.target_path)) {
         throw coded("WORKSPACE_TARGET_PATH_INVALID", "target_path must be an absolute local filesystem path.", 400, "input_validation");
       }
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       this.#failureAudit(metadata, actorId, input, error);
       throw error;
     }
@@ -57,26 +59,34 @@ export class SessionWorkspaceOperationService {
     });
     const flightKey = `${scope.logical.logicalSessionId}\u0000${idempotencyKey}`;
     const running = this.inflight.get(flightKey);
-    if (running) return running;
+    if (running) {
+      if (running.fingerprint !== fingerprint) throw coded("WORKSPACE_IDEMPOTENCY_CONFLICT", "Conflicting workspace input.", 409, "idempotency");
+      return running.promise;
+    }
     let operation;
     try {
-      operation = this.#claim(scope, actorId, idempotencyKey, fingerprint, targetPath, input);
+      operation = (await this.#claim(scope, actorId, idempotencyKey, fingerprint, targetPath, input));
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       this.#failureAudit(metadata, actorId, input, error);
       throw error;
     }
-    if (operation.replay) return operation.result;
+    if (operation.replay) {
+      this.#audit("workspace_creation_replayed", {operationId: operation.result.request.operationId,
+        ...context(scope), actorAgentId: actorId, targetPath, idempotencyKey});
+      return operation.result;
+    }
 
     const promise = this.#performCreate(scope, actorId, input, operation, idempotencyKey)
       .finally(() => this.inflight.delete(flightKey));
-    this.inflight.set(flightKey, promise);
+    this.inflight.set(flightKey, {fingerprint, promise});
     return promise;
   }
 
   async switchWorkspace(metadata, actorId, input = {}) {
-    const scope = this.#scope(metadata, actorId, { mutation: true });
+    const scope = (await this.#scope(metadata, actorId, { mutation: true }));
     const targetWorktreeId = required(input.target_worktree_id, "target_worktree_id", "WORKSPACE_TARGET_REQUIRED");
-    const target = this.store.getGitWorktree(targetWorktreeId);
+    const target = (await this.store.getGitWorktree(targetWorktreeId));
     if (!target || target.repositoryId !== scope.logical.repositoryId) {
       throw coded(
         "WORKSPACE_OUTSIDE_WORK",
@@ -97,6 +107,7 @@ export class SessionWorkspaceOperationService {
       });
       return { ...transition, transition, sourceContext: context(scope) };
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       error.code ??= "WORKSPACE_SWITCH_FAILED";
       error.stage ??= "workspace_transition";
       this.#audit("workspace_switch_failed", {
@@ -132,13 +143,7 @@ export class SessionWorkspaceOperationService {
         sourceContext: context(scope),
         request: { operationId: operation.operationId, idempotencyKey, idempotentReplay: false }
       };
-      this.store.db.run(
-        `UPDATE workspace_creation_requests
-         SET status='succeeded', failure_stage=NULL, error_code=NULL, error_message=NULL,
-             result_json=?, updated_at=? WHERE operation_id=?`,
-        [JSON.stringify(result), now(), operation.operationId]
-      );
-      this.store.scheduleSave();
+      await this.store.recordSessionWorkspaceCreationResult(operation.operationId,result);
       this.#audit("workspace_creation_succeeded", {
         operationId: operation.operationId,
         ...context(scope), actorAgentId: actorId,
@@ -148,16 +153,11 @@ export class SessionWorkspaceOperationService {
       });
       return result;
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       error.code ??= "WORKSPACE_CREATION_FAILED";
       error.stage ??= "workspace_creation";
       error.statusCode ??= 422;
-      this.store.db.run(
-        `UPDATE workspace_creation_requests
-         SET status='failed', failure_stage=?, error_code=?, error_message=?, updated_at=?
-         WHERE operation_id=?`,
-        [error.stage, error.code, error.message, now(), operation.operationId]
-      );
-      this.store.scheduleSave();
+      await this.store.recordSessionWorkspaceCreationFailure(operation.operationId,{stage:error.stage,code:error.code,message:error.message});
       this.#audit("workspace_creation_failed", {
         operationId: operation.operationId,
         ...context(scope), actorAgentId: actorId, targetPath: operation.targetPath,
@@ -167,144 +167,10 @@ export class SessionWorkspaceOperationService {
     }
   }
 
-  #claim(scope, actorId, idempotencyKey, fingerprint, targetPath, input) {
-    const existing = this.store.selectOne(
-      `SELECT * FROM workspace_creation_requests
-       WHERE logical_session_id=? AND idempotency_key=?`,
-      [scope.logical.logicalSessionId, idempotencyKey]
-    );
-    if (existing) {
-      if (existing.input_fingerprint !== fingerprint) {
-        throw coded(
-          "WORKSPACE_IDEMPOTENCY_CONFLICT",
-          `idempotency_key ${idempotencyKey} is already associated with different Workspace creation input.`,
-          409,
-          "idempotency"
-        );
-      }
-      if (existing.status === "succeeded" && existing.result_json) {
-        const result = JSON.parse(existing.result_json);
-        result.request = { ...result.request, idempotentReplay: true };
-        this.#audit("workspace_creation_replayed", {
-          operationId: existing.operation_id, ...context(scope), actorAgentId: actorId,
-          targetPath, idempotencyKey
-        });
-        return { replay: true, result };
-      }
-      if (existing.status === "pending") {
-        throw coded(
-          "WORKSPACE_CREATION_IN_PROGRESS",
-          `Workspace creation request ${existing.operation_id} is still in progress.`,
-          409,
-          "idempotency"
-        );
-      }
-      throw coded(
-        "WORKSPACE_CREATION_RETRY_REQUIRES_NEW_KEY",
-        `Workspace creation request ${existing.operation_id} previously failed at ${existing.failure_stage ?? "unknown"}; use a new idempotency_key after resolving the failure.`,
-        409,
-        "idempotency"
-      );
-    }
-    const operationId = `workspace_operation:${randomUUID()}`;
-    const timestamp = now();
-    this.store.db.run(
-      `INSERT INTO workspace_creation_requests (
-        operation_id, idempotency_key, input_fingerprint, actor_agent_id,
-        source_session_id, logical_session_id, work_id, task_id,
-        repository_id, target_path, status, failure_stage, request_json, result_json,
-        error_code, error_message, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'workspace_creation', ?, NULL, NULL, NULL, ?, ?)`,
-      [operationId, idempotencyKey, fingerprint, actorId, scope.session.id,
-        scope.logical.logicalSessionId, scope.session.workId, scope.session.taskId ?? null,
-        scope.logical.repositoryId, targetPath, JSON.stringify(input), timestamp, timestamp]
-    );
-    this.store.scheduleSave();
-    return { replay: false, operationId, targetPath };
+  async #claim(scope,actorId,idempotencyKey,fingerprint,targetPath,input) {
+    return (await this.store.claimSessionWorkspaceCreation({sessionId:scope.session.id,workId:scope.session.workId,taskId:scope.session.taskId},actorId,idempotencyKey,fingerprint,targetPath,input,scope.logical));
   }
-
-  #scope(metadata, actorId, options = {}) {
-    const sourceSessionId = required(
-      metadata?.sessionId,
-      "x-corptie-session-id",
-      "WORKSPACE_SESSION_CONTEXT_REQUIRED",
-      "context_validation"
-    );
-    const logicalById = this.store.getLogicalSession(sourceSessionId);
-    const session = logicalById?.legacySessionId
-      ? this.store.getSession(logicalById.legacySessionId)
-      : this.store.getSession(sourceSessionId);
-    const logical = logicalById ?? (session ? this.store.getLogicalSessionByLegacySessionId(session.id) : null);
-    if (!session || !logical) {
-      throw coded(
-        "WORKSPACE_SOURCE_SESSION_NOT_FOUND",
-        `Workspace source Session ${sourceSessionId} was not found or has no logical route.`,
-        404,
-        "context_validation"
-      );
-    }
-    const workId = required(
-      metadata?.workId,
-      "x-corptie-work-id",
-      "WORKSPACE_WORK_CONTEXT_REQUIRED",
-      "context_validation"
-    );
-    if (!session.workId || session.workId !== workId) {
-      throw coded(
-        "WORKSPACE_WORK_CONTEXT_MISMATCH",
-        `Request Work ${workId} does not match source Session ${logical.logicalSessionId}.`,
-        403,
-        "context_validation"
-      );
-    }
-    if (session.taskId && metadata?.taskId !== session.taskId) {
-      throw coded(
-        "WORKSPACE_TASK_CONTEXT_MISMATCH",
-        `Request Task context does not match source Session ${logical.logicalSessionId}.`,
-        403,
-        "context_validation"
-      );
-    }
-    const bound = this.collaborationCore.getAgentForSession(session.id);
-    if (!bound || bound.agentId !== actorId) {
-      throw coded(
-        "WORKSPACE_ACTOR_FORBIDDEN",
-        `Agent ${actorId || "<missing>"} does not own source Session ${logical.logicalSessionId}.`,
-        403,
-        "authorization"
-      );
-    }
-    if (options.mutation && logical.activeBinding?.state !== "active") {
-      throw coded(
-        "WORKSPACE_SESSION_ROUTE_STALE",
-        `Source Session ${logical.logicalSessionId} has no active Provider route.`,
-        409,
-        "route_validation"
-      );
-    }
-    const work = this.store.getWork(workId);
-    if (!work) {
-      throw coded("WORKSPACE_WORK_NOT_FOUND", `Work ${workId} was not found.`, 404, "context_validation");
-    }
-    if (!(work.contributorAgentIds ?? []).includes(actorId)) {
-      throw coded(
-        "WORKSPACE_WORK_ACCESS_DENIED",
-        `Agent ${actorId} is not a contributor to Work ${workId}.`,
-        403,
-        "authorization"
-      );
-    }
-    if (!logical.repositoryId || this.store.getGitRepositoryForWorkspace(work.workspaceId)?.id !== logical.repositoryId) {
-      throw coded(
-        "WORKSPACE_WORK_ACCESS_DENIED",
-        `Work ${workId} is not authorized for Session repository ${logical.repositoryId ?? "<missing>"}.`,
-        403,
-        "authorization"
-      );
-    }
-    return { session, logical, work };
-  }
-
+  async #scope(metadata,actorId,options={}) { return (await this.store.readSessionWorkspaceScope(metadata,actorId,options)); }
   #failureAudit(metadata, actorId, input, error) {
     this.#audit("workspace_creation_rejected", {
       actorAgentId: actorId ?? null,

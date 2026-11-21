@@ -33,29 +33,29 @@ export function handleSessionOrganizationHttpRequest({
   if (request.method === "POST" && sessionPinMatch) {
     readJson(request)
       .catch(() => ({}))
-      .then((input) => {
+      .then(async (input) => {
         const id = normalizeSessionId(decodeURIComponent(sessionPinMatch[1]));
         const pinned = input.pinned !== false;
-        const session = store.pinSession(id, pinned);
+        const session = await store.pinSession(id, pinned);
         if (!session) {
           sendJson(response, 404, { error: "Session not found" });
           return;
         }
         emitEvent(pinned ? "SessionPinned" : "SessionUnpinned", { session });
         sendJson(response, 200, { session });
-      });
+      }).catch(error => sendJson(response, errorStatus(error, 409), { error: error.message, code: error.code }));
     return true;
   }
 
   if (request.method === "POST" && url.pathname === "/sessions/reorder") {
     readJson(request)
-      .then((input) => {
+      .then(async (input) => {
         const sessionIds = Array.isArray(input.sessionIds) ? input.sessionIds.map((id) => String(id)) : [];
         const storedSessionIds = sessionIds.map(storedSessionIdForListSession);
-        store.reorderSessions(storedSessionIds);
+        await store.reorderSessions(storedSessionIds);
         emitEvent("SessionsReordered", { sessionIds });
         sendJson(response, 200, {
-          sessions: sortSessionsForList(listGatewaySessions({ archived: false }))
+          sessions: sortSessionsForList(await listGatewaySessions({ archived: false }))
         });
       })
       .catch((error) => {

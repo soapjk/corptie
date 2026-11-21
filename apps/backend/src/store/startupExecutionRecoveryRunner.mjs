@@ -6,7 +6,7 @@ const pending = new Map();
 // automatic writer retry. A lost receipt may mean COMMIT succeeded: keep
 // admission closed and require a fresh host startup to reconcile durable state.
 export function recoverStartupExecutionOffMainThread(options, {
-  workerURL = new URL("./startupExecutionRecoveryWorker.mjs", import.meta.url),
+  createWorker = workerData => new Worker(new URL("./startupExecutionRecoveryWorker.mjs", import.meta.url), {workerData}),
   timeoutMs = 120_000
 } = {}) {
   if (pending.has(options.dbPath)) return pending.get(options.dbPath);
@@ -16,9 +16,9 @@ export function recoverStartupExecutionOffMainThread(options, {
   let worker;
   let timer;
   const promise = new Promise((resolve, reject) => {
-    worker = new Worker(workerURL, { workerData: {
+    worker = createWorker({
       dbPath: options.dbPath, configPath: options.configPath, dataRoot: options.dataRoot
-    } });
+    });
     let settled = false;
     const finish = (error, result) => {
       if (settled) return;

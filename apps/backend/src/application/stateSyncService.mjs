@@ -1,180 +1,55 @@
-const ENTITY_COLLECTION = Object.freeze({
-  session: "sessions",
-  task: "tasks",
-  work: "works",
-  agent: "agents",
-  skill: "skills",
-  repository: "repositories",
-  integrationRun: "integrationRuns"
-});
+export const STATE_COLLECTIONS = Object.freeze(['sessions','tasks','works','agents','skills','repositories','integrationRuns']);
 
-const ENTITY_ID = Object.freeze({
-  sessions: (entity) => entity.id,
-  tasks: (entity) => entity.id,
-  works: (entity) => entity.id,
-  agents: (entity) => entity.agentId,
-  skills: (entity) => entity.skillId,
-  repositories: (entity) => entity.id,
-  integrationRuns: (entity) => entity.id
-});
-
-export const STATE_COLLECTIONS = Object.freeze(Object.values(ENTITY_COLLECTION));
-
+// Each Worker response already pairs state with its transaction's revision.
+// Host singleflight prevents concurrent subscribers rebuilding the same state;
+// cached revisions never move backwards when asynchronous reads finish late.
 export class StateSyncService {
-  constructor({ store, snapshot, readEntity = null }) {
-    if (!store || typeof snapshot !== "function") {
-      throw new Error("StateSyncService requires store and snapshot.");
+  constructor({ snapshot, changes, revision }) {
+    if (![snapshot, changes, revision].every(port => typeof port === 'function')) {
+      throw new Error('StateSyncService requires named asynchronous snapshot, changes and revision ports.');
     }
-    this.store = store;
-    this.snapshotProvider = snapshot;
-    this.entityReader = typeof readEntity === "function" ? readEntity : null;
+    Object.assign(this, { snapshotProvider: snapshot, changesProvider: changes, revisionProvider: revision });
     this.cachedSnapshot = null;
     this.snapshotBuilds = 0;
+    this.pendingSnapshot = null;
+    this.pendingChanges = new Map();
   }
-
-  snapshot() {
-    const requestedRevision = this.store.stateRevision();
-    if (this.cachedSnapshot?.revision === requestedRevision) {
+  async snapshot() {
+    if (this.pendingSnapshot) return this.pendingSnapshot;
+    const pending = (async () => {
+      const requested = Number(await this.revisionProvider());
+      if (this.cachedSnapshot?.revision === requested) return this.cachedSnapshot;
+      const response = await this.snapshotProvider();
+      const revision = validRevision(response?.revision);
+      const state = Object.fromEntries(STATE_COLLECTIONS.map(key => [key,
+        Array.isArray(response.state?.[key]) ? structuredClone(response.state[key]) : []]));
+      this.snapshotBuilds += 1;
+      if (!this.cachedSnapshot || revision > this.cachedSnapshot.revision) this.cachedSnapshot = { revision, state };
       return this.cachedSnapshot;
-    }
-    // A revision names one immutable wire payload. Never stamp a projection
-    // built across revisions with the newer revision: clients correctly reject
-    // a later equal-revision payload, so that mismatch can strand a Session in
-    // `running` after its terminal row was already committed. Projection is
-    // strictly read-only; retry the read on the rare crossed-revision boundary.
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const revision = this.store.stateRevision();
-      const state = normalizeSnapshot(this.snapshotProvider());
-      if (this.store.stateRevision() === revision) {
-        return this.cacheSnapshot({ revision, state });
-      }
-    }
-    const error = new Error("State snapshot could not obtain a stable revision.");
-    error.code = "STATE_SNAPSHOT_UNSTABLE";
-    throw error;
+    })();
+    this.pendingSnapshot = pending;
+    try { return await pending; } finally { if (this.pendingSnapshot === pending) this.pendingSnapshot = null; }
   }
-
-  changesAfter(requestedRevision) {
-    const after = Number(requestedRevision);
-    const currentRevision = this.store.stateRevision();
-    if (!Number.isSafeInteger(after) || after < 0 || after > currentRevision) {
-      return { snapshotRequired: true, currentRevision };
+  async changesAfter(after) {
+    const requested = Number(after);
+    if (!Number.isSafeInteger(requested) || requested < 0) {
+      return { snapshotRequired: true, currentRevision: validRevision(await this.revisionProvider()) };
     }
-    if (after === currentRevision) {
-      return emptyChangeSet(after);
-    }
-    const oldest = this.store.oldestStateChangeRevision();
-    if (after < oldest - 1) {
-      return { snapshotRequired: true, currentRevision };
-    }
-
-    const rows = this.store.stateChangesAfter(after);
-    if (rows.length === 0 || rows.at(-1).revision !== currentRevision) {
-      return { snapshotRequired: true, currentRevision };
-    }
-    // Existing clients normally need only the entities named by the durable
-    // change log. Hydrate those rows directly instead of rebuilding every
-    // control-plane collection for one Session progress update.
-    const state = this.entityReader ? null : this.snapshot().state;
-    const latestByEntity = new Map();
-    for (const row of rows) {
-      latestByEntity.set(`${row.entityType}\0${row.entityId}`, row);
-    }
-    const upserts = emptyCollections();
-    const deletes = emptyCollections();
-    const artifactInvalidations = new Set();
-    for (const row of latestByEntity.values()) {
-      if (row.entityType === "artifact") {
-        artifactInvalidations.add(row.entityId);
-        continue;
-      }
-      const collection = ENTITY_COLLECTION[row.entityType];
-      if (!collection) continue;
-      const entity = this.entityReader
-        ? this.entityReader(row.entityType, row.entityId)
-        : state[collection].find((candidate) => ENTITY_ID[collection](candidate) === row.entityId);
-      if (row.operation === "delete") {
-        deletes[collection].push(row.entityId);
-        if (process.env.CORPTIE_DEBUG_STATE_SYNC) {
-          console.log(`[state-sync] DELETE ${collection} ${row.entityId} (op=delete) rev=${currentRevision} after=${after}`);
-        }
-      } else if (entity) {
-        upserts[collection].push(entity);
-      } else {
-        // Changes describe the product collection, not physical storage rows.
-        // If the durable projection no longer exposes an entity, remove any
-        // stale client copy. Silently skipping here prevents convergence.
-        deletes[collection].push(row.entityId);
-        if (process.env.CORPTIE_DEBUG_STATE_SYNC) {
-          console.log(`[state-sync] DELETE ${collection} ${row.entityId} (absent from projection) rev=${currentRevision}`);
-        }
-      }
-    }
-    const deliveredRevision = this.store.stateRevision();
-    if (deliveredRevision !== currentRevision) {
-      return { snapshotRequired: true, currentRevision: deliveredRevision };
-    }
-    if (process.env.CORPTIE_DEBUG_STATE_SYNC) {
-      const summary = Object.fromEntries(
-        STATE_COLLECTIONS.map((c) => [`${c}:u${upserts[c].length}/d${deletes[c].length}`])
-      );
-      console.log(`[state-sync] changeSet rev=${currentRevision} after=${after} ${JSON.stringify(summary)}`);
-    }
-    return {
-      snapshotRequired: false,
-      baseRevision: after,
-      revision: currentRevision,
-      upserts,
-      deletes,
-      artifactInvalidations: [...artifactInvalidations].sort()
-    };
+    if (this.pendingChanges.has(requested)) return this.pendingChanges.get(requested);
+    const pending = Promise.resolve().then(() => this.changesProvider(requested));
+    this.pendingChanges.set(requested, pending);
+    try { return await pending; } finally { if (this.pendingChanges.get(requested) === pending) this.pendingChanges.delete(requested); }
   }
-
-  diagnostics() {
-    return {
-      cachedRevision: this.cachedSnapshot?.revision ?? null,
-      snapshotBuilds: this.snapshotBuilds
-    };
-  }
-
-  cacheSnapshot(snapshot) {
-    this.snapshotBuilds += 1;
-    this.cachedSnapshot = snapshot;
-    return snapshot;
-  }
+  diagnostics() { return { cachedRevision: this.cachedSnapshot?.revision ?? null, snapshotBuilds: this.snapshotBuilds }; }
 }
-
-/// An SSE cursor acknowledges exactly the frame written to the socket. Reading
-/// the live Store revision again after serialization can skip a change that
-/// committed between the write and cursor registration.
+// A cursor acknowledges exactly the frame delivered, never a later live read.
 export function deliveredStateRevision(changes, snapshot = null) {
-  const revision = changes?.snapshotRequired ? snapshot?.revision : changes?.revision;
-  if (!Number.isSafeInteger(Number(revision)) || Number(revision) < 0) {
-    const error = new Error("State delivery has no valid revision.");
-    error.code = "STATE_DELIVERY_REVISION_INVALID";
-    throw error;
+  return validRevision(changes?.snapshotRequired ? snapshot?.revision : changes?.revision);
+}
+function validRevision(value) {
+  const revision = Number(value);
+  if (!Number.isSafeInteger(revision) || revision < 0) {
+    throw Object.assign(new Error('State delivery has no valid revision.'), { code: 'STATE_DELIVERY_REVISION_INVALID' });
   }
-  return Number(revision);
-}
-
-function normalizeSnapshot(input = {}) {
-  return Object.fromEntries(STATE_COLLECTIONS.map((key) => [
-    key,
-    Array.isArray(input[key]) ? structuredClone(input[key]) : []
-  ]));
-}
-
-function emptyCollections() {
-  return Object.fromEntries(STATE_COLLECTIONS.map((key) => [key, []]));
-}
-
-function emptyChangeSet(revision) {
-  return {
-    snapshotRequired: false,
-    baseRevision: revision,
-    revision,
-    upserts: emptyCollections(),
-    deletes: emptyCollections(),
-    artifactInvalidations: []
-  };
+  return revision;
 }

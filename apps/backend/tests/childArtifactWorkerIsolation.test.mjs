@@ -1,3 +1,4 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ChildArtifactReadPool } from '../src/store/childArtifactReadPool.mjs';
@@ -5,7 +6,7 @@ import { ChildArtifactReadPool } from '../src/store/childArtifactReadPool.mjs';
 test('blocked child recovery is bounded, rejects excess work and never falls back to synchronous SQL', async () => {
   const pool = new ChildArtifactReadPool({ dbPath: ':memory:', size: 1, maxQueueDepth: 1,
     requestTimeoutMs: 100, queueTimeoutMs: 100,
-    workerURL: new URL('./fixtures/blockedDatabaseReadWorker.mjs', import.meta.url) });
+    createWorker: testWorkerAt(new URL('./fixtures/blockedDatabaseReadWorker.mjs', import.meta.url)) });
   let beats = 0;
   const timer = setInterval(() => beats++, 10);
   try {

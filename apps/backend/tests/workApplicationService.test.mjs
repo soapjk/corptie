@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,29 +25,29 @@ async function createStore() {
   return { store, directory };
 }
 
-function createWork(service, input) {
-  return service.createWork({ ...input, contributorAgentIds: ["agent:test-worker"] });
+async function createWork(service, input) {
+  return (await service.createWork({ ...input, contributorAgentIds: ["agent:test-worker"] }));
 }
 
 test("Work CRUD：创建 / 列表 / 更新 / 删除", async () => {
   const { store, directory } = await createStore();
   try {
-    const service = new WorkApplicationService({ store });
+    const service = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
 
-    assert.throws(() => createWork(service, { name: "  " }), TypeError);
+    (await assert.rejects(async () => (await createWork(service, { name: "  " })), TypeError));
 
-    const work = createWork(service, { name: "重构Corptie" });
+    const work = (await createWork(service, { name: "重构Corptie" }));
     assert.ok(work.id);
     assert.equal(work.name, "重构Corptie");
     assert.equal(work.status, "active");
 
-    assert.equal(service.listWorks().length, 1);
+    assert.equal((await service.listWorks()).length, 1);
 
-    const updated = service.updateWork(work.id, { status: "archived" });
+    const updated = (await service.updateWork(work.id, { status: "archived" }));
     assert.equal(updated.status, "archived");
 
-    service.deleteWork(work.id);
-    assert.throws(() => service.getWork(work.id), WorkNotFoundError);
+    (await service.deleteWork(work.id));
+    (await assert.rejects(async () => (await service.getWork(work.id)), WorkNotFoundError));
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -56,27 +57,27 @@ test("Work CRUD：创建 / 列表 / 更新 / 删除", async () => {
 test("Task 挂 Work，缺 work 或 title 报错", async () => {
   const { store, directory } = await createStore();
   try {
-    const service = new WorkApplicationService({ store });
-    const work = createWork(service, { name: "目标" });
+    const service = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
+    const work = (await createWork(service, { name: "目标" }));
 
-    assert.throws(
-      () => service.createTask({ workId: work.id, title: " " }),
+    (await assert.rejects(
+      async () => (await service.createTask({ workId: work.id, title: " " })),
       TypeError
-    );
-    assert.throws(
-      () => service.createTask({ title: "无归属" }),
+    ));
+    (await assert.rejects(
+      async () => (await service.createTask({ title: "无归属" })),
       TypeError
-    );
-    assert.throws(
-      () => service.createTask({ workId: "missing", title: "x" }),
+    ));
+    (await assert.rejects(
+      async () => (await service.createTask({ workId: "missing", title: "x" })),
       { code: "WORK_NOT_FOUND", field: "workId" }
-    );
+    ));
 
-    const item = service.createTask({ workId: work.id, title: "建实体表" });
+    const item = (await service.createTask({ workId: work.id, title: "建实体表" }));
     assert.equal(item.lifecycle_state, "todo");
     assert.equal(item.work_id, work.id);
 
-    const items = service.listTasksByWork(work.id);
+    const items = (await service.listTasksByWork(work.id));
     assert.equal(items.length, 1);
   } finally {
     await store.close();
@@ -89,7 +90,7 @@ test("稳定创建 ID 使 Work 和 Task 重试幂等，冲突输入明确失败"
   try {
     const events = [];
     const service = new WorkApplicationService({
-      store,
+      store:workWorkspaceTestStore(store),
       onEntityChanged: (type, payload) => events.push({ type, payload })
     });
     const workInput = {
@@ -97,30 +98,30 @@ test("稳定创建 ID 使 Work 和 Task 重试幂等，冲突输入明确失败"
       name: "后台创建",
       tags: ["popup", "async"]
     };
-    const firstWork = createWork(service, workInput);
-    const retriedWork = createWork(service, { ...workInput, tags: ["async", "popup"] });
+    const firstWork = (await createWork(service, workInput));
+    const retriedWork = (await createWork(service, { ...workInput, tags: ["async", "popup"] }));
     assert.equal(retriedWork.id, firstWork.id);
     assert.equal(store.listWorks().length, 1);
     assert.equal(events.filter((event) => event.type === "WorkChanged").length, 1);
-    assert.throws(
-      () => createWork(service, { ...workInput, name: "不同输入" }),
+    (await assert.rejects(
+      async () => (await createWork(service, { ...workInput, name: "不同输入" })),
       EntityCreationConflictError
-    );
+    ));
 
     const taskInput = {
       id: "task:background-create",
       workId: firstWork.id,
       title: "后台工作项"
     };
-    const firstTask = service.createTask(taskInput);
-    const retriedTask = service.createTask(taskInput);
+    const firstTask = (await service.createTask(taskInput));
+    const retriedTask = (await service.createTask(taskInput));
     assert.equal(retriedTask.id, firstTask.id);
     assert.equal(store.listTasks().length, 1);
     assert.equal(events.filter((event) => event.type === "TaskChanged").length, 1);
-    assert.throws(
-      () => service.createTask({ ...taskInput, title: "不同输入" }),
+    (await assert.rejects(
+      async () => (await service.createTask({ ...taskInput, title: "不同输入" })),
       EntityCreationConflictError
-    );
+    ));
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -130,23 +131,23 @@ test("稳定创建 ID 使 Work 和 Task 重试幂等，冲突输入明确失败"
 test("依赖环检测：自依赖与传递环被拒", async () => {
   const { store, directory } = await createStore();
   try {
-    const service = new WorkApplicationService({ store });
-    const work = createWork(service, { name: "目标" });
-    const a = service.createTask({ workId: work.id, title: "A" });
-    const b = service.createTask({ workId: work.id, title: "B" });
-    const c = service.createTask({ workId: work.id, title: "C" });
+    const service = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
+    const work = (await createWork(service, { name: "目标" }));
+    const a = (await service.createTask({ workId: work.id, title: "A" }));
+    const b = (await service.createTask({ workId: work.id, title: "B" }));
+    const c = (await service.createTask({ workId: work.id, title: "C" }));
 
     // 自依赖
-    assert.throws(() => service.addDependency(a.id, a.id), DependencyCycleError);
+    (await assert.rejects(async () => (await service.addDependency(a.id, a.id)), DependencyCycleError));
 
     // 正常链 a -> b -> c
-    service.addDependency(a.id, b.id);
-    service.addDependency(b.id, c.id);
-    assert.equal(service.listDependencies(a.id).length, 1);
-    assert.equal(service.listDependents(c.id).length, 1);
+    (await service.addDependency(a.id, b.id));
+    (await service.addDependency(b.id, c.id));
+    assert.equal((await service.listDependencies(a.id)).length, 1);
+    assert.equal((await service.listDependents(c.id)).length, 1);
 
     // 传递环：c -> a（a 已传递依赖 c）
-    assert.throws(() => service.addDependency(c.id, a.id), DependencyCycleError);
+    (await assert.rejects(async () => (await service.addDependency(c.id, a.id)), DependencyCycleError));
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -156,13 +157,13 @@ test("依赖环检测：自依赖与传递环被拒", async () => {
 test("删除 Work 级联删除其 Task", async () => {
   const { store, directory } = await createStore();
   try {
-    const service = new WorkApplicationService({ store });
-    const work = createWork(service, { name: "目标" });
-    const item = service.createTask({ workId: work.id, title: "X" });
-    assert.ok(service.getTask(item.id));
+    const service = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
+    const work = (await createWork(service, { name: "目标" }));
+    const item = (await service.createTask({ workId: work.id, title: "X" }));
+    assert.ok((await service.getTask(item.id)));
 
-    service.deleteWork(work.id);
-    assert.throws(() => service.getTask(item.id), TaskNotFoundError);
+    (await service.deleteWork(work.id));
+    (await assert.rejects(async () => (await service.getTask(item.id)), TaskNotFoundError));
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -172,9 +173,9 @@ test("删除 Work 级联删除其 Task", async () => {
 test("Session 归属接线：upsertSession 写归属 + bindSession 绑定 + 按 Task 列出", async () => {
   const { store, directory } = await createStore();
   try {
-    const service = new WorkApplicationService({ store });
-    const work = createWork(service, { name: "目标" });
-    const item = service.createTask({ workId: work.id, title: "建实体表" });
+    const service = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
+    const work = (await createWork(service, { name: "目标" }));
+    const item = (await service.createTask({ workId: work.id, title: "建实体表" }));
 
     // 1) upsertSession 直接带上归属两列
     store.upsertSession({
@@ -192,12 +193,12 @@ test("Session 归属接线：upsertSession 写归属 + bindSession 绑定 + 按 
 
     // 2) bindSession 把已有 Session 归属到 Task（自动带出 workId）
     store.upsertSession({ id: "s2", title: "孤立 session", agent: "a", provider: "codex-app-server", status: "complete" });
-    const bound = service.bindSession("s2", item.id);
+    const bound = (await service.bindSession("s2", item.id));
     assert.equal(bound.taskId, item.id);
     assert.equal(bound.workId, work.id);
 
     // 3) listSessionsByTask 返回该 Task 名下两个 Session
-    const sessions = service.listSessionsByTask(item.id);
+    const sessions = (await service.listSessionsByTask(item.id));
     assert.equal(sessions.length, 2);
     assert.deepEqual(
       sessions.map((s) => s.id).sort(),
@@ -205,8 +206,8 @@ test("Session 归属接线：upsertSession 写归属 + bindSession 绑定 + 按 
     );
 
     // 4) 边界：task 不存在 / session 不存在
-    assert.throws(() => service.bindSession("s2", "missing-wi"), TaskNotFoundError);
-    assert.throws(() => service.bindSession("missing-session", item.id), SessionNotFoundError);
+    (await assert.rejects(async () => (await service.bindSession("s2", "missing-wi")), TaskNotFoundError));
+    (await assert.rejects(async () => (await service.bindSession("missing-session", item.id)), SessionNotFoundError));
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -216,16 +217,16 @@ test("Session 归属接线：upsertSession 写归属 + bindSession 绑定 + 按 
 test("按当前活跃 session 反查 Task（session 落定自动推进状态用）", async () => {
   const { store, directory } = await createStore();
   try {
-    const service = new WorkApplicationService({ store });
-    const work = createWork(service, { name: "目标" });
-    const item = service.createTask({ workId: work.id, title: "建实体表" });
+    const service = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
+    const work = (await createWork(service, { name: "目标" }));
+    const item = (await service.createTask({ workId: work.id, title: "建实体表" }));
 
     // 未绑定任何 session 时反查为空
     assert.equal(store.getTaskBySessionId("s1"), null);
 
     // bindSession 写入 tasks.current_session_id 后可按 session 反查
     store.upsertSession({ id: "s1", title: "跑实体表", agent: "a", provider: "codex-app-server", status: "running" });
-    service.bindSession("s1", item.id);
+    (await service.bindSession("s1", item.id));
     const found = store.getTaskBySessionId("s1");
     assert.ok(found);
     assert.equal(found.id, item.id);

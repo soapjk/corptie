@@ -3,12 +3,12 @@ export function createSessionProviderAttachments({
   sessionToolMetadata, toolHostService, workChatContextService
 }) {
   async function claudeRuntimeOptionsForSession(providerSessionId) {
-    let agent = collaborationCore.getAgentForSession(providerSessionId);
+    let agent = await collaborationCore.getAgentForSession(providerSessionId);
     if (!agent) {
-      agent = ensureCollaborationAgentForSession(store.getSession(providerSessionId));
+      agent = await ensureCollaborationAgentForSession(await store.getSession(providerSessionId));
     }
-    const session = store.getSession(providerSessionId);
-    const metadata = sessionToolMetadata(session);
+    const session = await store.getSession(providerSessionId);
+    const metadata = await sessionToolMetadata(session);
     if (!agent) return {};
     return (await toolHostService.prepareSession("claude-sdk", {
       actorId: agent.agentId,
@@ -18,17 +18,17 @@ export function createSessionProviderAttachments({
 
   async function collaborationThreadOptionsForSession(sessionId, options = {}) {
     if (!sessionId) return {};
-    const session = store.getSession(sessionId);
-    const agent = collaborationCore.getAgentForSession(sessionId)
-      ?? ensureCollaborationAgentForSession(session);
+    const session = await store.getSession(sessionId);
+    const agent = await collaborationCore.getAgentForSession(sessionId)
+      ?? await ensureCollaborationAgentForSession(session);
     if (!agent?.agentId) return {};
-    const metadata = sessionToolMetadata(session);
+    const metadata = await sessionToolMetadata(session);
     if (options.prospectiveBinding === true) {
       const logical = metadata.logicalSessionId
-        ? store.getLogicalSession(metadata.logicalSessionId)
+        ? await store.getLogicalSession(metadata.logicalSessionId)
         : null;
       const current = logical?.activeBinding?.bindingId
-        ? store.getSessionToolCatalogMaterialization(
+        ? await store.getSessionToolCatalogMaterialization(
             logical.logicalSessionId,
             logical.activeBinding.bindingId
           )
@@ -63,13 +63,13 @@ export function createSessionProviderAttachments({
     };
   }
 
-  function withPersistedCodexToolConfirmation(reference, attachment = {}) {
+  async function withPersistedCodexToolConfirmation(reference, attachment = {}) {
     const logicalSessionId = reference?.logicalSessionId
       ?? reference?.metadata?.session?.external?.logicalSessionId
       ?? null;
     const providerBindingId = reference?.bindingId ?? reference?.providerBindingId ?? null;
     if (!logicalSessionId || !providerBindingId) return attachment;
-    const record = store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+    const record = await store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
     const receipt = record?.providerReceipt ?? null;
     if (!receipt?.providerRevision
       || !receipt?.providerDefinitionsHash
@@ -87,14 +87,14 @@ export function createSessionProviderAttachments({
     };
   }
 
-  function workChatInstructions(metadata) {
+  async function workChatInstructions(metadata) {
     return metadata?.sessionKind === "workChat" && metadata?.workId
-      ? workChatContextService.build(metadata.workId, metadata.sessionId ? store.getSession(metadata.sessionId) : null).prompt
+      ? (await workChatContextService.build(metadata.workId,metadata.sessionId?{id:metadata.sessionId}:null)).prompt
       : "";
   }
 
-  function withWorkChatCodexContext(options, metadata) {
-    const context = workChatInstructions(metadata);
+  async function withWorkChatCodexContext(options, metadata) {
+    const context = await workChatInstructions(metadata);
     if (!context) return options;
     return {
       ...options,
@@ -102,8 +102,8 @@ export function createSessionProviderAttachments({
     };
   }
 
-  function withWorkChatClaudeContext(options, metadata) {
-    const context = workChatInstructions(metadata);
+  async function withWorkChatClaudeContext(options, metadata) {
+    const context = await workChatInstructions(metadata);
     if (!context) return options;
     const systemPrompt = options?.systemPrompt ?? { type: "preset", preset: "claude_code", append: "" };
     return {

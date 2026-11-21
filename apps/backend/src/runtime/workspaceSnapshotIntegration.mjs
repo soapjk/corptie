@@ -1,15 +1,8 @@
+import {workspaceOutcomeUnknown} from "../application/workWorkspaceOutcome.mjs";
 const coded = (code,message=code,extra={}) => Object.assign(new Error(message),{code,statusCode:409,...extra});
 const identity = ["-c","user.name=Corptie","-c","user.email=snapshot@corptie.local","-c","commit.gpgsign=false"];
 
-export function snapshotBaseForWorktree(store, worktreeId) {
-  if (!store.selectOne || !worktreeId) return null;
-  const row=store.selectOne(`SELECT d.*,o.worktree_base_context_json FROM task_delivery_worktrees d
-    JOIN work_session_startup_operations o ON o.startup_operation_id=d.startup_operation_id
-    WHERE d.worktree_id=?`,[worktreeId]);
-  const original=row?.worktree_base_context_json && JSON.parse(row.worktree_base_context_json);
-  return original?.kind==="parent_workspace_snapshot" ? {taskId:row.task_id,parentWorktreeId:row.base_worktree_id,
-    baseCommitOid:row.base_commit_oid,baseTreeOid:row.base_tree_oid} : null;
-}
+export async function snapshotBaseForWorktree(store, worktreeId) { return store.readWorkspaceSnapshotBase(worktreeId); }
 
 async function scalar(manager,path,args) {return (await manager.gitOutput(path,args)).trim();}
 
@@ -56,7 +49,7 @@ async function apply(manager,{path,base,ours,theirs,jobId,recovery=false}) {
 
 export async function mergeWorkspaceSnapshot(manager,input) {
   const base=input.snapshotBase.baseCommitOid;
-  const binding=manager.store.getTaskDeliveryBinding?.(input.snapshotBase.taskId);
+  const binding=await manager.store.getTaskDeliveryBinding?.(input.snapshotBase.taskId);
   if(binding && (binding.base_commit_oid!==base || binding.base_tree_oid!==input.snapshotBase.baseTreeOid)) {
     throw coded("SNAPSHOT_BASE_CHANGED","The reviewed child baseline changed; review a fresh integration plan.");
   }
@@ -92,7 +85,7 @@ export async function prepareSnapshotConflictWorkspace(manager,input,preparation
 export async function synchronizeWorkspaceSnapshot(manager,input) {
   // Replay only S -> C onto P, preserving history and advancing the delta base.
   const base=input.snapshotBase;
-  const bindingBefore=manager.store.getTaskDeliveryBinding(base.taskId);
+  const bindingBefore=await manager.store.getTaskDeliveryBinding(base.taskId);
   if(bindingBefore?.base_commit_oid!==base.baseCommitOid || bindingBefore.base_tree_oid!==base.baseTreeOid) {
     if(!input.allowResolvedRebase || bindingBefore?.base_commit_oid!==input.targetHead) throw coded("SNAPSHOT_BASE_CHANGED");
   }
@@ -120,13 +113,8 @@ export async function synchronizeWorkspaceSnapshot(manager,input) {
   if(await scalar(manager,input.path,["rev-parse","HEAD"])!==head
     || await scalar(manager,input.path,["diff","--name-only","--diff-filter=U"])) throw coded("REBASE_CONFLICT");
   const targetTree=await scalar(manager,input.path,["rev-parse",`${input.targetHead}^{tree}`]);
-  manager.store.runInTransaction(()=>{
-    const binding=manager.store.getTaskDeliveryBinding(base.taskId);
-    if(binding?.base_commit_oid===input.targetHead && binding.base_tree_oid===targetTree) return;
-    if(binding?.base_commit_oid!==base.baseCommitOid || binding.base_tree_oid!==base.baseTreeOid) throw coded("TASK_DELIVERY_BINDING_CHANGED");
-    manager.store.db.run(`UPDATE task_delivery_worktrees SET base_commit_oid=?,base_tree_oid=?,updated_at=? WHERE task_id=?`,
-      [input.targetHead,targetTree,new Date().toISOString(),base.taskId]);
-    manager.store.scheduleSave();
-  });
+  try { await manager.store.commitWorkspaceSnapshotBase({taskId:base.taskId,bindingBefore,base,targetHead:input.targetHead,targetTree,observedHead:head}); }
+  catch(error){throw workspaceOutcomeUnknown("Git synchronized the branch but its database baseline receipt is unconfirmed.",error);}
+
   return {rebased:true,headOid:head,recovered:current!==input.expectedSourceHead,alreadySynchronized:false};
 }

@@ -23,7 +23,7 @@ export class WorkSessionStartApplicationService {
 
   async start(input) {
     const command = decodeWorkSessionStartCommand(input);
-    const authorized = this.authorize(command);
+    const authorized = await this.authorize(command);
     if (authorized.executionStrategy === "managedSandbox") {
       if (!this.managedSandboxCoordinator) {
         throw startContractError(
@@ -41,18 +41,18 @@ export class WorkSessionStartApplicationService {
     await this.managedSandboxCoordinator?.cancelForTaskDeletion(taskId);
   }
 
-  getReceipt(input) {
+  async getReceipt(input) {
     if (String(input?.startupOperationId ?? "").startsWith("execution-space:")) {
       return this.managedSandboxCoordinator?.getReceipt(input);
     }
     return this.coordinator.getReceipt(input);
   }
 
-  taskStartup({ taskId, sourceSessionId }) {
-    const { task, operation } = this.#recoveryScope(taskId, sourceSessionId);
+  async taskStartup({ taskId, sourceSessionId }) {
+    const { task, operation } = await this.#recoveryScope(taskId, sourceSessionId);
     if (!operation) return { taskId, workId: task.work_id, parentTaskId: task.parent_task_id ?? null,
       status: "unavailable", startupOperationId: null, sessionId: task.current_session_id ?? null, canRetry: false, error: null };
-    const view = this.coordinator.getReceipt({ taskId, startupOperationId: operation.startup_operation_id });
+    const view = await this.coordinator.getReceipt({ taskId, startupOperationId: operation.startup_operation_id });
     return { taskId, workId: task.work_id, parentTaskId: task.parent_task_id ?? null,
       status: view.status, phase: operation.state, startupOperationId: operation.startup_operation_id,
       sessionId: operation.state === "ready" ? operation.legacy_session_id : null,
@@ -65,14 +65,14 @@ export class WorkSessionStartApplicationService {
   }
 
   async retryTaskStartup({ taskId, sourceSessionId, startupOperationId }) {
-    const { task, operation } = this.#recoveryScope(taskId, sourceSessionId);
+    const { task, operation } = await this.#recoveryScope(taskId, sourceSessionId);
     if (typeof startupOperationId !== "string" || !startupOperationId || startupOperationId.length > 200) {
       throw startContractError("START_REFERENCE_INVALID", "An exact failed startup operation is required.");
     }
     // A lost response or a concurrent click only reads the successor. It must
     // never advance a second attempt without a new authorized retry request.
     if (operation?.startup_operation_id !== startupOperationId) return this.taskStartup({ taskId, sourceSessionId });
-    if (!this.taskStartup({ taskId, sourceSessionId }).canRetry) {
+    if (!(await this.taskStartup({ taskId, sourceSessionId })).canRetry) {
       throw startContractError("START_RETRY_UNAVAILABLE", "Startup is not safely recoverable; inspect its current state first.");
     }
     try {
@@ -93,86 +93,30 @@ export class WorkSessionStartApplicationService {
     // The dispatch persists the exact failed attempt it was asked to retry.
     // Replaying that request after a restart may resume its successor, but
     // cannot silently allocate another successor if that attempt also failed.
-    const current = this.taskStartup({ taskId, sourceSessionId });
+    const current = await this.taskStartup({ taskId, sourceSessionId });
     if (current.startupOperationId === retryStartupOperationId && current.canRetry) {
       await this.retryTaskStartup({ taskId, sourceSessionId, startupOperationId: retryStartupOperationId });
     }
-    const { operation } = this.#recoveryScope(taskId, sourceSessionId);
+    const { operation } = await this.#recoveryScope(taskId, sourceSessionId);
     if (!operation) throw startContractError("START_REFERENCE_INVALID", "Startup operation was not found.");
     return this.coordinator.recover(operation.startup_operation_id);
   }
 
-  #recoveryScope(taskId, sourceSessionId) {
-    const task = this.store.getTask(taskId);
-    const source = resolveSourceSession(this.store, sourceSessionId);
-    if (!source || source.logical.archived || source.logical.activeBinding?.state !== "active") {
-      throw startContractError("SOURCE_SESSION_NOT_FOUND", "The source Session is not active.");
-    }
-    if (!task || task.work_id !== source.session.workId
-      || source.session.sessionKind === "worker" && ![task.id, task.parent_task_id].includes(source.session.taskId)) {
-      throw startContractError("TASK_OUTSIDE_WORK", "Task is outside the source Session scope.");
-    }
-    const work = this.store.getWork(task.work_id);
-    const operation = this.store.selectOne(`SELECT * FROM work_session_startup_operations
-      WHERE task_id=? ORDER BY rowid DESC LIMIT 1`, [taskId]);
-    return { task, operation };
-  }
+  async #recoveryScope(taskId,sourceSessionId) { return this.store.readTaskStartupRecoveryScope(taskId,sourceSessionId); }
 
-  getSessionBinding(logicalSessionId) {
+  async getSessionBinding(logicalSessionId) {
     try {
-      return this.coordinator.getSessionBinding(logicalSessionId);
+      return await this.coordinator.getSessionBinding(logicalSessionId);
     } catch (error) {
       if (error?.code !== "START_REFERENCE_INVALID" || !this.managedSandboxCoordinator) throw error;
       return this.managedSandboxCoordinator.getSessionBinding(logicalSessionId);
     }
   }
 
-  authorize(input) {
+  async authorize(input) {
     const command = decodeWorkSessionStartCommand(input);
-    const source = resolveSourceSession(this.store, command.sourceSessionId);
-    if (!source || source.logical?.archived || source.logical?.activeBinding?.state !== "active") {
-      throw startContractError("SOURCE_SESSION_NOT_FOUND", "The authenticated source Session is not active.");
-    }
-    const task = this.store.getTask(command.taskId);
-    if (!task) throw startContractError("TASK_NOT_FOUND", "Task was not found.");
-    if (!source.session?.workId || source.session.workId !== task.work_id) {
-      throw startContractError("TASK_OUTSIDE_WORK", "Task is outside the source Session Work scope.");
-    }
-    const existing = this.store.selectOne(
-      `SELECT expected_task_version FROM work_session_startup_operations
-       WHERE task_id=? AND idempotency_key=?`,
-      [command.taskId, command.idempotencyKey]
-    );
-    const managedExisting = this.store.selectOne(
-      `SELECT request_fingerprint FROM execution_spaces
-       WHERE task_id=? AND idempotency_key=?`,
-      [command.taskId, command.idempotencyKey]
-    );
-    const idempotentReplay = (existing
-      && Number(existing.expected_task_version) === command.expectedTaskVersion)
-      || Boolean(managedExisting);
-    if (Number(task.resource_version ?? 1) !== command.expectedTaskVersion && !idempotentReplay) {
-      throw startContractError(
-        "TASK_VERSION_CONFLICT",
-        `Expected Task version ${command.expectedTaskVersion}, current version is ${task.resource_version ?? 1}.`
-      );
-    }
-    const work = this.store.getWork(task.work_id);
-    if (!work) throw startContractError("TASK_OUTSIDE_WORK", "Task Work was not found.");
-    const agent = this.store.getAgent(command.assigneeAgentId);
-    if (!agent) throw startContractError("AGENT_NOT_FOUND", "Assignee Agent was not found.");
-    const workspaceContext = this.store.getTaskWorkspaceContext(task);
-    const repositoryId = workspaceContext?.repository?.id;
-    if (!workspaceContext?.workspace) {
-      throw startContractError("WORKSPACE_NOT_FOUND", "Work Workspace was not found.");
-    }
-    const workspaceRootPath = workspaceContext.workspace.canonicalRootPath
-      ?? workspaceContext.workspace.rootPath
-      ?? null;
-    const executionStrategy = repositoryId ? "gitWorktree" : "managedSandbox";
-    if (!repositoryId && (!workspaceRootPath || workspaceContext.workspace.status !== "ready")) {
-      throw startContractError("WORKSPACE_UNAVAILABLE", "Non-Git Workspace is not ready for managed Sandbox execution.");
-    }
+    const authorized=await this.store.authorizeWorkSessionStartup(command);
+    const {executionStrategy}=authorized;
     const providerId = this.resolveProviderId(command.providerId);
     if (!providerId) {
       throw startContractError("PROVIDER_CAPABILITY_UNAVAILABLE", "Agent Provider was not found.");
@@ -195,26 +139,6 @@ export class WorkSessionStartApplicationService {
         throw error;
       }
     }
-    return Object.freeze({
-      ...command,
-      providerId,
-      workId: task.work_id,
-      repositoryId,
-      workspaceId: workspaceContext.workspace.workspaceId,
-      workspaceRootPath,
-      workspaceUpdatedAt: workspaceContext.workspace.updatedAt,
-      executionStrategy,
-      taskTitle: task.title
-    });
+    return Object.freeze({...authorized,providerId});
   }
-}
-
-function resolveSourceSession(store, sourceSessionId) {
-  const logical = store.getLogicalSession(sourceSessionId)
-    ?? store.getLogicalSessionByLegacySessionId(sourceSessionId);
-  const session = logical?.legacySessionId
-    ? store.getSession(logical.legacySessionId)
-    : store.getSession(sourceSessionId);
-  const resolvedLogical = logical ?? (session ? store.getLogicalSessionByLegacySessionId(session.id) : null);
-  return session && resolvedLogical ? { session, logical: resolvedLogical } : null;
 }

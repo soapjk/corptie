@@ -10,14 +10,13 @@ function fixture() {
   const service = { interrupt: async (...args) => calls.push(["interrupt", ...args]) };
   const handlers = createProviderResponseHandlers({
     store: {
-      getSessionTurn: () => turn,
-      getLogicalSession: () => ({ logicalSessionId: "logical" }),
-      getSession: () => ({ id: "session", external: { currentModel: "model" } })
+      readProviderTurnContext: async () => ({ isCurrent: ["running", "blocked"].includes(turn.execution_status), turn,
+        logicalRoute: { logicalSessionId: "logical" }, session: { id: "session", external: { currentModel: "model" } } })
     },
     providerEventIngestion: {
-      ingest: (event) => {
+      ingestObservation: async (_, event) => {
         calls.push(["ingest", event]);
-        return { status: applied ? "applied" : "ignored", event, projection: { session: { id: "session" } } };
+        return { status: applied ? "applied" : "ignored", event, projection: { session: { id: "session" } }, logicalRoute: { logicalSessionId: "logical" }, session: { id: "session", external: { currentModel: "model" } } };
       }
     },
     sessionApplicationService: service,
@@ -32,12 +31,12 @@ function fixture() {
     setTime: value => { timestamp = value; } };
 }
 
-test("first-output and repeated idle warnings cannot reuse an event ID with different content", () => {
+test("first-output and repeated idle warnings cannot reuse an event ID with different content", async () => {
   const f = fixture();
-  f.handlers.handleProviderResponseDelayed(f.entry);
-  f.handlers.handleProviderResponseDelayed({ ...f.entry, warningKind: "stream_idle" });
+  await f.handlers.handleProviderResponseDelayed(f.entry);
+  await f.handlers.handleProviderResponseDelayed({ ...f.entry, warningKind: "stream_idle" });
   f.setTime("2026-01-01T00:05:00Z");
-  f.handlers.handleProviderResponseDelayed({ ...f.entry, warningKind: "stream_idle" });
+  await f.handlers.handleProviderResponseDelayed({ ...f.entry, warningKind: "stream_idle" });
   const events = f.calls.map(([, event]) => event);
   assert.equal(new Set(events.map(event => event.providerEventId)).size, 3);
   assert.notEqual(events[0].payload.error.message, events[1].payload.error.message);
@@ -45,9 +44,9 @@ test("first-output and repeated idle warnings cannot reuse an event ID with diff
   assert.ok(events.every(event => event.turnId === f.entry.turnId && event.payload.willRetry));
 });
 
-test("delay warning is a retryable provider event and does not interrupt execution", () => {
+test("delay warning is a retryable provider event and does not interrupt execution", async () => {
   const f = fixture();
-  f.handlers.handleProviderResponseDelayed(f.entry);
+  await f.handlers.handleProviderResponseDelayed(f.entry);
   assert.equal(f.calls.length, 1);
   const event = f.calls[0][1];
   assert.equal(event.type, "provider.error");
@@ -56,10 +55,10 @@ test("delay warning is a retryable provider event and does not interrupt executi
   assert.equal(event.routingVersion, 2);
 });
 
-test("unknown status exposes query failures or unsupported capability without conflicting event IDs", () => {
+test("unknown status exposes query failures or unsupported capability without conflicting event IDs", async () => {
   const f = fixture();
   for (const probeReasonCode of [undefined, "PROBE_TIMEOUT", "PROBE_UNSUPPORTED"]) {
-    f.handlers.handleProviderResponseDelayed({ ...f.entry, warningKind: "execution_unknown", probeReasonCode });
+    await f.handlers.handleProviderResponseDelayed({ ...f.entry, warningKind: "execution_unknown", probeReasonCode });
   }
   const events = f.calls.map(([, event]) => event);
   assert.equal(new Set(events.map(event => event.providerEventId)).size, 3);
@@ -68,18 +67,18 @@ test("unknown status exposes query failures or unsupported capability without co
   assert.ok(events.every(event => event.type === "provider.error" && event.payload.willRetry));
 });
 
-test("stream-idle warning explains that execution continues without reliable heartbeats", () => {
+test("stream-idle warning explains that execution continues without reliable heartbeats", async () => {
   const f = fixture();
-  f.handlers.handleProviderResponseDelayed({ ...f.entry, warningKind: "stream_idle" });
+  await f.handlers.handleProviderResponseDelayed({ ...f.entry, warningKind: "stream_idle" });
   const event = f.calls[0][1];
   assert.equal(event.payload.error.code, "PROVIDER_RESPONSE_DELAYED");
   assert.match(event.payload.error.message, /无法确认模型是否仍在执行/);
   assert.equal(event.payload.willRetry, true);
 });
 
-test("a native recovery warning leaves the turn interruptible without issuing an interrupt", () => {
+test("a native recovery warning leaves the turn interruptible without issuing an interrupt", async () => {
   const f = fixture();
-  f.handlers.handleProviderResponseDelayed({ ...f.entry, warningKind: "connection_retry" });
+  await f.handlers.handleProviderResponseDelayed({ ...f.entry, warningKind: "connection_retry" });
   assert.deepEqual(f.calls.map(([name]) => name), ["ingest"]);
   const event = f.calls[0][1];
   assert.equal(event.type, "provider.error");
@@ -137,7 +136,7 @@ test("timeout after Provider activity reports a stream idle failure", async () =
 test("settled turns and unapplied timeout events cannot trigger interruption", async () => {
   const f = fixture();
   f.turn.execution_status = "completed";
-  f.handlers.handleProviderResponseDelayed(f.entry);
+  await f.handlers.handleProviderResponseDelayed(f.entry);
   await f.handlers.handleProviderResponseTimeout({ ...f.entry, timeoutKind: "provider_retry" });
   assert.deepEqual(f.calls, []);
   f.turn.execution_status = "running";

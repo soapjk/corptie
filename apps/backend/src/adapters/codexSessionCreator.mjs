@@ -55,7 +55,7 @@ async function createCodexProviderSessionNow(input = {}, forkSource = null) {
     try {
       started = forkSource
         ? await codexRuntime.forkThread(forkSource.reference.providerSessionId, {
-            ...withPersistedCodexToolConfirmation(forkSource.reference, threadOptions),
+            ...await withPersistedCodexToolConfirmation(forkSource.reference, threadOptions),
             lastTurnId: forkSource.point.turnId, deferGoalContinuation: true,
             excludeTurns: true
           })

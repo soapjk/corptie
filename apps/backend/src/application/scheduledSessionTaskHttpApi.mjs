@@ -60,7 +60,7 @@ export function handleScheduledSessionTaskHttpRequest({
       if (!input.logicalSessionId && typeof resolveCurrentLogicalSessionId === "function") {
         input.logicalSessionId = resolveCurrentLogicalSessionId(request, actor);
       }
-      const task = service.create(input, actor);
+      const task = await service.create(input, actor);
       return sendJson(response, 201, { task });
     }
 

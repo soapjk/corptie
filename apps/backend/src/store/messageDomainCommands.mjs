@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { parseJson } from "./storedJson.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
+import { isUserConversation } from "../application/conversationMessage.mjs";
 
 const provenTurns = new Set(["running", "blocked", "completed", "failed", "cancelled"]);
 const fail = (code, message = code, statusCode = 409) => { throw Object.assign(new Error(message), { code, statusCode }); };
@@ -9,6 +11,13 @@ const fail = (code, message = code, statusCode = 409) => { throw Object.assign(n
 // production; no Provider, filesystem, callback, event publication or scheduling
 // is allowed here. The central executor owns their transaction and notifications.
 export const messageDomainHandlers = Object.freeze({
+  transitionClientInteraction(store, sessionId, expected, next) {
+    if (!expected?.id || next?.id !== expected.id) fail("INVALID_INTERACTION");
+    const current = store.getSessionItem(sessionId, expected.id);
+    if (!isDeepStrictEqual(current, expected)) return false;
+    store.upsertTimelineItemProjection(sessionId, next);
+    return true;
+  },
   initializeReliableMessageSchema(store) {
     store.db.run(`CREATE TABLE IF NOT EXISTS client_message_receipts (
       device_id TEXT NOT NULL, request_id TEXT NOT NULL, session_id TEXT NOT NULL,
@@ -29,6 +38,30 @@ export const messageDomainHandlers = Object.freeze({
       }
     }
     return { ready: true };
+  },
+  readClientCommandReceipt(store, principal, requestId) {
+    return store.selectOne("SELECT * FROM client_command_receipts WHERE device_id=? AND request_id=?", [principal, requestId]);
+  },
+  claimClientCommandReceipt(store, {principal, requestId, sessionId, kind, fingerprint, requestHash = null, strictSessionScope = false}) {
+    const existing = messageDomainHandlers.readClientCommandReceipt(store, principal, requestId);
+    if (existing) {
+      if (strictSessionScope && existing.session_id !== sessionId) fail("COMMAND_NOT_FOUND", "Command not found.", 404);
+      if (existing.kind !== kind || (requestHash ? existing.detail_request_hash !== requestHash : existing.payload_hash !== fingerprint)) fail("IDEMPOTENCY_CONFLICT");
+      return { inserted: false };
+    }
+    if (store.selectOne("SELECT 1 FROM client_message_receipts WHERE device_id=? AND request_id=?", [principal, requestId])) fail("IDEMPOTENCY_CONFLICT");
+    if (store.selectOne("SELECT COUNT(*) AS count FROM client_command_receipts").count >= 10000) fail("COMMAND_JOURNAL_FULL", "Command journal is full.", 503);
+    const now = new Date().toISOString();
+    store.db.run(`INSERT INTO client_command_receipts
+      (device_id,request_id,session_id,kind,payload_hash,status,created_at,updated_at,detail_request_hash)
+      VALUES (?,?,?,?,?,'dispatching',?,?,?)`, [principal, requestId, sessionId, kind, fingerprint, now, now, requestHash]);
+    return { inserted: true };
+  },
+  settleClientCommandReceipt(store, principal, requestId, status, errorCode, result) {
+    store.db.run(`UPDATE client_command_receipts SET status=?,error_code=?,updated_at=?,result_json=?
+      WHERE device_id=? AND request_id=? AND (status='dispatching' OR (status='unknown' AND kind='send' AND ?='accepted'))`,
+      [status, errorCode, new Date().toISOString(), result == null ? null : JSON.stringify(result), principal, requestId, status]);
+    return { changed: store.db.getRowsModified() > 0 };
   },
   readReliableMessageIntent(store, deviceId, requestId) {
     const record = store.selectOne("SELECT * FROM client_message_receipts WHERE device_id=? AND request_id=?", [deviceId, requestId]);
@@ -65,7 +98,7 @@ export const messageDomainHandlers = Object.freeze({
     const session = store.getSession(input.sessionId);
     const route = store.getLogicalSessionByLegacySessionId(input.sessionId);
     if (!session || session.deletedAt || session.archived || session.status === "deleted") fail("SESSION_UNAVAILABLE");
-    const recoveryAdmission = Boolean(input.source?.clientReceipt && route?.transitionState === "sessionRecovery");
+    const recoveryAdmission = isUserConversation({ kind: "user", source: input.source });
     if (route?.archived || route?.activeBinding?.state !== "active"
         || ["bindingId", "routingVersion", "providerId", "providerSessionId"].some(key => route?.activeBinding?.[key] !== input.binding?.[key])
         || (route?.transitionState && !recoveryAdmission)) fail("STALE_WORKSPACE_ROUTE");

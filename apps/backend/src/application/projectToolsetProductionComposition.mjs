@@ -37,13 +37,13 @@ export function createProjectToolsetProductionComposition(options = {}) {
   };
   const authorityResolver = new ProjectToolsetAuthorityResolver({
     sessionAuthorityPort,
-    startupBindingReceiptStore: { async getCurrent(authority) { return startupReceipts.require(authority.logicalSessionId); } },
+    startupBindingReceiptStore: { async getCurrent(authority) { return startupReceipts.requireReady(authority.logicalSessionId); } },
     repositorySourceSnapshotStore: snapshotStore,
     toolsetValidationReceiptStore: toolsetStore
   });
   const snapshotPort = {
     async get(reference) {
-      const stored = store.getProjectCodeReceiptById(reference?.receiptId);
+      const stored = await store.getProjectCodeReceiptById(reference?.receiptId);
       if (!stored || stored.receiptType !== "RepositorySourceSnapshotReceipt") return null;
       const current = (await projectCode.createSnapshot({ logicalSessionId: stored.logicalSessionId })).receipt;
       const stale = ["repositoryId", "worktreeId", "sourceFingerprint"].some((field) => current[field] !== stored.receipt[field])
@@ -55,8 +55,8 @@ export function createProjectToolsetProductionComposition(options = {}) {
   const authorizationPort = new ProjectToolsetAuthorizationPort({
     resolveAuthority: async (logicalSessionId) => resolveSessionAuthority({
       store, startupReceipts,
-      authenticatedSession: authoritativeSession(store, logicalSessionId),
-      workingDirectory: startupReceipts.require(logicalSessionId).canonicalWorktreePath
+      authenticatedSession: await authoritativeSession(store, logicalSessionId),
+      workingDirectory: (await startupReceipts.requireReady(logicalSessionId)).canonicalWorktreePath
     })
   });
   const orchestrator = new ProjectToolsetOrchestrator({
@@ -81,10 +81,10 @@ export function createProjectToolsetProductionComposition(options = {}) {
   });
   const runAuthorityResolver = new RunIsolationAuthorityResolver({
     resolveAuthority: async (request) => {
-      const startup = startupReceipts.require(request.logicalSessionId);
+      const startup = await startupReceipts.requireReady(request.logicalSessionId);
       const authority = await resolveSessionAuthority({
         store, startupReceipts,
-        authenticatedSession: authoritativeSession(store, request.logicalSessionId),
+        authenticatedSession: await authoritativeSession(store, request.logicalSessionId),
         workingDirectory: startup.canonicalWorktreePath
       });
       assertRunAuthorityRequest(request, authority);
@@ -92,7 +92,7 @@ export function createProjectToolsetProductionComposition(options = {}) {
       if (!active?.receiptId) fail("RUN_TOOLSET_RECEIPT_UNRESOLVED", "No active authoritative Toolset receipt exists.");
       const refs = await authorityResolver.resolveRunIsolationAuthorities({
         workingDirectory: startup.canonicalWorktreePath,
-        authenticatedSession: authoritativeSession(store, request.logicalSessionId),
+        authenticatedSession: await authoritativeSession(store, request.logicalSessionId),
         toolsetReceiptId: active.receiptId
       });
       assertActiveReceipt(active, refs.toolsetValidationReceiptPointer);
@@ -113,21 +113,21 @@ export function createProjectToolsetProductionComposition(options = {}) {
     async close(options = {}) { await toolsetStore.close?.(options); },
     resolveToolsetReceipt: (receiptId) => toolsetStore.getReceipt(receiptId),
     async runtimeAuthority(logicalSessionId) {
-      const startup = startupReceipts.require(logicalSessionId);
+      const startup = await startupReceipts.requireReady(logicalSessionId);
       const authority = await resolveSessionAuthority({
         store, startupReceipts,
-        authenticatedSession: authoritativeSession(store, logicalSessionId),
+        authenticatedSession: await authoritativeSession(store, logicalSessionId),
         workingDirectory: startup.canonicalWorktreePath
       });
       const active = (await declarationStore.read(startup.canonicalWorktreePath)).active;
       if (!active?.receiptId) fail("RUN_TOOLSET_RECEIPT_UNRESOLVED", "No active authoritative Toolset receipt exists.");
       const refs = await authorityResolver.resolveRunIsolationAuthorities({
         workingDirectory: startup.canonicalWorktreePath,
-        authenticatedSession: authoritativeSession(store, logicalSessionId),
+        authenticatedSession: await authoritativeSession(store, logicalSessionId),
         toolsetReceiptId: active.receiptId
       });
       assertActiveReceipt(active, refs.toolsetValidationReceiptPointer);
-      const snapshot = store.getProjectCodeReceiptById(refs.repositorySourceSnapshotReceiptRef.receiptId)?.receipt;
+      const snapshot = (await store.getProjectCodeReceiptById(refs.repositorySourceSnapshotReceiptRef.receiptId))?.receipt;
       if (!snapshot || snapshot.sourceFingerprint !== refs.repositorySourceSnapshotReceiptRef.sourceFingerprint) fail("SOURCE_FINGERPRINT_MISMATCH", "Snapshot receipt is unavailable or mismatched.");
       return Object.freeze({ ...authority, ...refs, snapshot, toolsetReceiptId: active.receiptId });
     }
@@ -181,11 +181,11 @@ export class ProjectToolsetProductionInitializer {
   }
 }
 
-function resolveSessionAuthority({ store, startupReceipts, authenticatedSession, workingDirectory }) {
+async function resolveSessionAuthority({ store, startupReceipts, authenticatedSession, workingDirectory }) {
   if (!authenticatedSession?.logicalSessionId || !authenticatedSession?.taskId) fail("TOOLSET_PERMISSION_DENIED", "Authenticated Work Session identity is required.");
-  const ownership = store.assertLogicalWorkSessionBinding(authenticatedSession.logicalSessionId);
-  const logical = store.getLogicalSession(authenticatedSession.logicalSessionId);
-  const startup = startupReceipts.require(authenticatedSession.logicalSessionId);
+  const ownership = await store.assertLogicalWorkSessionBinding(authenticatedSession.logicalSessionId);
+  const logical = await store.getLogicalSession(authenticatedSession.logicalSessionId);
+  const startup = await startupReceipts.requireReady(authenticatedSession.logicalSessionId);
   const binding = logical?.activeBinding;
   if (!ownership?.workId || ownership.taskId !== authenticatedSession.taskId
     || !binding || binding.state !== "active"
@@ -210,8 +210,8 @@ function resolveSessionAuthority({ store, startupReceipts, authenticatedSession,
   });
 }
 
-function authoritativeSession(store, logicalSessionId) {
-  const ownership = store.assertLogicalWorkSessionBinding(logicalSessionId);
+async function authoritativeSession(store, logicalSessionId) {
+  const ownership = await store.assertLogicalWorkSessionBinding(logicalSessionId);
   if (!ownership?.taskId) fail("TOOLSET_PERMISSION_DENIED", "Logical Session is not a Work Session.");
   return Object.freeze({ logicalSessionId, taskId: ownership.taskId });
 }

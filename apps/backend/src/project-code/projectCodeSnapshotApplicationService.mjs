@@ -2,14 +2,14 @@ import { contractError, validateProjectCodeReceipt } from "./projectCodeContract
 
 export class ProjectCodeSnapshotApplicationService {
   constructor(options = {}) {
-    for (const field of ["store", "startupReceipts", "snapshotBuilder"]) {
+    for (const field of ["store", "snapshotBuilder"]) {
       if (!options[field]) throw new TypeError(`ProjectCodeSnapshotApplicationService requires ${field}.`);
       this[field] = options[field];
     }
   }
 
   async createSnapshot(input = {}) {
-    const context = this.#context(input.logicalSessionId);
+    const context = await this.#context(input.logicalSessionId);
     const snapshot = await this.snapshotBuilder.build({
       startupReceipt: context.startupReceipt,
       binding: context.binding,
@@ -18,7 +18,7 @@ export class ProjectCodeSnapshotApplicationService {
       signal: input.signal
     });
     await validateProjectCodeReceipt(snapshot.receipt, "RepositorySourceSnapshotReceipt");
-    this.store.putProjectCodeReceipt({
+    await this.store.putProjectCodeReceipt({
       receiptId: snapshot.receipt.receiptId,
       receiptType: "RepositorySourceSnapshotReceipt",
       logicalSessionId: context.sessionContext.logicalSessionId,
@@ -34,13 +34,9 @@ export class ProjectCodeSnapshotApplicationService {
     return Object.freeze({ receipt: snapshot.receipt, rejectedPaths: Object.freeze(snapshot.rejectedPaths) });
   }
 
-  #context(logicalSessionId) {
+  async #context(logicalSessionId) {
     const id = requiredText(logicalSessionId, "logicalSessionId");
-    const ownership = this.store.assertLogicalWorkSessionBinding(id);
-    const logical = this.store.getLogicalSession(id);
-    const session = ownership.sessionId ? this.store.getSession(ownership.sessionId) : null;
-    const task = this.store.getTask(ownership.taskId);
-    const startupReceipt = this.startupReceipts.require(id);
+    const { ownership, logical, session, task, startupReceipt } = await this.store.readProjectCodeContext(id);
     if (!logical?.activeBinding || !session || !task
       || startupReceipt.worktreeId !== logical.activeBinding.worktreeId
       || startupReceipt.canonicalWorktreePath !== logical.activeBinding.boundCwd

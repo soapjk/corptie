@@ -4,21 +4,23 @@ import { createEntitySessionLaunchers } from "../src/application/entitySessionLa
 
 function fixture() {
   const calls = [];
+  const workService={getTask:async()=>({title:"Task",acceptance_criteria:""}),listWorks:async()=>[]};
   const launchers = createEntitySessionLaunchers({
     store: {
-      resolveWorkspaceRoot: () => "/workspace",
+      resolveWorkspaceRoot: async () => "/workspace",
+      getWorkChatSession:async id=>id==='work:existing'?{id:'session:existing'}:null,
       bindSessionToWork: (id, workId) => { calls.push(["bindWork", id, workId]); return { id, workId }; }
     },
-    workService: { getTask: () => ({ title: "Task", acceptance_criteria: "" }) },
+    workService,
     collaborationCore: { bindSession: (value) => calls.push(["bind", value]) },
     workChatContextService: { build: () => ({ prompt: "Work context" }) },
-    workDiscussionService: {},
+    workDiscussionService: {ensure:async workId=>{calls.push(["ensureWork",workId]);return {id:`session:${workId}`};}},
     agentProviderRegistry: { supports: () => false },
     environmentName: "development",
     resolveSessionProviderId: (id) => id === "known" ? "test-provider" : null,
     createSessionThroughApplication: async (...args) => { calls.push(["create", ...args]); return { id: "created" }; }
   });
-  return { calls, launchers };
+  return { calls, launchers,workService };
 }
 
 test("worker creation requires both a supported provider and a prepared execution space", async () => {
@@ -52,4 +54,24 @@ test("work chat rejects outside contributors and includes context for providers 
   await f.launchers.launchWorkChatSession(input);
   assert.match(f.calls[0][2].prompt, /Work context/);
   assert.deepEqual(f.calls.map(([name]) => name), ["create", "bind", "bindWork"]);
+});
+
+
+test('worker launch awaits the Task record before deriving its prompt and propagates read failures',async()=>{
+  const f=fixture();
+  f.workService.getTask=async()=>({title:'Verified_task'});
+  await f.launchers.createProviderWorkSession({providerId:'known',taskId:'task',assigneeAgentId:'agent',workingDirectory:'/workspace'});
+  assert.match(f.calls[0][2].prompt,/Verified_task/);
+  f.calls.length=0;
+  f.workService.getTask=async()=>{throw Object.assign(new Error('read deadline'),{code:'STORE_READ_TIMEOUT'});};
+  await assert.rejects(f.launchers.createProviderWorkSession({providerId:'known',taskId:'task',workingDirectory:'/workspace'}),{code:'STORE_READ_TIMEOUT'});
+  assert.deepEqual(f.calls,[]);
+});
+
+test('startup Work Chat backfill awaits Work lists and existing Session checks',async()=>{
+  const f=fixture();f.workService.listWorks=async()=>[{id:'work:existing'},{id:'work:missing'}];
+  await f.launchers.reconcileWorkChatsAtStartup();
+  assert.deepEqual(f.calls,[['ensureWork','work:missing']]);
+  f.workService.listWorks=async()=>{throw Object.assign(new Error('database unavailable'),{code:'STORE_UNAVAILABLE'});};
+  await assert.rejects(f.launchers.reconcileWorkChatsAtStartup(),{code:'STORE_UNAVAILABLE'});
 });

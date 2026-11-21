@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -31,7 +32,7 @@ async function fixture() {
     }
   };
   const service = new SessionWorkspaceOperationService({
-    store,
+    store:workWorkspaceTestStore(store),
     collaborationCore: core,
     worktrees,
     inventory: (logical) => ({

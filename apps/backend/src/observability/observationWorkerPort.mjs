@@ -1,0 +1,39 @@
+import { Worker } from "node:worker_threads";
+import { NamedDatabaseQueue } from "../store/namedDatabaseWorkerPort.mjs";
+import { observationOperations } from "./observationOperations.mjs";
+
+// The append-only observation files and their SQLite pointers have one owner.
+// A single queue preserves event order and orders reads after accepted events.
+export class ObservationWorkerPort {
+  constructor(readPaths) { this.readPaths = readPaths; }
+
+  async initialize() {
+    if (!this.queue) {
+      this.queue = new NamedDatabaseQueue({
+        kind: "write", size: 1, capacity: 128, metadata: this.readPaths(),
+        operationKind: method => observationOperations[method],
+        createWorker: workerData => new Worker(new URL("./observationWorker.mjs", import.meta.url), { workerData })
+      });
+    }
+    return this.queue.request("configuration", []);
+  }
+
+  request(method, args) {
+    if (!this.queue) throw Object.assign(new Error("Observation store is unavailable."), { code: "OBSERVATION_STORE_UNAVAILABLE" });
+    return this.queue.request(method, args);
+  }
+
+  async close() {
+    const queue = this.queue;
+    this.queue = null;
+    if (!queue) return;
+    try { await queue.request("flush", []); }
+    finally { await queue.close(); }
+  }
+}
+for (const method of Object.keys(observationOperations)) {
+  if (method === "configuration") continue;
+  Object.defineProperty(ObservationWorkerPort.prototype, method, {
+    value(...args) { return this.request(method, args); }
+  });
+}

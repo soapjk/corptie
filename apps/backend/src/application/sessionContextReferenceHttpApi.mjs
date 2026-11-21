@@ -8,7 +8,7 @@ export function handleSessionContextReferenceHttpRequest({ request, response, ur
     if (collectionMatch) {
       const sessionId = decodeURIComponent(collectionMatch[1]);
       if (request.method === "GET") {
-        return sendJson(response, 200, { references: service.list(sessionId) });
+        return sendJson(response, 200, { references: await service.list(sessionId) });
       }
       if (request.method === "POST") {
         const reference = await service.create(sessionId, await readJson(request));
@@ -31,7 +31,7 @@ export function handleSessionContextReferenceHttpRequest({ request, response, ur
         return sendJson(response, 200, { reference: await service.update(sessionId, referenceId, await readJson(request)) });
       }
       if (request.method === "DELETE") {
-        service.delete(sessionId, referenceId);
+        await service.delete(sessionId, referenceId);
         return sendJson(response, 200, { ok: true });
       }
     }

@@ -1,4 +1,4 @@
-import { sortSessionsForList, withLastMessageTimestamp, withSessionMessageCursors } from "./sessionListPresentation.mjs";
+import { sortSessionsForList } from "./sessionListPresentation.mjs";
 
 export function handleSessionCollectionHttpRequest({
   request, response, url, sessions, store, agentProviderRegistry,
@@ -6,6 +6,7 @@ export function handleSessionCollectionHttpRequest({
   sessionForkService, readJson, sendJson, errorStatus, unifiedErrorStatus, sessionTitleErrorPayload
 }) {
   if (request.method === "GET" && url.pathname === "/sessions") {
+    void (async () => {
     const includeMock = url.searchParams.get("includeMock") === "true";
     const archived = url.searchParams.get("archived") === "true";
     let cursor;
@@ -32,18 +33,8 @@ export function handleSessionCollectionHttpRequest({
     }
     const sessionId = url.searchParams.get("sessionId")?.trim() || null;
     const mockSessions = includeMock ? Array.from(sessions.values()) : [];
-    const providerPage = listGatewaySessionPage({ archived, cursor, limit, sessionKind, sessionId });
-    const pageSessionIds = providerPage.items.map((session) => session.id);
-    const latestMessageTimes = store.listLatestSessionMessageTimes(pageSessionIds);
-    const messageCursors = store.listSessionMessageCursors(pageSessionIds);
-    const timelineRevisions = store.listSessionTimelineRevisions(pageSessionIds);
-    const providerSessions = providerPage.items.map((session) =>
-      withSessionMessageCursors(
-        withLastMessageTimestamp(session, latestMessageTimes.get(session.id)),
-        messageCursors.get(session.id),
-        timelineRevisions.get(session.id)
-      )
-    );
+    const providerPage = await listGatewaySessionPage({ archived, cursor, limit, sessionKind, sessionId });
+    const providerSessions = providerPage.items;
     const providerCounts = providerSessions.reduce((counts, session) => {
       const providerId = session.external?.provider ?? "unknown";
       counts[providerId] = (counts[providerId] ?? 0) + 1;
@@ -69,6 +60,7 @@ export function handleSessionCollectionHttpRequest({
         nextCursor: encodeSessionPageCursor(providerPage.nextCursor)
       }
     });
+    })().catch(error => sendJson(response, errorStatus(error, 503), { error: error.message, code: error.code ?? 'SESSION_LIST_FAILED' }));
     return true;
   }
 

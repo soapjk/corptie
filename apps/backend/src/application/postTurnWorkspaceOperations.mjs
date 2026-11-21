@@ -1,3 +1,4 @@
+import {isWorkspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 
@@ -9,9 +10,9 @@ export function createPostTurnWorkspaceOperations({
   emitEvent
 }) {
   const reconcilingWorkspacePaths = new Set();
-  function continuePendingWorkspaceTransition(logical, lastCompletedTurnId) {
+  async function continuePendingWorkspaceTransition(logical, lastCompletedTurnId) {
     const transition = logical
-      ? store.getPendingWorkspaceTransition(logical.logicalSessionId)
+      ? (await store.getPendingWorkspaceTransition(logical.logicalSessionId))
       : null;
     if (!transition || transition.phase !== "waitingForTurn") return null;
     if (transition.transitionKind === "provider") return null;
@@ -20,7 +21,7 @@ export function createPostTurnWorkspaceOperations({
         lastCompletedTurnId,
         ...options
       })
-    )).catch((error) => {
+    )).then(result=>result??{status:'completed',transitionId:transition.transitionId}).catch((error) => {
       logError("workspace-transition.complete", error, { transitionId: transition.transitionId, stage: "complete" });
       console.error(`[workspace-transition] failed transition=${transition.transitionId} error=${error.message}`);
       emitEvent("SessionWorkspaceSwitchFailed", {
@@ -29,22 +30,23 @@ export function createPostTurnWorkspaceOperations({
         transitionId: transition.transitionId,
         error: error.message
       }, { sessionId: logical.legacySessionId });
+      return {status:isWorkspaceOutcomeUnknown(error)?'outcome_unknown':'failed',transitionId:transition.transitionId,errorCode:error.code??null};
     });
   }
 
-  function continuePendingProviderSwitch(logical) {
+  async function continuePendingProviderSwitch(logical) {
     const transition = logical
-      ? store.getPendingWorkspaceTransition(logical.logicalSessionId)
+      ? (await store.getPendingWorkspaceTransition(logical.logicalSessionId))
       : null;
     if (!transition || transition.phase !== "waitingForTurn") return null;
     if (transition.transitionKind !== "provider") return null;
-    const reference = sessionBindingRepository.resolve(logical.legacySessionId ?? logical.logicalSessionId);
+    const reference = await sessionBindingRepository.resolve(logical.legacySessionId ?? logical.logicalSessionId);
     return sessionProviderSwitchCoordinator.completeProviderSwitch(
       transition.transitionId,
       undefined,
       reference,
       logical
-    ).catch((error) => {
+    ).then(result=>result??{status:'completed',transitionId:transition.transitionId}).catch((error) => {
       logError("provider-switch.continue", error, { transitionId: transition.transitionId, stage: "continue" });
       console.error(`[provider-switch] failed transition=${transition.transitionId} error=${error.message}`);
       emitEvent("ProviderSwitchFailed", {
@@ -53,12 +55,13 @@ export function createPostTurnWorkspaceOperations({
         transitionId: transition.transitionId,
         error: error.message
       }, { sessionId: logical.legacySessionId });
+      return {status:isWorkspaceOutcomeUnknown(error)?'outcome_unknown':'failed',transitionId:transition.transitionId,errorCode:error.code??null};
     });
   }
 
-  function enqueueWorkspaceContinuationSafely(transitionId) {
+  async function enqueueWorkspaceContinuationSafely(transitionId) {
     try {
-      return workspaceContinuationCoordinator.enqueueForTransition(transitionId);
+      return await workspaceContinuationCoordinator.enqueueForTransition(transitionId);
     } catch (error) {
       logError("workspace-continuation.enqueue", error, { transitionId, stage: "enqueue" });
       console.error(`[workspace-continuation] deferred transition=${transitionId} error=${error.message}`);
@@ -73,11 +76,11 @@ export function createPostTurnWorkspaceOperations({
   async function reconcileMovedWorkspaceRoutes(worktrees = [], options = {}) {
     for (const worktree of worktrees) {
       if (worktree.availability !== "available") continue;
-      for (const logical of store.listLogicalSessionsByWorkspaceId(worktree.worktreeId)) {
+      for (const logical of (await store.listLogicalSessionsByWorkspaceId(worktree.worktreeId))) {
         const targetCwd = worktree.canonicalPath || worktree.path;
         if (!targetCwd || logical.activeBinding?.boundCwd === targetCwd) continue;
         if (reconcilingWorkspacePaths.has(logical.logicalSessionId)) continue;
-        const session = logical.legacySessionId ? store.getSession(logical.legacySessionId) : null;
+        const session = logical.legacySessionId ? (await store.getSession(logical.legacySessionId)) : null;
         if (sessionHasActiveRun(session)) {
           emitEvent("SessionWorkspacePathRebindDeferred", {
             sessionId: logical.legacySessionId,
@@ -92,7 +95,7 @@ export function createPostTurnWorkspaceOperations({
         }
         if (options.verifyProviderIdle) {
           const unsettled = logical.legacySessionId
-            ? store.listUnsettledSessionTurns(logical.legacySessionId)
+            ? (await store.listUnsettledSessionTurns(logical.legacySessionId))
             : [];
           if (unsettled.length > 0) continue;
         }

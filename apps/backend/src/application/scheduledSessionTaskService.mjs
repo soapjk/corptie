@@ -54,20 +54,24 @@ export class ScheduledSessionTaskService {
     this.timer = null;
   }
 
-  create(input, actor) {
+  async create(input, actor) {
     const taskInput = input ?? {};
     const logicalSessionId = taskInput.logicalSessionId
       ?? (typeof this.resolveActorLogicalSessionId === "function"
-        ? this.resolveActorLogicalSessionId(actor)
+        ? await this.resolveActorLogicalSessionId(actor)
         : null);
     const resolvedInput = logicalSessionId ? { ...taskInput, logicalSessionId } : taskInput;
     const now = this.now();
     const normalized = validateScheduledSessionTaskInput(resolvedInput, { now });
-    const scope = this.#authorize(actor, normalized.logicalSessionId, "create");
+    this.#authorize(actor, normalized.logicalSessionId, "create");
     validateConditionResources(normalized.conditionSpec);
+    const executionOwner = await this.executionOwner?.(normalized.logicalSessionId, actor) ?? {};
+    // Owner resolution crosses the database boundary. Recheck authorization
+    // before admitting a schedule under the returned execution context.
+    const scope = this.#authorize(actor, normalized.logicalSessionId, "create");
     const task = this.store.createScheduledSessionTask({
       ...normalized,
-      policySpec: { ...normalized.policySpec, ...(this.executionOwner?.(normalized.logicalSessionId, actor) ?? {}) },
+      policySpec: { ...normalized.policySpec, ...executionOwner },
       taskId: resolvedInput.taskId ?? `scheduled_task:${randomUUID()}`,
       creatorType: actor.type,
       creatorId: actor.id,

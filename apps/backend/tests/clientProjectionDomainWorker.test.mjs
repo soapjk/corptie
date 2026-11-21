@@ -1,0 +1,97 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createClientProjectionDomain} from '../src/store/clientProjectionDomain.mjs';
+import {ClientReadAPI} from '../src/application/clientReadAPI.mjs';
+import {createControlPlaneProjection} from '../src/application/controlPlaneProjection.mjs';
+import {createSessionReadinessProjection} from '../src/application/sessionReadinessProjection.mjs';
+import {clientProjectionFixture} from './helpers/clientProjectionFixture.mjs';
+
+test('database projection executors reject main-thread entry',()=>assert.throws(()=>createClientProjectionDomain({}),/Worker/));
+
+test('real Worker snapshots and incremental reads preserve authoritative cursors, archive membership and revision',async t=>{
+ const f=await clientProjectionFixture(t),session=f.addSession('session:projection',{sessionKind:'assistantChat',taskId:null});
+ f.seed.upsertTimelineItemProjection(session.id,{id:'answer:1',type:'agentMessage',text:'answer',createdAt:'2026-09-30T10:00:00Z'});
+ f.seed.appendSessionEvent({eventId:'event:answer',sessionId:session.id,type:'CodexThreadCompleted',surface:false,payload:{hasAgentMessage:true},createdAt:'2026-09-30T10:00:00Z'});
+ const envelope=await f.store.readClientControlPlaneSnapshot({}),row=envelope.state.sessions.find(s=>s.id===session.id);
+ assert.equal(envelope.revision,f.seed.stateRevision());assert.equal(row.timelineRevision,f.seed.sessionTimelineRevision(session.id));
+ assert.equal(row.lastMessageAt,'2026-09-30T10:00:00Z');assert.ok(row.lastAgentMessageSequence>0);
+ assert.deepEqual(await f.store.readClientControlPlaneEntity('session',session.id,{}),row);
+ const before=envelope.revision;f.seed.archiveSession(session.id,true);
+ const changes=await f.store.readClientControlPlaneChanges(before,{});assert.equal(changes.snapshotRequired,false);assert.deepEqual(changes.deletes.sessions,[session.id]);
+ const archived=await f.store.readClientSessionPage({archived:true,limit:50},{});assert.equal(archived.items[0].id,session.id);assert.equal(archived.items[0].timelineRevision,row.timelineRevision);
+});
+
+test('coalesced change history hydrates the latest entity, and invalid or missing cursors require snapshots',async t=>{
+ const f=await clientProjectionFixture(t),session=f.addSession();const before=await f.store.readClientStateRevision();
+ f.seed.upsertSession({...session,status:'running'});f.seed.updateTask(f.task.id,{title:'Latest'});f.seed.upsertSession({...session,status:'complete'});
+ const changes=await f.store.readClientControlPlaneChanges(before,{});
+ assert.equal(changes.baseRevision,before);assert.equal(changes.upserts.sessions.length,1);assert.equal(changes.upserts.sessions[0].title,'Latest');
+ assert.equal((await f.store.readClientControlPlaneChanges(changes.revision,{})).upserts.sessions.length,0);
+ assert.equal((await f.store.readClientControlPlaneChanges(changes.revision+1,{})).snapshotRequired,true);
+ f.seed.db.run('DELETE FROM state_change_log WHERE revision<?',[changes.revision]);
+ assert.equal((await f.store.readClientControlPlaneChanges(before,{})).snapshotRequired,true);
+});
+
+test('mailbox and verification facts are coherent and refreshed for every read transaction',async t=>{
+ const f=await clientProjectionFixture(t),session=f.addSession(),now=new Date().toISOString(),logical=`logical:${session.id}`;
+ f.seed.db.run("INSERT INTO session_mailbox_messages(message_id,recipient_session_id,source_type,source_id,body,created_at,updated_at) VALUES('mail:test',?,'system','test','pending',?,?)",[logical,now,now]);
+ let facts=(await f.store.readClientReadinessSnapshots([session.id],{}))[0];assert.equal(facts.mailbox.pendingCount,1);assert.equal(facts.mailbox.unreadCount,1);
+ f.seed.db.run("UPDATE session_mailbox_messages SET disposition='ignored',read_at=? WHERE message_id='mail:test'",[now]);
+ facts=(await f.store.readClientReadinessSnapshots([session.id],{}))[0];assert.deepEqual(facts.mailbox,{pendingCount:0,unreadCount:0});
+ f.seed.db.run("INSERT INTO verification_budgets(instruction_id,task_id,session_id,limit_count,enabled,pause_reason,created_at) VALUES('instruction:paused',?,?,1,1,'budget',?)",[f.task.id,logical,now]);
+ facts=(await f.store.readClientReadinessSnapshots([session.id],{}))[0];assert.equal(facts.verificationPause.instructionId,'instruction:paused');
+ f.seed.db.run("UPDATE verification_budgets SET pause_reason=NULL WHERE instruction_id='instruction:paused'");
+ assert.equal((await f.store.readClientReadinessSnapshots([session.id],{}))[0].verificationPause,null);
+
+ const dto=await new ClientReadAPI(f.store).realtimeSnapshot();assert.equal(dto.revision,f.seed.stateRevision());assert.doesNotThrow(()=>structuredClone(dto));
+});
+
+for(const provider of ['codex-app-server','claude-code','openclacky'])test(`queued user discussion stays admissible while ${provider} initialization waits`,async t=>{
+ const f=await clientProjectionFixture(t),session=f.addSession('session:discussion',{provider});
+ const registry={descriptors:()=>[{id:provider,displayName:provider}],resolveId:id=>id,decorateSession:(_id,s)=>({...s,actions:{send:{available:false,retryable:true}},capabilities:{canSendImages:true}}),supports:()=>false,get:()=>({})};
+ const readiness=createSessionReadinessProjection({store:f.store,agentProviderRegistry:registry,scheduleStateSyncPublish:()=>{},readBindingProbe:()=>null});
+ const projection=createControlPlaneProjection({store:f.store,decorateSessionForClient:readiness.decorateSessionForClient});
+ const snapshot=await projection.readControlPlaneSnapshotEnvelope(),row=snapshot.state.sessions.find(row=>row.id===session.id);
+ assert.equal(row.canSend,true);assert.equal(row.actions.send.available,true);assert.match(row.activityStatus,/preparing/);assert.equal('__clientReadiness'in row,false);
+ const before=snapshot.revision;await readiness.setProviderRuntimeReadiness(provider,{state:'ready'});
+ const changes=await projection.readControlPlaneChanges(before);assert.ok(changes.revision>before);assert.equal(changes.upserts.sessions[0].readiness,'ready');
+});
+
+test('a blocked projection Worker leaves the host responsive and delivers the transaction revision',async t=>{
+ const f=await clientProjectionFixture(t);f.addSession();
+ const {AsyncCorptieStore}=await import('../src/store/asyncCorptieStore.mjs');
+ const port=new AsyncCorptieStore({dbPath:f.seed.dbPath,configPath:f.seed.configPath,dataRoot:f.directory,readConcurrency:1,startupTimeoutMs:10000,
+  createWorker: testWorkerAt(new URL('./fixtures/clientProjectionDelayedReadWorker.mjs',import.meta.url))});
+ await port.initialize();let ticks=0;const timer=setInterval(()=>ticks++,5);
+ try{const snapshot=await port.readClientControlPlaneSnapshot({});assert.equal(snapshot.revision,f.seed.stateRevision());assert.ok(ticks>2);}
+ finally{clearInterval(timer);await port.close();}
+});
+
+test('queued operation source is read in the snapshot: direct discussion bypasses the Git wait, autonomous mail does not',async t=>{
+ const f=await clientProjectionFixture(t),session=f.addSession(),now=new Date().toISOString();
+ f.seed.createWorkspace({workspaceId:"workspace:wait",kind:"linkedLocal",ownership:"userManaged",rootPath:"/tmp/client-wait"});
+ f.seed.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES('repository:wait','workspace:wait','/tmp/client-wait.git',?,?)",[now,now]);
+ f.seed.db.run("INSERT INTO git_worktrees(worktree_id,repository_id,path,canonical_path,is_main,availability,inventory_version,observed_at,raw_json) VALUES('tree:wait','repository:wait','/tmp/client-wait','/tmp/client-wait',0,'available','v1',?,'{}')",[now]);
+ f.seed.db.run("UPDATE logical_sessions SET repository_id='repository:wait',active_workspace_id='tree:wait' WHERE legacy_session_id=?",[session.id]);
+ f.seed.createWorktreeIntegrationJob({id:'job:wait',repositoryId:'repository:wait',status:'running',planFingerprint:'v1',details:{plan:{orchestration:{},reservedWorktreeIds:['tree:wait']}}});
+ f.seed.createUserMessageDelivery({deliveryId:'delivery:wait',messageId:'message:wait',sessionId:session.id,
+   agentId:f.agent.agentId,text:'waiting',binding:f.seed.getLogicalSessionByLegacySessionId(session.id).activeBinding,
+   source:{type:'mailbox_event'},createdAt:now});
+ assert.equal(f.seed.getSession(session.id).deliveryStatus,'queued');
+ assert.equal((await f.store.readClientReadinessSnapshots([session.id],{}))[0].executionWait.jobId,'job:wait');
+ f.seed.updateAgentTask('message:wait',{source:{type:'desktop'}});
+ assert.equal((await f.store.readClientReadinessSnapshots([session.id],{}))[0].executionWait,null);
+});
+
+test('Worker delta preserves skill deletions, assigned Agent updates and deduplicated Artifact invalidations',async t=>{
+ const f=await clientProjectionFixture(t);const before=f.seed.stateRevision(),now=new Date().toISOString();
+ f.seed.runInTransaction(()=>{
+  const entries=[['skill','skill:gone','delete'],['agent',f.agent.agentId,'upsert'],['artifact','artifact:one','upsert'],['artifact','artifact:one','delete']];
+  let revision=before;for(const [type,id,operation]of entries)f.seed.db.run('INSERT INTO state_change_log(revision,entity_type,entity_id,operation,changed_at) VALUES(?,?,?,?,?)',[++revision,type,id,operation,now]);
+  f.seed.db.run('UPDATE state_sync_clock SET revision=? WHERE singleton=1',[revision]);
+ });
+ const changes=await f.store.readClientControlPlaneChanges(before,{});
+ assert.deepEqual(changes.deletes.skills,['skill:gone']);assert.equal(changes.upserts.agents[0].agentId,f.agent.agentId);
+ assert.deepEqual(changes.artifactInvalidations,['artifact:one']);
+});

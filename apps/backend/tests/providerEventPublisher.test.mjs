@@ -7,8 +7,8 @@ function fixture() {
   const frames = [];
   const publisher = createProviderEventPublisher({
     store: {
-      markEventOutboxPublished: (id) => calls.push(["published", id]),
-      getSessionContextUsage: () => ({ providerId: "test-provider", model: "model-a", context: { tokens: 12 } })
+      acknowledgeProviderOutbox: (id) => calls.push(["published", id]),
+      readPendingProviderOutboxPage: async () => []
     },
     eventLog: { append: (event) => { calls.push(["event", event]); return { id: calls.length, ...event }; } },
     sseClients: new Set([{ write: (frame) => frames.push(frame) }]),
@@ -26,9 +26,9 @@ function fixture() {
   return { publisher, calls, frames, row };
 }
 
-test("each outbox topic publishes its effects before acknowledging its row", () => {
+test("each outbox topic publishes its effects before acknowledging its row", async () => {
   const f = fixture();
-  f.publisher.publishProviderEventOutbox([
+  await f.publisher.publishProviderEventOutbox([
     f.row("timeline", { sessionId: "session" }),
     f.row("state"),
     f.row("provider-commands", { sessionId: "session" }, "MessageDeliveryQueued")
@@ -38,29 +38,29 @@ test("each outbox topic publishes its effects before acknowledging its row", () 
   ]);
 });
 
-test("a malformed outbox row remains unpublished without blocking subsequent rows", () => {
+test("a malformed outbox row remains unpublished without blocking subsequent rows", async () => {
   const f = fixture();
-  f.publisher.publishProviderEventOutbox([
+  await f.publisher.publishProviderEventOutbox([
     { topic: "state", outbox_id: "bad", payload_json: "invalid json" },
     f.row("state")
   ]);
   assert.deepEqual(f.calls, [["state"], ["published", "state"]]);
 });
 
-test("provider startup never acknowledges product events or unowned topics", () => {
+test("provider startup never acknowledges product events or unowned topics", async () => {
   const f = fixture();
-  f.publisher.publishProviderEventOutbox([f.row("product-events"), f.row("future-topic"), f.row("state")]);
+  await f.publisher.publishProviderEventOutbox([f.row("product-events"), f.row("future-topic"), f.row("state")]);
   assert.deepEqual(f.calls, [["state"], ["published", "state"]]);
 });
 
-test("usage wake publishes persisted context and notifies durable session listeners", () => {
+test("usage wake publishes persisted context and notifies durable session listeners", async () => {
   const f = fixture();
   const received = [];
   const stop = f.publisher.addSessionEventListener((event) => received.push(event));
   const sessionEvent = { sessionId: "session", type: "usage" };
-  f.publisher.publishProviderEventOutbox([f.row("provider-events", {
+  await f.publisher.publishProviderEventOutbox([f.row("provider-events", {
     event: { type: "usage.updated", providerId: "test-provider", bindingId: "binding" },
-    sessionEvent
+    sessionEvent, sessionId: "session", usage: { providerId: "test-provider", model: "model-a", context: { tokens: 12 } }
   })]);
   assert.deepEqual(f.calls.filter(([name]) => name === "event").map(([, event]) => event.type), [
     "ProviderEventCommitted", "SessionUsageUpdated"
@@ -71,16 +71,44 @@ test("usage wake publishes persisted context and notifies durable session listen
   assert.deepEqual(received, [sessionEvent]);
   assert.deepEqual(f.calls.at(-1), ["published", "provider-events"]);
   stop();
-  f.publisher.notifySessionEventListeners(sessionEvent);
+  await f.publisher.notifySessionEventListeners(sessionEvent);
   assert.equal(received.length, 1);
 });
 
-test("one failing listener does not prevent subsequent listeners", () => {
+test("one failing listener does not prevent subsequent listeners", async () => {
   const f = fixture();
   const received = [];
   f.publisher.addSessionEventListener(() => { throw new Error("listener failed"); });
   f.publisher.addSessionEventListener((event) => received.push(event));
   const event = { sessionId: "session", type: "completed" };
-  f.publisher.notifySessionEventListeners(event);
+  await assert.rejects(f.publisher.notifySessionEventListeners(event), AggregateError);
   assert.deepEqual(received, [event]);
+});
+
+test("a lost ACK retries persistence without repeating the delivered effects", async () => {
+  let attempts = 0, broadcasts = 0;
+  const publisher = createProviderEventPublisher({
+    store: { acknowledgeProviderOutbox: async () => { if (++attempts === 1) throw new Error("lost ACK"); } },
+    now: () => "now", scheduleStateSyncPublish: async () => { broadcasts++; }
+  });
+  const row = { outbox_id: "state:one", topic: "state", payload_json: "{}" };
+  assert.equal((await publisher.publishProviderEventOutbox([row])).deferred, 1);
+  assert.equal((await publisher.publishProviderEventOutbox([row])).acknowledged, 1);
+  assert.equal(attempts, 2);
+  assert.equal(broadcasts, 1);
+  await publisher.close();
+});
+
+test("an unavailable async listener keeps the durable row pending while other listeners receive it", async () => {
+  const f = fixture();
+  let failed = true, delivered = 0;
+  f.publisher.addSessionEventListener(async () => { if (failed) throw new Error("temporarily unavailable"); });
+  f.publisher.addSessionEventListener(async () => { delivered++; });
+  const row = f.row("provider-events", { sessionEvent: { type: "turn.completed" } });
+  assert.equal((await f.publisher.publishProviderEventOutbox([row])).deferred, 1);
+  assert.equal(f.calls.filter(([name]) => name === "published").length, 0);
+  assert.equal(delivered, 1);
+  failed = false;
+  assert.equal((await f.publisher.publishProviderEventOutbox([row])).acknowledged, 1);
+  await f.publisher.close();
 });

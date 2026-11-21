@@ -1,3 +1,5 @@
+import {AsyncLocalStorage} from "node:async_hooks";
+import {messageResourceReference} from "./messageResourceLinks.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { messageImageGeometry, IMAGE_GEOMETRY_HEADER_LIMIT } from "./messageImageGeometry.mjs";
 import { readDeliveredMessageImage } from "./messageImageDelivery.mjs";
@@ -12,7 +14,7 @@ export class ChatResourceService {
     if (/^(artifact|corptie-image):/.test(String(path))) {
       // Only in-flight requests are shared. Authorization is rechecked on every
       // subsequent load, so a revoked Artifact cannot survive a server cache.
-      const key = JSON.stringify([reference.sessionId, reference.logicalSessionId, itemId, path]);
+      const key = JSON.stringify([messageResourceReference(reference), itemId, path]);
       if (this.imageReads.has(key)) return this.imageReads.get(key);
       if (this.imageReads.size >= 24) throw resourceError("MESSAGE_IMAGE_BUSY", "Retry image loading.", 429);
       const pending = this.#readDeliveredImage({ store: this.store, artifacts: this.artifacts,
@@ -28,10 +30,13 @@ export class ChatResourceService {
     this.store = options.store ?? null;
     this.artifacts = options.artifacts ?? null;
     this.imageReads = new Map();
+    this.lifecycleFlights=new Set();this.lifecycleContext=new AsyncLocalStorage();
+    this.paused=false;this.closed=false;this.pauseFlight=null;
     this.activeImageReads = 0;
     this.imageReadQueue = [];
     this.idFactory = options.idFactory ?? randomUUID;
     this.environmentRoot = options.environmentRoot ?? null;
+    this.environmentRootResolver=options.environmentRootResolver??null;
   }
 
   async #readDeliveredImage(input) {
@@ -46,16 +51,32 @@ export class ChatResourceService {
   }
 
   async initialize() {
-    this.environmentRoot ??= this.store?.layout?.environmentRoot ?? null;
+    this.environmentRoot ??= this.environmentRootResolver?.() ?? null;
     if (!this.environmentRoot) throw new TypeError("ChatResourceService requires an environment root.");
     await mkdir(join(this.environmentRoot, "chat-resources"), { recursive: true, mode: 0o700 });
+    this.canonicalEnvironmentRoot = await realpath(this.environmentRoot);
   }
 
   async useDataRoot(layout) {
     if (!layout?.environmentRoot) throw new TypeError("ChatResourceService requires a data root layout.");
+    const wasPaused=this.paused;
+    await this.pause();
+    if(this.closed)throw resourceError("CHAT_RESOURCE_CLOSED","Chat resources are closed.",503);
     this.environmentRoot = layout.environmentRoot;
     await this.initialize();
+    if(!wasPaused)await this.resume();
   }
+
+  pause() {
+    this.paused=true;
+    if(this.pauseFlight)return this.pauseFlight;
+    const flight=Promise.allSettled([...this.lifecycleFlights]).then(()=>{});
+    this.pauseFlight=flight;
+    void flight.finally(()=>{if(this.pauseFlight===flight)this.pauseFlight=null;});
+    return flight;
+  }
+  async resume() {await this.pauseFlight;if(!this.closed)this.paused=false;}
+  async close() {this.closed=true;await this.pause();}
 
   async importImage(reference, input = {}) {
     try {
@@ -209,10 +230,8 @@ export class ChatResourceService {
   }
 
   async reclaimDeletedTask(taskId) {
-    const task = this.store.selectOne("SELECT parent_task_id,deletion_status FROM tasks WHERE id=?", [taskId]);
-    if (!task || task.deletion_status !== "deleted" || !task.parent_task_id) {
-      throw resourceError("CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID", "Only a deleted child Task owns this cleanup.", 409);
-    }
+    if(typeof this.store?.readDeletedChildChatResourceScope!=="function")throw new TypeError("Chat resource cleanup requires the asynchronous database port.");
+    const scope=await this.store.readDeletedChildChatResourceScope(taskId);
     const directory = this.#safePath(`chat-resources/tasks/${safeSegment(taskId, "task")}`);
     // rm does not follow the final symlink. Verify the parent as well: an
     // externally replaced managed directory must not reach another data root.
@@ -220,10 +239,12 @@ export class ChatResourceService {
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    if (parent && parent !== resolve(this.environmentRoot, "chat-resources", "tasks")) {
+    if (!parent) return;
+    if (parent !== resolve(this.canonicalEnvironmentRoot, "chat-resources", "tasks")) {
       throw resourceError("CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID", "Managed resource root changed.", 409);
     }
-    await rm(directory, { recursive: true, force: true });
+    await this.store.readDeletedChildChatResourceScope(taskId,scope.fingerprint);
+    await rm(join(parent, basename(directory)), { recursive: true, force: true });
   }
 
   async copyForkMetadata(value, source, target, cache = new Map()) {
@@ -300,6 +321,22 @@ export class ChatResourceService {
     }
     return candidate;
   }
+}
+
+// Track an entire public host operation, including its nested file operations.
+// Once admission is paused, already accepted operations may finish; no new
+// import or cleanup can escape the migration/shutdown drain.
+for(const name of ['readMessageResource','importImage','readImage','importImageData','removeUnsentImage',
+  'reclaimDeletedTask','copyForkMetadata','exists']) {
+  const execute=ChatResourceService.prototype[name];
+  Object.defineProperty(ChatResourceService.prototype,name,{value:function(...args){
+    if(this.lifecycleContext.getStore()===this)return execute.apply(this,args);
+    if(this.closed||this.paused)return Promise.reject(resourceError(this.closed?'CHAT_RESOURCE_CLOSED':'CHAT_RESOURCE_PAUSED','Chat resources are temporarily unavailable.',503));
+    const operation=Promise.resolve().then(()=>this.lifecycleContext.run(this,()=>execute.apply(this,args)));
+    this.lifecycleFlights.add(operation);
+    void operation.finally(()=>this.lifecycleFlights.delete(operation)).catch(()=>{});
+    return operation;
+  }});
 }
 
 function detectedImageType(header, extension = "") {

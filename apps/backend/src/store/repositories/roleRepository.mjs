@@ -15,7 +15,7 @@ import {
 
 // Role persistence and skill assignment reuse the existing agents tables and Store connection.
 export class RoleRepository {
-  constructor({ getDatabase, environmentName, selectAll, selectOne, scheduleSave, getRegistrySkill, listRegistrySkillIdsForAgent, recordSkillRuntimeEvent }) {
+  constructor({ getDatabase, environmentName, selectAll, selectOne, scheduleSave, getRegistrySkill, listRegistrySkillIdsForAgent, recordSkillRuntimeEvent, runInTransaction }) {
     this.getDatabase = getDatabase;
     this.environmentName = environmentName;
     this.selectAll = selectAll;
@@ -24,134 +24,115 @@ export class RoleRepository {
     this.getRegistrySkill = getRegistrySkill;
     this.listRegistrySkillIdsForAgent = listRegistrySkillIdsForAgent;
     this.recordSkillRuntimeEvent = recordSkillRuntimeEvent;
+    this.runInTransaction = runInTransaction ?? (() => { throw new Error("RoleRepository requires the Store transaction coordinator."); });
   }
 
   get db() { return this.getDatabase(); }
 
   createRoleWithRegistrySkills(agentInput, skillIds = []) {
-    const normalized = this.#validateRegistrySkillIds(skillIds);
-    this.db.run("BEGIN IMMEDIATE");
-    try {
-      const agent = this.createRole(agentInput);
-      this.#replaceAgentRegistrySkills(agent.roleId, normalized);
-      this.#recordSkillAssignmentDelta(agent.roleId, [], normalized);
-      this.db.run("COMMIT");
-      this.scheduleSave();
-      return agent;
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+    return this.runInTransaction(() => {
+      const normalized = this.#validateRegistrySkillIds(skillIds);
+        const agent = this.createRole(agentInput);
+        this.#replaceAgentRegistrySkills(agent.roleId, normalized);
+        this.#recordSkillAssignmentDelta(agent.roleId, [], normalized);
+        this.scheduleSave();
+        return agent;
+    });
   }
 
   createRoleWithRegistrySkillsIdempotently(agentInput, skillIds = [], request = {}) {
-    const normalized = this.#validateRegistrySkillIds(skillIds);
-    const idempotencyKey = String(request.idempotencyKey ?? "").trim();
-    const requestHash = String(request.requestHash ?? "").trim();
-    const requestId = String(request.requestId ?? "").trim();
-    if (!idempotencyKey || !requestHash || !requestId) {
-      const error = new Error("Agent creation idempotency metadata is required.");
-      error.code = "INVALID_INPUT";
-      throw error;
-    }
-
-    this.db.run("BEGIN IMMEDIATE");
-    try {
-      const existing = this.selectOne(
-        `SELECT idempotency_key, request_hash, agent_id, request_id, device_id, created_at
-         FROM agent_creation_requests WHERE idempotency_key = ?`,
-        [idempotencyKey]
-      );
-      if (existing) {
-        if (existing.request_hash !== requestHash) {
-          const error = new Error("Idempotency key was already used for different Agent creation parameters.");
-          error.code = "IDEMPOTENCY_CONFLICT";
-          error.existingRequestId = existing.request_id;
-          throw error;
-        }
-        const agent = this.getRole(existing.agent_id);
-        if (!agent) {
-          const error = new Error("The Agent created by this idempotency key no longer exists.");
-          error.code = "IDEMPOTENCY_RESOURCE_GONE";
-          error.existingRequestId = existing.request_id;
-          throw error;
-        }
-        this.db.run("COMMIT");
-        return { role: agent, replayed: true, originalRequestId: existing.request_id };
+    return this.runInTransaction(() => {
+      const normalized = this.#validateRegistrySkillIds(skillIds);
+      const idempotencyKey = String(request.idempotencyKey ?? "").trim();
+      const requestHash = String(request.requestHash ?? "").trim();
+      const requestId = String(request.requestId ?? "").trim();
+      if (!idempotencyKey || !requestHash || !requestId) {
+        const error = new Error("Agent creation idempotency metadata is required.");
+        error.code = "INVALID_INPUT";
+        throw error;
       }
 
-      const agent = this.createRole(agentInput);
-      this.#replaceAgentRegistrySkills(agent.roleId, normalized);
-      this.#recordSkillAssignmentDelta(agent.roleId, [], normalized);
-      this.db.run(
-        `INSERT INTO agent_creation_requests (
-           idempotency_key, request_hash, agent_id, request_id, device_id, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?)`,
-        [
-          idempotencyKey,
-          requestHash,
-          agent.roleId,
-          requestId,
-          typeof request.deviceId === "string" && request.deviceId.trim() ? request.deviceId.trim() : null,
-          createdAtFromOrNow()
-        ]
-      );
-      this.db.run("COMMIT");
-      this.scheduleSave();
-      return { role: agent, replayed: false, originalRequestId: requestId };
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+        const existing = this.selectOne(
+          `SELECT idempotency_key, request_hash, agent_id, request_id, device_id, created_at
+           FROM agent_creation_requests WHERE idempotency_key = ?`,
+          [idempotencyKey]
+        );
+        if (existing) {
+          if (existing.request_hash !== requestHash) {
+            const error = new Error("Idempotency key was already used for different Agent creation parameters.");
+            error.code = "IDEMPOTENCY_CONFLICT";
+            error.existingRequestId = existing.request_id;
+            throw error;
+          }
+          const agent = this.getRole(existing.agent_id);
+          if (!agent) {
+            const error = new Error("The Agent created by this idempotency key no longer exists.");
+            error.code = "IDEMPOTENCY_RESOURCE_GONE";
+            error.existingRequestId = existing.request_id;
+            throw error;
+          }
+          return { role: agent, replayed: true, originalRequestId: existing.request_id };
+        }
+
+        const agent = this.createRole(agentInput);
+        this.#replaceAgentRegistrySkills(agent.roleId, normalized);
+        this.#recordSkillAssignmentDelta(agent.roleId, [], normalized);
+        this.db.run(
+          `INSERT INTO agent_creation_requests (
+             idempotency_key, request_hash, agent_id, request_id, device_id, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            idempotencyKey,
+            requestHash,
+            agent.roleId,
+            requestId,
+            typeof request.deviceId === "string" && request.deviceId.trim() ? request.deviceId.trim() : null,
+            createdAtFromOrNow()
+          ]
+        );
+        this.scheduleSave();
+        return { role: agent, replayed: false, originalRequestId: requestId };
+    });
   }
 
   updateRoleWithRegistrySkills(agentId, agentInput, skillIds) {
-    if (isPlatformAssistant(agentId) && skillIds != null) {
-      throw platformAssistantProtectionError("The built-in Corptie Assistant Skill assignment is managed by the product.");
-    }
-    const normalized = skillIds == null ? null : this.#validateRegistrySkillIds(skillIds);
-    const previous = normalized ? this.listRegistrySkillIdsForAgent(agentId) : null;
-    this.db.run("BEGIN IMMEDIATE");
-    try {
-      const agent = this.updateRole(agentId, agentInput);
-      if (!agent) {
+    return this.runInTransaction(() => {
+      if (isPlatformAssistant(agentId) && skillIds != null) {
+        throw platformAssistantProtectionError("The built-in Corptie Assistant Skill assignment is managed by the product.");
+      }
+      const normalized = skillIds == null ? null : this.#validateRegistrySkillIds(skillIds);
+      const previous = normalized ? this.listRegistrySkillIdsForAgent(agentId) : null;
+        const agent = this.updateRole(agentId, agentInput);
+        if (!agent) {
+          const error = new Error(`Agent not found: ${agentId}`);
+          error.code = "AGENT_NOT_FOUND";
+          throw error;
+        }
+        if (normalized) this.#replaceAgentRegistrySkills(agentId, normalized);
+        if (normalized) this.#recordSkillAssignmentDelta(agentId, previous, normalized);
+        this.scheduleSave();
+        return agent;
+    });
+  }
+
+  setRoleRegistrySkills(agentId, skillIds = []) {
+    return this.runInTransaction(() => {
+      if (isPlatformAssistant(agentId)) {
+        throw platformAssistantProtectionError("The built-in Corptie Assistant Skill assignment is managed by the product.");
+      }
+      const normalized = this.#validateRegistrySkillIds(skillIds);
+      const previous = this.listRegistrySkillIdsForAgent(agentId);
+      if (!this.getRole(agentId)) {
         const error = new Error(`Agent not found: ${agentId}`);
         error.code = "AGENT_NOT_FOUND";
         throw error;
       }
-      if (normalized) this.#replaceAgentRegistrySkills(agentId, normalized);
-      if (normalized) this.#recordSkillAssignmentDelta(agentId, previous, normalized);
-      this.db.run("COMMIT");
-      this.scheduleSave();
-      return agent;
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
-  }
+        this.#replaceAgentRegistrySkills(agentId, normalized);
+        this.#recordSkillAssignmentDelta(agentId, previous, normalized);
 
-  setRoleRegistrySkills(agentId, skillIds = []) {
-    if (isPlatformAssistant(agentId)) {
-      throw platformAssistantProtectionError("The built-in Corptie Assistant Skill assignment is managed by the product.");
-    }
-    const normalized = this.#validateRegistrySkillIds(skillIds);
-    const previous = this.listRegistrySkillIdsForAgent(agentId);
-    if (!this.getRole(agentId)) {
-      const error = new Error(`Agent not found: ${agentId}`);
-      error.code = "AGENT_NOT_FOUND";
-      throw error;
-    }
-    this.db.run("BEGIN IMMEDIATE");
-    try {
-      this.#replaceAgentRegistrySkills(agentId, normalized);
-      this.#recordSkillAssignmentDelta(agentId, previous, normalized);
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
-    this.scheduleSave();
-    return normalized;
+      this.scheduleSave();
+      return normalized;
+    });
   }
 
   #recordSkillAssignmentDelta(agentId, previous = [], next = []) {
@@ -272,34 +253,30 @@ export class RoleRepository {
   }
 
   migrateAgentAvailability() {
-    const migrationId = "agent-always-available-v1";
-    if (this.selectOne("SELECT migration_id FROM data_migrations WHERE migration_id = ?", [migrationId])) {
-      return [];
-    }
-    const affected = this.selectAll(
-      `SELECT agent_id FROM agents WHERE status <> 'available'`
-    ).map((row) => row.agent_id);
-    const appliedAt = createdAtFromOrNow();
-    this.db.run("BEGIN IMMEDIATE");
-    try {
-      if (affected.length > 0) {
-        const placeholders = affected.map(() => "?").join(",");
-        this.db.run(
-          `UPDATE agents SET status = 'available', updated_at = ?
-           WHERE agent_id IN (${placeholders})`,
-          [appliedAt, ...affected]
-        );
+    return this.runInTransaction(() => {
+      const migrationId = "agent-always-available-v1";
+      if (this.selectOne("SELECT migration_id FROM data_migrations WHERE migration_id = ?", [migrationId])) {
+        return [];
       }
-      this.db.run(
-        "INSERT INTO data_migrations (migration_id, applied_at) VALUES (?, ?)",
-        [migrationId, appliedAt]
-      );
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
-    return affected;
+      const affected = this.selectAll(
+        `SELECT agent_id FROM agents WHERE status <> 'available'`
+      ).map((row) => row.agent_id);
+      const appliedAt = createdAtFromOrNow();
+        if (affected.length > 0) {
+          const placeholders = affected.map(() => "?").join(",");
+          this.db.run(
+            `UPDATE agents SET status = 'available', updated_at = ?
+             WHERE agent_id IN (${placeholders})`,
+            [appliedAt, ...affected]
+          );
+        }
+        this.db.run(
+          "INSERT INTO data_migrations (migration_id, applied_at) VALUES (?, ?)",
+          [migrationId, appliedAt]
+        );
+
+      return affected;
+    });
   }
 
   createRole(input = {}) {

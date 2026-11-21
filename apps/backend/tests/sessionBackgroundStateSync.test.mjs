@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { StateSyncService } from "../src/application/stateSyncService.mjs";
+import {clientStateForTest} from "./helpers/clientProjectionFixture.mjs";
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 async function fixture(sessionCount = 1) {
@@ -18,6 +19,7 @@ async function fixture(sessionCount = 1) {
       id: `session:${index}`,
       title: `Session ${index}`,
       agent: "Agent",
+      sessionKind: "assistantChat",
       provider: "codex-app-server",
       status: "complete"
     });
@@ -34,7 +36,7 @@ async function fixture(sessionCount = 1) {
   return {
     directory,
     store,
-    sync: new StateSyncService({ store, snapshot })
+    sync: clientStateForTest(store)
   };
 }
 
@@ -46,12 +48,12 @@ async function cleanup(fixtureValue) {
 test("every background Session status transition is revisioned without a detail read", async () => {
   const f = await fixture();
   try {
-    let clientRevision = f.sync.snapshot().revision;
+    let clientRevision = (await f.sync.snapshot()).revision;
     for (const status of ["running", "complete", "failed", "cancelled", "blocked"]) {
       const current = f.store.getSession("session:0");
       f.store.upsertSession({ ...current, status, updatedAt: new Date().toISOString() });
 
-      const changes = f.sync.changesAfter(clientRevision);
+      const changes = (await f.sync.changesAfter(clientRevision));
       assert.equal(changes.snapshotRequired, false);
       assert.equal(changes.baseRevision, clientRevision);
       assert.equal(changes.upserts.sessions.length, 1);
@@ -67,15 +69,15 @@ test("every background Session status transition is revisioned without a detail 
 test("a Session tombstone is projected as a client deletion", async () => {
   const f = await fixture();
   try {
-    const clientRevision = f.sync.snapshot().revision;
+    const clientRevision = (await f.sync.snapshot()).revision;
 
     assert.equal(f.store.deleteSession("session:0"), true);
 
-    const changes = f.sync.changesAfter(clientRevision);
+    const changes = (await f.sync.changesAfter(clientRevision));
     assert.equal(changes.snapshotRequired, false);
     assert.deepEqual(changes.upserts.sessions, []);
     assert.deepEqual(changes.deletes.sessions, ["session:0"]);
-    assert.deepEqual(f.sync.snapshot().state.sessions, []);
+    assert.deepEqual((await f.sync.snapshot()).state.sessions, []);
   } finally {
     await cleanup(f);
   }
@@ -84,7 +86,7 @@ test("a Session tombstone is projected as a client deletion", async () => {
 test("multiple unopened Sessions publish independent timeline cursors without dirtying control-plane state", async () => {
   const f = await fixture(24);
   try {
-    const clientRevision = f.sync.snapshot().revision;
+    const clientRevision = (await f.sync.snapshot()).revision;
     const timelineChanges = [];
     f.store.setTimelineDirtyListener((change) => timelineChanges.push(change));
     for (let index = 0; index < 24; index += 1) {
@@ -100,7 +102,7 @@ test("multiple unopened Sessions publish independent timeline cursors without di
     }
 
     assert.equal(f.store.stateRevision(), clientRevision);
-    assert.equal(f.sync.changesAfter(clientRevision).upserts.sessions.length, 0);
+    assert.equal((await f.sync.changesAfter(clientRevision)).upserts.sessions.length, 0);
     assert.equal(timelineChanges.length, 24);
     assert.deepEqual(timelineChanges.map((change) => change.revision), Array(24).fill(1));
     for (let index = 0; index < 24; index += 1) {

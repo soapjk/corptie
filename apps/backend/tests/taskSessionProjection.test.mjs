@@ -2,66 +2,42 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createTaskSessionProjection } from "../src/application/taskSessionProjection.mjs";
 
-const drain = () => new Promise((resolve) => setImmediate(resolve));
-
-function fixture() {
-  const events = [];
-  const patches = [];
-  const extracted = [];
-  const task = { id: "task", current_session_id: "current", execution_status: "idle", lifecycle_state: "active" };
-  const extractor = { extractFromSession: async (id) => { extracted.push(id); return []; } };
+test("terminal callbacks submit identity only; Worker owns the current state snapshot", async () => {
+  const calls = [], task = { id: "task", lifecycle_state: "active", execution_status: "running" };
   const projection = createTaskSessionProjection({
-    store: {
-      getTaskBySessionId: () => task,
-      updateTask: (_id, patch) => { patches.push(patch); task.execution_status = patch.executionStatus ?? task.execution_status; return task; },
-      getTask: () => task
-    },
-    memoryExtractor: extractor,
-    emitEvent: (...args) => events.push(args),
-    sessionWithLogicalWorkspace: (session) => session
+    store: { settleTaskSessionExecution: async (...args) => { calls.push(args); return { task }; } }
   });
-  return { task, extractor, projection, events, patches, extracted };
-}
-
-test("replaced sessions cannot project execution or enqueue memory extraction", async () => {
-  const f = fixture();
-  f.projection.settleEntityTaskFromSession({ id: "old", status: "complete" });
-  await drain();
-  assert.deepEqual(f.patches, []);
-  assert.deepEqual(f.extracted, []);
+  const result = await projection.settleEntityTaskFromSession({ id: "session", status: "complete", stale: true });
+  assert.deepEqual(calls, [["session"]]);
+  assert.equal(result, task);
+  assert.equal(result.execution_status, "running", "late complete callback cannot overwrite current DB evidence");
 });
 
-test("settlement changes execution only and does not complete the task lifecycle", async () => {
-  const f = fixture();
-  f.projection.settleEntityTaskFromSession({ id: "current", status: "complete" });
-  assert.deepEqual(f.patches, [{ executionStatus: "completed" }]);
-  assert.equal(f.task.lifecycle_state, "active");
-  assert.equal(f.events[0][1].action, "execution-status-updated");
-  await drain();
-  assert.equal(f.projection.pendingMemoryCount, 0);
-});
-
-test("repeated settlement does not extract messages or touch task activity", async () => {
-  const f = fixture();
-  f.projection.settleEntityTaskFromSession({ id: "current", status: "idle" });
-  f.projection.settleEntityTaskFromSession({ id: "current", status: "idle" });
-  await drain();
-  assert.deepEqual(f.extracted, []);
-  assert.deepEqual(f.events, []);
-  assert.equal(f.projection.pendingMemoryCount, 0);
-});
-
-test('all Session kinds flush optional topic work after settlement, never during startup reconciliation', () => {
-  const ids = [];
+test("replaced Sessions cannot schedule memory work", async () => {
   const projection = createTaskSessionProjection({
-    store: { getTaskBySessionId: () => null, listTasks: () => [] },
-    memoryScheduler: { requestForTurn() {} }, memoryExtractor: {},
-    memoryTopicService: { flushPending(id) { ids.push(id); return Promise.resolve(); } },
-    emitEvent() {}, sessionWithLogicalWorkspace: value => value
+    store: { settleTaskSessionExecution: async () => ({ task: { id: "task" }, current: false }) },
+    memoryTopicService: { flushPending: () => assert.fail("replaced Session must not schedule topic work") }
   });
-  for (const sessionKind of ['assistantChat', 'workChat', 'worker']) {
-    projection.settleEntityTaskFromSession({ id: sessionKind, sessionKind, status: 'complete' });
-  }
-  projection.settleEntityTaskFromSession({ id: 'startup', status: 'complete' }, { extractMemory: false });
-  assert.deepEqual(ids, ['assistantChat', 'workChat', 'worker']);
+  await projection.settleEntityTaskFromSession({ id: "old" });
+});
+
+test("optional topic work follows database settlement and is omitted during startup", async () => {
+  const calls = [];
+  const projection = createTaskSessionProjection({
+    store: { settleTaskSessionExecution: async id => { calls.push(["settle", id]); return { task: null }; } },
+    memoryTopicService: { flushPending: async id => calls.push(["topics", id]) }
+  });
+  for (const id of ["assistantChat", "workChat", "worker"]) await projection.settleEntityTaskFromSession({ id });
+  await projection.settleEntityTaskFromSession({ id: "startup" }, { extractMemory: false });
+  assert.deepEqual(calls, [["settle", "assistantChat"], ["topics", "assistantChat"], ["settle", "workChat"],
+    ["topics", "workChat"], ["settle", "worker"], ["topics", "worker"], ["settle", "startup"]]);
+});
+
+test("startup reconciliation consumes bounded cursor pages without a Session list scan", async () => {
+  const calls = [];
+  const projection = createTaskSessionProjection({ store: {
+    reconcileTaskExecutionPage: async input => { calls.push(input); return input.afterId ? { aligned: 1, nextCursor: null } : { aligned: 2, nextCursor: "task:100" }; }
+  } });
+  assert.equal(await projection.reconcileEntityTasksAtStartup(), 3);
+  assert.deepEqual(calls, [{ afterId: "", limit: 100 }, { afterId: "task:100", limit: 100 }]);
 });

@@ -1,0 +1,102 @@
+import { createHash, randomUUID } from "node:crypto";
+import { COORDINATION_EFFECT_TOPIC, COORDINATION_EFFECT_KINDS } from "./coordinationEffectContract.mjs";
+export { COORDINATION_EFFECT_TOPIC, COORDINATION_EFFECT_KINDS } from "./coordinationEffectContract.mjs";
+
+const fail = (code, message = code, statusCode = 409) => {
+  throw Object.assign(new Error(message), { code, statusCode });
+};
+function checkedKind(kind) {
+  if (!Object.hasOwn(COORDINATION_EFFECT_KINDS, kind)) fail("COORDINATION_EFFECT_KIND_INVALID", undefined, 400);
+  return COORDINATION_EFFECT_KINDS[kind];
+}
+function stable(value) {
+  if (Array.isArray(value)) return `[${value.map(item=>stable(item??null)).join(",")}]`;
+  if (value && typeof value === "object") return `{${Object.keys(value).filter(key=>value[key]!==undefined).sort().map(key => `${JSON.stringify(key)}:${stable(value[key])}`).join(",")}}`;
+  return JSON.stringify(value);
+}
+function present(row) {
+  if (!row) return null;
+  return { effectId: row.outbox_id, kind: row.event_type, ...JSON.parse(row.payload_json),
+    status: row.status, attempts: row.attempt_count, createdAt: row.created_at };
+}
+
+// This is called inside the owning domain command's transaction. Published
+// rows retain the stable identity, so replaying a domain receipt cannot repeat
+// an external effect whose acknowledgement has already committed.
+export function coordinationEffectId(kind, identity) {
+  return `coordination-effect:${createHash("sha256").update(stable([kind, identity])).digest("hex")}`;
+}
+
+export function enqueueCoordinationEffect(store, kind, input, identity = null) {
+  checkedKind(kind);
+  const encoded = stable(input ?? {});
+  if (Buffer.byteLength(encoded, "utf8") > 128 * 1024) fail("COORDINATION_EFFECT_TOO_LARGE", undefined, 413);
+  const effectId = coordinationEffectId(kind, identity ?? input);
+  const old = store.selectOne("SELECT * FROM event_outbox WHERE outbox_id=?", [effectId]);
+  if (old) {
+    if (old.topic !== COORDINATION_EFFECT_TOPIC || old.event_type !== kind
+      || stable(JSON.parse(old.payload_json).input) !== encoded) fail("COORDINATION_EFFECT_IDEMPOTENCY_CONFLICT");
+    return present(old);
+  }
+  return present(store.enqueueEventOutbox({ outboxId: effectId, topic: COORDINATION_EFFECT_TOPIC,
+    eventType: kind, payload: { version: 1, phase: "pending", input: input ?? {}, claimId: null },
+    createdAt: new Date().toISOString() }));
+}
+
+export const coordinationEffectHandlers = {
+  readPendingCoordinationEffects(store, { limit = 50, kinds = null } = {}) {
+    if(kinds!=null&&(!Array.isArray(kinds)||!kinds.length||kinds.some(kind=>!Object.hasOwn(COORDINATION_EFFECT_KINDS,kind))))fail("COORDINATION_EFFECT_KIND_INVALID");
+    return store.selectAll(`SELECT * FROM event_outbox WHERE topic=? AND status='pending'
+      AND json_extract(payload_json,'$.phase')='pending' ${kinds?'AND event_type IN (SELECT value FROM json_each(?))':''} ORDER BY created_at,outbox_id LIMIT ?`,
+    [COORDINATION_EFFECT_TOPIC,...(kinds?[JSON.stringify(kinds)]:[]), Math.max(1, Math.min(100, Number(limit) || 50))]).map(present);
+  },
+  readCoordinationEffect(store, effectId) {
+    return present(store.selectOne("SELECT * FROM event_outbox WHERE topic=? AND outbox_id=?", [COORDINATION_EFFECT_TOPIC, effectId]));
+  },
+  retryRejectedCoordinationEffect(store, effectId) {
+    const effect = this.readCoordinationEffect(store, effectId);
+    if (!effect || effect.phase !== "rejected") fail("COORDINATION_EFFECT_RETRY_UNPROVEN");
+    // Only the owner recorded an explicit pre-effect rejection. An executing
+    // or unknown receipt cannot be rearmed by this operation.
+    store.db.run(`UPDATE event_outbox SET status='pending',last_error=NULL,published_at=NULL,
+      payload_json=json_set(payload_json,'$.phase','pending','$.claimId',NULL)
+      WHERE topic=? AND outbox_id=? AND status='failed' AND json_extract(payload_json,'$.phase')='rejected'`,
+    [COORDINATION_EFFECT_TOPIC, effectId]);
+    return this.readCoordinationEffect(store, effectId);
+  },
+  claimCoordinationEffect(store, effectId) {
+    const effect = this.readCoordinationEffect(store, effectId);
+    if (!effect || effect.status !== "pending" || effect.phase !== "pending") return null;
+    checkedKind(effect.kind);
+    const claimId = randomUUID();
+    store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase','executing','$.claimId',?),
+      attempt_count=attempt_count+1 WHERE topic=? AND outbox_id=? AND status='pending'
+      AND json_extract(payload_json,'$.phase')='pending'`, [claimId, COORDINATION_EFFECT_TOPIC, effectId]);
+    return this.readCoordinationEffect(store, effectId);
+  },
+  settleCoordinationEffect(store, effectId, { claimId, outcome, errorCode = null } = {}) {
+    if (!["completed", "unknown", "rejected"].includes(outcome)) fail("COORDINATION_EFFECT_OUTCOME_INVALID", undefined, 400);
+    const effect = this.readCoordinationEffect(store, effectId);
+    if (!effect) fail("COORDINATION_EFFECT_NOT_FOUND", undefined, 404);
+    if (effect.phase === outcome && effect.claimId === claimId) return effect;
+    if (!claimId || effect.claimId !== claimId || effect.phase !== "executing") fail("COORDINATION_EFFECT_CLAIM_CHANGED");
+    store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase',?),status=?,last_error=?,published_at=?
+      WHERE topic=? AND outbox_id=? AND json_extract(payload_json,'$.claimId')=?`,
+    [outcome, outcome === "completed" ? "published" : "failed", errorCode == null ? null : String(errorCode).slice(0, 200),
+      new Date().toISOString(), COORDINATION_EFFECT_TOPIC, effectId, claimId]);
+    return this.readCoordinationEffect(store, effectId);
+  },
+  recoverCoordinationEffects(store, { after = "", limit = 100 } = {}) {
+    const rows = store.selectAll(`SELECT * FROM event_outbox WHERE topic=? AND status='pending'
+      AND json_extract(payload_json,'$.phase')='executing' AND outbox_id>? ORDER BY outbox_id LIMIT ?`,
+    [COORDINATION_EFFECT_TOPIC, after, Math.max(1, Math.min(100, Number(limit) || 100))]);
+    for (const row of rows) {
+      const replay = checkedKind(row.event_type).replay;
+      store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase',?,'$.claimId',NULL),
+        status=?,last_error=? WHERE topic=? AND outbox_id=?`,
+      [replay ? "pending" : "unknown", replay ? "pending" : "failed",
+        replay ? null : "COORDINATION_EFFECT_OUTCOME_UNKNOWN", COORDINATION_EFFECT_TOPIC, row.outbox_id]);
+    }
+    return { recovered: rows.length, nextCursor: rows.at(-1)?.outbox_id ?? null };
+  }
+};

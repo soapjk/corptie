@@ -1,3 +1,5 @@
+import {asyncFlatMap,asyncMap,asyncSome} from "../utils/asyncCollections.mjs";
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import { snapshotBaseForWorktree } from "../runtime/workspaceSnapshotIntegration.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
@@ -74,6 +76,7 @@ export class WorktreeIntegrationJobService {
     this.onDispatchReleased = options.onDispatchReleased ?? (() => {});
     this.authorizeAutomaticFollow = options.authorizeAutomaticFollow ?? (() => false);
     this.activeJobs = new Set();
+    this.itemUpdates = new Map();
     this.dispatchSafetyChecks = new Map();
     this.activeConflictResolutions = new Map();
     this.integrationCandidates = new Map();
@@ -110,27 +113,27 @@ export class WorktreeIntegrationJobService {
     }
   }
 
-  repositories() {
-    return this.store.listGitRepositories().map((repository) => {
-      const worktrees = this.store.listGitWorktrees(repository.id);
+  async repositories() {
+    return (await asyncMap(await this.store.listGitRepositories(),async (repository) => {
+      const worktrees = (await this.store.listGitWorktrees(repository.id));
       const main = worktrees.find((worktree) => worktree.isMain && worktree.availability === "available")
         ?? worktrees.find((worktree) => worktree.isMain);
       return {
         ...repository,
-        mainPath: main?.path ?? this.store.resolveWorkspacePath(repository.id),
+        mainPath: main?.path ?? (await this.store.resolveWorkspacePath(repository.id)),
         availability: main?.availability ?? "missing",
         worktreeCount: worktrees.filter((worktree) => worktree.availability === "available").length
       };
-    });
+    }));
   }
 
   async repository(repositoryId, options = {}) {
-    const repository = this.#requireRepository(repositoryId);
+    const repository = (await this.#requireRepository(repositoryId));
     const inspection = await this.inspectRepositorySummary(repository.id, options);
     const project = this.store.getTaskDeliveryBinding
-      ? await this.hierarchy.decorateInspection({...this.#associate(inspection),repositoryId}) : this.#associate(inspection);
+      ? await this.hierarchy.decorateInspection({...(await this.#associate(inspection)),repositoryId}) : (await this.#associate(inspection));
     return {
-      repository: this.repositories().find((entry) => entry.id === repository.id),
+      repository: (await this.repositories()).find((entry) => entry.id === repository.id),
       // GitHub inspection executes many Git commands per Worktree. Keep the
       // management inventory fast and load push state only for the Worktree
       // the user actually selects.
@@ -138,15 +141,15 @@ export class WorktreeIntegrationJobService {
         ...project,
         worktrees: project.worktrees.map((worktree) => ({ ...worktree, gitHubPush: null }))
       },
-      latestJob: (() => {
-        const latest = this.store.getLatestWorktreeIntegrationJob(repository.id);
-        return latest ? presentJob(this.#reconcileConflictResolution(latest)) : null;
-      })()
+      latestJob: (await (async () => {
+        const latest = (await this.store.getLatestWorktreeIntegrationJob(repository.id));
+        return latest ? presentJob((await this.#reconcileConflictResolution(latest))) : null;
+      })())
     };
   }
 
   async worktreeLocalState(repositoryId, worktreeId, { repair = false } = {}) {
-    const repository = this.#requireRepository(repositoryId);
+    const repository = (await this.#requireRepository(repositoryId));
     const inventory = await this.inspectRepository(repository.id, { forceFresh: true, worktreeIds: [worktreeId] });
     const tree = inventory.worktrees.find(item => item.worktreeId === worktreeId);
     if (!tree || tree.availability !== "available") {
@@ -162,31 +165,33 @@ export class WorktreeIntegrationJobService {
     try {
       prepared = await ensureProjectLocalState(identity.canonicalPath, { scope });
       const current = await inspectGitWorkspace(identity.canonicalPath);
-      this.#requireRepository(repositoryId);
+      (await this.#requireRepository(repositoryId));
       if (current.repositoryId !== repository.id || current.worktreeId !== worktreeId) {
         throw new WorktreeIntegrationJobError("WORKTREE_IDENTITY_CHANGED", "Worktree identity changed during repair.", 409);
       }
       return await verifyProjectLocalState(prepared);
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       let recovery = error.localStateRecovery;
       if (prepared) {
         try {
           if (rollbackProjectLocalState(prepared).retained) recovery = { code: "LOCAL_STATE_ADOPTED" };
-        } catch (cleanup) { recovery = { code: cleanup.code }; }
+        } catch (cleanup) {
+      if(isWorkspaceOutcomeUnknown(cleanup))throw cleanup; recovery = { code: cleanup.code }; }
       }
       if (recovery) {
         error.recoveryCode = recovery.code;
-        this.store.setRuntimeState?.(`worktree-local-state-recovery:${repositoryId}:${worktreeId}`,
-          { root: identity.canonicalPath, code: recovery.code });
-        this.store.scheduleSave?.();
+        (await this.store.setRuntimeState?.(`worktree-local-state-recovery:${repositoryId}:${worktreeId}`,
+          { root: identity.canonicalPath, code: recovery.code }));
+
       }
       throw error;
     }
   }
 
   async worktreeGitHubPushStatus(repositoryId, worktreeId) {
-    const repository = this.#requireRepository(repositoryId);
-    const worktree = this.store.listGitWorktrees(repository.id)
+    const repository = (await this.#requireRepository(repositoryId));
+    const worktree = (await this.store.listGitWorktrees(repository.id))
       .find((entry) => entry.worktreeId === worktreeId);
     if (!worktree) {
       throw new WorktreeIntegrationJobError(
@@ -203,7 +208,7 @@ export class WorktreeIntegrationJobService {
   }
 
   async handleWorktreeGitOperation(repositoryId, worktreeId, input = {}) {
-    const repository = this.#requireRepository(repositoryId);
+    const repository = (await this.#requireRepository(repositoryId));
     const inspection = await this.inspectRepository(repository.id, { forceFresh: true, worktreeIds: [worktreeId] });
     const worktree = inspection.worktrees.find((entry) => entry.worktreeId === worktreeId);
     if (!worktree) {
@@ -240,6 +245,7 @@ export class WorktreeIntegrationJobService {
         expectedHead: input.expectedHead
       });
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       if (error instanceof WorktreeIntegrationJobError) throw error;
       throw new WorktreeIntegrationJobError(
         error?.code ?? "GIT_OPERATION_RECOVERY_FAILED",
@@ -254,7 +260,7 @@ export class WorktreeIntegrationJobService {
     const requestedRepositoryId = String(repositoryId ?? "").trim();
     const requestedWorktreeId = String(worktreeId ?? "").trim();
     try {
-      const repository = this.#requireRepository(requestedRepositoryId);
+      const repository = (await this.#requireRepository(requestedRepositoryId));
       if (typeof this.removeWorktree !== "function") {
         throw new TypeError("removeWorktree() is required for Worktree deletion.");
       }
@@ -263,7 +269,7 @@ export class WorktreeIntegrationJobService {
       if (!inspectedWorktree) {
         throw new WorktreeIntegrationJobError("WORKTREE_NOT_FOUND", "The selected Worktree no longer exists.", 404);
       }
-      const deletionState = this.#deletionState(inspectedWorktree);
+      const deletionState = (await this.#deletionState(inspectedWorktree));
       const { worktree, blocker } = deletionState;
       if (blocker) {
         throw new WorktreeIntegrationJobError(blocker.code, blocker.reason, 409);
@@ -283,6 +289,7 @@ export class WorktreeIntegrationJobService {
       });
       return deletionResult(worktree, "removed", null, null, removal);
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       const reportedError = !(error instanceof WorktreeIntegrationJobError) && isDeletionBlockerCode(error?.code)
         ? new WorktreeIntegrationJobError(error.code, error.message, 409)
         : error;
@@ -292,7 +299,7 @@ export class WorktreeIntegrationJobService {
   }
 
   async cleanupMergedWorktrees(repositoryId, input = {}) {
-    const repository = this.#requireRepository(repositoryId);
+    const repository = (await this.#requireRepository(repositoryId));
     if (typeof this.removeWorktree !== "function") {
       throw new TypeError("removeWorktree() is required for Worktree cleanup.");
     }
@@ -303,9 +310,8 @@ export class WorktreeIntegrationJobService {
     const confirmedWorktreeIds = new Set(Array.isArray(input.worktreeIds)
       ? input.worktreeIds.map((value) => String(value).trim()).filter(Boolean)
       : []);
-    const candidates = inspection.worktrees
-      .filter((worktree) => !worktree.isMain)
-      .map((worktree) => this.#deletionState(worktree))
+    const candidates = (await asyncMap(inspection.worktrees
+      .filter((worktree) => !worktree.isMain),async (worktree) => (await this.#deletionState(worktree))))
       .sort((left, right) => `${left.worktree.branchName ?? ""}\0${left.worktree.path}`
         .localeCompare(`${right.worktree.branchName ?? ""}\0${right.worktree.path}`));
     for (const deletionState of candidates) {
@@ -327,6 +333,7 @@ export class WorktreeIntegrationJobService {
         });
         removed.push(deletionResult(worktree, "removed", null, null, removal));
       } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
         this.#reportDeletionFailure(repository.id, worktree.worktreeId, error);
         const target = isDeletionBlockerCode(error?.code) ? skipped : failed;
         target.push(deletionResult(
@@ -346,14 +353,14 @@ export class WorktreeIntegrationJobService {
   }
 
   async preflight(repositoryId, options = {}) {
-    const repository = this.#requireRepository(repositoryId);
+    const repository = (await this.#requireRepository(repositoryId));
     this.#assertNoActiveJob(repository.id, options.ignoreJobId, true);
     const built = await this.#buildPlan(repository, options);
     if (options.automaticFollow && !this.authorizeAutomaticFollow({ repositoryId: repository.id,
       details: { plan: built.plan, automaticFollow: options.automaticFollow } })) {
       throw new WorktreeIntegrationJobError("AUTO_FOLLOW_NOT_AUTHORIZED", "Automatic follow is disabled or its binding changed.", 409);
     }
-    let job = this.store.createWorktreeIntegrationJob({
+    let job = (await this.store.createWorktreeIntegrationJob({
       repositoryId: repository.id,
       planFingerprint: built.planFingerprint,
       fingerprintVersion: PLAN_FINGERPRINT_VERSION,
@@ -370,22 +377,22 @@ export class WorktreeIntegrationJobService {
           planFingerprint: built.planFingerprint
         }]
       }
-    });
+    }));
     if (built.noWorkRequired) {
-      job = this.store.updateWorktreeIntegrationJob(job.id, { completedAt: new Date().toISOString() });
+      job = (await this.store.transitionWorktreeIntegrationJob(job, { completedAt: new Date().toISOString() }));
     }
     return presentJob(job);
   }
 
   async #buildPlan(repository, options = {}, inspectionOptions = {}) {
-    if (options.operationType === "integrate") return this.#buildIntegrationGraphPlan(repository, options, inspectionOptions);
+    if (options.operationType === "integrate") return (await this.#buildIntegrationGraphPlan(repository, options, inspectionOptions));
     const branchOperation = normalizeBranchOperation(options);
     if (branchOperation) {
       const plan = await this.#buildBranchOperationPlan(repository, branchOperation, inspectionOptions);
       return { plan, planFingerprint: fingerprint(plan), noWorkRequired: false };
     }
-    const inspection = this.#associate(await this.inspectRepository(repository.id, inspectionOptions));
-    this.store.assertStandaloneWorktreeMutation?.({worktreeIds:inspection.worktrees.map(w=>w.worktreeId)});
+    const inspection = (await this.#associate(await this.inspectRepository(repository.id, inspectionOptions)));
+    (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:inspection.worktrees.map(w=>w.worktreeId)}));
     const ordered = [...inspection.worktrees].sort((left, right) => {
       if (left.isMain !== right.isMain) return left.isMain ? -1 : 1;
       return `${left.branchName ?? ""}\0${left.path}`.localeCompare(`${right.branchName ?? ""}\0${right.path}`);
@@ -422,7 +429,7 @@ export class WorktreeIntegrationJobService {
       items.push({
         ordinal,
         worktreeId: worktree.worktreeId,
-        snapshotBase: snapshotBaseForWorktree(this.store, worktree.worktreeId),
+        snapshotBase: await snapshotBaseForWorktree(this.store, worktree.worktreeId),
         path: worktree.path,
         branchName: worktree.branchName,
         isMain: worktree.isMain,
@@ -471,14 +478,10 @@ export class WorktreeIntegrationJobService {
 
   async #buildIntegrationGraphPlan(repository, options, inspectionOptions) {
     const requested = options.sourceWorktreeIds;
-    const ancestors = requested.length ? this.store.selectAll?.(`WITH RECURSIVE ancestors(id,parent_task_id) AS (
-      SELECT t.id,t.parent_task_id FROM tasks t JOIN task_delivery_worktrees d ON d.task_id=t.id
-      WHERE d.worktree_id IN (${requested.map(() => "?").join(",")})
-      UNION SELECT t.id,t.parent_task_id FROM tasks t JOIN ancestors a ON t.id=a.parent_task_id
-    ) SELECT d.worktree_id FROM ancestors a JOIN task_delivery_worktrees d ON d.task_id=a.id`, requested) ?? [] : [];
-    const inspection = this.#associate(await this.inspectRepository(repository.id, {
+    const ancestors = requested.length ? await this.store.readWorktreeIntegrationAncestors(requested) : [];
+    const inspection = (await this.#associate(await this.inspectRepository(repository.id, {
       ...inspectionOptions, worktreeIds: [...requested, options.targetWorktreeId, ...ancestors.map(row => row.worktree_id)].filter(Boolean)
-    }));
+    })));
     inspection.repositoryId = repository.id;
     if (options.targetWorktreeId !== inspection.mainWorktreeId) throw new WorktreeIntegrationJobError("INVALID_INTEGRATION_TARGET", "Hierarchical integration must target main.", 409);
     const notices=[];
@@ -495,7 +498,7 @@ export class WorktreeIntegrationJobService {
       const protection = shouldCommit ? withProtectedPathsDigest(await this.inspectCommitProtection(tree.path)) : null;
       if (protection?.localSymlinkPaths?.length) risks.push({ code: "GIT_LOCAL_AGENT_SYMLINK_NOT_COMMITTABLE", message: "Local Agent configuration links cannot be committed." });
       blockingRisks.push(...risks.map(risk => ({ worktreeId: tree.worktreeId, ...risk })));
-      items.push({ ordinal: items.length, snapshotNoChanges: tree.hierarchy?.changeState === "no_changes", snapshotBase: snapshotBaseForWorktree(this.store, tree.worktreeId), worktreeId: tree.worktreeId, path: tree.path, branchName: tree.branchName,
+      items.push({ ordinal: items.length, snapshotNoChanges: tree.hierarchy?.changeState === "no_changes", snapshotBase: await snapshotBaseForWorktree(this.store, tree.worktreeId), worktreeId: tree.worktreeId, path: tree.path, branchName: tree.branchName,
         isMain: tree.isMain, actualIsMain: tree.isMain, availability: tree.availability, sourceHeadBefore: tree.headOid,
         statusSummary: tree.statusSummary ?? "", changedFiles: tree.changedFiles ?? [], dirty: tree.dirty === true,
         aheadOfMain: tree.aheadOfMain, behindMain: tree.behindMain, mergedIntoMain: tree.mergedIntoMain,
@@ -515,9 +518,9 @@ export class WorktreeIntegrationJobService {
   }
 
   async #buildBranchOperationPlan(repository, operation, inspectionOptions = {}) {
-    const inspection = this.#associate(await this.inspectRepository(repository.id, {
+    const inspection = (await this.#associate(await this.inspectRepository(repository.id, {
       ...inspectionOptions, worktreeIds: [operation.targetWorktreeId, ...operation.sourceWorktreeIds].filter(Boolean)
-    }));
+    })));
     const byId = new Map(inspection.worktrees.map((worktree) => [worktree.worktreeId, worktree]));
     const selectedIds = operation.type === "converge"
       ? operation.sourceWorktreeIds
@@ -557,7 +560,7 @@ export class WorktreeIntegrationJobService {
       items.push({
         ordinal: isTarget ? 0 : index,
         worktreeId: worktree.worktreeId,
-        snapshotBase: snapshotBaseForWorktree(this.store, worktree.worktreeId),
+        snapshotBase: await snapshotBaseForWorktree(this.store, worktree.worktreeId),
         path: worktree.path,
         branchName: worktree.branchName,
         isMain: isTarget,
@@ -606,28 +609,28 @@ export class WorktreeIntegrationJobService {
   }
 
   async createAcceptedChildDelivery(operation) {
-    const row=this.store.selectOne("SELECT * FROM child_task_delivery_operations WHERE operation_id=?",[operation.operationId]);
+    const row=(await this.store.readApprovedChildDeliveryRow(operation.operationId));
     if(!row || row.state!=="running" || row.phase!=="code") throw new WorktreeIntegrationJobError("CHILD_DELIVERY_APPROVAL_INVALID","No active approved child delivery.",403);
-    const snapshot=JSON.parse(row.snapshot_json), approval=this.store.getTaskCompletionOperation(row.approval_operation_id);
+    const snapshot=JSON.parse(row.snapshot_json), approval=(await this.store.getTaskCompletionOperation(row.approval_operation_id));
     const shadowReview = JSON.parse(row.actor_json).type === "shadow_session" && this.authorizeShadowDelivery?.(operation.operationId) === true;
     if((!shadowReview && (approval?.result!=="succeeded" || approval.taskId!==row.child_task_id || approval.details?.childDelivery?.taskId!==row.child_task_id))
       || !snapshot.git) throw new WorktreeIntegrationJobError("CHILD_DELIVERY_APPROVAL_INVALID","Delivery evidence does not bind this child version.",403);
     const key=`child-delivery:${operation.operationId}:merge:${snapshot.git.headOid}`;
-    const prior=this.store.getWorktreeIntegrationJobByIdempotencyKey(snapshot.git.repositoryId,key);
-    if(prior) return this.get(prior.id);
-    const root=this.store.getTask(snapshot.parentTaskId), binding=this.store.getTaskDeliveryBinding(root.id);
+    const prior=(await this.store.getWorktreeIntegrationJobByIdempotencyKey(snapshot.git.repositoryId,key));
+    if(prior) return (await this.get(prior.id));
+    const root=(await this.store.getTask(snapshot.parentTaskId)), binding=(await this.store.getTaskDeliveryBinding(root.id));
     const options={operationType:"merge",sourceWorktreeIds:[snapshot.git.worktreeId],targetWorktreeId:binding.worktree_id,
       taskScope:{version:1,rootTaskId:root.id,action:"merge_children",expectedHierarchyRevision:root.hierarchy_revision,
         expectedBindingRevision:binding.binding_revision}};
     const candidate=await this.createCandidate(snapshot.git.repositoryId,options);
     const source=candidate.plan.items.find(item=>item.worktreeId===snapshot.git.worktreeId);
     if(source?.sourceHeadBefore!==snapshot.git.headOid || source.dirty) throw new WorktreeIntegrationJobError("CHILD_DELIVERY_VERSION_CHANGED","The accepted source version changed.");
-    return this.startCandidate(snapshot.git.repositoryId,{...options,candidateId:candidate.id,
-      candidateFingerprint:candidate.planFingerprint,idempotencyKey:key});
+    return (await this.startCandidate(snapshot.git.repositoryId,{...options,candidateId:candidate.id,
+      candidateFingerprint:candidate.planFingerprint,idempotencyKey:key}));
   }
 
   async createCandidate(repositoryId, options = {}) {
-    const repository = this.#requireRepository(repositoryId);
+    const repository = (await this.#requireRepository(repositoryId));
     const input = requestObject(options);
     const normalizedOptions = candidateOptions(input);
     const built = await this.#buildPlan(repository, normalizedOptions, {
@@ -638,7 +641,7 @@ export class WorktreeIntegrationJobService {
   }
 
   async startCandidate(repositoryId, input = {}) {
-    const repository = this.#requireRepository(repositoryId);
+    const repository = (await this.#requireRepository(repositoryId));
     input = requestObject(input);
     const idempotencyKey = requiredBoundedText(input.idempotencyKey, "IDEMPOTENCY_KEY_REQUIRED", 512);
     const requestedOptions = candidateOptions(input, { canonicalOnly: true });
@@ -649,19 +652,19 @@ export class WorktreeIntegrationJobService {
       requestedOptions,
       commitProtectionDecisions
     );
-    return this.#serializeCandidateStart(
+    return (await this.#serializeCandidateStart(
       repository.id,
       idempotencyKey,
       startRequestFingerprint,
-      () => this.#startCandidate(
+      async () => (await this.#startCandidate(
         repository,
         input,
         requestedOptions,
         idempotencyKey,
         startRequestFingerprint,
         commitProtectionDecisions
-      )
-    );
+      ))
+    ));
   }
 
   async #startCandidate(
@@ -672,7 +675,7 @@ export class WorktreeIntegrationJobService {
     startRequestFingerprint,
     commitProtectionDecisions
   ) {
-    const existing = this.store.getWorktreeIntegrationJobByIdempotencyKey?.(repository.id, idempotencyKey);
+    const existing = (await this.store.getWorktreeIntegrationJobByIdempotencyKey?.(repository.id, idempotencyKey));
     if (existing) return presentJob(assertIdempotentReplay(existing, startRequestFingerprint));
 
     const candidateId = String(input.candidateId ?? input.id ?? "").trim();
@@ -703,7 +706,7 @@ export class WorktreeIntegrationJobService {
     this.#assertNoActiveJob(repository.id, null, false, built.plan);
     // No await between this check and admission of the queued job. A message
     // claimed before admission must finish; later messages wait behind the job.
-    this.hierarchy.assertIdle(built.plan.reservedWorktreeIds ?? built.plan.items.map(item => item.worktreeId), true);
+    (await this.hierarchy.assertIdle(built.plan.reservedWorktreeIds ?? built.plan.items.map(item => item.worktreeId), true));
 
     const now = new Date(this.now()).toISOString();
     const noWorkRequired = built.noWorkRequired;
@@ -734,9 +737,10 @@ export class WorktreeIntegrationJobService {
     let job;
     try {
       job = this.store.createWorktreeIntegrationJobIdempotently
-        ? this.store.createWorktreeIntegrationJobIdempotently(jobInput)
-        : this.store.createWorktreeIntegrationJob(jobInput);
+        ? (await this.store.createWorktreeIntegrationJobIdempotently(jobInput))
+        : (await this.store.createWorktreeIntegrationJob(jobInput));
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       if (error?.code === "IDEMPOTENCY_KEY_REUSED") {
         throw new WorktreeIntegrationJobError(
           "IDEMPOTENCY_KEY_REUSED",
@@ -771,7 +775,7 @@ export class WorktreeIntegrationJobService {
         return inFlight.promise;
       }
       await inFlight.promise.catch(()=>{});
-      return this.#serializeCandidateStart(repositoryId,idempotencyKey,startRequestFingerprint,operation);
+      return (await this.#serializeCandidateStart(repositoryId,idempotencyKey,startRequestFingerprint,operation));
     }
     const promise = Promise.resolve().then(operation);
     this.repositoryStartOperations.set(repositoryId, {
@@ -855,14 +859,14 @@ export class WorktreeIntegrationJobService {
       targetWorktreeId:old.orchestration.mainWorktreeId} : old.operationType ? {operationType:old.operationType,
       sourceWorktreeIds:old.sourceWorktreeIds,targetWorktreeId:old.targetWorktreeId,
       ...(old.taskScope ? {taskScope:old.taskScope,syncStrategy:old.syncStrategy} : {})} : {};
-    const built=await this.#buildPlan(this.#requireRepository(job.repositoryId),options,{forceFresh:true});
+    const built=await this.#buildPlan((await this.#requireRepository(job.repositoryId)),options,{forceFresh:true});
     if(built.plan.blockingRisks.length) throw new WorktreeIntegrationJobError(built.plan.blockingRisks[0].code,built.plan.blockingRisks[0].message,409);
-    return this.#update(this.#requireJob(job.id),{planFingerprint:built.planFingerprint,
-      details:{...job.details,plan:built.plan},auditEvent:"remaining_plan_refreshed"});
+    return (await this.#update((await this.#requireJob(job.id)),{planFingerprint:built.planFingerprint,
+      details:{...job.details,plan:built.plan},auditEvent:"remaining_plan_refreshed"}));
   }
 
   async confirm(jobId, input = {}) {
-    let job = this.#requireJob(jobId);
+    let job = (await this.#requireJob(jobId));
     if (job.status !== "awaiting_confirmation") {
       throw new WorktreeIntegrationJobError("JOB_NOT_CONFIRMABLE", "This task is not awaiting confirmation.", 409);
     }
@@ -871,8 +875,8 @@ export class WorktreeIntegrationJobService {
       targetWorktreeId:prior.orchestration.mainWorktreeId} : prior.operationType ? {
       operationType:prior.operationType,sourceWorktreeIds:prior.sourceWorktreeIds,targetWorktreeId:prior.targetWorktreeId,
       ...(prior.taskScope ? {taskScope:prior.taskScope,syncStrategy:prior.syncStrategy} : {})} : {};
-    const built=await this.#buildPlan(this.#requireRepository(job.repositoryId),options,{forceFresh:true});
-    job=this.#update(job,{planFingerprint:built.planFingerprint,details:{...job.details,plan:built.plan}});
+    const built=await this.#buildPlan((await this.#requireRepository(job.repositoryId)),options,{forceFresh:true});
+    job=(await this.#update(job,{planFingerprint:built.planFingerprint,details:{...job.details,plan:built.plan}}));
     if ((job.details.plan?.blockingRisks ?? []).length > 0) {
       throw new WorktreeIntegrationJobError(
         "PREFLIGHT_RISKS_UNRESOLVED",
@@ -898,18 +902,19 @@ export class WorktreeIntegrationJobService {
     assertCommitProtectionDecisions(job.details.plan, boundCommitProtectionDecisions);
     await this.#assertIntegrationScopeFresh(job);
     this.#assertNoActiveJob(job.repositoryId, job.id, false, job.details.plan);
-    this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds ?? job.details.plan.items.map(item => item.worktreeId), true);
+    (await this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds ?? job.details.plan.items.map(item => item.worktreeId), true));
     let updated;
     try {
-      updated = this.#update(job, {
+      updated = (await this.#update(job, {
         status: "queued",
         phase: "queued",
         confirmedAt: new Date().toISOString(),
         details: { ...job.details, commitProtectionDecisions: boundCommitProtectionDecisions,
           ...(input.automaticFollow ? { automaticFollow: input.automaticFollow } : {}) },
         auditEvent: "plan_confirmed"
-      });
+      }));
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       if (/worktree_integration_jobs\.repository_id|idx_worktree_integration_jobs_active/i
         .test(error?.message ?? "")) {
         throw new WorktreeIntegrationJobError(
@@ -924,24 +929,23 @@ export class WorktreeIntegrationJobService {
     return presentJob(updated);
   }
 
-  get(jobId) {
-    return presentJob(this.#reconcileConflictResolution(this.#requireJob(jobId)));
+  async get(jobId) {
+    return presentJob((await this.#reconcileConflictResolution((await this.#requireJob(jobId)))));
   }
 
-  reconcileConflictResolutionSession(sessionId) {
+  async reconcileConflictResolutionSession(sessionId) {
     const id = String(sessionId ?? "").trim();
     if (!id) return [];
-    const matchingJobs = this.store.listGitRepositories().flatMap((repository) =>
-      this.store.listWorktreeIntegrationJobs(repository.id)
-    ).filter((job) => (
+    const matchingJobs = (await asyncFlatMap(await this.store.listGitRepositories(),async (repository) =>
+      (await this.store.listWorktreeIntegrationJobs(repository.id)))).filter((job) => (
       ["paused", "queued", "running"].includes(job.status)
         && job.details?.conflictResolution?.sessionId === id
     ));
-    return matchingJobs.map((job) => presentJob(this.#reconcileConflictResolution(job)));
+    return (await asyncMap(matchingJobs,async (job) => presentJob((await this.#reconcileConflictResolution(job)))));
   }
 
   async cancel(jobId, input = {}) {
-    let job = this.#requireJob(jobId);
+    let job = (await this.#requireJob(jobId));
     const replan = input.replan === true || job.details.replanAfterCancel === true;
     // A confirmation can outlive completion. Return the authoritative result
     // without rewriting a completed Job as canceled or touching Git.
@@ -951,10 +955,10 @@ export class WorktreeIntegrationJobService {
     }
     if (["cancellation_requested", "replanning"].includes(job.status)) {
       if (replan && job.details.replanAfterCancel !== true) {
-        job = this.#update(job, {
+        job = (await this.#update(job, {
           details: { ...job.details, replanAfterCancel: true },
           auditEvent: "replan_requested"
-        });
+        }));
       }
       return presentJob(job);
     }
@@ -966,23 +970,23 @@ export class WorktreeIntegrationJobService {
       );
     }
     if (job.status === "running" || this.activeJobs.has(job.id)) {
-      return presentJob(this.#update(job, {
+      return presentJob((await this.#update(job, {
         status: "cancellation_requested",
         phase: "stopping",
         error: null,
         details: { ...job.details, replanAfterCancel: replan },
         auditEvent: "cancellation_requested"
-      }));
+      })));
     }
     return presentJob(await this.#finishCancellation(job, { replan }));
   }
 
   async prepareRollback(jobId) {
-    let job = this.#requireJob(jobId);
+    let job = (await this.#requireJob(jobId));
     const preparingConflict = this.activeConflictResolutions.get(jobId);
     if (preparingConflict) {
       await preparingConflict.catch(() => {});
-      job = this.#requireJob(jobId);
+      job = (await this.#requireJob(jobId));
     }
     if (["completed", "canceled"].includes(job.status)) return { job: presentJob(job), rollback: null };
     if (!this.inspectRollbackTarget || !this.rollbackTarget) throw new WorktreeIntegrationJobError(
@@ -990,14 +994,14 @@ export class WorktreeIntegrationJobService {
     if (job.details.plan.operationType === "sync") return { job: await this.cancel(jobId), rollback: null };
     if (job.phase === "rollback_running") return { job: presentJob(job), rollback: null };
     if (this.activeJobs.has(jobId) || job.status === "running") {
-      if (job.phase !== "rollback_stopping") job = this.#update(job, { status: "cancellation_requested", phase: "rollback_stopping", error: null,
-        auditEvent: "cancellation_requested" });
+      if (job.phase !== "rollback_stopping") job = (await this.#update(job, { status: "cancellation_requested", phase: "rollback_stopping", error: null,
+        auditEvent: "cancellation_requested" }));
       return { job: presentJob(job), rollback: null };
     }
     // Stop scheduling first. No Git reset is performed until this exact review
     // is confirmed. Existing Job status/phase provide the restart boundary.
-    if (job.phase !== "rollback_review") job = this.#update(job, { status: "paused", phase: "rollback_review", error: null,
-      auditEvent: "cancellation_requested" });
+    if (job.phase !== "rollback_review") job = (await this.#update(job, { status: "paused", phase: "rollback_review", error: null,
+      auditEvent: "cancellation_requested" }));
     const targets = [];
     for (const target of integrationRollbackTargets(job)) {
       targets.push(await this.inspectRollbackTarget({ repositoryId: job.repositoryId, target }));
@@ -1006,12 +1010,12 @@ export class WorktreeIntegrationJobService {
     for (const [id, entry] of this.rollbackReviews) if (entry.jobId === jobId) this.rollbackReviews.delete(id);
     if (this.rollbackReviews.size >= MAX_CACHED_CANDIDATES) this.rollbackReviews.delete(this.rollbackReviews.keys().next().value);
     this.rollbackReviews.set(review.id, review);
-    return { job: presentJob(this.#requireJob(jobId)), rollback: { id: review.id, jobId,
+    return { job: presentJob((await this.#requireJob(jobId))), rollback: { id: review.id, jobId,
       targets: targets.map(({ reviewState, ...target }) => target) } };
   }
 
   async confirmRollback(jobId, input = {}) {
-    let job = this.#requireJob(jobId);
+    let job = (await this.#requireJob(jobId));
     if (job.status === "canceled") return presentJob(job);
     const review = this.rollbackReviews.get(input.reviewId);
     if (input.confirmed !== true || !review || review.jobId !== jobId
@@ -1029,38 +1033,39 @@ export class WorktreeIntegrationJobService {
       if ((target.additionalCommits.length || target.published) && input.includeAdditionalCommits !== true) throw new WorktreeIntegrationJobError(
         "ROLLBACK_ADDITIONAL_COMMITS", "The preview lists additional or published commits. Confirm the listed branch-history impact before restoring the baseline.", 409);
     }
-    const admitted = this.#requireJob(jobId);
+    const admitted = (await this.#requireJob(jobId));
     if (this.activeJobs.has(jobId) || admitted.status !== "paused" || admitted.phase !== "rollback_review") throw new WorktreeIntegrationJobError(
       "ROLLBACK_REVIEW_REQUIRED", "The task is already changing. Refresh its current state before confirming rollback.", 409);
     this.activeJobs.add(jobId);
-    job = this.#update(job, { status: "cancellation_requested", phase: "rollback_running", error: null,
-      auditEvent: "cancellation_requested" });
+    job = (await this.#update(job, { status: "cancellation_requested", phase: "rollback_running", error: null,
+      auditEvent: "cancellation_requested" }));
     let activeTarget;
     try {
       for (const target of review.targets) {
         activeTarget = target;
         const result = await this.rollbackTarget({ repositoryId: job.repositoryId, jobId, target,
           discardChanges: input.discardChanges === true, includeAdditionalCommits: input.includeAdditionalCommits === true });
-        job = this.#update(this.#requireJob(jobId), {
-          details: { ...this.#requireJob(jobId).details, cleanupResult: { schemaVersion: 1, status: "completed",
+        job = (await this.#update((await this.#requireJob(jobId)), {
+          details: { ...(await this.#requireJob(jobId)).details, cleanupResult: { schemaVersion: 1, status: "completed",
             at: new Date().toISOString(), targetWorktreeId: target.worktreeId, targetPath: target.path,
             restoredHead: result.mainHead, expectedHead: target.baselineHead, aborted: result.aborted === true } },
           auditEvent: "conflict_merge_cleanup_verified", auditData: { worktreeId: target.worktreeId }
-        });
+        }));
       }
-      return presentJob(this.#update(job, { status: "canceled", phase: "canceled_rolled_back", error: null,
-        currentWorktreeId: null, completedAt: new Date().toISOString(), auditEvent: "execution_canceled" }));
+      return presentJob((await this.#update(job, { status: "canceled", phase: "canceled_rolled_back", error: null,
+        currentWorktreeId: null, completedAt: new Date().toISOString(), auditEvent: "execution_canceled" })));
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       const diagnosticJob = activeTarget ? { ...job, details: { ...job.details,
         plan: { ...job.details.plan, mainPath: activeTarget.path, executionPath: activeTarget.path,
           mainWorktreeId: activeTarget.worktreeId, targetBranchName: activeTarget.branchName } } } : job;
-      return presentJob(this.#update(this.#requireJob(jobId), { status: "paused", phase: "cancellation_cleanup_failed",
-        error: error.message, details: { ...this.#requireJob(jobId).details,
+      return presentJob((await this.#update((await this.#requireJob(jobId)), { status: "paused", phase: "cancellation_cleanup_failed",
+        error: error.message, details: { ...(await this.#requireJob(jobId)).details,
           cleanupResult: { schemaVersion: 1, status: "blocked", at: new Date().toISOString(),
             targetWorktreeId: activeTarget?.worktreeId, targetPath: activeTarget?.path,
             failureCode: error.code ?? "MERGE_CLEANUP_FAILED" },
           failureDiagnostic: integrationFailureDiagnostic(diagnosticJob, error) },
-        auditEvent: "conflict_merge_cleanup_failed", auditData: { code: error.code ?? "MERGE_CLEANUP_FAILED" } }));
+        auditEvent: "conflict_merge_cleanup_failed", auditData: { code: error.code ?? "MERGE_CLEANUP_FAILED" } })));
     } finally {
       this.activeJobs.delete(jobId);
       this.rollbackReviews.delete(review.id);
@@ -1068,21 +1073,21 @@ export class WorktreeIntegrationJobService {
     }
   }
 
-  resumeRollbackReview(jobId) {
-    const job = this.#requireJob(jobId);
+  async resumeRollbackReview(jobId) {
+    const job = (await this.#requireJob(jobId));
     if (job.status !== "paused" || job.phase !== "rollback_review") throw new WorktreeIntegrationJobError(
       "JOB_ACTION_UNAVAILABLE", "Only a rollback review can return to integration. Refresh the task before continuing.", 409);
     const resolving = job.details.conflictResolution?.status === "running";
-    const updated = this.#update(job, { status: resolving ? "paused" : "queued",
-      phase: resolving ? "conflict" : "retry_queued", error: null, auditEvent: "retry_requested" });
+    const updated = (await this.#update(job, { status: resolving ? "paused" : "queued",
+      phase: resolving ? "conflict" : "retry_queued", error: null, auditEvent: "retry_requested" }));
     if (!resolving) this.#schedule(jobId);
-    return presentJob(this.#reconcileConflictResolution(updated));
+    return presentJob((await this.#reconcileConflictResolution(updated)));
   }
 
   async #finishCancellation(job, { replan = false, conflictPreserved = false } = {}) {
-    if (["rollback_stopping", "rollback_running"].includes(job.phase)) return this.#update(job, {
+    if (["rollback_stopping", "rollback_running"].includes(job.phase)) return (await this.#update(job, {
       status: "paused", phase: "rollback_review", error: null, auditEvent: "cancellation_requested"
-    });
+    }));
     const conflictItem = job.details.plan.items.find((candidate) =>
       candidate.worktreeId === job.details.currentWorktreeId);
     const isSync = job.details.plan.operationType === "sync";
@@ -1093,7 +1098,7 @@ export class WorktreeIntegrationJobService {
       try {
         const cleanup = await this.#abortConflictMergeForReplan(job);
         if (cleanup) {
-          job = this.#update(job, {
+          job = (await this.#update(job, {
             details: { ...job.details, cleanupResult: { schemaVersion: 1, status: "completed",
               at: new Date().toISOString(), targetWorktreeId: job.details.plan.mainWorktreeId,
               targetPath: job.details.plan.executionPath ?? job.details.plan.mainPath,
@@ -1101,11 +1106,12 @@ export class WorktreeIntegrationJobService {
               sourceHead: cleanup.sourceHead, expectedHead: cleanup.expectedHead } },
             auditEvent: cleanup.aborted ? "conflict_merge_aborted" : "conflict_merge_cleanup_verified",
             auditData: { worktreeId: job.details.currentWorktreeId }
-          });
+          }));
           conflictPreserved = false;
         }
       } catch (error) {
-        return this.#update(job, {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
+        return (await this.#update(job, {
           status: "paused",
           phase: replan ? "replanning_cleanup_failed" : "cancellation_cleanup_failed",
           error: error.message,
@@ -1116,11 +1122,11 @@ export class WorktreeIntegrationJobService {
             failureDiagnostic: integrationFailureDiagnostic(job, error) },
           auditEvent: "conflict_merge_cleanup_failed",
           auditData: { code: error.code ?? "MERGE_CLEANUP_FAILED" }
-        });
+        }));
       }
     }
     const finalPhase = conflictPreserved ? "canceled_conflict_preserved" : "canceled";
-    let canceled = this.#update(job, {
+    let canceled = (await this.#update(job, {
       status: replan ? "replanning" : "canceled",
       phase: replan ? "replanning" : finalPhase,
       error: conflictPreserved
@@ -1131,28 +1137,29 @@ export class WorktreeIntegrationJobService {
       details: { ...job.details, replanAfterCancel: replan },
       auditEvent: "execution_canceled",
       auditData: conflictPreserved ? { code: "CONFLICT_PRESERVED" } : undefined
-    });
+    }));
     if (!replan) return canceled;
     let replacement;
     try {
       replacement = await this.#replacementPlan(canceled, true);
     } catch (error) {
-      return this.#update(this.#requireJob(canceled.id), {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
+      return (await this.#update((await this.#requireJob(canceled.id)), {
         status: "paused",
         phase: "replanning_failed",
         error: error.message,
         completedAt: null,
         auditEvent: "replacement_preflight_failed",
         auditData: { code: error.code ?? "PREFLIGHT_FAILED" }
-      });
+      }));
     }
-    canceled = this.#update(this.#requireJob(canceled.id), {
+    canceled = (await this.#update((await this.#requireJob(canceled.id)), {
       status: "canceled",
       phase: finalPhase,
       completedAt: new Date().toISOString(),
       auditEvent: "replacement_preflight_ready",
       auditData: { replacementJobId: replacement.id }
-    });
+    }));
     return replacement ?? canceled;
   }
 
@@ -1176,27 +1183,28 @@ export class WorktreeIntegrationJobService {
   async #replacementPlan(canceled, replan) {
     if (!replan) return canceled;
     if (canceled.details.replacementJobId) {
-      return this.store.getWorktreeIntegrationJob(canceled.details.replacementJobId) ?? canceled;
+      return (await this.store.getWorktreeIntegrationJob(canceled.details.replacementJobId)) ?? canceled;
     }
     if (canceled.details.plan.operationType !== "sync") {
       try {
         const cleanup = await this.#abortConflictMergeForReplan(canceled);
-        if (cleanup) canceled = this.#update(canceled, {
+        if (cleanup) canceled = (await this.#update(canceled, {
           details: { ...canceled.details, cleanupResult: { schemaVersion: 1, status: "completed",
             at: new Date().toISOString(), targetWorktreeId: canceled.details.plan.mainWorktreeId,
             targetPath: canceled.details.plan.executionPath ?? canceled.details.plan.mainPath,
             aborted: cleanup.aborted === true, restoredHead: cleanup.mainHead,
             sourceHead: cleanup.sourceHead, expectedHead: cleanup.expectedHead } },
           auditEvent: "replan_cleanup_verified"
-        });
+        }));
       } catch (error) {
-        this.#update(canceled, { error: error.message,
+      if(isWorkspaceOutcomeUnknown(error))throw error;
+        (await this.#update(canceled, { error: error.message,
           details: { ...canceled.details, cleanupResult: { schemaVersion: 1, status: "blocked",
             at: new Date().toISOString(), targetWorktreeId: canceled.details.plan.mainWorktreeId,
             targetPath: canceled.details.plan.executionPath ?? canceled.details.plan.mainPath,
             failureCode: error.code ?? "MERGE_CLEANUP_FAILED" },
             failureDiagnostic: integrationFailureDiagnostic(canceled, error) },
-          auditEvent: "replan_cleanup_failed", auditData: { code: error.code ?? "MERGE_CLEANUP_FAILED" } });
+          auditEvent: "replan_cleanup_failed", auditData: { code: error.code ?? "MERGE_CLEANUP_FAILED" } }));
         throw error;
       }
     }
@@ -1221,22 +1229,23 @@ export class WorktreeIntegrationJobService {
         } : {})
       });
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       if (error.code !== "INTEGRATION_JOB_ACTIVE") throw error;
-      replacement = this.store.listWorktreeIntegrationJobs(canceled.repositoryId)
+      replacement = (await this.store.listWorktreeIntegrationJobs(canceled.repositoryId))
         .find((candidate) => candidate.id !== canceled.id
           && ["awaiting_confirmation", "queued", "running", "paused"].includes(candidate.status));
       if (!replacement) throw error;
     }
-    this.#update(canceled, {
+    (await this.#update(canceled, {
       details: { ...canceled.details, replacementJobId: replacement.id },
       auditEvent: "replacement_preflight_created",
       auditData: { replacementJobId: replacement.id }
-    });
+    }));
     return replacement;
   }
 
-  retry(jobId) {
-    const job = this.#reconcileConflictResolution(this.#requireJob(jobId));
+  async retry(jobId) {
+    const job = (await this.#reconcileConflictResolution((await this.#requireJob(jobId))));
     if (job.phase.startsWith("rollback_")) throw new WorktreeIntegrationJobError(
       "JOB_ACTION_UNAVAILABLE", "Review the rollback or explicitly return to integration before retrying.", 409);
     if (job.status !== "paused") {
@@ -1256,17 +1265,17 @@ export class WorktreeIntegrationJobService {
         409
       );
     }
-    const updated = this.#update(job, {
+    const updated = (await this.#update(job, {
       status: "queued", phase: "retry_queued", error: null,
       details: { ...job.details, stagedTreeBlocker: null, automaticFollow: null, resumeRequiresReplan: false },
       auditEvent: "retry_requested"
-    });
+    }));
     this.#schedule(updated.id);
     return presentJob(updated);
   }
 
   async prepareCommitPolicyResolution(jobId) {
-    const job = this.#requireJob(jobId);
+    const job = (await this.#requireJob(jobId));
     if (job.details.commitPolicyBlocker) return presentJob(job);
     if (job.status !== "paused") {
       throw new WorktreeIntegrationJobError(
@@ -1314,8 +1323,8 @@ export class WorktreeIntegrationJobService {
   }
 
   async resolveCommitPolicy(jobId, input = {}) {
-    let job = this.#requireJob(jobId);
-    if (job.details.plan.orchestration) this.integrationGraph.assertFresh(job.details.plan.orchestration);
+    let job = (await this.#requireJob(jobId));
+    if (job.details.plan.orchestration) await this.integrationGraph.assertFresh(job.details.plan.orchestration);
     const blocker = job.details.commitPolicyBlocker;
     if (job.status !== "paused" || job.phase !== "awaiting_commit_policy_resolution" || !blocker) {
       throw new WorktreeIntegrationJobError(
@@ -1370,7 +1379,7 @@ export class WorktreeIntegrationJobService {
       else if (action === "delete") result = await this.deleteCommitPolicyFile(common);
       else if (action === "artifact") result = await this.convertCommitPolicyFileToArtifact(common);
       else result = await this.allowCommitPolicyFileTracking(common);
-      const current = this.#requireJob(job.id);
+      const current = (await this.#requireJob(job.id));
       const currentBlocker = current.details.commitPolicyBlocker;
       if (!currentBlocker || currentBlocker.id !== blocker.id || currentBlocker.version !== blocker.version) {
         throw new WorktreeIntegrationJobError(
@@ -1384,11 +1393,11 @@ export class WorktreeIntegrationJobService {
         appliedAction: action,
         ...(result?.artifactId ? { artifactId: result.artifactId } : {})
       } : candidate);
-      job = this.#update(current, {
+      job = (await this.#update(current, {
         details: { ...current.details, commitPolicyBlocker: { ...currentBlocker, files } },
         auditEvent: "commit_policy_file_resolved",
         auditData: { blockerId: blocker.id, path: file.path, action, artifactId: result?.artifactId ?? null }
-      });
+      }));
     }
     let refreshed = await this.#refreshWorktreeItem(job, blocker.worktreeId);
     if (job.details.plan.orchestration && blocker.resumeStage === "merge_source"
@@ -1401,33 +1410,33 @@ export class WorktreeIntegrationJobService {
         commitProtection: withProtectedPathsDigest(await this.inspectCommitProtection(item.path)) };
       const plan = { ...refreshed.job.details.plan, items: refreshed.job.details.plan.items.map(entry => entry.worktreeId === item.worktreeId ? changed : entry),
         writeWorktreeIds: [...new Set([...refreshed.job.details.plan.writeWorktreeIds, item.worktreeId])] };
-      const updated = this.#update(refreshed.job, { details: { ...refreshed.job.details, plan, graphPolicyRecommit: { worktreeId: item.worktreeId } } });
+      const updated = (await this.#update(refreshed.job, { details: { ...refreshed.job.details, plan, graphPolicyRecommit: { worktreeId: item.worktreeId } } }));
       refreshed = { job: updated, item: changed };
     }
     const resumePatch = blocker.resumeStage === "merge_source"
       ? { mergeStatus: "pending", error: null }
       : { commitStatus: "pending", error: null };
-    job = this.#item(refreshed.job, blocker.worktreeId, resumePatch,
+    job = (await this.#item(refreshed.job, blocker.worktreeId, resumePatch,
       "commit_policy_resolved", "commit_policy_decisions_applied", {
       auditData: {
         blockerId: blocker.id,
         resumeStage: blocker.resumeStage ?? "worktree_commit",
         decisions: blocker.files.map((file) => ({ path: file.path, action: decisions.get(file.path) }))
       }
-    });
+    }));
     const { commitPolicyBlocker: _resolved, ...details } = job.details;
-    job = this.#update(job, {
+    job = (await this.#update(job, {
       status: "queued",
       phase: "commit_policy_resume_queued",
       error: null,
       details
-    });
+    }));
     this.#schedule(job.id);
     return presentJob(job);
   }
 
   async resolveCommitPolicyResidue(jobId, input = {}) {
-    let job = this.#requireJob(jobId);
+    let job = (await this.#requireJob(jobId));
     const residue = legacyCommitPolicyResidue(job);
     if (job.status !== "paused" || !residue) {
       throw new WorktreeIntegrationJobError(
@@ -1519,7 +1528,7 @@ export class WorktreeIntegrationJobService {
       mergeMainHead: committed.headOid,
       error: null
     } : item);
-    job = this.#update(job, {
+    job = (await this.#update(job, {
       status: "queued",
       phase: "commit_policy_residue_resolved",
       error: null,
@@ -1534,14 +1543,14 @@ export class WorktreeIntegrationJobService {
       },
       auditEvent: "commit_policy_residue_resolved",
       auditData: { worktreeId: residue.worktreeId, commitHead: committed.headOid, decisions: auditDecisions }
-    });
+    }));
     this.#schedule(job.id);
     return presentJob(job);
   }
 
   async resolveConflictWithAgent(jobId) {
     const key = String(jobId);
-    const observed = this.#requireJob(key);
+    const observed = (await this.#requireJob(key));
     if (observed.phase.startsWith("rollback_") || ["completed", "canceled"].includes(observed.status)) return presentJob(observed);
     const active = this.activeConflictResolutions.get(key);
     if (active) return active;
@@ -1560,7 +1569,7 @@ export class WorktreeIntegrationJobService {
     let failureStage = "conflict_preflight";
     let retryCount = 0;
     try {
-      let job = this.#requireJob(key);
+      let job = (await this.#requireJob(key));
       const item = job.details.plan.items.find((candidate) => candidate.worktreeId === job.details.currentWorktreeId);
       if (job.status !== "paused"
         || !["conflict", "conflict_resolution_preparing"].includes(job.phase)
@@ -1573,7 +1582,7 @@ export class WorktreeIntegrationJobService {
       }
       const previousAutomation = job.details.conflictAutomation;
       if (previousAutomation?.status !== "running") {
-        job = this.#update(job, {
+        job = (await this.#update(job, {
           details: {
             ...job.details,
             conflictAutomation: {
@@ -1593,26 +1602,26 @@ export class WorktreeIntegrationJobService {
             ? "conflict_automation_retried"
             : "conflict_automation_started",
           auditData: { worktreeId: item.worktreeId }
-        });
+        }));
       }
       const sourceHead = item.commitHead ?? item.sourceHeadBefore;
       const expectedMainHead = expectedMainHeadBefore(job.details.plan, item.worktreeId);
       const conflictKey = conflictResolutionKey(job, item, sourceHead, expectedMainHead);
       let resolution = job.details.conflictResolution;
       if (resolution && !conflictResolutionMatches(job, resolution, item, conflictKey)) {
-        job = this.#update(job, {
+        job = (await this.#update(job, {
           details: withoutConflictResolution(job.details),
           auditEvent: "stale_conflict_resolution_cleared",
           auditData: { worktreeId: item.worktreeId }
-        });
+        }));
         resolution = null;
       }
       if (resolution?.status === "failed") {
-        job = this.#update(job, {
+        job = (await this.#update(job, {
           details: withoutConflictResolution(job.details),
           auditEvent: "failed_conflict_resolution_cleared",
           auditData: { worktreeId: item.worktreeId }
-        });
+        }));
         resolution = null;
       }
       if (resolution?.sessionId) return presentJob(job);
@@ -1623,10 +1632,10 @@ export class WorktreeIntegrationJobService {
         failureStage = "session_creation";
         const sessionWorkspace = resolution?.workspace ?? await this.allocateConflictSessionWorkspace(presentJob(job));
         if (!job.details.audit.some(entry => entry.event === "conflict_workspace_created")) {
-          job = this.#update(job, { auditEvent: "conflict_workspace_created", auditData: {
+          job = (await this.#update(job, { auditEvent: "conflict_workspace_created", auditData: {
             worktreeId: sessionWorkspace.worktreeId, branchName: sessionWorkspace.branchName,
             worktreePath: sessionWorkspace.path
-          } });
+          } }));
         }
         let created;
         for (let attempt = 0; attempt < this.maxConflictFallbackAttempts; attempt += 1) {
@@ -1636,15 +1645,16 @@ export class WorktreeIntegrationJobService {
             });
             break;
           } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
             if (!isRecoverableConflictFallbackError(error)) throw error;
             if (attempt + 1 === this.maxConflictFallbackAttempts) {
               throw conflictFallbackFailure(error, failureStage, attempt + 1);
             }
-            job = this.#update(job, { auditEvent: "conflict_fallback_retry",
-              auditData: { failureStage, retryCount: attempt + 1, code: error.code } });
+            job = (await this.#update(job, { auditEvent: "conflict_fallback_retry",
+              auditData: { failureStage, retryCount: attempt + 1, code: error.code } }));
           }
         }
-        job = this.#update(job, {
+        job = (await this.#update(job, {
           details: {
             ...job.details,
             conflictAutomation: {
@@ -1656,7 +1666,7 @@ export class WorktreeIntegrationJobService {
           },
           auditEvent: "conflict_session_ready",
           auditData: { sessionId: created.sessionId, worktreeId: sessionWorkspace.worktreeId }
-        });
+        }));
       }
       let workspace = resolution?.workspace ?? null;
       if (!workspace) {
@@ -1677,48 +1687,49 @@ export class WorktreeIntegrationJobService {
             });
             break;
           } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
             if (!isRecoverableConflictFallbackError(error)) throw error;
             if (attempt + 1 >= this.maxConflictFallbackAttempts) {
               throw conflictFallbackFailure(error, failureStage, attempt + 1);
             }
-            job = this.#update(job, {
+            job = (await this.#update(job, {
               auditEvent: "conflict_fallback_retry",
               auditData: {
                 failureStage,
                 retryCount: attempt + 1,
                 code: error.code ?? "CONFLICT_WORKSPACE_PREPARE_FAILED"
               }
-            });
+            }));
           }
         }
         if (preparation.alreadyResolved) {
-          job = this.#item(job, item.worktreeId, {
+          job = (await this.#item(job, item.worktreeId, {
             mergeStatus: "recovered",
             mergeMainHead: preparation.mainHead,
             conflictFiles: [],
             error: null
-          }, "conflict_resolution_ready", "merge_recovered_externally");
-          const resumed = this.#update(job, {
+          }, "conflict_resolution_ready", "merge_recovered_externally"));
+          const resumed = (await this.#update(job, {
             status: "queued",
             phase: "retry_queued",
             error: null,
             auditEvent: "external_conflict_resolution_detected"
-          });
+          }));
           this.#schedule(resumed.id);
           return presentJob(resumed);
         }
         if (preparation.readyForRetry) {
-          const resumed = this.#update(job, {
+          const resumed = (await this.#update(job, {
             status: "queued",
             phase: "retry_queued",
             error: null,
             auditEvent: "resolved_merge_ready_for_retry"
-          });
+          }));
           this.#schedule(resumed.id);
           return presentJob(resumed);
         }
         workspace = preparation;
-        job = this.#update(job, {
+        job = (await this.#update(job, {
           phase: "conflict_resolution_preparing",
           details: {
             ...job.details,
@@ -1736,7 +1747,7 @@ export class WorktreeIntegrationJobService {
             worktreePath: workspace.path,
             retryCount: retryCount + Number(workspace.retryCount ?? 0)
           }
-        });
+        }));
       }
 
       failureStage = "session_creation";
@@ -1753,11 +1764,12 @@ export class WorktreeIntegrationJobService {
           });
           break;
         } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
           if (!isRecoverableConflictFallbackError(error)) throw error;
           if (attempt + 1 >= this.maxConflictFallbackAttempts) {
             throw conflictFallbackFailure(error, failureStage, attempt + 1);
           }
-          job = this.#update(job, {
+          job = (await this.#update(job, {
             auditEvent: "conflict_fallback_retry",
             auditData: {
               failureStage,
@@ -1766,10 +1778,10 @@ export class WorktreeIntegrationJobService {
               branchName: workspace.branchName,
               worktreePath: workspace.path
             }
-          });
+          }));
         }
       }
-      return presentJob(this.#update(job, {
+      return presentJob((await this.#update(job, {
         status: "paused",
         phase: "conflict_resolution_running",
         error: null,
@@ -1809,13 +1821,14 @@ export class WorktreeIntegrationJobService {
           failureStage: null,
           reusedPlanSession: created.reused === true
         }
-      }));
+      })));
     } catch (error) {
-      const job = this.store.getWorktreeIntegrationJob(key);
+      if(isWorkspaceOutcomeUnknown(error))throw error;
+      const job = (await this.store.getWorktreeIntegrationJob(key));
       if (job) {
         const item = job.details.plan.items.find((candidate) => candidate.worktreeId === job.details.currentWorktreeId);
         const existingResolution = job.details.conflictResolution;
-        const blocked = this.#update(job, {
+        const blocked = (await this.#update(job, {
           status: "paused",
           phase: "conflict",
           error: error.message,
@@ -1835,13 +1848,14 @@ export class WorktreeIntegrationJobService {
             branchName: item?.branchName ?? null,
             worktreePath: item?.path ?? null
           }
-        });
+        }));
         if (failureStage === "workspace_creation" && blocked.details.conflictAutomation?.sessionId) {
           try {
             await this.notifyConflictPreparationFailure?.(presentJob(blocked), item, error);
           } catch (deliveryError) {
-            this.#update(blocked, { auditEvent: "conflict_diagnostic_delivery_failed",
-              auditData: { code: deliveryError.code ?? "DELIVERY_FAILED" } });
+      if(isWorkspaceOutcomeUnknown(deliveryError))throw deliveryError;
+            (await this.#update(blocked, { auditEvent: "conflict_diagnostic_delivery_failed",
+              auditData: { code: deliveryError.code ?? "DELIVERY_FAILED" } }));
           }
         }
       }
@@ -1850,13 +1864,13 @@ export class WorktreeIntegrationJobService {
   }
 
   async recover() {
-    const jobs = this.store.listRecoverableWorktreeIntegrationJobs();
+    const jobs = (await this.store.listRecoverableWorktreeIntegrationJobs());
     const alreadyRecovering = new Set(jobs.map(job => job.id));
     // Legacy failed/paused jobs are intentionally not replayable, but their
     // reservations still need reconciliation or they keep messages stuck
     // across every backend restart.
-    for (const repository of this.store.listGitRepositories?.() ?? []) {
-      for (const job of this.store.listWorktreeIntegrationJobs(repository.id)) {
+    for (const repository of (await this.store.listGitRepositories?.()) ?? []) {
+      for (const job of (await this.store.listWorktreeIntegrationJobs(repository.id))) {
         if (alreadyRecovering.has(job.id)) continue;
         if (job.status === "paused" && ["awaiting_integration_acceptance", "recovery_required"].includes(job.phase)
           && job.details.plan.orchestration) {
@@ -1865,66 +1879,70 @@ export class WorktreeIntegrationJobService {
           jobs.push(job); alreadyRecovering.add(job.id); continue;
         }
         if (!(job.status === "paused" || job.status === "canceled" && job.phase === "canceled_conflict_preserved")) continue;
-        this.#update(job, { status: job.status, auditEvent: "dispatch_recovery_started" });
+        (await this.#update(job, { status: job.status, auditEvent: "dispatch_recovery_started" }));
         await this.reconcileDispatchSafety(job.id);
       }
     }
     for (const job of jobs) {
+      if(job.details?.operationOutcome==='unknown'||await this.store.readUncertainWorktreeIntegrationEffect(job.repositoryId)){
+        await this.store.holdWorktreeIntegrationOutcome(job.id);continue;
+      }
       if (["cancellation_requested", "replanning"].includes(job.status)) {
         await this.#finishCancellation(job, { replan: job.details.replanAfterCancel === true });
         continue;
       }
       if (job.status === "paused" && job.details.conflictAutomation?.status === "running") {
-        const reconciled = this.#reconcileConflictResolution(job);
+        const reconciled = (await this.#reconcileConflictResolution(job));
         if (reconciled.status === "paused"
           && ["conflict", "conflict_resolution_preparing"].includes(reconciled.phase)) {
-          this.#scheduleAutomaticConflictResolution(reconciled.id);
+          (await this.#scheduleAutomaticConflictResolution(reconciled.id));
         }
         continue;
       }
       if (job.status === "paused" && job.details.commitPolicyBlocker) {
         continue;
       }
-      this.#update(job, { status: "queued", phase: "recovery_queued", auditEvent: "backend_recovered" });
+      (await this.#update(job, { status: "queued", phase: "recovery_queued", auditEvent: "backend_recovered" }));
       this.#schedule(job.id);
     }
     return jobs.length;
   }
 
   #schedule(jobId) {
-    setImmediate(() => this.#run(jobId).catch((error) => {
-      const job = this.store.getWorktreeIntegrationJob(jobId);
+    setImmediate(() => this.#run(jobId).catch(async (error) => {
+      if(isWorkspaceOutcomeUnknown(error)){try{await this.store.holdWorktreeIntegrationOutcome(jobId);}catch{}return;}
+      const job = (await this.store.getWorktreeIntegrationJob(jobId));
       if (job && !["paused", "completed", "canceled", "cancellation_requested"].includes(job.status)) {
-        this.#pause(job, error);
+        (await this.#pause(job, error));
       }
     }));
   }
 
   async #run(jobId) {
     if (this.activeJobs.has(jobId)) return;
-    const admitted=this.#requireJob(jobId),scope=this.#writeScope(admitted);
+    const admitted=(await this.#requireJob(jobId)),scope=this.#writeScope(admitted);
     const delivery = admitted.idempotencyKey?.startsWith("child-delivery:") && ["queued","running"].includes(admitted.status);
-    const collision=this.store.listWorktreeIntegrationJobs(admitted.repositoryId).find(other=>{
+    const collision=(await this.store.listWorktreeIntegrationJobs(admitted.repositoryId)).find(other=>{
       if (other.id === jobId) return false;
       if (delivery && scope.has(unresolvedMergeTarget(other))) return true;
       return (this.activeJobs.has(other.id) || other.status === "paused" && other.details?.conflictResolution?.status === "running")
         && [...this.#writeScope(other)].some(id=>scope.has(id));
     });
-    if(collision) return; // The predecessor's finally block schedules the queue.
+    if(collision || this.activeJobs.has(jobId)) return; // The predecessor's finally block schedules the queue.
     this.activeJobs.add(jobId);
     try {
-      let job = this.#requireJob(jobId);
+      let job = (await this.#requireJob(jobId));
       if (job.status === "cancellation_requested") {
         await this.#finishCancellation(job, { replan: job.details.replanAfterCancel === true });
         return;
       }
       if (!['queued', 'running'].includes(job.status)) return;
       await this.#assertReleasedWorktreesUnchanged(job);
-      job = this.#requireJob(jobId);
+      job = (await this.#requireJob(jobId));
       if (await this.#stopIfRequested(jobId)) return;
       if (!['queued', 'running'].includes(job.status)) return;
       if (job.details.plan.orchestration) {
-        this.integrationGraph.assertFresh(job.details.plan.orchestration);
+        await this.integrationGraph.assertFresh(job.details.plan.orchestration);
         if (job.details.graphExecution?.phase !== "committing") {
           const next = await this.#prepareGraphStep(job);
           if (!next) return;
@@ -1933,8 +1951,8 @@ export class WorktreeIntegrationJobService {
       }
       await this.#assertIntegrationScopeFresh(job);
       if (await this.#stopIfRequested(jobId)) return;
-      job = this.#requireJob(jobId);
-      job = this.#update(job, { status: "running", phase: "validating", auditEvent: "execution_started" });
+      job = (await this.#requireJob(jobId));
+      job = (await this.#update(job, { status: "running", phase: "validating", auditEvent: "execution_started" }));
       await this.#assertAutomaticFollowSafe(job);
       let items = job.details.plan.items;
       const completedAny = items.some((item) => ["completed", "recovered"].includes(item.commitStatus)
@@ -1958,23 +1976,23 @@ export class WorktreeIntegrationJobService {
       }
 
       if (job.details.executionValidationCompleted !== true) {
-        job = this.#update(job, {
+        job = (await this.#update(job, {
           details: { ...job.details, executionValidationCompleted: true },
           auditEvent: "execution_validation_completed"
-        });
+        }));
         items = job.details.plan.items;
       }
       if (job.details.plan.orchestration && !job.details.graphExecution) {
-        job = this.#update(job, { details: { ...job.details, graphExecution: { phase: "committing", index: 0,
+        job = (await this.#update(job, { details: { ...job.details, graphExecution: { phase: "committing", index: 0,
           steps: job.details.plan.orchestration.steps.map(step => ({ ...step, status: "pending" })),
-          reviewedItems: job.details.plan.items, expectedHeads: Object.fromEntries(job.details.plan.items.map(item => [item.worktreeId, item.sourceHeadBefore])) } }, auditEvent: "integration_graph_initialized" });
+          reviewedItems: job.details.plan.items, expectedHeads: Object.fromEntries(job.details.plan.items.map(item => [item.worktreeId, item.sourceHeadBefore])) } }, auditEvent: "integration_graph_initialized" }));
       }
 
       for (const item of items) {
         if (item.commitStatus === "not_needed" || ["completed", "recovered"].includes(item.commitStatus)) continue;
         if (await this.#stopIfRequested(jobId)) return;
         await this.#assertWorktreeIdle(job.repositoryId, item.worktreeId);
-        job = this.#item(job, item.worktreeId, { commitStatus: "running", error: null }, "committing", "commit_started");
+        job = (await this.#item(job, item.worktreeId, { commitStatus: "running", error: null }, "committing", "commit_started"));
         let result;
         let commitInputItem = item;
         for (let attempt = 0; attempt < this.maxConflictFallbackAttempts; attempt += 1) {
@@ -1991,6 +2009,7 @@ export class WorktreeIntegrationJobService {
             });
             break;
           } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
             if (error?.code === "GIT_ARTIFACT_POLICY_REJECTED") {
               await this.#pauseForCommitPolicy(job, commitInputItem, error);
               return;
@@ -2004,7 +2023,7 @@ export class WorktreeIntegrationJobService {
             const refreshed = await this.#refreshWorktreeItem(job, item.worktreeId);
             job = refreshed.job;
             commitInputItem = refreshed.item;
-            job = this.#update(job, {
+            job = (await this.#update(job, {
               auditEvent: "integration_stage_retry",
               auditData: {
                 failureStage: "worktree_commit",
@@ -2013,14 +2032,14 @@ export class WorktreeIntegrationJobService {
                 branchName: commitInputItem.branchName,
                 worktreePath: commitInputItem.path
               }
-            });
+            }));
           }
         }
-        job = this.#item(job, item.worktreeId, {
+        job = (await this.#item(job, item.worktreeId, {
           commitStatus: result.recovered ? "recovered" : (result.committed ? "completed" : "not_needed"),
           commitHead: result.headOid,
           error: null
-        }, "committing", "commit_completed");
+        }, "committing", "commit_completed"));
         items = job.details.plan.items;
         if (await this.#stopIfRequested(jobId)) return;
       }
@@ -2030,28 +2049,28 @@ export class WorktreeIntegrationJobService {
         const source = job.details.plan.items.find(item => item.worktreeId === job.details.graphPolicyRecommit.worktreeId);
         const index = state.index;
         const { graphPolicyRecommit: _done, ...details } = job.details;
-        this.#update(job, { status: "queued", phase: "step_queued", currentWorktreeId: null,
+        (await this.#update(job, { status: "queued", phase: "step_queued", currentWorktreeId: null,
           details: { ...details, graphExecution: { ...state, index, activeStepId: null,
             expectedHeads: { ...state.expectedHeads, [source.worktreeId]: source.commitHead ?? source.sourceHeadBefore },
             reviewedItems:state.reviewedItems.map(item=>item.worktreeId===source.worktreeId ? source : item),
-            steps: state.steps.map((step, at) => at === index ? {...step,status:"pending"} : step) } }, auditEvent: "integration_policy_requires_new_acceptance" });
+            steps: state.steps.map((step, at) => at === index ? {...step,status:"pending"} : step) } }, auditEvent: "integration_policy_requires_new_acceptance" }));
         this.#schedule(jobId);
         return;
       }
 
       if (job.details.graphExecution?.phase === "committing") {
         const state = job.details.graphExecution;
-        this.#update(job, { status: "queued", phase: "step_queued", currentWorktreeId: null,
+        (await this.#update(job, { status: "queued", phase: "step_queued", currentWorktreeId: null,
           details: { ...job.details, graphExecution: { ...state, phase: "steps", reviewedItems: job.details.plan.items,
             expectedHeads: Object.fromEntries(job.details.plan.items.map(item => [item.worktreeId, item.commitHead ?? item.sourceHeadBefore])) } },
-          auditEvent: "integration_graph_commits_completed" });
+          auditEvent: "integration_graph_commits_completed" }));
         this.#schedule(jobId);
         return;
       }
 
       if (job.details.plan.operationType === "sync") {
         if (!await this.#runSync(jobId)) return;
-        job = this.#requireJob(jobId);
+        job = (await this.#requireJob(jobId));
         items = job.details.plan.items;
       }
 
@@ -2067,7 +2086,7 @@ export class WorktreeIntegrationJobService {
             baseHead: job.details.plan.mainHeadBefore,
             jobId
           });
-          job = this.#update(job, {
+          job = (await this.#update(job, {
             phase: "preparing_convergence",
             details: {
               ...job.details,
@@ -2075,7 +2094,7 @@ export class WorktreeIntegrationJobService {
               plan: { ...job.details.plan, executionPath: workspace.path }
             },
             auditEvent: "convergence_workspace_prepared"
-          });
+          }));
         }
       }
 
@@ -2114,12 +2133,13 @@ export class WorktreeIntegrationJobService {
               expectedMainHead: expectedResolutionMainHead
             });
           } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
             if (!isConflictResolutionRejection(error)) throw error;
-            this.#rejectConflictResolution(job, item, resolution, error);
+            (await this.#rejectConflictResolution(job, item, resolution, error));
             return;
           }
           sourceHead = verified.resolvedHead;
-          job = this.#item(job, item.worktreeId, {
+          job = (await this.#item(job, item.worktreeId, {
             resolutionHead: verified.resolvedHead,
             conflictFiles: [],
             error: null
@@ -2131,18 +2151,18 @@ export class WorktreeIntegrationJobService {
               retryCount: resolution.retryCount ?? 0,
               failureStage: "completed"
             }
-          });
+          }));
         }
         await this.#assertWorktreeIdle(job.repositoryId, item.worktreeId);
         const allowRecordedMergeRecovery = ["running", "conflict", "failed"].includes(item.mergeStatus);
-        job = this.#item(
+        job = (await this.#item(
           job,
           item.worktreeId,
           { mergeStatus: "running", error: null },
           "merging",
           "merge_started",
           { clearConflictResolution: true }
-        );
+        ));
         try {
           let result;
           for (let attempt = 0; attempt < this.maxConflictFallbackAttempts; attempt += 1) {
@@ -2165,6 +2185,7 @@ export class WorktreeIntegrationJobService {
               });
               break;
             } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
               if (error.code === "MERGE_CONFLICT") throw error;
               if (error.code === "GIT_ARTIFACT_POLICY_REJECTED") {
                 await this.#pauseForCommitPolicy(job, item, error, {
@@ -2184,7 +2205,7 @@ export class WorktreeIntegrationJobService {
               if (main?.availability === "available" && main.dirty !== true && !main.operationState) {
                 expectedMainHead = main.headOid;
               }
-              job = this.#update(job, {
+              job = (await this.#update(job, {
                 auditEvent: "integration_stage_retry",
                 auditData: {
                   failureStage: "merge_source",
@@ -2193,11 +2214,11 @@ export class WorktreeIntegrationJobService {
                   branchName: item.branchName,
                   worktreePath: item.path
                 }
-              });
+              }));
             }
           }
           expectedMainHead = result.mainHead;
-          job = this.#item(job, item.worktreeId, {
+          job = (await this.#item(job, item.worktreeId, {
             mergeStatus: result.alreadyMerged ? "already_integrated" : (result.recovered ? "recovered" : "completed"),
             mergeMainHead: result.mainHead,
             snapshotReceipt: result.snapshotReceipt ?? (item.snapshotBase && item.resolutionHead ? {
@@ -2206,14 +2227,15 @@ export class WorktreeIntegrationJobService {
             } : null),
             conflictFiles: [],
             error: null
-          }, "merging", "merge_completed");
+          }, "merging", "merge_completed"));
         } catch (error) {
-          job = this.#item(job, item.worktreeId, {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
+          job = (await this.#item(job, item.worktreeId, {
             mergeStatus: error.code === "MERGE_CONFLICT" ? "conflict" : "failed",
             conflictFiles: error.conflictFiles ?? [],
             error: error.message
-          }, "paused", "merge_paused");
-          const latest = this.#requireJob(jobId);
+          }, "paused", "merge_paused"));
+          const latest = (await this.#requireJob(jobId));
           if (latest.status === "cancellation_requested") {
             await this.#finishCancellation(latest, {
               replan: latest.details.replanAfterCancel === true,
@@ -2221,10 +2243,10 @@ export class WorktreeIntegrationJobService {
             });
             return;
           }
-          const paused = this.#pause(job, error);
+          const paused = (await this.#pause(job, error));
           if (error.code === "MERGE_CONFLICT"
             && paused.details.conflictAutomation?.status === "running") {
-            this.#scheduleAutomaticConflictResolution(paused.id);
+            (await this.#scheduleAutomaticConflictResolution(paused.id));
           }
           return;
         }
@@ -2240,7 +2262,7 @@ export class WorktreeIntegrationJobService {
         for (let item of items) {
           if (item.convergenceStatus === "completed") continue;
           if (await this.#stopIfRequested(jobId)) return;
-          job = this.#item(job, item.worktreeId, { convergenceStatus: "running", error: null }, "fast_forwarding", "convergence_started");
+          job = (await this.#item(job, item.worktreeId, { convergenceStatus: "running", error: null }, "fast_forwarding", "convergence_started"));
           try {
             await this.fastForwardSource({
               path: item.path,
@@ -2248,17 +2270,18 @@ export class WorktreeIntegrationJobService {
               expectedSourceHead: item.commitHead ?? item.sourceHeadBefore,
               jobId
             });
-            job = this.#item(job, item.worktreeId, {
+            job = (await this.#item(job, item.worktreeId, {
               convergenceStatus: "completed",
               mergeMainHead: resultHead,
               error: null
-            }, "fast_forwarding", "convergence_completed");
+            }, "fast_forwarding", "convergence_completed"));
           } catch (error) {
-            job = this.#item(job, item.worktreeId, {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
+            job = (await this.#item(job, item.worktreeId, {
               convergenceStatus: "failed",
               error: error.message
-            }, "partial_completed", "convergence_partial");
-            this.#pause(job, error);
+            }, "partial_completed", "convergence_partial"));
+            (await this.#pause(job, error));
             return;
           }
         }
@@ -2270,19 +2293,19 @@ export class WorktreeIntegrationJobService {
             expectedHead: resultHead,
             jobId
           });
-          job = this.#update(job, {
+          job = (await this.#update(job, {
             details: { ...job.details, convergenceWorkspace: null },
             auditEvent: "convergence_workspace_cleaned"
-          });
+          }));
         }
       }
       if (job.details.graphExecution) {
         const state = job.details.graphExecution;
         const steps = state.steps.map((step, index) => index === state.index ? { ...step, status: "completed", completedAt: new Date().toISOString(), resultHead: expectedMainHead, items: job.details.plan.items } : step);
         const expectedHeads = { ...state.expectedHeads, [job.details.plan.mainWorktreeId]: expectedMainHead };
-        job = this.#update(job, { status: "queued", phase: "step_queued", currentWorktreeId: null,
+        job = (await this.#update(job, { status: "queued", phase: "step_queued", currentWorktreeId: null,
           details: { ...job.details, graphExecution: { ...state, index: state.index + 1, steps, expectedHeads, activeStepId: null } },
-          auditEvent: "integration_graph_step_completed", auditData: { stepId: steps[state.index].id } });
+          auditEvent: "integration_graph_step_completed", auditData: { stepId: steps[state.index].id } }));
         this.#schedule(jobId);
         return;
       }
@@ -2309,16 +2332,17 @@ export class WorktreeIntegrationJobService {
         auditEvent: "execution_completed"
       });
     } catch (error) {
-      const job = this.store.getWorktreeIntegrationJob(jobId);
+      if(isWorkspaceOutcomeUnknown(error))throw error;
+      const job = (await this.store.getWorktreeIntegrationJob(jobId));
       if (job?.status === "cancellation_requested") {
         await this.#finishCancellation(job, { replan: job.details.replanAfterCancel === true });
       } else if (job) {
-        this.#pause(job, error);
+        (await this.#pause(job, error));
       }
     } finally {
       this.activeJobs.delete(jobId);
-      const settled=this.store.getWorktreeIntegrationJob(jobId);
-      if(settled) for(const queued of this.store.listWorktreeIntegrationJobs(settled.repositoryId)) {
+      const settled=(await this.store.getWorktreeIntegrationJob(jobId));
+      if(settled) for(const queued of (await this.store.listWorktreeIntegrationJobs(settled.repositoryId))) {
         if(queued.status==="queued" && queued.id!==jobId && !this.activeJobs.has(queued.id)) this.#schedule(queued.id);
       }
       await this.reconcileDispatchSafety(jobId);
@@ -2342,7 +2366,7 @@ export class WorktreeIntegrationJobService {
   }
 
   async #inspectDispatchSafety(jobId) {
-    const job = this.store.getWorktreeIntegrationJob(jobId);
+    const job = (await this.store.getWorktreeIntegrationJob(jobId));
     if (!job || !["paused", "canceled"].includes(job.status) || this.activeJobs.has(jobId)
       || job.details.commitPolicyBlocker) return;
     const ids = new Set([job.details.plan.mainWorktreeId,
@@ -2352,7 +2376,7 @@ export class WorktreeIntegrationJobService {
     try {
       inspection = await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: [...ids], reason: "integration_dispatch_safety" });
     } catch { return; }
-    const latest = this.store.getWorktreeIntegrationJob(jobId);
+    const latest = (await this.store.getWorktreeIntegrationJob(jobId));
     if (!latest) return;
     if (latest.status !== job.status || latest.updatedAt !== job.updatedAt
       || latest.details.dispatchRevision !== job.details.dispatchRevision || this.activeJobs.has(jobId)) return true;
@@ -2375,7 +2399,7 @@ export class WorktreeIntegrationJobService {
     const dispatchSafety = { verifiedRevision: job.details.dispatchRevision ?? 0,
       safeWorktrees: safeWorktrees.map(tree => prior.get(tree.worktreeId) ?? tree), blockedWorktreeIds };
     if (JSON.stringify(dispatchSafety) === JSON.stringify(job.details.dispatchSafety)) return;
-    const updated = this.#update(latest, { details: { ...latest.details, dispatchSafety }, auditEvent: "dispatch_safety_verified" });
+    const updated = (await this.#update(latest, { details: { ...latest.details, dispatchSafety }, auditEvent: "dispatch_safety_verified" }));
     this.onEvent("WorktreeIntegrationDispatchReleased", { job: presentJob(updated),
       worktreeIds: safeWorktrees.map(tree => tree.worktreeId) });
     this.onDispatchReleased(safeWorktrees.map(tree => tree.worktreeId));
@@ -2385,11 +2409,11 @@ export class WorktreeIntegrationJobService {
     if(!job.details.dispatchSafety && !job.details.resumeRequiresReplan) return;
     // Completed steps stay checkpointed. Current inputs of remaining steps are
     // resolved below, rather than freezing every branch while users work.
-    this.#update(job,{details:{...job.details,dispatchSafety:null,resumeRequiresReplan:false}});
+    (await this.#update(job,{details:{...job.details,dispatchSafety:null,resumeRequiresReplan:false}}));
   }
 
   async #stopIfRequested(jobId) {
-    const latest = this.#requireJob(jobId);
+    const latest = (await this.#requireJob(jobId));
     if (latest.status !== "cancellation_requested") return false;
     await this.#finishCancellation(latest, { replan: latest.details.replanAfterCancel === true });
     return true;
@@ -2399,14 +2423,14 @@ export class WorktreeIntegrationJobService {
     this.assertRepositoryWritable(job.repositoryId);
     const graph = job.details.plan.orchestration;
     if (!graph) {
-      this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds ?? job.details.plan.items.map(item => item.worktreeId),
-        job.status === "awaiting_confirmation");
-      return this.hierarchy.assertOperationFresh(job.details.plan, job.id);
+      (await this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds ?? job.details.plan.items.map(item => item.worktreeId),
+        job.status === "awaiting_confirmation"));
+      return (await this.hierarchy.assertOperationFresh(job.details.plan, job.id));
     }
-    this.integrationGraph.assertFresh(graph);
+    await this.integrationGraph.assertFresh(graph);
     // Once admitted, queued messages are waiting behind this job. Only
     // dispatched work can block execution; counting queued rows creates a cycle.
-    this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds, job.status === "awaiting_confirmation");
+    (await this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds, job.status === "awaiting_confirmation"));
   }
 
   async #prepareGraphStep(job) {
@@ -2415,17 +2439,17 @@ export class WorktreeIntegrationJobService {
     const graph = job.details.plan.orchestration;
     while (state.index < state.steps.length) {
       if (await this.#stopIfRequested(job.id)) return null;
-      this.integrationGraph.assertFresh(graph);
+      await this.integrationGraph.assertFresh(graph);
       const step = state.steps[state.index];
       if (step.kind === "acceptance") {
         // Legacy graph checkpoint: bypass its old Git gate without recording a
         // fabricated acceptance result or replaying completed Git steps.
         state={...state,index:state.index+1,steps:state.steps.map((entry,index)=>index===state.index
           ? {...entry,status:"skipped",reason:"ACCEPTANCE_SEPARATE_FROM_GIT"}:entry)};
-        job=this.#update(job,{details:{...job.details,graphExecution:state},auditEvent:"legacy_acceptance_gate_skipped"});
+        job=(await this.#update(job,{details:{...job.details,graphExecution:state},auditEvent:"legacy_acceptance_gate_skipped"}));
         continue;
       }
-      const inspection = this.#associate(await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: state.reviewedItems.map(item => item.worktreeId), reason: "integration_graph_step" }));
+      const inspection = (await this.#associate(await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: state.reviewedItems.map(item => item.worktreeId), reason: "integration_graph_step" })));
       if (await this.#stopIfRequested(job.id)) return null;
       const byId = new Map(inspection.worktrees.map(tree => [tree.worktreeId, tree]));
       // Compare only the reviewed dependency closure. HEAD changes created by
@@ -2456,10 +2480,10 @@ export class WorktreeIntegrationJobService {
         mergeStrategy:"merge", mergeOrder: step.sourceWorktreeIds,
         validationSnapshot: planValidationSnapshot({ worktrees: ids.map(id => byId.get(id)) }), blockingRisks: [] };
       state = { ...state, activeStepId: step.id, steps: state.steps.map((entry, index) => index === state.index ? { ...entry, status: "running", startedAt: new Date().toISOString() } : entry) };
-      return this.#update(job, { phase: "step_running", currentWorktreeId: null,
+      return (await this.#update(job, { phase: "step_running", currentWorktreeId: null,
         details: { ...job.details, plan, graphExecution: state, executionValidationCompleted: true,
           conflictResolution: null, commitPolicyBlocker: null },
-        auditEvent: "integration_graph_step_started", auditData: { stepId: step.id, kind: step.kind } });
+        auditEvent: "integration_graph_step_started", auditData: { stepId: step.id, kind: step.kind } }));
     }
     await this.#completeJob(job, { status: "completed", phase: "completed", completedAt: new Date().toISOString(), error: null, currentWorktreeId: null,
       auditEvent: "execution_completed" });
@@ -2502,26 +2526,26 @@ export class WorktreeIntegrationJobService {
         repositoryId: job.repositoryId, mainWorktreeId: goalId, mainHead: verified.mainHead,
         branchName: target.branchName, verifiedHeads: verified.verifiedHeads };
     }
-    const latest = this.#requireJob(job.id);
-    if (latest.status === "cancellation_requested") return this.#finishCancellation(latest);
+    const latest = (await this.#requireJob(job.id));
+    if (latest.status === "cancellation_requested") return (await this.#finishCancellation(latest));
     if (!["running", "queued"].includes(latest.status)) {
       throw new WorktreeIntegrationJobError("JOB_STATE_CHANGED", "The task state changed during completion verification. Refresh before continuing.", 409);
     }
     const details = patch.details ?? latest.details;
-    return this.#update(latest, { ...patch, details: { ...details,
+    return (await this.#update(latest, { ...patch, details: { ...details,
       ...(patch.status === "completed" && details.conflictAutomation ? {
         conflictAutomation: { ...details.conflictAutomation, status: "completed",
           currentWorktreeId: null, blockedWorktreeId: null, conflictFiles: [],
           failureCode: null, failureReason: null, completedAt: patch.completedAt }
       } : {}),
-      ...(completionEvidence ? { completionEvidence } : {}) } });
+      ...(completionEvidence ? { completionEvidence } : {}) } }));
   }
 
   async #runSync(jobId) {
     if (typeof this.rebaseSource !== "function") {
       throw new WorktreeIntegrationJobError("SYNC_UNSUPPORTED", "This backend cannot synchronize Worktrees yet.", 501);
     }
-    const initial = this.#requireJob(jobId);
+    const initial = (await this.#requireJob(jobId));
     const recoveryIndex = (initial.details.audit ?? []).findLastIndex(entry => entry.event === "backend_recovered");
     const retryIndex = (initial.details.audit ?? []).findLastIndex(entry => entry.event === "retry_requested");
     const allowResume = recoveryIndex <= retryIndex;
@@ -2533,9 +2557,9 @@ export class WorktreeIntegrationJobService {
     const startedAt = performance.now();
     const worker = async () => {
       while (cursor < pending.length && failures.length === 0) {
-        let latest = this.#requireJob(jobId);
-        if (latest.status === "cancellation_requested") return;
         const recorded = pending[cursor++];
+        let latest = await this.#requireJob(jobId);
+        if (latest.status === "cancellation_requested" || failures.length) return;
         const itemStartedAt = performance.now();
         try {
           if (latest.details.automaticFollow) {
@@ -2552,19 +2576,19 @@ export class WorktreeIntegrationJobService {
             throw new WorktreeIntegrationJobError("WORKTREE_RECHECK_UNSAFE", "The source Worktree identity changed before synchronization.", 409);
           }
           if(!current.operationState) recorded.sourceHeadBefore=current.headOid;
-          const associated = this.#associate({ worktrees: [current] }).worktrees[0];
-          if ((associated.associations ?? []).some(binding => binding.active
-            || this.store.hasUnsettledSessionRuntimeWork?.(binding.sessionId))) {
+          const associated = (await this.#associate({ worktrees: [current] })).worktrees[0];
+          if ((await asyncSome(associated.associations ?? [],async binding => binding.active
+            || (await this.store.hasUnsettledSessionRuntimeWork?.(binding.sessionId))))) {
             throw new WorktreeIntegrationJobError("ACTIVE_SESSION_IN_PROGRESS", "Stop the active Session before synchronizing this Worktree.", 409);
           }
-          latest = this.#requireJob(jobId);
+          latest = (await this.#requireJob(jobId));
           if (failures.length || latest.status === "cancellation_requested") return;
-          this.#item(latest, recorded.worktreeId, {
+          (await this.#item(latest, recorded.worktreeId, {
             mergeStatus: "running", rebaseStarted: true, error: null, startedAt: new Date().toISOString(), completedAt: null
           }, "rebasing", "rebase_started", { auditData: {
             inspectionMs: Math.round(performance.now() - itemStartedAt),
             queueMs: Math.round(itemStartedAt - startedAt)
-          } });
+          } }));
           const rebaseStartedAt = performance.now();
           await this.hierarchy.assertOperationFresh(latest.details.plan,jobId);
           const result = await this.rebaseSource({
@@ -2575,18 +2599,19 @@ export class WorktreeIntegrationJobService {
             snapshotBase: recorded.snapshotBase ?? null,
             jobId
           });
-          this.#item(this.#requireJob(jobId), recorded.worktreeId, {
+          (await this.#item((await this.#requireJob(jobId)), recorded.worktreeId, {
             mergeStatus: result.recovered ? "recovered" : result.alreadySynchronized ? "already_integrated" : "completed",
             mergeMainHead: result.headOid, conflictFiles: [], error: null,
             completedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - itemStartedAt)
-          }, "rebasing", "rebase_completed", { auditData: { rebaseMs: Math.round(performance.now() - rebaseStartedAt) } });
+          }, "rebasing", "rebase_completed", { auditData: { rebaseMs: Math.round(performance.now() - rebaseStartedAt) } }));
         } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
           failures.push({ worktreeId: recorded.worktreeId, error });
-          this.#item(this.#requireJob(jobId), recorded.worktreeId, {
+          (await this.#item((await this.#requireJob(jobId)), recorded.worktreeId, {
             mergeStatus: error.code === "REBASE_CONFLICT" ? "conflict" : "failed",
             conflictFiles: error.conflictFiles ?? [], error: error.message,
             completedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - itemStartedAt)
-          }, "rebasing", "rebase_paused");
+          }, "rebasing", "rebase_paused"));
         }
       }
     };
@@ -2594,16 +2619,16 @@ export class WorktreeIntegrationJobService {
     const settled = await Promise.allSettled(Array.from({ length: Math.min(initial.details.plan.taskScope ? 1 : this.syncConcurrency, pending.length) }, worker));
     const unexpectedFailure = settled.find(result => result.status === "rejected");
     if (unexpectedFailure) throw unexpectedFailure.reason;
-    let latest = this.#requireJob(jobId);
-    latest = this.#update(latest, {
+    let latest = (await this.#requireJob(jobId));
+    latest = (await this.#update(latest, {
       auditEvent: "sync_batch_settled",
       auditData: { concurrency: this.syncConcurrency, durationMs: Math.round(performance.now() - startedAt), failedCount: failures.length }
-    });
+    }));
     if (await this.#stopIfRequested(jobId)) return false;
     if (failures.length) {
       const first = failures[0];
-      latest = this.#update(latest, { currentWorktreeId: first.worktreeId });
-      this.#pause(latest, first.error);
+      latest = (await this.#update(latest, { currentWorktreeId: first.worktreeId }));
+      (await this.#pause(latest, first.error));
       return false;
     }
     return true;
@@ -2627,23 +2652,23 @@ export class WorktreeIntegrationJobService {
     if (!this.authorizeAutomaticFollow(job)) {
       throw new WorktreeIntegrationJobError("AUTO_FOLLOW_NOT_AUTHORIZED", "Automatic follow is disabled or its binding changed.", 409);
     }
-    const inspection = this.#associate(await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: [job.details.plan.mainWorktreeId, ...job.details.plan.items.map(item => item.worktreeId)] }));
+    const inspection = (await this.#associate(await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: [job.details.plan.mainWorktreeId, ...job.details.plan.items.map(item => item.worktreeId)] })));
     for (const recorded of job.details.plan.items) {
       const current = inspection.worktrees.find(item => item.worktreeId === recorded.worktreeId);
       if (!current || current.availability !== "available"
           || current.operationState || current.isDetached || current.conflictFiles?.length
           || current.path !== recorded.path || current.branchName !== recorded.branchName
-          || current.associations?.some(association => association.active
-            || this.store.hasUnsettledSessionRuntimeWork?.(association.sessionId))) {
+          || (await asyncSome(current.associations,async association => association.active
+            || (await this.store.hasUnsettledSessionRuntimeWork?.(association.sessionId))))) {
         throw new WorktreeIntegrationJobError("AUTO_FOLLOW_UNSAFE", "Automatic synchronization is waiting for the selected Worktree, active Session or Git operation.", 409);
       }
     }
   }
 
   async #assertWorktreeIdle(repositoryId, worktreeId) {
-    const inspection = this.#associate(await this.inspectRepository(repositoryId, { worktreeIds: [worktreeId] }));
+    const inspection = (await this.#associate(await this.inspectRepository(repositoryId, { worktreeIds: [worktreeId] })));
     const worktree = inspection.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
-    this.hierarchy.assertIdle([worktreeId], false);
+    (await this.hierarchy.assertIdle([worktreeId], false));
     const activeSessions = (worktree?.associations ?? []).filter((association) => association.active === true);
     if (activeSessions.length === 0) return;
     throw new WorktreeIntegrationJobError(
@@ -2654,7 +2679,7 @@ export class WorktreeIntegrationJobService {
   }
 
   async #refreshWorktreeItem(job, worktreeId, { requireClean = false } = {}) {
-    const inspection = this.#associate(await this.inspectRepository(job.repositoryId, { worktreeIds: [worktreeId] }));
+    const inspection = (await this.#associate(await this.inspectRepository(job.repositoryId, { worktreeIds: [worktreeId] })));
     const current = inspection.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
     const recorded = job.details.plan.items.find((candidate) => candidate.worktreeId === worktreeId);
     if (!current || current.availability !== "available" || current.path !== recorded?.path
@@ -2671,7 +2696,7 @@ export class WorktreeIntegrationJobService {
     if (requireClean && current.dirty === true) {
       const prepared=await this.commitChanges({path:current.path,expectedHead:current.headOid,
         expectedStatusSummary:current.statusSummary,commitMessage:recorded.commitMessage ?? "Corptie integration snapshot",jobId:job.id});
-      job=this.#item(job,worktreeId,{commitHead:prepared.headOid,commitStatus:"completed",error:null},"preparing_source","source_prepared");
+      job=(await this.#item(job,worktreeId,{commitHead:prepared.headOid,commitStatus:"completed",error:null},"preparing_source","source_prepared"));
       return {job,item:job.details.plan.items.find(item=>item.worktreeId===worktreeId)};
     }
     const nextStatusSummary = current.statusSummary ?? "";
@@ -2688,18 +2713,18 @@ export class WorktreeIntegrationJobService {
       changedFiles: current.changedFiles ?? [],
       dirty: current.dirty === true
     } : item);
-    const updated = this.#update(job, {
+    const updated = (await this.#update(job, {
       details: { ...job.details, plan: { ...job.details.plan, items } },
       auditEvent: "worktree_state_refreshed",
       auditData: { worktreeId, branchName: current.branchName, worktreePath: current.path }
-    });
+    }));
     return {
       job: updated,
       item: updated.details.plan.items.find((candidate) => candidate.worktreeId === worktreeId)
     };
   }
 
-  #pause(job, error) {
+  async #pause(job, error) {
     error = { ...error, cause: error?.cause, message: redactInlineSecrets(String(error?.message ?? "Integration failed.")) };
     const graphState = job.details.graphExecution;
 
@@ -2712,7 +2737,7 @@ export class WorktreeIntegrationJobService {
     if (error.code === "REPOSITORY_BUSY" && error.waitingForDirectCommit && job.idempotencyKey?.startsWith("child-delivery:")) {
       phase = "awaiting_repository_commit";
     }
-    const updated = this.#update(job, {
+    const updated = (await this.#update(job, {
       status: "paused",
       phase,
       error: error.message,
@@ -2748,7 +2773,7 @@ export class WorktreeIntegrationJobService {
       },
       auditEvent: "execution_paused",
       auditData: { code: error.code ?? "INTEGRATION_FAILED" }
-    });
+    }));
     this.onEvent("WorktreeIntegrationJobPaused", { job: presentJob(updated) });
     return updated;
   }
@@ -2761,8 +2786,8 @@ export class WorktreeIntegrationJobService {
       .filter((entry) => entry?.code === "GIT_MARKDOWN_PROMOTION_REQUIRED" && typeof entry.path === "string")
       .map((entry) => entry.path))].sort();
     if (!paths.length) {
-      this.#pause(job, new WorktreeIntegrationJobError("INTEGRATION_STAGED_TREE_REJECTED", error.message, 409,
-        { violations: error.violations ?? [] }));
+      (await this.#pause(job, new WorktreeIntegrationJobError("INTEGRATION_STAGED_TREE_REJECTED", error.message, 409,
+        { violations: error.violations ?? [] })));
       return;
     }
     const inspected = await this.inspectCommitPolicyFiles({ path: decisionPath, relativePaths: paths });
@@ -2785,22 +2810,22 @@ export class WorktreeIntegrationJobService {
     const blockedPatch = resumeStage === "merge_source"
       ? { mergeStatus: "blocked", error: "New Markdown files require a decision." }
       : { commitStatus: "blocked", error: "New Markdown files require a decision." };
-    job = this.#item(job, item.worktreeId, blockedPatch,
+    job = (await this.#item(job, item.worktreeId, blockedPatch,
       "awaiting_commit_policy_resolution", "commit_policy_blocked", {
       auditData: { code: error.code, blockerId: blocker.id, paths, resumeStage, decisionPath }
-    });
-    const updated = this.#update(job, {
+    }));
+    const updated = (await this.#update(job, {
       status: "paused",
       phase: "awaiting_commit_policy_resolution",
       error: "New Markdown files require a decision before integration can continue.",
       details: { ...job.details, commitPolicyBlocker: blocker }
-    });
+    }));
     this.onEvent("WorktreeIntegrationJobPaused", { job: presentJob(updated) });
     return updated;
   }
 
-  #scheduleAutomaticConflictResolution(jobId) {
-    const plan = this.store.getWorktreeIntegrationJob(jobId)?.details?.plan;
+  async #scheduleAutomaticConflictResolution(jobId) {
+    const plan = (await this.store.getWorktreeIntegrationJob(jobId))?.details?.plan;
     if(plan?.taskScope && !plan.orchestration) return;
     setImmediate(() => this.resolveConflictWithAgent(jobId).catch(() => {
       // #resolveConflictWithAgent persists a concrete blocked state. The UI
@@ -2808,24 +2833,37 @@ export class WorktreeIntegrationJobService {
     }));
   }
 
-  #item(job, worktreeId, patch, phase, event, { clearConflictResolution = false, auditData = {} } = {}) {
-    const latest = this.store.getWorktreeIntegrationJob(job.id) ?? job;
+  async #item(job, worktreeId, patch, phase, event, options) {
+    // Git may run concurrently across independent sources. Serialize the small
+    // read/modify/write of their shared plan so each audit entry sees its predecessor.
+    const prior = this.itemUpdates.get(job.id) ?? Promise.resolve();
+    const pending = prior.then(() => this.#persistItem(job, worktreeId, patch, phase, event, options));
+    this.itemUpdates.set(job.id, pending);
+    try {
+      return await pending;
+    } finally {
+      if (this.itemUpdates.get(job.id) === pending) this.itemUpdates.delete(job.id);
+    }
+  }
+
+  async #persistItem(job, worktreeId, patch, phase, event, { clearConflictResolution = false, auditData = {} } = {}) {
+    const latest = (await this.store.getWorktreeIntegrationJob(job.id)) ?? job;
     const items = latest.details.plan.items.map((item) => item.worktreeId === worktreeId ? { ...item, ...patch } : item);
     const details = clearConflictResolution
       ? withoutConflictResolution(latest.details)
       : latest.details;
-    return this.#update(latest, {
+    return (await this.#update(latest, {
       phase: latest.status === "cancellation_requested" ? (latest.phase.startsWith("rollback_") ? latest.phase : "stopping") : phase,
       details: { ...details, plan: { ...details.plan, items }, progress: progressFor(items) },
       currentWorktreeId: worktreeId,
       auditEvent: event,
       auditData: { worktreeId, ...auditData }
-    });
+    }));
   }
 
-  #update(job, patch) {
+  async #update(job, patch) {
     const at = new Date().toISOString();
-    const stored = this.store.getWorktreeIntegrationJob(job.id) ?? job;
+    const stored = job;
     let details = patch.details ?? stored.details;
     if (typeof patch.error === "string") {
       patch = { ...patch, error: redactInlineSecrets(patch.error) };
@@ -2852,12 +2890,12 @@ export class WorktreeIntegrationJobService {
         replacementJobId: details.replacementJobId ?? null,
         code: patch.auditData?.code ?? null, message: patch.error ?? null } };
     }
-    const updated = this.store.updateWorktreeIntegrationJob(job.id, { ...patch, details });
+    const updated = (await this.store.transitionWorktreeIntegrationJob(stored, { ...patch, details }));
     this.onEvent("WorktreeIntegrationJobChanged", { job: presentJob(updated) });
     const previousTarget = unresolvedMergeTarget(stored);
     if (previousTarget && !unresolvedMergeTarget(updated)) {
       // Cancellation and manual resolution can release the target outside #run.
-      for (const next of this.store.listWorktreeIntegrationJobs(updated.repositoryId)) {
+      for (const next of (await this.store.listWorktreeIntegrationJobs(updated.repositoryId))) {
         if (next.id !== job.id && next.status === "queued" && next.idempotencyKey?.startsWith("child-delivery:")
           && this.#writeScope(next).has(previousTarget)) this.#schedule(next.id);
       }
@@ -2873,9 +2911,9 @@ export class WorktreeIntegrationJobService {
     return updated;
   }
 
-  #rejectConflictResolution(job, item, resolution, error) {
+  async #rejectConflictResolution(job, item, resolution, error) {
     const code = normalizedErrorCode(error?.code, "RESOLUTION_VALIDATION_FAILED");
-    const updated = this.#update(job, {
+    const updated = (await this.#update(job, {
       status: "paused",
       phase: "conflict",
       error: error?.message ?? "The conflict Agent result could not be verified.",
@@ -2898,12 +2936,12 @@ export class WorktreeIntegrationJobService {
       },
       auditEvent: "conflict_resolution_rejected",
       auditData: { worktreeId: item.worktreeId, code }
-    });
+    }));
     this.onEvent("WorktreeIntegrationJobPaused", { job: presentJob(updated) });
     return updated;
   }
 
-  #reconcileConflictResolution(job) {
+  async #reconcileConflictResolution(job) {
     if (["completed", "canceled"].includes(job.status) || job.phase.startsWith("rollback_")
       || job.phase === "cancellation_cleanup_failed") return job;
     const resolution = job.details.conflictResolution;
@@ -2912,57 +2950,57 @@ export class WorktreeIntegrationJobService {
     const expectedMainHead = item ? expectedMainHeadBefore(job.details.plan, item.worktreeId) : null;
     const conflictKey = item ? conflictResolutionKey(job, item, sourceHead, expectedMainHead) : null;
     if (resolution && !conflictResolutionMatches(job, resolution, item, conflictKey)) {
-      return this.#update(job, {
+      return (await this.#update(job, {
         details: withoutConflictResolution(job.details),
         auditEvent: "stale_conflict_resolution_cleared",
         auditData: { worktreeId: job.details.currentWorktreeId }
-      });
+      }));
     }
     if (resolution?.status === "failed" && resolution.failureCode) {
       if (resolution.failureCode === "RESOLUTION_SOURCE_MISSING") {
-        const failedInstruction = (this.store.listAgentTasksForSession?.(resolution.sessionId) ?? [])
+        const failedInstruction = ((await this.store.listAgentTasksForSession?.(resolution.sessionId)) ?? [])
           .filter(operation => ["session-initialization", "worktree-integration"].includes(operation.source?.type)).at(-1);
         if (failedInstruction?.status === "failed") {
-          return this.#rejectConflictResolution(job, item, resolution, {
+          return (await this.#rejectConflictResolution(job, item, resolution, {
             code: "CONFLICT_INSTRUCTION_FAILED",
             message: failedInstruction.lastError ?? "The conflict instruction failed before execution."
-          });
+          }));
         }
       }
       return job;
     }
     if (!["running", "failed"].includes(resolution?.status) || !resolution.sessionId) return job;
-    const session = this.store.getSession(resolution.sessionId);
-    if (!session) return this.#rejectConflictResolution(job, item, resolution, {
+    const session = (await this.store.getSession(resolution.sessionId));
+    if (!session) return (await this.#rejectConflictResolution(job, item, resolution, {
       code: "CONFLICT_SESSION_MISSING",
       message: "The conflict-resolution Session no longer exists. Start another resolution Session, resolve the conflict manually, or cancel the integration."
-    });
-    const operations = this.store.listAgentTasksForSession?.(resolution.sessionId) ?? [];
+    }));
+    const operations = (await this.store.listAgentTasksForSession?.(resolution.sessionId)) ?? [];
     const instruction = resolution.instructionId
       ? operations.find(operation => operation.taskId === resolution.instructionId)
       : operations.filter(operation => ["session-initialization", "worktree-integration"].includes(operation.source?.type)).at(-1);
     if (instruction && ["failed", "cancelled"].includes(instruction.status)) {
-      return this.#rejectConflictResolution(job, item, resolution, {
+      return (await this.#rejectConflictResolution(job, item, resolution, {
         code: "CONFLICT_INSTRUCTION_FAILED",
         message: instruction.lastError ?? "The conflict instruction failed before a verified result was produced."
-      });
+      }));
     }
     const delivery = instruction?.source?.deliveryId
-      ? this.store.getMessageDelivery?.(instruction.source.deliveryId) : null;
+      ? (await this.store.getMessageDelivery?.(instruction.source.deliveryId)) : null;
     const turn = instruction?.targetTurnId && delivery?.bindingId
-      ? this.store.getSessionTurn?.(resolution.sessionId, delivery.bindingId, instruction.targetTurnId) : null;
+      ? (await this.store.getSessionTurn?.(resolution.sessionId, delivery.bindingId, instruction.targetTurnId)) : null;
     const hasExecutionEvidence = instruction?.status === "completed" && Boolean(instruction.targetTurnId)
       && (!this.store.getSessionTurn || turn?.execution_status === "completed");
-    const hasUnsettledConflictInstruction = (this.store.listAgentTasksForSession?.(
+    const hasUnsettledConflictInstruction = ((await this.store.listAgentTasksForSession?.(
       resolution.sessionId,
       { statuses: ["queued", "running"] }
-    ) ?? []).length > 0;
+    )) ?? []).length > 0;
     if (!hasUnsettledConflictInstruction && session.status === "complete"
       && this.store.getSessionTurn && !hasExecutionEvidence) {
-      return this.#rejectConflictResolution(job, item, resolution, {
+      return (await this.#rejectConflictResolution(job, item, resolution, {
         code: "CONFLICT_EXECUTION_UNCONFIRMED",
         message: "The conflict Session is idle, but this instruction has no verified successful Turn. Verify or recover the Session before retrying."
-      });
+      }));
     }
     const nextStatus = hasUnsettledConflictInstruction
       ? "running"
@@ -2972,7 +3010,7 @@ export class WorktreeIntegrationJobService {
       : (["failed", "cancelled"].includes(session.status) ? "failed" : "running");
     if (nextStatus === resolution.status) return job;
     const sessionFailure = nextStatus === "failed"
-      ? conflictSessionFailure(this.store, resolution.sessionId)
+      ? await conflictSessionFailure(this.store, resolution.sessionId)
       : null;
     const failure = nextStatus === "failed"
       ? Object.assign(new Error(
@@ -2982,7 +3020,7 @@ export class WorktreeIntegrationJobService {
         retryable: sessionFailure?.retryable === true
       })
       : null;
-    const updated = this.#update(job, {
+    const updated = (await this.#update(job, {
       status: nextStatus === "ready" ? "queued" : "paused",
       phase: nextStatus === "ready" ? "conflict_resolution_resume_queued" : "conflict",
       error: failure?.message ?? null,
@@ -3008,15 +3046,15 @@ export class WorktreeIntegrationJobService {
         ...(failure ? { code: failure.code, retryable: failure.retryable } : {}),
         ...(nextStatus === "ready" ? { automaticResume: true } : {})
       }
-    });
+    }));
     if (nextStatus === "ready") this.#schedule(updated.id);
     return updated;
   }
 
-  #associate(inspection) {
+  async #associate(inspection) {
     return {
       ...inspection,
-      worktrees: inspection.worktrees.map((worktree) => this.#deletionState(worktree).worktree)
+      worktrees: (await asyncMap(inspection.worktrees,async (worktree) => (await this.#deletionState(worktree)).worktree))
     };
   }
 
@@ -3036,8 +3074,8 @@ export class WorktreeIntegrationJobService {
     return this.inspectGitHubPushStatus({ workingDirectory: worktree.path });
   }
 
-  #deletionState(inspectedWorktree) {
-    const associationState = this.#associationState(inspectedWorktree);
+  async #deletionState(inspectedWorktree) {
+    const associationState = (await this.#associationState(inspectedWorktree));
     const worktree = { ...inspectedWorktree, associations: associationState.associations };
     let blocker = worktreeDeletionBlocker(worktree);
     if (worktree.cleanupAction?.kind === "remove_stale_registration" && worktree.cleanupAction.available === true
@@ -3052,15 +3090,15 @@ export class WorktreeIntegrationJobService {
     };
   }
 
-  #associationState(worktree) {
+  async #associationState(worktree) {
     const releasableLogicalSessionIds = [];
-    const associations = (worktree.sessions ?? []).map((association) => {
-      const session = association.sessionId ? this.store.getSession(association.sessionId) : null;
+    const associations = (await asyncMap(worktree.sessions ?? [],async (association) => {
+      const session = association.sessionId ? (await this.store.getSession(association.sessionId)) : null;
       const logical = association.logicalSessionId && this.store.getLogicalSession
-        ? this.store.getLogicalSession(association.logicalSessionId)
+        ? (await this.store.getLogicalSession(association.logicalSessionId))
         : null;
       const taskId = association.taskId ?? session?.taskId ?? logical?.taskId ?? null;
-      const task = taskId ? this.store.getTask(taskId) : null;
+      const task = taskId ? (await this.store.getTask(taskId)) : null;
       const active = session ? this.isSessionActive(session) : association.active === true;
       if (isCompletedTask(task)) {
         // One resolution path drives both detail presentation and deletion. A
@@ -3082,7 +3120,7 @@ export class WorktreeIntegrationJobService {
         taskId: task?.id ?? taskId,
         taskTitle: task?.title ?? null
       };
-    }).filter(Boolean);
+    })).filter(Boolean);
     return { associations, releasableLogicalSessionIds };
   }
 
@@ -3095,21 +3133,21 @@ export class WorktreeIntegrationJobService {
     });
   }
 
-  #requireRepository(repositoryId) {
-    const repository = this.store.getGitRepository(String(repositoryId ?? "").trim());
+  async #requireRepository(repositoryId) {
+    const repository = (await this.store.getGitRepository(String(repositoryId ?? "").trim()));
     if (!repository) throw new WorktreeIntegrationJobError("REPOSITORY_NOT_FOUND", "Repository not found.", 404);
     return repository;
   }
 
-  #requireJob(jobId) {
-    const job = this.store.getWorktreeIntegrationJob(String(jobId ?? "").trim());
+  async #requireJob(jobId) {
+    const job = (await this.store.getWorktreeIntegrationJob(String(jobId ?? "").trim()));
     if (!job) throw new WorktreeIntegrationJobError("INTEGRATION_JOB_NOT_FOUND", "Integration task not found.", 404);
     return job;
   }
 }
 
-function conflictSessionFailure(store, sessionId) {
-  const row = store.latestFailedSessionTurn?.(sessionId);
+async function conflictSessionFailure(store, sessionId) {
+  const row = (await store.latestFailedSessionTurn?.(sessionId));
   if (!row?.failure_json) return null;
   try {
     const failure = typeof row.failure_json === "string"

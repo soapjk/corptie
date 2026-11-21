@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SessionRuntimeReleaseService } from "../src/application/sessionRuntimeReleaseService.mjs";
@@ -8,11 +9,11 @@ test("archived Session runtime release waits for unsettled work and preserves pe
   const calls = [];
   const session = { id: "session:worker", archived: true, taskId: "task:one" };
   const service = new SessionRuntimeReleaseService({
-    store: {
+    store: workWorkspaceTestStore({
       getSession: () => session,
       listSessions: () => [session],
       hasUnsettledSessionRuntimeWork: () => busy
-    },
+    }),
     sessionService: {
       disconnectSession: async (...args) => {
         calls.push(args);
@@ -44,11 +45,11 @@ test("archived Session runtime release waits for unsettled work and preserves pe
 test("unarchiving cancels a pending runtime release", async () => {
   const scheduled = [];
   const service = new SessionRuntimeReleaseService({
-    store: {
+    store: workWorkspaceTestStore({
       getSession: () => ({ id: "session:assistant", archived: true }),
       listSessions: () => [],
       hasUnsettledSessionRuntimeWork: () => true
-    },
+    }),
     sessionService: { disconnectSession: async () => assert.fail("must not disconnect") },
     schedule: (callback) => {
       const timer = { callback, unref() {} };
@@ -66,25 +67,25 @@ test("unarchiving cancels a pending runtime release", async () => {
   assert.equal(scheduled.length, 0);
 });
 
-test("completed Task and startup reconciliation select only archived Sessions", () => {
+test("completed Task and startup reconciliation select only archived Sessions", async () => {
   const requested = [];
   const sessions = [
     { id: "session:worker", archived: true, archiveReason: "taskCompleted", taskId: "task:one" },
     { id: "session:manual", archived: true, archiveReason: "manual", taskId: null }
   ];
   const service = new SessionRuntimeReleaseService({
-    store: {
+    store: workWorkspaceTestStore({
       getSession: () => null,
       listSessions: () => sessions,
       hasUnsettledSessionRuntimeWork: () => false
-    },
+    }),
     sessionService: { disconnectSession: async () => ({}) },
     logger: { warn() {} }
   });
   service.request = (id, reason) => { requested.push([id, reason]); return Promise.resolve(); };
 
-  assert.equal(service.releaseCompletedTaskSessions("task:one"), 1);
-  assert.equal(service.reconcileArchivedSessions(), 2);
+  assert.equal((await service.releaseCompletedTaskSessions("task:one")), 1);
+  assert.equal((await service.reconcileArchivedSessions()), 2);
   assert.deepEqual(requested, [
     ["session:worker", "task-completed"],
     ["session:worker", "taskCompleted"],
@@ -92,24 +93,24 @@ test("completed Task and startup reconciliation select only archived Sessions", 
   ]);
 });
 
-test("startup reconciliation reads only bounded Sessions without a durable release receipt", () => {
+test("startup reconciliation reads only bounded Sessions without a durable release receipt", async () => {
   const requested = [];
   const calls = [];
   const pending = [{ id: "session:pending", archived: true, archiveReason: "manual" }];
   const service = new SessionRuntimeReleaseService({
-    store: {
+    store: workWorkspaceTestStore({
       listArchivedSessionsPendingRuntimeRelease: (options) => {
         calls.push(options);
         return pending;
       },
       getSession: () => null,
       hasUnsettledSessionRuntimeWork: () => false
-    },
+    }),
     sessionService: { disconnectSession: async () => ({}) }
   });
   service.request = (id, reason) => { requested.push([id, reason]); return Promise.resolve(); };
 
-  assert.equal(service.reconcileArchivedSessions(), 1);
+  assert.equal((await service.reconcileArchivedSessions()), 1);
   assert.deepEqual(calls, [{ limit: 100 }]);
   assert.deepEqual(requested, [["session:pending", "manual"]]);
 });
@@ -117,7 +118,7 @@ test("startup reconciliation reads only bounded Sessions without a durable relea
 test("restoring an archived Session reconnects its persisted Provider binding", async () => {
   const calls = [];
   const service = new SessionRuntimeReleaseService({
-    store: { listSessions: () => [], getSession: () => null, hasUnsettledSessionRuntimeWork: () => false },
+    store: workWorkspaceTestStore({ listSessions: () => [], getSession: () => null, hasUnsettledSessionRuntimeWork: () => false }),
     sessionService: {
       resumeSession: async (...args) => { calls.push(args); return { id: "session:assistant" }; }
     }

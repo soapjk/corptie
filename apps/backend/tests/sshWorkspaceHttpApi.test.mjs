@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { handleSshWorkspaceHttpRequest } from "../src/application/sshWorkspaceHttpApi.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
 
 async function request(path, { method = "GET", input, origin, contentType = "application/json", connections = {}, repository = {}, probes } = {}) {
   let status;
@@ -61,14 +60,4 @@ test("browser origins, credential fields, oversized payloads and wrong content t
   const failed = await request("/ssh/connections", { connections: { listAliases: async () => { throw new Error("/secret/private-key"); } }, repository: { listConnections: () => [] } });
   assert.equal(failed.status, 500);
   assert.ok(!JSON.stringify(failed.body).includes("private-key"));
-});
-
-test("an unverified remote Workspace cannot create a Work or accidentally launch a local Session", () => {
-  let creates = 0;
-  const service = new WorkApplicationService({ store: {
-    getWorkspace: () => ({ location: { transport: "ssh", executionSupported: false } }),
-    createWork: () => { creates += 1; }
-  } });
-  assert.throws(() => service.createWork({ name: "Remote", workspaceId: "workspace:remote", contributorAgentIds: ["agent:one"] }), { code: "SSH_EXECUTION_NOT_VERIFIED" });
-  assert.equal(creates, 0);
 });

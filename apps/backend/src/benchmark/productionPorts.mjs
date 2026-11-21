@@ -21,10 +21,10 @@ export function createBenchmarkProductionPorts(options = {}) {
 
   const authorityFor = async (logicalSessionId) => {
     const runtime = await toolsets.runtimeAuthority(logicalSessionId);
-    const startup = startupReceipts.require(logicalSessionId);
+    const startup = await startupReceipts.requireReady(logicalSessionId);
     const toolset = await toolsets.resolveToolsetReceipt(runtime.toolsetReceiptId);
     const snapshot = toolset?.snapshotRef?.receiptId
-      ? store.getProjectCodeReceiptById(toolset.snapshotRef.receiptId)?.receipt ?? null
+      ? (await store.getProjectCodeReceiptById(toolset.snapshotRef.receiptId))?.receipt ?? null
       : null;
     if (!runtime.snapshot || !snapshot || !toolset) fail("BENCHMARK_PORT_UNAVAILABLE", "Snapshot or Toolset authority is unavailable.", 503);
     if (snapshot.receiptId !== toolset.snapshotRef?.receiptId
@@ -36,11 +36,11 @@ export function createBenchmarkProductionPorts(options = {}) {
       startup, snapshot, toolset };
   };
 
-  const toolHostReceipt = (scope) => {
-    const logical = store.getLogicalSession(scope.logicalSessionId);
+  const toolHostReceipt = async (scope) => {
+    const logical = await store.getLogicalSession(scope.logicalSessionId);
     const bindingId = logical?.activeBinding?.bindingId;
-    const startup = startupReceipts.require(scope.logicalSessionId);
-    const record = bindingId ? store.getSessionToolCatalogMaterialization(scope.logicalSessionId, bindingId) : null;
+    const startup = await startupReceipts.requireReady(scope.logicalSessionId);
+    const record = bindingId ? await store.getSessionToolCatalogMaterialization(scope.logicalSessionId, bindingId) : null;
     const receipt = record?.providerReceipt;
     if (!record || record.status !== "applied" || !receipt?.receiptId
       || record.appliedVersion !== receipt.appliedVersion
@@ -83,13 +83,13 @@ export function createBenchmarkProductionPorts(options = {}) {
     },
     toolHostReceiptPort: {
       async queryAppliedReceipt(request) {
-        const payload = toolHostReceipt(request.scope);
+        const payload = await toolHostReceipt(request.scope);
         return envelope("ToolHostAppliedReceipt", payload, request);
       }
     },
     startupBindingReceiptPort: {
       async queryReadyReceipt(request) {
-        return envelope("StartupBindingReceipt", startupReceipts.require(request.scope.logicalSessionId), request);
+        return envelope("StartupBindingReceipt", await startupReceipts.requireReady(request.scope.logicalSessionId), request);
       }
     },
     repositorySourceSnapshotPort: {
@@ -158,7 +158,7 @@ export function createBenchmarkProductionPorts(options = {}) {
         return executionRef(receipt);
       },
       async query(request) {
-        return executionRef(codeTaskExecution.query({
+        return executionRef(await codeTaskExecution.query({
           logicalSessionId: request.scope.logicalSessionId,
           receiptRef: request.receiptRef
         }));
@@ -193,7 +193,7 @@ function createObservabilityPort({ observability }) {
   return {
     async queryObservation({ executionReceipt, ...request }) {
       validateExecutionRef(executionReceipt, request.scope.logicalSessionId);
-      const observation = observability.terminalObservation(executionReceipt.turnExecutionId, localObservabilityContext());
+      const observation = await observability.terminalObservation(executionReceipt.turnExecutionId, localObservabilityContext());
       if (!observation || observation.producer !== "provider_event_ingestion") {
         fail("BENCHMARK_PORT_UNAVAILABLE", "Authoritative Provider Observation is unavailable.", 503);
       }
@@ -205,7 +205,7 @@ function createObservabilityPort({ observability }) {
     },
     async queryExport({ executionReceipt, observation, ...request }) {
       validateExecutionRef(executionReceipt, request.scope.logicalSessionId);
-      const payload = observability.exportReceipt(executionReceipt.turnExecutionId, localObservabilityContext());
+      const payload = await observability.exportReceipt(executionReceipt.turnExecutionId, localObservabilityContext());
       if (!payload.sourceReceiptIds.includes(observation.receiptId)) {
         fail("BENCHMARK_OBSERVATION_INCOMPLETE", "Observation export does not reference the queried Observation.");
       }

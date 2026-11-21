@@ -4,7 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createProjectToolsetProductionComposition } from "../src/application/projectToolsetProductionComposition.mjs";
 import { ProjectCodeSearchApplicationService } from "../src/project-code/projectCodeApplicationService.mjs";
-import { ProjectCodeStartupReceiptRepository } from "../src/project-code/projectCodeStartupReceiptRepository.mjs";
+import { readProjectCodeContext, ProjectCodeStartupReceiptRepository } from "../src/project-code/projectCodeStartupReceiptRepository.mjs";
 import { RepositorySourceSnapshotBuilder } from "../src/project-code/projectCodeSnapshot.mjs";
 import { RunIsolationExecutionCoordinator } from "../src/runIsolation/index.mjs";
 import { canonicalJson } from "../src/runtime/projectToolsetCanonical.mjs";
@@ -25,6 +25,7 @@ test("production initialize/update composes authoritative Startup, Snapshot, Too
   });
   const store = productionStore({ source, sessionContext, startupReceipt });
   const startupReceipts = new ProjectCodeStartupReceiptRepository({ store });
+  store.readProjectCodeContext = id => readProjectCodeContext(store, startupReceipts, id);
   const projectCode = new ProjectCodeSearchApplicationService({
     store, startupReceipts, snapshotBuilder: new RepositorySourceSnapshotBuilder(),
     searchService: { async search() { throw new Error("search is outside this Toolset test"); } }
@@ -94,6 +95,7 @@ test("production authority fails closed for stale source and active receipt hash
   const startupReceipt = startupReceiptFor({ identity: source.identity, commitOid: source.commitOid, treeOid: source.treeOid, sessionContext, binding: source.binding });
   const store = productionStore({ source, sessionContext, startupReceipt });
   const startupReceipts = new ProjectCodeStartupReceiptRepository({ store });
+  store.readProjectCodeContext = id => readProjectCodeContext(store, startupReceipts, id);
   const projectCode = new ProjectCodeSearchApplicationService({ store, startupReceipts, snapshotBuilder: new RepositorySourceSnapshotBuilder(), searchService: {} });
   const { service: runService } = await createRunFixture(t);
   const composition = createProjectToolsetProductionComposition({

@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads";
+import { deserializeStoreDomainError as fromWire } from "./storeDomainErrorWire.mjs";
 import { randomUUID } from "node:crypto";
 import { storeDomainError, validateStoreDomainArguments } from "./storeDomainContract.mjs";
 
@@ -46,12 +46,11 @@ export class NamedDatabaseQueue {
   spawn(index) {
     if (this.exhausted(index)) throw notSubmitted("STORE_WORKER_UNAVAILABLE", "The database Worker exceeded its restart budget.");
     const workerData = { ...this.options.metadata, kind: this.kind,
+      maintainQuickMessageIndex: this.kind === "write" && this.options.maintainQuickMessageIndex === true,
       maximumResultBytes: this.options.maximumResultBytes ?? 8 * 1024 * 1024 };
     let worker;
     try {
-      worker = this.options.createWorker
-        ? this.options.createWorker(workerData)
-        : new Worker(this.options.workerURL, { workerData });
+      worker = this.options.createWorker(workerData);
     } catch {
       this.failures[index]++;
       throw notSubmitted("STORE_WORKER_STARTUP_FAILED", "The database Worker could not be created.");
@@ -75,7 +74,7 @@ export class NamedDatabaseQueue {
 
   request(method, args, options = {}) {
     if (this.closed) return Promise.reject(storeDomainError("STORE_CLOSED", "The asynchronous Store is closed."));
-    try { validateStoreDomainArguments(args, this.options.maximumInputBytes); }
+    try { validateStoreDomainArguments(options.runtimeConfiguration == null ? args : [args, options.runtimeConfiguration], this.options.maximumInputBytes); }
     catch (error) { return Promise.reject(error); }
     if (options.signal?.aborted) return Promise.reject(notSubmitted("STORE_CANCELLED", "The database operation was cancelled."));
     if (this.queue.length >= this.options.capacity) return Promise.reject(notSubmitted("STORE_QUEUE_FULL", "The database queue is full."));
@@ -88,7 +87,7 @@ export class NamedDatabaseQueue {
       return Promise.reject(notSubmitted("STORE_REQUEST_ID_INVALID", "A bounded request identity is required."));
     }
     return new Promise((resolve, reject) => {
-      const request = { requestId, method, kind: operationKind, args: structuredClone(args), options, resolve, reject, settled: false };
+      const request = { requestId, method, kind: operationKind, args: structuredClone(args), runtimeConfiguration: options.runtimeConfiguration == null ? undefined : structuredClone(options.runtimeConfiguration), options, resolve, reject, settled: false };
       request.finish = (error, result) => {
         if (request.settled) return;
         request.settled = true;
@@ -142,7 +141,7 @@ export class NamedDatabaseQueue {
         bounded(request.options.timeoutMs ?? (request.kind === "read" ? this.options.readTimeoutMs : this.options.writeTimeoutMs),
           request.kind === "read" ? 5000 : 10000, 1, 300000));
       request.executionTimer.unref?.();
-      try { slot.worker.postMessage({ type: "execute", requestId: request.requestId, method: request.method, args: request.args }); }
+      try { slot.worker.postMessage({ type: "execute", requestId: request.requestId, method: request.method, args: request.args, ...(request.runtimeConfiguration == null ? {} : { runtimeConfiguration: request.runtimeConfiguration }) }); }
       catch {
         slot.current = null;
         request.finish(notSubmitted("STORE_ARGUMENTS_INVALID", "The operation could not be submitted to the database Worker."));
@@ -183,6 +182,10 @@ export class NamedDatabaseQueue {
       slot.readyResolve();
       this.drain();
       this.unrefIdle(slot);
+      return;
+    }
+    if (this.kind === "write" && slot.ready && message?.type === "indexTimelineChanged") {
+      notify(this.options.committed, {stateDirty: false, timelines: [message.change]});
       return;
     }
     if (message?.type === "fatal") { this.retire(slot, fromWire(message.error)); return; }
@@ -267,19 +270,6 @@ export class NamedDatabaseQueue {
 
 function notSubmitted(code, message) { return storeDomainError(code, message, 503, { outcome: "not_submitted" }); }
 function unknownWrite(message) { return storeDomainError("STORE_WRITE_OUTCOME_UNKNOWN", message, 503, { outcome: "unknown", retryable: false }); }
-function fromWire(error) {
-  const fields = error?.outcome ? { outcome: error.outcome } : {};
-  if (error?.outcome === "unknown") fields.retryable = false;
-  else if (typeof error?.retryable === "boolean") fields.retryable = error.retryable;
-  if (error && Object.hasOwn(error, "details")) {
-    try {
-      validateStoreDomainArguments([error.details], 64 * 1024);
-      fields.details = structuredClone(error.details);
-    } catch { /* Untrusted/excessive diagnostics cannot break the error channel. */ }
-  }
-  return storeDomainError(error?.code ?? "STORE_OPERATION_FAILED", error?.message ?? "The database operation failed.",
-    error?.statusCode ?? 500, fields);
-}
 function notify(listener, value) {
   try { Promise.resolve(listener?.(value)).catch(() => {}); }
   catch { /* A consumer cannot turn a committed write into a failed transaction. */ }

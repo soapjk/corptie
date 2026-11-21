@@ -28,7 +28,7 @@ export function handleSessionMutationHttpRequest({
           sendJson(response, 400, { error: "Title is required" });
           return;
         }
-        const releaseTitle = reserveSessionTitle(title, rawId);
+        const releaseTitle = await reserveSessionTitle(title, rawId);
         try {
           const session = await sessionApplicationService.renameSession(rawId, title, { source: "http" });
           emitEvent("SessionRenamed", { session });

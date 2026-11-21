@@ -139,7 +139,7 @@ export async function callArtifactDynamicTool(service, input = {}, options = {})
       idempotencyKey: args.idempotency_key,
       edits: args.edits.map(edit => ({ oldText: edit.old_text, newText: edit.new_text }))
     });
-    case "corptie_artifact_list": return { artifacts: service.list(context, { includeRevoked: args.include_revoked }) };
+    case "corptie_artifact_list": return { artifacts: await service.list(context, { includeRevoked: args.include_revoked }) };
     case "corptie_artifact_get": return service.get(context, args.artifact_id, {
       version: args.version, contentHash: args.content_hash, offset: args.offset,
       referenceId: args.reference_id, limit: args.limit, format: args.format,

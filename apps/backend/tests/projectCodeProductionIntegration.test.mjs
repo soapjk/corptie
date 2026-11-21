@@ -1,3 +1,4 @@
+import { readProjectCodeContext } from "../src/project-code/projectCodeStartupReceiptRepository.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -192,8 +193,7 @@ test("a changed Worktree invalidates the cached Snapshot and reuse_current refre
 function applicationFor({ store, fixture, builder, indexStore, runIsolationPort = null, toolsetReceipt = null, freshnessMonitor = null }) {
   return new ProjectCodeSearchApplicationService({
     store,
-    startupReceipts: { require: () => fixture.startupReceipt },
-    toolsetReceipts: { require: ({ receiptId }) => receiptId === toolsetReceipt?.receiptId ? toolsetReceipt : null },
+    toolsetReceipts: { requireReceipt: ({ receiptId }) => receiptId === toolsetReceipt?.receiptId ? toolsetReceipt : null },
     snapshotBuilder: builder,
     freshnessMonitor,
     searchService: new ProjectCodeSearchService({ snapshotBuilder: builder, indexStore, runIsolationPort })
@@ -210,6 +210,7 @@ function storeFor(fixture, receipts) {
     }
   };
   return {
+    readProjectCodeContext(id) { return readProjectCodeContext(this, { requireReady: () => fixture.startupReceipt }, id); },
     assertLogicalWorkSessionBinding: () => ({ ...fixture.sessionContext, sessionId: "session:test" }),
     getLogicalSession: () => logical,
     getSession: () => ({ id: "session:test", sessionKind: "worker" }),

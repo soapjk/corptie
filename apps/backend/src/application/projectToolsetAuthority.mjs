@@ -9,13 +9,13 @@ export function createProjectToolsetAuthority({
   requireSessionReference,
   store
 }) {
-  function authenticatedSession(sessionId) {
-    const reference = requireSessionReference(sessionId);
+  async function authenticatedSession(sessionId) {
+    const reference = await requireSessionReference(sessionId);
     const logical = reference.logicalSessionId
-      ? store.getLogicalSession(reference.logicalSessionId)
-      : store.getLogicalSessionByLegacySessionId(reference.sessionId);
+      ? await store.getLogicalSession(reference.logicalSessionId)
+      : await store.getLogicalSessionByLegacySessionId(reference.sessionId);
     if (!logical?.logicalSessionId) throw Object.assign(new Error("Project Toolset requires an authenticated logical Session."), { code: "TOOLSET_PERMISSION_DENIED", statusCode: 403 });
-    const ownership = store.assertLogicalWorkSessionBinding(logical.logicalSessionId);
+    const ownership = await store.assertLogicalWorkSessionBinding(logical.logicalSessionId);
     if (!ownership?.taskId) throw Object.assign(new Error("Project Toolset requires a Task-bound Session."), { code: "TOOLSET_PERMISSION_DENIED", statusCode: 403 });
     return Object.freeze({ logicalSessionId: logical.logicalSessionId, taskId: ownership.taskId });
   }
@@ -24,9 +24,9 @@ export function createProjectToolsetAuthority({
     if (!getRunIsolationCoordinator()) throw Object.assign(new Error("RunIsolation production execution is disabled."), { code: "DEPENDENCY_CONTRACT_UNRESOLVED", statusCode: 409 });
     const production = getProjectToolsetProduction();
     if (!production) throw Object.assign(new Error("Project Toolset production composition is unavailable."), { code: "DEPENDENCY_CONTRACT_UNRESOLVED", statusCode: 409 });
-    const authenticated = authenticatedSession(sessionId);
+    const authenticated = await authenticatedSession(sessionId);
     const runtime = await production.runtimeAuthority(authenticated.logicalSessionId);
-    const startup = startupReceipts.require(authenticated.logicalSessionId);
+    const startup = await startupReceipts.requireReady(authenticated.logicalSessionId);
     if (resolve(cwd) !== resolve(startup.canonicalWorktreePath)) throw Object.assign(new Error("Toolset action Worktree differs from authoritative Startup."), { code: "RUN_UNAUTHORIZED", statusCode: 403 });
     const authority = await authorityResolver.resolve({
       logicalSessionId: runtime.logicalSessionId,

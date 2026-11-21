@@ -1,13 +1,10 @@
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const nativePath = join(dirname(fileURLToPath(import.meta.url)), "../../native/corptie_native.node");
 
 export function loadProjectCodeSourceJournalPort() {
   let native;
-  try { native = require(nativePath); } catch { return null; }
+  try { native = require("../../native/corptie_native.node"); } catch { return null; }
   if (typeof native.sourceJournalStart !== "function"
     || typeof native.sourceJournalReset !== "function"
     || typeof native.sourceJournalBarrier !== "function"

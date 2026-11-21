@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveConflictResolutionAgentContext } from "../src/application/conflictResolutionAgentContext.mjs";
+import {workWorkspaceDataHandlers} from "../src/store/workWorkspaceDataCommands.mjs";
+const resolveConflictResolutionAgentContext=(item,store)=>workWorkspaceDataHandlers.readConflictResolutionAgentContext(store,[item]);
 
 function fixture({ associations = [], logicalSessions = [] } = {}) {
   const tasks = new Map([

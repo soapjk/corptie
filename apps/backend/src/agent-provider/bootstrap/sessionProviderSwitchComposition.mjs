@@ -17,8 +17,8 @@ export function createSessionProviderSwitchComposition({
     hasActiveRun: (session) => sessionHasActiveRun(session),
     resolveTargetContext: async ({ reference, logical, providerId }) => {
       const session = reference.metadata?.session ?? store.getSession(reference.sessionId);
-      const agent = collaborationCore.getAgentForSession(reference.sessionId)
-        ?? ensureCollaborationAgentForSession(session);
+      const agent = await collaborationCore.getAgentForSession(reference.sessionId)
+        ?? await ensureCollaborationAgentForSession(session);
       const sourceMaterialization = logical?.activeBinding?.bindingId
         ? store.getSessionToolCatalogMaterialization(
             logical.logicalSessionId,
@@ -184,7 +184,7 @@ export function createSessionProviderSwitchComposition({
         ? store.getSessionToolCatalogMaterialization(input.logicalSessionId, input.sourceBinding.bindingId)
         : null;
       const replacement = {
-        binding: prospectiveToolHostBinding({
+        binding: await prospectiveToolHostBinding({
           logicalSessionId: input.logicalSessionId,
           binding: input.binding,
           session

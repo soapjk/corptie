@@ -1,3 +1,4 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -67,7 +68,7 @@ test("a late statement failure rolls back the entire rollout repair",async t => 
 for(const operation of ["repairRelocatedRollouts","repairMigratedRollouts"]) {
   test(`${operation} revalidates paths inside the transaction and preserves a concurrent Provider update`,async t => {
     const f=await fixture(t,"cas-conflict.sqlite");
-    await assert.rejects(runCodexStateOperation({operation,statePath:f.statePath,runtimeHome:f.runtimeHome},{workerURL:faultWorker}),
+    await assert.rejects(runCodexStateOperation({operation,statePath:f.statePath,runtimeHome:f.runtimeHome},{createWorker: testWorkerAt(faultWorker)}),
       {code:"CODEX_ROLLOUT_PATH_REPAIR_CONFLICT",outcome:"not_committed"});
     assert.deepEqual(f.paths(),{...f.originals,"thread-b":"provider-changed"});
     if(operation==="repairMigratedRollouts") {
@@ -96,7 +97,7 @@ test("migrated repair creates a complete backup before an atomic update and a se
 
 test("a crash after COMMIT reports unknown and does not replay the repair",async t => {
   const f=await fixture(t,"crash-after-commit.sqlite");
-  await assert.rejects(runCodexStateOperation({operation:"repairRelocatedRollouts",statePath:f.statePath,runtimeHome:f.runtimeHome},{workerURL:faultWorker}),
+  await assert.rejects(runCodexStateOperation({operation:"repairRelocatedRollouts",statePath:f.statePath,runtimeHome:f.runtimeHome},{createWorker: testWorkerAt(faultWorker)}),
     {code:"CODEX_STATE_OPERATION_OUTCOME_UNKNOWN",outcome:"unknown"});
   assert.deepEqual(f.paths(),f.targets);
   assert.equal(await readFile(`${f.statePath}.runs`,"utf8"),"1");
@@ -105,7 +106,7 @@ test("a crash after COMMIT reports unknown and does not replay the repair",async
 test("a lost completion receipt retains the in-flight writer and never silently retries",{timeout:10000},async t => {
   const f=await fixture(t,"lost-receipt.sqlite");
   const command={operation:"repairRelocatedRollouts",statePath:f.statePath,runtimeHome:f.runtimeHome};
-  const settings={workerURL:faultWorker,timeoutMs:10};
+  const settings={createWorker: testWorkerAt(faultWorker),timeoutMs:10};
   const first=runCodexStateOperation(command,settings);
   await assert.rejects(first,{code:"CODEX_STATE_OPERATION_OUTCOME_UNKNOWN",outcome:"unknown"});
   assert.equal(runCodexStateOperation(command,settings),first,"unknown writer cannot be resubmitted while still running");
@@ -121,9 +122,9 @@ test("a lost completion receipt retains the in-flight writer and never silently 
 
 test("queued maintenance expires before opening another connection to the busy database",async t => {
   const f=await fixture(t,"lost-receipt.sqlite");
-  const first=runCodexStateOperation({operation:"repairRelocatedRollouts",statePath:f.statePath,runtimeHome:f.runtimeHome},{workerURL:faultWorker});
+  const first=runCodexStateOperation({operation:"repairRelocatedRollouts",statePath:f.statePath,runtimeHome:f.runtimeHome},{createWorker: testWorkerAt(faultWorker)});
   const queued=runCodexStateOperation({operation:"repairMigratedRollouts",statePath:f.statePath,runtimeHome:f.runtimeHome},
-    {workerURL:faultWorker,queueTimeoutMs:5});
+    {createWorker: testWorkerAt(faultWorker),queueTimeoutMs:5});
   await assert.rejects(queued,{code:"CODEX_STATE_QUEUE_TIMEOUT",outcome:"not_submitted"});
   await first;
   assert.equal(await readFile(`${f.statePath}.runs`,"utf8"),"1");
@@ -149,11 +150,11 @@ const delayedWorker=new URL(`data:text/javascript,${encodeURIComponent(`
 
 test("maintenance queue saturation rejects unscheduled work without starting another writer",async () => {
   const command={operation:"repairRelocatedRollouts",statePath:join(tmpdir(),"codex-queue-bound.sqlite"),runtimeHome:tmpdir()};
-  const first=runCodexStateOperation(command,{workerURL:delayedWorker});
+  const first=runCodexStateOperation(command,{createWorker: testWorkerAt(delayedWorker)});
   const queued=Array.from({length:32},(_,index)=>assert.rejects(runCodexStateOperation({
     ...command,runtimeHome:join(tmpdir(),`codex-queue-${index}`)
-  },{workerURL:delayedWorker,queueTimeoutMs:10}),{code:"CODEX_STATE_QUEUE_TIMEOUT",outcome:"not_submitted"}));
-  await assert.rejects(runCodexStateOperation({...command,runtimeHome:join(tmpdir(),"codex-overflow")},{workerURL:delayedWorker}),
+  },{createWorker: testWorkerAt(delayedWorker),queueTimeoutMs:10}),{code:"CODEX_STATE_QUEUE_TIMEOUT",outcome:"not_submitted"}));
+  await assert.rejects(runCodexStateOperation({...command,runtimeHome:join(tmpdir(),"codex-overflow")},{createWorker: testWorkerAt(delayedWorker)}),
     {code:"CODEX_STATE_QUEUE_FULL",outcome:"not_submitted"});
   await Promise.all(queued);
   await first;
@@ -161,9 +162,9 @@ test("maintenance queue saturation rejects unscheduled work without starting ano
 
 test("shutdown rejects queued work and marks interrupted active writes unknown",async () => {
   const command={operation:"repairRelocatedRollouts",statePath:join(tmpdir(),"codex-shutdown.sqlite"),runtimeHome:tmpdir()};
-  const active=assert.rejects(runCodexStateOperation(command,{workerURL:delayedWorker}),
+  const active=assert.rejects(runCodexStateOperation(command,{createWorker: testWorkerAt(delayedWorker)}),
     {code:"CODEX_STATE_OPERATION_OUTCOME_UNKNOWN",outcome:"unknown"});
-  const queued=assert.rejects(runCodexStateOperation({...command,operation:"repairMigratedRollouts"},{workerURL:delayedWorker}),
+  const queued=assert.rejects(runCodexStateOperation({...command,operation:"repairMigratedRollouts"},{createWorker: testWorkerAt(delayedWorker)}),
     {code:"CODEX_STATE_WORKER_CLOSED",outcome:"not_submitted"});
   await closeCodexStateWorkers({graceMs:5});
   await Promise.all([active,queued]);

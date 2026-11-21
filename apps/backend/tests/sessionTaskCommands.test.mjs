@@ -8,15 +8,20 @@ function fixture() {
   const session = { id: "session", agentId: "agent", taskId: task.id };
   const commands = createSessionTaskCommands({
     store: {
-      getLogicalSession: (id) => id === "logical" ? { legacySessionId: session.id } : null,
-      getLogicalSessionByLegacySessionId: () => null,
-      getSession: (id) => id === session.id ? session : null,
-      getTask: (id) => id === task.id ? task : null
+      readBoundTaskForActor: async (agentId, scope) => {
+        if (!scope.sessionId) throw Object.assign(new Error('scope'), { code: 'SESSION_SCOPE_REQUIRED' });
+        if (agentId !== 'agent') throw Object.assign(new Error('actor'), { code: 'SESSION_ACTOR_MISMATCH' });
+        if (scope.taskId && scope.taskId !== 'task') throw Object.assign(new Error('task'), { code: 'TASK_SESSION_MISMATCH' });
+        return { sessionId: session.id, task, expectedExecution: { sessionId: session.id, bindingId: 'current' } };
+      },
+      reviseBoundTaskForActor: async (agentId, input, scope) => {
+        if (!input.sourceMessageId) throw Object.assign(new Error('source'), { code: 'TASK_REVISION_SOURCE_REQUIRED' });
+        calls.push(['revise-command', agentId, input, scope]);
+        return { task, snapshot: { id: 'snapshot' } };
+      }
     },
-    collaborationCore: { getAgentForSession: () => ({ agentId: "agent" }) },
     workService: {
-      recordAcceptanceAssessment: (id, input) => { calls.push(["acceptance", id, input]); return task; },
-      reviseTask: (id, input) => { calls.push(["revise", id, input]); return { task, snapshot: { id: "snapshot" } }; }
+      recordAcceptanceAssessment: async (id, input) => { calls.push(['acceptance', id, input]); return task; }
     },
     taskCompletionService: {
       completeFromSession: (input, metadata) => {
@@ -29,15 +34,15 @@ function fixture() {
   return { calls, commands, session };
 }
 
-test("bound-task reads and acceptance require the authenticated session and matching task", () => {
+test("bound-task reads and acceptance require the authenticated session and matching task", async () => {
   const f = fixture();
-  assert.throws(() => f.commands.getBoundTaskForAgent("agent"), { code: "SESSION_SCOPE_REQUIRED" });
-  assert.throws(() => f.commands.getBoundTaskForAgent("other", {}, { sessionId: "session" }), { code: "SESSION_ACTOR_MISMATCH" });
-  assert.throws(() => f.commands.getBoundTaskForAgent("agent", {}, {
+  await assert.rejects(() => f.commands.getBoundTaskForAgent("agent"), { code: "SESSION_SCOPE_REQUIRED" });
+  await assert.rejects(() => f.commands.getBoundTaskForAgent("other", {}, { sessionId: "session" }), { code: "SESSION_ACTOR_MISMATCH" });
+  await assert.rejects(() => f.commands.getBoundTaskForAgent("agent", {}, {
     sessionId: "session", taskId: "other"
   }), { code: "TASK_SESSION_MISMATCH" });
   assert.deepEqual(f.calls, []);
-  assert.deepEqual(f.commands.getBoundTaskForAgent("agent", {}, { sessionId: "logical" }), {
+  assert.deepEqual(await f.commands.getBoundTaskForAgent("agent", {}, { sessionId: "logical" }), {
     id: "task", presented: true
   });
 });
@@ -46,18 +51,19 @@ test("acceptance records the resolved session, never a caller-supplied source id
   const f = fixture();
   const results = [{ verdict: "passed" }];
   await f.commands.reportTaskAcceptanceForAgent("agent", { results, sourceSessionId: "other" }, { sessionId: "logical" });
-  assert.deepEqual(f.calls, [["acceptance", "task", { sourceSessionId: "session", results }]]);
+  assert.deepEqual(f.calls, [["acceptance", "task", { sourceSessionId: "session", expectedExecution: { sessionId: "session", bindingId: "current" }, results }]]);
 });
 
-test("revision requires direct user provenance and binds its creator to the session", () => {
+test("revision requires direct user provenance and binds its creator to the session", async () => {
   const f = fixture();
-  assert.throws(() => f.commands.reviseTaskForSession("agent", {}, { sessionId: "session" }), {
+  await assert.rejects(() => f.commands.reviseTaskForSession("agent", {}, { sessionId: "session" }), {
     code: "TASK_REVISION_SOURCE_REQUIRED"
   });
-  const result = f.commands.reviseTaskForSession("agent", {
+  const result = await f.commands.reviseTaskForSession("agent", {
     sourceMessageId: "user:one", createdBySessionId: "other"
   }, { sessionId: "logical", taskId: "task" });
-  assert.equal(f.calls[0][2].createdBySessionId, "session");
+  assert.equal(f.calls[0][0], "revise-command");
+  assert.equal(f.calls[0][3].sessionId, "logical");
   assert.equal(result.task.presented, true);
   assert.deepEqual(result.snapshot, { id: "snapshot" });
 });

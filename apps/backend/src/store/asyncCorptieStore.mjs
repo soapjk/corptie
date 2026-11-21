@@ -30,6 +30,7 @@ export class AsyncCorptieStore {
   }
 
   #configure(options) {
+    this.#options = { ...this.#options, ...options };
     if (!options.dbPath || options.dbPath === ":memory:") {
       throw new TypeError("AsyncCorptieStore requires an explicitly resolved file database path.");
     }
@@ -38,7 +39,8 @@ export class AsyncCorptieStore {
       dbPath: resolve(options.dbPath),
       configPath: options.configPath ? resolve(options.configPath) : null,
       dataRoot: options.dataRoot ? resolve(options.dataRoot) : null,
-      config: options.config ?? {}
+      config: options.config ?? {},
+      defaultProviderId: typeof options.defaultProviderId === "string" ? options.defaultProviderId : null
     }));
     this.#openQueues();
   }
@@ -48,9 +50,7 @@ export class AsyncCorptieStore {
     const options = this.#options;
     const common = {
       ...options, metadata: this.metadata,
-      createWorker: options.createWorker ?? (workerData => options.workerURL
-        ? new Worker(options.workerURL, { workerData })
-        : new Worker(new URL("./storeDomainWorker.mjs", import.meta.url), { workerData })),
+      createWorker: options.createWorker ?? (workerData => new Worker(new URL("./storeDomainWorker.mjs", import.meta.url), { workerData })),
       committed: notifications => this.#committed(notifications),
       invalidated: error => this.#notify(this.#invalidatedListener, error)
     };
@@ -111,14 +111,29 @@ export class AsyncCorptieStore {
     try { requireStoreDomainOperation(method, "read"); }
     catch (error) { return Promise.reject(error); }
     if (!this.#reads || this.#paused || this.#closed) return Promise.reject(unavailable(this.#closed));
-    return this.#reads.request(method, args, options);
+    try { return this.#reads.request(method, args, this.#requestOptions(options)); }
+    catch (error) { return Promise.reject(error); }
   }
 
   command(method, args = [], options = {}) {
     try { requireStoreDomainOperation(method, "write"); }
     catch (error) { return Promise.reject(error); }
     if (!this.#writes || this.#paused || this.#closed) return Promise.reject(unavailable(this.#closed));
-    return this.#writes.request(method, args, options);
+    try { return this.#writes.request(method, args, this.#requestOptions(options)); }
+    catch (error) { return Promise.reject(error); }
+  }
+
+  #requestOptions(options) {
+    // Runtime settings live on the host. Capture their current immutable value
+    // when this command is admitted; queued requests retain their own policy
+    // snapshot and replacements receive the next request's current settings.
+    const current = this.#options.readRuntimeConfiguration?.() ?? {
+      config: this.metadata.config, defaultProviderId: this.metadata.defaultProviderId
+    };
+    const runtimeConfiguration = { config: current.config ?? {},
+      defaultProviderId: typeof current.defaultProviderId === "string" ? current.defaultProviderId : null };
+    validateStoreDomainArguments([runtimeConfiguration]);
+    return { ...options, runtimeConfiguration };
   }
 
   setStateDirtyListener(listener) { this.#stateListener = listener; }

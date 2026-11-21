@@ -102,7 +102,7 @@ test("production Provider ingestion persists queryable lifecycle and Tool spans 
     assert.equal(correlation.every((item) => item.runId == null), true);
     const httpResponse = mockResponse();
     const summaryUrl = new URL(`http://127.0.0.1/turn-executions/${encodeURIComponent(result.observability.report.identity.turnExecutionId)}/summary`);
-    assert.equal(handleCodeTaskObservabilityHttpRequest({ request: { method: "GET", headers: {} },
+    assert.equal(await handleCodeTaskObservabilityHttpRequest({ request: { method: "GET", headers: {} },
       response: httpResponse, url: summaryUrl, service: f.service }), true);
     assert.equal(httpResponse.status, 200);
     const httpSummary = JSON.parse(httpResponse.body).summary;
@@ -454,7 +454,7 @@ test("summary/timeline API enforces scope and raw permissions, paginates stably,
     const response = mockResponse();
     const request = { method: "GET", headers: {} };
     const url = new URL(`http://localhost/turn-executions/${encodeURIComponent(f.turnExecutionId)}/summary`);
-    assert.equal(handleCodeTaskObservabilityHttpRequest({ request, response, url, service: f.service }), true);
+    assert.equal(await handleCodeTaskObservabilityHttpRequest({ request, response, url, service: f.service }), true);
     assert.equal(response.status, 200);
     assert.equal(JSON.parse(response.body).summary.identity.turnExecutionId, f.turnExecutionId);
     const started = performance.now();

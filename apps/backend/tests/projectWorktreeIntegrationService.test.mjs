@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -132,7 +133,7 @@ test("integration run presenter supplies the complete client wire contract", () 
 test("status exposes completed Work Worktrees and scoped contributor Agents", async () => {
   const { store, inspection } = fixture();
   const service = new ProjectWorktreeIntegrationService({
-    store,
+    store:workWorkspaceTestStore(store),
     inspectProject: async () => inspection(),
     mergeWorktree: async () => ({ mainHead: "unused" }),
     createConflictWorkspace: async () => ({}),
@@ -149,7 +150,7 @@ test("one-click integration serially merges clean Worktrees and records conflict
   const { store, state, inspection } = fixture();
   const attempts = [];
   const service = new ProjectWorktreeIntegrationService({
-    store,
+    store:workWorkspaceTestStore(store),
     inspectProject: async () => inspection(),
     mergeWorktree: async ({ worktreeId }) => {
       attempts.push(worktreeId);
@@ -189,7 +190,7 @@ test("one-click integration completes every eligible Worktree and updates the fi
   const { store, state, inspection } = fixture();
   const attempts = [];
   const service = new ProjectWorktreeIntegrationService({
-    store,
+    store:workWorkspaceTestStore(store),
     inspectProject: async () => inspection(),
     mergeWorktree: async ({ worktreeId }) => {
       attempts.push(worktreeId);
@@ -219,7 +220,7 @@ test("one-click integration rejects a concurrent duplicate while the first run c
   let unblockFirstMerge;
   const firstMergeBlocked = new Promise((resolve) => { unblockFirstMerge = resolve; });
   const service = new ProjectWorktreeIntegrationService({
-    store,
+    store:workWorkspaceTestStore(store),
     inspectProject: async () => inspection(),
     mergeWorktree: async ({ worktreeId }) => {
       if (worktreeId === "wt:1") {
@@ -263,7 +264,7 @@ test("conflict resolution creates one Work Task in a dedicated Integration Workt
   let launches = 0;
   let launchInput = null;
   const service = new ProjectWorktreeIntegrationService({
-    store,
+    store:workWorkspaceTestStore(store),
     inspectProject: async () => inspection(),
     mergeWorktree: async () => {
       throw new Error("CONFLICT (content): Merge conflict in shared.swift");

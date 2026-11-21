@@ -1,3 +1,4 @@
+import { readProjectCodeContext } from "../src/project-code/projectCodeStartupReceiptRepository.mjs";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import test from "node:test";
@@ -18,6 +19,7 @@ test("production composition invokes and persists one authoritative current-Work
     }
   };
   const store = {
+    readProjectCodeContext(id) { return readProjectCodeContext(this, { requireReady: () => fixture.startupReceipt }, id); },
     assertLogicalWorkSessionBinding: () => ({ ...fixture.sessionContext, sessionId: "session:test" }),
     getLogicalSession: () => logical,
     getSession: () => ({ id: "session:test", sessionKind: "worker" }),
@@ -26,7 +28,6 @@ test("production composition invokes and persists one authoritative current-Work
   };
   const service = new ProjectCodeSnapshotApplicationService({
     store,
-    startupReceipts: { require: () => fixture.startupReceipt },
     snapshotBuilder: new RepositorySourceSnapshotBuilder()
   });
   const catalog = new HostToolCatalog([{

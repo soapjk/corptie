@@ -1,3 +1,4 @@
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, realpath, rmdir, stat } from "node:fs/promises";
@@ -35,21 +36,21 @@ export class WorkInitializationService {
       const normalized = validateWorkInput(input, "create");
       validateEntityName(normalized.name, "name", "Work");
       const id = normalized.id ?? `work:${randomUUID()}`;
-      const existing = this.store.getWork(id);
+      const existing = (await this.store.getWork(id));
       if (existing) {
         if (!workCreationMatches(existing, normalized)) throw new EntityCreationConflictError("Work", id);
-        const session = this.store.getWorkChatSession(id);
-        const logical = session && this.store.getLogicalSessionByLegacySessionId(session.id);
-        const result = { ...existing, workspace: this.store.getWorkspace(existing.workspaceId),
-          directory: this.store.resolveWorkspaceRoot(existing.workspaceId),
-          repository: this.store.getGitRepositoryForWorkspace(existing.workspaceId),
+        const session = (await this.store.getWorkChatSession(id));
+        const logical = session && (await this.store.getLogicalSessionByLegacySessionId(session.id));
+        const result = { ...existing, workspace: (await this.store.getWorkspace(existing.workspaceId)),
+          directory: (await this.store.resolveWorkspaceRoot(existing.workspaceId)),
+          repository: (await this.store.getGitRepositoryForWorkspace(existing.workspaceId)),
           workChat: { sessionId: session?.id, logicalSessionId: logical?.logicalSessionId,
             agentId: session?.agentId, providerId: logical?.activeBinding?.providerId } };
         return commit(await this.verify(result));
       }
       let directory;
       if (normalized.workspaceId) {
-        const workspace = this.store.getWorkspace(normalized.workspaceId);
+        const workspace = (await this.store.getWorkspace(normalized.workspaceId));
         if (!workspace || workspace.status !== "ready" || !workspace.canonicalRootPath
           || workspace.location?.transport === "ssh") throw fail("WORK_DIRECTORY_REQUIRED", "Selected Workspace must have a ready, actual local directory.");
         directory = { mode: "bind", path: workspace.canonicalRootPath };
@@ -66,10 +67,10 @@ export class WorkInitializationService {
   }
 
   async verify(result) {
-    const work = result?.id && this.store.getWork(result.id);
-    const workspace = work && this.store.getWorkspace(work.workspaceId);
-    const session = work && this.store.getWorkChatSession(work.id);
-    const logical = session && this.store.getLogicalSessionByLegacySessionId(session.id);
+    const work = result?.id && (await this.store.getWork(result.id));
+    const workspace = work && (await this.store.getWorkspace(work.workspaceId));
+    const session = work && (await this.store.getWorkChatSession(work.id));
+    const logical = session && (await this.store.getLogicalSessionByLegacySessionId(session.id));
     if (!work || !result.directory || result.workspace?.workspaceId !== work.workspaceId
       || workspace?.canonicalRootPath !== result.directory || workspace.status !== "ready"
       || session?.id !== result.workChat?.sessionId || !logical?.logicalSessionId
@@ -78,33 +79,33 @@ export class WorkInitializationService {
       throw fail("WORK_CREATION_RECEIPT_INCOMPLETE", "Stored Work creation receipt is incomplete or no longer matches live resources; inspect and repair the exact Work before retrying. No resources were modified.");
     }
     if (await realpath(result.directory) !== result.directory || !(await stat(result.directory)).isDirectory()) throw fail("WORK_DIRECTORY_CHANGED", "Stored Work directory is unavailable or changed.");
-    const repository = this.store.getGitRepositoryForWorkspace(work.workspaceId);
+    const repository = (await this.store.getGitRepositoryForWorkspace(work.workspaceId));
     if ((repository?.id ?? null) !== (result.repository?.id ?? null)) throw fail("WORK_CREATION_RECEIPT_INCOMPLETE", "Stored repository binding changed.");
     if (repository && (await inspectGitWorkspace(result.directory)).repositoryId !== repository.id) throw fail("WORK_REPOSITORY_CHANGED", "Actual Git repository no longer matches its binding.");
-    const localState = this.store.getRuntimeState(`work-local-state:${work.id}`);
+    const localState = (await this.store.getRuntimeState(`work-local-state:${work.id}`));
     // Legacy successful receipts are not an implicit filesystem migration.
     if (localState) await verifyProjectLocalState(localState);
     return result;
   }
 
   async localState(workId, { repair = false } = {}) {
-    const work = this.store.getWork(workId);
-    const workspace = work && this.store.getWorkspace(work.workspaceId);
+    const work = (await this.store.getWork(workId));
+    const workspace = work && (await this.store.getWorkspace(work.workspaceId));
     if (!workspace?.canonicalRootPath || workspace.status !== "ready" || workspace.location?.transport === "ssh") {
       throw fail("WORK_DIRECTORY_REQUIRED", "Work requires an available local Workspace.");
     }
     const root = workspace.canonicalRootPath;
-    const repository = this.store.getGitRepositoryForWorkspace(work.workspaceId);
+    const repository = (await this.store.getGitRepositoryForWorkspace(work.workspaceId));
     if (repository && (await inspectGitWorkspace(root)).repositoryId !== repository.id) throw fail("WORK_REPOSITORY_CHANGED", "Repository binding changed.");
     if (!repair) return inspectProjectLocalState(root, { scope: "projectShared" });
     const prepared = await ensureProjectLocalState(root, { scope: "projectShared" });
-    if (this.store.getWork(workId)?.workspaceId !== work.workspaceId
-        || this.store.getWorkspace(work.workspaceId)?.canonicalRootPath !== root) {
+    if ((await this.store.getWork(workId))?.workspaceId !== work.workspaceId
+        || (await this.store.getWorkspace(work.workspaceId))?.canonicalRootPath !== root) {
       rollbackProjectLocalState(prepared);
       throw fail("WORK_DIRECTORY_CHANGED", "Work binding changed during repair.");
     }
-    this.store.setRuntimeState(`work-local-state:${workId}`, prepared);
-    this.store.scheduleSave();
+    (await this.store.setRuntimeState(`work-local-state:${workId}`, prepared));
+
     return { state: prepared.state, scope: prepared.scope, gitStatus: prepared.gitStatus };
   }
 
@@ -112,7 +113,7 @@ export class WorkInitializationService {
     const normalized = validateWorkInput(input.work, "create");
     validateEntityName(normalized.name, "name", "Work");
     if (normalized.id || normalized.workspaceId) throw fail("WORK_INITIALIZATION_INPUT_INVALID", "Use directory binding; preexisting Work/Workspace IDs cannot be supplied to create.");
-    for (const agentId of normalized.contributorAgentIds) this.store.assertAssignableAgent(agentId, "contributorAgentIds");
+    for (const agentId of normalized.contributorAgentIds) (await this.store.assertAssignableAgent(agentId, "contributorAgentIds"));
     const agentId = input.agentId ?? normalized.primaryAgentId ?? normalized.contributorAgentIds[0];
     if (!normalized.contributorAgentIds.includes(agentId)) throw fail("AGENT_OUTSIDE_WORK", "Work Chat Agent must be a Work contributor.");
     const providerId = this.resolveProviderId(input.providerId);
@@ -132,8 +133,8 @@ export class WorkInitializationService {
 
     const root = directory.mode === "bind" ? await realpath(directory.path)
       : join(await realpath(dirname(directory.path)), basename(directory.path));
-    const registeredWorkspace = this.store.listWorkspaces().find(ws => ws.canonicalRootPath === root);
-    if (registeredWorkspace && (directory.mode !== "bind" || this.store.selectOne("SELECT id FROM works WHERE workspace_id=?", [registeredWorkspace.workspaceId]))) throw fail("WORKSPACE_ALREADY_BOUND", "Directory's Workspace is already bound, or create would adopt existing resources.");
+    const registeredWorkspace = (await this.store.listWorkspaces()).find(ws => ws.canonicalRootPath === root);
+    if (registeredWorkspace && (directory.mode !== "bind" || await this.store.readWorkForWorkspace(registeredWorkspace.workspaceId))) throw fail("WORKSPACE_ALREADY_BOUND", "Directory's Workspace is already bound, or create would adopt existing resources.");
     let ownedDirectory = null, workspaceId = registeredWorkspace?.workspaceId ?? null, repositoryId = null, work = null;
     let workspaceOwned = false, repositoryOwned = false, localState = null;
     const workId = input.creationId ?? `work:${randomUUID()}`;
@@ -154,6 +155,7 @@ export class WorkInitializationService {
       let inventory = null;
       try { inventory = await this.snapshot(root); }
       catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
         // Only a genuinely non-Git directory permits the non-Git path. An
         // inaccessible/corrupt Git inventory must never silently downgrade.
         const probe = await gitRun(["-C", root, "rev-parse", "--is-inside-work-tree"]).catch(() => null);
@@ -163,86 +165,80 @@ export class WorkInitializationService {
         });
         if (probe || marker || ["init", "clone"].includes(git.mode)) throw error;
       }
-      const currentWorkspace = this.store.listWorkspaces().find(ws => ws.canonicalRootPath === root);
+      const currentWorkspace = (await this.store.listWorkspaces()).find(ws => ws.canonicalRootPath === root);
       if (currentWorkspace?.workspaceId !== registeredWorkspace?.workspaceId) throw fail("WORKSPACE_ALREADY_REGISTERED", "Directory was registered during initialization.");
       if (inventory) {
         const main = inventory.worktrees.find(entry => entry.isMain);
         if (main?.canonicalPath !== root) throw fail("WORK_REPOSITORY_ROOT_REQUIRED", "Bind the repository main directory, not a subdirectory or Task Git worktree.");
         if (git.mode === "none") throw fail("GIT_REPOSITORY_PRESENT", "Directory contains Git; use detect to bind its repository.");
-        const existingRepository = this.store.getGitRepository(inventory.repository.id);
+        const existingRepository = (await this.store.getGitRepository(inventory.repository.id));
         if (existingRepository && existingRepository.workspaceId !== workspaceId) throw fail("WORKSPACE_ALREADY_REGISTERED", "Repository is already bound to another Workspace.");
         // Set compensation identities before a potentially failing Store call.
         repositoryId = inventory.repository.id;
         repositoryOwned = !existingRepository;
         workspaceOwned = !registeredWorkspace;
-        if (!existingRepository) this.store.upsertGitWorkspaceSnapshot(inventory);
-        workspaceId = this.store.getGitRepository(repositoryId).workspaceId;
-        if (ownedDirectory) this.store.db.run("UPDATE workspaces SET kind='managedLocal', ownership='corptieManaged' WHERE workspace_id=?", [workspaceId]);
+        if (!existingRepository) (await this.store.upsertGitWorkspaceSnapshot(inventory));
+        workspaceId = (await this.store.getGitRepository(repositoryId)).workspaceId;
+        if (ownedDirectory) await this.store.markWorkInitializationWorkspaceOwned(workspaceId,root);
         if (ownedDirectory) await cleanupArtifactCommitHook(root);
       } else {
-        if (registeredWorkspace && this.store.getGitRepositoryForWorkspace(workspaceId)) throw fail("WORK_REPOSITORY_CHANGED", "Workspace's registered repository is unavailable.");
+        if (registeredWorkspace && (await this.store.getGitRepositoryForWorkspace(workspaceId))) throw fail("WORK_REPOSITORY_CHANGED", "Workspace's registered repository is unavailable.");
         if (!registeredWorkspace) {
           workspaceId = `workspace:${randomUUID()}`;
           workspaceOwned = true;
-          this.store.createWorkspace({ workspaceId, rootPath: root, canonicalRootPath: root,
+          (await this.store.createWorkspace({ workspaceId, rootPath: root, canonicalRootPath: root,
             kind: ownedDirectory ? "managedLocal" : "linkedLocal",
-            ownership: ownedDirectory ? "corptieManaged" : "userManaged", status: "ready" });
+            ownership: ownedDirectory ? "corptieManaged" : "userManaged", status: "ready" }));
         }
       }
       localState = await ensureProjectLocalState(root, { scope: "projectShared" });
       // Keep product notifications until the complete resource set is verified.
-      work = this.store.runInTransaction(() => this.store.createWork({ ...normalized, id: workId, workspaceId }));
+      work = await this.store.workTaskCreateWork({ ...normalized, id: workId, workspaceId });
       const opened = await this.discussionService.open({ workId, agentId, providerId });
-      const session = this.store.getWorkChatSession(workId);
-      const logical = session && this.store.getLogicalSessionByLegacySessionId(session.id);
+      const session = (await this.store.getWorkChatSession(workId));
+      const logical = session && (await this.store.getLogicalSessionByLegacySessionId(session.id));
       if (!session || session.id !== opened.session?.id || session.workId !== workId || session.taskId
         || session.sessionKind !== "workChat" || !logical?.logicalSessionId
         || logical.activeBinding?.state !== "active" || logical.activeBinding?.providerId !== providerId
         || logical.activeBinding?.boundCwd !== root) throw fail("WORK_CHAT_INITIALIZATION_INCOMPLETE", "Work Chat must have a persisted logical Session bound to the new Work, Provider and directory.");
       if (await realpath(root) !== root || !(await stat(root)).isDirectory()) throw fail("WORK_DIRECTORY_CHANGED", "Work directory changed during initialization.");
-      const result = { ...work, workspace: this.store.getWorkspace(workspaceId), directory: root,
-        repository: repositoryId ? this.store.getGitRepository(repositoryId) : null,
+      const result = { ...work, workspace: (await this.store.getWorkspace(workspaceId)), directory: root,
+        repository: repositoryId ? (await this.store.getGitRepository(repositoryId)) : null,
         workChat: { sessionId: session.id, logicalSessionId: logical.logicalSessionId, agentId, providerId } };
-      this.store.setRuntimeState(`work-local-state:${workId}`, localState);
+      (await this.store.setRuntimeState(`work-local-state:${workId}`, localState));
       await this.verify(result);
       const committed = await commit(result);
       // Notification failure cannot roll back an already audited success.
       try { this.workService.emit("WorkChanged", work, "created"); }
-      catch (notificationError) { console.warn("[work-initialization] notification failed", workId, notificationError.code ?? "NOTIFICATION_FAILED"); }
+      catch (notificationError) {
+      if(isWorkspaceOutcomeUnknown(notificationError))throw notificationError; console.warn("[work-initialization] notification failed", workId, notificationError.code ?? "NOTIFICATION_FAILED"); }
       return committed;
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       const cleanupErrors = [];
       const providerCleanup = [];
       // Include Sessions persisted by a launch that threw before returning.
-      for (const session of this.store.listSessionsByWork(workId)) {
+      for (const session of (await this.store.listSessionsByWork(workId))) {
         if (session.sessionKind !== "workChat" || session.agentId !== agentId) {
           cleanupErrors.push({ sessionId: session.id, code: "ROLLBACK_CONCURRENT_SESSION" });
           continue;
         }
         try {
           const deleted = await this.deleteSession(session.id);
-          if (this.store.getWorkChatSession(workId)?.id === session.id) throw fail("SESSION_CLEANUP_INCOMPLETE", "Work Chat binding is still active after deletion.");
+          if ((await this.store.getWorkChatSession(workId))?.id === session.id) throw fail("SESSION_CLEANUP_INCOMPLETE", "Work Chat binding is still active after deletion.");
           if (deleted?.providerDeleted === false) providerCleanup.push({ sessionId: session.id, providerId: deleted.providerId, providerErrorCode: deleted.providerErrorCode });
         }
-        catch (cleanupError) { cleanupErrors.push({ sessionId: session.id, code: cleanupError.code ?? "SESSION_CLEANUP_FAILED" }); }
+        catch (cleanupError) {
+      if(isWorkspaceOutcomeUnknown(cleanupError))throw cleanupError; cleanupErrors.push({ sessionId: session.id, code: cleanupError.code ?? "SESSION_CLEANUP_FAILED" }); }
       }
       if (!cleanupErrors.length) {
         try {
           if (localState) {
             const cleanup = rollbackProjectLocalState(localState);
-            if (cleanup.retained) this.store.setRuntimeState(`work-local-state-recovery:${workId}`, { directory: root, code: "LOCAL_STATE_ADOPTED" });
+            if (cleanup.retained) (await this.store.setRuntimeState(`work-local-state-recovery:${workId}`, { directory: root, code: "LOCAL_STATE_ADOPTED" }));
           }
-          this.store.runInTransaction(() => {
-            this.store.db.run("DELETE FROM works WHERE id=?", [workId]);
-            this.store.setRuntimeState(`work-local-state:${workId}`, null);
-            if (repositoryId && repositoryOwned) {
-              const repo = this.store.getGitRepository(repositoryId);
-              workspaceId ??= repo?.workspaceId ?? this.store.listWorkspaces().find(ws => ws.canonicalRootPath === root)?.workspaceId;
-              this.store.db.run("DELETE FROM git_repositories WHERE repository_id=?", [repositoryId]);
-            }
-            if (workspaceId && workspaceOwned) this.store.db.run("DELETE FROM workspaces WHERE workspace_id=?", [workspaceId]);
-          });
-          this.store.scheduleSave();
+          await this.store.rollbackWorkInitializationResources({workId,repositoryId,repositoryOwned,workspaceId,workspaceOwned,root});
+
           if (ownedDirectory) {
             const current = await lstat(root, { bigint: true });
             if (current.isSymbolicLink() || current.ino !== ownedDirectory.ino || current.dev !== ownedDirectory.dev) throw fail("ROLLBACK_DIRECTORY_CHANGED", "Refusing to remove a replaced directory.");
@@ -250,23 +246,25 @@ export class WorkInitializationService {
             // Never recursively erase a newly allocated directory on that basis.
             try { await rmdir(root); }
             catch (cleanupError) {
+      if(isWorkspaceOutcomeUnknown(cleanupError))throw cleanupError;
               if (cleanupError.code !== "ENOTEMPTY") throw cleanupError;
-              this.store.setRuntimeState(`work-local-state-recovery:${workId}`, { directory: root, code: "WORK_DIRECTORY_RETAINED" });
+              (await this.store.setRuntimeState(`work-local-state-recovery:${workId}`, { directory: root, code: "WORK_DIRECTORY_RETAINED" }));
               error.retainedDirectory = root;
               error.message += " The allocated directory was retained for inspection.";
             }
           }
-        } catch (cleanupError) { cleanupErrors.push({ code: cleanupError.code ?? "RESOURCE_CLEANUP_FAILED" }); }
+        } catch (cleanupError) {
+      if(isWorkspaceOutcomeUnknown(cleanupError))throw cleanupError; cleanupErrors.push({ code: cleanupError.code ?? "RESOURCE_CLEANUP_FAILED" }); }
       }
       if (cleanupErrors.length) {
         const recovery = { workId, workspaceId, directory: root, ownedDirectory: Boolean(ownedDirectory), cleanupErrors, causeCode: error.code ?? "INITIALIZATION_FAILED" };
-        this.store.setRuntimeState(`work-initialization-recovery:${workId}`, recovery);
+        (await this.store.setRuntimeState(`work-initialization-recovery:${workId}`, recovery));
         throw Object.assign(fail("WORK_INITIALIZATION_ROLLBACK_FAILED", "Work creation failed and compensation requires recovery; no success receipt was issued."), { cause: error, ...recovery });
       }
-      if (providerCleanup.length) this.store.setRuntimeState(`work-initialization-recovery:${workId}`, {
+      if (providerCleanup.length) (await this.store.setRuntimeState(`work-initialization-recovery:${workId}`, {
         workId, directory: root, localRollbackComplete: true, providerCleanup, causeCode: error.code ?? "INITIALIZATION_FAILED"
-      });
-      if (error.localStateRecovery) this.store.setRuntimeState(`work-local-state-recovery:${workId}`, error.localStateRecovery);
+      }));
+      if (error.localStateRecovery) (await this.store.setRuntimeState(`work-local-state-recovery:${workId}`, error.localStateRecovery));
       throw error;
     }
   }

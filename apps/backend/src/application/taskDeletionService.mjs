@@ -1,3 +1,5 @@
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {asyncSome,asyncFilter} from "../utils/asyncCollections.mjs";
 import { randomUUID } from "node:crypto";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 
@@ -44,10 +46,10 @@ export class TaskDeletionService {
         return { accepted: true, pendingDelivery: true, deliveryOperationId: operation.operationId, operation: null };
       }
     }
-    if (operation.snapshot?.version === 2) this.stageChildArtifacts(operation);
-    return this.request(operation.taskId,{mode:"safe",deleteWorktree:true,artifactDisposition:"retain",
+    if (operation.snapshot?.version === 2) (await this.stageChildArtifacts(operation));
+    return (await this.request(operation.taskId,{mode:"safe",deleteWorktree:true,artifactDisposition:"retain",
       idempotencyKey:`child-delivery:${operation.operationId}:cleanup:${operation.progress.cleanupAttempt ?? 0}`},
-    {type:"child_delivery",id:operation.operationId});
+    {type:"child_delivery",id:operation.operationId}));
   }
 
   async request(taskId, input = {}, actor = null) {
@@ -55,7 +57,7 @@ export class TaskDeletionService {
       if (!this.requestUserConfirmation) throw coded("TASK_DELETE_USER_CONFIRMATION_REQUIRED", "直接删除必须先由用户点击确认。", 409);
       return this.requestUserConfirmation(taskId, input, actor);
     }
-    return this.#admit(taskId, input, actor);
+    return (await this.#admit(taskId, input, actor));
   }
 
   async inspectParentDiscard(taskId, input, actor) {
@@ -73,14 +75,14 @@ export class TaskDeletionService {
 
   async requestDeliveredChild(taskId, input, actor) {
     if (actor?.type !== "parent_session") throw coded("TASK_DELETE_FORBIDDEN", "需要父会话的清理权限。", 403);
-    if ((await this.inspectParentDiscard(taskId, input, actor)).requiresConfirmation) return this.request(taskId, input, actor);
-    return this.#admit(taskId, input, actor);
+    if ((await this.inspectParentDiscard(taskId, input, actor)).requiresConfirmation) return (await this.request(taskId, input, actor));
+    return (await this.#admit(taskId, input, actor));
   }
 
   async #admit(taskId, input, actor) {
     let requestedKey = String(input.idempotencyKey ?? "").trim();
-    const failedRow = this.store.selectOne?.("SELECT operation_id FROM task_deletion_operations WHERE task_id=? AND state='failed' ORDER BY rowid DESC LIMIT 1", [taskId]);
-    const failed = failedRow && this.store.getTaskDeletionOperation(failedRow.operation_id);
+    const failedRow = (await this.store.readFailedTaskDeletion(taskId));
+    const failed = failedRow && (await this.store.getTaskDeletionOperation(failedRow.operation_id));
     if (failed?.retryable && failed.input.actor?.type === actor?.type && failed.input.actor?.id === actor?.id) {
       const sameOptions = ["deleteWorktree", "artifactDisposition", "acknowledgeDataLoss", "stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration"]
         .every(field => input[field] === undefined || input[field] === failed.input[field]);
@@ -90,7 +92,7 @@ export class TaskDeletionService {
       }
     }
     if (requestedKey) {
-      const replay = this.store.getTaskDeletionOperationByKey(taskId, requestedKey);
+      const replay = (await this.store.getTaskDeletionOperationByKey(taskId, requestedKey));
       if (replay) {
         if (replay.state !== "failed" || !replay.retryable) return { accepted: true, operation: replay, idempotentReplay: true };
         const original = replay.input;
@@ -106,14 +108,14 @@ export class TaskDeletionService {
         await this.inFlight.get(replay.operationId);
         const plan = await this.inspect(taskId, actor, replay.operationId);
         this.#assertDeletionAllowed(plan, original, true);
-        const operation = this.store.beginTaskDeletionOperation(taskId, original, requestedKey, { retryFailed: true });
+        const operation = (await this.store.beginAuthorizedTaskDeletion(taskId, original, requestedKey, { retryFailed: true }));
         if (["queued", "running"].includes(operation.state)) this.#schedule(operation.operationId);
         return { accepted: true, operation, idempotentReplay: true };
       }
     }
     const plan = await this.inspect(taskId, actor);
     this.#assertDeletionAllowed(plan, input, true);
-    const operation = this.store.beginTaskDeletionOperation(
+    const operation = (await this.store.beginAuthorizedTaskDeletion(
       taskId,
       { mode: "force", deleteWorktree: input.deleteWorktree !== false,
         artifactDisposition: input.artifactDisposition ?? "delete", acknowledgeDataLoss: input.acknowledgeDataLoss === true,
@@ -121,34 +123,34 @@ export class TaskDeletionService {
         deleteAssociatedTasks: input.deleteAssociatedTasks === true, cancelIntegration: input.cancelIntegration === true,
         actor: { type: actor?.type, id: actor?.id },
         resumeCleanup: plan.inspection?.pendingCleanup ?? null,
-        target: this.#target(taskId, plan) },
+        target: (await this.#target(taskId, plan)) },
       requestedKey || `task-delete:${randomUUID()}`
-    );
+    ));
     this.onChanged("TaskChanged", {
       action: "deletion-started",
-      entity: this.store.getTask(taskId),
+      entity: (await this.store.getTask(taskId)),
       operation
     });
     if (["queued", "running"].includes(operation.state)) this.#schedule(operation.operationId);
     return { accepted: true, operation, idempotentReplay: false };
   }
 
-  getOperation(operationId) {
-    const operation = this.store.getTaskDeletionOperation(operationId);
+  async getOperation(operationId) {
+    const operation = (await this.store.getTaskDeletionOperation(operationId));
     if (!operation) throw coded("TASK_DELETE_OPERATION_NOT_FOUND", "Task deletion operation was not found.", 404);
     return operation;
   }
 
-  recoverInterruptedDeletions() {
+  async recoverInterruptedDeletions() {
     // Delivery-owned deletions resume only after Artifact/Git recovery and
     // revalidation by their coordinator, never as independent startup work.
-    const operations = this.store.listRecoverableTaskDeletionOperations().filter(operation => operation.input?.actor?.type !== "child_delivery");
+    const operations = (await this.store.listRecoverableTaskDeletionOperations()).filter(operation => operation.input?.actor?.type !== "child_delivery");
     for (const operation of operations) this.#schedule(operation.operationId);
     return operations.length;
   }
 
-  resumeChildDeliveryDeletion(operationId, deliveryId) {
-    const operation = this.getOperation(operationId);
+  async resumeChildDeliveryDeletion(operationId, deliveryId) {
+    const operation = (await this.getOperation(operationId));
     if (operation.input?.actor?.type !== "child_delivery" || operation.input.actor.id !== deliveryId) {
       throw coded("TASK_DELETE_FORBIDDEN", "Deletion is not owned by this delivery.", 403);
     }
@@ -157,24 +159,29 @@ export class TaskDeletionService {
 
   #schedule(operationId) {
     if (this.inFlight.has(operationId)) return this.inFlight.get(operationId);
-    const promise = this.#drive(operationId).finally(() => this.inFlight.delete(operationId));
+    const promise = this.#drive(operationId).catch(async error=>{
+      if(!isWorkspaceOutcomeUnknown(error))throw error;
+      try{return await this.store.holdTaskDeletionOutcome(operationId);}catch{return await this.getOperation(operationId);}
+    }).finally(() => this.inFlight.delete(operationId));
     this.inFlight.set(operationId, promise);
     return promise;
   }
 
   async #drive(operationId) {
-    let operation = this.getOperation(operationId);
+    let operation = (await this.getOperation(operationId));
     if (["succeeded", "failed"].includes(operation.state)) return operation;
-    operation = this.store.updateTaskDeletionOperation(operationId, {
+    const effect=await this.store.claimTaskDeletionPass(operationId);
+    if(effect.settled)return effect.settled;
+    operation = (await this.store.updateTaskDeletionOperation(operationId, {
       state: "running",
       stage: "cleanup",
       startedAt: operation.startedAt ?? new Date().toISOString(),
       attempt: operation.state === "running" ? operation.attempt + 1 : operation.attempt
-    });
+    }));
     try {
       const result = await this.delete(operation.taskId, operation.input,
         operation.input.actor, operation.operationId);
-      operation = this.store.updateTaskDeletionOperation(operationId, {
+      operation = (await this.store.settleTaskDeletionPass(effect, {
         state: "succeeded",
         stage: "completed",
         result,
@@ -182,20 +189,21 @@ export class TaskDeletionService {
         errorMessage: null,
         retryable: false,
         completedAt: new Date().toISOString()
-      });
+      }));
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       console.warn("[task-deletion]", JSON.stringify({ operationId, taskId: operation.taskId,
-        stage: error?.stage ?? this.getOperation(operationId).stage, attempt: operation.attempt,
+        stage: error?.stage ?? (await this.getOperation(operationId)).stage, attempt: operation.attempt,
         code: error?.code ?? "TASK_DELETE_FAILED" }));
-      if (this.store.getTask(operation.taskId)) this.store.markTaskDeletion(operation.taskId, "delete_failed", actionableFailure(error));
-      operation = this.store.updateTaskDeletionOperation(operationId, {
+      if ((await this.store.getTask(operation.taskId))) (await this.store.markTaskDeletion(operation.taskId, "delete_failed", actionableFailure(error)));
+      operation = (await this.store.settleTaskDeletionPass(effect, {
         state: "failed",
-        stage: error?.code === "TASK_DELETE_USER_CONFIRMATION_REQUIRED" ? "awaiting_user_confirmation" : error?.stage ?? this.getOperation(operationId).stage ?? "cleanup",
+        stage: error?.code === "TASK_DELETE_USER_CONFIRMATION_REQUIRED" ? "awaiting_user_confirmation" : error?.stage ?? (await this.getOperation(operationId)).stage ?? "cleanup",
         errorCode: error?.code ?? "TASK_DELETE_FAILED",
         errorMessage: actionableFailure(error),
         retryable: true,
         completedAt: new Date().toISOString()
-      });
+      }));
     }
     if (operation.errorCode === "TASK_DELETE_USER_CONFIRMATION_REQUIRED" && operation.input.actor?.type === "parent_session") {
       // Do not await a retry of this same in-flight operation if another
@@ -205,27 +213,27 @@ export class TaskDeletionService {
     }
     this.onChanged("TaskChanged", {
       action: operation.state === "succeeded" ? "deleted" : "deletion-failed",
-      entity: this.store.getTask(operation.taskId) ?? { id: operation.taskId },
+      entity: (await this.store.getTask(operation.taskId)) ?? { id: operation.taskId },
       operation
     });
     return operation;
   }
 
   async inspect(taskId, actor = null, operationId = null) {
-    const item = this.store.getTask(taskId);
+    const item = (await this.store.getTask(taskId));
     if (!item) throw coded("TASK_NOT_FOUND", `Task not found: ${taskId}`, 404);
     if (await this.authorize({ actor, task: item, operation: "delete" }) !== true) {
       throw coded("TASK_DELETE_FORBIDDEN", "You do not have permission to delete this Task.", 403);
     }
-    const associations = this.store.listTaskDeletionBlockingAssociations(taskId);
+    const associations = (await this.store.listTaskDeletionBlockingAssociations(taskId));
     const artifacts = Array.isArray(associations?.artifacts) ? associations.artifacts : [];
-    const associatedSessionCount = this.store.listSessionsByTask(taskId).length;
+    const associatedSessionCount = (await this.store.listSessionsByTask(taskId)).length;
     const blockers = [];
-    if (this.store.listSessionsByTask(taskId).some(session => sessionHasActiveRun(session)
-      || this.store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }))) {
+    if ((await asyncSome(await this.store.listSessionsByTask(taskId),async session => sessionHasActiveRun(session)
+      || (await this.store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }))))) {
       blockers.push({ code: "SESSION_BUSY", message: "会话正在执行，可选择停止后删除。", action: "stopRunning" });
     }
-    const owningIntegrationJob = this.store.getActiveWorktreeIntegrationJobForConflictTask?.(taskId) ?? null;
+    const owningIntegrationJob = (await this.store.getActiveWorktreeIntegrationJobForConflictTask?.(taskId)) ?? null;
     if (owningIntegrationJob) {
       blockers.push({
         code: "ACTIVE_WORKTREE_INTEGRATION_JOB",
@@ -234,10 +242,9 @@ export class TaskDeletionService {
         action: "cancelIntegration", canResolve: typeof this.cancelIntegration === "function"
       });
     }
-    const currentOperation = operationId && this.store.getTaskDeletionOperation(operationId);
-    const previousRow = !operationId && this.store.selectOne?.(
-      "SELECT operation_id FROM task_deletion_operations WHERE task_id=? AND state='failed' ORDER BY rowid DESC LIMIT 1", [taskId]);
-    const previous = previousRow && this.store.getTaskDeletionOperation(previousRow.operation_id);
+    const currentOperation = operationId && (await this.store.getTaskDeletionOperation(operationId));
+    const previousRow = !operationId && (await this.store.readPriorFailedTaskDeletion(taskId));
+    const previous = previousRow && (await this.store.getTaskDeletionOperation(previousRow.operation_id));
     const pending = currentOperation?.result?.cleanup ?? currentOperation?.input?.resumeCleanup ?? previous?.result?.cleanup;
     if (!item.deletion_worktree_removed_at && pending?.worktreeRemoved) {
       const target = (currentOperation ?? previous).input.target;
@@ -250,12 +257,8 @@ export class TaskDeletionService {
     if (item.deletion_worktree_removed_at) {
       return deletionPlan(item, { status: "removed", worktree: null }, [], blockers, associatedSessionCount, artifacts);
     }
-    const activeStart = this.store.selectOne(
-      `SELECT startup_operation_id FROM work_session_startup_operations WHERE task_id=?
-       AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') LIMIT 1`,
-      [taskId]
-    );
-    const sandboxStart = this.store.selectOne?.("SELECT execution_space_id FROM execution_spaces WHERE task_id=? AND status IN ('pending','preparing','binding') LIMIT 1", [taskId]);
+    const activeStart = (await this.store.readTaskActiveStartup(taskId));
+    const sandboxStart = (await this.store.readTaskActiveExecutionSpace(taskId));
     if (activeStart || sandboxStart || item.creation_state === "pending") {
       blockers.push({ code: "START_IN_PROGRESS", message: "Task 正在启动，可选择中断启动后删除。", action: "cancelStartup" });
     }
@@ -266,7 +269,8 @@ export class TaskDeletionService {
         if (background.processes.length) blockers.push({ processes: background.processDetails ?? [], code: background.canStop ? "TASK_BACKGROUND_WORK_RUNNING" : "TASK_BACKGROUND_IDENTITY_UNPROVEN",
           message: `后台进程 ${background.processes.map(p => p.pid).join("、")} 仍使用工作区，${background.canStop ? "可选择停止后删除。" : "无法安全核验部分进程，请查看进程详情后重试。"}`,
           ...(background.canStop ? { action: "stopRunning", canResolve: true } : { canResolve: false }) });
-      } catch (error) { blockers.push({ code: error.code ?? "TASK_BACKGROUND_INSPECTION_FAILED", message: error.message }); }
+      } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error; blockers.push({ code: error.code ?? "TASK_BACKGROUND_INSPECTION_FAILED", message: error.message }); }
     }
     const risks = contentRisks(inspection?.worktree);
     blockers.push(...hardBlockers(inspection).map(blocker => blocker.code === "ACTIVE_WORKTREE_INTEGRATION_JOB" && inspection.integrationJob
@@ -280,35 +284,35 @@ export class TaskDeletionService {
       action: "cancelIntegration", canResolve: typeof this.cancelIntegration === "function"
     });
     const plan = deletionPlan(item, inspection, risks, blockers, associatedSessionCount, artifacts);
-    plan.childTaskIds = this.#children(taskId);
-    plan.associatedTaskIds = this.#associatedTasks(plan.worktree?.worktreeId, taskId);
+    plan.childTaskIds = (await this.#children(taskId));
+    plan.associatedTaskIds = (await this.#associatedTasks(plan.worktree?.worktreeId, taskId));
     if (plan.associatedTaskIds.length && !blockers.some(b => b.code === "SHARED_WITH_ACTIVE_TASK")) blockers.push({ code: "SHARED_WITH_ACTIVE_TASK", message: "可选择一并删除共用此 Worktree 的关联任务。", action: "deleteAssociatedTasks" });
     plan.status = blockers.length ? "blocked" : risks.length ? "risky" : "safe";
     return plan;
   }
 
-  #children(taskId) {
-    return (this.store.selectAll?.("SELECT id FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' ORDER BY id", [taskId]) ?? []).map(t => t.id);
+  async #children(taskId) {
+    return ((await this.store.readDeletionChildTasks(taskId)) ?? []).map(t => t.id);
   }
 
-  #associatedTasks(worktreeId, taskId) {
+  async #associatedTasks(worktreeId, taskId) {
     if (!worktreeId) return [];
-    const ids = new Set((this.store.selectAll?.("SELECT task_id AS id FROM task_delivery_worktrees WHERE worktree_id=?", [worktreeId]) ?? []).map(t => t.id));
-    for (const route of this.store.listLogicalSessionsByWorkspaceId?.(worktreeId) ?? []) ids.add(route.taskId ?? this.store.getSession(route.legacySessionId)?.taskId);
-    return [...ids].filter(id => id && id !== taskId && this.store.getTask(id));
+    const ids = new Set(((await this.store.readDeletionWorktreeTasks(worktreeId)) ?? []).map(t => t.id));
+    for (const route of (await this.store.listLogicalSessionsByWorkspaceId?.(worktreeId)) ?? []) ids.add(route.taskId ?? (await this.store.getSession(route.legacySessionId))?.taskId);
+    return (await asyncFilter([...ids],async id => id && id !== taskId && (await this.store.getTask(id))));
   }
 
-  #target(taskId, plan) {
+  async #target(taskId, plan) {
     if (plan.inspection?.recoveryTarget) return plan.inspection.recoveryTarget;
-    const task = this.store.getTask(taskId);
-    const binding = this.store.getTaskDeliveryBinding?.(taskId);
-    return { version: 1, taskId, parentTaskId: task.parent_task_id ?? null,
+    const task = (await this.store.getTask(taskId));
+    const binding = (await this.store.getTaskDeliveryBinding?.(taskId));
+    return { version: 1, taskId, taskResourceVersion:task.resource_version, parentTaskId: task.parent_task_id ?? null,
       repositoryId: plan.inspection?.repositoryId ?? null,
       worktreeId: plan.worktree?.worktreeId ?? null, path: plan.worktree?.path ?? null,
       branchName: plan.worktree?.branchName ?? null, headOid: plan.inspection?.worktree?.headOid ?? null,
       statusSummary: plan.inspection?.worktree?.statusSummary ?? "",
       bindingRevision: binding?.binding_revision ?? null,
-      sessionIds: this.store.listSessionsByTask(taskId).map(s => s.id).sort(),
+      sessionIds: (await this.store.listSessionsByTask(taskId)).map(s => s.id).sort(),
       artifactIds: plan.artifacts.map(a => a.artifactId).sort() };
   }
 
@@ -317,8 +321,8 @@ export class TaskDeletionService {
     if (actor?.type === "parent_session" && (await this.inspectParentDiscard(taskId, input, actor)).requiresConfirmation) throw coded("TASK_DELETE_USER_CONFIRMATION_REQUIRED", "子任务有未合并修改，需要用户确认丢弃。", 409);
     this.#assertDeletionAllowed(plan, input, true);
     // Freeze scheduling before asking a Provider/startup operation to stop.
-    this.store.markTaskDeletion(taskId, "deleting", null);
-    this.backgroundWork?.cancelWakeups(taskId);
+    (await this.store.markTaskDeletion(taskId, "deleting", null));
+    await this.backgroundWork?.cancelWakeups(taskId);
     if (input.stopRunning && plan.worktree?.path) await this.backgroundWork?.stop(taskId, plan.worktree.path);
     if (input.cancelIntegration) {
       for (const blocker of plan.blockers.filter(b => b.code === "ACTIVE_WORKTREE_INTEGRATION_JOB")) {
@@ -327,24 +331,24 @@ export class TaskDeletionService {
     }
     if (input.cancelStartup && this.cancelStartup) await this.cancelStartup(taskId);
     if (input.stopRunning && this.stopSession) {
-      for (const session of this.store.listSessionsByTask(taskId)) {
-        if (sessionHasActiveRun(session) || this.store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true })) await this.stopSession(session.id);
+      for (const session of (await this.store.listSessionsByTask(taskId))) {
+        if (sessionHasActiveRun(session) || (await this.store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }))) await this.stopSession(session.id);
       }
     }
-    const related = [...new Set([...this.#children(taskId), ...(input.deleteAssociatedTasks ? this.#associatedTasks(plan.worktree?.worktreeId, taskId) : [])])];
+    const related = [...new Set([...(await this.#children(taskId)), ...(input.deleteAssociatedTasks ? (await this.#associatedTasks(plan.worktree?.worktreeId, taskId)) : [])])];
     // Authorize the complete set before deleting any member. A parent Session
     // cannot turn a shared-worktree option into authority over an unrelated Task.
     for (const id of related) {
-      const task = this.store.getTask(id);
+      const task = (await this.store.getTask(id));
       if (task && await this.authorize({ actor, task, operation: "delete" }) !== true) throw coded("TASK_DELETE_FORBIDDEN", "无权删除关联任务。", 403);
     }
     for (const id of related) {
-      const task = this.store.getTask(id);
+      const task = (await this.store.getTask(id));
       if (!task) continue;
-      const binding = this.store.getTaskDeliveryBinding?.(id);
+      const binding = (await this.store.getTaskDeliveryBinding?.(id));
       const shared = binding ? binding.worktree_id === plan.worktree?.worktreeId
-        : (this.store.listLogicalSessionsByWorkspaceId?.(plan.worktree?.worktreeId) ?? []).some(route =>
-            (route.taskId ?? this.store.getSession(route.legacySessionId)?.taskId) === id);
+        : (await asyncSome((await this.store.listLogicalSessionsByWorkspaceId?.(plan.worktree?.worktreeId)) ?? [],async route =>
+            (route.taskId ?? (await this.store.getSession(route.legacySessionId))?.taskId) === id));
       const accepted = await this.request(id, { ...input, deleteWorktree: shared ? false : input.deleteWorktree,
         deleteAssociatedTasks: false, idempotencyKey: `${operationId ?? taskId}:cascade:${id}` }, actor);
       if (!accepted.operation) throw coded("TASK_DELETE_USER_CONFIRMATION_REQUIRED", "关联子任务出现未合并修改，正在等待用户确认。", 409);
@@ -360,7 +364,7 @@ export class TaskDeletionService {
       }
       try { await this.#schedule(nextId); }
       finally { if (operationId) this.waitingOn.delete(operationId); }
-      const result = this.getOperation(accepted.operation.operationId);
+      const result = (await this.getOperation(accepted.operation.operationId));
       if (result.state !== "succeeded") throw coded(result.errorCode ?? "TASK_DELETE_FAILED", result.errorMessage, 409);
     }
     plan = await this.inspect(taskId, actor, operationId);
@@ -368,12 +372,9 @@ export class TaskDeletionService {
     this.#assertDeletionAllowed(plan, input);
     // Resolve the same Task's live resource binding; code/version changes do
     // not require a second confirmation. Never accept a caller-provided path.
-    const target = this.#target(taskId, plan);
+    const target = (await this.#target(taskId, plan));
     input = { ...input, target };
-    if (operationId && this.store.db) {
-      this.store.db.run("UPDATE task_deletion_operations SET input_json=? WHERE operation_id=? AND task_id=?", [JSON.stringify(input), operationId, taskId]);
-      this.store.scheduleSave?.();
-    }
+    if(operationId) await this.store.recordTaskDeletionTarget(operationId,taskId,input);
     const deleteWorktree = input.deleteWorktree !== false;
     const artifactDisposition = input.artifactDisposition ?? "delete";
 
@@ -381,14 +382,14 @@ export class TaskDeletionService {
     const deletedSessionIds = [];
     try {
       if (deleteWorktree && (plan.worktree || (operationId && input.target?.worktreeId
-        && !this.store.getTask(taskId).deletion_worktree_removed_at))) {
+        && !(await this.store.getTask(taskId)).deletion_worktree_removed_at))) {
         cleanup = await this.removeWorktree({ taskId, inspection: plan.inspection,
           force: true,
           operationId, target: input.target });
-        this.store.markTaskWorktreeRemoved(taskId);
+        (await this.store.markTaskWorktreeRemoved(taskId));
       }
-      if (operationId) this.store.updateTaskDeletionOperation(operationId, { stage: "session_cleanup" });
-      for (const session of this.store.listSessionsByTask(taskId)) {
+      if (operationId) (await this.store.updateTaskDeletionOperation(operationId, { stage: "session_cleanup" }));
+      for (const session of (await this.store.listSessionsByTask(taskId))) {
         await this.deleteSession(session.id, {
           source: "task-deletion",
           taskId
@@ -396,24 +397,25 @@ export class TaskDeletionService {
         deletedSessionIds.push(session.id);
       }
       await this.cleanupExecutionSpaces?.(taskId);
-      if (operationId) this.store.updateTaskDeletionOperation(operationId, { stage: "artifact_cleanup" });
+      if (operationId) (await this.store.updateTaskDeletionOperation(operationId, { stage: "artifact_cleanup" }));
       const artifactCleanup = await this.handleArtifacts({
-        task: this.store.getTask(taskId),
+        task: (await this.store.getTask(taskId)),
         artifacts: plan.artifacts,
         disposition: artifactDisposition,
         operationId, actor
       });
-      if (operationId) this.store.updateTaskDeletionOperation(operationId, { stage: "finalizing" });
+      if (operationId) (await this.store.updateTaskDeletionOperation(operationId, { stage: "finalizing" }));
       const resources = {
-        ...this.store.finalizeTaskDeletion(taskId),
+        ...(await this.store.finalizeTaskDeletion(taskId)),
         deletedSessionIds,
         artifactCleanup
       };
       this.onChanged("TaskChanged", { action: "deleted", entity: { id: taskId } });
       return { ok: true, taskId, cleanup, resources };
     } catch (error) {
-      if (this.store.getTask(taskId)) {
-        this.store.markTaskDeletion(taskId, "delete_failed", actionableFailure(error));
+      if(isWorkspaceOutcomeUnknown(error))throw error;
+      if ((await this.store.getTask(taskId))) {
+        (await this.store.markTaskDeletion(taskId, "delete_failed", actionableFailure(error)));
       }
       throw coded(
         error?.code ?? "TASK_DELETE_FAILED",

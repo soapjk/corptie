@@ -1,3 +1,6 @@
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { seedCoordinationStartupReceipt } from "./helpers/coordinationStartupTestReceipt.mjs";
+import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
@@ -19,12 +22,14 @@ import { TaskWorktreeHierarchyService } from "../src/application/taskWorktreeHie
 
 async function fixture(t, providerId = "codex-app-server") {
   const directory = await mkdtemp(join(tmpdir(), "corptie-child-task-"));
-  const store = new CorptieStore({ dbPath: ":memory:", configPath: join(directory, "config.json"), manageProcessEnvironment: false });
-  await store.initialize({ resolveDataPath: false });
+  const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), dataRoot: directory, configPath: join(directory, "config.json"), manageProcessEnvironment: false });
+  await store.initialize({ resolveDataPath: false, initializeRuntimeIndexes: false });
+  store.testDefaultProviderId=providerId;
+  const namedStore=workWorkspaceTestStore(store);
   t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
-  const core = new CollaborationCore(store), workService = new WorkApplicationService({ store });
+  const core = new CollaborationCore(store), workService = new WorkApplicationService({ store: namedStore });
   const agent = store.createAgent({ name: "Worker", role: "independentContributor" });
-  const work = workService.createWork({ name: "Child_test", contributorAgentIds: [agent.agentId] });
+  const work = await workService.createWork({ name: "Child_test", contributorAgentIds: [agent.agentId] });
   const root = store.createTask({ workId: work.id, title: "Parent", mainAgentId: agent.agentId });
   const open = (id, taskId, kind = "worker") => {
     store.createSession({ id: `provider:${id}`, agentId: agent.agentId, title: id, provider: providerId,
@@ -53,20 +58,20 @@ async function fixture(t, providerId = "codex-app-server") {
       // Real Git and Sandbox coordinators publish ready with their binding.
       store.setTaskCreationState(command.taskId, "ready");
       const session = store.getSession(metadata.sessionId), task = store.getTask(command.taskId);
-      const proof = { status: "ready", session, task, receipt: { startupOperationId: `startup:${starts.length}`, taskId: task.id } };
+      const proof = seedCoordinationStartupReceipt(store, {taskId: task.id, sessionId: session.id, sourceSessionId: command.sourceSessionId, idempotencyKey: command.idempotencyKey});
       proofs.set(store.getLogicalSessionByLegacySessionId(session.id).logicalSessionId, proof);
       return proof;
     },
     getSessionBinding(id) { return proofs.get(id); }
   };
   let startupService = null;
-  const service = createSessionCollaborationComposition({ store, workService, collaborationCore: core,
+  const service = createSessionCollaborationComposition({ store: namedStore, workService, collaborationCore: core,
     getWorkSessionStartApplicationService: () => startupService, defaultProviderId: providerId });
   // Match server order: collaboration is constructed before startup service.
   startupService = starter;
   const input = (patch = {}) => ({ title: "Child", agentId: agent.agentId, parentTaskId: root.id,
     expectedParentResourceVersion: store.getTask(root.id).resource_version, ...evidence(), idempotencyKey: "child:one", ...patch });
-  return { store, core, workService, work, root, agent, service, source, open, evidence, starts, starter, proofs, input };
+  return { store, namedStore, core, workService, work, root, agent, service, source, open, evidence, starts, starter, proofs, input };
 }
 
 test("ordinary Worker creates and replays a child without platform administration on every Provider", async t => {
@@ -106,7 +111,7 @@ test("autonomous single and batch creation need no user message or turn evidence
       parentTaskId:f.root.id,expectedParentResourceVersion:f.store.getTask(f.root.id).resource_version,
       items:Array.from({length:3},(_,index)=>({title:`Autonomous_${index}`,agentId:f.agent.agentId,idempotencyKey:`autonomous:batch:${index}`}))});
     assert.equal(batch.succeeded,3);assert.equal(f.starts.length,4);
-    assert.equal(f.service.capabilities(f.source,f.agent.agentId).taskCreation.requiresExplicitUserIntent,false);
+    assert.equal((await f.service.capabilities(f.source,f.agent.agentId)).taskCreation.requiresExplicitUserIntent,false);
     assert.ok(batch.results.every(item=>f.store.getTaskCreationOrigin(item.result.task.id).creationContextMessageId===null));
     await assert.rejects(f.service.createTaskAndSession(f.source,f.agent.agentId,{
       title:"Independent",agentId:f.agent.agentId,idempotencyKey:"independent:no-user"}),{code:"INVALID_INPUT"});
@@ -137,26 +142,36 @@ test("child creation does not treat expired, planning or Automation message cont
 });
 
 test("production collaboration composition fails closed on invalid proofs and recovers the same pair without restart", async t => {
-  for (const invalid of ["missing", "pending", "wrong-task", "wrong-session", "missing-reader"]) await t.test(invalid, async t => {
-    const f = await fixture(t), input = f.input(), reader = f.starter.getSessionBinding;
-    f.starter.getSessionBinding = invalid === "missing-reader" ? undefined : function (id) {
-      const proof = reader.call(this, id);
-      if (invalid === "missing") return undefined;
-      if (invalid === "pending") return { ...proof, status: "pending" };
-      if (invalid === "wrong-task") return { ...proof, task: { ...proof.task, id: "task:other" } };
-      return { ...proof, session: { ...proof.session, id: "provider:other" } };
+  for (const invalid of ["missing", "pending", "wrong-task", "wrong-session"]) await t.test(invalid, async t => {
+    const f = await fixture(t), input = f.input(), start = f.starter.start;
+    let restore;
+    f.starter.start = async command => {
+      const proof=await start(command),id=proof.receipt.startupOperationId;
+      if(invalid==='missing'){
+        const row=f.store.selectOne('SELECT * FROM work_session_startup_receipts WHERE startup_operation_id=?',[id]);
+        f.store.db.run('DELETE FROM work_session_startup_receipts WHERE startup_operation_id=?',[id]);
+        restore=()=>f.store.db.run(`INSERT INTO work_session_startup_receipts(${Object.keys(row).join(',')}) VALUES(${Object.keys(row).map(()=>'?').join(',')})`,Object.values(row));
+      }else if(invalid==='pending'){
+        f.store.db.run("UPDATE work_session_startup_bindings SET status='pending' WHERE startup_operation_id=?",[id]);
+        restore=()=>f.store.db.run("UPDATE work_session_startup_bindings SET status='ready' WHERE startup_operation_id=?",[id]);
+      }else{
+        const field=invalid==='wrong-task'?'task_id':'legacy_session_id',old=invalid==='wrong-task'?proof.task.id:proof.session.id;
+        f.store.db.run(`UPDATE work_session_startup_operations SET ${field}=? WHERE startup_operation_id=?`,[invalid==='wrong-task'?f.root.id:f.source.sessionId,id]);
+        restore=()=>f.store.db.run(`UPDATE work_session_startup_operations SET ${field}=? WHERE startup_operation_id=?`,[old,id]);
+      }
+      return proof;
     };
     let recovery;
     await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, input), error => {
       recovery = error.creationRecovery;
-      return error.code === "START_REFERENCE_INVALID" && Boolean(recovery?.taskId);
+      return error.code === (invalid === "missing" ? "START_READY_COMMIT_CONFLICT" : "START_REFERENCE_INVALID") && Boolean(recovery?.taskId);
     });
     const task = f.store.getTask(recovery.taskId), sessionId = task.current_session_id;
     assert.ok(sessionId);
     assert.equal(f.starts.length, 1);
     assert.equal(f.starts[0].dispatchInitialTurn, false);
     assert.equal(f.store.listTasks().length, 2);
-    f.starter.getSessionBinding = reader;
+    restore();
     const replay = await f.service.createTaskAndSession(f.source, f.agent.agentId, input);
     assert.equal(replay.task.id, task.id);
     assert.equal(replay.task.current_session_id, sessionId);
@@ -174,13 +189,13 @@ test("Work Chat may choose a same-Work root; parent Session replacement preserve
   const input = { ...f.input(), ...f.evidence(chat) };
   const created = await f.service.createTaskAndSession(chat, f.agent.agentId, input);
   const replacement = f.open("parent-replacement", f.root.id);
-  assert.equal(f.service.getTask(replacement, f.agent.agentId, created.task.id).parentTaskId, f.root.id);
-  assert.equal(f.service.getTask(replacement, f.agent.agentId, created.task.id).referencesAvailable, false);
+  assert.equal((await f.service.getTask(replacement, f.agent.agentId, created.task.id)).parentTaskId, f.root.id);
+  assert.equal((await f.service.getTask(replacement, f.agent.agentId, created.task.id)).referencesAvailable, false);
   const childSession = { sessionId: f.store.getTask(created.task.id).current_session_id };
-  assert.equal(f.service.getTask(childSession, f.agent.agentId, f.root.id).id, f.root.id);
-  assert.equal(f.service.getTask(childSession, f.agent.agentId, f.root.id).referencesAvailable, false);
+  assert.equal((await f.service.getTask(childSession, f.agent.agentId, f.root.id)).id, f.root.id);
+  assert.equal((await f.service.getTask(childSession, f.agent.agentId, f.root.id)).referencesAvailable, false);
   const outsider = f.store.createTask({ workId: f.work.id, title: "Unrelated" });
-  assert.throws(() => f.service.getTask(childSession, f.agent.agentId, outsider.id), { code: "TASK_OUTSIDE_SCOPE" });
+  (await assert.rejects(async () => (await f.service.getTask(childSession, f.agent.agentId, outsider.id)), { code: "TASK_OUTSIDE_SCOPE" }));
 });
 
 test("parent scope is enforced while nested child Sessions may create their own children", async t => {
@@ -190,8 +205,8 @@ test("parent scope is enforced while nested child Sessions may create their own 
   assert.equal(f.store.listTasks().length, initial + 1);
   const child = f.store.createTask({ workId: f.work.id, title: "Existing_child", parentTaskId: f.root.id }, {}, { expectedParentResourceVersion: f.store.getTask(f.root.id).resource_version });
   const childSource = f.open("child-source", child.id);
-  await assert.doesNotReject(f.service.createTaskAndSession(childSource, f.agent.agentId, { ...f.input(), parentTaskId: child.id, ...f.evidence(childSource) }));
-  assert.equal(f.service.capabilities(childSource, f.agent.agentId).taskHierarchyCapabilities.createChild, true);
+  await assert.doesNotReject((f.service.createTaskAndSession(childSource, f.agent.agentId, { ...f.input(), parentTaskId: child.id, ...f.evidence(childSource) })));
+  assert.equal((await f.service.capabilities(childSource, f.agent.agentId)).taskHierarchyCapabilities.createChild, true);
   assert.equal(f.starts.length, 1);
 });
 
@@ -211,6 +226,9 @@ test("failed startup retains the original Task, recovery details and frozen defa
   assert.equal(f.store.listTasks().length, 2);
   assert.equal(f.starts[0].providerId, "claude-sdk"); assert.equal(f.starts[0].model, "first-model");
   f.proofs.clear();
+  f.starter.getSessionBinding=undefined;
+  assert.equal((await f.service.createTaskAndSession(f.source, f.agent.agentId, input)).task.id,created.task.id,"Worker uses the durable startup receipt even when the host proof cache is absent");
+  f.store.db.run("UPDATE work_session_startup_bindings SET status='retired' WHERE task_id=?",[created.task.id]);
   await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, input), { code: "START_REFERENCE_INVALID" });
 });
 
@@ -251,13 +269,13 @@ test("ordinary Session discovers the child-capable tool but not platform adminis
   assert.equal(names.some(name => name.startsWith("corptie_platform_")), false);
   platform.canAccess = () => true;
   assert.ok(catalog.definitions({ actorId: f.agent.agentId, metadata: f.source }).some(tool => tool.name === "corptie_platform_tasks_manage"));
-  assert.equal(f.service.capabilities(f.source, f.agent.agentId).actions.includes("tasks.create_child"), true);
+  assert.equal((await f.service.capabilities(f.source, f.agent.agentId)).actions.includes("tasks.create_child"), true);
 });
 
 test("cross-Work parents and non-Contributors never persist a Task", async t => {
   const f = await fixture(t), chat = f.open("chat-denial", null, "workChat");
   const outsider = f.store.createAgent({ name: "Outsider", role: "independentContributor" });
-  const otherWork = f.workService.createWork({ name: "Other_work", contributorAgentIds: [outsider.agentId] });
+  const otherWork = (await f.workService.createWork({ name: "Other_work", contributorAgentIds: [outsider.agentId] }));
   const otherRoot = f.store.createTask({ workId: otherWork.id, title: "Other_parent" });
   const before = f.store.listTasks().length;
   await assert.rejects(f.service.createTaskAndSession(chat, f.agent.agentId, { ...f.input(), ...f.evidence(chat), parentTaskId: otherRoot.id }), { code: "TASK_PARENT_OUTSIDE_SCOPE" });
@@ -276,7 +294,7 @@ test("asynchronous preflight cannot persist after its source Session is archived
     await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, f.input()), { code: "STALE_SESSION_ROUTE" });
     assert.equal(f.store.listTasks().length, 1);
     assert.equal(f.starts.length, 0);
-    assert.equal(f.service.capabilities(f.source, f.agent.agentId).taskCreation.child, false);
+    assert.equal((await f.service.capabilities(f.source, f.agent.agentId)).taskCreation.child, false);
   } finally { TaskWorktreeHierarchyService.prototype.validateCreate = original; }
 });
 
@@ -362,7 +380,7 @@ test("one batch creates up to ten children on every Provider and replay is per i
     const more = await f.service.createChildTasksBatch(f.source, f.agent.agentId, { ...input, items: [{
       title: "Extra_child", agentId: f.agent.agentId, idempotencyKey: "extra:eleven" }] });
     assert.equal(more.succeeded, 1); assert.equal(f.starts.length, 11);
-    const caps = f.service.capabilities(f.source, f.agent.agentId);
+    const caps = (await f.service.capabilities(f.source, f.agent.agentId));
     assert.equal(caps.taskCreation.maxChildBatchSize, 10); assert.equal(caps.taskCreation.childCountPolicy, "session_decides");
     assert.ok(caps.actions.includes("tasks.create_batch"));
   });
@@ -408,16 +426,17 @@ test("batch partial startup failure retries the same child without restarting su
 for (const provider of ['codex-app-server','claude-sdk','openclacky']) test(`children need no parent revision and accept stale legacy callers (${provider})`,async t=>{
  const f=await fixture(t,provider);
  const intent={title:'No_parent_version',agentId:f.agent.agentId,parentTaskId:f.root.id,idempotencyKey:'no-version'};
- const original=f.store.assertParentForCreate.bind(f.store);let checked=0;
- f.store.assertParentForCreate=input=>{
-  const result=original(input);
-  if(++checked===1) queueMicrotask(()=>{
-   f.workService.updateTask(f.root.id,{title:'Renamed_parent',priority:'low'});
+ const original=TaskWorktreeHierarchyService.prototype.validateCreate;let checked=0;
+ TaskWorktreeHierarchyService.prototype.validateCreate=async function(...args){
+  const result=await original.apply(this,args);
+  if(++checked===1){
+   await f.workService.updateTask(f.root.id,{title:'Renamed_parent',priority:'low'});
    f.store.db.run('UPDATE tasks SET user_summary_json=?,resource_version=resource_version+1 WHERE id=?',['{"state":"stale"}',f.root.id]);
    f.store.createTask({workId:f.work.id,title:'Concurrent_sibling',parentTaskId:f.root.id});
-  });
+  }
   return result;
  };
+ t.after(()=>{TaskWorktreeHierarchyService.prototype.validateCreate=original;});
  const created=await f.service.createTaskAndSession(f.source,f.agent.agentId,intent);
  assert.equal(created.task.parentTaskId,f.root.id);assert.equal(f.starts.length,1);
  const replay=await f.service.createTaskAndSession(f.source,f.agent.agentId,{...intent,expectedParentResourceVersion:999999});
@@ -431,20 +450,22 @@ for (const provider of ['codex-app-server','claude-sdk','openclacky']) test(`chi
 });
 
 for(const state of ['archived','done','deleting','failed']) test(`parent becoming ${state} during preflight rejects before persistence`,async t=>{
- const f=await fixture(t),original=f.store.assertParentForCreate.bind(f.store);let changed=false;
- const getTask=f.store.getTask.bind(f.store);let completed=false;
- // Model an authorized completed parent. A raw SQL 'done' without a completion
- // receipt is deliberately repaired by the Store and is not a real completion.
- f.store.getTask=id=>{const task=getTask(id);return completed && id===f.root.id ? {...task,lifecycle_state:'done'} : task;};
- f.store.assertParentForCreate=input=>{
-  const result=original(input);
-  if(!changed){changed=true;queueMicrotask(()=>{
-   if(state==='done'){completed=true;return;}
-   const [field,value]=state==='archived'?['archived',1]:state==='deleting'?['deletion_status','deleting']:['creation_state','failed'];
-   f.store.db.run(`UPDATE tasks SET ${field}=? WHERE id=?`,[value,f.root.id]);
-  });}
+ const f=await fixture(t),original=TaskWorktreeHierarchyService.prototype.validateCreate;let changed=false;
+ TaskWorktreeHierarchyService.prototype.validateCreate=async function(...args){
+  const result=await original.apply(this,args);
+  if(!changed){changed=true;
+   if(state==='done'){
+    const completion=new TaskCompletionService({store:f.namedStore});
+    const intent=await completion.issueMacOSIntent(f.root.id,{requestId:'parent:complete',interactionId:'parent:complete',uiSurface:'task_completion_confirmation',displayedTaskId:f.root.id,displayedTaskTitle:f.root.title,displayedAcceptanceStatus:'passed'},{type:'user',id:'user:local-macos'});
+    await completion.completeFromMacOS(f.root.id,{intentToken:intent.intentToken,requestId:'parent:complete',idempotencyKey:'parent:complete'});
+   }else{
+    const [field,value]=state==='archived'?['archived',1]:state==='deleting'?['deletion_status','deleting']:['creation_state','failed'];
+    f.store.db.run(`UPDATE tasks SET ${field}=? WHERE id=?`,[value,f.root.id]);
+   }
+  }
   return result;
  };
+ t.after(()=>{TaskWorktreeHierarchyService.prototype.validateCreate=original;});
  await assert.rejects(f.service.createTaskAndSession(f.source,f.agent.agentId,{title:'Child',agentId:f.agent.agentId,parentTaskId:f.root.id,idempotencyKey:'state-race'}),error=>['TASK_PARENT_UNAVAILABLE','STALE_SESSION_ROUTE'].includes(error.code));
  assert.equal(f.store.selectOne('SELECT COUNT(*) AS n FROM tasks WHERE parent_task_id=?',[f.root.id]).n,0);assert.equal(f.starts.length,0);
 });

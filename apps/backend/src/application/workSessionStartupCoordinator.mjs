@@ -50,7 +50,7 @@ export class WorkSessionStartupCoordinator {
   }
 
   async start(input = {}) {
-    const operation = this.#allocate(input);
+    const operation = (await this.#allocate(input));
     if (operation.state === "ready") return this.#finishReady(operation, true);
     if (TERMINAL_FAILURE_STATES.has(operation.state)) return this.#failureView(operation);
     const running = this.inFlight.get(operation.startup_operation_id);
@@ -62,125 +62,47 @@ export class WorkSessionStartupCoordinator {
   }
 
   async cancelForTaskDeletion(taskId) {
-    const operations = this.store.selectAll("SELECT startup_operation_id FROM work_session_startup_operations WHERE task_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating')", [taskId]);
+    const operations = await this.#database("listActiveTaskStartups",taskId);
     for (const row of operations) {
       const running = this.inFlight.get(row.startup_operation_id);
       if (running) await running.catch(() => {});
-      const operation = this.#operation(row.startup_operation_id);
+      const operation = (await this.#operation(row.startup_operation_id));
       if (operation && ACTIVE_STATES.has(operation.state)) await this.#failAndCompensate(operation,
         coded("START_CANCELLED_FOR_DELETION", "启动已因删除任务而中断。", 409, false));
     }
   }
 
-  #assertNotDeleting(operation) {
-    const task = this.store.getTask(operation.task_id);
-    if (!task || task.deletion_status === "deleting") throw coded("START_CANCELLED_FOR_DELETION", "启动已因删除任务而中断。", 409, false);
-  }
-
-  getReceipt({ startupOperationId, taskId = null } = {}) {
-    const operation = this.#operation(requiredText(startupOperationId, "startupOperationId"));
-    if (!operation || (taskId && operation.task_id !== taskId)) {
-      throw coded("START_REFERENCE_INVALID", "Startup operation was not found in the requested Task.", 404, false);
-    }
-    if (operation.state === "ready") return this.#readyView(operation, true);
-    if (TERMINAL_FAILURE_STATES.has(operation.state)) return this.#failureView(operation);
-    return this.#pendingView(operation);
-  }
-
-  getSessionBinding(logicalSessionId) {
-    const id = requiredText(logicalSessionId, "logicalSessionId");
-    if (!id.startsWith("session:") && !id.startsWith("logical:")) {
-      throw coded("START_REFERENCE_INVALID", "logicalSessionId must use the session: namespace.", 400, false);
-    }
-    const operation = this.store.selectOne(
-      `SELECT op.* FROM work_session_startup_operations op
-       JOIN work_session_startup_bindings binding
-         ON binding.startup_operation_id=op.startup_operation_id
-       WHERE binding.logical_session_id=? AND binding.status='ready'
-       ORDER BY binding.binding_generation DESC LIMIT 1`,
-      [id]
-    );
-    if (!operation) throw coded("START_REFERENCE_INVALID", "No ready startup binding exists for this logical Session.", 404, false);
-    return this.#readyView(operation, true);
-  }
-
-  recover(startupOperationId) {
+  async #assertNotDeleting(operation) { return this.#database("assertWorkSessionStartupActive", operation); }
+  async getReceipt(input = {}) { return this.#database("readWorkSessionStartupReceipt", input); }
+  async getSessionBinding(logicalSessionId) { return this.#database("readWorkSessionStartupSessionBinding", logicalSessionId); }
+  async recover(startupOperationId) {
     const running = this.inFlight.get(startupOperationId);
     if (running) return running;
-    const operation = this.#operation(requiredText(startupOperationId, "startupOperationId"));
+    const operation = (await this.#operation(requiredText(startupOperationId, "startupOperationId")));
     if (!operation) throw coded("START_REFERENCE_INVALID", "Startup operation was not found.", 404, false);
     if (operation.state === "ready") {
       return operation.dispatch_initial_turn === 0 || operation.initial_turn_state === "accepted"
-        ? Promise.resolve(this.#readyView(operation, true))
+        ? Promise.resolve((await this.#readyView(operation, true)))
         : this.#dispatchInitialTurn(operation, true);
     }
     if (TERMINAL_FAILURE_STATES.has(operation.state)) return Promise.resolve(this.#failureView(operation));
-    if (!this.#takeLease(operation)) return Promise.resolve(this.#pendingView(this.#operation(startupOperationId)));
+    if (!(await this.#takeLease(operation))) return Promise.resolve(this.#pendingView((await this.#operation(startupOperationId))));
     const promise = this.#drive(startupOperationId)
       .finally(() => this.inFlight.delete(startupOperationId));
     this.inFlight.set(startupOperationId, promise);
     return promise;
   }
 
-  recoverInterruptedStarts() {
-    const now = this.clock();
-    const rows = this.store.selectAll(
-      `SELECT startup_operation_id FROM work_session_startup_operations
-       WHERE (state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating')
-         AND (lease_expires_at IS NULL OR lease_expires_at<=?))
-         OR (state='ready' AND dispatch_initial_turn=1 AND initial_turn_state='pending')
-       ORDER BY allocated_at`,
-      [now]
-    );
-    for (const row of rows) {
-      queueMicrotask(() => this.recover(row.startup_operation_id).catch(() => {}));
-    }
+  async recoverInterruptedStarts() {
+    const rows=await this.#database("listRecoverableWorkSessionStartups");
+    for(const row of rows) queueMicrotask(()=>this.recover(row.startup_operation_id).catch(()=>{}));
     return rows.length;
   }
-
-  acceptProviderProof(proof) {
-    const providerBindingId = requiredText(proof?.providerBindingId, "providerBindingId");
-    const binding = this.store.selectOne(
-      "SELECT * FROM work_session_startup_bindings WHERE provider_binding_id=?",
-      [providerBindingId]
-    );
-    if (!binding) throw coded("START_REFERENCE_INVALID", "Provider binding is not registered.", 404, false);
-    const generation = positiveInteger(proof.bindingGeneration, "bindingGeneration");
-    if (generation < binding.binding_generation) {
-      this.#audit(binding.startup_operation_id, "startup.provider_receipt_rejected_stale_generation", {
-        bindingGeneration: generation,
-        currentGeneration: binding.binding_generation
-      });
-      return { accepted: false, code: "START_PROVIDER_GENERATION_STALE" };
-    }
-    if (generation > binding.binding_generation) {
-      this.#audit(binding.startup_operation_id, "startup.provider_receipt_rejected_future_generation", {
-        bindingGeneration: generation,
-        currentGeneration: binding.binding_generation
-      });
-      throw coded("START_PROVIDER_GENERATION_INVALID", "Provider returned an unknown future binding generation.", 409, false);
-    }
-    const cwd = canonicalPath(proof.canonicalWorkingDirectory);
-    if (cwd !== binding.canonical_worktree_path) {
-      throw coded("START_PROVIDER_CWD_MISMATCH", "Provider working-directory proof does not match the verified Worktree.", 409, true);
-    }
-    if (proof.trustedContextHash !== binding.provider_context_hash) {
-      throw coded("START_PROVIDER_CONTEXT_MISMATCH", "Provider trusted-context proof does not match the authoritative snapshot.", 409, true);
-    }
-    const operation = this.#operation(binding.startup_operation_id);
-    if (!operation || operation.binding_generation !== generation
-      || operation.provider_binding_id !== providerBindingId) {
-      throw coded("START_PROVIDER_GENERATION_STALE", "Provider receipt no longer targets the current startup generation.", 409, false);
-    }
-    this.#transition(operation, "provider_bound", {
-      bindingUpdate: {
-        provider_resource_id: requiredText(proof.providerResourceId, "providerResourceId"),
-        provider_cwd_proof: cwd
-      }
-    });
-    return { accepted: true, operation: this.#operation(operation.startup_operation_id) };
+  async acceptProviderProof(proof, effect = null) {
+    const result = await this.#database("acceptWorkSessionProviderProof", proof, effect);
+    if(result?.refusal) throw Object.assign(new Error(result.refusal.message),result.refusal);
+    return result;
   }
-
   verifyReceipt(receipt) {
     if (!receipt || receipt.schemaVersion !== 2 || receipt.status !== "ready") return false;
     const { receiptHash, ...unsigned } = receipt;
@@ -188,24 +110,26 @@ export class WorkSessionStartupCoordinator {
   }
 
   async #drive(operationId) {
-    const operation = this.#operation(operationId);
+    const operation = (await this.#operation(operationId));
     const timing = createStartupTiming({ startupOperationId: operationId, taskId: operation?.task_id,
       providerId: operation?.provider_id, attempt: operation?.attempt });
     return timing.measure("startup.total", span => this.#driveMeasured(operationId, span));
   }
 
   async #driveMeasured(operationId, timing) {
-    let operation = this.#operation(operationId);
+    let operation = (await this.#operation(operationId));
     try {
       if (!operation) throw coded("START_REFERENCE_INVALID", "Startup operation disappeared.", 404, false);
-      if (!this.#leaseOwned(operation) && !this.#takeLease(operation)) return this.#pendingView(this.#operation(operationId));
-      this.#assertNotDeleting(operation);
+      if (!this.#leaseOwned(operation) && !(await this.#takeLease(operation))) return this.#pendingView((await this.#operation(operationId)));
+      operation = await this.#operation(operationId);
+      (await this.#assertNotDeleting(operation));
       const context = await timing.measure("startup.authorize", () => this.authorizeStart(this.#inputFor(operation)));
-      operation = this.#operation(operationId);
+      operation = (await this.#operation(operationId));
 
       let allocation = jsonObject(operation.allocation_json);
       if (operation.state === "allocated") {
         try {
+          operation = await this.#runEffect(operation,"prepare_worktree",async()=>{
           allocation = await timing.measure("startup.worktree.prepare", span => this.prepareWorktree({
             startupOperationId: operationId,
             taskId: operation.task_id,
@@ -213,24 +137,25 @@ export class WorkSessionStartupCoordinator {
             idempotencyKey: operation.idempotency_key,
             expectedTaskVersion: operation.expected_task_version, startupTiming: span
           }));
-          allocation = this.store.getTask(operation.task_id)?.parent_task_id
+          allocation = (await this.store.getTask(operation.task_id))?.parent_task_id
             ? normalizeAllocation(allocation, operation)
             : await timing.measure("startup.worktree.verify", span => this.#verifiedAllocation(operation, allocation, span));
+          return allocation;
+          },(value,effect)=>this.#recordWorktree(operation,value,effect));
         } catch (error) {
           throw phaseFailure(error, "START_WORKTREE_PREPARATION_FAILED", "worktree_preparation");
         }
-        operation = this.#transition(operation, "worktree_prepared", { allocation });
-      } else if (allocation && !this.store.getTask(operation.task_id)?.parent_task_id) {
+      } else if (allocation && !(await this.store.getTask(operation.task_id))?.parent_task_id) {
         allocation = await timing.measure("startup.worktree.reverify", span => this.#verifiedAllocation(operation, allocation, span));
       }
 
-      this.#assertNotDeleting(operation);
-      let session = operation.legacy_session_id ? this.store.getSession(operation.legacy_session_id) : null;
+      (await this.#assertNotDeleting(operation));
+      let session = operation.legacy_session_id ? (await this.store.getSession(operation.legacy_session_id)) : null;
       if (operation.state === "worktree_prepared") {
         let logical;
         try {
           if (!session) {
-            session = await timing.measure("startup.session.create", span => this.providerWorkSessionPort.createSession({
+            operation = await this.#runEffect(operation,"create_session",()=>timing.measure("startup.session.create", span => this.providerWorkSessionPort.createSession({
               ...this.#inputFor(operation),
               workId: context.workId,
               repositoryId: context.repositoryId,
@@ -238,26 +163,23 @@ export class WorkSessionStartupCoordinator {
               workspace: allocation,
               startupOperationId: operationId,
               trustedContext: this.#trustedSnapshot(operation, allocation), startupTiming: span
-            }));
+            })),async(value,effect)=>{ session=value;return this.#recordSession(operation,value,allocation,effect); });
           }
-          logical = this.#verifiedLogicalSession(operation, session, allocation);
+          logical = (await this.#verifiedLogicalSession(operation, session, allocation));
         } catch (error) {
           throw phaseFailure(error, "START_SESSION_CREATION_FAILED", "session_creation");
         }
-        operation = this.#transition(operation, "session_bound", {
-          logicalSessionId: logical.logicalSessionId,
-          legacySessionId: session.id
-        });
+        if(operation.state==="worktree_prepared") operation=await this.#recordSession(operation,session,allocation,null);
       } else {
-        session = this.store.getSession(operation.legacy_session_id);
-        this.#verifiedLogicalSession(operation, session, allocation);
+        session = (await this.store.getSession(operation.legacy_session_id));
+        (await this.#verifiedLogicalSession(operation, session, allocation));
       }
 
-      this.#assertNotDeleting(operation);
-      let binding = this.#binding(operationId);
+      (await this.#assertNotDeleting(operation));
+      let binding = (await this.#binding(operationId));
       if (operation.state === "session_bound") {
         try {
-          if (!binding) binding = this.#allocateProviderBinding(operation, allocation);
+          if (!binding) { binding = (await this.#allocateProviderBinding(operation, allocation));operation = (await this.#operation(operationId)); }
           let proof = null;
           try {
             proof = await timing.measure("startup.provider.inspect-binding", () => this.providerWorkSessionPort.inspectBinding(
@@ -267,20 +189,19 @@ export class WorkSessionStartupCoordinator {
             if (error?.code !== "START_PROVIDER_BINDING_NOT_FOUND") throw error;
           }
           if (!proof) {
-            proof = await timing.measure("startup.provider.bind-workspace", () => this.providerWorkSessionPort.bindWorkspace(
+            await this.#runEffect(operation,"bind_provider",()=>timing.measure("startup.provider.bind-workspace", () => this.providerWorkSessionPort.bindWorkspace(
               this.#providerBindingInput(operation, binding, allocation),
               { workingDirectory: allocation.canonicalWorktreePath }
-            ));
-          }
-          this.acceptProviderProof(proof);
+            )),(value,effect)=>this.acceptProviderProof(value,effect));
+          } else await this.acceptProviderProof(proof);
         } catch (error) {
           throw phaseFailure(error, "START_PROVIDER_BINDING_FAILED", "provider_binding");
         }
-        operation = this.#operation(operationId);
+        operation = (await this.#operation(operationId));
       }
 
       if (operation.state === "provider_bound") {
-        this.#assertNotDeleting(operation);
+        (await this.#assertNotDeleting(operation));
         try {
           operation = await timing.measure("startup.provider.activate", span => this.#ensureProviderActivated(operation, allocation, span));
         } catch (error) {
@@ -288,143 +209,33 @@ export class WorkSessionStartupCoordinator {
             ? phaseFailure(error, "START_PROVIDER_BINDING_FAILED", "provider_activation")
             : phaseFailure(error, "START_INITIAL_TURN_FAILED", "initial_turn");
         }
-        this.#assertNotDeleting(operation);
-        const ready = this.#commitReady(operation, allocation);
+        (await this.#assertNotDeleting(operation));
+        const ready = (await this.#commitReady(operation, allocation));
+        this.onChanged("TaskChanged",{action:"startup-ready",entity:ready.task});
         this.#notifyReady(ready);
-        return this.#finishReady(this.#operation(operationId), ready.idempotentReplay);
+        return this.#finishReady((await this.#operation(operationId)), ready.idempotentReplay);
       }
       if (operation.state === "ready") return this.#finishReady(operation, true);
       return this.#pendingView(operation);
     } catch (error) {
-      operation = this.#operation(operationId);
+      if(unknownOutcome(error)) throw error;
+      operation = (await this.#operation(operationId));
       if (operation?.state === "ready") throw error;
       if (operation?.state === "provider_bound" && error?.stage === "initial_turn") {
-        this.#recordInitialTurnFailure(operation, error);
+        (await this.#recordInitialTurnFailure(operation, error));
         error.startup = {
-          ...this.#pendingView(this.#operation(operationId)),
+          ...this.#pendingView((await this.#operation(operationId))),
           turnDispatch: { status: "failed", errorCode: "START_INITIAL_TURN_FAILED" }
         };
         throw error;
       }
       await timing.measure("startup.compensate", () => this.#failAndCompensate(operation, error));
-      error.startup = this.#failureView(this.#operation(operationId));
+      error.startup = this.#failureView((await this.#operation(operationId)));
       throw error;
     }
   }
 
-  #allocate(input) {
-    const command = decodeWorkSessionStartCommand(input);
-    const { taskId, assigneeAgentId, expectedTaskVersion, idempotencyKey, sourceSessionId } = command;
-    const task = this.store.getTask(taskId);
-    if (!task) throw coded("START_REFERENCE_INVALID", "Task was not found.", 404, false);
-    const workId = namespaced(task.work_id, "work:", "workId");
-    const repositoryId = namespaced(
-      this.store.getTaskWorkspaceContext(task)?.repository?.id,
-      "repository:",
-      "repositoryId"
-    );
-    const providerId = command.providerId;
-    const dispatchInitialTurn = command.dispatchInitialTurn !== false;
-    const initialPrompt = optionalText(command.initialPrompt);
-    const normalized = {
-      sourceSessionId,
-      workId,
-      taskId,
-      assigneeAgentId,
-      expectedTaskVersion,
-      providerId,
-      repositoryId,
-      title: optionalText(command.title),
-      ...(command.model ? { model: command.model } : {}),
-      ...(command.reasoningLevel ? { reasoningLevel: command.reasoningLevel } : {}),
-      ...(initialPrompt ? { initialPromptHash: sha256(initialPrompt) } : {}),
-      // Preserve the pre-policy fingerprint for the default behavior so
-      // startup idempotency remains compatible across upgrades.
-      ...(dispatchInitialTurn ? {} : { dispatchInitialTurn: false })
-    };
-    const fingerprint = sha256(canonicalJson(normalized));
-    const operationId = `startup:${sha256(`${taskId}\0${idempotencyKey}`).slice(0, 32)}`;
-    let result;
-    this.store.runInTransaction(() => {
-      const currentTask = this.store.selectOne("SELECT * FROM tasks WHERE id=?", [taskId]);
-      if (!currentTask || currentTask.deletion_status === "deleted") {
-        throw coded("START_REFERENCE_INVALID", "Task was not found.", 404, false);
-      }
-      if (["deleting", "delete_failed"].includes(currentTask.deletion_status)) {
-        throw coded(
-          "START_TASK_DELETION_IN_PROGRESS",
-          currentTask.deletion_status === "deleting"
-            ? "Task deletion is in progress. A new Session cannot be started."
-            : "Task deletion previously failed. Retry or resolve deletion before starting a Session.",
-          409,
-          false
-        );
-      }
-      const existing = this.store.selectOne(
-        "SELECT * FROM work_session_startup_operations WHERE task_id=? AND idempotency_key=?",
-        [taskId, idempotencyKey]
-      );
-      if (existing) {
-        if (existing.request_fingerprint !== fingerprint) {
-          throw coded("START_IDEMPOTENCY_CONFLICT", "The startup idempotency key is already associated with different input.", 409, false);
-        }
-        result = existing;
-        return;
-      }
-      const existingSession = this.store.selectOne(
-        `SELECT id FROM sessions
-         WHERE id=? AND task_id=? AND session_kind='worker' AND deleted_at IS NULL`,
-        [currentTask.current_session_id, taskId]
-      );
-      const readyStartup = this.store.selectOne(
-        `SELECT legacy_session_id FROM work_session_startup_operations
-         WHERE task_id=? AND state='ready' LIMIT 1`,
-        [taskId]
-      );
-      if (existingSession || readyStartup) {
-        throw coded(
-          "START_TASK_SESSION_ALREADY_EXISTS",
-          "Task already has an active Worker Session.",
-          409,
-          false,
-          { sessionId: existingSession?.id ?? readyStartup.legacy_session_id }
-        );
-      }
-      const active = this.store.selectOne(
-        `SELECT startup_operation_id FROM work_session_startup_operations
-         WHERE task_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') LIMIT 1`,
-        [taskId]
-      );
-      if (active) {
-        throw coded("START_ALREADY_IN_PROGRESS", "Another startup operation already owns this Task.", 409, true, {
-          startupOperationId: active.startup_operation_id
-        });
-      }
-      const now = this.clock();
-      const correlationId = `startup-correlation:${randomUUID()}`;
-      this.store.db.run(
-        `INSERT INTO work_session_startup_operations (
-          startup_operation_id, work_id, task_id, assignee_agent_id, expected_task_version, provider_id,
-          repository_id, source_session_id,
-          idempotency_key, request_fingerprint, source, requested_title, requested_model, requested_reasoning_level,
-          initial_prompt, dispatch_initial_turn, state,
-          lease_owner, lease_expires_at, correlation_id, allocated_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'application', ?, ?, ?, ?, ?, 'allocated', ?, ?, ?, ?, ?)`,
-        [operationId, workId, taskId, assigneeAgentId, expectedTaskVersion, providerId,
-          repositoryId, sourceSessionId, idempotencyKey, fingerprint,
-          normalized.title, command.model ?? null, command.reasoningLevel ?? null,
-          initialPrompt, dispatchInitialTurn ? 1 : 0, this.leaseOwner,
-          expiresAt(now, this.leaseTtlMs), correlationId, now, now]
-      );
-      result = this.store.selectOne(
-        "SELECT * FROM work_session_startup_operations WHERE startup_operation_id=?", [operationId]
-      );
-      this.#insertAudit(result, "startup.allocated", null, 1, {});
-    });
-    this.store.scheduleSave();
-    return result;
-  }
-
+  async #allocate(input) { return this.#database("allocateWorkSessionStartup", input); }
   async #verifiedAllocation(operation, input, startupTiming = null) {
     const allocation = normalizeAllocation(input, operation);
     const inspected = normalizeAllocation(
@@ -445,65 +256,8 @@ export class WorkSessionStartupCoordinator {
     return allocation;
   }
 
-  #verifiedLogicalSession(operation, session, allocation) {
-    if (!session?.id) throw coded("START_SESSION_BIND_FAILED", "Provider returned no persisted Session.", 409, true);
-    const persisted = this.store.getSession(session.id);
-    const logical = this.store.getLogicalSessionByLegacySessionId(session.id);
-    const boundCwd = logical?.activeBinding?.boundCwd ? canonicalPath(logical.activeBinding.boundCwd) : null;
-    if (!persisted || persisted.workId !== operation.work_id
-      || persisted.taskId !== operation.task_id || persisted.sessionKind !== "worker"
-      || !logical?.logicalSessionId || boundCwd !== allocation.canonicalWorktreePath) {
-      throw coded("START_SESSION_BIND_FAILED", "Persisted logical Session does not match the authoritative Task/Worktree identity.", 409, true);
-    }
-    return logical;
-  }
-
-  #allocateProviderBinding(operation, allocation) {
-    let binding;
-    this.store.runInTransaction(() => {
-      const current = this.#operation(operation.startup_operation_id);
-      if (current.resource_version !== operation.resource_version || current.state !== "session_bound") {
-        throw coded("START_READY_COMMIT_CONFLICT", "Startup state changed while allocating Provider binding.", 409, true);
-      }
-      const generation = Number(this.store.selectOne(
-        "SELECT MAX(binding_generation) AS generation FROM work_session_startup_bindings WHERE logical_session_id=?",
-        [operation.logical_session_id]
-      )?.generation ?? 0) + 1;
-      const providerBindingId = `startup-binding:${sha256(`${operation.startup_operation_id}\0${generation}`).slice(0, 32)}`;
-      const trustedContext = this.#trustedSnapshot({ ...operation, binding_generation: generation, provider_binding_id: providerBindingId }, allocation);
-      const contextHash = sha256(canonicalJson(trustedContext));
-      const now = this.clock();
-      this.store.db.run(
-        `INSERT INTO work_session_startup_bindings (
-          provider_binding_id, startup_operation_id, work_id, task_id, logical_session_id,
-          repository_id, worktree_id, canonical_worktree_path, head_kind, branch,
-          detached_commit_oid, base_ref, source_commit_oid, source_tree_oid,
-          repository_inventory_version, workspace_resource_version, binding_generation, status,
-          provider_id, provider_context_hash, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'binding', ?, ?, ?)`,
-        [providerBindingId, operation.startup_operation_id, operation.work_id, operation.task_id,
-          operation.logical_session_id, allocation.repositoryId, allocation.worktreeId,
-          allocation.canonicalWorktreePath, allocation.headIdentity.kind,
-          allocation.headIdentity.kind === "branch" ? allocation.headIdentity.branch : null,
-          allocation.headIdentity.kind === "detached" ? allocation.headIdentity.commitOid : null,
-          allocation.baseRef, allocation.sourceCommitOid, allocation.sourceTreeOid,
-          allocation.repositoryInventoryVersion, allocation.workspaceResourceVersion, generation,
-          operation.provider_id, contextHash, now]
-      );
-      this.store.db.run(
-        `UPDATE work_session_startup_operations SET provider_binding_id=?, binding_generation=?,
-         resource_version=resource_version+1, lease_expires_at=?, updated_at=?
-         WHERE startup_operation_id=? AND resource_version=? AND state='session_bound'`,
-        [providerBindingId, generation, expiresAt(now, this.leaseTtlMs), now,
-          operation.startup_operation_id, operation.resource_version]
-      );
-      requireSingleRowChange(this.store, "Startup generation allocation lost its CAS claim.");
-      binding = this.#binding(operation.startup_operation_id);
-    });
-    this.store.scheduleSave();
-    return binding;
-  }
-
+  async #verifiedLogicalSession(operation, session, allocation) { return this.#database("verifyWorkSessionStartupSession", operation, session, allocation); }
+  async #allocateProviderBinding(operation, allocation) { return this.#database("allocateWorkSessionProviderBinding", operation, allocation); }
   #providerBindingInput(operation, binding, allocation) {
     const currentOperation = {
       ...operation,
@@ -547,53 +301,19 @@ export class WorkSessionStartupCoordinator {
   }
 
   async #ensureProviderActivated(operation, allocation, startupTiming = null) {
-    let binding = this.#binding(operation.startup_operation_id);
+    const binding = await this.#binding(operation.startup_operation_id);
     if (!binding) throw coded("START_PROVIDER_BINDING_FAILED", "Provider binding disappeared before activation.", 409, true);
     if (binding.activation_proof_json) {
-      this.#verifiedActivationProof(binding, jsonObject(binding.activation_proof_json), allocation);
-      if (operation.dispatch_initial_turn === 0 || operation.initial_turn_state === "accepted") {
-        return operation;
-      }
+      this.#verifiedActivationProof(binding,jsonObject(binding.activation_proof_json),allocation);
+      if(operation.dispatch_initial_turn===0 || operation.initial_turn_state==='accepted') return operation;
     }
-    const proof = await this.providerWorkSessionPort.activateSession({
-      ...this.#inputFor(operation),
-      ...this.#providerBindingInput(operation, binding, allocation),
-      session: this.store.getSession(operation.legacy_session_id),
-      startupOperationId: operation.startup_operation_id,
-      dispatchInitialTurn: operation.dispatch_initial_turn !== 0,
-      ...(startupTiming ? { startupTiming } : {})
-    });
-    const verified = this.#verifiedActivationProof(binding, proof, allocation);
-    const now = this.clock();
-    const nextVersion = operation.resource_version + 1;
-    this.store.runInTransaction(() => {
-      if (!binding.activation_proof_json) {
-        this.store.db.run(
-          `UPDATE work_session_startup_bindings SET tool_contract_hash=?, instruction_sources_hash=?,
-           activation_proof_json=?, resource_version=resource_version+1
-           WHERE provider_binding_id=? AND status='binding' AND activation_proof_json IS NULL`,
-          [verified.toolContractHash, verified.instructionSourcesHash, canonicalJson(verified), binding.provider_binding_id]
-        );
-        requireSingleRowChange(this.store, "Provider activation proof lost its binding claim.");
-      }
-      this.store.db.run(
-        `UPDATE work_session_startup_operations SET resource_version=?,
-         initial_turn_state=CASE WHEN dispatch_initial_turn=1 THEN 'accepted' ELSE initial_turn_state END,
-         initial_turn_error_code=NULL, updated_at=?
-         WHERE startup_operation_id=? AND state='provider_bound' AND resource_version=?`,
-        [nextVersion, now, operation.startup_operation_id, operation.resource_version]
-      );
-      requireSingleRowChange(this.store, "Provider activation proof lost its startup claim.");
-      this.#insertAudit(operation, "startup.provider_activated", operation.resource_version, nextVersion, {
-        toolContractHash: verified.toolContractHash,
-        instructionSourcesHash: verified.instructionSourcesHash,
-        initialTurnAccepted: operation.dispatch_initial_turn !== 0
-      });
-    });
-    this.store.scheduleSave();
-    return this.#operation(operation.startup_operation_id);
+    const session=await this.store.getSession(operation.legacy_session_id);
+    return this.#runEffect(operation,"activate_provider",()=>this.providerWorkSessionPort.activateSession({
+      ...this.#inputFor(operation),...this.#providerBindingInput(operation,binding,allocation),session,
+      startupOperationId:operation.startup_operation_id,dispatchInitialTurn:operation.dispatch_initial_turn!==0,
+      ...(startupTiming?{startupTiming}:{})
+    }),(proof,effect)=>this.#database("recordWorkSessionProviderActivation",operation,allocation,proof,effect));
   }
-
   #verifiedActivationProof(binding, proof, allocation) {
     if (!proof || typeof proof !== "object" || Array.isArray(proof)
       || requiredText(proof.providerResourceId, "providerResourceId") !== binding.provider_resource_id
@@ -610,362 +330,80 @@ export class WorkSessionStartupCoordinator {
     };
   }
 
-  #commitReady(operation, allocation) {
-    const binding = this.#binding(operation.startup_operation_id);
-    const session = this.store.getSession(operation.legacy_session_id);
-    const logical = this.#verifiedLogicalSession(operation, session, allocation);
-    const task = this.store.getTask(operation.task_id);
-    const inventory = this.store.getGitWorktree(allocation.worktreeId);
-    if (!task || task.work_id !== operation.work_id
-      || this.store.getTaskWorkspaceContext(task)?.repository?.id !== allocation.repositoryId
-      || !inventory || inventory.repositoryId !== allocation.repositoryId
-      || canonicalPath(inventory.canonicalPath || inventory.path) !== allocation.canonicalWorktreePath
-      || binding.status !== "binding" || binding.binding_generation !== operation.binding_generation
-      || !binding.provider_resource_id
-      || binding.provider_cwd_proof !== allocation.canonicalWorktreePath
-      || !binding.tool_contract_hash || !binding.instruction_sources_hash || !binding.activation_proof_json) {
-      throw coded("START_READY_COMMIT_CONFLICT", "Authoritative identity changed before ready commit.", 409, true);
-    }
-    const now = this.clock();
-    const nextVersion = operation.resource_version + 1;
-    const compensation = compensationFor(operation);
-    const unsigned = {
-      schemaVersion: 2,
-      status: "ready",
-      startupOperationId: operation.startup_operation_id,
-      workId: operation.work_id,
-      taskId: operation.task_id,
-      logicalSessionId: logical.logicalSessionId,
-      repositoryId: allocation.repositoryId,
-      worktreeId: allocation.worktreeId,
-      canonicalWorktreePath: allocation.canonicalWorktreePath,
-      headIdentity: allocation.headIdentity,
-      providerBindingId: binding.provider_binding_id,
-      bindingGeneration: binding.binding_generation,
-      sourceCommitOid: allocation.sourceCommitOid,
-      sourceTreeOid: allocation.sourceTreeOid,
-      baseRef: allocation.baseRef,
-      repositoryInventoryVersion: allocation.repositoryInventoryVersion,
-      workspaceResourceVersion: allocation.workspaceResourceVersion,
-      resourceVersion: nextVersion,
-      providerContextHash: binding.provider_context_hash,
-      toolContractHash: binding.tool_contract_hash,
-      instructionSourcesHash: binding.instruction_sources_hash,
-      phaseTimestamps: {
-        allocatedAt: operation.allocated_at,
-        worktreePreparedAt: operation.worktree_prepared_at,
-        sessionBoundAt: operation.session_bound_at,
-        providerBoundAt: operation.provider_bound_at,
-        readyAt: now
-      },
-      compensation,
-      error: null
-    };
-    const receipt = { ...unsigned, receiptHash: sha256(canonicalJson(unsigned)) };
-    this.store.runInTransaction(() => {
-      const current = this.#operation(operation.startup_operation_id);
-      if (current.resource_version !== operation.resource_version || current.state !== "provider_bound") {
-        throw coded("START_READY_COMMIT_CONFLICT", "Startup state changed before ready receipt commit.", 409, true);
-      }
-      this.store.db.run(
-        `INSERT INTO work_session_startup_receipts (
-          startup_operation_id, provider_binding_id, binding_generation, receipt_schema_version,
-          receipt_hash, receipt_json, created_at, resource_version
-        ) VALUES (?, ?, ?, 2, ?, ?, ?, ?)`,
-        [operation.startup_operation_id, binding.provider_binding_id, binding.binding_generation,
-          receipt.receiptHash, canonicalJson(receipt), now, nextVersion]
-      );
-      this.store.db.run(
-        `UPDATE work_session_startup_bindings SET status='ready', ready_at=?,
-         resource_version=resource_version+1 WHERE provider_binding_id=? AND status='binding'`,
-        [now, binding.provider_binding_id]
-      );
-      requireSingleRowChange(this.store, "Provider binding changed before ready commit.");
-      this.store.db.run(
-        `UPDATE work_session_startup_operations SET state='ready', ready_at=?, resource_version=?,
-         lease_owner=NULL, lease_expires_at=NULL, updated_at=?
-         WHERE startup_operation_id=? AND resource_version=? AND state='provider_bound'`,
-        [now, nextVersion, now, operation.startup_operation_id, operation.resource_version]
-      );
-      requireSingleRowChange(this.store, "Startup operation changed before ready commit.");
-      this.store.db.run(
-        `UPDATE tasks SET current_session_id=?, lifecycle_state='in_progress', execution_status=?, creation_state='ready', creation_error_code=NULL,
-         main_agent_id=?, acceptance_assessment_json='{}',
-         resource_version=resource_version+1, updated_at=?
-         WHERE id=? AND resource_version=? AND lifecycle_state='todo'
-           AND current_session_id IS NULL
-           AND COALESCE(deletion_status, '')=''`,
-        [session.id, operation.dispatch_initial_turn === 0 ? "idle" : "running",
-          operation.assignee_agent_id, now, operation.task_id,
-          operation.expected_task_version]
-      );
-      requireSingleRowChange(this.store, "Task version or lifecycle changed before ready commit.");
-      this.store.bindTaskDeliveryWorktree?.({ taskId:operation.task_id,repositoryId:allocation.repositoryId,
-        worktreeId:allocation.worktreeId,startupOperationId:operation.startup_operation_id,baseContext:allocation.baseContext ?? null });
-      this.store.db.run("UPDATE agents SET current_session_id=?, updated_at=? WHERE agent_id=?", [
-        session.id, now, operation.assignee_agent_id
-      ]);
-      this.#insertAudit(operation, "startup.ready", operation.resource_version, nextVersion, {
-        receiptHash: receipt.receiptHash,
-        bindingGeneration: binding.binding_generation
-      });
-    });
-    this.store.scheduleSave();
-    this.onChanged("TaskChanged", { action: "startup-ready", entity: this.store.getTask(operation.task_id) });
-    return this.#readyView(this.#operation(operation.startup_operation_id), false);
+  async #commitReady(operation, allocation) { return this.#database("commitWorkSessionStartupReady", operation, allocation); }
+  async #recordWorktree(operation,allocation,effect) {
+    return this.#database("recordWorkSessionWorktreePrepared",operation,allocation,effect);
   }
-
-  #transition(operation, state, details = {}) {
-    const allowed = {
-      allocated: "worktree_prepared",
-      worktree_prepared: "session_bound",
-      session_bound: "provider_bound"
-    };
-    if (allowed[operation.state] !== state) {
-      throw coded("START_READY_COMMIT_CONFLICT", `Illegal startup transition ${operation.state} -> ${state}.`, 409, true);
-    }
-    const now = this.clock();
-    const nextVersion = operation.resource_version + 1;
-    const timestampColumn = PHASE_TIMESTAMP[state];
-    this.store.runInTransaction(() => {
-      const current = this.#operation(operation.startup_operation_id);
-      if (current.state !== operation.state || current.resource_version !== operation.resource_version) {
-        throw coded("START_READY_COMMIT_CONFLICT", "Startup resource version changed.", 409, true);
-      }
-      if (details.allocation) {
-        this.store.db.run(
-          `UPDATE work_session_startup_operations SET state=?, worktree_id=?, allocation_json=?,
-           ${timestampColumn}=?, resource_version=?, lease_expires_at=?, updated_at=?
-           WHERE startup_operation_id=? AND state=? AND resource_version=?`,
-          [state, details.allocation.worktreeId, canonicalJson(details.allocation), now, nextVersion,
-            expiresAt(now, this.leaseTtlMs), now, operation.startup_operation_id, operation.state,
-          operation.resource_version]
-        );
-        requireSingleRowChange(this.store, "Startup allocation transition lost its CAS claim.");
-      } else if (details.logicalSessionId) {
-        this.store.db.run(
-          `UPDATE work_session_startup_operations SET state=?, logical_session_id=?, legacy_session_id=?,
-           ${timestampColumn}=?, resource_version=?, lease_expires_at=?, updated_at=?
-           WHERE startup_operation_id=? AND state=? AND resource_version=?`,
-          [state, details.logicalSessionId, details.legacySessionId, now, nextVersion,
-            expiresAt(now, this.leaseTtlMs), now, operation.startup_operation_id, operation.state,
-          operation.resource_version]
-        );
-        requireSingleRowChange(this.store, "Startup Session transition lost its CAS claim.");
-      } else {
-        const binding = details.bindingUpdate;
-        this.store.db.run(
-          `UPDATE work_session_startup_bindings SET provider_resource_id=?, provider_cwd_proof=?,
-           resource_version=resource_version+1 WHERE provider_binding_id=? AND status='binding'`,
-          [binding.provider_resource_id, binding.provider_cwd_proof, operation.provider_binding_id]
-        );
-        requireSingleRowChange(this.store, "Provider binding proof no longer targets an active binding.");
-        this.store.db.run(
-          `UPDATE work_session_startup_operations SET state=?, ${timestampColumn}=?, resource_version=?,
-           lease_expires_at=?, updated_at=? WHERE startup_operation_id=? AND state=? AND resource_version=?`,
-          [state, now, nextVersion, expiresAt(now, this.leaseTtlMs), now,
-            operation.startup_operation_id, operation.state, operation.resource_version]
-        );
-        requireSingleRowChange(this.store, "Startup Provider transition lost its CAS claim.");
-      }
-      this.#insertAudit(operation, `startup.${state}`, operation.resource_version, nextVersion, details);
-    });
-    this.store.scheduleSave();
-    this.onChanged("TaskChanged", { action: `startup-${state}`, entity: this.store.getTask(operation.task_id) });
-    return this.#operation(operation.startup_operation_id);
+  async #recordSession(operation,session,allocation,effect) {
+    return this.#database("recordWorkSessionSessionBound",operation,session.id,allocation,effect);
   }
-
+  #database(method, ...args) {
+    return this.store[method]({now:this.clock(),leaseOwner:this.leaseOwner,leaseTtlMs:this.leaseTtlMs},...args);
+  }
+  async #runEffect(operation,phase,perform,record) {
+    const effect=await this.#database("claimWorkSessionStartupEffect",operation,phase);
+    let value;
+    try { value=await perform(); }
+    catch(error) {
+      if(unknownOutcome(error)) throw error;
+      // Only a definite refusal releases the effect claim. Network/worker
+      // ambiguity never authorizes compensation or a second Provider call.
+      await this.#database("resolveWorkSessionStartupEffect",effect,{rejected:true,code:error.code??"START_EFFECT_FAILED"});
+      throw error;
+    }
+    try { return await record(value,effect); }
+    catch(error) {
+      // The external effect returned but its evidence did not commit (or its
+      // ACK was lost). Preserve the claim even for a local CAS conflict.
+      error.outcome="unknown";
+      throw error;
+    }
+  }
   async #failAndCompensate(operation, error) {
-    if (!operation || operation.state === "ready" || TERMINAL_FAILURE_STATES.has(operation.state)) return;
-    const errorCode = stableErrorCode(error);
-    const retryable = error?.retryable === true || error?.statusCode >= 500;
-    let current = operation;
-    for (let attempt = 0; current.state !== "compensating" && attempt < 2; attempt += 1) {
-      const now = this.clock();
-      const nextVersion = current.resource_version + 1;
-      let claimed = false;
-      this.store.runInTransaction(() => {
-        this.store.db.run(
-          `UPDATE work_session_startup_operations SET state='compensating', error_code=?,
-           error_message_redacted=?, error_retryable=?, error_stage=?, compensation_state='pending',
-           resource_version=?, lease_expires_at=?, updated_at=?
-           WHERE startup_operation_id=? AND resource_version=?
-             AND state IN ('allocated','worktree_prepared','session_bound','provider_bound')`,
-          [errorCode, safeSummary(error?.message), retryable ? 1 : 0,
-            optionalText(error?.stage) ?? phaseForState(current.state), nextVersion,
-            expiresAt(now, this.leaseTtlMs), now, current.startup_operation_id, current.resource_version]
-        );
-        if (this.store.db.getRowsModified() !== 1) return;
-        claimed = true;
-        this.#insertAudit(current, "startup.failed", current.resource_version, nextVersion, { errorCode, causeCode: error.causeCode ?? null });
-        this.#insertAudit({ ...current, resource_version: nextVersion }, "startup.compensation_started", nextVersion, nextVersion, {});
-      });
-      current = this.#operation(current.startup_operation_id);
-      if (claimed) break;
-      if (!current || current.state === "ready" || TERMINAL_FAILURE_STATES.has(current.state)) return;
-    }
-    if (current.state !== "compensating") return;
-    const completedSteps = [];
-    let failedStep = null;
-    let manualRequired = false;
-    const binding = this.#binding(current.startup_operation_id);
-    if (binding) {
-      this.store.db.run(
-        `UPDATE work_session_startup_bindings SET status='failed', failure_code=?, retired_at=?,
-         resource_version=resource_version+1 WHERE provider_binding_id=? AND status<>'ready'`,
-        [errorCode, this.clock(), binding.provider_binding_id]
-      );
+    if(unknownOutcome(error)) throw error;
+    if(!operation||operation.state==='ready'||TERMINAL_FAILURE_STATES.has(operation.state)) return;
+    const current=await this.#database("beginWorkSessionCompensation",operation,errorDTO(error));
+    if(!current) return;
+    const completedSteps=[];
+    let failedStep=null,manualRequired=false,errorCode=current.error_code??stableErrorCode(error);
+    const binding=await this.#binding(current.startup_operation_id);
+    if(current.legacy_session_id) {
+      try {
+        await this.#runEffect(current,"compensate_session",async()=>{
+          await this.#database("releaseWorkSessionCompensationSession",current);
+          return this.providerWorkSessionPort.compensateSession({sessionId:current.legacy_session_id,providerBinding:binding,startupOperationId:current.startup_operation_id,errorCode});
+        },(_,effect)=>this.#database("resolveWorkSessionStartupEffect",effect,{compensated:true}));
+        if(binding) completedSteps.push("provider_binding_retired");
+        completedSteps.push("provider_session_compensated");
+      } catch(cause) {
+        if(unknownOutcome(cause)) throw cause;
+        failedStep="provider_session_compensated";manualRequired=true;
+      }
+    } else if(binding) {
+      await this.#database("releaseWorkSessionCompensationSession",current);
       completedSteps.push("provider_binding_retired");
     }
-    if (current.legacy_session_id) {
+    const allocation=jsonObject(current.allocation_json);
+    if(allocation && allocation.reused!==true && !manualRequired && this.compensateWorktree) {
       try {
-        // Release restrictive startup references before the Provider port
-        // removes the temporary logical/physical Session resources. The
-        // operation and failed binding retain their immutable audit identity.
-        this.store.db.run(
-          `UPDATE work_session_startup_operations SET logical_session_id=NULL,
-           legacy_session_id=NULL, updated_at=? WHERE startup_operation_id=? AND state='compensating'`,
-          [this.clock(), current.startup_operation_id]
-        );
-        this.store.scheduleSave();
-        await this.providerWorkSessionPort.compensateSession({
-          sessionId: current.legacy_session_id,
-          providerBinding: binding,
-          startupOperationId: current.startup_operation_id,
-          errorCode
+        const result=await this.#runEffect(current,"compensate_worktree",()=>this.compensateWorktree({operation:current,allocation}),async(result,effect)=>{
+          await this.#database("resolveWorkSessionStartupEffect",effect,{removed:Boolean(result?.removed),manualRequired:Boolean(result?.manualRequired||result?.dirty)});return result;
         });
-        completedSteps.push("provider_session_compensated");
-      } catch {
-        failedStep = "provider_session_compensated";
-        manualRequired = true;
-      }
-    }
-    const allocation = jsonObject(current.allocation_json);
-    if (allocation && allocation.reused !== true && !manualRequired && this.compensateWorktree) {
-      try {
-        const result = await this.compensateWorktree({ operation: current, allocation });
-        if (result?.manualRequired || result?.dirty) {
-          failedStep = "worktree_removed";
-          manualRequired = true;
-          if (result?.dirty) current.error_code = "START_COMPENSATION_DIRTY_WORKTREE";
-        } else if (result?.removed) {
-          completedSteps.push("worktree_removed");
-        }
-      } catch {
-        failedStep = "worktree_removed";
-        manualRequired = true;
-      }
-    } else if (allocation) {
-      completedSteps.push("worktree_preserved_verified_reuse");
-    }
+        if(result?.manualRequired||result?.dirty) { failedStep="worktree_removed";manualRequired=true;if(result?.dirty) errorCode="START_COMPENSATION_DIRTY_WORKTREE"; }
+        else if(result?.removed) completedSteps.push("worktree_removed");
+      } catch(cause) { if(unknownOutcome(cause)) throw cause;failedStep="worktree_removed";manualRequired=true; }
+    } else if(allocation) completedSteps.push("worktree_preserved_verified_reuse");
     completedSteps.push("task_claim_released");
-    const now = this.clock();
-    const state = manualRequired ? "failed_manual_cleanup" : "failed_compensated";
-    const result = {
-      status: manualRequired ? "manual_required" : "completed",
-      completedSteps,
-      failedStep
-    };
-    this.store.runInTransaction(() => {
-      const latest = this.#operation(current.startup_operation_id);
-      const nextVersion = latest.resource_version + 1;
-      this.store.db.run(
-        `UPDATE work_session_startup_operations SET state=?, error_code=?, compensation_state=?,
-         compensation_result_json=?, failed_at=?, resource_version=?, lease_owner=NULL,
-         lease_expires_at=NULL, updated_at=? WHERE startup_operation_id=? AND state='compensating'`,
-        [state, current.error_code ?? errorCode, result.status, canonicalJson(result), now,
-          nextVersion, now, current.startup_operation_id]
-      );
-      requireSingleRowChange(this.store, "Startup compensation result lost its state claim.");
-      this.store.db.run(
-        `UPDATE tasks SET
-         creation_error_code=CASE WHEN creation_state='pending' THEN ? ELSE creation_error_code END,
-         creation_state=CASE WHEN creation_state='pending' THEN 'failed' ELSE creation_state END,
-         execution_status=CASE WHEN current_session_id=? THEN 'idle' ELSE execution_status END,
-         lifecycle_state=CASE WHEN current_session_id=? THEN 'todo' ELSE lifecycle_state END,
-         updated_at=?,
-         current_session_id=CASE WHEN current_session_id=? THEN NULL ELSE current_session_id END,
-         main_agent_id=CASE WHEN current_session_id=? THEN NULL ELSE main_agent_id END WHERE id=?`,
-        [current.error_code ?? errorCode, current.legacy_session_id, current.legacy_session_id, now,
-          current.legacy_session_id, current.legacy_session_id, current.task_id]
-      );
-      this.#insertAudit(latest, manualRequired ? "startup.compensation_failed" : "startup.compensation_completed",
-        latest.resource_version, nextVersion, result);
-    });
-    this.store.scheduleSave();
-    this.onChanged("TaskChanged", { action: "startup-failed", entity: this.store.getTask(current.task_id) });
+    await this.#database("completeWorkSessionCompensation",current,{status:manualRequired?'manual_required':'completed',completedSteps,failedStep},errorCode);
+    this.onChanged("TaskChanged",{action:"startup-failed",entity:await this.store.getTask(current.task_id)});
   }
-
-  #recordInitialTurnFailure(operation, error) {
-    const now = this.clock();
-    const nextVersion = operation.resource_version + 1;
-    this.store.runInTransaction(() => {
-      this.store.db.run(
-        `UPDATE work_session_startup_operations SET initial_turn_state='failed',
-         initial_turn_error_code='START_INITIAL_TURN_FAILED', error_code='START_INITIAL_TURN_FAILED',
-         error_stage='initial_turn', error_message_redacted=?, error_retryable=1,
-         resource_version=?, lease_owner=NULL, lease_expires_at=NULL, updated_at=?
-         WHERE startup_operation_id=? AND state='provider_bound' AND resource_version=?`,
-        [safeSummary(error?.message), nextVersion, now,
-          operation.startup_operation_id, operation.resource_version]
-      );
-      requireSingleRowChange(this.store, "Initial Turn failure lost its startup claim.");
-      this.#insertAudit(operation, "startup.initial_turn_dispatch_failed",
-        operation.resource_version, nextVersion, { errorCode: "START_INITIAL_TURN_FAILED" });
-    });
-    this.store.scheduleSave();
-    this.onChanged("TaskChanged", {
-      action: "startup-initial-turn-failed",
-      entity: this.store.getTask(operation.task_id)
-    });
-  }
-
-  #takeLease(operation) {
-    const now = this.clock();
-    let taken = false;
-    this.store.runInTransaction(() => {
-      const current = this.#operation(operation.startup_operation_id);
-      if (!current || !ACTIVE_STATES.has(current.state)) return;
-      if (current.lease_expires_at && current.lease_expires_at > now && current.lease_owner !== this.leaseOwner) return;
-      this.store.db.run(
-        `UPDATE work_session_startup_operations SET lease_owner=?, lease_expires_at=?, attempt=attempt+1,
-         resource_version=resource_version+1, updated_at=? WHERE startup_operation_id=? AND resource_version=?`,
-        [this.leaseOwner, expiresAt(now, this.leaseTtlMs), now,
-          current.startup_operation_id, current.resource_version]
-      );
-      taken = true;
-      if (current.lease_owner && current.lease_owner !== this.leaseOwner) {
-        this.#insertAudit(current, "startup.lease_taken_over", current.resource_version, current.resource_version + 1, {
-          previousLeaseOwner: current.lease_owner
-        });
-      }
-    });
-    if (taken) this.store.scheduleSave();
-    return taken;
-  }
-
+  async #recordInitialTurnFailure(operation, error) { return this.#database("recordWorkSessionInitialTurnFailure", operation, errorDTO(error)); }
+  async #takeLease(operation) { return this.#database("takeWorkSessionStartupLease", operation); }
   #leaseOwned(operation) {
     return operation.lease_owner === this.leaseOwner && (!operation.lease_expires_at || operation.lease_expires_at > this.clock());
   }
 
-  #readyView(operation, idempotentReplay) {
-    const row = this.store.selectOne(
-      "SELECT receipt_json FROM work_session_startup_receipts WHERE startup_operation_id=?",
-      [operation.startup_operation_id]
-    );
-    if (!row) throw coded("START_READY_COMMIT_CONFLICT", "Ready startup has no persisted receipt.", 500, true);
-    const receipt = JSON.parse(row.receipt_json);
-    if (!this.verifyReceipt(receipt)) throw coded("START_READY_COMMIT_CONFLICT", "Persisted startup receipt hash is invalid.", 500, false);
-    return {
-      status: "ready",
-      idempotentReplay,
-      receipt,
-      operation: this.#operationView(operation),
-      session: this.store.getSession(operation.legacy_session_id),
-      task: this.store.getTask(operation.task_id)
-    };
-  }
-
+  async #readyView(operation, replay) { return this.#database("readWorkSessionStartupReady", operation, replay); }
   #notifyReady(ready) {
     try {
       void Promise.resolve(this.onReady(ready)).catch(() => {});
@@ -975,57 +413,34 @@ export class WorkSessionStartupCoordinator {
     }
   }
 
-  #finishReady(operation, idempotentReplay) {
+  async #finishReady(operation, idempotentReplay) {
     if (operation.dispatch_initial_turn === 0) {
       return Promise.resolve({
-        ...this.#readyView(operation, idempotentReplay),
+        ...(await this.#readyView(operation, idempotentReplay)),
         turnDispatch: { status: "deferred", errorCode: null }
       });
     }
     return this.#dispatchInitialTurn(operation, idempotentReplay);
   }
 
-  async #dispatchInitialTurn(operation, idempotentReplay) {
-    const ready = this.#readyView(operation, idempotentReplay);
-    if (operation.initial_turn_state === "accepted") {
-      return { ...ready, turnDispatch: { status: "accepted", errorCode: null } };
-    }
+  async #dispatchInitialTurn(operation,idempotentReplay) {
+    const ready=await this.#readyView(operation,idempotentReplay);
+    if(operation.initial_turn_state==='accepted') return {...ready,turnDispatch:{status:'accepted',errorCode:null}};
+    const binding=await this.#binding(operation.startup_operation_id);
     try {
-      await this.providerWorkSessionPort.activateSession({
-        ...this.#inputFor(operation),
-        session: this.store.getSession(ready.session.id),
-        receipt: ready.receipt,
-        startupOperationId: operation.startup_operation_id,
-        activationProof: jsonObject(this.#binding(operation.startup_operation_id)?.activation_proof_json),
-        dispatchInitialTurn: true
-      });
-      this.store.db.run(
-        `UPDATE work_session_startup_operations SET initial_turn_state='accepted',
-         initial_turn_error_code=NULL, updated_at=? WHERE startup_operation_id=? AND state='ready'`,
-        [this.clock(), operation.startup_operation_id]
-      );
-      this.store.scheduleSave();
-      return { ...ready, turnDispatch: { status: "accepted", errorCode: null } };
-    } catch (cause) {
-      const error = phaseFailure(cause, "START_INITIAL_TURN_FAILED", "initial_turn");
-      error.code = "START_INITIAL_TURN_FAILED";
-      this.store.db.run(
-        `UPDATE work_session_startup_operations SET initial_turn_state='failed',
-         initial_turn_error_code=?, updated_at=? WHERE startup_operation_id=? AND state='ready'`,
-        [error.code, this.clock(), operation.startup_operation_id]
-      );
-      this.store.scheduleSave();
-      this.#audit(operation.startup_operation_id, "startup.initial_turn_dispatch_failed", {
-        errorCode: error.code
-      });
-      error.startup = {
-        ...this.#readyView(this.#operation(operation.startup_operation_id), idempotentReplay),
-        turnDispatch: { status: "failed", errorCode: error.code }
-      };
+      await this.#runEffect(operation,"dispatch_initial_turn",()=>this.providerWorkSessionPort.activateSession({
+        ...this.#inputFor(operation),session:ready.session,receipt:ready.receipt,startupOperationId:operation.startup_operation_id,
+        activationProof:jsonObject(binding?.activation_proof_json),dispatchInitialTurn:true
+      }),(_,effect)=>this.#database("recordWorkSessionInitialTurnReceipt",operation,effect));
+      return {...ready,turnDispatch:{status:'accepted',errorCode:null}};
+    } catch(cause) {
+      if(unknownOutcome(cause)) throw cause;
+      const error=phaseFailure(cause,"START_INITIAL_TURN_FAILED","initial_turn");
+      await this.#database("recordWorkSessionInitialTurnFailure",operation,errorDTO(error));
+      error.startup={...await this.#readyView(await this.#operation(operation.startup_operation_id),idempotentReplay),turnDispatch:{status:'failed',errorCode:error.code}};
       throw error;
     }
   }
-
   #pendingView(operation) {
     return {
       status: "pending",
@@ -1083,39 +498,9 @@ export class WorkSessionStartupCoordinator {
     };
   }
 
-  #operation(operationId) {
-    return this.store.selectOne(
-      "SELECT * FROM work_session_startup_operations WHERE startup_operation_id=?", [operationId]
-    );
-  }
+  async #operation(id) { return this.#database("readWorkSessionStartupOperation", id); }
+  async #binding(id) { return this.#database("readWorkSessionStartupBinding", id); }
 
-  #binding(operationId) {
-    return this.store.selectOne(
-      "SELECT * FROM work_session_startup_bindings WHERE startup_operation_id=?", [operationId]
-    );
-  }
-
-  #audit(operationId, event, details = {}) {
-    const operation = this.#operation(operationId);
-    if (!operation) return;
-    this.store.runInTransaction(() => this.#insertAudit(
-      operation, event, operation.resource_version, operation.resource_version, details
-    ));
-    this.store.scheduleSave();
-  }
-
-  #insertAudit(operation, event, previousResourceVersion, resourceVersion, details) {
-    this.store.db.run(
-      `INSERT INTO work_session_startup_audit (
-        audit_id, startup_operation_id, event, actor_logical_session_id, correlation_id,
-        previous_resource_version, resource_version, binding_generation, details_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [`startup-audit:${randomUUID()}`, operation.startup_operation_id, event,
-        operation.source_session_id ?? null, operation.correlation_id,
-        previousResourceVersion, resourceVersion, operation.binding_generation ?? null,
-        canonicalJson(details ?? {}), this.clock()]
-    );
-  }
 }
 
 export function canonicalStartupJson(value) {
@@ -1163,6 +548,7 @@ function compensationFor(operation) {
 }
 
 function phaseFailure(error, fallbackCode, stage) {
+  if(unknownOutcome(error)) return error;
   if (!error || typeof error !== "object") error = new Error(String(error));
   const actionable = new Set(["PARENT_WORKTREE_DIRTY", "TASK_HIERARCHY_BUSY", "PARENT_WORKTREE_REQUIRED",
     "TASK_PARENT_UNAVAILABLE", "TASK_DELIVERY_BINDING_CHANGED", "TASK_PARENT_INVALID", "TASK_HIERARCHY_CHANGED"]);
@@ -1274,7 +660,6 @@ function coded(code, message, statusCode = 409, retryable = false, extra = {}) {
   return error;
 }
 
-function requireSingleRowChange(store, message) {
-  if (store.db.getRowsModified() === 1) return;
-  throw coded("START_READY_COMMIT_CONFLICT", message, 409, true);
-}
+
+function unknownOutcome(error) { return error?.outcome==='unknown' || error?.code==='STORE_WRITE_OUTCOME_UNKNOWN' || error?.code==='START_EFFECT_OUTCOME_UNKNOWN' || ['ETIMEDOUT','ECONNRESET','ABORT_ERR'].includes(error?.code); }
+function errorDTO(error) { return {code:error?.code,message:error?.message,statusCode:error?.statusCode,retryable:error?.retryable,stage:error?.stage,causeCode:error?.causeCode}; }

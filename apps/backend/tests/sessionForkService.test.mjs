@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -28,14 +29,15 @@ async function fixture(t, { forkWhileBusy = true } = {}) {
       bindingId: binding.bindingId, status: "completed", createdAt: "2026-09-01T00:00:00Z" });
   }
   let creates = 0;
-  const service = new SessionForkService({ store, registry: {
+  const service = new SessionForkService({ store:workWorkspaceTestStore(store), registry: {
     requireCapability() {},
     supports: (_providerId, capability) => capability === AGENT_PROVIDER_CAPABILITIES.SESSION_FORK_WHILE_BUSY && forkWhileBusy,
     get: () => ({ descriptor: { displayName: "Test" } })
   },
     sessionService: { referenceFor: async id => ({ sessionId: id, logicalSessionId: `logical:${id}`,
+      routingVersion: store.getLogicalSessionByLegacySessionId(id).routingVersion,
       bindingId: store.getLogicalSessionByLegacySessionId(id).activeBinding.bindingId, providerId: "test", providerSessionId: id }) },
-    workService: new WorkApplicationService({ store }), startWorkSession: async () => { throw new Error("Unexpected Task creation"); },
+    workService: new WorkApplicationService({ store:workWorkspaceTestStore(store) }), startWorkSession: async () => { throw new Error("Unexpected Task creation"); },
     createChat: async () => { creates++; return session("target"); } });
   const input = { requestId: "request-12345678", itemId: "a1", sourceBindingId: binding.bindingId, title: "测试分支" };
   return { store, service, input, session, creates: () => creates };
@@ -85,18 +87,22 @@ test("fork preview identifies the exact source turn and validates Task priority"
 });
 test("Work Chat cannot fork", async t => {
   const { store, service, input, creates } = await fixture(t);
-  const getSession = store.getSession.bind(store);
-  store.getSession = id => ({ ...getSession(id), sessionKind: "workChat" });
+  const work = store.createWork({name:"WorkChat",contributorAgentIds:["agent:test"]});
+  store.bindSessionToWork("source", work.id);
   await assert.rejects(service.create("source", input), { code: "FORK_KIND_UNSUPPORTED" });
   assert.equal(creates(), 0);
 });
 
 test("Task fork retains Work and Agent, applies confirmed fields, and never dispatches a turn", async t => {
   const { store, service, input, session, creates } = await fixture(t);
-  const work = service.workService.createWork({ name: "项目", contributorAgentIds: ["agent:test"] });
-  const parent = service.workService.createTask({ workId: work.id, title: "原任务", mainAgentId: "agent:test"});
+  const root = store.getLogicalSessionByLegacySessionId("source").activeBinding.boundCwd;
+  const workspace = store.createWorkspace({kind: "linkedLocal", ownership: "userManaged", rootPath: root, canonicalRootPath:root});
+  const work = (await service.workService.createWork({ name: "项目", workspaceId: workspace.workspaceId, contributorAgentIds: ["agent:test"] }));
+  const parent = (await service.workService.createTask({ workId: work.id, title: "原任务", mainAgentId: "agent:test"}));
   store.bindSessionToTask("source", parent.id, work.id);
-  store.getTaskWorkspaceContext = () => ({ repository: { id: "repo:test" } });
+  const now = new Date().toISOString();
+  store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES(?,?,?,?,?)",
+    ["repo:test",workspace.workspaceId,join(root,".git"),now,now]);
   service.startWorkSession = async command => {
     assert.equal(command.dispatchInitialTurn, false);
     assert.equal(command.providerId, "test");
@@ -124,10 +130,10 @@ test("finalization retries retain the same target and do not duplicate history o
   const { store, service, input, creates } = await fixture(t);
   await service.create("source", input);
   store.db.run("UPDATE session_fork_operations SET state='finalizing' WHERE request_id=?", [input.requestId]);
-  assert.throws(() => service.assertCanDispatch("target"), { code: "FORK_NOT_READY" });
+  (await assert.rejects(async () => (await service.assertCanDispatch("target")), { code: "FORK_NOT_READY" }));
   await Promise.all([service.create("source", input), service.create("source", input)]);
   assert.equal(creates(), 1);
   assert.equal(store.getItems("target").length, 2);
   assert.equal(store.selectOne("SELECT COUNT(*) AS n FROM session_events WHERE event_id=?", ["fork:target"]).n, 1);
-  service.assertCanDispatch("target");
+  (await service.assertCanDispatch("target"));
 });

@@ -107,7 +107,7 @@ test("SQLite migration cannot block the fixed-cost transport event loop", async 
   const ownershipIndex = source.indexOf("await BackendDataRootOwnership.acquire(", listenIndex);
   const migrationIndex = source.indexOf("await migrateStoreOffMainThread(", listenIndex);
   const mainStoreOpenIndex = source.indexOf(
-    "await store.initialize({ resolveDataPath: false, performMigrations: false })",
+    "await store.initialize({ resolveDataPath: false, performMigrations: false, initializeRuntimeIndexes: false })",
     migrationIndex
   );
   const readyIndex = source.indexOf("backendStoreReady = true", mainStoreOpenIndex);
@@ -124,7 +124,7 @@ test("SQLite migration cannot block the fixed-cost transport event loop", async 
 test("memory extraction starts only after the main Store connection is ready", async () => {
   const source = await readFile(new URL("../src/server.mjs", import.meta.url), "utf8");
   const mainStoreOpenIndex = source.indexOf(
-    "await store.initialize({ resolveDataPath: false, performMigrations: false })"
+    "await store.initialize({ resolveDataPath: false, performMigrations: false, initializeRuntimeIndexes: false })"
   );
   const schedulerStartIndex = source.indexOf("memoryExtractionScheduler.start()", mainStoreOpenIndex);
   const readyIndex = source.indexOf("backendStoreReady = true", mainStoreOpenIndex);
@@ -184,7 +184,7 @@ test("startup settles durable nonterminal work before runtime queue draining", a
     "a failed recovery must keep admission closed");
   assert.match(startup, /await recoverStartupExecutionOffMainThread\(/);
   assert.doesNotMatch(startup, /store\.runInTransaction|coordinationTurns\.recover/);
-  assert.ok(tickDefinition.includes("runtimeQueuedTasksBySession.keys()"));
+  assert.match(tickDefinition, /queuedBySession\.keys\(\).*watchedSessions/);
   assert.equal(
     tickDefinition.includes("listSessionIdsWithUnsettledAgentWork"),
     false,
@@ -211,14 +211,14 @@ test("Session collection reads are bounded and publish an explicit continuation 
     collection.indexOf('if (request.method === "GET" && url.pathname === "/sessions")'),
     collection.indexOf('if (request.method === "POST" && url.pathname === "/sessions")')
   );
-  const projection = await readFile(new URL("../src/application/controlPlaneProjection.mjs", import.meta.url), "utf8");
+  const projection = await readFile(new URL("../src/store/clientControlPlaneDatabase.mjs", import.meta.url), "utf8");
   const snapshot = projection.slice(
     projection.indexOf("function controlPlaneSnapshot()"),
     projection.indexOf("function presentControlPlaneSession(")
   );
   const readiness = await readFile(new URL("../src/application/backendStoreReadiness.mjs", import.meta.url), "utf8");
   assert.match(server, /initializeBackendStoreReadiness\(/);
-  assert.match(readiness, /snapshot: controlPlaneSnapshot/);
+  assert.match(readiness, /snapshot: readControlPlaneSnapshotEnvelope, changes: readControlPlaneChanges, revision: stateRevision/);
 
   assert.match(sessionsRoute, /limit/);
   assert.match(sessionsRoute, /nextCursor/);

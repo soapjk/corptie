@@ -1,3 +1,4 @@
+import { isDatabaseArtifactContent } from "./artifactContentDescriptor.mjs";
 import { ChildArtifactCleanup } from "./childArtifactCleanup.mjs";
 import { indexDocumentPins, storeArtifactPins, notifyArtifactRetention } from "./artifactRetention.mjs";
 import { messageImageBytes } from "./messageImageBytes.mjs";
@@ -264,6 +265,60 @@ export class ArtifactService {
       .filter(row => this.#canRead(context, row)).map(row => this.#presentForContext(context, row));
   }
 
+  prepareReadDatabase(contextInput, artifactId, options = {}) {
+    const context = this.#pinnedReadContext(contextInput);
+    if (options.version == null) throw artifactError("ARTIFACT_INVALID_INPUT", "version is required.", 400);
+    const requestedVersion = boundedInteger(options.version, 1, Number.MAX_SAFE_INTEGER, null, "version");
+    const requestedHash = requiredText(options.contentHash, "contentHash");
+    if (!/^[a-f0-9]{64}$/.test(requestedHash)) throw artifactError("ARTIFACT_HASH_INVALID", "contentHash must be a lowercase SHA-256 digest.", 400);
+    let referenceId = optionalText(options.referenceId);
+    if (!referenceId) {
+      const readable = this.#readableArtifact(context, artifactId);
+      const version = this.store.getArtifactVersion(artifactId, requestedVersion);
+      if (!version || !safeHashEqual(version.contentHash, requestedHash)) {
+        throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "Requested content hash does not match the immutable Artifact version.", 409);
+      }
+      referenceId = this.#ensureWorkScopeReadReference(context, readable, version).referenceId;
+    }
+    const authorized = this.referenceAuthorizer.authorize(context, {
+      artifactId, version: requestedVersion, contentHash: requestedHash,
+      referenceId
+    });
+    const offset = boundedInteger(options.offset, 0, Number.MAX_SAFE_INTEGER, 0, "offset");
+    const limit = boundedInteger(options.limit, 1, MAX_READ_BYTES, ARTIFACT_READ_DEFAULT_LIMITS.defaultPageBytes, "limit");
+    const format = options.format ?? (isTextMime(authorized.version.mimeType) ? "text" : "base64");
+    if (!["text", "base64"].includes(format)) throw artifactError("ARTIFACT_INVALID_INPUT", "format must be text or base64.", 400);
+    if (format === "text" && !isTextMime(authorized.version.mimeType)) {
+      throw artifactError("ARTIFACT_TEXT_ENCODING_INVALID", "Text format is unavailable for this MIME type.", 415);
+    }
+    if (offset > authorized.version.byteLength) throw artifactError("ARTIFACT_RANGE_INVALID", "Artifact offset exceeds total bytes.", 416);
+    const turnExecutionId = requiredText(options.turnExecutionId ?? contextInput.turnExecutionId, "turnExecutionId");
+    const priorPage = contextInput.coordinationRead === true && options.continuationReceiptId
+      ? this.store.getArtifactReadReceipt(options.continuationReceiptId) : null;
+    const authorizedContinuation = priorPage && priorPage.logicalSessionId === context.logicalSessionId
+      && priorPage.providerBindingId === context.providerBindingId && priorPage.artifactId === artifactId
+      && priorPage.version === requestedVersion && priorPage.contentHash === requestedHash
+      && priorPage.referenceId === authorized.reference.referenceId && priorPage.format === "text"
+      && priorPage.byteOffset + priorPage.byteLength === offset;
+    if (format === "text" && !this.store.hasArtifactTextReadBoundary({
+      logicalSessionId: context.logicalSessionId,
+      providerBindingId: context.providerBindingId,
+      turnExecutionId,
+      artifactId,
+      version: requestedVersion,
+      contentHash: requestedHash,
+      referenceId: authorized.reference.referenceId,
+      authorizationRevision: authorized.authorizationRevision,
+      offset
+    }) && !authorizedContinuation) throw artifactError("ARTIFACT_RANGE_INVALID", "Text offset must continue an authorized page from this exact Turn and Reference.", 416);
+    const anticipatedBytes = Math.min(limit, Math.max(0, authorized.version.byteLength - offset));
+    return { context: { ...context, revalidateUser: undefined }, authorized,
+      input: { logicalSessionId: context.logicalSessionId, providerBindingId: context.providerBindingId,
+        turnExecutionId, artifactId, version: requestedVersion, contentHash: requestedHash,
+        offset, limit, format, referenceId, authorizationRevision: authorized.authorizationRevision, anticipatedBytes },
+      userRead: context.kind === "local_user" && options.userRead === true };
+  }
+
   async get(contextInput, artifactId, options = {}) {
     const context = this.#pinnedReadContext(contextInput);
     if (options.version == null) throw artifactError("ARTIFACT_INVALID_INPUT", "version is required.", 400);
@@ -372,6 +427,45 @@ export class ArtifactService {
   // Host-mediated document reading shares the ordinary immutable-page reader,
   // authorization, receipts and Turn budget. It never uses the evidence reader
   // (which intentionally has different limits) or impersonates the main Session.
+  documentLocatorDatabase(contextInput, target, { cursor = null } = {}) {
+    const input = { ...contextInput, coordinationRead: true };
+    const context = this.context(input, { allowCoordinationRead: true });
+    const raw = requiredText(target, "targetId");
+    const [identity, query = ""] = raw.split("?");
+    const params = new URLSearchParams(query);
+    const reference = identity.startsWith("artifact_reference:") ? this.store.getArtifactReference(identity) : null;
+    if (identity.startsWith("artifact_reference:") && (!reference || reference.revokedAt)) {
+      throw artifactError("ARTIFACT_NOT_FOUND_OR_FORBIDDEN", "Artifact Reference is missing or revoked; search for an active Artifact locator.", 404);
+    }
+    const artifactId = reference?.artifactId ?? (identity.startsWith("artifact:") ? identity : `artifact:${identity}`);
+    const artifact = this.#readableArtifact(context, artifactId);
+    let pin;
+    if (cursor) {
+      try { pin = JSON.parse(cursor); } catch { /* validated below */ }
+      if (!pin || pin.artifactId !== artifactId || !Number.isSafeInteger(pin.offset) || pin.offset < 0
+        || !Number.isSafeInteger(pin.version) || pin.version < 1 || !/^[a-f0-9]{64}$/.test(pin.contentHash ?? "")
+        || typeof pin.continuationReceiptId !== "string"
+        || pin.referenceId !== (reference?.referenceId ?? null)) {
+        throw artifactError("ARTIFACT_RANGE_INVALID", "Use the document's returned nextCursor with the same targetId.", 400);
+      }
+    } else {
+      const requestedVersion = params.has("version") ? Number(params.get("version")) : reference?.pinnedVersion;
+      const selected = this.#selectedVersion(context, artifact, requestedVersion);
+      if (!selected) throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "Requested Artifact version does not exist.", 409);
+      pin = { artifactId, version: selected.version,
+        contentHash: params.get("hash") ?? reference?.pinnedHash ?? selected.contentHash,
+        referenceId: reference?.referenceId ?? null, offset: 0 };
+    }
+    // A caller cannot change an explicitly supplied link/Reference pin by
+    // forging a continuation. Page authorization still revalidates every read.
+    if (params.has("version") && Number(params.get("version")) !== pin.version
+      || params.has("hash") && params.get("hash") !== pin.contentHash
+      || reference && (reference.pinnedVersion !== pin.version || reference.pinnedHash !== pin.contentHash)) {
+      throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "Document continuation does not match its immutable locator.", 409);
+    }
+    return { artifact, pin };
+  }
+
   async readDocument(contextInput, target, { cursor = null, signal } = {}) {
     const input = { ...contextInput, coordinationRead: true, signal };
     const context = this.context(input, { allowCoordinationRead: true });
@@ -428,6 +522,21 @@ export class ArtifactService {
       readReceiptIds: receipts, pendingUpdate: page.pendingUpdate, turnBudget: page.turnBudget,
       ...(!page.complete ? { readBlocked: { code: "ARTIFACT_TURN_READ_BUDGET_EXCEEDED",
         message: "Only this range was read. The existing Artifact Turn read budget is exhausted; do not retry in this Turn or claim the whole document was read." } } : {}) };
+  }
+
+  evidenceDatabase(contextInput, artifactId, options = {}) {
+    const context = this.context(contextInput);
+    const artifact = this.#readableArtifact(context, artifactId);
+    const version = this.#selectedVersion(context, artifact, options.version);
+    if (!version?.storageKey) throw artifactError("ARTIFACT_PINNED_READ_UNAVAILABLE", "Pinned Artifact content is unavailable.", 404);
+    const reference = this.store.listArtifactReferences({ artifactId, includeRevoked: context.kind !== "worker" })
+      .find(item => item.relation === "implementation_spec" && item.versionPolicy === "fixed" && item.pinnedVersion === version.version && !item.revokedAt);
+    return { context: { ...context, revalidateUser: undefined }, artifact, version, reference };
+  }
+
+  recordReadDatabase(plan, byteLength) {
+    return this.#recordUsage(plan.context, plan.authorized?.artifact ?? plan.artifact,
+      plan.authorized?.version ?? plan.version, "get", plan.input?.offset ?? 0, byteLength);
   }
 
   async readPinnedEvidence(contextInput, artifactId, options = {}) {
@@ -488,6 +597,45 @@ export class ArtifactService {
     return { query: queryValue, count: results.length, results };
   }
 
+  searchDatabase(contextInput, queryValue, options = {}) {
+    const context = this.context(contextInput);
+    const relatedTaskIds = this.#relatedTaskIds(context);
+    const query = requiredText(queryValue, "query");
+    const limit = boundedInteger(options.limit, 1, 50, 20, "limit");
+    const results = [];
+    const requestedKinds = normalizedStringList(options.kinds);
+    const requestedTags = normalizedStringList(options.tags);
+    const categoryPrefix = normalizeCategoryPath(options.categoryPrefix ?? "");
+    const requestedScope = optionalText(options.scope);
+    if (requestedScope && !ARTIFACT_SCOPES.has(requestedScope)) {
+      throw artifactError("ARTIFACT_SCOPE_INVALID", `Unsupported Artifact scope: ${requestedScope}`, 400);
+    }
+    const matches = this.store.searchArtifactDocuments(null, query, Math.max(limit * 4, 50));
+    for (const match of matches) {
+      const artifact = this.store.getArtifact(match.artifactId);
+      if (!artifact) continue;
+      if (!this.#canRead(context, artifact, relatedTaskIds)) continue;
+      if (requestedScope && artifact.scope !== requestedScope) continue;
+      if (requestedKinds.length > 0 && !requestedKinds.includes(artifact.kind)) continue;
+      if (categoryPrefix && artifact.categoryPath !== categoryPrefix
+        && !artifact.categoryPath.startsWith(`${categoryPrefix}/`)) continue;
+      if (requestedTags.length > 0 && !requestedTags.every((tag) => artifact.tags.includes(tag))) continue;
+      const version = this.#selectedVersion(context, artifact, null, relatedTaskIds);
+      if (version) {
+        results.push({
+          artifact: this.#presentForContext(context, artifact),
+          version,
+          referenceId: this.#matchingReferences(context, artifact, relatedTaskIds)[0]?.referenceId ?? null,
+          relevance: match.score,
+          excerpt: null
+        });
+        this.#recordUsage(context, artifact, version, "search", 0, 0);
+      }
+      if (results.length >= limit) break;
+    }
+    return { query: queryValue, count: results.length, results };
+  }
+
   async create(contextInput, input = {}) {
     const context = this.context(contextInput);
     const key = input.idempotencyKey ?? input.artifactId;
@@ -501,7 +649,9 @@ export class ArtifactService {
     try { return await flight; } finally { if (this.createFlights.get(scope) === flight) this.createFlights.delete(scope); }
   }
 
-  async #create(contextInput, input = {}) {
+  async #create(...args) { return this.#runDatabaseSteps(this.createDatabaseSteps(...args)); }
+
+  *createDatabaseSteps(contextInput, input = {}) {
     const context = this.context(contextInput);
     if (context.kind === "assistantChat") {
       if ((input.scope && input.scope !== "session")
@@ -513,7 +663,7 @@ export class ArtifactService {
     }
     const requestedScope = input.scope
       ?? (input.visibility ? artifactScope(input.visibility) : (context.kind === "worker" ? "task" : "work"));
-    if (context.kind === "worker" && requestedScope !== "work") return this.#createWorkerArtifact(context, input);
+    if (context.kind === "worker" && requestedScope !== "work") return yield* this.createWorkerDatabaseSteps(context, input);
     if (context.kind === "worker") this.#assertActiveWorkerBinding(context);
     else if (context.kind !== "assistantChat") this.#assertManager(context);
     const visibility = enumValue(
@@ -591,9 +741,9 @@ export class ArtifactService {
       return this.present(created);
     }
     const buffer = contentBuffer(input.content);
-    const prepared = await this.#prepareContent(artifactId, 1, buffer, input.title, input.mimeType ?? "text/markdown", {
+    const prepared = yield { kind: "content", args: [artifactId, 1, buffer, input.title, input.mimeType ?? "text/markdown", {
       artifactId, workId: context.workId, scope, title: input.title, ...binding
-    });
+    }] };
     try {
       this.store.runInTransaction(() => {
         const currentContext=this.context(contextInput);
@@ -628,7 +778,7 @@ export class ArtifactService {
       this.#indexArtifact(created, isTextMime(optionalText(input.mimeType) ?? "text/markdown") ? buffer.toString("utf8") : "");
       return this.present(created);
     } catch (error) {
-      await this.#rollbackPrepared(prepared, error);
+      yield { kind: "rollback", prepared, error };
       throw error;
     }
   }
@@ -642,7 +792,9 @@ export class ArtifactService {
     });
   }
 
-  async #createWorkerArtifact(context, input) {
+  async #createWorkerArtifact(...args) { return this.#runDatabaseSteps(this.createWorkerDatabaseSteps(...args)); }
+
+  *createWorkerDatabaseSteps(context, input) {
     this.#assertCanManageArtifact(context, { workId: context.workId, scope:"task", boundTaskId: context.taskId });
     const idempotencyKey = requiredText(input.idempotencyKey, "idempotencyKey");
     if (idempotencyKey.length > 200) {
@@ -695,9 +847,9 @@ export class ArtifactService {
     const createdAt = this.clock();
     const workerActorId = context.sessionId;
     const workerAuditContext = { ...context, actorId: workerActorId };
-    const prepared = await this.#prepareContent(artifactId, 1, buffer, title, mimeType, {
+    const prepared = yield { kind: "content", args: [artifactId, 1, buffer, title, mimeType, {
       artifactId, workId: context.workId, scope: "task", boundTaskId: context.taskId, title
-    });
+    }] };
     try {
       this.store.runInTransaction(() => {
         // The Task can be completed/unbound while content is prepared. Check
@@ -756,7 +908,7 @@ export class ArtifactService {
       this.#indexArtifact(created, isTextMime(mimeType) ? buffer.toString("utf8") : "");
       return { ...this.present(created), idempotentReplay: false };
     } catch (error) {
-      await this.#rollbackPrepared(prepared, error);
+      yield { kind: "rollback", prepared, error };
       const raced = this.store.getArtifactWorkerCreateOperation(context.sessionId, idempotencyKey);
       if (raced) return this.#workerCreateReplay(context, raced, requestFingerprint);
       throw error;
@@ -798,6 +950,58 @@ export class ArtifactService {
     const artifact = await this.create(contextInput, { ...input, content, title: input.title ?? basename(path),
       mimeType: input.mimeType ?? artifactMimeTypeForFilename(path) });
     return { artifact, receipt: { sourcePath: path, sourcePreserved: true, byteLength: content.byteLength, contentHash: sha256(content), remoteWrite: false } };
+  }
+
+  patchPlanDatabase(contextInput, artifactId, input = {}) {
+    const context = this.context(contextInput);
+    const artifact = this.#sameWorkArtifact(context, artifactId);
+    this.#assertCanManageArtifact(context, artifact);
+    const key = requiredText(input.idempotencyKey, "idempotencyKey");
+    if (key.length > 200) throw artifactError("ARTIFACT_INVALID_INPUT", "idempotencyKey is too long.", 400);
+    const sessionId = context.sessionId ?? `local-actor:${context.actorId}`;
+    const requestHash = requiredText(input.requestHash, "requestHash");
+    const replay = () => {
+      const row = this.store.selectOne("SELECT * FROM artifact_patch_operations WHERE session_id=? AND idempotency_key=?", [sessionId, key]);
+      if (!row) return null;
+      if (row.request_hash !== requestHash) throw artifactError("ARTIFACT_IDEMPOTENCY_CONFLICT", "Patch key was used with different input.", 409);
+      return { ...JSON.parse(row.receipt_json), idempotentReplay: true };
+    };
+    const prior = replay();
+    if (prior) return { replay: prior };
+    const base = this.store.getArtifactVersion(artifactId, input.version);
+    if (artifact.currentVersion !== input.version || !base || !safeHashEqual(base.contentHash, input.contentHash)) {
+      throw artifactError("ARTIFACT_PATCH_CONFLICT", "Patch base version/hash is not current.", 409);
+    }
+    const checkReference = () => {
+      if (!input.referenceId) return;
+      const ref = this.store.getArtifactReference(input.referenceId);
+      if (!ref || ref.revokedAt || ref.artifactId !== artifactId
+        || ref.pinnedVersion !== input.version || !safeHashEqual(ref.pinnedHash, input.contentHash)) {
+        throw artifactError("ARTIFACT_REFERENCE_PIN_CONFLICT", "Patch Reference does not match its base.", 409);
+      }
+    };
+    checkReference();
+    if (!isTextMime(base.mimeType) || base.byteLength > 4 * 1024 * 1024) {
+      throw artifactError("ARTIFACT_PATCH_UNSUPPORTED", "Patch requires a text Artifact no larger than 4 MiB.", 400);
+    }
+    return { artifact, base, requestHash, sessionId, key };
+  }
+
+  commitPatchDatabase(contextInput, artifactId, input, versionNumber, hash) {
+    const context = this.context(contextInput), sessionId = context.sessionId ?? `local-actor:${context.actorId}`;
+    if (input.referenceId && !(context.kind === "worker" && this.store.getArtifact(artifactId)?.scope === "task")) {
+      const ref = this.store.getArtifactReference(input.referenceId);
+      if (!ref || ref.revokedAt || ref.artifactId !== artifactId || ref.pinnedVersion !== input.version || ref.pinnedHash !== input.contentHash) {
+        throw artifactError("ARTIFACT_REFERENCE_PIN_CONFLICT", "Patch Reference changed.", 409);
+      }
+    }
+    const receipt = { artifactId, version: versionNumber, contentHash: hash,
+      auditAction: "artifact.patched", idempotencyKey: input.idempotencyKey, idempotentReplay: false };
+    this.store.db.run("INSERT INTO artifact_patch_operations VALUES (?, ?, ?, ?, ?, ?)",
+      [sessionId, input.idempotencyKey, input.requestHash, artifactId, JSON.stringify(receipt), this.clock()]);
+    this.#audit(context, artifactId, "artifact.patched", { idempotencyKey: input.idempotencyKey,
+      baseHash: input.contentHash, contentHash: hash, editCount: input.editCount }, input.version, versionNumber);
+    return receipt;
   }
 
   async patch(contextInput, artifactId, input = {}) {
@@ -875,18 +1079,20 @@ export class ArtifactService {
     }
   }
 
-  async publishVersion(contextInput, artifactId, input = {}, onPublished = null) {
+  async publishVersion(...args) { return this.#runDatabaseSteps(this.publishVersionDatabaseSteps(...args)); }
+
+  *publishVersionDatabaseSteps(contextInput, artifactId, input = {}, onPublished = null) {
     const context = this.context(contextInput);
     const artifact = this.#sameWorkArtifact(context, artifactId);
     if (context.kind === "worker" && artifact.scope === "task") {
-      return this.publishAndRepin(contextInput, artifactId, input, onPublished);
+      return yield* this.publishAndRepinDatabaseSteps(contextInput, artifactId, input, onPublished);
     }
     this.#assertCanManageArtifact(context, artifact);
     if (artifact.visibility === "repository_tracked") throw artifactError("ARTIFACT_REPOSITORY_CONTENT_FORBIDDEN", "Repository-tracked Artifacts do not store private versions.", 400);
     if (artifact.status === "revoked") throw artifactError("ARTIFACT_REVOKED", "Revoked Artifact is immutable.", 409);
     const versionNumber = artifact.currentVersion + 1;
     const buffer = contentBuffer(input.content);
-    const prepared = await this.#prepareContent(artifact.artifactId, versionNumber, buffer, artifact.title, input.mimeType ?? "text/markdown");
+    const prepared = yield { kind: "content", args: [artifact.artifactId, versionNumber, buffer, artifact.title, input.mimeType ?? "text/markdown"] };
     const createdAt = this.clock();
     const approvalStatus = input.approvalStatus === "draft" ? "draft" : "approved";
     try {
@@ -925,12 +1131,14 @@ export class ArtifactService {
       this.#indexArtifact(updated, indexedBody);
       return { artifact: this.present(updated), version: this.store.getArtifactVersion(artifact.artifactId, versionNumber), affected };
     } catch (error) {
-      await this.#rollbackPrepared(prepared, error);
+      yield { kind: "rollback", prepared, error };
       throw error;
     }
   }
 
-  async publishAndRepin(contextInput, artifactId, input = {}, onPublished = null) {
+  async publishAndRepin(...args) { return this.#runDatabaseSteps(this.publishAndRepinDatabaseSteps(...args)); }
+
+  *publishAndRepinDatabaseSteps(contextInput, artifactId, input = {}, onPublished = null) {
     const context = this.context(contextInput);
     const artifact = this.#sameWorkArtifact(context, artifactId);
     const taskId = context.kind === "worker"
@@ -997,7 +1205,7 @@ export class ArtifactService {
     }
     const reference = candidates[0];
     const versionNumber = artifact.currentVersion + 1;
-    const prepared = await this.#prepareContent(artifact.artifactId, versionNumber, buffer, artifact.title, mimeType);
+    const prepared = yield { kind: "content", args: [artifact.artifactId, versionNumber, buffer, artifact.title, mimeType] };
     const createdAt = this.clock();
     const actorContext = context.kind === "worker" ? { ...context, actorId: context.sessionId } : context;
     try {
@@ -1054,7 +1262,7 @@ export class ArtifactService {
       this.#indexArtifact(updated, isTextMime(mimeType) ? buffer.toString("utf8") : "");
       return this.#publishAndRepinResult(updated, reference.referenceId, versionNumber, "completed", false);
     } catch (error) {
-      await this.#rollbackPrepared(prepared, error);
+      yield { kind: "rollback", prepared, error };
       const raced = this.store.getArtifactWorkerPublishOperation(actorScopeId, idempotencyKey);
       if (raced) return this.#publishAndRepinReplay(context, raced, requestFingerprint);
       throw error;
@@ -1122,6 +1330,12 @@ export class ArtifactService {
     const version = this.store.getArtifactVersion(artifact.artifactId, pinnedVersion);
     if (!version && artifact.visibility !== "repository_tracked") throw artifactError("ARTIFACT_VERSION_NOT_FOUND", "Artifact version not found.", 404);
     const pinnedHash = version?.contentHash;
+    if (input.reuseExisting === true) {
+      const existing = this.store.listArtifactReferences({ artifactId: artifact.artifactId }).find(value =>
+        value.taskId === taskId && value.sessionId === sessionId && value.pinnedVersion === pinnedVersion
+        && value.pinnedHash === pinnedHash && value.relation === relation && value.versionPolicy === versionPolicy);
+      if (existing) return existing;
+    }
     const authorizedAt = this.clock();
     const reference = this.store.runInTransaction(() => {
       const created = this.store.createArtifactReference({
@@ -1158,13 +1372,22 @@ export class ArtifactService {
     const selected = this.#selectedVersion(context, artifact, input.version);
     if (!selected) throw artifactError("ARTIFACT_VERSION_NOT_FOUND", "Artifact version not found.", 404);
     return Object.freeze({
-      context, artifactId: artifact.artifactId, workId: context.workId,
+      context, authorizationInput: contextInput, artifactId: artifact.artifactId, workId: context.workId,
       relation, required: input.required === true, versionPolicy,
       pinnedVersion: selected.version, pinnedHash: selected.contentHash
     });
   }
 
   createPreparedTaskReference(prepared, taskId) {
+    if (prepared?.authorizationInput) {
+      const current = this.prepareTaskCreationReference(prepared.authorizationInput, prepared.artifactId, {
+        relation: prepared.relation, required: prepared.required, versionPolicy: prepared.versionPolicy, version: prepared.pinnedVersion
+      });
+      if (current.workId !== prepared.workId || current.pinnedHash !== prepared.pinnedHash) {
+        throw artifactError("ARTIFACT_REFERENCE_CHANGED", "Artifact authorization changed while preparing the Task.", 409);
+      }
+      prepared = current;
+    }
     const task = this.store.getTask(requiredText(taskId, "taskId"));
     if (!task) throw artifactError("ARTIFACT_TASK_NOT_FOUND", "Task not found.", 404);
     if (task.work_id !== prepared?.workId) {
@@ -1244,6 +1467,24 @@ export class ArtifactService {
     if (updated && !kept) notifyArtifactRetention(this.store.db);
   }
 
+  commitChildDeliveryDatabase(operation, pin, context) {
+    const current = this.#sameWorkArtifact(this.context(context), pin.artifactId);
+    if (!pin.referenceOnly && (current.scope !== "task" || current.boundTaskId !== operation.parentTaskId)) throw artifactError("ARTIFACT_RESOURCE_VERSION_CONFLICT", "Delivery ownership is not committed.", 409);
+    const selected = pin.deliveryVersions ?? [{ version: pin.currentVersion, contentHash: pin.versions?.find(value => value.version === pin.currentVersion)?.contentHash }];
+    const references = this.store.listArtifactReferences({ artifactId: pin.artifactId });
+    for (const { version } of selected) {
+      const stored = this.store.getArtifactVersion(pin.artifactId, version);
+      if (!stored) throw artifactError("CHILD_ARTIFACT_VERSION_UNAVAILABLE", "Delivery version is unavailable.", 409);
+      if (!references.some(ref => ref.taskId === operation.parentTaskId && !ref.revokedAt && ref.relation === "handoff"
+        && ref.versionPolicy === "fixed" && ref.pinnedVersion === version && ref.pinnedHash === stored.contentHash)) {
+        this.createReference(context, pin.artifactId, { taskId: operation.parentTaskId, relation: "handoff", versionPolicy: "fixed", version });
+      }
+      if (pin.disposition === "deliver") storeArtifactPins(this.store.db, "delivery", operation.parentTaskId,
+        operation.taskId, operation.workId, [{ artifactId: pin.artifactId, version, contentHash: stored.contentHash }]);
+    }
+    return { artifactId: pin.artifactId, resourceVersion: current.resourceVersion };
+  }
+
   async transferChildDeliveryArtifact(operation,pin,revalidate) {
     revalidate();
     if(!operation.snapshot.artifacts.some(item=>item.artifactId===pin.artifactId)
@@ -1285,7 +1526,9 @@ export class ArtifactService {
     return {artifactId:pin.artifactId,resourceVersion:receipt.resourceVersion};
   }
 
-  async transferOwnership(contextInput, artifactId, input = {}) {
+  async transferOwnership(...args) { return this.#runDatabaseSteps(this.transferOwnershipDatabaseSteps(...args)); }
+
+  *transferOwnershipDatabaseSteps(contextInput, artifactId, input = {}) {
     const context = this.context(contextInput);
     const sessionId = context.sessionId ?? `local-actor:${context.actorId}`;
     const key = requiredText(input.idempotencyKey, "idempotencyKey");
@@ -1315,9 +1558,10 @@ export class ArtifactService {
         if (!version.storageKey) continue;
         const target = resolveArtifactVersionStorageKey(this.store, next, version.version, basename(version.storageKey));
         if (dirname(target) !== dirname(version.storageKey)) {
-          moved.push({ version, prepared: await this.#prepareRenamedVersion(next, version, artifact.title) });
+          moved.push({ version, prepared: yield { kind: "copy", args: [next, version, artifact.title] } });
         }
       }
+      yield { kind: "commit" };
       this.store.runInTransaction(() => {
         const currentContext = this.context(contextInput);
         const current = this.#sameWorkArtifact(currentContext, artifactId);
@@ -1345,14 +1589,16 @@ export class ArtifactService {
         this.store.db.run("INSERT INTO artifact_ownership_operations VALUES (?, ?, ?, ?)", [sessionId, key, requestHash, JSON.stringify(receipt)]);
       });
     } catch (error) {
-      for (const { prepared } of moved) await this.#rollbackPrepared(prepared, error);
+      for (const { prepared } of moved) yield { kind: "rollback", prepared, error };
       throw error;
     }
-    for (const { version } of moved) await this.#retireStoredFile(version.storageKey);
+    for (const { version } of moved) yield { kind: "retire", version, sourceTaskId: artifact.boundTaskId };
     return receipt;
   }
 
-  async updateMetadata(contextInput, artifactId, patch = {}) {
+  async updateMetadata(...args) { return this.updateMetadataDatabase(...args); }
+
+  updateMetadataDatabase(contextInput, artifactId, patch = {}) {
     const context = this.context(contextInput);
     const artifact = this.#sameWorkArtifact(context, artifactId);
     this.#assertCanManageArtifact(context, artifact);
@@ -1394,7 +1640,9 @@ export class ArtifactService {
     return this.#presentForContext(context, updated);
   }
 
-  async changeVisibility(contextInput, artifactId, visibilityValue, { confirmed = false } = {}) {
+  async changeVisibility(...args) { return this.#runDatabaseSteps(this.changeVisibilityDatabaseSteps(...args)); }
+
+  *changeVisibilityDatabaseSteps(contextInput, artifactId, visibilityValue, { confirmed = false } = {}) {
     const context = this.context(contextInput);
     const artifact = this.#sameWorkArtifact(context, artifactId);
     this.#assertCanManageArtifact(context, artifact);
@@ -1407,7 +1655,7 @@ export class ArtifactService {
     }
     this.#validateBinding(context.workId, visibility, artifact);
     if (artifactScope(visibility) !== artifact.scope) {
-      await this.transferOwnership(contextInput, artifactId, {
+      yield* this.transferOwnershipDatabaseSteps(contextInput, artifactId, {
         idempotencyKey: `visibility:${artifact.resourceVersion}:${visibility}`,
         expectedResourceVersion: artifact.resourceVersion, scope: artifactScope(visibility),
         taskId: artifact.boundTaskId, sessionId: artifact.boundSessionId
@@ -1461,6 +1709,33 @@ export class ArtifactService {
       }
       return { kind: "parent_task_deletion", actorId: logical.logicalSessionId, sessionId: session.id, taskId: task.id, workId: task.work_id,
         operationId: operation.operationId, artifactIds: operation.input.target?.artifactIds ?? [] };
+  }
+
+  taskDisposalPlanDatabase(contextInput, taskIdValue, disposition) {
+    const context = this.context(contextInput);
+    const taskId = requiredText(taskIdValue, "taskId");
+    if (context.kind === "parent_task_deletion" && context.taskId !== taskId) throw artifactError("TASK_DELETE_FORBIDDEN", "删除作业不拥有此 Task。", 403);
+    const task = this.store.getTask(taskId);
+    if (!task || task.work_id !== context.workId) {
+      throw artifactError("ARTIFACT_TASK_NOT_FOUND", "Task not found for Artifact disposal.", 404);
+    }
+    if (!["delete", "work", "retain"].includes(disposition)) {
+      throw artifactError("TASK_ARTIFACT_DISPOSITION_INVALID", `Unsupported Artifact disposition: ${disposition}`, 400);
+    }
+    const artifacts = this.store.listTaskDeletionBlockingAssociations(taskId).artifacts
+      .map((item) => this.store.getArtifact(item.artifactId))
+      .filter(Boolean);
+    return { taskId, disposition, artifacts };
+  }
+
+  commitTaskDisposalDatabase(contextInput, taskId, disposition) {
+    const plan = this.taskDisposalPlanDatabase(contextInput, taskId, disposition), context = this.context(contextInput);
+    if (disposition === "work") throw new TypeError("Ownership relocation requires its file phases.");
+    if (disposition === "delete") for (const artifact of plan.artifacts) {
+      const updated = this.store.updateArtifact(artifact.artifactId, { status: "revoked", boundTaskId: null, boundSessionId: null, updatedAt: this.clock() });
+      this.#indexArtifact(updated); this.#audit(context, artifact.artifactId, "artifact.revoked", { reason: "task_deleted", taskId });
+    }
+    return { disposition, artifactIds: plan.artifacts.map(value => value.artifactId) };
   }
 
   async disposeBoundArtifactsForTaskDeletion(contextInput, taskIdValue, disposition) {
@@ -1531,6 +1806,52 @@ export class ArtifactService {
     };
   }
 
+  fileAccessDatabase(contextInput, artifactId, input, kind) {
+    if (!["download", "export", "materialize", "promote", "localFile"].includes(kind)) throw new TypeError("Unknown file operation.");
+    const context = ["localFile", "export"].includes(kind) ? this.#pinnedReadContext(contextInput) : this.context(contextInput);
+    if (kind === "download" && (context.kind !== "local_user" || input.confirmed !== true)) throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "Explicit user export required.", 403);
+    if (kind === "export") {
+      this.#assertManager(context);
+      if (input.confirmed !== true) throw artifactError("ARTIFACT_CONFIRMATION_REQUIRED", "Export requires explicit confirmation.", 409);
+    }
+    let artifact, version, authorization = null;
+    if (["localFile", "export"].includes(kind)) {
+      ({ artifact, version } = this.referenceAuthorizer.authorize(context, { artifactId, version: input.version,
+        contentHash: input.contentHash, referenceId: input.referenceId }));
+    } else {
+      artifact = this.#readableArtifact(context, artifactId);
+      version = this.store.getArtifactVersion(artifactId, input.version);
+      if (!version || !safeHashEqual(version.contentHash, input.contentHash)) throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "An exact immutable Artifact version is required.", 409);
+    }
+    if (kind !== "localFile" && !version.storageKey) throw artifactError("ARTIFACT_MATERIALIZE_UNAVAILABLE", "Artifact has no stored content.", 409);
+    if (["download", "materialize", "promote"].includes(kind) && version.byteLength > 16 * 1024 * 1024) throw artifactError("ARTIFACT_EXPORT_LIMIT", "File operation is limited to 16 MiB.", 413);
+    if (kind === "promote") authorization = authorizeArtifactPromotion({ store: this.store, sessionId: context.sessionId,
+      currentTurnId: contextInput.turnExecutionId, eventId: input.eventId, sequence: input.sequence, path: input.path });
+    const session = context.sessionId ? this.store.getSession(context.sessionId) : null;
+    return { context: { ...context, revalidateUser: undefined }, artifact, version, authorization,
+      cwd: session?.external?.cwd ?? null,
+      projectRoots: kind === "export" ? [...this.store.listWorkspaces().filter(value => value.location?.transport !== "ssh")
+        .map(value => value.canonicalRootPath ?? value.rootPath), session?.external?.cwd].filter(Boolean) : [],
+      repositories: kind === "localFile" && !version.storageKey ? this.store.listGitRepositories().map(value => value.path) : [] };
+  }
+
+  commitFileAccessDatabase(context, id, input, kind, details) {
+    const plan = this.fileAccessDatabase(context, id, input, kind);
+    if (details.contentHash !== plan.version.contentHash || details.byteLength !== plan.version.byteLength) throw artifactError("ARTIFACT_INTEGRITY_FAILED", "File proof changed.", 409);
+    const actions = { download: "artifact.user_downloaded", export: "artifact.exported", materialize: "artifact.materialized", promote: "artifact.promoted_to_repository" };
+    const action = actions[kind];
+    if (!action) throw new TypeError("Unsupported file receipt.");
+    let promotionId = null;
+    if (kind === "promote") {
+      promotionId = `artifact_promotion:${this.idFactory()}`;
+      this.store.db.run("INSERT INTO artifact_repository_promotions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [promotionId, details.repositoryPath, details.path, id, plan.version.version, plan.version.contentHash,
+          plan.context.sessionId, JSON.stringify(plan.authorization), this.clock()]);
+    }
+    this.#audit(plan.context, id, action, { ...details, ...(promotionId ? { promotionId, authorization: plan.authorization } : {}) }, plan.version.version, plan.version.version);
+    return { promotionId, auditAction: action };
+  }
+
   async verifyIntegrity(artifactId) {
     const artifact = this.store.getArtifact(artifactId);
     if (!artifact) throw artifactError("ARTIFACT_NOT_FOUND", "Artifact not found.", 404);
@@ -1549,6 +1870,37 @@ export class ArtifactService {
 
   // Called only behind the authenticated, exact-message resource route. This
   // is a read-only preview, not an export or an Agent ownership mutation.
+  messageImageDatabase({ sessionId, artifactId, version, contentHash, messageCreatedAt }) {
+    const authorize = () => {
+      const artifact = this.store.getArtifact(artifactId);
+      const currentSession = this.store.getSession(sessionId);
+      if (!artifact || artifact.status === "revoked" || !currentSession || currentSession.deletedAt
+          || (artifact.workId ? artifact.workId !== currentSession.workId
+            : ![currentSession.id, currentSession.logicalSessionId].filter(Boolean).includes(artifact.boundSessionId))) {
+        throw artifactError("MESSAGE_IMAGE_UNAVAILABLE", "Message image is unavailable.", 404);
+      }
+      return artifact;
+    };
+    authorize();
+    if (version == null) {
+      // Legacy unversioned links bind to the immutable version available when
+      // that reply was written, never to a later published image.
+      if (!messageCreatedAt || !Number.isFinite(Date.parse(messageCreatedAt))) {
+        throw artifactError("MESSAGE_IMAGE_VERSION_REQUIRED", "Image version is unavailable.", 404);
+      }
+      version = this.store.selectOne(
+        "SELECT version FROM artifact_versions WHERE artifact_id=? AND created_at<=? ORDER BY version DESC LIMIT 1",
+        [artifactId, messageCreatedAt])?.version;
+    }
+    const selected = version == null ? null : this.store.getArtifactVersion(artifactId, version);
+    if (!selected?.storageKey || (contentHash != null && selected.contentHash !== contentHash)
+        || selected.byteLength <= 0 || selected.byteLength > 16 * 1024 * 1024
+        || !["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/svg+xml"].includes(selected.mimeType)) {
+      throw artifactError("MESSAGE_IMAGE_UNAVAILABLE", "Message image is unavailable.", 404);
+    }
+    return { version: selected };
+  }
+
   async readMessageImage({ sessionId, artifactId, version, contentHash, messageCreatedAt }) {
     const authorize = () => {
       const artifact = this.store.getArtifact(artifactId);
@@ -1667,7 +2019,7 @@ export class ArtifactService {
     this.context(contextInput);
     this.#readableArtifact(current, artifactId);
     authorize();
-    const destination = publishArtifactRepositoryFile({ cwd: session?.external?.cwd, path: input.path, content });
+    const destination = await publishArtifactRepositoryFile({ cwd: session?.external?.cwd, path: input.path, content });
     const promotionId = `artifact_promotion:${this.idFactory()}`;
     // Only a completed file publication earns commit evidence. A DB failure
     // leaves an unapproved file, never a permission to commit it.
@@ -1681,6 +2033,74 @@ export class ArtifactService {
     });
     return { promotionId, artifactId, version: version.version, contentHash: version.contentHash,
       ...destination, staged: false, committed: false, auditAction: "artifact.promoted_to_repository" };
+  }
+
+  existingPromotionPlanDatabase(contextInput, artifactId, input = {}) {
+    const context = this.context(contextInput);
+    if (context.kind !== "local_user") {
+      throw artifactError("ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED", "A direct local-user decision is required.", 403);
+    }
+    const path = requiredText(input.path, "path");
+    if (!/\.md$/iu.test(path) || path.startsWith("/") || path.includes("\\") || /[\0\r\n]/u.test(path)
+      || path.split("/").some((part) => !part || part === "." || part === ".." || [".git", ".corptie"].includes(part.toLowerCase()))) {
+      throw artifactError("ARTIFACT_PATH_INVALID", "Unsafe repository target.", 400);
+    }
+    const decisionId = requiredText(input.decisionId, "decisionId");
+    const artifact = this.#readableArtifact(context, artifactId);
+    const version = this.store.getArtifactVersion(artifactId, input.version);
+    if (!version?.storageKey || !/^[a-f0-9]{64}$/u.test(input.contentHash ?? "")
+      || !safeHashEqual(version.contentHash, input.contentHash)) {
+      throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "Tracking approval requires an exact stored Artifact version/hash.", 409);
+    }
+    const stored = input.integrationJobId ? this.store.getWorktreeIntegrationJob(input.integrationJobId) : null;
+    const job = stored ? { id: stored.id, status: stored.status, phase: stored.phase, repositoryId: stored.repositoryId,
+      details: { commitPolicyBlocker: stored.details?.commitPolicyBlocker, plan: stored.details?.plan,
+        graphExecution: stored.details?.graphExecution } } : null;
+    return { context: { ...context, revalidateUser: undefined }, artifact, version, job,
+      jobProof: sha256(Buffer.from(JSON.stringify(job))) };
+  }
+
+  commitExistingPromotionDatabase(contextInput, artifactId, input = {}) {
+    const plan = this.existingPromotionPlanDatabase(contextInput, artifactId, input);
+    if (plan.jobProof !== input.jobProof) throw artifactError("ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED", "Reviewed integration changed during file verification.", 409);
+    const { context, artifact, version } = plan, { repositoryPath, sourceRepositoryPath, path, decisionId } = input;
+    const promotionId = `artifact_promotion:worktree:${sha256(Buffer.from(decisionId, "utf8"))}`;
+    const existing = this.store.selectOne(
+      "SELECT * FROM artifact_repository_promotions WHERE promotion_id=?",
+      [promotionId]
+    );
+    if (existing) {
+      if (existing.repository_path !== repositoryPath || existing.target_path !== path
+        || existing.artifact_id !== artifactId || existing.version !== version.version
+        || existing.content_hash !== version.contentHash) {
+        throw artifactError("ARTIFACT_IDEMPOTENCY_CONFLICT", "This tracking decision was already used for different content.", 409);
+      }
+      return { promotionId, artifactId, version: version.version, contentHash: version.contentHash,
+        repositoryPath, path, staged: false, committed: false, idempotentReplay: true };
+    }
+    const interactionId = `worktree-commit-policy:${decisionId}`;
+    const authorization = {
+      source: "worktree_commit_policy_panel",
+      actorId: context.actorId,
+      sessionId: "local-user:macos",
+      turnId: interactionId,
+      eventId: interactionId,
+      path,
+      action: "track",
+      contentHash: version.contentHash,
+      ...(sourceRepositoryPath !== repositoryPath ? { sourceRepositoryPath, integrationJobId: input.integrationJobId } : {})
+    };
+    this.store.runInTransaction(() => {
+      this.store.db.run("INSERT INTO artifact_repository_promotions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [promotionId, repositoryPath, path, artifactId, version.version, version.contentHash,
+          authorization.sessionId, JSON.stringify(authorization), this.clock()]);
+      this.#audit(context, artifact.artifactId, "artifact.promoted_to_repository", {
+        promotionId, repositoryPath, path, contentHash: version.contentHash, authorization
+      }, version.version, version.version);
+    });
+    return { promotionId, artifactId, version: version.version, contentHash: version.contentHash,
+      repositoryPath, path, staged: false, committed: false, idempotentReplay: false,
+      auditAction: "artifact.promoted_to_repository" };
   }
 
   async promoteExistingRepositoryFileFromUserDecision(contextInput, artifactId, input = {}) {
@@ -1869,6 +2289,43 @@ export class ArtifactService {
       suggestedFilename: artifactSuggestedFilename(artifact.title, version.mimeType),
       mimeType: version.mimeType
     };
+  }
+
+  backupScopeDatabase(contextInput, input = {}) {
+    const context = this.context(contextInput); this.#assertManager(context);
+    if (input.confirmed !== true) throw artifactError("ARTIFACT_CONFIRMATION_REQUIRED", "Backup/restore requires explicit confirmation.", 409);
+    const session = context.sessionId ? this.store.getSession(context.sessionId) : null;
+    return { context: { ...context, revalidateUser: undefined }, environment: this.store.settings().environment,
+      projectRoots: [...this.store.listWorkspaces().filter(value => value.location?.transport !== "ssh")
+        .map(value => value.canonicalRootPath ?? value.rootPath), session?.external?.cwd].filter(Boolean) };
+  }
+
+  restoreEntryAuthorityDatabase(contextInput, input, entry) {
+    const { context } = this.backupScopeDatabase(contextInput, input), artifact = entry?.artifact;
+    if (!artifact || artifact.workId !== context.workId || !Array.isArray(entry.versions) || entry.versions.length > 256) throw artifactError("ARTIFACT_BACKUP_FORMAT_INVALID", "Invalid backup entry.", 400);
+    enumValue(artifact.visibility, VISIBILITIES, "ARTIFACT_VISIBILITY_INVALID");
+    artifactScope(artifact.visibility, artifact.scope); this.#validateBinding(context.workId, artifact.visibility, artifact);
+    const current = this.store.getArtifact(artifact.artifactId);
+    if (current && current.workId !== context.workId) throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Artifact belongs to another Work.", 403);
+    for (const version of entry.versions) {
+      if (!Number.isSafeInteger(version.version) || version.version < 1 || !/^[a-f0-9]{64}$/.test(version.contentHash)
+        || !Number.isSafeInteger(version.byteLength) || version.byteLength < 0) throw artifactError("ARTIFACT_BACKUP_FORMAT_INVALID", "Invalid immutable backup version.", 400);
+      const existing = this.store.getArtifactVersion(artifact.artifactId, version.version);
+      if (existing && (existing.contentHash !== version.contentHash || existing.byteLength !== version.byteLength)) throw artifactError("ARTIFACT_INTEGRITY_FAILED", "Backup conflicts with an immutable revision.", 409);
+    }
+    for (const reference of entry.references ?? []) {
+      const target = reference.taskId ? this.store.getTask(reference.taskId) : this.store.getSession(reference.sessionId);
+      if (target && (target.workId ?? target.work_id ?? null) !== context.workId) throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Reference belongs to another Work.", 403);
+    }
+    return { context, current };
+  }
+
+  recordBackupDatabase(contextInput, input, action, details) {
+    const { context } = this.backupScopeDatabase(contextInput, input);
+    if (!["artifact.backup_created", "artifact.backup_restored"].includes(action)) throw new TypeError("Invalid backup action.");
+    this.store.appendArtifactAudit({ auditId: `artifact_audit:${this.idFactory()}`, artifactId: null, workId: context.workId,
+      action, actorId: context.actorId, sessionId: context.sessionId, details, createdAt: this.clock() });
+    return true;
   }
 
   async backupWork(contextInput, input = {}) {
@@ -2196,7 +2653,9 @@ export class ArtifactService {
     } catch (error) { await this.#rollbackPrepared(prepared, error); throw error; }
   }
 
-  async relocateRetiredArtifact(id, child) {
+  async relocateRetiredArtifact(...args) { return this.#runDatabaseSteps(this.relocateRetiredDatabaseSteps(...args)); }
+
+  *relocateRetiredDatabaseSteps(id, child) {
     const artifact = this.store.getArtifact(id);
     const location = { ...artifact, scope: "work", boundTaskId: null, boundSessionId: null };
     const copies = [];
@@ -2204,8 +2663,9 @@ export class ArtifactService {
       for (const version of this.store.listArtifactVersions(id)) {
         if (!version.storageKey) continue;
         const target = resolveArtifactVersionStorageKey(this.store, location, version.version, basename(version.storageKey));
-        if (dirname(target) !== dirname(version.storageKey)) copies.push({ version, prepared: await this.#prepareRenamedVersion(location, version, artifact.title) });
+        if (dirname(target) !== dirname(version.storageKey)) copies.push({ version, prepared: yield { kind: "copy", args: [location, version, artifact.title] } });
       }
+      yield { kind: "commit" };
       this.store.runInTransaction(() => {
         if (this.store.getArtifact(id)?.resourceVersion !== artifact.resourceVersion) throw artifactError("ARTIFACT_RESOURCE_VERSION_CONFLICT", "文件在安置期间已更新。", 409);
         for (const {version, prepared} of copies) {
@@ -2216,14 +2676,25 @@ export class ArtifactService {
         this.store.db.run("UPDATE child_artifact_lifecycle SET relocated=1 WHERE artifact_id=? AND retired_task_id=?", [id, child]);
       });
     } catch (error) {
-      for (const { prepared } of copies) await this.#rollbackPrepared(prepared, error);
+      for (const { prepared } of copies) yield { kind: "rollback", prepared, error };
       throw error;
     }
   }
 
-  async #renameStoredVersion(artifact, version) {
-    const prepared = await this.#prepareRenamedVersion(artifact, version, artifact.title);
+  async #renameStoredVersion(...args) { return this.#runDatabaseSteps(this.renameStoredVersionDatabaseSteps(...args)); }
+
+  *migrateVersionDatabaseSteps(artifactId, versionNumber) {
+    const artifact = this.store.getArtifact(artifactId), version = this.store.getArtifactVersion(artifactId, versionNumber);
+    if (!artifact || !version?.storageKey) return { skipped: true };
+    const desired = resolveArtifactVersionStorageKey(this.store, artifact, version.version, artifactSuggestedFilename(artifact.title, version.mimeType));
+    if (dirname(version.storageKey) === dirname(desired)) return { skipped: true };
+    return yield* this.renameStoredVersionDatabaseSteps(artifact, version);
+  }
+
+  *renameStoredVersionDatabaseSteps(artifact, version) {
+    const prepared = yield { kind: "copy", args: [artifact, version, artifact.title] };
     try {
+      yield { kind: "commit" };
       this.store.runInTransaction(() => {
         if (this.store.getArtifact(artifact.artifactId)?.resourceVersion !== artifact.resourceVersion) {
           throw artifactError("ARTIFACT_RESOURCE_VERSION_CONFLICT", "Artifact changed during storage migration.", 409);
@@ -2238,12 +2709,12 @@ export class ArtifactService {
         });
       });
     } catch (error) {
-      await this.#rollbackPrepared(prepared, error);
+      yield { kind: "rollback", prepared, error };
       throw error;
     }
     // Legacy objects can be shared by multiple versions. Retire them only after
     // the final reference has moved and the verified destination is committed.
-    await this.#retireStoredFile(version.storageKey);
+    yield { kind: "retire", version, sourceTaskId: artifact.boundTaskId };
     return this.store.getArtifactVersion(artifact.artifactId, version.version);
   }
 
@@ -2491,6 +2962,32 @@ export class ArtifactService {
     return affected;
   }
 
+  async #runDatabaseSteps(steps) {
+    let result = steps.next();
+    while (!result.done) {
+      const step = result.value;
+      if (step.kind === "rollback") {
+        await this.#rollbackPrepared(step.prepared, step.error);
+        result = steps.next();
+      } else if (step.kind === "commit") {
+        result = steps.next();
+      } else if (step.kind === "retire") {
+        await this.#retireStoredFile(step.version.storageKey); result = steps.next();
+      } else if (step.kind === "copy") {
+        let prepared;
+        try { prepared = await this.#prepareRenamedVersion(...step.args); }
+        catch (error) { result = steps.throw(error); continue; }
+        result = steps.next(prepared);
+      } else if (step.kind === "content") {
+        let prepared;
+        try { prepared = await this.#prepareContent(...step.args); }
+        catch (error) { result = steps.throw(error); continue; }
+        result = steps.next(prepared);
+      } else throw new TypeError("Unknown Artifact file phase.");
+    }
+    return result.value;
+  }
+
   async #prepareContent(artifactId, version, buffer, title, mimeType, ownership = null) {
     const hash = sha256(buffer);
     const artifact = ownership ?? this.store.getArtifact(artifactId);
@@ -2681,7 +3178,7 @@ export async function readVerifiedArtifactPage({ path, version, offset, limit, f
   }
 }
 
-function sha256(buffer) { return createHash("sha256").update(buffer).digest("hex"); }
+function sha256(buffer) { return isDatabaseArtifactContent(buffer) ? buffer.contentHash : createHash("sha256").update(buffer).digest("hex"); }
 function isTextMime(value) {
   const mimeType = String(value ?? "").toLowerCase();
   return mimeType.startsWith("text/")
@@ -2700,11 +3197,11 @@ async function firstExistingFileCandidate(candidates) {
   }
   return null;
 }
-function artifactMimeTypeForFilename(filename) {
+export function artifactMimeTypeForFilename(filename) {
   return mimeTypes.lookup(filename) || "application/octet-stream";
 }
 
-function artifactSuggestedFilename(title, mimeType) {
+export function artifactSuggestedFilename(title, mimeType) {
   const type = String(mimeType ?? "").split(";", 1)[0].trim().toLowerCase();
   const extensions = mimeTypes.extensions[type];
   let filename = basename((optionalText(title) ?? "Artifact").normalize("NFKC").replaceAll("\\", "/"))
@@ -2722,6 +3219,7 @@ function artifactSuggestedFilename(title, mimeType) {
 }
 
 function contentBuffer(value) {
+  if (isDatabaseArtifactContent(value)) return value;
   if (Buffer.isBuffer(value)) return value;
   if (typeof value !== "string") throw artifactError("ARTIFACT_CONTENT_REQUIRED", "Artifact content is required.", 400);
   return Buffer.from(value, "utf8");

@@ -3,8 +3,9 @@ import { requiredText } from "../validation.mjs";
 import { parseJson } from "../storedJson.mjs";
 
 export class WorkspaceTransitionRepository {
-  constructor({ getDatabase, toRawStatus, getLogicalSession, assertLogicalWorkSessionBinding, selectOne, scheduleSave, getProviderThreadBinding, getSessionToolCatalogMaterialization, insertAppliedSessionToolCatalogMaterialization, assertLogicalSessionRoute, selectAll }) {
+  constructor({ runInTransaction, getDatabase, toRawStatus, getLogicalSession, assertLogicalWorkSessionBinding, selectOne, scheduleSave, getProviderThreadBinding, getSessionToolCatalogMaterialization, insertAppliedSessionToolCatalogMaterialization, assertLogicalSessionRoute, selectAll }) {
     this.getDatabase = getDatabase;
+    this.runInTransaction = runInTransaction;
     this.toRawStatus = toRawStatus;
     this.getLogicalSession = getLogicalSession;
     this.assertLogicalWorkSessionBinding = assertLogicalWorkSessionBinding;
@@ -76,8 +77,7 @@ export class WorkspaceTransitionRepository {
     if (unfinished) {
       throw new Error(`Logical session ${logicalSessionId} already has transition ${unfinished.transition_id}.`);
     }
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
       this.db.run(
         `INSERT INTO workspace_transitions (
           transition_id, logical_session_id, source_thread_id, target_worktree_id, target_cwd,
@@ -114,11 +114,7 @@ export class WorkspaceTransitionRepository {
          WHERE id = (SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
         [logicalSessionId]
       );
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+    });
     this.scheduleSave();
     return this.getWorkspaceTransition(transitionId);
   }
@@ -138,8 +134,7 @@ export class WorkspaceTransitionRepository {
     const transition = this.getWorkspaceTransition(transitionId);
     if (!transition) throw new Error(`Workspace transition ${transitionId} was not found.`);
     const timestamp = update.updatedAt || new Date().toISOString();
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
       this.db.run(
         `UPDATE workspace_transitions
          SET phase = ?, strategy = ?, last_completed_turn_id = ?, new_thread_id = ?, handoff_turn_id = ?,
@@ -182,11 +177,7 @@ export class WorkspaceTransitionRepository {
          WHERE id = (SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id = ?)`,
         [transition.logicalSessionId]
       );
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+    });
     this.scheduleSave();
     return this.getWorkspaceTransition(transitionId);
   }
@@ -225,8 +216,7 @@ export class WorkspaceTransitionRepository {
       }
     }
     const timestamp = binding.createdAt || new Date().toISOString();
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
       this.assertLogicalWorkSessionBinding(transition.logicalSessionId);
       const logical = this.selectOne(
         "SELECT * FROM logical_sessions WHERE logical_session_id = ?",
@@ -364,11 +354,7 @@ export class WorkspaceTransitionRepository {
       );
       this.assertLogicalSessionRoute(transition.logicalSessionId);
       this.assertLogicalWorkSessionBinding(transition.logicalSessionId);
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+    });
     this.scheduleSave();
     return this.getLogicalSession(transition.logicalSessionId);
   }

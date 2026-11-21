@@ -1,66 +1,33 @@
-import test from "node:test";
-import assert from "node:assert/strict";
-import { createSessionReadinessProjection } from "../src/application/sessionReadinessProjection.mjs";
-
-function fixture(sessions = []) {
-  const calls = [];
-  const projection = createSessionReadinessProjection({
-    store: {
-      listSessions: (options) => { assert.deepEqual(options, { archived: false }); return sessions; },
-      touchSessionProjectionDependency: (id) => calls.push(["touch", id])
-    },
-    agentProviderRegistry: {
-      descriptors: () => [{ id: "provider", displayName: "Provider" }],
-      resolveId: (id) => id === "alias" ? "provider" : id
-    },
-    scheduleStateSyncPublish: () => calls.push(["publish"]),
-    readBindingProbe: () => ({ invalidateProvider: (id) => calls.push(["invalidate", id]) }),
-    readFallbackBindingReadiness: () => null
-  });
-  return { ...projection, calls };
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createSessionReadinessProjection} from '../src/application/sessionReadinessProjection.mjs';
+function fixture(store={}){
+ const calls=[];const projection=createSessionReadinessProjection({store:{touchClientProviderReadiness:async ids=>calls.push(['touch',ids]),...store},
+  agentProviderRegistry:{descriptors:()=>[{id:'provider',aliases:['alias'],displayName:'Provider'}],resolveId:id=>id==='alias'?'provider':id,
+   decorateSession:(_id,session)=>({...session,actions:{send:{available:true}}}),get:()=>({}),supports:()=>false},
+  scheduleStateSyncPublish:()=>calls.push(['publish']),readBindingProbe:()=>({invalidateProvider:id=>calls.push(['invalidate',id]),readiness:()=>null}),
+  readFallbackBindingReadiness:()=>null});return {...projection,calls};
 }
-
-test("readiness changes touch only affected Session projections, resolving aliases", () => {
-  const { setProviderRuntimeReadiness, calls } = fixture([
-    { id: "a", external: { provider: "alias" } },
-    { id: "b", provider: "provider" },
-    { id: "c", provider: "other" }
-  ]);
-  setProviderRuntimeReadiness("alias", { state: "ready" });
-  assert.deepEqual(calls, [["touch", "a"], ["touch", "b"]]);
-  setProviderRuntimeReadiness("provider", { state: "ready" });
-  assert.equal(calls.length, 2, "unchanged readiness must not invalidate revisions");
+test('readiness touches canonical and alias identities before publishing and ignores unchanged observations',async()=>{
+ const f=fixture();await f.setProviderRuntimeReadiness('alias',{state:'ready'});
+ assert.deepEqual(f.calls,[['touch',['provider','alias']],['publish']]);
+ await f.setProviderRuntimeReadiness('provider',{state:'ready'});assert.equal(f.calls.length,2);
+ await f.setProviderRuntimeReadiness('provider',{state:'not_ready',reasonCode:'FAILED'});
+ assert.deepEqual(f.calls.slice(2),[['invalidate','provider'],['touch',['provider','alias']],['publish']]);
 });
-
-test("not-ready transitions invalidate the binding probe before publishing", () => {
-  const { setProviderRuntimeReadiness, calls } = fixture([{ id: "a", provider: "provider" }]);
-  setProviderRuntimeReadiness("alias", { state: "not_ready", reasonCode: "FAILED" });
-  assert.deepEqual(calls, [["invalidate", "provider"], ["touch", "a"]]);
+test('an unacknowledged readiness revision is not presented as ready',async()=>{
+ const f=fixture({touchClientProviderReadiness:async()=>{throw Object.assign(new Error('lost ACK'),{outcome:'unknown'});}});
+ await assert.rejects(f.setProviderRuntimeReadiness('provider',{state:'ready'}));
+ await assert.rejects(f.decorateSessionForClient({id:'s1',provider:'provider',__clientReadiness:{}}));
+ assert.deepEqual(f.calls,[]);
 });
-
-test("a Provider with no Sessions still schedules a state publication", () => {
-  const { setProviderRuntimeReadiness, decorateSessionForClient, calls } = fixture();
-  assert.equal(decorateSessionForClient(null), null);
-  setProviderRuntimeReadiness("provider", { state: "ready" });
-  assert.deepEqual(calls, [["publish"]]);
+test('one supplied snapshot supplies mailbox, Tool and verification facts without another database read',async()=>{
+ const f=fixture({readClientReadinessSnapshots:()=>assert.fail('unexpected extra read')});await f.setProviderRuntimeReadiness('provider',{state:'ready'});
+ const input={id:'s1',provider:'provider',status:'complete',deliveryStatus:'queued',__clientReadiness:{
+  logicalSession:{logicalSessionId:'logical:s1',activeBinding:{bindingId:'b',state:'active'}},mailbox:{pendingCount:2,unreadCount:3},
+  verificationPause:{instructionId:'i'},executionWait:{jobId:'j',message:'Waiting for integration'}}};
+ const value=await f.decorateSessionForClient(input);assert.equal(value.mailboxPendingCount,2);assert.equal(value.mailboxUnreadCount,3);
+ assert.equal(value.verificationPause.instructionId,'i');assert.equal(value.activityStatus,'Waiting for integration');assert.equal(value.canSend,true);
+ assert.equal('__clientReadiness'in value,false);assert.equal(input.activityStatus,undefined);
 });
-
-test("execution waits explain the queue without disabling admission or mutating stored Session state", () => {
-  const logical = { repositoryId: "repo", activeWorkspaceId: "tree", logicalSessionId: "logical", activeBinding: { bindingId: "binding" } };
-  const job = { id: "job", status: "running", details: { plan: { orchestration: {}, reservedWorktreeIds: ["tree"] } } };
-  const session = { id: "session", status: "complete", deliveryStatus: "queued", activityStatus: null };
-  const store = { listSessions: () => [], getLogicalSessionByLegacySessionId: () => logical,
-    getSession: (id) => id === session.id ? session : null,
-    getLatestWorktreeIntegrationJob: () => job, getSessionToolCatalogMaterialization: () => null };
-  const { decorateSessionForClient } = createSessionReadinessProjection({ store,
-    agentProviderRegistry: { descriptors: () => [], resolveId: () => null },
-    readBindingProbe: () => null, readFallbackBindingReadiness: () => null });
-  const waiting = decorateSessionForClient(session);
-  assert.equal(waiting.executionWait.jobId, "job");
-  assert.equal(waiting.activityStatus, waiting.executionWait.message);
-  assert.equal(waiting.canSend, true);
-  assert.equal(session.activityStatus, null);
-  job.status = "completed";
-  assert.equal(decorateSessionForClient(session).executionWait, null);
-  assert.equal(decorateSessionForClient(session).activityStatus, null);
-});
+test('null Sessions stay absent',async()=>{assert.equal(await fixture().decorateSessionForClient(null),null);});

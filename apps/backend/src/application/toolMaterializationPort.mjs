@@ -102,7 +102,7 @@ export class ToolMaterializationPort {
     const sessionId = requiredText(logicalSessionId, "logicalSessionId");
     const toolName = requiredText(canonicalName, "canonicalName");
     const binding = await this.#currentBinding(sessionId);
-    this.coordinator.assertCanonicalToolApplied(
+    await this.coordinator.assertCanonicalToolApplied(
       sessionId, binding.providerBindingId, toolName
     );
     await this.#assertGeneration(binding);

@@ -1,3 +1,4 @@
+import { repairDuplicateCoordinationSummaries } from "../application/coordinationSummaryRepair.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { parentPort, workerData } from "node:worker_threads";
 import { CorptieStore } from "./corptieStore.mjs";
@@ -11,7 +12,7 @@ const store = new CorptieStore({
 
 try {
   if (workerData.operation === "optimize") {
-    await store.initialize({ performMigrations: false });
+    await store.initialize({ performMigrations: false, initializeRuntimeIndexes: false });
     // The 0x10000 flag inspects every table that lacks recent usage history.
     // On a multi-gigabyte Store that becomes a full-database startup scan and
     // can hold SQLite's writer lock for tens of seconds. Explicit maintenance
@@ -19,7 +20,8 @@ try {
     store.db.run("PRAGMA optimize");
     await store.close({ checkpoint: false });
   } else {
-    await store.initialize();
+    await store.initialize({ initializeRuntimeIndexes: false });
+    if (workerData.repairCoordinationSummaries) await repairDuplicateCoordinationSummaries(store);
     await store.close();
   }
   parentPort?.postMessage({ ok: true });

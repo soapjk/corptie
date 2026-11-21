@@ -1,30 +1,30 @@
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { TurnExecutionProbeScheduler } from "./turnExecutionProbeScheduler.mjs";
+import { providerExecutionIdentity } from "../store/providerEventDomainContract.mjs";
 
 export function createTurnExecutionProbe({ store, registry, bindings, ingestion, onTerminal, onRunning = () => {}, onUncertain = () => {}, now, enabled = true }) {
-  const isCurrent = entry => {
-    try {
-      const reference = bindings.resolve(entry.sessionId);
-      const turn = store.getSessionTurn(entry.sessionId, entry.bindingId, entry.turnId);
-      // Command acceptance persists the Turn even when native start delivery
-      // is lost. Presentation fields may be missing or stale at that point.
-      return reference?.bindingId === entry.bindingId && reference.routingVersion === entry.routingVersion
-        && reference.providerSessionId === entry.providerSessionId
-        && ["running", "blocked"].includes(turn?.execution_status);
-    } catch { return false; }
-  };
+  const isCurrent = async entry => (await store.readProviderTurnContext(providerExecutionIdentity(entry))).isCurrent;
   return new TurnExecutionProbeScheduler({
     supports: providerId => enabled && registry.get(providerId).descriptor.capabilities.includes(AGENT_PROVIDER_CAPABILITIES.TURN_EXECUTION_PROBE),
     isCurrent,
-    probe: entry => registry.invoke(entry.providerId, AGENT_PROVIDER_CAPABILITIES.TURN_EXECUTION_PROBE,
-      bindings.resolve(entry.sessionId), entry.turnId),
-    onResult: (entry, result) => {
-      if (!isCurrent(entry)) return;
+    probe: async entry => {
+      const context = await store.readProviderTurnContext(providerExecutionIdentity(entry));
+      if (!context.isCurrent) throw Object.assign(new Error("Execution changed before Provider probe."), { code: "STALE_EXECUTION_OBSERVATION" });
+      return registry.invoke(entry.providerId, AGENT_PROVIDER_CAPABILITIES.TURN_EXECUTION_PROBE, {
+        sessionId: entry.sessionId, logicalSessionId: context.logicalRoute.logicalSessionId,
+        bindingId: entry.bindingId, routingVersion: entry.routingVersion,
+        providerId: entry.providerId, providerSessionId: entry.providerSessionId,
+        metadata: { session: context.session, legacySessionId: entry.sessionId,
+          providerMetadata: context.logicalRoute.activeBinding?.providerMetadata ?? {} }
+      }, entry.turnId);
+    },
+    onResult: async (entry, result) => {
+      if (!await isCurrent(entry)) return;
       console.info(`[turn-probe] session=${entry.sessionId} binding=${entry.bindingId} turn=${entry.turnId} state=${result.state} code=${result.reasonCode} confirmed=${result.confirmed}`);
-      if (result.state === "running") onRunning(entry);
+      if (result.state === "running") await onRunning(entry);
       const observationKey = `${result.state}:${result.reasonCode}`;
       if (result.state === "unknown" && entry.lastProbeObservation !== observationKey) {
-        onUncertain({ ...entry, probeReasonCode: result.reasonCode });
+        await onUncertain({ ...entry, probeReasonCode: result.reasonCode });
       }
       entry.lastProbeObservation = observationKey;
       const terminal = result.state === "terminal" && ["completed", "failed", "cancelled"].includes(result.terminalStatus);
@@ -46,9 +46,9 @@ export function createTurnExecutionProbe({ store, registry, bindings, ingestion,
           ...(status === "failed" ? { error: { code: absent ? "PROVIDER_EXECUTION_OUTCOME_UNKNOWN" : "PROVIDER_TURN_FAILED",
             message: absent ? "Provider 已确认无活动轮次；本轮原始结束结果未恢复。请先核对操作结果，不要直接重复执行。" : "Provider 查询确认本轮执行失败。" } } : {}) },
         rawPayload: { source: "turn_execution_probe" } };
-      const receipt = ingestion.ingest(event);
-      if (receipt.status === "applied") onTerminal({ event: receipt.event, projection: receipt.projection,
-        logicalRoute: store.getLogicalSession(entry.logicalSessionId) });
+      const receipt = await ingestion.ingestObservation(entry, event);
+      if (receipt.status === "applied") await onTerminal({ event: receipt.event, projection: receipt.projection,
+        logicalRoute: receipt.logicalRoute });
     }
   });
 }

@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, mkdir, writeFile, realpath } from "node:fs/promises";
 import { execFile as execFileCallback } from "node:child_process";
@@ -39,7 +40,7 @@ async function fixture(overrides = {}) {
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
   await store.initialize();
   const core = new CollaborationCore(store);
-  const workService = new WorkApplicationService({ store });
+  const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
   const agent = store.createAgent({ id: "agent:worker", name: "Worker", role: "independentContributor" });
   const worktreePath = join(directory, "worktrees", "one");
   const now = new Date().toISOString();
@@ -55,16 +56,16 @@ async function fixture(overrides = {}) {
       'refs/heads/task/one', 'task/one', 0, 'inventory:one', ?, '{}')`,
     [worktreePath, worktreePath, join(directory, "repo", ".git", "worktrees", "one"), COMMIT, now]
   );
-  const work = workService.createWork({
+  const work = (await workService.createWork({
     id: "work:one", name: "Work", contributorAgentIds: [agent.agentId],
     workspaceId: "workspace:one"
-  });
-  const parent = overrides.child ? workService.createTask({ workId: work.id, title: "Parent", mainAgentId: agent.agentId }) : null;
-  const task = workService.createTask({
+  }));
+  const parent = overrides.child ? (await workService.createTask({ workId: work.id, title: "Parent", mainAgentId: agent.agentId })) : null;
+  const task = (await workService.createTask({
     ...(parent ? { parentTaskId: parent.id } : {}),
     id: "task:one", workId: work.id, title: "Authoritative_startup",
     mainAgentId: agent.agentId
-  });
+  }));
   store.createSession({
     id: "provider:source", title: "Source", provider: "codex-app-server",
     agentId: agent.agentId, sessionKind: "workChat", workId: work.id,
@@ -126,7 +127,7 @@ async function fixture(overrides = {}) {
     `first Turn dispatched from unexpected startup state ${state}`);
   });
   const service = new WorkSessionStartupCoordinator({
-    store,
+    store:workWorkspaceTestStore(store),
     leaseOwner: overrides.leaseOwner ?? "test-worker",
     authorizeStart: async (input) => ({
       ...input, workId: work.id, repositoryId: "repository:one",
@@ -190,7 +191,7 @@ test("user recovery keeps the same Task and frozen runtime, deduplicates clicks 
   const observed = [];
   const f = await fixture({ observeSettings: settings => observed.push(settings) });
   const original = f.service.prepareWorktree;
-  const application = new WorkSessionStartApplicationService({ store: f.store, coordinator: f.service,
+  const application = new WorkSessionStartApplicationService({ store: workWorkspaceTestStore(f.store), coordinator: f.service,
     providerRegistry: { supports: () => true } });
   try {
     f.service.prepareWorktree = async () => { throw Object.assign(new Error("parent is dirty"), { code: "PARENT_WORKTREE_DIRTY" }); };
@@ -200,7 +201,7 @@ test("user recovery keeps the same Task and frozen runtime, deduplicates clicks 
     });
     assert.equal(failed.error.code, "PARENT_WORKTREE_DIRTY");
     const source = { taskId: f.task.id, sourceSessionId: "session:source" };
-    const status = application.taskStartup(source);
+    const status = (await application.taskStartup(source));
     assert.equal(status.status, "failed");
     assert.equal(status.canRetry, true);
     assert.deepEqual(status.error, { code: "PARENT_WORKTREE_DIRTY", retryable: true });
@@ -208,7 +209,7 @@ test("user recovery keeps the same Task and frozen runtime, deduplicates clicks 
     f.service.prepareWorktree = original;
     const requests = Array.from({ length: 5 }, () => application.retryTaskStartup({ ...source, startupOperationId: failed.startupOperationId }));
     await Promise.all(requests);
-    const ready = application.taskStartup(source);
+    const ready = (await application.taskStartup(source));
     assert.equal(ready.status, "ready");
     assert.equal(ready.taskId, f.task.id);
     assert.equal(f.calls.create, 1);
@@ -217,7 +218,7 @@ test("user recovery keeps the same Task and frozen runtime, deduplicates clicks 
     await application.retryTaskStartup({ ...source, startupOperationId: failed.startupOperationId });
     assert.equal(f.store.selectOne("SELECT COUNT(*) count FROM work_session_startup_operations").count, 2);
     assert.equal(f.calls.activate, 0, "Recovery never dispatches an initial prompt");
-    assert.throws(() => application.taskStartup({ ...source, sourceSessionId: "missing" }), { code: "SOURCE_SESSION_NOT_FOUND" });
+    (await assert.rejects(async () => (await application.taskStartup({ ...source, sourceSessionId: "missing" })), { code: "SOURCE_SESSION_NOT_FOUND" }));
   } finally { await cleanup(f); }
 });
 
@@ -454,7 +455,7 @@ test("Task creation can persist a ready Session without dispatching an initial T
       f.store.selectOne("SELECT dispatch_initial_turn FROM work_session_startup_operations").dispatch_initial_turn,
       0
     );
-    assert.equal(f.service.recoverInterruptedStarts(), 0);
+    assert.equal((await f.service.recoverInterruptedStarts()), 0);
 
     const replay = await f.service.start({ ...input(), dispatchInitialTurn: false });
     assert.equal(replay.idempotentReplay, true);
@@ -472,7 +473,7 @@ test("restart recovery dispatches a ready receipt whose initial Turn was not dur
       "UPDATE work_session_startup_operations SET initial_turn_state='pending' WHERE startup_operation_id=?",
       [ready.receipt.startupOperationId]
     );
-    assert.equal(f.service.recoverInterruptedStarts(), 1);
+    assert.equal((await f.service.recoverInterruptedStarts()), 1);
     await new Promise((resolve) => setImmediate(resolve));
     for (let attempt = 0; attempt < 20 && f.calls.activate < 2; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -613,9 +614,9 @@ test("dirty owned Worktree produces manual-required compensation and no ready st
   });
   try {
     await assert.rejects(() => f.service.start(input()), { code: "START_SESSION_CREATION_FAILED" });
-    const failed = f.service.getReceipt({
+    const failed = (await f.service.getReceipt({
       startupOperationId: f.store.selectOne("SELECT startup_operation_id FROM work_session_startup_operations").startup_operation_id
-    });
+    }));
     assert.equal(failed.status, "failed");
     assert.equal(failed.phase, "failed_manual_cleanup");
     assert.equal(failed.error.code, "START_COMPENSATION_DIRTY_WORKTREE");
@@ -629,13 +630,13 @@ test("stale Provider callback is audited and cannot overwrite the current genera
     const ready = await f.service.start(input());
     f.store.db.run("UPDATE work_session_startup_bindings SET binding_generation=2 WHERE provider_binding_id=?", [ready.receipt.providerBindingId]);
     f.store.db.run("UPDATE work_session_startup_operations SET binding_generation=2 WHERE startup_operation_id=?", [ready.receipt.startupOperationId]);
-    const result = f.service.acceptProviderProof({
+    const result = (await f.service.acceptProviderProof({
       providerBindingId: ready.receipt.providerBindingId,
       bindingGeneration: 1,
       providerResourceId: "late:one",
       canonicalWorkingDirectory: ready.receipt.canonicalWorktreePath,
       trustedContextHash: ready.receipt.providerContextHash
-    });
+    }));
     assert.deepEqual(result, { accepted: false, code: "START_PROVIDER_GENERATION_STALE" });
     assert.equal(
       f.store.selectOne("SELECT provider_resource_id FROM work_session_startup_bindings WHERE provider_binding_id=?", [ready.receipt.providerBindingId]).provider_resource_id,
@@ -651,13 +652,13 @@ test("future Provider generation is rejected and cannot mutate a ready binding",
   const f = await fixture();
   try {
     const ready = await f.service.start(input());
-    await assert.rejects(async () => f.service.acceptProviderProof({
+    await assert.rejects(async () => (await f.service.acceptProviderProof({
       providerBindingId: ready.receipt.providerBindingId,
       bindingGeneration: 2,
       providerResourceId: "future:one",
       canonicalWorkingDirectory: ready.receipt.canonicalWorktreePath,
       trustedContextHash: ready.receipt.providerContextHash
-    }), { code: "START_PROVIDER_GENERATION_INVALID" });
+    })), { code: "START_PROVIDER_GENERATION_INVALID" });
     assert.equal(
       f.store.selectOne("SELECT provider_resource_id FROM work_session_startup_bindings WHERE provider_binding_id=?", [ready.receipt.providerBindingId]).provider_resource_id,
       "resource:1"
@@ -694,7 +695,7 @@ test("backend reopen recovers an expired worktree_prepared lease without duplica
     const core = new CollaborationCore(reopened);
     let created = 0;
     const recovered = new WorkSessionStartupCoordinator({
-      store: reopened,
+      store: workWorkspaceTestStore(reopened),
       leaseOwner: "recovery-worker",
       clock: () => "2026-08-30T00:01:00.000Z",
       authorizeStart: async (value) => ({

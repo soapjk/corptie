@@ -76,15 +76,15 @@ export function createDetailBusinessReadPorts({ store, references, artifacts, sc
         return { resource: ref("task", row.id), title: string(row.title, 512), sessionTarget: target, summary };
       }));
     } },
-    references: { dependencies: ["reference"], read: scope => {
-      const rows = references.list(scope.session.id);
+    references: { dependencies: ["reference"], read: async scope => {
+      const rows = await references.list(scope.session.id);
       return page(rows.slice(0, 20).map(safeReference), rows.length > 20);
     } },
-    artifacts: { dependencies: ["artifact", "task", "work"], read: (scope, identity) => {
+    artifacts: { dependencies: ["artifact", "task", "work"], read: async (scope, identity) => {
       if (!scope.work && !artifacts.listForSession) return page([]);
       const options = { limit: 21, offset: 0, currentWorkOnly: true };
-      const rows = (scope.task || !scope.work) && artifacts.listForSession ? artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
-        : scope.task ? artifacts.listForTask(context(scope, identity), scope.task.id, options) : artifacts.list(context(scope, identity), options);
+      const rows = (scope.task || !scope.work) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
+        : scope.task ? await artifacts.listForTask(context(scope, identity), scope.task.id, options) : await artifacts.list(context(scope, identity), options);
       return page(rows.slice(0, 20).map(row => artifact(row, scope)), rows.length > 20);
     } },
     // These authorities have mutation paths outside the state log. Until all
@@ -128,9 +128,9 @@ export function createDetailBusinessReadPorts({ store, references, artifacts, sc
         available: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
           AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND].every(capability => providerRegistry.supports(descriptor.id, capability)) })) };
     } },
-    turn: { cacheable: false, dependencies: ["turn"], read: scope => {
-      const value = observability.latestSummary(scope.logicalSessionId, { kind: "local_user" });
-      const verification=verificationBudgetService?.snapshot(scope.logicalSessionId);
+    turn: { cacheable: false, dependencies: ["turn"], read: async scope => {
+      const value = await observability.latestSummary(scope.logicalSessionId, { kind: "local_user" });
+      const verification=await verificationBudgetService?.snapshot(scope.logicalSessionId);
       if (!value) return verification?{verification}:null;
       if (value.identity?.logicalSessionId !== scope.logicalSessionId) throw Object.assign(new Error("Turn scope mismatch"), { status: 403 });
       return { ...(verification?{verification}:{}),resource: ref("turn", value.identity.turnExecutionId), wall: durations(value.wall),
@@ -160,17 +160,17 @@ export function createDetailBusinessReadPorts({ store, references, artifacts, sc
     if (!/^(0|[1-9][0-9]{0,8})$/.test(cursor)) throw Object.assign(new Error("Invalid page query"), { code: "DETAIL_CURSOR_INVALID", status: 409 });
     return Number(cursor);
   };
-  ports.references.readPage = (scope, _identity, cursor = null, limit = 20) => {
-    bounds(cursor, limit); const start = offset(cursor), rows = references.list(scope.session.id);
+  ports.references.readPage = async (scope, _identity, cursor = null, limit = 20) => {
+    bounds(cursor, limit); const start = offset(cursor), rows = await references.list(scope.session.id);
     const hasMore = start + limit < rows.length;
     return { items: rows.slice(start, start + limit).map(safeReference), hasMore, sourceCursor: hasMore ? String(start + limit) : null };
   };
-  ports.artifacts.readPage = (scope, identity, cursor = null, limit = 20) => {
+  ports.artifacts.readPage = async (scope, identity, cursor = null, limit = 20) => {
     bounds(cursor, limit); const start = offset(cursor);
     if (!scope.work && !artifacts.listForSession) return { items: [], hasMore: false, sourceCursor: null };
     const options = { limit: limit + 1, offset: start, currentWorkOnly: true };
-    const rows = (scope.task || !scope.work) && artifacts.listForSession ? artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
-      : scope.task ? artifacts.listForTask(context(scope, identity), scope.task.id, options) : artifacts.list(context(scope, identity), options);
+    const rows = (scope.task || !scope.work) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
+      : scope.task ? await artifacts.listForTask(context(scope, identity), scope.task.id, options) : await artifacts.list(context(scope, identity), options);
     return { items: rows.slice(0, limit).map(row => artifact(row, scope)), hasMore: rows.length > limit,
       sourceCursor: rows.length > limit ? String(start + limit) : null };
   };

@@ -75,3 +75,18 @@ function normalizedText(value) {
   const text = typeof value === "string" ? value.trim() : "";
   return text || null;
 }
+
+export function createAsyncSessionToolContextResolver(store) {
+  return async input => {
+    const credentials = { actorId: input.actorId ?? null, evidence: { ...input.evidence } };
+    const initial = await store.readSessionToolInvocation(credentials);
+    async function revalidate() {
+      const current = await store.readSessionToolInvocation(credentials);
+      if (current.metadata.logicalSessionId !== initial.metadata.logicalSessionId
+          || current.metadata.providerBindingId !== initial.metadata.providerBindingId) scopeRequired();
+      return Object.freeze({ ...current, revalidate });
+    }
+    return { ...input, actorId: initial.actorId, providerId: initial.binding.providerId,
+      metadata: initial.metadata, context: Object.freeze({ ...initial, revalidate }) };
+  };
+}

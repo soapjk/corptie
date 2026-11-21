@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { StateSyncService } from "../src/application/stateSyncService.mjs";
+import {clientStateForTest} from "./helpers/clientProjectionFixture.mjs";
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import {
   assertManualSessionArchiveAllowed,
   resolveSessionArchiveState
@@ -98,7 +99,7 @@ test("Worker archive membership follows Task completion and publishes live State
       sessions: store.listSessions({ archived: false }),
       tasks: store.listTasks()
     });
-    const sync = new StateSyncService({ store, snapshot });
+    const sync = clientStateForTest(store);
 
     assert.throws(
       () => store.archiveSession("session:worker", true),
@@ -115,19 +116,19 @@ test("Worker archive membership follows Task completion and publishes live State
       ["session:assistant"]
     );
 
-    let revision = sync.snapshot().revision;
+    let revision = (await sync.snapshot()).revision;
     const beforeArchive = store.getTask("task:one");
     store.setTaskArchived("task:one", true);
     assert.equal(store.getTask("task:one").lifecycle_state, beforeArchive.lifecycle_state);
     assert.equal(store.getSession("session:worker").archiveReason, "taskArchived");
     assert.deepEqual(store.listSessions({ archived: false }), []);
-    assert.deepEqual(sync.changesAfter(revision).deletes.sessions, ["session:worker"]);
+    assert.deepEqual((await sync.changesAfter(revision)).deletes.sessions, ["session:worker"]);
     assert.equal(store.listSessionPage({ archived: true, sessionKind: "worker", limit: 50 }).items.length, 1);
-    revision = sync.snapshot().revision;
+    revision = (await sync.snapshot()).revision;
     store.setTaskArchived("task:one", false);
     assert.equal(store.getTask("task:one").lifecycle_state, beforeArchive.lifecycle_state);
     assert.equal(store.getSession("session:worker").archived, false);
-    assert.ok(sync.changesAfter(revision).upserts.sessions.some((session) => session.id === "session:worker"));
+    assert.ok((await sync.changesAfter(revision)).upserts.sessions.some((session) => session.id === "session:worker"));
     store.updateTask("task:one", { executionStatus: "running" });
     assert.throws(() => store.setTaskArchived("task:one", true), { code: "TASK_ARCHIVE_BUSY" });
     store.updateTask("task:one", { executionStatus: "idle" });
@@ -136,8 +137,8 @@ test("Worker archive membership follows Task completion and publishes live State
     assert.throws(() => store.setTaskArchived("task:one", true), { code: "TASK_ARCHIVE_PENDING_WAKE" });
     store.hasPendingScheduledWakeForTask = originalPendingWake;
     assert.equal(store.getTask("task:one").archived, 0);
-    revision = sync.snapshot().revision;
-    const completionService = new TaskCompletionService({ store });
+    revision = (await sync.snapshot()).revision;
+    const completionService = new TaskCompletionService({ store:workWorkspaceTestStore(store) });
     const receipt = await completionService.issueMacOSIntent("task:one", {
       requestId: "archive-completion-intent", interactionId: "archive-completion-click",
       uiSurface: "task_completion_confirmation", displayedTaskId: "task:one",
@@ -147,9 +148,9 @@ test("Worker archive membership follows Task completion and publishes live State
       intentToken: receipt.intentToken, requestId: "archive-completion-intent",
       idempotencyKey: "archive-completion"
     });
-    const completedChanges = sync.changesAfter(revision);
+    const completedChanges = (await sync.changesAfter(revision));
     assert.deepEqual(completedChanges.deletes.sessions, ["session:worker"]);
-    assert.equal(completedChanges.upserts.tasks[0].lifecycle_state, "done");
+    assert.deepEqual(completedChanges.deletes.tasks, ["task:one"], "completed tasks leave the resident projection");
     assert.deepEqual(store.listSessions({ archived: false }), []);
     assert.deepEqual(
       store.listEmptyActiveProviderBindings("codex-app-server").map((binding) => binding.sessionId),
@@ -198,7 +199,7 @@ test("Worker archive membership follows Task completion and publishes live State
 
     revision = completedChanges.revision;
     store.updateTask("task:one", { lifecycleState: "in_progress" });
-    const reopenedChanges = sync.changesAfter(revision);
+    const reopenedChanges = (await sync.changesAfter(revision));
     assert.deepEqual(reopenedChanges.upserts.sessions.map((session) => session.id), ["session:worker"]);
     assert.equal(reopenedChanges.upserts.sessions[0].archived, false);
     assert.deepEqual(

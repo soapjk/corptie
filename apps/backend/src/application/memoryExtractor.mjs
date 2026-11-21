@@ -46,7 +46,7 @@ export class MemoryExtractor {
 
   async classifyLegacyPage() {
     if (typeof this.classifyLegacyMany !== "function") return false;
-    const rows = this.store.listUnclassifiedMemories(20);
+    const rows = await this.readLegacyClassificationPage();
     if (!rows.length) return false;
     const proposals = await this.classifyLegacyMany(rows);
     const byId = new Map(rows.map((row) => [row.id, row]));
@@ -69,10 +69,19 @@ export class MemoryExtractor {
       }
       return { row, classification };
     });
-    this.store.runInTransaction(() => {
+    await this.commitLegacyClassifications(validated);
+    return true;
+  }
+
+  readLegacyClassificationPage() { return this.store.listUnclassifiedMemories(20); }
+
+  commitLegacyClassifications(validated) {
+    return this.store.runInTransaction(() => {
       for (const { row, classification } of validated) {
         const current = this.store.getMemory(row.id);
-        if (!current || current.primary_topic != null || current.revoked_at) continue;
+        if (!current || current.primary_topic != null || current.revoked_at
+          || current.version !== row.version || current.content !== row.content
+          || current.owner_type !== row.owner_type || current.owner_id !== row.owner_id) continue;
         const updated = this.store.updateMemory(row.id, { ...classification,
           version: Number(row.version ?? 1) + 1 });
         this.store.createMemoryAudit({ memoryId: row.id, action: "classify_legacy",
@@ -80,7 +89,10 @@ export class MemoryExtractor {
           before: row, after: updated });
       }
     });
-    return true;
+  }
+
+  extractionProgress(sessionId, backfill = false) {
+    return backfill ? this.store.getMemoryBackfillProgress(sessionId) : this.store.getMemoryExtractionProgress(sessionId);
   }
 
   async extractFromSession(sessionId, claimedScope = {}, options = {}) {
@@ -91,14 +103,14 @@ export class MemoryExtractor {
   async extractPageFromSession(sessionId, claimedScope = {}, {
     afterSequence, throughSequence, history = false, reprocess = false
   } = {}) {
-    afterSequence ??= history || reprocess ? 0 : this.store.getMemoryExtractionProgress(sessionId);
+    afterSequence ??= history || reprocess ? 0 : await this.extractionProgress(sessionId);
     return this.#extract(sessionId, claimedScope, {
       afterSequence, throughSequence, maxEvents: MAX_WINDOW_EVENTS, history, reprocess
     });
   }
 
   async backfillSession(sessionId, claimedScope = {}, { afterSequence = null, maxEvents = MAX_WINDOW_EVENTS } = {}) {
-    afterSequence ??= this.store.getMemoryBackfillProgress(sessionId);
+    afterSequence ??= await this.extractionProgress(sessionId, true);
     return this.#extract(sessionId, claimedScope, { afterSequence, maxEvents, reprocess: true, backfill: true });
   }
 
@@ -110,7 +122,7 @@ export class MemoryExtractor {
       || !Number.isSafeInteger(maxEvents) || maxEvents < 1 || maxEvents > 1000) {
       throw failure("INVALID_INPUT", "Invalid Memory extraction page.");
     }
-    const scope = this.resolveExecutionScope(sessionId, claimedScope);
+    const scope = await this.resolveExecutionScope(sessionId, claimedScope);
     const page = await this.readWindow({ sessionId, afterSequence, throughSequence, limit: maxEvents });
     const conversational = [];
     const seenItems = new Set();
@@ -174,7 +186,18 @@ export class MemoryExtractor {
     }
     validated.sort((a, b) => a.event.sequence - b.event.sequence);
 
-    const memories = this.store.runInTransaction(() => {
+    const memories = await this.commitExtraction({ sessionId, scope, afterSequence, endSequence,
+      history, reprocess, backfill, validated, existing });
+    return { memories, scannedEvents: endSequence - afterSequence,
+      nextSequence: endSequence, hasMore };
+  }
+
+  commitExtraction({ sessionId, scope, afterSequence, endSequence, history, reprocess, backfill, validated, existing }) {
+    const currentScope = this.resolveExecutionScope(sessionId, scope);
+    if (["workId", "taskId", "agentId", "providerId"].some(key => currentScope[key] !== scope[key])) {
+      throw failure("MEMORY_SCOPE_MISMATCH", "Session scope changed while the model was running.");
+    }
+    return this.store.runInTransaction(() => {
       if (!history && !reprocess && !backfill && this.store.getMemoryExtractionProgress(sessionId) > afterSequence) return [];
       const proofs = this.store.readMemoryEvidence(sessionId, [...new Set(validated.flatMap(decision =>
         decision.sources.map(source => source.sequence)))]);
@@ -239,8 +262,6 @@ export class MemoryExtractor {
       }
       return changed;
     });
-    return { memories, scannedEvents: endSequence - afterSequence,
-      nextSequence: endSequence, hasMore };
   }
 
   async #neighbors(sessionId, afterSequence, throughSequence, limit) {

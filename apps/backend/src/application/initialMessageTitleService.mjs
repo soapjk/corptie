@@ -2,31 +2,26 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { generatedEntityTitle, isValidEntityTitle } from '../domain/entityTitlePolicy.mjs';
-import { resolveAvailableSessionTitle } from '../utils/sessionTitles.mjs';
-
-const pendingTitle = title => /^新(?:对话|任务)(?:_[A-Za-z0-9]+)?$/.test(title ?? '');
 export class InitialMessageTitleService {
-  constructor({ store, backgroundAgent, renameTask, emitEvent }) {
-    Object.assign(this, { store, backgroundAgent, renameTask, emitEvent });
+  constructor({ store, backgroundAgent, emitEvent }) {
+    Object.assign(this, { store, backgroundAgent, emitEvent });
     this.pending = new Set();
   }
   onCommittedMessageDelivery(envelope) {
     const id = envelope?.sessionId;
     if (!id || !envelope.messageId || this.pending.has(id) || this.pending.size >= 8) return;
-    const session = this.store.getSession(id);
-    if (!session || !pendingTitle(session.title)) return;
     // Defer transcript access and any Provider work until after message acceptance.
     this.pending.add(id);
-    setImmediate(() => { void this.generate(envelope, session).finally(() => this.pending.delete(id)); });
+    setImmediate(() => { void this.generate(envelope).finally(() => this.pending.delete(id)).catch(() => {}); });
   }
-  async generate(envelope, original) {
+  async generate(envelope) {
     let directory;
     try {
-      const event = this.store.getSessionEvent(`user-message:${envelope.messageId}`);
-      const message = event?.payload?.message;
-      if (event?.sessionId !== original.id || event.type !== 'SessionUserMessageCreated') return;
-      const prompt = String(message?.text ?? '').trim().slice(0, 4000);
-      let title = generatedEntityTitle(prompt.slice(0, 32), original.taskId ? '新任务' : '新对话');
+      const snapshot = await this.store.readInitialMessageTitleSnapshot(envelope);
+      if (!snapshot) return;
+      const original = snapshot.session;
+      const prompt = snapshot.messageText;
+      let title = generatedEntityTitle(prompt.slice(0, 32), original.taskId ? '新任务' : '新对话').slice(0, 32);
       if (prompt) {
         try {
           directory = await mkdtemp(join(tmpdir(), 'corptie-title-'));
@@ -39,15 +34,10 @@ export class InitialMessageTitleService {
           if (candidate.length <= 32 && isValidEntityTitle(candidate)) title = candidate;
         } catch { /* Naming is optional; local fallback never blocks the user's turn. */ }
       }
-      const current = this.store.getSession(original.id);
-      if (!current || current.title !== original.title) return;
-      const task = original.taskId ? this.store.getTask(original.taskId) : null;
-      if (task && (!pendingTitle(task.title) || task.auto_title_enabled === 0)) return;
-      const available = resolveAvailableSessionTitle(this.store.listSessions(), title, original.id);
-      // Synchronous product projection commit: a manual rename cannot interleave.
-      if (task) this.renameTask(task.id, { title: available });
-      const session = this.store.renameSession(original.id, available);
-      if (session) this.emitEvent('SessionRenamed', { session });
+      const committed = await this.store.commitInitialMessageTitle(snapshot.expected, title);
+      if (!committed.applied) return;
+      if (committed.task) await this.emitEvent('TaskChanged', { action: 'updated', entity: committed.task });
+      if (committed.session) await this.emitEvent('SessionRenamed', { session: committed.session });
     } catch { /* A failed title is never a failed message. */ }
     finally { if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {}); }
   }

@@ -1,6 +1,17 @@
 import { deliveredStateRevision } from "./stateSyncService.mjs";
 
-export function handleStateSyncHttpRequest({
+// Preserve the router's synchronous handled contract; asynchronous read errors
+// are handled before writing headers and never serialize an unresolved Promise.
+export function handleStateSyncHttpRequest(ports) {
+  if (ports.request.method !== 'GET' || !['/events','/state/snapshot','/state/diagnostics','/diagnostics/sqlite-queries','/state/changes','/state/events'].includes(ports.url.pathname)) return false;
+  void handleMatchedStateSyncRequest(ports).catch(error => {
+    if (!ports.response.headersSent) ports.sendJson(ports.response, 503, { error: error.message, code: error.code ?? 'STATE_SNAPSHOT_FAILED' });
+    else ports.response.end();
+  });
+  return true;
+}
+
+async function handleMatchedStateSyncRequest({
   request, response, url, store, eventLog, sseClients, stateSyncService,
   stateSyncClients, sessionStateDiagnostics, writeStateSyncFrame, sendJson,
   scheduleHeartbeat = setInterval, cancelHeartbeat = clearInterval
@@ -42,7 +53,7 @@ export function handleStateSyncHttpRequest({
 
   if (request.method === "GET" && url.pathname === "/state/snapshot") {
     try {
-      sendJson(response, 200, stateSyncService.snapshot());
+      sendJson(response, 200, await stateSyncService.snapshot());
     } catch (error) {
       sendJson(response, 503, { error: error.message, code: error.code ?? "STATE_SNAPSHOT_FAILED" });
     }
@@ -50,9 +61,7 @@ export function handleStateSyncHttpRequest({
   }
 
   if (request.method === "GET" && url.pathname === "/state/diagnostics") {
-    const revision = store.stateRevision();
-    const oldestRevision = store.oldestStateChangeRevision();
-    const consistencyIssues = store.stateConsistencyIssues();
+    const { revision, oldestRevision, consistencyIssues } = await store.readClientStateDiagnostics();
     const requestedTimelineSessionId = url.searchParams.get("sessionId");
     const includeTimelines = requestedTimelineSessionId
       || url.searchParams.get("includeTimelines") === "1";
@@ -76,13 +85,13 @@ export function handleStateSyncHttpRequest({
 
 
   if (request.method === "GET" && url.pathname === "/diagnostics/sqlite-queries") {
-    sendJson(response, 200, store.queryMetrics({ limit: url.searchParams.get("limit") }));
+    sendJson(response, 200, await store.readClientDatabaseQueryMetrics({ limit: url.searchParams.get("limit") }));
     return true;
   }
 
   if (request.method === "GET" && url.pathname === "/state/changes") {
     try {
-      const changes = stateSyncService.changesAfter(Number(url.searchParams.get("after")));
+      const changes = await stateSyncService.changesAfter(Number(url.searchParams.get("after")));
       sendJson(response, changes.snapshotRequired ? 410 : 200, changes);
     } catch (error) {
       sendJson(response, 503, { error: error.message, code: error.code ?? "STATE_SNAPSHOT_FAILED" });
@@ -92,15 +101,21 @@ export function handleStateSyncHttpRequest({
 
   if (request.method === "GET" && url.pathname === "/state/events") {
     const requestedRevision = Number(url.searchParams.get("after"));
+    let closed = false;
+    const onClose = () => { closed = true; stateSyncClients.delete(response); };
+    const connection = typeof response.once === 'function' ? response : request;
+    connection.once('close', onClose);
+    request.once('aborted', onClose);
     let changes;
     let snapshot = null;
     try {
-      changes = stateSyncService.changesAfter(requestedRevision);
-      if (changes.snapshotRequired) snapshot = stateSyncService.snapshot();
+      changes = await stateSyncService.changesAfter(requestedRevision);
+      if (changes.snapshotRequired) snapshot = await stateSyncService.snapshot();
     } catch (error) {
       sendJson(response, 503, { error: error.message, code: error.code ?? "STATE_SNAPSHOT_FAILED" });
       return true;
     }
+    if (closed || response.destroyed) return true;
     response.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
@@ -115,7 +130,7 @@ export function handleStateSyncHttpRequest({
     stateSyncClients.set(response, deliveredStateRevision(changes, snapshot));
     const heartbeat = scheduleHeartbeat(() => response.write(": keepalive\n\n"), 15_000);
     heartbeat.unref?.();
-    request.on("close", () => {
+    connection.once("close", () => {
       cancelHeartbeat(heartbeat);
       stateSyncClients.delete(response);
     });

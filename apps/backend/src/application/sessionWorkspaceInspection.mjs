@@ -7,7 +7,7 @@ export function createSessionWorkspaceInspection({
 }) {
   async function sessionDeletionPlan(sessionId) {
     if (!String(sessionId).startsWith("codex:")) return { requiresWorktreeMerge: false };
-    const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+    const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
     if (!logical?.activeBinding) return { requiresWorktreeMerge: false };
     try {
       await assertWorkspaceRouteUsable({
@@ -18,7 +18,7 @@ export function createSessionWorkspaceInspection({
     } catch (error) {
       if (["WORKSPACE_UNAVAILABLE", "WORKSPACE_IDENTITY_CHANGED"].includes(error?.code)) {
         const worktree = logical.activeWorkspaceId
-          ? store.getGitWorktree(logical.activeWorkspaceId)
+          ? await store.getGitWorktree(logical.activeWorkspaceId)
           : null;
         return {
           requiresWorktreeMerge: false,
@@ -34,8 +34,8 @@ export function createSessionWorkspaceInspection({
   }
 
   async function sessionWorkspaceRecoveryStatus(sessionId) {
-    const session = store.getSession(sessionId);
-    const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+    const session = await store.getSession(sessionId);
+    const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
     if (!session || !logical?.activeBinding) {
       const error = new Error("Session workspace route not found.");
       error.statusCode = 404;
@@ -54,7 +54,7 @@ export function createSessionWorkspaceInspection({
       workspaceError = error;
     }
     if (!logical.repositoryId) {
-      const agent = store.getAgent(session.agentId);
+      const agent = await store.getAgent(session.agentId);
       const recoveryTarget = workspaceError?.code === "WORKSPACE_UNAVAILABLE"
         ? recoverableAgentWorkDir(agent, logical.activeBinding.boundCwd)
         : null;
@@ -67,17 +67,18 @@ export function createSessionWorkspaceInspection({
         worktrees: []
       };
     }
-    const original = logical.activeWorkspaceId ? store.getGitWorktree(logical.activeWorkspaceId) : null;
-    const knownMain = store.listGitWorktrees(logical.repositoryId).find((worktree) => {
+    const original = logical.activeWorkspaceId ? await store.getGitWorktree(logical.activeWorkspaceId) : null;
+    const inventory = await store.listGitWorktrees(logical.repositoryId);
+    const knownMain = inventory.find((worktree) => {
       return worktree.isMain && worktree.availability === "available";
     });
-    let available = store.listGitWorktrees(logical.repositoryId).filter((worktree) => {
+    let available = inventory.filter((worktree) => {
       return worktree.availability === "available" && worktree.worktreeId !== logical.activeWorkspaceId;
     });
     if (knownMain?.path) {
       try {
         const snapshot = await createGitWorkspaceSnapshot(knownMain.path);
-        store.upsertGitWorkspaceSnapshot(snapshot);
+        await store.upsertGitWorkspaceSnapshot(snapshot);
         available = snapshot.worktrees.filter((worktree) => {
           return worktree.availability === "available" && worktree.worktreeId !== logical.activeWorkspaceId;
         });

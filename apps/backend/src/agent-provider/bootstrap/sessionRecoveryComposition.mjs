@@ -189,7 +189,7 @@ export function createSessionRecoveryComposition({
             throw confirmationError;
           }
         }
-        const prospectiveBinding = prospectiveToolHostBinding({
+        const prospectiveBinding = await prospectiveToolHostBinding({
           logicalSessionId: attempt.logicalSessionId,
           binding: {
             bindingId: replacement.bindingId,

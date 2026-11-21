@@ -1,144 +1,74 @@
 import { mapClaudeProviderEvent, mapClaudeTurnSettled } from "../application/providerEventEnvelope.mjs";
-import { agentWorkFailureMessage } from "../utils/agentWorkQueue.mjs";
+import { OrderedProviderIngress } from "../application/orderedProviderIngress.mjs";
 
-// Claude-native ingress is isolated from the product composition root. The
-// durable event ingester remains the only authority applying Provider events.
+// Native envelopes and settled callbacks share one physical-Session queue and
+// the same provider-neutral committed terminal lifecycle as other adapters.
 export function createClaudeNotificationReceiver({
   store, emitEvent, sessionWithLogicalWorkspace, providerEventIngestion,
-  sessionStateDiagnostics, now, workspaceContinuationCoordinator,
-  settleEntityTaskFromSession, collaborationCore,
-  continuePendingWorkspaceTransition, continuePendingProviderSwitch,
-  resumeWorkAfterTransition, scheduleAgentWorkDrain
+  sessionStateDiagnostics, now, handleCommittedProviderTerminalLifecycle
 }) {
-async function commitManagedClaudeWorkspaceRoute(event) {
-  const logical = store.getLogicalSession(event.logicalSessionId);
-  const session = logical?.legacySessionId
-    ? store.getSession(logical.legacySessionId)
-    : null;
-  if (!session) return;
-  emitEvent("SessionWorkspaceSwitched", {
-    session: sessionWithLogicalWorkspace(session, logical),
-    ...event
-  }, { sessionId: logical.legacySessionId });
-}
+  if (typeof handleCommittedProviderTerminalLifecycle !== "function") {
+    throw new TypeError("Claude ingress requires the shared terminal lifecycle.");
+  }
+  const ingress = new OrderedProviderIngress();
 
-function handleClaudeProviderEventSafely(event) {
-  const logical = store.getLogicalSessionByProviderSessionId("claude-sdk", event.providerSessionId);
-  const sessionId = logical?.legacySessionId ?? null;
-  try {
-    const binding = store.getAgentSessionBindingByProviderSession("claude-sdk", event.providerSessionId);
-    const envelopeBinding = binding ?? {
-      bindingId: `unresolved:claude-sdk:${event.providerSessionId}`,
-      providerId: "claude-sdk",
-      providerSessionId: event.providerSessionId,
-      logicalSessionId: logical?.logicalSessionId ?? null,
-      routingVersion: Number(logical?.routingVersion ?? 1)
-    };
-    const envelope = mapClaudeProviderEvent({ event, binding: envelopeBinding, receivedAt: now() });
-    if (!envelope) return;
-    const ingestion = providerEventIngestion.ingest(envelope);
-    if (ingestion.status === "quarantined" && sessionId) {
-      sessionStateDiagnostics.record(sessionId, "providerEventQuarantined", {
-        eventName: event.type,
-        code: ingestion.code,
-        bindingId: envelope.bindingId
-      });
-    }
-  } catch (error) {
-    console.error(`[provider-notification] isolated failure provider=claude-sdk session=${sessionId ?? "unknown"} event=${event?.type ?? "unknown"} code=${error?.code ?? "unknown"} error=${error?.message ?? error}`);
-    if (sessionId) {
-      sessionStateDiagnostics.record(sessionId, "providerError", {
-        eventName: event?.type ?? "unknown",
-        code: error?.code ?? null,
-        error: error?.message ?? String(error)
-      });
-      const binding = store.getAgentSessionBindingByProviderSession("claude-sdk", event.providerSessionId);
-      if (binding) store.markProviderBindingCursorDegraded(binding, now());
-    }
+  async function commitManagedClaudeWorkspaceRoute(event) {
+    const { logicalRoute, session } = await store.readProviderWorkspaceContext(event.logicalSessionId);
+    if (!session) return;
+    await emitEvent("SessionWorkspaceSwitched", {
+      session: await sessionWithLogicalWorkspace(session, logicalRoute), ...event
+    }, { sessionId: logicalRoute.legacySessionId });
   }
-}
 
-async function handleClaudeTurnSettledSafely(event) {
-  const logical = store.getLogicalSessionByProviderSessionId("claude-sdk", event.providerSessionId);
-  const sessionId = logical?.legacySessionId ?? null;
-  if (sessionId) {
-    sessionStateDiagnostics.record(sessionId, "providerReceived", {
-      providerId: "claude-sdk",
-      turnId: event.turnId ?? null,
-      eventName: `turn/${event.status ?? "settled"}`
-    });
+  function submit(event, settled) {
+    return ingress.run(event?.providerSessionId ?? "unbound", { event, settled }, process)
+      .catch(error => reportFailure(event, error));
   }
-  try {
-    await handleClaudeTurnSettled(event);
-    if (sessionId) {
-      sessionStateDiagnostics.record(sessionId, "persisted", {
-        status: store.getSession(sessionId)?.status ?? null,
-        eventName: `turn/${event.status ?? "settled"}`
-      });
-    }
-  } catch (error) {
-    console.error(`[provider-notification] isolated failure provider=claude-sdk session=${sessionId ?? "unknown"} event=turn/${event.status ?? "settled"} code=${error?.code ?? "unknown"} error=${error?.message ?? error}`);
-    if (sessionId) {
-      sessionStateDiagnostics.record(sessionId, "providerError", {
-        eventName: `turn/${event.status ?? "settled"}`,
-        code: error?.code ?? null,
-        error: error?.message ?? String(error)
-      });
-      const binding = store.getAgentSessionBindingByProviderSession("claude-sdk", event.providerSessionId);
-      if (binding) store.markProviderBindingCursorDegraded(binding, now());
-    }
-  }
-}
 
-async function handleClaudeTurnSettled(event) {
-  const logical = store.getLogicalSessionByProviderSessionId("claude-sdk", event.providerSessionId);
-  const sessionId = logical?.legacySessionId ?? null;
-  const binding = store.getAgentSessionBindingByProviderSession("claude-sdk", event.providerSessionId);
-  const envelopeBinding = binding ?? {
-    bindingId: `unresolved:claude-sdk:${event.providerSessionId}`,
-    providerId: "claude-sdk",
-    providerSessionId: event.providerSessionId,
-    logicalSessionId: logical?.logicalSessionId ?? null,
-    routingVersion: Number(logical?.routingVersion ?? 1)
-  };
-  const envelope = mapClaudeTurnSettled({ event, binding: envelopeBinding, receivedAt: now() });
-  const ingestion = providerEventIngestion.ingest(envelope);
-  if (ingestion.status !== "applied") return;
-  const runningWork = store.getRunningAgentTaskForSession(sessionId);
-  if (runningWork) {
-    const updatedWork = store.updateAgentTask(runningWork.taskId, {
-      status: event.status === "completed" ? "completed" : (event.status === "cancelled" ? "cancelled" : "failed"),
-      targetTurnId: event.turnId,
-      lastError: agentWorkFailureMessage(event.error)
-    });
-    emitEvent("AgentWorkCompleted", { sessionId, task: updatedWork }, {
-      sessionId,
-      source: runningWork.source
-    });
-    workspaceContinuationCoordinator.recordWorkSettled(updatedWork);
+  async function process({ event, settled }) {
+    let context;
+    try {
+      context = await store.readProviderIngressContext("claude-sdk", event.providerSessionId);
+      const logical = context.logicalRoute, sessionId = logical?.legacySessionId;
+      if (sessionId) sessionStateDiagnostics.record(sessionId, "providerReceived", {
+        providerId: "claude-sdk", turnId: event.turnId ?? null,
+        eventName: settled ? `turn/${event.status ?? "settled"}` : event.type
+      });
+      const binding = context.binding ?? {
+        bindingId: `unresolved:claude-sdk:${event.providerSessionId}`,
+        providerId: "claude-sdk", providerSessionId: event.providerSessionId,
+        logicalSessionId: logical?.logicalSessionId ?? null, routingVersion: Number(logical?.routingVersion ?? 1)
+      };
+      const envelope = (settled ? mapClaudeTurnSettled : mapClaudeProviderEvent)({ event, binding, receivedAt: now() });
+      if (!envelope) return;
+      const receipt = await providerEventIngestion.ingest(envelope);
+      if (receipt.status === "applied") {
+        await handleCommittedProviderTerminalLifecycle({ event: receipt.event, projection: receipt.projection,
+          logicalRoute: receipt.logicalRoute });
+        if (sessionId) sessionStateDiagnostics.record(sessionId, "persisted", {
+          status: receipt.session?.status ?? null, eventName: envelope.type
+        });
+      } else if (receipt.status === "quarantined" && sessionId) {
+        sessionStateDiagnostics.record(sessionId, "providerEventQuarantined", {
+          eventName: envelope.type, code: receipt.code, bindingId: binding.bindingId
+        });
+      }
+      return receipt;
+    } catch (error) { await reportFailure(event, error, context); }
   }
-  settleEntityTaskFromSession(store.getSession(sessionId));
-  const agent = collaborationCore.getAgentForSession(sessionId);
-  // Cancellation and failure also release an explicitly queued Provider switch.
-  const providerSwitch = continuePendingProviderSwitch(logical);
-  if (providerSwitch) {
-    await providerSwitch;
-    scheduleAgentWorkDrain(sessionId);
-    return;
-  }
-  if (event.status === "completed") {
-    const continuation = continuePendingWorkspaceTransition(logical, event.turnId);
-    resumeWorkAfterTransition(continuation, () => {
-      scheduleAgentWorkDrain(sessionId);
-    });
-  } else if (agent) {
-    scheduleAgentWorkDrain(sessionId);
-  }
-}
 
-  return {
-    commitManagedClaudeWorkspaceRoute,
-    handleClaudeProviderEventSafely,
-    handleClaudeTurnSettledSafely
-  };
+  async function reportFailure(event, error, context = null) {
+    try {
+      console.error(`[provider-notification] isolated failure provider=claude-sdk event=${event?.type ?? event?.status ?? "unknown"} code=${error?.code ?? "unknown"} error=${error?.message ?? error}`);
+      context ??= await store.readProviderIngressContext("claude-sdk", event?.providerSessionId);
+      if (context.session) sessionStateDiagnostics.record(context.session.id, "providerError", {
+        eventName: event?.type ?? event?.status ?? "unknown", code: error?.code ?? null, error: error?.message ?? String(error)
+      });
+      if (context.binding) await store.markProviderIngressDegraded(context.binding.bindingId, now());
+    } catch { /* Diagnostics cannot create an unhandled SDK callback rejection. */ }
+  }
+
+  return { commitManagedClaudeWorkspaceRoute,
+    handleClaudeProviderEventSafely: event => submit(event, false),
+    handleClaudeTurnSettledSafely: event => submit(event, true), close: () => ingress.close() };
 }

@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from './helpers/workWorkspaceTestStore.mjs';
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -122,7 +123,7 @@ test("platform operations are denied to user Agents and use product services for
     };
     const entityEvents = [];
     const onEntityChanged = (type, payload) => entityEvents.push({ type, payload });
-    const workService = new WorkApplicationService({ store, onEntityChanged });
+    const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store), onEntityChanged });
     const sessionCalls = [];
     const taskCreateCalls = [];
     let providerReadCount = 0;
@@ -139,7 +140,7 @@ test("platform operations are denied to user Agents and use product services for
       createTask: async (input) => {
         taskCreateCalls.push(input);
         return {
-          task: workService.createTask(input.taskInput),
+          task: await workService.createTask(input.taskInput),
           session: { id: `session:task-created:${taskCreateCalls.length}` },
           start: { status: "ready" }
         };
@@ -173,7 +174,7 @@ test("platform operations are denied to user Agents and use product services for
       }
     }), { code: "WORK_INITIALIZATION_UNAVAILABLE" });
     assert.equal(store.listWorks().length, 0, "metadata-only fallback must be forbidden");
-    const work = { result: workService.createWork({ name: "平台事件目标", contributorAgentIds: [created.result.agentId] }) };
+    const work = { result: await workService.createWork({ name: "平台事件目标", contributorAgentIds: [created.result.agentId] }) };
     await assert.rejects(
       service.execute({
         actorId: "assistant", sessionId: "session:assistant",
@@ -280,7 +281,7 @@ test("platform Work and Task tool patch schemas reject additional properties", (
   assert.equal(Object.hasOwn(workSchema.properties, "idealState"), false);
   assert.equal(Object.hasOwn(workSchema.properties, "acceptanceCriteria"), false);
   assert.equal(taskSchema.additionalProperties, false);
-  assert.ok(taskSchema.properties.acceptanceCriteria);
+  assert.equal(Object.hasOwn(taskSchema.properties, "acceptanceCriteria"), false);
   for (const schema of [workSchema, taskSchema]) {
     assert.equal(Object.hasOwn(schema.properties, "workspacePath"), false);
     assert.equal(Object.hasOwn(schema.properties, "main_agent_id"), false);

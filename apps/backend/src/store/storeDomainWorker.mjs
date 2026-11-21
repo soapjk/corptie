@@ -1,9 +1,34 @@
+import { createTaskSummaryDomain } from "./taskSummaryDomain.mjs";
+import { createSessionToolBindingProjection } from "../application/sessionToolBindingProjection.mjs";
+import { createSessionToolContextResolver } from "../application/sessionToolScope.mjs";
+import { ProjectCodeStartupReceiptRepository, readProjectCodeContext } from "../project-code/projectCodeStartupReceiptRepository.mjs";
+import { taskCollaborationEdges } from "../application/taskCollaborationEdges.mjs";
+import { readDataRootMigrationBlockers } from "./dataRootMigrationBlockers.mjs";
+import { createClientInspectorDatabase } from "./clientInspectorDatabase.mjs";
+import { persistedProviderWorkspaceProof } from "../agent-provider/providerWorkspaceBindingService.mjs";
+import { ensureFirstRunAssistantGreeting } from "../application/firstRunAssistantGreeting.mjs";
+import { resolveDataRootLayout } from "../runtime/dataRootLayout.mjs";
+import { environmentName } from "./storeDataLocation.mjs";
+import { initializeQuickMessageIndex } from "./quickMessageIndex.mjs";
+import { serializeStoreDomainError as serializeError } from "./storeDomainErrorWire.mjs";
+import { createSessionLaunchPreparationDomain } from "./sessionLaunchPreparationDomain.mjs";
+import { createRuntimeQueueDomain } from "./runtimeQueueDomain.mjs";
+import { createClientProjectionDomain } from "./clientProjectionDomain.mjs";
+import { createSessionApplicationDomain } from "./sessionApplicationDomain.mjs";
+import { createMemoryUserDomain } from "./memoryUserDomain.mjs";
+import { createKnowledgeDomainBundle } from "./knowledgeDomainBundle.mjs";
+import { createEntityPresentationDomain } from "./entityPresentationDomain.mjs";
+import { createWorkWorkspaceDomain } from "./workWorkspaceDomain.mjs";
+import { createSessionInteractionDomain } from "./sessionInteractionDomain.mjs";
+import { createProviderTerminalDomain } from "./providerTerminalDomain.mjs";
+import { createCoordinationDatabaseDomain } from "./coordinationDomainCommands.mjs";
 import { createProductEventDomain } from "./productEventDomain.mjs";
+import { createProviderEventDomain } from "./providerEventDomain.mjs";
 import { clientImageUploadDomainHandlers } from "./clientImageUploadDomain.mjs";
 import { messageDomainHandlers } from "./messageDomainCommands.mjs";
 import { createSessionAbilityDomain } from "./sessionAbilityDomain.mjs";
 import { providerSessionLifecycleDomainHandlers } from "./providerSessionLifecycleDomain.mjs";
-import { getSessionReferenceData, getCoordinationRequestForUserOperation } from "./sessionReferenceDomain.mjs";
+import { getSessionReferenceData, getHistoricalSessionReferenceData, getCoordinationRequestForUserOperation } from "./sessionReferenceDomain.mjs";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 import { CorptieStore } from "./corptieStore.mjs";
 import { requireStoreDomainOperation, storeDomainOperations, storeDomainError,
@@ -15,20 +40,102 @@ if (isMainThread || !parentPort || !["read", "write"].includes(workerData?.kind)
 
 const store = new CorptieStore({ dbPath: workerData.dbPath, configPath: workerData.configPath,
   dataRoot: workerData.dataRoot, manageProcessEnvironment: false });
-const abilityHandlers = createSessionAbilityDomain(store);
-const handlers = {
-  ...Object.fromEntries(Object.entries(messageDomainHandlers).map(([method, handler]) => [method, (...args) => handler(store, ...args)])),
-  ...Object.fromEntries(Object.entries(providerSessionLifecycleDomainHandlers).map(([method, handler]) => [method, (...args) => handler(store, ...args)])),
-  ...abilityHandlers,
-  ...createProductEventDomain(store),
-  ...Object.fromEntries(Object.entries(clientImageUploadDomainHandlers).map(([method, handler]) => [method, (...args) => handler(store, ...args)])),
-  getCoordinationRequestForUserOperation: taskId => getCoordinationRequestForUserOperation(store, taskId),
-  getSessionReferenceData: id => getSessionReferenceData(store, id)
-};
+let handlers;
+let refreshRuntimeConfiguration;
 let initialized = false;
 let notifications = null;
 
 try {
+  // Migrations use their own Worker before this facade is initialized. No
+  // runtime index builds, configuration writes, or provider activity run here.
+  if (workerData.dataRoot) store.layout = resolveDataRootLayout(workerData.dataRoot, environmentName);
+  store.config = workerData.config ?? {};
+  store.defaultProviderId = workerData.defaultProviderId ?? null;
+  await store.initialize({ resolveDataPath: false, performMigrations: false,
+    initializeRuntimeIndexes: false, readOnly: workerData.kind === "read" });
+const abilityHandlers = createSessionAbilityDomain(store);
+const productEvents = createProductEventDomain(store);
+const knowledge = createKnowledgeDomainBundle(store);
+let terminal;
+const coordination = createCoordinationDatabaseDomain(store, { productEvents, artifactDomain: knowledge.artifactDomain,
+  settleTerminal: args => terminal.settleProviderTerminal(args),
+  defaultProviderId: workerData.defaultProviderId });
+terminal = createProviderTerminalDomain(store, { productEvents, mailbox: coordination.services.mailbox });
+refreshRuntimeConfiguration = input => {
+  if (!input || typeof input !== "object" || Array.isArray(input)
+      || !input.config || typeof input.config !== "object" || Array.isArray(input.config)
+      || input.defaultProviderId !== null && typeof input.defaultProviderId !== "string"
+      || Object.keys(input).some(key => !["config", "defaultProviderId"].includes(key))) {
+    throw storeDomainError("STORE_RUNTIME_CONFIGURATION_INVALID", "A bounded runtime configuration snapshot is required.", 400);
+  }
+  store.config = input.config;
+  store.defaultProviderId = input.defaultProviderId;
+  coordination.services.collaboration.defaultProviderId = input.defaultProviderId;
+};
+const startupReceipts = new ProjectCodeStartupReceiptRepository({ store });
+const toolBinding = createSessionToolBindingProjection({ store });
+const resolveToolInvocation = createSessionToolContextResolver({ store, collaborationCore: coordination.services.core,
+  resolveToolHostBinding: toolBinding.resolveToolHostBinding });
+handlers = {
+  ...Object.fromEntries(Object.entries(messageDomainHandlers).map(([method, handler]) => [method, (...args) => handler(store, ...args)])),
+  ...Object.fromEntries(Object.entries(providerSessionLifecycleDomainHandlers).map(([method, handler]) => [method, (...args) => handler(store, ...args)])),
+  ...abilityHandlers,
+  ...productEvents,
+  ...coordination.handlers,
+  ...createWorkWorkspaceDomain(store),
+  ...createEntityPresentationDomain(store),
+  ...knowledge.handlers,
+  ...createMemoryUserDomain(store),
+  ...createSessionApplicationDomain(store, { core: coordination.services.core, productEvents }),
+  ...createWorkChatReadOnlyDomain(store, { terminal }),
+  ...createRuntimeQueueDomain(store, { core: coordination.services.core, mailbox: coordination.services.mailbox, productEvents }),
+  ...createClientProjectionDomain(store),
+  ...createClientInspectorDatabase(store),
+  ...createTaskSummaryDomain(store),
+  ...createSessionLaunchPreparationDomain(store),
+  ...terminal.handlers,
+  ...createSessionInteractionDomain(store),
+  ...createProviderEventDomain(store, { terminal }),
+  ...Object.fromEntries(Object.entries(clientImageUploadDomainHandlers).map(([method, handler]) => [method, (...args) => handler(store, ...args)])),
+  sshWorkspaceConnection: (...args) => store.sshWorkspaces.connection(...args),
+  sshWorkspaceListConnections: (...args) => store.sshWorkspaces.listConnections(...args),
+  sshWorkspaceLocation: (...args) => store.sshWorkspaces.location(...args),
+  sshWorkspaceObservation: (...args) => store.sshWorkspaces.observation(...args),
+  sshWorkspaceRegisterConnection: (...args) => store.sshWorkspaces.registerConnection(...args),
+  sshWorkspaceRegisterWorkspace: (...args) => store.sshWorkspaces.registerWorkspace(...args),
+  sshWorkspaceRecordObservation: (...args) => store.sshWorkspaces.recordObservation(...args),
+  sshWorkspaceRecordConnectionState: (...args) => store.sshWorkspaces.recordConnectionState(...args),
+  readSessionToolMetadata: toolBinding.sessionToolMetadata,
+  readSessionToolBinding: toolBinding.resolveToolHostBinding,
+  readProspectiveSessionToolBinding: toolBinding.prospectiveToolHostBinding,
+  readSessionToolInvocation(credentials) {
+    const { context } = resolveToolInvocation(credentials);
+    return { actorId: context.actorId, metadata: context.metadata, binding: context.binding };
+  },
+  readTaskCollaborationEdges: () => taskCollaborationEdges(store),
+  readProjectCodeContext: id => readProjectCodeContext(store, startupReceipts, id),
+  requireProjectCodeStartupReceipt: id => startupReceipts.requireReady(id),
+  readProjectStartupReceiptByReference: reference => startupReceipts.getByReference(reference),
+  readDataRootMigrationBlockers: () => readDataRootMigrationBlockers(store),
+  readDshTimelineRevisions: ids => [...store.listSessionTimelineRevisions(ids)],
+  readProviderWorkspaceProof: input => persistedProviderWorkspaceProof(store, input),
+  firstRunHasWorks: () => Boolean(store.selectOne("SELECT 1 FROM works LIMIT 1")),
+  firstRunHasProviderUsage: id => store.sessionReadRepository.hasVisibleProvider(id),
+  firstRunWorkSession: () => {
+    const work = store.selectOne("SELECT id FROM works ORDER BY created_at DESC LIMIT 1");
+    const session = work && store.getWorkChatSession(work.id);
+    return session ? { id: session.id } : null;
+  },
+  firstRunAssistantSession: () => {
+    const session = store.listSessionsByAgent("assistant").find(value =>
+      value.sessionKind === "assistantChat" && !value.archived && !value.deletedAt);
+    return session ? { id: session.id } : null;
+  },
+  ensureFirstRunAssistantGreeting: (...args) => { ensureFirstRunAssistantGreeting(store, ...args); return true; },
+  getCoordinationRequestForUserOperation: taskId => getCoordinationRequestForUserOperation(store, taskId),
+  getSessionReferenceData: id => getSessionReferenceData(store, id),
+  getHistoricalSessionReferenceData: (...args) => getHistoricalSessionReferenceData(store, ...args)
+};
   for (const operation of Object.values(storeDomainOperations)) {
     const executor = handlers[operation.method] ?? store[operation.method];
     if (typeof executor !== "function") throw new Error(`Declared Store method is missing: ${operation.method}`);
@@ -36,15 +143,14 @@ try {
       throw new Error(`An asynchronous Store method cannot be a transaction command: ${operation.method}`);
     }
   }
-  // Migrations use their own Worker before this facade is initialized. No
-  // runtime index builds, configuration writes, or provider activity run here.
-  store.config = workerData.config ?? {};
-  await store.initialize({ resolveDataPath: false, performMigrations: false,
-    initializeRuntimeIndexes: false, readOnly: workerData.kind === "read" });
   store.setStateDirtyListener(() => { if (notifications) notifications.stateDirty = true; });
   store.setTimelineDirtyListener(change => {
     if (notifications) notifications.timelines.set(change.sessionId, change);
+    else if (workerData.maintainQuickMessageIndex && change.quickMessagesGlobalChanged) parentPort.postMessage({type: "indexTimelineChanged", change});
   });
+  if (workerData.kind === "write" && workerData.maintainQuickMessageIndex) {
+    store.quickMessageBuild = initializeQuickMessageIndex(store);
+  }
   initialized = true;
   parentPort.postMessage({ type: "ready" });
 } catch (error) {
@@ -59,7 +165,8 @@ if (initialized) parentPort.on("message", message => {
   notifications = { stateDirty: false, timelines: new Map() };
   try {
     const operation = requireStoreDomainOperation(message.method, workerData.kind);
-    validateStoreDomainArguments(message.args);
+    validateStoreDomainArguments(message.runtimeConfiguration == null ? message.args : [message.args, message.runtimeConfiguration]);
+    if (message.runtimeConfiguration != null) refreshRuntimeConfiguration(message.runtimeConfiguration);
     const execute = () => {
       if (message.method === "createUserMessageDelivery") assertMessageAdmission(message.args[0]);
       const result = handlers[operation.method]
@@ -106,7 +213,9 @@ function readSnapshot(execute) {
     store.db.run("COMMIT");
     return value;
   } catch (error) {
-    try { store.db.run("ROLLBACK"); } catch { /* Preserve read error. */ }
+    try { store.db.run("ROLLBACK"); } catch {
+      error.databaseConnectionInvalid = true;
+    }
     throw error;
   }
 }
@@ -128,12 +237,5 @@ function committedNotifications() {
   return { stateDirty: true, timelines: [...notifications.timelines.values()] };
 }
 
-function serializeError(error, committed = false) {
-  return {
-    name: error?.name ?? "Error", code: committed ? "STORE_WRITE_OUTCOME_UNKNOWN" : error?.code ?? "STORE_OPERATION_FAILED",
-    message: committed ? "The write committed but its response is unavailable; inspect the domain receipt." : error?.message ?? "The database operation failed.",
-    statusCode: error?.statusCode ?? error?.status ?? 500,
-    ...(error?.details == null ? {} : { details: error.details }),
-    ...(committed ? { outcome: "unknown" } : {})
-  };
-}
+
+import { createWorkChatReadOnlyDomain } from "./workChatReadOnlyDomain.mjs";

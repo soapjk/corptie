@@ -1,51 +1,24 @@
 import { basename, isAbsolute, resolve } from "node:path";
-import { visibleStoredSessionProjections } from "./providerSessionProjection.mjs";
+
 
 // Read-only inventory shared by external gateway surfaces. Canonical workspace
 // paths deduplicate active/archived Session history without replacing favorites.
-export function createGatewayInventoryReader({ store, decorateSessionForClient, now }) {
-  function listGatewaySessions(options = {}) {
-    return visibleStoredSessionProjections(
-      store,
-      store.listSessions({ archived: options.archived === true })
-    ).map((session) => decorateSessionForClient({
-      ...session,
-      sessionKind: session.sessionKind ?? "legacy"
-    }));
+export function createGatewayInventoryReader({ store, decorateSessionForClient, now, settings = () => ({}) }) {
+  const policy = () => ({ providers: decorateSessionForClient.providerPolicies?.() ?? [] });
+  async function listGatewaySessions(options = {}) {
+    const sessions = await store.readClientSessionList(options, policy());
+    return Promise.all(sessions.map(session => decorateSessionForClient({ ...session, sessionKind: session.sessionKind ?? 'legacy' })));
   }
-
-  function listGatewaySessionPage(options = {}) {
-    const page = store.listSessionPage(options);
-    return {
-      ...page,
-      items: page.items.map((session) => decorateSessionForClient({
-        ...session,
-        sessionKind: session.sessionKind ?? "legacy"
-      }))
-    };
+  async function listGatewaySessionPage(options = {}) {
+    const page = await store.readClientSessionPage(options, policy());
+    return { ...page, items: await Promise.all(page.items.map(session => decorateSessionForClient({ ...session, sessionKind: session.sessionKind ?? 'legacy' }))) };
   }
+  async function describeGatewaySession(session) { return store.readClientGatewaySessionDescription(session.id); }
 
-
-  function describeGatewaySession(session) {
-    const task = session.taskId
-      ? store.getTask(session.taskId)
-      : store.getTaskBySessionId(session.id);
-    const agentId = session.agentId ?? task?.main_agent_id ?? null;
-    const agent = agentId ? store.getAgent(agentId) : null;
-    return {
-      agentName: agent?.name ?? agentId,
-      taskTitle: task?.title ?? null,
-      taskStatus: task?.status ?? null
-    };
-  }
-
-  function listGatewayWorkspaces() {
-    const candidates = visibleStoredSessionProjections(store, [
-      ...store.listSessions({ archived: false }),
-      ...store.listSessions({ archived: true })
-    ]);
+  async function listGatewayWorkspaces() {
+    const candidates = await store.readClientGatewayWorkspaceCandidates();
     const workspaces = new Map();
-    for (const path of store.settings().gateway?.trustedWorkspaces ?? []) {
+    for (const path of settings().gateway?.trustedWorkspaces ?? []) {
       if (!isAbsolute(path)) continue;
       const canonicalPath = resolve(path);
       workspaces.set(canonicalPath, {
@@ -56,7 +29,7 @@ export function createGatewayInventoryReader({ store, decorateSessionForClient, 
       });
     }
     for (const session of candidates) {
-      const cwd = typeof session.external?.cwd === "string" ? session.external.cwd.trim() : "";
+      const cwd = typeof session.cwd === "string" ? session.cwd.trim() : "";
       if (!cwd || !isAbsolute(cwd)) continue;
       const canonicalPath = resolve(cwd);
       const previous = workspaces.get(canonicalPath);

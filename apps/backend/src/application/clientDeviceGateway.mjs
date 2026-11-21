@@ -1,6 +1,6 @@
 import { messageImageResponse } from "./messageImageResponse.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
-import { coordinationProgressFor } from './coordinationProgressService.mjs';
+import { AsyncCoordinationProgressService } from './asyncCoordinationServices.mjs';
 import https from "node:https";
 import { clientSafeJSONStringify } from "../utils/unicodeText.mjs";
 import { readFile } from "node:fs/promises";
@@ -14,7 +14,6 @@ import { detailV2GetNegotiation, detailV2PinnedAuthenticate } from "./detailV2Ne
 import { createDetailBusinessActionService } from "./detailBusinessActionComposition.mjs";
 import { handleDetailActionHttp } from "./detailActionHttpAdapter.mjs";
 import { ClientResourceAPI } from "./clientResourceAPI.mjs";
-import { readTaskHierarchyPage } from "./taskHierarchyService.mjs";
 import { TaskIntegrationAcceptanceService } from "./taskIntegrationAcceptanceService.mjs";
 import { worktreeErrorBody } from "./projectWorkspaceHttpApi.mjs";
 import { handleChildTaskDeliveryHttp } from "./childTaskDeliveryHttp.mjs";
@@ -77,7 +76,7 @@ export class ClientDeviceGateway {
       inspector: sessionAPI.inspector, documentService: detailServiceFor(sessionAPI.inspector.store) }) : null);
     this.controlAPI = controlAPI;
     this.worktreeAPI = worktreeAPI;
-    this.resourceAPI = sessionAPI?.inspector?.artifacts ? new ClientResourceAPI({ store: sessionAPI.inspector.store,
+    this.resourceAPI = sessionAPI?.inspector?.artifacts ? new ClientResourceAPI({ store: sessionAPI.inspector.artifacts.store,
       artifacts: sessionAPI.inspector.artifacts, writesAllowed: resourceWritesAllowed }) : null;
     this.inspectorEvents = new ClientInspectorStream({ snapshot: (identity, id) => this.sessionAPI.inspector.snapshot(identity, id) });
     this.events = new ClientEventStream({
@@ -187,22 +186,22 @@ export class ClientDeviceGateway {
       if ((verification || verificationDefaults) && this.verificationBudgetService) {
         const service = this.verificationBudgetService;
         const taskId = verification && decode(verification[1], "INVALID_TASK_ID");
-        if (taskId && !service.store.getTask(taskId)) throw deviceError("TASK_NOT_FOUND", 404);
-        if(request.method==='GET' && verification && url.searchParams.has('instructionId'))return reply(response,200,service.records(taskId,url.searchParams.get('instructionId'),url.searchParams.get('before')));
+        if (taskId && !await service.store.getTask(taskId)) throw deviceError("TASK_NOT_FOUND", 404);
+        if(request.method==='GET' && verification && url.searchParams.has('instructionId'))return reply(response,200,await service.records(taskId,url.searchParams.get('instructionId'),url.searchParams.get('before')));
         if (request.method === "GET") return reply(response, 200, verificationDefaults
-          ? { limit: service.defaultLimit(), enabled:service.defaultEnabled(), enforcement: "entry_only", notices:service.pendingNotices() } : { budgets: service.list(taskId) });
+          ? { limit: await service.defaultLimit(), enabled: await service.defaultEnabled(), enforcement: "entry_only", notices: await service.pendingNotices() } : { budgets: await service.list(taskId) });
         if (request.method !== "POST") throw deviceError("REQUEST_NOT_ALLOWED", 405);
         if (!this.resourceWritesAllowed) throw deviceError("CAPABILITY_UNAVAILABLE", 403);
         const input = await body(request);
         if (this.authenticateRequest(request).deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
-        if (verificationDefaults) return reply(response, 200, service.setDefault(input.limit,{enabled:input.enabled ?? true}));
+        if (verificationDefaults) return reply(response, 200, await service.setDefault(input.limit,{enabled:input.enabled ?? true}));
         if (!verification[2] || !verification[3]) throw deviceError("VERIFICATION_ACTION_INVALID", 400);
         if (verification[3] === "extend" && (typeof input.requestId !== "string" || !input.requestId.trim() || input.requestId.length > 200)) throw deviceError("VERIFICATION_ID_INVALID", 400);
         const id = decode(verification[2], "INVALID_INSTRUCTION_ID");
         try {
-          const budget=verification[3] === "extend" ? service.extend(taskId,id,{...input,requestId:`${identity.deviceId}:${input.requestId}`}) : service.stop(taskId,id);
+          const budget = await (verification[3] === "extend" ? service.extend(taskId,id,{...input,requestId:`${identity.deviceId}:${input.requestId}`}) : service.stop(taskId,id));
           if(budget.resumeRequested)await service.resumeBudget(id);
-          return reply(response,200,{budget:service.read(id)});
+          return reply(response,200,{budget: await service.read(id)});
         }
         catch (error) { throw deviceError(error.code ?? "VERIFICATION_FAILED", error.statusCode ?? 500); }
       }
@@ -239,7 +238,7 @@ export class ClientDeviceGateway {
       }
       if (taskHierarchy && this.readAPI) {
         if (request.method !== "GET") throw deviceError("REQUEST_NOT_ALLOWED", 405);
-        return reply(response, 200, readTaskHierarchyPage(this.readAPI.store, decode(taskHierarchy[1], "INVALID_WORK_ID"), url.searchParams));
+        return reply(response, 200, await this.readAPI.store.readEntityTaskHierarchyPage(decode(taskHierarchy[1], "INVALID_WORK_ID"), [...url.searchParams]));
       }
       if (resource && this.resourceAPI) {
         const resourceIdentity = { ...identity, revalidate: () => {
@@ -247,10 +246,10 @@ export class ClientDeviceGateway {
           if (current.deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
         } };
         const id = resource[1] ? decode(resource[1], "INVALID_RESOURCE_ID") : null;
-        if (id === "works" && !resource[2] && request.method === "GET") return reply(response, 200, this.resourceAPI.works(url.searchParams));
-        if (!id && request.method === "GET") return reply(response, 200, this.resourceAPI.list(url.searchParams));
+        if (id === "works" && !resource[2] && request.method === "GET") return reply(response, 200, await this.resourceAPI.works(url.searchParams));
+        if (!id && request.method === "GET") return reply(response, 200, await this.resourceAPI.list(url.searchParams));
         if (!id && request.method === "POST") return reply(response, 201, await this.resourceAPI.create(resourceIdentity, await body(request, 262144)));
-        if (id && !resource[2] && request.method === "GET") return reply(response, 200, this.resourceAPI.detail(identity, id, url.searchParams.has("version") ? Number(url.searchParams.get("version")) : null));
+        if (id && !resource[2] && request.method === "GET") return reply(response, 200, await this.resourceAPI.detail(identity, id, url.searchParams.has("version") ? Number(url.searchParams.get("version")) : null));
         if (id && resource[2] === "read" && request.method === "GET") return reply(response, 200, await this.resourceAPI.read(resourceIdentity, id, url.searchParams));
         if (id && resource[2] === "commands" && request.method === "POST") {
           const input = await body(request, 262144);
@@ -271,18 +270,18 @@ export class ClientDeviceGateway {
       }
       const checklist=/^\/client\/v1\/tasks\/([^/]+)\/execution-checklist$/.exec(path);
       if(checklist&&this.executionChecklists){
-        const taskId=decode(checklist[1],'INVALID_TASK_ID');this.sessionAPI.taskManagement(identity,taskId);
-        if(request.method==='GET')return reply(response,200,{checklist:this.executionChecklists.display(this.executionChecklists.read(taskId,url.searchParams.has('planId')?{planId:url.searchParams.get('planId')}:{})),writesAllowed:this.resourceWritesAllowed});
+        const taskId=decode(checklist[1],'INVALID_TASK_ID');await this.sessionAPI.taskManagement(identity,taskId);
+        if(request.method==='GET')return reply(response,200,{checklist:await this.executionChecklists.display(await this.executionChecklists.read(taskId,url.searchParams.has('planId')?{planId:url.searchParams.get('planId')}:{})),writesAllowed:this.resourceWritesAllowed});
         if(request.method!=='POST'||!this.resourceWritesAllowed)throw deviceError('CAPABILITY_UNAVAILABLE',403);
         const input=await body(request);if(this.authenticateRequest(request).deviceId!==identity.deviceId)throw deviceError('DEVICE_AUTH_CHANGED',403);
-        const result=['pause','resume'].includes(input.action)?this.executionChecklists.control(taskId,input,{authenticated:true}):this.executionChecklists.mutate(taskId,input);
-        return reply(response,200,{...result,checklist:this.executionChecklists.display(result.checklist)});
+        const result = await (['pause','resume'].includes(input.action)?this.executionChecklists.control(taskId,input,{authenticated:true}):this.executionChecklists.mutate(taskId,input));
+        return reply(response,200,{...result,checklist:await this.executionChecklists.display(result.checklist)});
       }
       const progress=/^\/client\/v1\/sessions\/([^/]+)\/coordination-progress\/([^/]+)$/.exec(path);
       if(progress&&request.method==='GET'&&this.sessionAPI?.inspector){
-        const id=decode(progress[1],'INVALID_SESSION_ID');this.sessionAPI.inspector.scope(id,identity);
-        const service=coordinationProgressFor(this.sessionAPI.inspector.store),batch=decode(progress[2],'INVALID_BATCH_ID'),offset=Number(url.searchParams.get('offset')??0);
-        return reply(response,200,url.searchParams.has('assignment')?service.report(id,batch,url.searchParams.get('assignment'),offset):service.page(id,batch,offset));
+        const id=decode(progress[1],'INVALID_SESSION_ID');await this.sessionAPI.inspector.scope(id,identity);
+        const service=new AsyncCoordinationProgressService({store:this.sessionAPI.messageStore ?? this.sessionAPI.inspector.store}),batch=decode(progress[2],'INVALID_BATCH_ID'),offset=Number(url.searchParams.get('offset')??0);
+        return reply(response,200,await (url.searchParams.has('assignment')?service.report(id,batch,url.searchParams.get('assignment'),offset):service.page(id,batch,offset)));
       }
       const detailSync = /^\/client\/v1\/sessions\/([^/]+)\/detail\/sync$/.exec(path);
       if (detailSync && this.sessionAPI?.inspector) {
@@ -375,8 +374,8 @@ export class ClientDeviceGateway {
       const imageUpload = /^\/client\/v1\/sessions\/([^/]+)\/image-uploads(?:\/([A-Za-z0-9_-]{8,128}))?$/.exec(path);
       if (imageUpload && this.sessionAPI?.imageUploads) {
         const sessionId = decode(imageUpload[1], "INVALID_SESSION_ID");
-        const resolved = this.sessionAPI.session(sessionId);
-        if (!this.sessionAPI.capabilities(identity, sessionId).imageUploads) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+        const resolved = await this.sessionAPI.session(sessionId);
+        if (!(await this.sessionAPI.capabilities(identity, sessionId)).imageUploads) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
         if (request.method === "POST" && !imageUpload[2]) {
           const input = await body(request, 4096);
           return reply(response, 200, await this.sessionAPI.imageUploads.begin(this.authenticateRequest(request), resolved.sessionId, input));
@@ -432,7 +431,7 @@ export class ClientDeviceGateway {
       }
       if (path === "/client/v1/works/create" && this.sessionAPI) {
         if (request.method === "GET") {
-          const result = this.sessionAPI.workCreationOptions();
+          const result = await this.sessionAPI.workCreationOptions();
           this.authenticateRequest(request);
           return reply(response, 200, result);
         }
@@ -456,7 +455,7 @@ export class ClientDeviceGateway {
           input, () => this.authenticateRequest(request)));
       }
       if (deletionOperation && request.method === "GET" && this.sessionAPI) {
-        const result = this.sessionAPI.taskDeletionNotification(identity, decode(deletionOperation[1], "INVALID_OPERATION_ID"));
+        const result = await this.sessionAPI.taskDeletionNotification(identity, decode(deletionOperation[1], "INVALID_OPERATION_ID"));
         this.authenticateRequest(request);
         return reply(response, 200, result);
       }
@@ -468,7 +467,7 @@ export class ClientDeviceGateway {
         if (request.method === "GET" && isRead) {
           const result = route === "local-state" ? await this.sessionAPI.workLocalState(identity, entityId)
             : route === "deletion" ? await this.sessionAPI.taskDeletionPlan(identity, entityId)
-            : taskEntity ? this.sessionAPI.taskManagement(identity, entityId) : this.sessionAPI.workManagement(identity, entityId);
+            : taskEntity ? await this.sessionAPI.taskManagement(identity, entityId) : await this.sessionAPI.workManagement(identity, entityId);
           this.authenticateRequest(request);
           return reply(response, 200, result);
         }
@@ -588,7 +587,7 @@ export class ClientDeviceGateway {
             throw deviceError("INVALID_INPUT", 400);
           }
           this.authenticateRequest(request);
-          this.sessionAPI.session(sessionId);
+          await this.sessionAPI.session(sessionId);
           if (!this.sessionAPI.taskCreation?.startup) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
           const result = await this.sessionAPI.taskCreation.startup(sessionId, input.taskId,
             request.method === "POST" ? input.startupOperationId : null);
@@ -677,10 +676,10 @@ export class ClientDeviceGateway {
         if (conversation[2] === "images") throw deviceError("ROUTE_NOT_AVAILABLE", 404);
         if (request.method === "POST" && conversation[2] === "read-receipt") {
           const input = await body(request, 1024);
-          return reply(response, 200, this.sessionAPI.readReceipt(this.authenticateRequest(request), sessionId, input));
+          return reply(response, 200, await this.sessionAPI.readReceipt(this.authenticateRequest(request), sessionId, input));
         }
         if (request.method === "GET" && conversation[2] === "capabilities") {
-          return reply(response, 200, this.sessionAPI.capabilities(identity, sessionId));
+          return reply(response, 200, await this.sessionAPI.capabilities(identity, sessionId));
         }
         if (request.method === "GET" && conversation[2] === "usage") {
           const freshAccountValues = url.searchParams.getAll("freshAccount");
@@ -712,7 +711,7 @@ export class ClientDeviceGateway {
         return reply(response, 200, await this.sessionAPI.receipt(identity, commandReceipt[1]));
       }
       if (request.method === "GET" && inventory && this.readAPI) {
-        return reply(response, 200, this.readAPI.list(inventory[1], url.searchParams));
+        return reply(response, 200, await this.readAPI.list(inventory[1], url.searchParams));
       }
       if (request.method === "GET" && workAvatar && this.readAPI?.workAvatar) {
         let workId;

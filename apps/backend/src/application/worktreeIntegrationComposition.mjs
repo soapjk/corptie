@@ -4,46 +4,12 @@ import { createMarkdownArtifactDecision } from "./markdownCommitPolicyService.mj
 import { ProjectWorktreeIntegrationService } from "./projectWorktreeIntegrationService.mjs";
 import { WorktreeIntegrationJobService } from "./worktreeIntegrationJobService.mjs";
 import { integrationTrackingTargets } from "./worktreeIntegrationGraph.mjs";
-import { resolveConflictResolutionAgentContext } from "./conflictResolutionAgentContext.mjs";
+import {isWorkspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 
-function commitPolicyArtifactBinding(store, item) {
-  const taskIds = new Set();
-  const workIds = new Set();
-  for (const association of item.associations ?? []) {
-    const session = association.sessionId ? store.getSession(association.sessionId) : null;
-    const logical = association.logicalSessionId && store.getLogicalSession
-      ? store.getLogicalSession(association.logicalSessionId)
-      : null;
-    const taskId = association.taskId ?? session?.taskId ?? session?.task_id
-      ?? logical?.taskId ?? logical?.task_id ?? null;
-    const task = taskId ? store.getTask(taskId) : null;
-    const workId = task?.work_id ?? task?.workId ?? session?.workId ?? session?.work_id
-      ?? logical?.workId ?? logical?.work_id ?? null;
-    if (taskId && task) taskIds.add(taskId);
-    if (workId) workIds.add(workId);
-  }
-  if (workIds.size !== 1) {
-    const error = new Error(
-      "The blocked Worktree must be associated with exactly one Work before its Markdown can become an Artifact."
-    );
-    error.code = "COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS";
-    error.statusCode = 409;
-    throw error;
-  }
-  const workId = [...workIds][0];
-  const taskId = taskIds.size === 1
-    ? [...taskIds].find((id) => {
-      const task = store.getTask(id);
-      return (task?.work_id ?? task?.workId) === workId;
-    }) ?? null
-    : null;
-  return { workId, taskId };
-}
-
-function providerIdForSourceTask(store, registry, task) {
-  const session = task?.current_session_id ? store.getSession(task.current_session_id) : null;
+async function providerIdForSourceTask(store, registry, task) {
+  const session = task?.current_session_id ? await store.getSession(task.current_session_id) : null;
   const identity = session?.external?.provider ?? session?.providerId ?? session?.provider ?? null;
   return (identity && registry.resolveId?.(identity)) ?? registry.defaultProviderId;
 }
@@ -60,29 +26,29 @@ function isDeletedSession(session) {
 // Project-level integration wiring, including explicit conflict Session launch.
 // Both services share the host's Store and Git services; no runtime is started here.
 export function createWorktreeIntegrationServices({
-  store, projectApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
+  store, settings = () => ({}), projectApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
   workService, artifactService, agentProviderRegistry, startPreparedWorkSession,
   admitReliableSessionMessage, prepareConflictSession, emitEvent, presentTaskForClient,
   authorizeAutomaticFollow, onDispatchReleased
 }) {
   const dispatchProjectionByRepository = new Map();
   const publishIntegrationEvent = (type, payload) => {
-    const job = payload?.job;
-    if (type === "WorktreeIntegrationJobChanged" && job) {
-      const signature = JSON.stringify([job.id, job.status, job.phase,
-        job.dispatchSafety?.verifiedRevision, job.dispatchSafety?.safeWorktrees?.map(tree => tree.worktreeId), job.dispatchSafety?.blockedWorktreeIds]);
-      if (dispatchProjectionByRepository.get(job.repositoryId) !== signature) {
-        dispatchProjectionByRepository.set(job.repositoryId, signature);
-        const sessions = new Set((job.plan.reservedWorktreeIds ?? job.plan.items.map(item => item.worktreeId))
-          .flatMap(id => (store.listLogicalSessionsByWorkspaceId?.(id) ?? []).map(session => session.legacySessionId)));
-        for (const id of sessions) store.touchSessionProjectionDependency?.(id);
+    const job=payload?.job;
+    if(type==="WorktreeIntegrationJobChanged" && job){
+      const signature=JSON.stringify([job.id,job.status,job.phase,job.dispatchSafety]);
+      if(dispatchProjectionByRepository.get(job.repositoryId)!==signature){
+        dispatchProjectionByRepository.set(job.repositoryId,signature);
+        // This advisory invalidation never decides whether an external effect committed.
+        void store.touchIntegrationSessionDependencies(job.plan.reservedWorktreeIds??job.plan.items.map(item=>item.worktreeId))
+          .then(()=>emitEvent(type,payload)).catch(error=>{dispatchProjectionByRepository.delete(job.repositoryId);console.error("[integration-projection]",error);});
+        return;
       }
     }
-    emitEvent(type, payload);
+    emitEvent(type,payload);
   };
   const applyArtifactDecision = createMarkdownArtifactDecision({store,gitWorkspaces,artifactService,
-    resolveOwner:input=>commitPolicyArtifactBinding(store,input.item),
-    trackingTargets:(input,path)=>integrationTrackingTargets(store.getWorktreeIntegrationJob?.(input.jobId),path)});
+    resolveOwner:async input=>(await store.readCommitPolicyArtifactBinding(input.item)),
+    trackingTargets:async(input,path)=>integrationTrackingTargets(await store.getWorktreeIntegrationJob(input.jobId),path)});
   const projectWorktreeIntegrationService = new ProjectWorktreeIntegrationService({
     store,
     inspectProject: async (projectId, options = {}) => {
@@ -111,7 +77,7 @@ export function createWorktreeIntegrationServices({
       work, projectId, agent, workspace, title, prompt,
       integrationRunId, sourceSessionId
     }) => {
-      const task = workService.createTask({
+      const task = await workService.createTask({
         workId: work.id,
         title,
         priority: "high",
@@ -122,29 +88,30 @@ export function createWorktreeIntegrationServices({
         session = await startPreparedWorkSession({
           assigneeAgentId: agent.agentId,
           taskId: task.id,
-          providerId: store.settings?.().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
+          providerId: settings().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
           title,
           workspace,
           idempotencyKey: `integration-conflict:${integrationRunId}:start`,
           sourceSessionId
         });
       } catch (error) {
-        if (!store.getTask(task.id)?.current_session_id) store.setTaskCreationState(task.id, "failed", error.code ?? "START_FAILED");
+        if(isWorkspaceOutcomeUnknown(error))throw error;
+        if (!(await store.getTask(task.id))?.current_session_id) (await store.setTaskCreationState(task.id, "failed", error.code ?? "START_FAILED"));
         throw error;
       }
-      const finalized = store.finalizeConflictResolutionLaunch({
+      const finalized = (await store.finalizeConflictResolutionLaunch({
         sessionId: session.id,
         taskId: task.id,
         workId: work.id,
         agentId: agent.agentId,
         integrationRunId
-      });
+      }));
       emitEvent("TaskChanged", {
         action: "integration-conflict-resolution-started",
-        entity: store.getTask(task.id)
+        entity: (await store.getTask(task.id))
       });
       return {
-        task: presentTaskForClient(finalized.task),
+        task: await presentTaskForClient(finalized.task),
         session: finalized.session
       };
     },
@@ -159,7 +126,7 @@ export function createWorktreeIntegrationServices({
     inspectGitHubPushStatus: (input) => gitHubPushes.branchStatus(input),
     recoverGitOperation: (input) => gitWorkspaces.recoverGitOperation(input),
     inspectRepositorySummary: async (repositoryId, options = {}) => {
-      const path = store.resolveWorkspacePath(repositoryId);
+      const path = (await store.resolveWorkspacePath(repositoryId));
       if (!path) {
         const error = new Error("The repository main checkout is unavailable.");
         error.code = "REPOSITORY_MAIN_UNAVAILABLE";
@@ -168,7 +135,7 @@ export function createWorktreeIntegrationServices({
       return gitWorkspaces.managementInspectionForProject(path, repositoryId, options);
     },
     inspectRepository: async (repositoryId, options = {}) => {
-      const path = store.resolveWorkspacePath(repositoryId);
+      const path = (await store.resolveWorkspacePath(repositoryId));
       if (!path) {
         const error = new Error("The repository main checkout is unavailable.");
         error.code = "REPOSITORY_MAIN_UNAVAILABLE";
@@ -254,13 +221,13 @@ export function createWorktreeIntegrationServices({
         const generation = Number(suffix);
         return /^[1-9]\d*$/.test(suffix) && Number.isSafeInteger(generation) ? generation : null;
       };
-      const planTasks = store.listTasks().filter(candidate => planGeneration(candidate) !== null);
+      const planTasks = (await store.listTasks()).filter(candidate => planGeneration(candidate) !== null);
       const existingAutomation = job.conflictAutomation ?? null;
       const recordedTask = existingAutomation?.taskId
-        ? store.getTask(existingAutomation.taskId)
+        ? (await store.getTask(existingAutomation.taskId))
         : null;
       const recordedSession = existingAutomation?.sessionId
-        ? store.getSession(existingAutomation.sessionId)
+        ? (await store.getSession(existingAutomation.sessionId))
         : null;
       const recordedPlanWasDeleted = isDeletedTask(recordedTask) || isDeletedSession(recordedSession);
       const legacyPlanTask = existingAutomation?.taskId ? null : planTasks
@@ -270,20 +237,16 @@ export function createWorktreeIntegrationServices({
         ? recordedTask
         : legacyPlanTask;
       const existingSessionId = existingAutomation?.sessionId ?? existingTask?.current_session_id ?? null;
-      const existingSessionCandidate = existingSessionId ? store.getSession(existingSessionId) : null;
+      const existingSessionCandidate = existingSessionId ? (await store.getSession(existingSessionId)) : null;
       const existingSession = isDeletedSession(existingSessionCandidate) ? null : existingSessionCandidate;
       const existingAgent = existingAutomation?.agentId
-        ? store.getAgent(existingAutomation.agentId)
-        : (existingTask?.main_agent_id ? store.getAgent(existingTask.main_agent_id) : null);
+        ? (await store.getAgent(existingAutomation.agentId))
+        : (existingTask?.main_agent_id ? (await store.getAgent(existingTask.main_agent_id)) : null);
       const hasRecordedPlanSession = !recordedPlanWasDeleted && Boolean(existingAutomation?.taskId
         || existingAutomation?.sessionId || legacyPlanTask);
       const hasExistingPlanSession = Boolean(existingTask && existingSession && existingAgent);
       const recoverableStartup = existingTask && !existingSession && existingAgent
-        ? store.selectOne?.(
-          `SELECT source_session_id, provider_id FROM work_session_startup_operations
-           WHERE task_id=? AND idempotency_key=? AND state='provider_bound' LIMIT 1`,
-          [existingTask.id, `integration-plan:${job.id}:start`]
-        ) ?? null
+        ? await store.readRecoverableIntegrationStartup(existingTask.id, `integration-plan:${job.id}:start`)
         : null;
       if (hasRecordedPlanSession && !hasExistingPlanSession && !recoverableStartup) {
         const error = new Error(
@@ -294,9 +257,7 @@ export function createWorktreeIntegrationServices({
       }
       const context = hasExistingPlanSession
         ? null
-        : [item, ...(job.plan?.items ?? []).filter((candidate) => candidate.worktreeId !== item.worktreeId)]
-          .map((candidate) => resolveConflictResolutionAgentContext(candidate, store))
-          .find(Boolean);
+        : await store.readConflictResolutionAgentContext([item, ...(job.plan?.items ?? []).filter((candidate) => candidate.worktreeId !== item.worktreeId)]);
       if (!hasExistingPlanSession && !recoverableStartup && !context) {
         const error = new Error(
           "No Independent Contributor Agent could be recovered from any Worktree in this integration plan. Bind one Agent-backed Task to the plan, then retry."
@@ -306,7 +267,7 @@ export function createWorktreeIntegrationServices({
       }
       const sourceTask = existingTask ?? context.sourceTask;
       const work = hasExistingPlanSession || recoverableStartup
-        ? store.getWork(existingTask.work_id)
+        ? (await store.getWork(existingTask.work_id))
         : context.work;
       const agent = existingAgent ?? context.agent;
       const nextPlanGeneration = planTasks.reduce((latest, candidate) => Math.max(latest, planGeneration(candidate)), 0) + 1;
@@ -371,13 +332,13 @@ export function createWorktreeIntegrationServices({
         };
       }
       if (hasExistingPlanSession) {
-        const previousInstruction = (store.listAgentTasksForSession?.(existingSession.id) ?? [])
+        const previousInstruction = ((await store.listAgentTasksForSession?.(existingSession.id)) ?? [])
           .filter(operation => ["session-initialization", "worktree-integration"].includes(operation.source?.type)).at(-1);
         const previousDelivery = previousInstruction?.source?.deliveryId
-          ? store.getMessageDelivery?.(previousInstruction.source.deliveryId) : null;
+          ? (await store.getMessageDelivery?.(previousInstruction.source.deliveryId)) : null;
         if (previousDelivery?.status === "delivery_unknown") {
           throw Object.assign(new Error("The previous conflict instruction has an unknown delivery outcome. Verify its result before starting another attempt."), {
-            code: "CONFLICT_DELIVERY_OUTCOME_UNKNOWN"
+            code: "CONFLICT_DELIVERY_OUTCOME_UNKNOWN", outcome: "unknown"
           });
         }
         const sessionCwd = existingSession.external?.cwd ?? existingSession.cwd ?? null;
@@ -391,7 +352,7 @@ export function createWorktreeIntegrationServices({
         if (createOnly) return { taskId: existingTask.id, sessionId: existingSession.id,
           sessionName: existingSession.title, agentId: agent.agentId, agentName: agent.name, reused: true };
         await prepareConflictSession?.(existingSession.id);
-        workService.updateTask(existingTask.id, {
+        await workService.updateTask(existingTask.id, {
           title,
           lifecycleState: "in_progress",
           mainAgentId: agent.agentId
@@ -420,7 +381,7 @@ export function createWorktreeIntegrationServices({
           reused: true
         };
       }
-      const task = workService.createTask({
+      const task = await workService.createTask({
         id: planTaskId,
         workId: work.id,
         title,
@@ -430,10 +391,10 @@ export function createWorktreeIntegrationServices({
       }, { creationPending: true });
       let session;
       try {
-      const providerId = store.settings?.().newSessionDefaults?.taskCreation?.providerId
-        ?? providerIdForSourceTask(store, agentProviderRegistry, sourceTask);
+      const providerId = settings().newSessionDefaults?.taskCreation?.providerId
+        ?? await providerIdForSourceTask(store, agentProviderRegistry, sourceTask);
         const sourceLogical = sourceTask.current_session_id
-          ? store.getLogicalSessionByLegacySessionId(sourceTask.current_session_id)
+          ? (await store.getLogicalSessionByLegacySessionId(sourceTask.current_session_id))
           : null;
         session = await startPreparedWorkSession({
           assigneeAgentId: agent.agentId,
@@ -447,7 +408,8 @@ export function createWorktreeIntegrationServices({
           ...(!createOnly && { initialPrompt: prompt })
         });
       } catch (error) {
-        if (!store.getTask(task.id)?.current_session_id) store.setTaskCreationState(task.id, "failed", error.code ?? "START_FAILED");
+        if(isWorkspaceOutcomeUnknown(error))throw error;
+        if (!(await store.getTask(task.id))?.current_session_id) (await store.setTaskCreationState(task.id, "failed", error.code ?? "START_FAILED"));
         throw error;
       }
       return {
@@ -456,7 +418,7 @@ export function createWorktreeIntegrationServices({
         sessionName: session.title,
         agentId: agent.agentId,
         agentName: agent.name,
-        instructionId: store.listAgentTasksForSession?.(session.id)
+        instructionId: (await store.listAgentTasksForSession?.(session.id))
           ?.find(operation => operation.source?.type === "session-initialization")?.taskId ?? null,
         reused: false
       };

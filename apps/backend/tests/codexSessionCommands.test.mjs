@@ -241,9 +241,9 @@ test("user input response preserves durable status while forwarding answers", as
   assert.deepEqual(f.calls, [["input", "native", input]]);
 });
 
-test("configuration updates preserve unrelated session state", () => {
+test("configuration updates preserve unrelated session state", async () => {
   const f = fixture();
-  const updated = f.commands.updateCodexProviderConfiguration(f.reference, { currentModel: "new" });
+  const updated = await f.commands.updateCodexProviderConfiguration(f.reference, { currentModel: "new" });
   assert.equal(updated.status, "blocked");
   assert.equal(updated.external.activeTurnId, "turn");
   assert.equal(updated.external.currentModel, "new");

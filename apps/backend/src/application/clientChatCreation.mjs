@@ -6,7 +6,7 @@ export async function clientChatCreationOptions(api) {
   if (!api.chatCreation) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   const options = await api.chatCreation.options();
   return { schemaVersion: 1,
-    agents: api.store.listAgents().map(agent => ({ id: agent.agentId, name: agent.name })),
+    agents: (await api.store.listAgents()).map(agent => ({ id: agent.agentId, name: agent.name })),
     providers: options.providers, defaultProviderId: options.defaultProviderId };
 }
 
@@ -24,7 +24,7 @@ export async function createClientChat(api, identity, input, revalidateIdentity)
   // its Agent or Provider was subsequently removed or disabled.
   return executeClientCommand(api, identity, revalidateIdentity, { kind: "chat_create", entityId: "chats",
     requestId: input.requestId, fields, uncertainCode: "CHAT_CREATION_UNCERTAIN", run: async () => {
-      const agent = api.store.getAgent(fields.agentId);
+      const agent = await api.store.getAgent(fields.agentId);
       if (!agent) throw deviceError("AGENT_NOT_FOUND", 404);
       const options = await api.chatCreation.options();
       if (!options.providers.some(provider => provider.id === fields.providerId && provider.available)) {

@@ -939,6 +939,12 @@ struct WorktreeManagementView: View {
 
     @ViewBuilder
     private func overviewSections(_ worktree: ManagedWorktree) -> some View {
+        if let hierarchy = worktree.hierarchy {
+            detailSection(L10n("分支合并")) {
+                branchIntegrationActions(worktree, hierarchy)
+                    .id(worktree.worktreeId)
+            }
+        }
         detailSection(L10n("Git Status")) {
             Button(L10n("检查本地目录")) {
                 if let repositoryID = client.detail?.repository.id {
@@ -1093,18 +1099,67 @@ struct WorktreeManagementView: View {
     }
 
 
+    @ViewBuilder
+    private func branchIntegrationActions(_ tree: ManagedWorktree, _ hierarchy: WorktreeHierarchy) -> some View {
+        let isChild = hierarchy.role == "child"
+        let readyForAcceptance = hierarchy.childCount == 0 || hierarchy.integratedChildCount == hierarchy.childCount
+        let target = hierarchy.comparison.branchName ?? L10n(isChild ? "父分支" : "主分支")
+        if isChild, let state = hierarchy.changeState {
+            let label = switch state {
+            case "no_changes": "无代码改动"
+            case "history_only": "仅提交历史变化"
+            case "code_changes": "存在代码改动"
+            default: "工作区状态需要检查"
+            }
+            Text(L10n(label)).font(.caption).foregroundStyle(.secondary)
+        }
+        if hierarchy.childCount > 0 {
+            if let integrated = hierarchy.integratedChildCount {
+                Text(L10nFormat("%d / %d 个子分支已合入当前分支", integrated, hierarchy.childCount))
+                    .font(.subheadline)
+            }
+        }
+        HStack {
+            if hierarchy.childCount > 0 && (!readyForAcceptance || hierarchy.actions.mergeChildren.available) {
+                hierarchyAction(L10n("合入子分支改动"), tree, "merge_own_children", hierarchy.actions.mergeChildren)
+            }
+            if isChild {
+                hierarchyAction(L10nFormat("合入 %@", target), tree, "merge_children", hierarchy.actions.mergeToParent)
+            }
+            Menu(L10n("同步")) {
+                hierarchyAction(L10nFormat("从 %@ 同步到当前分支", target), tree,
+                                isChild ? "sync_children" : "sync_main",
+                                isChild ? hierarchy.actions.syncFromParent : hierarchy.actions.syncFromMain)
+                if hierarchy.childCount > 0 {
+                    hierarchyAction(L10n("将当前分支同步到所有子分支"), tree, "sync_own_children", hierarchy.actions.syncChildren)
+                }
+            }
+            .fixedSize()
+        }
+        if !isChild && readyForAcceptance {
+            ConversationIntegrationAcceptance(taskID: hierarchy.rootTaskId, api: {
+                ClientTaskHierarchyAPI(transport: try BackendTransport(endpoint: BackendEndpoint(CorptieAppEnvironment.backendBaseURL)), surface: .local)
+            }, openParent: { openConflictSession(sessionId: $0, taskId: hierarchy.rootTaskId) }, localize: L10n) { status in
+                hierarchyAction(L10nFormat("合入 %@", target), tree, "promote_parent", hierarchy.actions.promoteToMain, receipt: status?.receiptId)
+            }
+            .id("\(hierarchy.rootTaskId):\(hierarchy.hierarchyRevision):\(hierarchy.bindingRevision)")
+        }
+    }
+
+    private func hierarchyAction(_ title: String, _ tree: ManagedWorktree, _ action: String,
+                                 _ capability: TaskHierarchyAction, receipt: String? = nil) -> some View {
+        Button(title) {
+            showingPlan = true
+            Task { await client.prepareHierarchyOperation(tree, action: action, receiptID: receipt) }
+        }
+        .disabled(!capability.available || client.isPreparingPlan || client.isMutating)
+        .help(capability.reason ?? title)
+    }
+
     private func worktreeActions(_ project: ManagedGitProject) -> some View {
         let eligible = ManagedWorktreeDeletionPolicy.eligibleWorktrees(from: project.worktrees)
         let stale = project.worktrees.filter { $0.isStaleRegistration && ManagedWorktreeDeletionPolicy.blocker(for: $0) == nil }
         return VStack(alignment: .leading, spacing: 8) {
-            if let tree=client.selectedWorktree, let hierarchy=tree.hierarchy {
-                ConversationHierarchyActions(hierarchy:hierarchy,api:{
-                    ClientTaskHierarchyAPI(transport:try BackendTransport(endpoint:BackendEndpoint(CorptieAppEnvironment.backendBaseURL)),surface:.local)
-                },prepare:{action,receipt in
-                    showingPlan=true
-                    await client.prepareHierarchyOperation(tree,action:action,receiptID:receipt)
-                },openParent:{ sessionID in openConflictSession(sessionId: sessionID, taskId: hierarchy.rootTaskId) },localize:L10n)
-            }
             HStack(spacing: 8) {
                 Button {
                     integrationSources = nil

@@ -13,7 +13,8 @@ import { createDetailBusinessActionService } from "../src/application/detailBusi
 import { routeBackendHttpRequest } from "../src/application/backendHttpRouter.mjs";
 import { validateDetailV2 } from "../src/application/detailSyncV2.mjs";
 import { createDetailBusinessReadPorts } from "../src/application/detailBusinessReadPorts.mjs";
-import { SessionContextReferenceService } from "../src/application/sessionContextReferenceService.mjs";
+import { AsyncSessionContextReferenceService } from "../src/application/asyncSessionContextReferenceService.mjs";
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import { DETAIL_COMPONENTS_CATALOG, DETAIL_COMPONENT_CAPABILITIES } from "../src/application/detailV2Catalog.mjs";
 
 async function fixture(t, { rich = false, writes = false } = {}) {
@@ -23,10 +24,10 @@ async function fixture(t, { rich = false, writes = false } = {}) {
   store.createAgent({ id: "agent:test", name: "Test" });
   store.createWork({ id: "work:test", name: "Test", contributorAgentIds: ["agent:test"] });
   store.createSession({ id: "session", workId: "work:test", title: "Test" });
-  const references = new SessionContextReferenceService({ store });
+  const references = new AsyncSessionContextReferenceService({ store: workWorkspaceTestStore(store) });
   const schedules = { list: () => [] };
-  const inspector = new ClientInspectorAPI({ store, references, schedules, resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }) });
-  const api = new ClientSessionAPI({ store, inspector }), documents = detailServiceFor(store, { richReadEnabled: rich, richWritesEnabled: writes });
+  const inspector = new ClientInspectorAPI({ store, databaseStore: workWorkspaceTestStore(store), references, schedules, resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }) });
+  const api = new ClientSessionAPI({ store: workWorkspaceTestStore(store), inspector }), documents = detailServiceFor(store, { richReadEnabled: rich, richWritesEnabled: writes });
   if (rich) documents.configureBusinessPorts(createDetailBusinessReadPorts({ store, references, schedules,
     artifacts: { list: () => [], listForTask: () => [] }, providerRegistry: { descriptors: () => [], supports: () => false },
     observability: { latestSummary: () => null }, readWorktree: async () => ({ attached: false }) }));

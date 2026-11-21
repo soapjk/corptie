@@ -13,9 +13,9 @@ function fixture() {
   return { publisher, frames, statuses };
 }
 
-test("prompt starts a live turn once and suppresses its duplicate durable user message", () => {
+test("prompt starts a live turn once and suppresses its duplicate durable user message", async () => {
   const f = fixture();
-  f.publisher.publishDshPromptStart("one", "Hello");
+  await f.publisher.publishDshPromptStart("one", "Hello");
   assert.deepEqual(f.frames.map((frame) => frame.event.type), ["turn/start", "user/message", "step/start"]);
   assert.deepEqual(f.frames.map((frame) => frame.event.seq), [11, 12, 13]);
   assert.equal(f.publisher.activeTurnCount, 1);
@@ -24,9 +24,9 @@ test("prompt starts a live turn once and suppresses its duplicate durable user m
   assert.equal(f.statuses[0].running, true);
 });
 
-test("assistant completion closes the live step and advances the next prompt sequence", () => {
+test("assistant completion closes the live step and advances the next prompt sequence", async () => {
   const f = fixture();
-  f.publisher.publishDshPromptStart("one", "Hello");
+  await f.publisher.publishDshPromptStart("one", "Hello");
   f.publisher.publishSessionEvent({
     sessionId: "one", type: "assistant/message", sequence: 12,
     payload: { text: "Done" }, createdAt: "2026-01-01T00:00:00Z"
@@ -34,14 +34,14 @@ test("assistant completion closes the live step and advances the next prompt seq
   assert.deepEqual(f.frames.slice(3).map((frame) => frame.event.type), ["assistant/message", "step/end", "turn/end"]);
   assert.deepEqual(f.frames.slice(3).map((frame) => frame.event.seq), [14, 15, 16]);
   assert.equal(f.publisher.activeTurnCount, 0);
-  f.publisher.publishDshPromptStart("one", "Next");
+  await f.publisher.publishDshPromptStart("one", "Next");
   assert.equal(f.frames[6].event.seq, 17);
 });
 
-test("prompt failure terminates only the matching session and is idempotent", () => {
+test("prompt failure terminates only the matching session and is idempotent", async () => {
   const f = fixture();
-  f.publisher.publishDshPromptStart("one", "First");
-  f.publisher.publishDshPromptStart("two", "Second");
+  await f.publisher.publishDshPromptStart("one", "First");
+  await f.publisher.publishDshPromptStart("two", "Second");
   f.publisher.publishDshPromptFailure("one", "unavailable");
   assert.equal(f.publisher.activeTurnCount, 1);
   assert.deepEqual(f.frames.at(-1).event.data.reason, { kind: "error", message: "unavailable" });
@@ -51,7 +51,7 @@ test("prompt failure terminates only the matching session and is idempotent", ()
   assert.equal(f.frames.length, length);
 });
 
-test("non-live messages retain their durable sequence and work lifecycle controls host status", () => {
+test("non-live messages retain their durable sequence and work lifecycle controls host status", async () => {
   const f = fixture();
   f.publisher.publishSessionEvent({ sessionId: "one", type: "assistant/message", sequence: 42, payload: { text: "Hello" } });
   assert.equal(f.frames[0].event.seq, 42);

@@ -4,17 +4,23 @@ const NOT_READY = "not_ready";
 export function withSessionReadiness(session, context = {}) {
   if (!session || typeof session !== "object") return session;
   let readiness = resolveSessionReadiness(session, context);
-  const recovering = readiness.reason?.code === "BINDING_RECOVERING";
-  // Product readiness admits durable messages, not Provider execution. The
-  // recovery transition continues to block the dispatch queue independently.
-  if (recovering) readiness = { state: READY, reason: null };
-
   const send = session.actions?.send ?? null;
+  const binding = context.logicalSession?.activeBinding;
+  // Readiness describes durable admission. Retryable execution barriers remain
+  // on the dispatch queue, while the existing live route can accept messages.
+  const canQueue = readiness.reason?.retryable === true && binding
+    && (!binding.state || binding.state === "active")
+    && (send?.available !== false || send.retryable === true)
+    && !session.deletedAt && !context.logicalSession.archived && !context.logicalSession.deletedAt;
+  const wait = canQueue ? readiness.reason : null;
+  if (canQueue) readiness = { state: READY, reason: null };
+  const admissionAction = wait && send?.available === false
+    ? { ...send, available: true, reason: null, retryable: false } : send;
   const actions = session.actions
     ? {
         ...session.actions,
         send: readiness.state === READY
-          ? send
+          ? admissionAction
           : {
               available: false,
               reason: readiness.reason.code,
@@ -24,7 +30,8 @@ export function withSessionReadiness(session, context = {}) {
     : session.actions;
   return {
     ...session,
-    ...(recovering ? { activityStatus: "正在根据历史上下文恢复会话；新消息将保存并等待恢复完成。" } : {}),
+    ...(wait && !session.activityStatus ? { activityStatus: wait.code === "BINDING_RECOVERING"
+      ? "正在根据历史上下文恢复会话；新消息将保存并等待恢复完成。" : wait.message } : {}),
     readiness: readiness.state,
     notReadyReason: readiness.reason,
     canSend: readiness.state === READY,
@@ -37,11 +44,15 @@ export function withSessionReadiness(session, context = {}) {
 }
 
 export function resolveSessionReadiness(session, context = {}) {
-  if (session.archived === true) {
+  if (session.deletedAt || context.logicalSession?.deletedAt) return notReady("SESSION_DELETED", "This Session has been deleted.", false);
+  if (session.archived === true || context.logicalSession?.archived === true) {
     return notReady("SESSION_ARCHIVED", "This Session is archived and cannot accept messages.", false);
   }
   if (context.readOnly === true) {
     return notReady("SESSION_READ_ONLY", "This Session is read-only.", false);
+  }
+  if (context.logicalSession?.activeBinding?.state && context.logicalSession.activeBinding.state !== "active") {
+    return notReady("SESSION_BINDING_INACTIVE", "The Session has no active Provider binding.", true);
   }
   const transitionState = context.logicalSession?.transitionState
     ?? context.logicalSession?.transition_state

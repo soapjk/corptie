@@ -7,9 +7,9 @@ test("workspace route notification uses the committed logical workspace projecti
   const logical = { logicalSessionId: "logical", legacySessionId: "session" };
   const session = { id: "session" };
   const receiver = createClaudeNotificationReceiver({
+    handleCommittedProviderTerminalLifecycle: () => {},
     store: {
-      getLogicalSession: () => logical,
-      getSession: () => session
+      readProviderWorkspaceContext: async () => ({ logicalRoute: logical, session })
     },
     sessionWithLogicalWorkspace: (value, route) => ({ ...value, route: route.logicalSessionId }),
     emitEvent: (...args) => calls.push(args)
@@ -24,7 +24,8 @@ test("workspace route notification uses the committed logical workspace projecti
 
 test("unknown workspace session does not publish a fabricated route", async () => {
   const receiver = createClaudeNotificationReceiver({
-    store: { getLogicalSession: () => null },
+    handleCommittedProviderTerminalLifecycle: () => {},
+    store: { readProviderWorkspaceContext: async () => ({ logicalRoute: null, session: null }) },
     emitEvent: () => assert.fail("must not emit without a session")
   });
   await receiver.commitManagedClaudeWorkspaceRoute({ logicalSessionId: "missing" });
@@ -33,14 +34,11 @@ test("unknown workspace session does not publish a fabricated route", async () =
 test("non-applied terminal events do not complete queued work or resume transitions", async () => {
   const diagnostics = [];
   const receiver = createClaudeNotificationReceiver({
+    handleCommittedProviderTerminalLifecycle: () => {},
     store: {
-      getLogicalSessionByProviderSessionId: () => ({ legacySessionId: "session", logicalSessionId: "logical" }),
-      getAgentSessionBindingByProviderSession: () => ({
-        providerId: "claude-sdk", providerSessionId: "native",
-        bindingId: "binding", logicalSessionId: "logical", routingVersion: 1
-      }),
-      getSession: () => ({ status: "running" }),
-      getRunningAgentTaskForSession: () => assert.fail("quarantined event cannot settle work")
+      readProviderIngressContext: async () => ({ logicalRoute: { legacySessionId: "session", logicalSessionId: "logical" },
+        binding: { providerId: "claude-sdk", providerSessionId: "native", bindingId: "binding", logicalSessionId: "logical", routingVersion: 1 },
+        session: { id: "session", status: "running" } })
     },
     providerEventIngestion: { ingest: () => ({ status: "quarantined" }) },
     sessionStateDiagnostics: { record: (...args) => diagnostics.push(args) },
@@ -49,5 +47,5 @@ test("non-applied terminal events do not complete queued work or resume transiti
   await receiver.handleClaudeTurnSettledSafely({
     providerSessionId: "native", turnId: "turn", status: "completed"
   });
-  assert.deepEqual(diagnostics.map((entry) => entry[1]), ["providerReceived", "persisted"]);
+  assert.deepEqual(diagnostics.map((entry) => entry[1]), ["providerReceived", "providerEventQuarantined"]);
 });

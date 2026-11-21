@@ -1,3 +1,4 @@
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "../application/workWorkspaceOutcome.mjs";
 import { randomUUID } from "node:crypto";
 import {
   permissionSnapshotFromAppServerResponse,
@@ -25,12 +26,38 @@ export class ForkingWorkspaceTransitionManager {
     this.onRouteCommitted = options.onRouteCommitted ?? null;
   }
 
+  async #advanceTransition(transitionId,patch){
+    const expected=await this.store.getWorkspaceTransition(transitionId);
+    return (await this.store.advanceWorkspaceTransition(expected,patch));
+  }
+  async #pathEffect(scope,phase,perform){
+    const claim=await this.store.claimWorkspacePathEffect(scope,phase);
+    if(claim.completed)return claim.result;
+    let result;
+    try{result=await perform();}catch(error){if(isWorkspaceOutcomeUnknown(error))throw error;await this.store.settleWorkspaceProviderEffect(claim,{outcome:'rejected',error:{code:error.code,message:error.message}});throw error;}
+    try{await this.store.settleWorkspaceProviderEffect(claim,{outcome:'completed',result});}catch(error){throw workspaceOutcomeUnknown('Provider changed the workspace path but its receipt is unconfirmed.',error);}
+    return result;
+  }
+  async #providerEffect(transition,phase,perform) {
+    const claim=await this.store.claimWorkspaceProviderEffect(transition.transitionId,phase);
+    if(claim.completed)return claim.result;
+    let result;
+    try { result=await perform(); }
+    catch(error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
+      await this.store.settleWorkspaceProviderEffect(claim,{outcome:'rejected',error:{code:error.code,message:error.message}});
+      throw error;
+    }
+    try {await this.store.settleWorkspaceProviderEffect(claim,{outcome:'completed',result});}
+    catch(error){throw workspaceOutcomeUnknown('Provider completed but its transition receipt is not confirmed.',error);}
+    return result;
+  }
   async switchWorkspace(input) {
-    const logical = this.store.getLogicalSession(input.logicalSessionId);
+    const logical = (await this.store.getLogicalSession(input.logicalSessionId));
     if (!logical?.activeBinding) {
       throw new Error(`Logical session ${input.logicalSessionId} has no active route.`);
     }
-    const target = this.requireAvailableTarget(input.targetWorktreeId);
+    const target = (await this.requireAvailableTarget(input.targetWorktreeId));
     let strategy = logical.repositoryId && target.repositoryId !== logical.repositoryId
       ? "handoff"
       : "fork";
@@ -41,7 +68,7 @@ export class ForkingWorkspaceTransitionManager {
     if (!activeTurnId && !lastCompletedTurnId) {
       throw new Error("A completed source turn is required before forking a workspace.");
     }
-    const transition = this.store.beginWorkspaceTransition({
+    const transition = (await this.store.beginWorkspaceTransition({
       transitionId,
       logicalSessionId: input.logicalSessionId,
       targetWorktreeId: target.worktreeId,
@@ -54,7 +81,7 @@ export class ForkingWorkspaceTransitionManager {
         : null,
       strategy,
       phase: activeTurnId ? "waitingForTurn" : "preflighting"
-    });
+    }));
     if (activeTurnId) {
       return {
         status: "waitingForTurn",
@@ -62,11 +89,11 @@ export class ForkingWorkspaceTransitionManager {
         activeTurnId
       };
     }
-    return this.continueWorkspaceTransition(transition.transitionId, input);
+    return (await this.continueWorkspaceTransition(transition.transitionId, input));
   }
 
   async restartSession(input) {
-    const logical = this.store.getLogicalSession(input.logicalSessionId);
+    const logical = (await this.store.getLogicalSession(input.logicalSessionId));
     if (!logical?.activeBinding) {
       throw new Error(`Logical session ${input.logicalSessionId} has no active route.`);
     }
@@ -77,7 +104,7 @@ export class ForkingWorkspaceTransitionManager {
     if (!activeTurnId && !lastCompletedTurnId) {
       throw new Error("A completed source turn is required before restarting a session.");
     }
-    const transition = this.store.beginWorkspaceTransition({
+    const transition = (await this.store.beginWorkspaceTransition({
       transitionId,
       logicalSessionId: input.logicalSessionId,
       targetWorktreeId: logical.activeWorkspaceId,
@@ -90,11 +117,11 @@ export class ForkingWorkspaceTransitionManager {
         : null,
       strategy: "fork",
       phase: activeTurnId ? "waitingForTurn" : "preflighting"
-    });
+    }));
     if (activeTurnId) {
       return { status: "waitingForTurn", transition, activeTurnId };
     }
-    return this.continueWorkspaceTransition(transition.transitionId, input);
+    return (await this.continueWorkspaceTransition(transition.transitionId, input));
   }
 
   async continueWorkspaceTransition(transitionId, input = {}) {
@@ -102,19 +129,19 @@ export class ForkingWorkspaceTransitionManager {
     let instructionValidation = null;
     let handoffTurnId = null;
     let toolConfirmation = null;
-    const transition = this.store.getWorkspaceTransition(transitionId);
+    const transition = (await this.store.getWorkspaceTransition(transitionId));
     if (!transition) throw new Error(`Workspace transition ${transitionId} was not found.`);
     if (transition.phase === "committed") {
       return {
         status: "committed",
         transition,
-        logicalSession: this.store.getLogicalSession(transition.logicalSessionId)
+        logicalSession: (await this.store.getLogicalSession(transition.logicalSessionId))
       };
     }
     if (transition.phase === "failed") {
       throw new Error(`Workspace transition ${transitionId} has already failed.`);
     }
-    const logical = this.store.getLogicalSession(transition.logicalSessionId);
+    const logical = (await this.store.getLogicalSession(transition.logicalSessionId));
     if (!logical?.activeBinding
       || logical.activeThreadId !== transition.sourceThreadId
       || logical.routingVersion !== transition.sourceRoutingVersion) {
@@ -124,14 +151,14 @@ export class ForkingWorkspaceTransitionManager {
     if (!lastCompletedTurnId) {
       throw new Error("The active turn must complete before the workspace transition can continue.");
     }
-    const target = this.resolveTransitionTarget(transition);
+    const target = (await this.resolveTransitionTarget(transition));
     const targetCwd = target.canonicalPath || target.path;
     const newBindingId = `binding:${randomUUID()}`;
     try {
-      this.store.updateWorkspaceTransition(transitionId, {
+      (await this.#advanceTransition(transitionId, {
         phase: "preflighting",
         lastCompletedTurnId
-      });
+      }));
       const requiredTargetSources = await this.requiredInstructionSources({
         cwd: targetCwd,
         repositoryId: target.repositoryId,
@@ -164,7 +191,7 @@ export class ForkingWorkspaceTransitionManager {
         threadSource: "user",
         excludeTurns: false
       };
-      this.store.updateWorkspaceTransition(transitionId, { phase: "forking" });
+      (await this.#advanceTransition(transitionId, { phase: "forking" }));
       let strategy = transition.strategy;
       if (strategy === "fork") {
         try {
@@ -173,35 +200,36 @@ export class ForkingWorkspaceTransitionManager {
             threadOptions,
             "PROVIDER_TOOL_SCHEMA_FORK_UNSUPPORTED"
           );
-          candidateResponse = await this.providerPort.forkThread(transition.sourceThreadId, {
+          candidateResponse = await this.#providerEffect(transition,"fork",()=>this.providerPort.forkThread(transition.sourceThreadId, {
             ...threadOptions,
             lastTurnId: lastCompletedTurnId,
             // Corptie owns continuation delivery above the Provider boundary.
             // Native Provider goal continuation would race that durable delivery.
             deferGoalContinuation: true
-          });
+          }));
         } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
           if (!isForkUnsupported(error) || input.allowHandoffFallback === false) throw error;
           strategy = "handoff";
-          this.store.updateWorkspaceTransition(transitionId, {
+          (await this.#advanceTransition(transitionId, {
             phase: "forking",
             strategy
-          });
+          }));
         }
       }
       if (strategy === "handoff") {
-        candidateResponse = await this.providerPort.startThread(threadOptions);
+        candidateResponse = await this.#providerEffect(transition,"start",()=>this.providerPort.startThread(threadOptions));
       }
       const newThreadId = candidateResponse?.thread?.id;
       if (!newThreadId) {
         throw new Error(`Codex ${strategy === "handoff" ? "thread/start" : "thread/fork"} returned no thread id.`);
       }
       toolConfirmation = await this.confirmCandidateToolSchema(newThreadId, threadOptions);
-      this.store.updateWorkspaceTransition(transitionId, {
+      (await this.#advanceTransition(transitionId, {
         phase: "validatingInstructions",
         newThreadId,
         toolConfirmation
-      });
+      }));
       if (candidateResponse.cwd !== targetCwd && candidateResponse.thread?.cwd !== targetCwd) {
         throw new Error(`The ${strategy === "handoff" ? "new" : "forked"} Codex thread did not bind to the target workspace.`);
       }
@@ -216,13 +244,13 @@ export class ForkingWorkspaceTransitionManager {
         throw new Error(`The ${strategy === "handoff" ? "new" : "forked"} Codex thread loaded invalid workspace instruction sources.`);
       }
       if (input.sandboxPolicy) {
-        await this.providerPort.updateThreadSettings(newThreadId, {
+        await this.#providerEffect(transition,"settings",()=>this.providerPort.updateThreadSettings(newThreadId, {
           cwd: targetCwd,
           approvalPolicy: input.approvalPolicy
             ?? candidateResponse.approvalPolicy
             ?? permission.approvalPolicy,
           sandboxPolicy: input.sandboxPolicy
-        });
+        }));
       }
       if (strategy === "handoff") {
         const sourceItems = await this.sourceTimelineItems({
@@ -241,7 +269,7 @@ export class ForkingWorkspaceTransitionManager {
           targetWorktreeId: target.worktreeId,
           targetHeadOid: target.headOid
         });
-        const started = await this.providerPort.startTurn(newThreadId, handoff, {
+        const started = await this.#providerEffect(transition,"handoff-turn",()=>this.providerPort.startTurn(newThreadId, handoff, {
           cwd: targetCwd,
           approvalPolicy: input.approvalPolicy
             ?? candidateResponse.approvalPolicy
@@ -251,22 +279,22 @@ export class ForkingWorkspaceTransitionManager {
             ?? "workspace-write",
           permissions: input.permissions,
           idempotencyKey: `workspace-handoff:${transitionId}`
-        });
+        }));
         handoffTurnId = started?.turn?.id ?? null;
         if (!handoffTurnId) {
           throw new Error("Codex turn/start returned no handoff turn id.");
         }
-        this.store.updateWorkspaceTransition(transitionId, {
+        (await this.#advanceTransition(transitionId, {
           phase: "validatingInstructions",
           newThreadId,
           handoffTurnId,
           toolConfirmation
-        });
+        }));
       }
-      this.store.updateWorkspaceTransition(transitionId, {
+      (await this.#advanceTransition(transitionId, {
         phase: "committingRoute",
         newThreadId
-      });
+      }));
       const permissionSnapshot = permissionSnapshotFromAppServerResponse(candidateResponse);
       if (input.sandboxPolicy) permissionSnapshot.sandboxPolicy = input.sandboxPolicy;
       const toolMaterialization = await this.prepareBindingToolMaterialization({
@@ -282,7 +310,7 @@ export class ForkingWorkspaceTransitionManager {
         strategy,
         recovered: false
       });
-      const switched = this.store.commitWorkspaceTransition(transitionId, {
+      const switched = (await this.store.commitWorkspaceTransition(transitionId, {
         bindingId: newBindingId,
         providerThreadId: newThreadId,
         providerId: candidateResponse.providerId,
@@ -292,7 +320,7 @@ export class ForkingWorkspaceTransitionManager {
         instructionSources: instructionValidation.instructionSources,
         permissionSnapshot,
         toolMaterialization
-      });
+      }));
       const sourceThreadDeletion = await this.deleteSupersededThread(transition.sourceThreadId);
       const event = {
         logicalSessionId: switched.logicalSessionId,
@@ -318,14 +346,15 @@ export class ForkingWorkspaceTransitionManager {
       await this.onRouteCommitted?.(event);
       return {
         status: "committed",
-        transition: this.store.getWorkspaceTransition(transitionId),
+        transition: (await this.store.getWorkspaceTransition(transitionId)),
         logicalSession: switched,
         event
       };
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       const newThreadId = candidateResponse?.thread?.id;
       if (newThreadId) {
-        this.store.recordProviderThreadBinding({
+        (await this.store.recordProviderThreadBinding({
           providerThreadId: newThreadId,
           logicalSessionId: transition.logicalSessionId,
           worktreeId: transition.targetWorktreeId,
@@ -338,9 +367,9 @@ export class ForkingWorkspaceTransitionManager {
           providerSessionId: candidateResponse.providerSessionId,
           routingVersion: transition.sourceRoutingVersion + 1,
           state: instructionValidation && !instructionValidation.valid ? "invalid" : "orphaned"
-        });
+        }));
       }
-      this.store.updateWorkspaceTransition(transitionId, {
+      (await this.#advanceTransition(transitionId, {
         phase: "failed",
         newThreadId,
         toolConfirmation,
@@ -348,56 +377,60 @@ export class ForkingWorkspaceTransitionManager {
           message: error.message,
           instructionValidation
         }
-      });
+      }));
       throw error;
     }
   }
 
   async recoverWorkspaceTransition(transitionId, input = {}) {
-    const transition = this.store.getWorkspaceTransition(transitionId);
+    const transition = (await this.store.getWorkspaceTransition(transitionId));
     if (!transition) throw new Error(`Workspace transition ${transitionId} was not found.`);
     if (transition.phase === "committed") {
       return {
         status: "committed",
         transition,
-        logicalSession: this.store.getLogicalSession(transition.logicalSessionId)
+        logicalSession: (await this.store.getLogicalSession(transition.logicalSessionId))
       };
     }
     if (transition.phase === "failed") {
       return { status: "failed", transition };
     }
+    const effects=await this.store.readWorkspaceProviderEffects(transitionId);
+    if(effects.some(effect=>['executing','unknown'].includes(effect.outcome))
+      ||transition.phase==='forking'&&!transition.newThreadId&&effects.some(effect=>effect.outcome==='completed'))
+      throw workspaceOutcomeUnknown('A Provider transition was attempted before restart; reconcile its recorded result before continuing.');
     if (["waitingForTurn", "preflighting"].includes(transition.phase)) {
-      const logical = this.store.getLogicalSession(transition.logicalSessionId);
+      const logical = (await this.store.getLogicalSession(transition.logicalSessionId));
       const sessionId = logical?.legacySessionId;
-      const unsettled = sessionId ? this.store.listUnsettledSessionTurns(sessionId) : [];
+      const unsettled = sessionId ? (await this.store.listUnsettledSessionTurns(sessionId)) : [];
       if (unsettled.length > 0) {
         return { status: "waitingForTurn", transition };
       }
       const lastCompletedTurnId = (sessionId
-        ? this.store.latestCompletedSessionTurn(sessionId, logical?.activeBinding?.bindingId)?.turn_id
+        ? (await this.store.latestCompletedSessionTurn(sessionId, logical?.activeBinding?.bindingId))?.turn_id
         : null) ?? transition.lastCompletedTurnId;
-      return this.continueWorkspaceTransition(transitionId, {
+      return (await this.continueWorkspaceTransition(transitionId, {
         ...input,
         lastCompletedTurnId
-      });
+      }));
     }
     if (transition.phase === "forking" && !transition.newThreadId) {
-      this.store.updateWorkspaceTransition(transitionId, {
+      (await this.#advanceTransition(transitionId, {
         phase: "failed",
         error: {
           message: "Recovery could not uniquely identify the forked thread; the original route remains active."
         }
-      });
+      }));
       return {
         status: "failed",
-        transition: this.store.getWorkspaceTransition(transitionId)
+        transition: (await this.store.getWorkspaceTransition(transitionId))
       };
     }
     if (!transition.newThreadId) {
       throw new Error(`Workspace transition ${transitionId} has no recoverable forked thread.`);
     }
-    const logical = this.store.getLogicalSession(transition.logicalSessionId);
-    const target = this.resolveTransitionTarget(transition);
+    const logical = (await this.store.getLogicalSession(transition.logicalSessionId));
+    const target = (await this.resolveTransitionTarget(transition));
     const targetCwd = target.canonicalPath || target.path;
     const newBindingId = `binding:${randomUUID()}`;
     let response = null;
@@ -421,7 +454,7 @@ export class ForkingWorkspaceTransitionManager {
         developerInstructions: input.developerInstructions
       };
       requireExactDynamicToolConfirmation(transition.newThreadId, threadOptions);
-      response = await this.providerPort.resumeThread(transition.newThreadId, threadOptions);
+      response = await this.#providerEffect(transition,"resume",()=>this.providerPort.resumeThread(transition.newThreadId, threadOptions));
       toolConfirmation = await this.confirmCandidateToolSchema(transition.newThreadId, threadOptions);
       if (response.cwd !== targetCwd && response.thread?.cwd !== targetCwd) {
         throw new Error("The recovered Codex thread is not bound to the target workspace.");
@@ -460,31 +493,31 @@ export class ForkingWorkspaceTransitionManager {
             targetHeadOid: target.headOid
           });
           const permission = logical.activeBinding.permissionSnapshot ?? {};
-          const started = await this.providerPort.startTurn(transition.newThreadId, handoff, {
+          const started = await this.#providerEffect(transition,"handoff-turn",()=>this.providerPort.startTurn(transition.newThreadId, handoff, {
             cwd: targetCwd,
             approvalPolicy: response.approvalPolicy
               ?? permission.approvalPolicy
               ?? "on-request",
             sandbox: coarseSandboxMode(permission.sandboxPolicy) ?? "workspace-write",
             idempotencyKey: `workspace-handoff:${transitionId}`
-          });
+          }));
           handoffTurnId = started?.turn?.id ?? null;
           if (!handoffTurnId) {
             throw new Error("Codex turn/start returned no recovered handoff turn id.");
           }
-          this.store.updateWorkspaceTransition(transitionId, {
+          (await this.#advanceTransition(transitionId, {
             phase: "validatingInstructions",
             newThreadId: transition.newThreadId,
             handoffTurnId,
             toolConfirmation
-          });
+          }));
         }
       }
-      this.store.updateWorkspaceTransition(transitionId, {
+      (await this.#advanceTransition(transitionId, {
         phase: "committingRoute",
         newThreadId: transition.newThreadId,
         toolConfirmation
-      });
+      }));
       const toolMaterialization = await this.prepareBindingToolMaterialization({
         bindingId: newBindingId,
         logical,
@@ -498,7 +531,7 @@ export class ForkingWorkspaceTransitionManager {
         strategy: transition.strategy,
         recovered: true
       });
-      const switched = this.store.commitWorkspaceTransition(transitionId, {
+      const switched = (await this.store.commitWorkspaceTransition(transitionId, {
         bindingId: newBindingId,
         providerThreadId: transition.newThreadId,
         providerId: response.providerId,
@@ -508,7 +541,7 @@ export class ForkingWorkspaceTransitionManager {
         instructionSources: validation.instructionSources,
         permissionSnapshot: permissionSnapshotFromAppServerResponse(response),
         toolMaterialization
-      });
+      }));
       const sourceThreadDeletion = await this.deleteSupersededThread(transition.sourceThreadId);
       const event = {
         logicalSessionId: switched.logicalSessionId,
@@ -535,12 +568,13 @@ export class ForkingWorkspaceTransitionManager {
       await this.onRouteCommitted?.(event);
       return {
         status: "committed",
-        transition: this.store.getWorkspaceTransition(transitionId),
+        transition: (await this.store.getWorkspaceTransition(transitionId)),
         logicalSession: switched,
         event
       };
     } catch (error) {
-      this.store.recordProviderThreadBinding({
+      if(isWorkspaceOutcomeUnknown(error))throw error;
+      (await this.store.recordProviderThreadBinding({
         providerThreadId: transition.newThreadId,
         logicalSessionId: transition.logicalSessionId,
         worktreeId: transition.targetWorktreeId,
@@ -551,13 +585,13 @@ export class ForkingWorkspaceTransitionManager {
         permissionSnapshot: permissionSnapshotFromAppServerResponse(response ?? {}),
         routingVersion: transition.sourceRoutingVersion + 1,
         state: validation && !validation.valid ? "invalid" : "orphaned"
-      });
-      this.store.updateWorkspaceTransition(transitionId, {
+      }));
+      (await this.#advanceTransition(transitionId, {
         phase: "failed",
         newThreadId: transition.newThreadId,
         toolConfirmation: toolConfirmation ?? transition.toolConfirmation,
         error: { message: error.message, instructionValidation: validation }
-      });
+      }));
       throw error;
     }
   }
@@ -573,17 +607,18 @@ export class ForkingWorkspaceTransitionManager {
       await this.providerPort.deleteThread(threadId);
       return { deleted: true, error: null };
     } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
       console.warn(`[workspace-transition] committed route but could not delete superseded thread=${threadId} error=${error.message}`);
       return { deleted: false, error: error.message };
     }
   }
 
   async reconcileActiveWorkspacePath(logicalSessionId, input = {}) {
-    const logical = this.store.getLogicalSession(logicalSessionId);
+    const logical = (await this.store.getLogicalSession(logicalSessionId));
     if (!logical?.activeBinding || !logical.activeWorkspaceId) {
       throw new Error(`Logical session ${logicalSessionId} has no active Git workspace route.`);
     }
-    const target = this.requireAvailableTarget(logical.activeWorkspaceId);
+    const target = (await this.requireAvailableTarget(logical.activeWorkspaceId));
     const targetCwd = target.canonicalPath || target.path;
     const sourceCwd = logical.activeBinding.boundCwd;
     if (targetCwd === sourceCwd) {
@@ -613,13 +648,14 @@ export class ForkingWorkspaceTransitionManager {
       developerInstructions: input.developerInstructions
     };
     requireExactDynamicToolConfirmation(logical.activeThreadId, threadOptions);
-    await this.providerPort.updateThreadSettings(logical.activeThreadId, {
+    const effectScope={logicalSessionId,routingVersion:logical.routingVersion,bindingId:logical.activeBinding.bindingId,worktreeId:logical.activeWorkspaceId,targetCwd};
+    await this.#pathEffect(effectScope,'settings',()=>this.providerPort.updateThreadSettings(logical.activeThreadId, {
       cwd: targetCwd,
       approvalPolicy: input.approvalPolicy ?? permission.approvalPolicy,
       sandboxPolicy,
       permissions: input.permissions
-    });
-    const response = await this.providerPort.resumeThread(logical.activeThreadId, threadOptions);
+    }));
+    const response = await this.#pathEffect(effectScope,'resume',()=>this.providerPort.resumeThread(logical.activeThreadId, threadOptions));
     const toolConfirmation = await this.confirmCandidateToolSchema(logical.activeThreadId, threadOptions);
     if (response.cwd !== targetCwd && response.thread?.cwd !== targetCwd) {
       throw new Error("The updated Codex thread did not bind to the moved workspace path.");
@@ -638,7 +674,7 @@ export class ForkingWorkspaceTransitionManager {
       throw new Error("The updated Codex thread loaded invalid workspace instruction sources.");
     }
     const responsePermission = permissionSnapshotFromAppServerResponse(response);
-    const switched = this.store.rebindActiveWorkspacePath({
+    const switched = (await this.store.rebindActiveWorkspacePath({
       logicalSessionId,
       providerThreadId: logical.activeThreadId,
       worktreeId: logical.activeWorkspaceId,
@@ -652,7 +688,7 @@ export class ForkingWorkspaceTransitionManager {
         runtimeWorkspaceRoots: [targetCwd],
         sandboxPolicy
       }
-    });
+    }));
     const event = {
       logicalSessionId: switched.logicalSessionId,
       providerThreadId: switched.activeThreadId,
@@ -733,17 +769,17 @@ export class ForkingWorkspaceTransitionManager {
     });
   }
 
-  requireAvailableTarget(worktreeId) {
-    const target = this.store.getGitWorktree(worktreeId);
+  async requireAvailableTarget(worktreeId) {
+    const target = (await this.store.getGitWorktree(worktreeId));
     if (!target || target.availability !== "available") {
       throw new Error(`Target worktree ${worktreeId} is not available.`);
     }
     return target;
   }
 
-  resolveTransitionTarget(transition) {
+  async resolveTransitionTarget(transition) {
     if (transition.targetWorktreeId) {
-      return this.requireAvailableTarget(transition.targetWorktreeId);
+      return (await this.requireAvailableTarget(transition.targetWorktreeId));
     }
     if (!transition.targetCwd) {
       throw new Error(`Workspace transition ${transition.transitionId} has no target cwd.`);

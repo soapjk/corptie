@@ -1,5 +1,6 @@
 import { mapCodexProviderNotification } from "../application/providerEventEnvelope.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
+import { OrderedProviderIngress } from "../application/orderedProviderIngress.mjs";
 
 // Codex transport notifications enter the shared durable Provider event pipeline.
 // Product terminal lifecycle handling remains an injected provider-neutral port.
@@ -8,22 +9,33 @@ export function createCodexNotificationReceiver({
   chatResourceService, agentProviderRegistry, providerEventIngestion, now,
   scheduleCodexChoiceParseForText, handleCommittedProviderTerminalLifecycle
 }) {
+  const ingress = new OrderedProviderIngress();
   function handleCodexAppServerNotificationSafely(message) {
+    const key = message?.params?.threadId ?? "unbound";
+    // Native runtime caches may advance to the next Turn while the database
+    // is awaited. Capture the event's items before the first async boundary.
+    let liveItems;
+    try { liveItems = key === "unbound" ? [] : codexRuntime.liveItemsForThread(key); }
+    catch (error) { return reportFailure(message, error); }
+    return ingress.run(key, { message, liveItems }, handleNotification).catch(error => reportFailure(message, error));
+  }
+
+  async function handleNotification({ message, liveItems }) {
     const method = message?.method ?? "unknown";
     const threadId = message?.params?.threadId ?? null;
-    const logical = threadId ? store.getLogicalSessionByProviderThreadId(threadId) : null;
+    if (!threadId) return;
+    const context = await store.readProviderIngressContext("codex-app-server", threadId);
+    const logical = context.logicalRoute;
     const sessionId = logical?.legacySessionId ?? (threadId ? `codex:${threadId}` : null);
     if (method === "turn/completed" && threadId && sessionId) {
-      const pendingImages = codexRuntime.liveItemsForThread(threadId).filter((item) =>
+      const pendingImages = liveItems.filter((item) =>
         item?.type === "imageView"
         && typeof item.text === "string"
         && item.text.trim()
         && (!Array.isArray(item.images) || item.images.length === 0)
       );
       if (pendingImages.length > 0) {
-        void materializeCodexTurnImages({ threadId, sessionId, items: pendingImages })
-          .finally(() => handleCodexAppServerNotificationSafely(message));
-        return;
+        await materializeCodexTurnImages({ threadId, sessionId, items: pendingImages });
       }
     }
     if (sessionId) {
@@ -35,15 +47,23 @@ export function createCodexNotificationReceiver({
       });
     }
     try {
-      handleCodexAppServerNotification(message);
+      const result = await handleCodexAppServerNotification(message, context, liveItems);
       if (sessionId && ["turn/completed", "error"].includes(method)) {
-        const persisted = store.getSession(sessionId);
+        const persisted = result?.session;
         sessionStateDiagnostics.record(sessionId, "persisted", {
           status: persisted?.status ?? null,
           eventName: method
         });
       }
     } catch (error) {
+      await reportFailure(message, error, context);
+    }
+  }
+
+  async function reportFailure(message, error, context = null) {
+    const threadId = message?.params?.threadId ?? null, method = message?.method ?? "unknown";
+    const sessionId = context?.logicalRoute?.legacySessionId ?? (threadId ? `codex:${threadId}` : null);
+    try {
       console.error(`[provider-notification] isolated failure provider=codex-app-server session=${sessionId ?? "unknown"} thread=${threadId ?? "unknown"} event=${method} code=${error?.code ?? "unknown"} error=${error?.message ?? error}`);
       if (sessionId) {
         sessionStateDiagnostics.record(sessionId, "providerError", {
@@ -51,48 +71,48 @@ export function createCodexNotificationReceiver({
           code: error?.code ?? null,
           error: error?.message ?? String(error)
         });
-        const binding = threadId
-          ? store.getAgentSessionBindingByProviderSession("codex-app-server", threadId)
-          : null;
-        if (binding) store.markProviderBindingCursorDegraded(binding, now());
+        const binding = context?.binding ?? (threadId
+          ? (await store.readProviderIngressContext("codex-app-server", threadId)).binding : null);
+        if (binding) await store.markProviderIngressDegraded(binding.bindingId, now());
       }
-    }
+    } catch { /* Reporting an unavailable database cannot reject an SDK callback. */ }
   }
 
   async function materializeCodexTurnImages({ threadId, sessionId, items }) {
-    const reference = requireSessionReference(sessionId);
+    const reference = await requireSessionReference(sessionId);
     for (const item of items) {
       try {
         const imported = await chatResourceService.importImage(reference, {
           sourcePath: item.text,
           preserveOriginal: false
         });
-        codexRuntime.attachManagedImagesToLiveItem(threadId, item.id, [{
-          managedPath: imported.managedPath,
-          originalPath: null
-        }]);
+        item.images = [{ managedPath: imported.managedPath, originalPath: null }];
+        attachCurrentImage(threadId, item);
       } catch (error) {
         console.warn(`[chat-image] could not materialize Provider image session=${sessionId} path=${item.text} code=${error?.code ?? "unknown"}`);
         // Mark the attempt so the terminal notification proceeds and the UI can
         // render a missing-image placeholder instead of retrying forever.
-        codexRuntime.attachManagedImagesToLiveItem(threadId, item.id, [{
-          managedPath: chatResourceService.missingImagePath(reference, item.id),
-          originalPath: null
-        }]);
+        item.images = [{ managedPath: chatResourceService.missingImagePath(reference, item.id), originalPath: null }];
+        attachCurrentImage(threadId, item);
       }
     }
   }
 
-  function handleCodexAppServerNotification(message) {
+  function attachCurrentImage(threadId, item) {
+    const current = codexRuntime.liveItemsForThread(threadId).find(value => value.id === item.id);
+    if (current && current.turnId === item.turnId) codexRuntime.attachManagedImagesToLiveItem(threadId, item.id, item.images);
+  }
+
+  async function handleCodexAppServerNotification(message, context, liveItems) {
     const method = message?.method;
     const params = message?.params ?? {};
     const threadId = params.threadId;
     if (!threadId) {
       return;
     }
-    const logicalRoute = store.getLogicalSessionByProviderThreadId(threadId);
+    const logicalRoute = context.logicalRoute;
     const sessionId = logicalRoute?.legacySessionId ?? `codex:${threadId}`;
-    const managedSession = store.getSession(sessionId);
+    const managedSession = context.session;
     if (method === "thread/name/updated") {
       // The Provider's native Thread title is execution metadata, not Corptie
       // product state. User/API rename commands persist the Corptie title and may
@@ -108,7 +128,7 @@ export function createCodexNotificationReceiver({
       return;
     }
 
-    const providerBinding = store.getAgentSessionBindingByProviderSession("codex-app-server", threadId);
+    const providerBinding = context.binding;
     // Supported Provider notifications always enter the same Inbox, including
     // notifications whose Binding cannot be resolved. The synthetic identity is
     // intentionally unresolvable so Ingestion durably quarantines the event
@@ -123,17 +143,17 @@ export function createCodexNotificationReceiver({
     const providerEnvelope = mapCodexProviderNotification({
       message,
       binding: envelopeBinding,
-      liveItems: codexRuntime.liveItemsForThread(threadId),
+      liveItems,
       structuredPlanEvents: agentProviderRegistry.supports("codex-app-server", AGENT_PROVIDER_CAPABILITIES.EXECUTION_PLAN_EVENTS),
       receivedAt: now()
     });
     if (providerEnvelope) {
-      const ingestion = providerEventIngestion.ingest(providerEnvelope);
+      const ingestion = await providerEventIngestion.ingest(providerEnvelope);
       if (ingestion.status === "applied") {
-        handleCommittedCodexProviderEvent({
+        await handleCommittedCodexProviderEvent({
           event: ingestion.event,
           projection: ingestion.projection,
-          logicalRoute,
+          logicalRoute: ingestion.logicalRoute,
           threadId
         });
       } else if (ingestion.status === "quarantined") {
@@ -143,10 +163,11 @@ export function createCodexNotificationReceiver({
           bindingId: providerEnvelope.bindingId
         });
       }
+      return ingestion;
     }
   }
 
-  function handleCommittedCodexProviderEvent({ event, projection, logicalRoute, threadId }) {
+  async function handleCommittedCodexProviderEvent({ event, projection, logicalRoute, threadId }) {
     const nextSession = projection?.session;
     if (!nextSession) return;
 
@@ -161,10 +182,10 @@ export function createCodexNotificationReceiver({
       && item.text.trim()
     );
     if (!failed && !cancelled && latestAgentMessage?.text) {
-      scheduleCodexChoiceParseForText(threadId, latestAgentMessage.text);
+      await scheduleCodexChoiceParseForText(threadId, latestAgentMessage.text);
     }
 
-    handleCommittedProviderTerminalLifecycle({ event, projection, logicalRoute });
+    await handleCommittedProviderTerminalLifecycle({ event, projection, logicalRoute });
   }
-  return { handleCodexAppServerNotificationSafely };
+  return { handleCodexAppServerNotificationSafely, close: () => ingress.close() };
 }

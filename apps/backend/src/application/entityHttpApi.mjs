@@ -1,4 +1,4 @@
-import { resolveMemorySourceSession } from "./memorySourceSession.mjs";
+import { knowledgeCommand } from "./knowledgeCommandPort.mjs";
 import { builtinRoleAvatarId, validateRoleAvatarReference } from "../domain/builtinRoleAvatar.mjs";
 import { legacyAgentToRole, roleToLegacyAgentWire } from "../store/repositories/roleRepository.mjs";
 // 实体层 + hub 的 HTTP API（15 Phase 1-3 落地：work/task/memory/hub 路由）。
@@ -16,20 +16,17 @@ import {
 } from "../runtime/agentAvatar.mjs";
 import { assertPlatformAssistantPatch, isPlatformAssistant } from "../utils/platformAssistantIdentity.mjs";
 import { presentTaskAcceptance } from "./taskAcceptance.mjs";
-import { presentMemory, createUserMemory, reviewExtractedMemory } from "./memoryOperationService.mjs";
-import { validateMemoryClassification, parseMemoryClassification } from "./memoryTaxonomy.mjs";
-import { presentMemoryRecallAudit, presentSessionMemoryHits } from "./memoryRecallService.mjs";
+import { presentMemory } from "./memoryOperationService.mjs";
 import { validateEntityName, validateWorkInput } from "../domain/workTaskValidation.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import { createTaskAndSession } from "./taskCreationApplicationService.mjs";
-import { readTaskHierarchyPage } from "./taskHierarchyService.mjs";
 import { handleChildTaskDeliveryHttp } from "./childTaskDeliveryHttp.mjs";
 
 // Scope concurrent imports to one Role, without subscriptions or polling.
 const roleAvatarImports = new Map();
 async function importCreatedRoleAvatar(store, role, sourcePath) {
-  const current = store.getRole(role.roleId) ?? role;
+  const current = await store.getRole(role.roleId) ?? role;
   if (!builtinRoleAvatarId(current.avatarPath)) return { role: current, imported: false };
   if (roleAvatarImports.has(role.roleId)) return { role: await roleAvatarImports.get(role.roleId), imported: false };
   const pending = (async () => {
@@ -100,6 +97,7 @@ export function handleEntityHttpRequest({
   response,
   url,
   workService,
+  readSettings = () => ({}),
   createWork,
   workLocalState,
   hubService,
@@ -140,20 +138,20 @@ export function handleEntityHttpRequest({
   auditLog = (entry) => console.log(`[agent-create] ${JSON.stringify(entry)}`)
 }) {
   const path = url.pathname;
-  const presentRole = (role) => {
+  const presentRole = async (role) => {
     const agent = roleToLegacyAgentWire(role);
     if (!agent) return null;
     let availability = null;
     try {
       availability = typeof resolveAgentAvailability === "function"
-        ? resolveAgentAvailability(agent)
+        ? await resolveAgentAvailability(agent)
         : null;
     } catch (error) {
       availability = { status: "unavailable", reason: error?.message ?? "Agent availability check failed." };
     }
     const unavailable = availability?.status === "unavailable";
     const suggestedSessionTitle = typeof suggestAgentSessionTitle === "function"
-      ? suggestAgentSessionTitle(agent)
+      ? await suggestAgentSessionTitle(agent)
       : null;
     return {
       ...role,
@@ -161,17 +159,17 @@ export function handleEntityHttpRequest({
       statusReason: unavailable && typeof availability?.reason === "string"
         ? availability.reason.trim() || null
         : null,
-      skillIds: workService.store.listRegistrySkillIdsForAgent(agent.agentId),
+      skillIds: await workService.store.listRegistrySkillIdsForAgent(agent.agentId),
       suggestedSessionTitle
     };
   };
   // /agents remains the compatibility transport, not the business model.
-  const presentAgent = (agent) => roleToLegacyAgentWire(presentRole(legacyAgentToRole(agent)));
+  const presentAgent = async (agent) => roleToLegacyAgentWire(await presentRole(legacyAgentToRole(agent)));
   const normalizeSkillIds = (value) => [...new Set((Array.isArray(value) ? value : [])
     .map((id) => String(id).trim()).filter(Boolean))];
-  const validateSkillIds = (value) => {
+  const validateSkillIds = async (value) => {
     const skillIds = normalizeSkillIds(value);
-    const missing = skillIds.filter((id) => !workService.store.getRegistrySkill(id));
+    const missing = await workService.store.readMissingRegistrySkills(skillIds);
     if (missing.length > 0) throw apiError("SKILL_NOT_FOUND", `Skill not found: ${missing.join(", ")}`, 404);
     return skillIds;
   };
@@ -350,12 +348,12 @@ export function handleEntityHttpRequest({
 
       // ---- Agent ----
       if (request.method === "GET" && path === "/agents") {
-        return sendJson(response, 200, { agents: workService.store.listRoles().map(role => roleToLegacyAgentWire(presentRole(role))) });
+        return sendJson(response, 200, { agents: await Promise.all((await workService.store.listRoles()).map(async role => roleToLegacyAgentWire(await presentRole(role)))) });
       }
       if (request.method === "POST" && path === "/agents") {
         const input = await readJson(request);
         const name = validateEntityName(input.name, "name", "Role");
-        const skillIds = validateSkillIds(input.skillIds);
+        const skillIds = await validateSkillIds(input.skillIds);
         const requestId = boundedHeaderText(request, "x-request-id") || randomUUID();
         const idempotencyKey = boundedHeaderText(request, "idempotency-key");
         if (!idempotencyKey) {
@@ -392,7 +390,7 @@ export function handleEntityHttpRequest({
           }
         };
         try {
-          const roleReceipt = workService.store.createRoleWithRegistrySkillsIdempotently(
+          const roleReceipt = await workService.store.createRoleWithRegistrySkillsIdempotently(
             agentInput,
             skillIds,
             { idempotencyKey, requestHash, requestId, deviceId }
@@ -420,7 +418,7 @@ export function handleEntityHttpRequest({
             response,
             result.replayed ? 200 : 201,
             {
-              agent: presentAgent(result.agent),
+              agent: await presentAgent(result.agent),
               idempotentReplay: result.replayed,
               requestId,
               originalRequestId: result.originalRequestId
@@ -437,13 +435,13 @@ export function handleEntityHttpRequest({
       if (agentSessionsMatch) {
         const id = decodeURIComponent(agentSessionsMatch[1]);
         if (request.method === "GET") {
-          return sendJson(response, 200, { sessions: workService.store.listSessionsByAgent(id) });
+          return sendJson(response, 200, { sessions: await workService.store.listSessionsByAgent(id) });
         }
         // 自由对话：仅凭 Assistant Agent 开聊（可选标题/首条提示），不绑定工作项。
         // 工作目录由该 Agent 独占的 work_dir 托管（仅同一 Assistant 的会话共享），
         // 客户端无需也不应传 cwd。
         if (request.method === "POST") {
-          const agent = workService.store.getAgent(id);
+          const agent = await workService.store.getAgent(id);
           if (!agent) throw apiError("AGENT_NOT_FOUND", "Role not found.", 404);
           if (typeof launchAgentSession !== "function") {
             throw apiError("INTERNAL", "launchAgentSession is not configured.", 500);
@@ -466,10 +464,10 @@ export function handleEntityHttpRequest({
       if (agentMatch) {
         const id = decodeURIComponent(agentMatch[1]);
         if (request.method === "GET") {
-          const agent = workService.store.getAgent(id);
+          const agent = await workService.store.getAgent(id);
           if (!agent) throw apiError("AGENT_NOT_FOUND", "Role not found.", 404);
           return sendJson(response, 200, {
-            agent: presentAgent(agent)
+            agent: await presentAgent(agent)
           });
         }
         if (request.method === "PATCH") {
@@ -479,7 +477,7 @@ export function handleEntityHttpRequest({
           }
           // Fail before avatar file I/O so a mixed cosmetic + protected patch cannot leave orphaned files.
           if (isPlatformAssistant(id)) assertPlatformAssistantPatch(input);
-          const skillIds = Array.isArray(input.skillIds) ? validateSkillIds(input.skillIds) : null;
+          const skillIds = Array.isArray(input.skillIds) ? await validateSkillIds(input.skillIds) : null;
           // 头像：avatarPath 传源文件路径 → 复制到托管目录并落库；传 null/空串 → 清除。
           // 未传 avatarPath 键则不动头像。
           if (Object.prototype.hasOwnProperty.call(input, "avatarPath")) {
@@ -494,12 +492,12 @@ export function handleEntityHttpRequest({
               input.avatarPath = null;
             }
           }
-          const agent = roleToLegacyAgentWire(workService.store.updateRoleWithRegistrySkills(id, input, skillIds));
+          const agent = roleToLegacyAgentWire(await workService.store.updateRoleWithRegistrySkills(id, input, skillIds));
           onEntityChanged?.("AgentChanged", { action: "updated", entity: agent });
-          return sendJson(response, 200, { agent: presentAgent(workService.store.getAgent(id) ?? agent) });
+          return sendJson(response, 200, { agent: await presentAgent(await workService.store.getAgent(id) ?? agent) });
         }
         if (request.method === "DELETE") {
-          workService.store.deleteRole(id);
+          await workService.store.deleteRole(id);
           onEntityChanged?.("AgentChanged", { action: "deleted", entity: { agentId: id } });
           return sendJson(response, 200, { ok: true });
         }
@@ -678,7 +676,7 @@ export function handleEntityHttpRequest({
 
       // ---- Work ----
       if (request.method === "GET" && path === "/workspaces") {
-        return sendJson(response, 200, { workspaces: workService.store.listWorkspaces() });
+        return sendJson(response, 200, { workspaces: await workService.store.listWorkspaces() });
       }
       if (request.method === "POST" && path === "/workspaces/detect") {
         const input = await readJson(request);
@@ -696,7 +694,7 @@ export function handleEntityHttpRequest({
         return sendJson(response, 200, result);
       }
       if (request.method === "GET" && path === "/repositories") {
-        return sendJson(response, 200, { repositories: workService.store.listGitRepositories() });
+        return sendJson(response, 200, { repositories: await workService.store.listGitRepositories() });
       }
       // 手动注册一个 Git 仓库（用户在文件浏览器里选目录后调用）
       if (request.method === "POST" && path === "/repositories/detect") {
@@ -715,7 +713,7 @@ export function handleEntityHttpRequest({
         return sendJson(response, 201, { repository });
       }
       if (request.method === "GET" && path === "/works") {
-        return sendJson(response, 200, { works: workService.listWorks() });
+        return sendJson(response, 200, { works: await workService.listWorks() });
       }
       if (request.method === "POST" && path === "/works") {
         const input = await readJson(request);
@@ -734,7 +732,7 @@ export function handleEntityHttpRequest({
         const hasAvatar = Object.prototype.hasOwnProperty.call(normalized, "avatarPath");
         const sourceAvatarPath = normalized.avatarPath;
         delete normalized.avatarPath;
-        const previous = normalized.id ? workService.store.getWork(normalized.id) : null;
+        const previous = normalized.id ? await workService.store.getWork(normalized.id) : null;
         let createdWorkId = null;
         try {
           const work = await createWork(normalized, { commit: async created => {
@@ -743,13 +741,13 @@ export function handleEntityHttpRequest({
               const managedPath = await saveWorkAvatarFile(created.id, sourceAvatarPath, {
                 environmentName: normalizeEnvironment(process.env.CORPTIE_ENV)
               });
-              return { ...created, ...workService.updateWork(created.id, { avatarPath: managedPath }) };
+              return { ...created, ...await workService.updateWork(created.id, { avatarPath: managedPath }) };
             }
             return created;
           } });
           return sendJson(response, 201, work);
         } catch (error) {
-          if (!previous && createdWorkId) {
+          if (!previous && createdWorkId && error?.outcome !== "unknown" && error?.code !== "STORE_WRITE_OUTCOME_UNKNOWN") {
             await clearWorkAvatarFile(createdWorkId, {
               environmentName: normalizeEnvironment(process.env.CORPTIE_ENV)
             });
@@ -761,9 +759,9 @@ export function handleEntityHttpRequest({
       const workSessionsMatch = path.match(/^\/works\/([^/]+)\/sessions$/);
       if (workSessionsMatch) {
         const id = decodeURIComponent(workSessionsMatch[1]);
-        const work = workService.getWork(id);
+        const work = await workService.getWork(id);
         if (request.method === "GET") {
-          return sendJson(response, 200, { sessions: workService.store.listSessionsByWork(id) });
+          return sendJson(response, 200, { sessions: await workService.store.listSessionsByWork(id) });
         }
         if (request.method === "POST") {
           if (!workDiscussionService) {
@@ -782,7 +780,7 @@ export function handleEntityHttpRequest({
       const localStateMatch = path.match(/^\/works\/([^/]+)\/local-state$/);
       if (localStateMatch && ["GET", "POST"].includes(request.method)) {
         const id = decodeURIComponent(localStateMatch[1]);
-        workService.getWork(id);
+        await workService.getWork(id);
         if (typeof workLocalState !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Local directory management is unavailable.", 503);
         if (request.method === "POST") {
           const input = await readJson(request);
@@ -795,10 +793,10 @@ export function handleEntityHttpRequest({
       if (workMatch) {
         const id = decodeURIComponent(workMatch[1]);
         if (request.method === "GET") {
-          return sendJson(response, 200, workService.getWork(id));
+          return sendJson(response, 200, await workService.getWork(id));
         }
         if (request.method === "PATCH") {
-          workService.getWork(id);
+          await workService.getWork(id);
           const input = await readJson(request);
           if (Object.prototype.hasOwnProperty.call(input, "name")) {
             validateEntityName(input.name, "name", "Work");
@@ -817,13 +815,13 @@ export function handleEntityHttpRequest({
               input.avatarPath = null;
             }
           }
-          return sendJson(response, 200, workService.updateWork(id, input));
+          return sendJson(response, 200, await workService.updateWork(id, input));
         }
         if (request.method === "DELETE") {
           await clearWorkAvatarFile(id, {
             environmentName: normalizeEnvironment(process.env.CORPTIE_ENV)
           });
-          workService.deleteWork(id);
+          await workService.deleteWork(id);
           return sendJson(response, 200, { ok: true });
         }
       }
@@ -831,14 +829,14 @@ export function handleEntityHttpRequest({
       const workTasksMatch = path.match(/^\/works\/([^/]+)\/tasks$/);
       if (request.method === "GET" && workTasksMatch) {
         const id = decodeURIComponent(workTasksMatch[1]);
-        const page = workService.store.listTaskPage({
+        const page = await workService.store.readEntityTaskPage({
           workId: id,
           includeCompleted: url.searchParams.get("includeCompleted") !== "false",
           limit: url.searchParams.get("limit"),
           cursor: decodeTaskCursor(url.searchParams.get("cursor"))
         });
         return sendJson(response, 200, {
-          tasks: (()=>{const hierarchy=workService.store.hierarchySummaries(page.items.map(t=>t.id));return page.items.map(item=>presentTaskWithOrigin(workService,item,hierarchy));})(),
+          tasks: page.items,
           hasMore: page.hasMore,
           nextCursor: encodeTaskCursor(page.nextCursor)
         });
@@ -846,13 +844,13 @@ export function handleEntityHttpRequest({
 
       // ---- Task ----
       if (request.method === "GET" && path === "/tasks") {
-        const page = workService.store.listTaskPage({
+        const page = await workService.store.readEntityTaskPage({
           includeCompleted: url.searchParams.get("includeCompleted") !== "false",
           limit: url.searchParams.get("limit"),
           cursor: decodeTaskCursor(url.searchParams.get("cursor"))
         });
         return sendJson(response, 200, {
-          tasks: (()=>{const hierarchy=workService.store.hierarchySummaries(page.items.map(t=>t.id));return page.items.map(item=>presentTaskWithOrigin(workService,item,hierarchy));})(),
+          tasks: page.items,
           hasMore: page.hasMore,
           nextCursor: encodeTaskCursor(page.nextCursor)
         });
@@ -876,7 +874,7 @@ export function handleEntityHttpRequest({
         if(request.method==="POST" && integrationMatch[2]==="snapshots") return sendJson(response,201,await workService.integrationAcceptance.captureSnapshot(id,await readJson(request)));
       }
       if (request.method === "GET" && hierarchyMatch) {
-        return sendJson(response, 200, readTaskHierarchyPage(workService.store, decodeURIComponent(hierarchyMatch[1]), url.searchParams));
+        return sendJson(response, 200, await workService.store.readEntityTaskHierarchyPage(decodeURIComponent(hierarchyMatch[1]), [...url.searchParams]));
       }
       if (request.method === "POST" && path === "/tasks") {
         const timing = beginTaskTiming("task.create");
@@ -892,12 +890,13 @@ export function handleEntityHttpRequest({
           throw apiError("SOURCE_SESSION_ACTOR_MISMATCH", "Task creation source does not match the authenticated Session.", 403);
         }
         const providerId = input.providerId
-          ?? workService.store.settings?.().newSessionDefaults?.taskCreation?.providerId ?? defaultSessionProviderId;
+          ?? readSettings().newSessionDefaults?.taskCreation?.providerId ?? defaultSessionProviderId;
         const idempotencyKey = input.idempotencyKey ?? input.id;
         const { providerId: _providerId, sourceSessionId: _sourceSessionId,
           model, reasoningLevel, expectedParentResourceVersion: _legacyParentVersion,
           idempotencyKey: _idempotencyKey, ...taskInput } = input;
         const created = await createTaskAndSession({
+          settings: readSettings,
           workService,
           startWorkSession,
           taskInput,
@@ -912,7 +911,7 @@ export function handleEntityHttpRequest({
           reasoningLevel,
           idempotencyKey
         });
-        const presented = presentTaskWithOrigin(workService, created.task);
+        const presented = await presentTaskWithOrigin(workService, created.task);
         timing.taskId = presented.id;
         timing.phases.validateAndPersistMs = roundedMilliseconds(performance.now() - phaseStartedAt);
         const result = sendJson(response, created.idempotentReplay ? 200 : 201, {
@@ -933,12 +932,12 @@ export function handleEntityHttpRequest({
         if (typeof setTaskArchived !== "function") throw apiError("CAPABILITY_UNAVAILABLE", "Task archive is unavailable.", 503);
         const task = await setTaskArchived(id, input.archived);
         workService.emit("TaskChanged", task, input.archived ? "archived" : "unarchived");
-        return sendJson(response, 200, presentTaskWithOrigin(workService, task));
+        return sendJson(response, 200, await presentTaskWithOrigin(workService, task));
       }
       if (taskMatch) {
         const id = decodeURIComponent(taskMatch[1]);
         if (request.method === "GET") {
-          return sendJson(response, 200, presentTaskWithOrigin(workService, workService.getTask(id)));
+          return sendJson(response, 200, await presentTaskWithOrigin(workService, await workService.getTask(id)));
         }
         if (request.method === "PATCH") {
           const input = await readJson(request);
@@ -952,7 +951,7 @@ export function handleEntityHttpRequest({
           return sendJson(
             response,
             200,
-            presentTaskWithOrigin(workService, workService.updateTask(id, input))
+            await presentTaskWithOrigin(workService, await workService.updateTask(id, input))
           );
         }
         if (request.method === "DELETE") {
@@ -992,15 +991,15 @@ export function handleEntityHttpRequest({
       const taskSnapshotsMatch = path.match(/^\/tasks\/([^/]+)\/snapshots$/);
       if (request.method === "GET" && taskSnapshotsMatch) {
         const id = decodeURIComponent(taskSnapshotsMatch[1]);
-        return sendJson(response, 200, { snapshots: workService.listTaskSnapshots(id) });
+        return sendJson(response, 200, { snapshots: await workService.listTaskSnapshots(id) });
       }
 
       const taskRevisionsMatch = path.match(/^\/tasks\/([^/]+)\/revisions$/);
       if (request.method === "POST" && taskRevisionsMatch) {
         const id = decodeURIComponent(taskRevisionsMatch[1]);
-        const result = workService.reviseTask(id, await readJson(request));
+        const result = await workService.reviseTask(id, await readJson(request));
         return sendJson(response, 201, {
-          task: presentTaskWithOrigin(workService, result.task),
+          task: await presentTaskWithOrigin(workService, result.task),
           snapshot: result.snapshot
         });
       }
@@ -1033,7 +1032,7 @@ export function handleEntityHttpRequest({
         return sendJson(
           response,
           200,
-          presentTaskWithScheduledWake(workService, await workService.recordAcceptanceAssessment(id, input))
+          await presentTaskWithScheduledWake(workService, await workService.recordAcceptanceAssessment(id, input))
         );
       }
 
@@ -1060,7 +1059,7 @@ export function handleEntityHttpRequest({
         if (!taskCompletionService) throw apiError("CAPABILITY_UNAVAILABLE", "Task completion is unavailable.", 503);
         const result = await taskCompletionService.completeFromMacOS(id, input);
         return sendJson(response, 200, {
-          task: result.task ? presentTaskWithScheduledWake(workService, result.task) : null,
+          task: result.task ? await presentTaskWithScheduledWake(workService, result.task) : null,
           operation: result.operation,
           childDelivery: result.childDelivery ?? null,
           idempotentReplay: result.idempotentReplay
@@ -1096,7 +1095,7 @@ export function handleEntityHttpRequest({
         const result = await restoreTaskExecution(id);
         return sendJson(response, 200, {
           ...result,
-          task: presentTaskWithScheduledWake(workService, result.task)
+          task: await presentTaskWithScheduledWake(workService, result.task)
         });
       }
 
@@ -1128,14 +1127,14 @@ export function handleEntityHttpRequest({
         return sendJson(
           response,
           200,
-          presentTaskWithScheduledWake(workService, workService.rejectTaskAcceptance(id, input))
+          await presentTaskWithScheduledWake(workService, await workService.rejectTaskAcceptance(id, input))
         );
       }
 
       const taskSessionsMatch = path.match(/^\/tasks\/([^/]+)\/sessions$/);
       if (request.method === "GET" && taskSessionsMatch) {
         const id = decodeURIComponent(taskSessionsMatch[1]);
-        return sendJson(response, 200, { sessions: workService.store.listSessionsByTask(id) });
+        return sendJson(response, 200, { sessions: await workService.store.listSessionsByTask(id) });
       }
 
       const taskRecoveryMatch = path.match(/^\/tasks\/([^/]+)\/startup-recovery$/);
@@ -1201,11 +1200,11 @@ export function handleEntityHttpRequest({
       if (dependencyMatch) {
         const id = decodeURIComponent(dependencyMatch[1]);
         if (request.method === "GET") {
-          return sendJson(response, 200, { dependencies: workService.listDependencies(id) });
+          return sendJson(response, 200, { dependencies: await workService.listDependencies(id) });
         }
         if (request.method === "POST") {
           const input = await readJson(request);
-          workService.addDependency(id, input.targetTaskId, input.type);
+          await workService.addDependency(id, input.targetTaskId, input.type);
           return sendJson(response, 201, { ok: true });
         }
       }
@@ -1238,7 +1237,7 @@ export function handleEntityHttpRequest({
 
       // ---- Memory ----
       if (request.method === "GET" && path === "/memory-extraction-jobs") {
-        const jobs = hubService.store.listMemoryExtractionJobs(100);
+        const jobs = await hubService.store.readUserMemoryJobs();
         return sendJson(response, 200, { jobs });
       }
       if (request.method === "GET" && path === "/memories") {
@@ -1246,13 +1245,8 @@ export function handleEntityHttpRequest({
           const id = url.searchParams.get("sourceSessionId");
           const sourceItemId = url.searchParams.get("sourceItemId");
           if (!id || !sourceItemId?.trim() || sourceItemId.length > 512) throw apiError("INVALID_INPUT", "Both source IDs are required.", 400);
-          const store = hubService.store;
-          const sourceSessionId = resolveMemorySourceSession(store, id);
-          if (!sourceSessionId || store.listActiveMemoryMarkers(sourceSessionId, [sourceItemId]).missingItemIds.length) {
-            throw apiError("MESSAGE_NOT_FOUND", "Source message was not found.", 404);
-          }
-          const page = store.listMemoryPage({ sourceSessionId, sourceItemId, limit: url.searchParams.get("limit"),
-            cursor: decodeMemoryCursor(url.searchParams.get("cursor")) });
+          const page = await hubService.store.readSourceMemoryPage({ sourceSessionId: id, sourceItemId,
+            limit: url.searchParams.get("limit"), cursor: decodeMemoryCursor(url.searchParams.get("cursor")) });
           return sendJson(response, 200, { memories: page.items.map(presentMemory), hasMore: page.hasMore,
             nextCursor: encodeMemoryCursor(page.nextCursor) });
         }
@@ -1262,11 +1256,6 @@ export function handleEntityHttpRequest({
         if ((!ownerType || !ownerId) && !global) {
           throw apiError("INVALID_INPUT", "ownerType and ownerId are required.", 400);
         }
-        if (!global) validateMemoryOwnerReference(hubService.store, ownerType, ownerId);
-        if (ownerType === "task") {
-          const task = hubService.store.getTask(ownerId);
-          if (!task.current_session_id) return sendJson(response, 200, { memories: [] });
-        }
         const includeRevoked = url.searchParams.get("includeRevoked") === "true";
         const query = String(url.searchParams.get("query") ?? "").trim().toLocaleLowerCase();
         const filters = {
@@ -1275,7 +1264,8 @@ export function handleEntityHttpRequest({
           sourceType: url.searchParams.get("sourceType"),
           trustLevel: url.searchParams.get("trustLevel")
         };
-        const page = hubService.store.listMemoryPage({
+        const page = await hubService.store.readUserMemoryPage({
+          global,
           ...(global ? {} : { ownerType, ownerId }),
           includeRevoked,
           query,
@@ -1295,99 +1285,48 @@ export function handleEntityHttpRequest({
       if (request.method === "POST" && path === "/memories/consolidate") {
         const input = await readJson(request);
         rejectUnknownFields(input, new Set(["memoryIds", "content"]));
-        const result = hubService.store.runInTransaction(() => memoryLifecycleService.consolidate({
+        const result = await memoryLifecycleService.consolidate({
           memoryIds: input.memoryIds, content: input.content, actorId: "user:local-macos"
-        }));
+        });
         return sendJson(response, 201, { memory: presentMemory(result.memory), audit: result.audit });
       }
       const memoryMatch = path.match(/^\/memories\/([^/]+)$/);
       if (request.method === "GET" && memoryMatch) {
-        const memory = hubService.store.getMemory(decodeURIComponent(memoryMatch[1]));
-        if (!memory) throw apiError("MEMORY_NOT_FOUND", "Memory not found.", 404);
-        return sendJson(response, 200, {
-          memory: presentMemory(memory),
-          audit: hubService.store.listMemoryAudit({ memoryId: memory.id })
-        });
+        const detail = await hubService.store.readUserMemoryDetail(decodeURIComponent(memoryMatch[1]));
+        return sendJson(response, 200, { memory: presentMemory(detail.memory), audit: detail.audit });
       }
       if (request.method === "PATCH" && memoryMatch) {
-        const memory = hubService.store.getMemory(decodeURIComponent(memoryMatch[1]));
-        if (!memory) throw apiError("MEMORY_NOT_FOUND", "Memory not found.", 404);
-        if (memory.revoked_at) throw apiError("MEMORY_REVOKED", "A revoked Memory is immutable.", 409);
-        const input = await readJson(request);
-        rejectUnknownFields(input, new Set(["content", "tags", "expiresAt", "primaryTopic",
-          "secondaryTopics", "keywords", "appliesTo", "deliveryMode"]));
-        if (input.tags != null && (!Array.isArray(input.tags) || input.tags.some((tag) => typeof tag !== "string" || !tag.trim()))) {
-          throw apiError("INVALID_INPUT", "tags must be an array of non-empty strings.", 400);
-        }
-        if (input.content != null && !String(input.content).trim()) throw apiError("INVALID_INPUT", "content cannot be empty.", 400);
-        const classificationFields = ["primaryTopic", "secondaryTopics", "keywords", "appliesTo", "deliveryMode"];
-        const classification = classificationFields.some((key) => Object.hasOwn(input, key))
-          ? validateMemoryClassification({ ...parseMemoryClassification(memory), ...input,
-            ownerType: memory.owner_type, kind: memory.kind }) : {};
-        const updated = hubService.store.updateMemory(memory.id, {
-          ...(input.content != null ? { content: String(input.content).trim() } : {}),
-          ...(input.tags != null ? { tags: input.tags.map((tag) => tag.trim()) } : {}),
-          ...classification,
-          ...(Object.hasOwn(input, "expiresAt") ? { expiresAt: input.expiresAt || null } : {}),
-          version: Number(memory.version ?? 1) + 1
-        });
-        hubService.store.createMemoryAudit({
-          memoryId: memory.id, action: "update", actorType: "user", actorId: "user:local-macos",
-          before: memory, after: updated
-        });
-        return sendJson(response, 200, { memory: presentMemory(updated) });
+        const memory = await knowledgeCommand(hubService.store, "updateUserMemoryRecord",
+          [decodeURIComponent(memoryMatch[1]), await readJson(request)]);
+        return sendJson(response, 200, { memory: presentMemory(memory) });
       }
       const revokeMatch = path.match(/^\/memories\/([^/]+)\/revoke$/);
-      if (request.method === "POST" && revokeMatch) {
-        const memory = hubService.store.getMemory(decodeURIComponent(revokeMatch[1]));
-        if (!memory) throw apiError("MEMORY_NOT_FOUND", "Memory not found.", 404);
-        const input = await readJson(request);
-        rejectUnknownFields(input, new Set(["reason"]));
-        if (memory.revoked_at) return sendJson(response, 200, { memory: presentMemory(memory), alreadyRevoked: true });
-        const updated = hubService.store.updateMemory(memory.id, {
-          revokedAt: new Date().toISOString(), version: Number(memory.version ?? 1) + 1
-        });
-        hubService.store.createMemoryAudit({
-          memoryId: memory.id, action: "revoke", actorType: "user", actorId: "user:local-macos",
-          reason: input.reason ?? null, before: memory, after: updated
-        });
-        return sendJson(response, 200, { memory: presentMemory(updated), alreadyRevoked: false });
-      }
       const restoreMatch = path.match(/^\/memories\/([^/]+)\/restore$/);
-      if (request.method === "POST" && restoreMatch) {
-        const memory = hubService.store.getMemory(decodeURIComponent(restoreMatch[1]));
-        if (!memory) throw apiError("MEMORY_NOT_FOUND", "Memory not found.", 404);
-        const input = await readJson(request);
-        rejectUnknownFields(input, new Set(["reason"]));
-        if (!memory.revoked_at) return sendJson(response, 200, { memory: presentMemory(memory), alreadyActive: true });
-        const updated = hubService.store.updateMemory(memory.id, {
-          revokedAt: null, version: Number(memory.version ?? 1) + 1
-        });
-        hubService.store.createMemoryAudit({
-          memoryId: memory.id, action: "restore", actorType: "user", actorId: "user:local-macos",
-          reason: input.reason ?? null, before: memory, after: updated
-        });
-        return sendJson(response, 200, { memory: presentMemory(updated), alreadyActive: false });
+      if (request.method === "POST" && (revokeMatch || restoreMatch)) {
+        const action = revokeMatch ? "revoke" : "restore";
+        const result = await knowledgeCommand(hubService.store, "setUserMemoryRevoked",
+          [decodeURIComponent((revokeMatch || restoreMatch)[1]), action, await readJson(request)]);
+        return sendJson(response, 200, { memory: presentMemory(result.memory),
+          [action === "revoke" ? "alreadyRevoked" : "alreadyActive"]: result.already });
       }
       const reviewMatch = path.match(/^\/memories\/([^/]+)\/(confirm|reject)$/);
       if (request.method === "POST" && reviewMatch) {
         const input = await readJson(request);
         rejectUnknownFields(input, new Set(["content", "expectedVersion", "reason"]));
-        const updated = reviewExtractedMemory(hubService.store, decodeURIComponent(reviewMatch[1]), {
+        const updated = await knowledgeCommand(hubService.store, "reviewUserMemoryRecord", [decodeURIComponent(reviewMatch[1]), {
           action: reviewMatch[2], content: input.content,
-          expectedVersion: input.expectedVersion, reason: input.reason,
-          actorId: "user:local-macos"
-        });
+          expectedVersion: input.expectedVersion, reason: input.reason
+        }]);
         return sendJson(response, 200, { memory: presentMemory(updated) });
       }
       if (request.method === "GET" && path === "/memory-audit") {
         return sendJson(response, 200, {
-          audit: hubService.store.listMemoryAudit({ memoryId: url.searchParams.get("memoryId") })
+          audit: await hubService.store.readUserMemoryAudit({ memoryId: url.searchParams.get("memoryId") })
         });
       }
       const rollbackMatch = path.match(/^\/memory-audit\/([^/]+)\/rollback$/);
       if (request.method === "POST" && rollbackMatch) {
-        const restored = hubService.store.rollbackMemoryAudit(decodeURIComponent(rollbackMatch[1]), "user:local-macos");
+        const restored = await knowledgeCommand(hubService.store, "rollbackUserMemoryAudit", [decodeURIComponent(rollbackMatch[1])]);
         if (!restored) throw apiError("MEMORY_AUDIT_NOT_ROLLBACKABLE", "Memory audit cannot be rolled back.", 409);
         return sendJson(response, 200, { memory: presentMemory(restored) });
       }
@@ -1396,21 +1335,17 @@ export function handleEntityHttpRequest({
         const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0
           ? Math.min(requestedLimit, 200) : 200;
         return sendJson(response, 200, {
-          recalls: hubService.store.listMemoryRecallAudit({
+          recalls: await hubService.store.readMemoryRecallAuditPage({
             sessionId: url.searchParams.get("sessionId"),
             memoryId: url.searchParams.get("memoryId"), limit
           })
-            .map((audit) => presentMemoryRecallAudit(hubService.store, audit))
         });
       }
       if (request.method === "GET" && path === "/memory-hit") {
         const sessionId = url.searchParams.get("sessionId");
         if (!sessionId) throw apiError("INVALID_INPUT", "sessionId is required.", 400);
-        if (!hubService.store.getSession(sessionId)) {
-          throw apiError("SESSION_NOT_FOUND", "Session not found.", 404);
-        }
         return sendJson(response, 200, {
-          hits: presentSessionMemoryHits(hubService.store, sessionId)
+          hits: await hubService.store.readSessionMemoryHitSnapshot(sessionId)
         });
       }
       if (request.method === "GET" && path === "/memory-recall") {
@@ -1421,7 +1356,7 @@ export function handleEntityHttpRequest({
           workId: url.searchParams.get("workId") ?? null,
           taskId: url.searchParams.get("taskId") ?? null
         };
-        validateMemoryRecallScope(hubService.store, scope);
+        await hubService.store.validateUserMemoryRecall(scope);
         const phase = url.searchParams.get("phase") === "startup" ? "startup" : "explicit";
         const recall = phase === "startup"
           ? await memoryRecallService.startup(scope, { intent: url.searchParams.get("intent") ?? "" })
@@ -1435,8 +1370,7 @@ export function handleEntityHttpRequest({
       // 注：记忆写入本身 = 乐观应用（safe，不需审批卡）；晋升 Skill 另走 guard high（见 03 §15.3）。
       if (request.method === "POST" && path === "/memories") {
         const input = await readJson(request);
-        validateMemoryInput(input, hubService.store);
-        const memory = createUserMemory(hubService.store, input, "user:local-macos");
+        const memory = await knowledgeCommand(hubService.store, "createUserMemoryRecord", [input]);
         return sendJson(response, 201, memory);
       }
       // Explicit historical backfill is scoped to one Session and one bounded page.
@@ -1479,14 +1413,14 @@ export function handleEntityHttpRequest({
           agentId: url.searchParams.get("agentId") ?? undefined,
           sessionId: url.searchParams.get("sessionId") ?? undefined
         };
-        return sendJson(response, 200, hubService.search(intent, scope));
+        return sendJson(response, 200, await hubService.search(intent, scope));
       }
 
       // ---- 协作路由 ----
       if (request.method === "GET" && path === "/collaboration/route") {
         const capabilities = (url.searchParams.get("capabilities") ?? "").split(",").filter(Boolean);
         const workTags = (url.searchParams.get("workTags") ?? "").split(",").filter(Boolean);
-        const ranked = router.route({ requiredCapabilities: capabilities, workTags });
+        const ranked = await router.route({ requiredCapabilities: capabilities, workTags });
         return sendJson(response, 200, { candidates: ranked });
       }
 
@@ -1544,92 +1478,7 @@ function statusForCode(code) {
   return 400;
 }
 
-// 记忆字段校验：ownerType/ownerId/kind/content 必填，缺失即 400（防 owner_id=null 撞 NOT NULL）。
-export function validateMemoryInput(input = {}, store) {
-  rejectUnknownFields(input, new Set(["ownerType", "ownerId", "kind", "content", "tags", "sourceSessionId",
-    "primaryTopic", "secondaryTopics", "keywords", "appliesTo", "deliveryMode"]));
-  const required = [
-    ["ownerType", input.ownerType],
-    ["ownerId", input.ownerId],
-    ["kind", input.kind],
-    ["content", input.content]
-  ];
-  for (const [field, value] of required) {
-    if (value == null || String(value).trim() === "") {
-      throw apiError("INVALID_INPUT", `Field "${field}" is required.`, 400);
-    }
-  }
-  if (!["global", "agent", "work", "task"].includes(input.ownerType)) {
-    throw apiError("INVALID_MEMORY_SCOPE", `Unsupported memory ownerType: ${input.ownerType}`, 400);
-  }
-  if (!["skill", "procedure", "dev_experience", "fact", "lesson", "preference", "feedback", "episodic"].includes(input.kind)) {
-    throw apiError("INVALID_MEMORY_KIND", `Unsupported memory kind: ${input.kind}`, 400);
-  }
-  if (input.tags != null && (!Array.isArray(input.tags)
-    || input.tags.some((tag) => typeof tag !== "string" || !tag.trim()))) {
-    throw apiError("INVALID_INPUT", "tags must be an array of non-empty strings.", 400);
-  }
-  validateMemoryClassification(input);
-  validateMemoryOwnerReference(store, input.ownerType, input.ownerId);
-  if (input.ownerType === "task" && (typeof input.sourceSessionId !== "string" || !input.sourceSessionId.trim())) {
-    throw apiError(
-      "INVALID_MEMORY_SOURCE_SESSION",
-      "sourceSessionId is required for task memories.",
-      400
-    );
-  }
-  if (input.ownerType === "task"
-    && store.getTask(input.ownerId).current_session_id !== input.sourceSessionId.trim()) {
-    throw apiError(
-      "INVALID_MEMORY_SOURCE_SESSION",
-      "sourceSessionId must be the Task's current bound Worker Session.",
-      400
-    );
-  }
-}
-
-function validateMemoryOwnerReference(store, ownerType, ownerId) {
-  const normalizedOwnerId = typeof ownerId === "string" ? ownerId.trim() : "";
-  if (!normalizedOwnerId) throw apiError("INVALID_INPUT", "ownerId is required.", 400);
-  if (ownerType === "global") {
-    if (normalizedOwnerId !== "user:local") throw apiError("INVALID_MEMORY_SCOPE", "Invalid global Memory owner.", 400);
-    return;
-  }
-  const record = ownerType === "agent"
-    ? store.getAgent(normalizedOwnerId)
-    : ownerType === "work"
-      ? store.getWork(normalizedOwnerId)
-      : ownerType === "task"
-        ? store.getTask(normalizedOwnerId)
-        : null;
-  if (!record) {
-    const code = ownerType === "agent" ? "AGENT_NOT_FOUND"
-      : ownerType === "work" ? "WORK_NOT_FOUND"
-        : ownerType === "task" ? "TASK_NOT_FOUND" : "INVALID_MEMORY_SCOPE";
-    throw apiError(code, `${ownerType} owner not found: ${normalizedOwnerId}`, code.endsWith("NOT_FOUND") ? 404 : 400);
-  }
-}
-
-function validateMemoryRecallScope(store, scope) {
-  if (!scope.agentId) throw apiError("INVALID_INPUT", "agentId is required.", 400);
-  validateMemoryOwnerReference(store, "agent", scope.agentId);
-  if (scope.workId) validateMemoryOwnerReference(store, "work", scope.workId);
-  if (scope.taskId) {
-    validateMemoryOwnerReference(store, "task", scope.taskId);
-    const task = store.getTask(scope.taskId);
-    if (!scope.workId || task.work_id !== scope.workId) {
-      throw apiError("MEMORY_SCOPE_MISMATCH", "Task does not belong to the requested Work.", 400);
-    }
-  }
-  if (scope.sessionId) {
-    const session = store.getSession(scope.sessionId);
-    if (!session) throw apiError("SESSION_NOT_FOUND", `Session not found: ${scope.sessionId}`, 404);
-    if (session.agentId !== scope.agentId || (scope.workId && session.workId !== scope.workId)
-      || (scope.taskId && session.taskId !== scope.taskId)) {
-      throw apiError("MEMORY_SCOPE_MISMATCH", "Session does not match the requested Memory scope.", 400);
-    }
-  }
-}
+export { validateMemoryInput } from "./memoryUserValidation.mjs";
 
 function rejectUnknownFields(input, allowed) {
   for (const field of Object.keys(input ?? {})) {
@@ -1838,21 +1687,12 @@ function validateGeneratedFormEnums(fields, schema) {
   }
 }
 
-function presentTaskWithOrigin(workService, task, hierarchy = null) {
-  return {
-    ...presentTaskWithScheduledWake(workService, task, hierarchy),
-    creationOrigin: workService.store.getTaskCreationOrigin(task.id)
-  };
+async function presentTaskWithOrigin(workService, task) {
+  return workService.store.readEntityTaskPresentation(task.id, { includeOrigin: true });
 }
 
-function presentTaskWithScheduledWake(workService, task, hierarchy = null) {
-  const summary = (hierarchy ?? workService.store.hierarchySummaries?.([task.id]))?.get(task.id);
-  return presentTaskAcceptance(task, {
-    hierarchy: summary,
-    coordinationDispatches: (task.coordination_enabled === 1 || summary?.childCount > 0)
-      ? workService.store.listTaskCoordinationDispatches?.(task.id) ?? [] : [],
-    hasPendingScheduledWake: workService.store.hasPendingScheduledWakeForTask(task.id)
-  });
+async function presentTaskWithScheduledWake(workService, task) {
+  return workService.store.readEntityTaskPresentation(task.id, { includeOrigin: false });
 }
 
 async function readJson(request) {

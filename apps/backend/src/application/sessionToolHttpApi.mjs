@@ -43,7 +43,9 @@ export function handleSessionToolHttpRequest({
     try {
       const authentication = credentials();
       if (!isToolsList) {
-        sendJson(response, 200, { revision: toolHostService.catalogRevision(authentication) });
+        Promise.resolve(toolHostService.catalogRevision(authentication))
+          .then(revision => sendJson(response, 200, { revision }))
+          .catch(error => failure("session-tool-http.revision", "SESSION_TOOL_CATALOG_FAILED", error));
         return true;
       }
       toolHostService.observeGeneratedMcpToolsList({

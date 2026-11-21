@@ -73,9 +73,9 @@ export async function registerGitRepository({
     }
   }
 
-  store.upsertGitWorkspaceSnapshot(snapshot);
+  await store.upsertGitWorkspaceSnapshot(snapshot);
   await cleanupArtifactCommitHook(dirPath);
-  return store.listGitRepositories().find((repository) => repository.id === snapshot.repository.id);
+  return (await store.listGitRepositories()).find((repository) => repository.id === snapshot.repository.id);
 }
 
 export async function registerWorkspace({
@@ -105,7 +105,7 @@ export async function registerWorkspace({
       store
     });
     return {
-      workspace: store.getWorkspace(repository.workspaceId),
+      workspace: await store.getWorkspace(repository.workspaceId),
       repository,
       gitCapability: "ready"
     };
@@ -113,10 +113,10 @@ export async function registerWorkspace({
     if (error?.code !== "NOT_A_GIT_REPOSITORY" || initializeGit) throw error;
   }
 
-  const existing = store.listWorkspaces().find(
+  const existing = (await store.listWorkspaces()).find(
     (workspace) => workspace.canonicalRootPath === canonicalRootPath
   );
-  const workspace = existing ?? store.createWorkspace({
+  const workspace = existing ?? await store.createWorkspace({
     kind: "linkedLocal",
     ownership: "userManaged",
     rootPath: canonicalRootPath,

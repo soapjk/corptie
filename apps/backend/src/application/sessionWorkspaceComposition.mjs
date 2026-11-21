@@ -4,7 +4,7 @@ import { SessionWorkspaceOperationService } from "./sessionWorkspaceOperationSer
 import { createSessionProviderSwitchComposition } from "../agent-provider/bootstrap/sessionProviderSwitchComposition.mjs";
 
 export function createSessionWorkspaceComposition({
-  store, agentProviderRegistry, sessionBindingRepository, collaborationCore,
+  store, databaseStore, agentProviderRegistry, sessionBindingRepository, collaborationCore,
   ensureCollaborationAgentForSession, toolHostService,
   sessionApplicationService, codexRuntime, prospectiveToolHostBinding,
   toolHostMaterializationCoordinator, gitWorkspaces, workspaceInventory,
@@ -25,14 +25,14 @@ export function createSessionWorkspaceComposition({
     workspaceCoordinator: sessionWorkspaceCoordinator
   });
   const sessionWorkspaceOperations = new SessionWorkspaceOperationService({
-    store,
+    store: databaseStore,
     collaborationCore,
     worktrees: sessionWorktrees,
     inventory: workspaceInventory,
-    onAudit: (record) => {
+    onAudit: async (record) => {
       console.log(`[workspace-creation] ${JSON.stringify(record)}`);
       const sessionId = record.providerSessionId
-        ?? (record.sourceSessionId ? store.getLogicalSession(record.sourceSessionId)?.legacySessionId : null)
+        ?? (record.sourceSessionId ? (await databaseStore.getLogicalSession(record.sourceSessionId))?.legacySessionId : null)
         ?? null;
       emitEvent("SessionWorkspaceOperationObserved", record, {
         sessionId,

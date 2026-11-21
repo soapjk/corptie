@@ -17,7 +17,7 @@ test("local directory diagnosis is path-free and repair is an exact-Work idempot
       inspectWorkLocalState: async id => ({ state: "missing", scope: "projectShared", root: "/private/host/path", message: "private" }),
       repairWorkLocalState: async id => { calls.push(id); return { state: "ready" }; }
     } });
-    assert.equal(api.workManagement(works, "work:test").actions.repairLocalState.available, true);
+    assert.equal((await api.workManagement(works, "work:test")).actions.repairLocalState.available, true);
     assert.deepEqual(await api.workLocalState(works, "work:test"), {
       schemaVersion: 1, state: "missing", scope: "projectShared", gitStatus: null, code: null
     });
@@ -73,7 +73,7 @@ test("Work creation shares services, validates contributors and returns replay-s
   const f = await fixture();
   try {
     const api = f.make();
-    assert.ok(api.workCreationOptions().agents.some(agent => agent.id === "agent:test"));
+    assert.ok((await api.workCreationOptions()).agents.some(agent => agent.id === "agent:test"));
     const input = { requestId: "create-work-001", name: "NewWork", description: "Scope", contributorAgentIds: ["agent:test"] };
     const first = await api.createWork(works, input);
     assert.equal(first.status, "completed");
@@ -87,7 +87,7 @@ test("Work creation shares services, validates contributors and returns replay-s
     await assert.rejects(async () => api.createWork(works, { ...input, requestId: "create-work-003", contributorAgentIds: ["agent:missing"] }), { code: "AGENT_NOT_FOUND" });
     await assert.rejects(async () => api.createWork(works, { ...input, requestId: "create-work-004" }, () => { throw Object.assign(new Error(), { code: "INVALID_CREDENTIAL" }); }), { code: "INVALID_CREDENTIAL" });
     assert.equal(f.calls.filter(row => row[0] === "createWork").length, 1);
-    assert.throws(() => f.make({ entityCommands: {} }).workCreationOptions(), { code: "CAPABILITY_UNSUPPORTED" });
+    await assert.rejects(() => f.make({ entityCommands: {} }).workCreationOptions(), { code: "CAPABILITY_UNSUPPORTED" });
   } finally { await f.close(); }
 });
 
@@ -99,7 +99,7 @@ test("management projections are available to every paired device and mirror the
     await assert.rejects(async () => api.taskManagement(tasks, "task:missing"), { code: "TASK_NOT_FOUND", status: 404 });
     await assert.rejects(async () => api.workManagement(works, "work:missing"), { code: "WORK_NOT_FOUND", status: 404 });
 
-    const management = api.taskManagement(tasks, f.task.id);
+    const management = await api.taskManagement(tasks, f.task.id);
     assert.equal(management.schemaVersion, 1);
     assert.deepEqual(management.task, { id: f.task.id, workId: "work:test", title: "Task",
        priority: "medium", lifecycleState: "todo", archived: false,
@@ -111,19 +111,19 @@ test("management projections are available to every paired device and mirror the
       archive: { available: true, reason: null }, unarchive: { available: false, reason: "TASK_NOT_ARCHIVED" }, delete: { available: true, reason: null } });
 
     f.setRestart({ available: false, reason: "PROVIDER_INITIALIZING" });
-    assert.deepEqual(api.taskManagement(tasks, f.task.id).actions.restart, { available: false, reason: "PROVIDER_INITIALIZING" });
+    assert.deepEqual((await api.taskManagement(tasks, f.task.id)).actions.restart, { available: false, reason: "PROVIDER_INITIALIZING" });
     f.store.setTaskArchived(f.task.id, true);
-    const archived = api.taskManagement(tasks, f.task.id).actions;
+    const archived = (await api.taskManagement(tasks, f.task.id)).actions;
     assert.deepEqual(archived.archive, { available: false, reason: "TASK_ARCHIVED" });
     assert.deepEqual(archived.unarchive, { available: true, reason: null });
     f.store.setTaskArchived(f.task.id, false);
     f.store.db.run("UPDATE tasks SET deletion_status='deleting' WHERE id=?", [f.task.id]);
-    const deleting = api.taskManagement(tasks, f.task.id);
+    const deleting = await api.taskManagement(tasks, f.task.id);
     assert.equal(deleting.task.deletionStatus, "deleting");
     assert.ok(Object.values(deleting.actions).every(a => a.available === false && a.reason === "TASK_DELETING"));
-    assert.deepEqual(api.workManagement(works, "work:test").actions, { edit: { available: true, reason: null }, delete: { available: false, reason: "WORK_TASK_DELETING" } });
+    assert.deepEqual((await api.workManagement(works, "work:test")).actions, { edit: { available: true, reason: null }, delete: { available: false, reason: "WORK_TASK_DELETING" } });
     f.store.db.run("UPDATE tasks SET deletion_status=NULL WHERE id=?", [f.task.id]);
-    assert.deepEqual(api.workManagement(works, "work:test").work, { id: "work:test", name: "Work", description: "", status: "active" });
+    assert.deepEqual((await api.workManagement(works, "work:test")).work, { id: "work:test", name: "Work", description: "", status: "active" });
   } finally { await f.close(); }
 });
 

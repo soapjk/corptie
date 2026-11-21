@@ -15,6 +15,10 @@
   ],
   "workerEntrypoints": [
     {
+      "path": "apps/backend/src/observability/observationWorker.mjs",
+      "launchers": ["apps/backend/src/observability/observationWorkerPort.mjs"]
+    },
+    {
       "path": "apps/backend/src/store/storeMigrationWorker.mjs",
       "launchers": [
         "apps/backend/src/store/storeMigrationRunner.mjs"
@@ -103,6 +107,12 @@
       "path": "apps/backend/src/project-code/projectCodeLexicalWorker.mjs",
       "launchers": [
         "apps/backend/src/project-code/projectCodeLexicalPort.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/application/mcpLegacyCredentialWorker.mjs",
+      "launchers": [
+        "apps/backend/src/application/mcpCredentialMigration.mjs"
       ]
     }
   ]

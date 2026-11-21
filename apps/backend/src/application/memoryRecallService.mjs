@@ -15,19 +15,20 @@ export class MemoryRecallService {
   async startup(scope = {}, options = {}) {
     const limit = boundedLimit(options.limit, DEFAULT_STARTUP_LIMIT, 12);
     const intent = String(options.intent ?? "").trim();
-    const visible = this.#visible(scope).filter((memory) => !options.excludeIds?.has(memory.id));
+    const snapshot = await this.visibleSnapshot(scope);
+    const visible = snapshot.memories.filter((memory) => !options.excludeIds?.has(memory.id));
     const candidates = visible.filter(isRecallableMemory);
     const ranked = intent ? await this.hubService.rankMemory(intent, candidates,
       { allowEmbedding: options.deepRecall === true, profile: options.profile }) : [];
     const selected = ranked.filter((entry) => entry.score >= 0.18).slice(0, limit).map((entry) => entry.memory);
-    return this.#record({
+    return this.recordDecision({
       sessionId: scope.sessionId,
       phase: "startup",
       mode: "bounded_trusted",
       reason: selected.length ? "relevant_startup_memory" : "no_relevant_startup_memory",
       candidates,
       selected,
-      scope,
+      scope, scopeProof: snapshot.scopeProof,
       diagnostics: { pendingReviewCount: pendingReviewCount(visible), profile: options.profile ?? null },
       touch: false
     });
@@ -39,7 +40,7 @@ export class MemoryRecallService {
       ? { triggered: true, reason: "explicit_memory_search", score: 1, termCount: intent.length ? 1 : 0 }
       : lightweightTrigger(intent);
     if (!trigger.triggered) {
-      return this.#record({
+      return this.recordDecision({
         sessionId: scope.sessionId,
         phase: "turn",
         mode: "skipped",
@@ -54,7 +55,8 @@ export class MemoryRecallService {
 
     const deepRequested = options.deepRecall === true;
     const allowEmbedding = deepRequested && typeof this.hubService.embedder === "function";
-    const visible = this.#visible(scope).filter((memory) => !options.excludeIds?.has(memory.id));
+    const snapshot = await this.visibleSnapshot(scope);
+    const visible = snapshot.memories.filter((memory) => !options.excludeIds?.has(memory.id));
     const candidates = visible.filter(isRecallableMemory);
     const ranked = await this.hubService.rankMemory(intent, candidates,
       { allowEmbedding, profile: options.profile });
@@ -62,7 +64,7 @@ export class MemoryRecallService {
       .slice(0, boundedLimit(options.limit, DEFAULT_TURN_LIMIT, 12))
       .map((entry) => entry.memory);
     const degraded = deepRequested && !allowEmbedding;
-    return this.#record({
+    return this.recordDecision({
       sessionId: scope.sessionId,
       phase: "turn",
       mode: allowEmbedding ? "deep" : "lightweight",
@@ -70,7 +72,7 @@ export class MemoryRecallService {
         : selected.length ? trigger.reason : "triggered_but_no_relevant_memory",
       candidates,
       selected,
-      scope,
+      scope, scopeProof: snapshot.scopeProof,
       diagnostics: { ...trigger, deepRequested, degraded, pendingReviewCount: pendingReviewCount(visible),
         profile: options.profile ?? null },
       touch: false
@@ -97,7 +99,7 @@ export class MemoryRecallService {
     selected.sort((left, right) => precedence[left.owner_type] - precedence[right.owner_type]
       || String(left.created_at).localeCompare(String(right.created_at))
       || left.id.localeCompare(right.id));
-    return this.#record({
+    return this.recordDecision({
       sessionId: scope.sessionId,
       phase: "applicable_preference",
       mode: "always_on",
@@ -126,6 +128,8 @@ export class MemoryRecallService {
     return this.store.hasMemoryStartupRecall(sessionId);
   }
 
+  visibleSnapshot(scope) { return { memories: this.#visible(scope), scopeProof: null }; }
+
   #visible(scope) {
     const now = Date.parse(this.clock());
     const memories = [];
@@ -138,7 +142,7 @@ export class MemoryRecallService {
       .filter((memory) => !memory.expires_at || Date.parse(memory.expires_at) > now);
   }
 
-  #record({ sessionId, phase, mode, reason, candidates, selected, scope, diagnostics = {}, touch }) {
+  recordDecision({ sessionId, phase, mode, reason, candidates, selected, scope, diagnostics = {}, touch }) {
     void touch;
     const selectedEntries = selected.map((memory) => memoryRecallEntry(memory, true));
     const candidateEntries = candidates.slice(0, AUDIT_CANDIDATE_PREVIEW_LIMIT)

@@ -90,6 +90,7 @@ export class MemorySkillRepository {
   }
 
   notifySourceRows(rows) {
+    if (rows.length) this.durableSourceRowsWriter?.(rows);
     if (this.sourcesChanged && rows.length) this.afterCommit(() => this.sourcesChanged?.(rows));
   }
 
@@ -502,7 +503,7 @@ export class MemorySkillRepository {
       this.db.run("DELETE FROM memory_embeddings WHERE memory_id = ?", [id]);
     }
     this.scheduleSave();
-    if (this.sourcesChanged && Object.keys(patch).some(key =>
+    if ((this.sourcesChanged || this.durableSourceRowsWriter) && Object.keys(patch).some(key =>
       !["usageCount", "lastAccessedAt", "recencyScore"].includes(key))) {
       this.notifySourceRows(this.listSourceItemsForMemories([id]));
     }
@@ -510,7 +511,7 @@ export class MemorySkillRepository {
   }
 
   deleteMemory(id) {
-    const sources = this.sourcesChanged ? this.listSourceItemsForMemories([id]) : [];
+    const sources = this.sourcesChanged || this.durableSourceRowsWriter ? this.listSourceItemsForMemories([id]) : [];
     this.db.run(`DELETE FROM memories WHERE id = ?`, [id]);
     this.notifySourceRows(sources);
     this.scheduleSave();

@@ -22,7 +22,7 @@ export class FirstRunSetupService {
     }
     // Existing installations must never re-enter onboarding on restart, even
     // if an older build left an incomplete first-run marker behind.
-    if (!this.state.completed && this.hasWorks()) await this.save({ ...this.state, completed: true });
+    if (!this.state.completed && await this.hasWorks()) await this.save({ ...this.state, completed: true });
     // Older installations already execute sessions without an onboarding row.
     // Carry that existing use forward as intent, without fabricating reply proof.
     if (this.state.completed) {
@@ -31,7 +31,7 @@ export class FirstRunSetupService {
       for (const provider of this.providers) {
         const saved = providers[provider.id];
         if (typeof saved?.enabled === "boolean" || saved?.userDisabled === true
-          || !this.hasProviderUsage(provider.id)) continue;
+          || !await this.hasProviderUsage(provider.id)) continue;
         providers[provider.id] = { ...saved, enabled: true };
         changed = true;
       }
@@ -80,10 +80,10 @@ export class FirstRunSetupService {
 
   async status() {
     return { providers: await Promise.all(this.providers.map((p) => this.row(p))),
-      completed: this.state.completed === true, hasWorks: this.hasWorks(),
+      completed: this.state.completed === true, hasWorks: await this.hasWorks(),
       defaultProviderId: this.state.defaultProviderId ?? null,
-      assistantSessionId: this.findAssistantSession()?.id ?? null,
-      workSessionId: this.firstWorkSession()?.id ?? null };
+      assistantSessionId: (await this.findAssistantSession())?.id ?? null,
+      workSessionId: (await this.firstWorkSession())?.id ?? null };
   }
 
   serialize(operation) {
@@ -369,7 +369,7 @@ export class FirstRunSetupService {
       await this.save({ ...this.state, defaultProviderId: selected.id });
       this.onDefaultChanged(selected.id);
     }
-    let session = this.findAssistantSession();
+    let session = await this.findAssistantSession();
     if (!session) {
       await this.provider(selected.id).prepare?.();
       session = await this.createAssistantSession(selected.id);

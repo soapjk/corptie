@@ -355,12 +355,12 @@ test("durable scheduler coalesces Session requests and processes them with one w
     let runs = 0;
     const scheduler = new MemoryExtractionScheduler({ store: f.store,
       extractor: { async extractPageFromSession() { runs += 1; return { memories: [], hasMore: false }; } } });
-    scheduler.request("session:a");
-    scheduler.request("session:a");
+    await scheduler.request("session:a");
+    await scheduler.request("session:a");
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.equal(runs, 1);
     assert.equal(f.store.listMemoryExtractionJobs()[0].state, "done");
-    scheduler.close();
+    await scheduler.close();
   } finally { await f.close(); }
 });
 
@@ -378,7 +378,7 @@ test("legacy classification gets scheduled before a long extraction backlog fini
       classifyLegacyMany: async () => [],
       async classifyLegacyPage() { order.push("classify"); return false; }
     } });
-    scheduler.request("session:a");
+    await scheduler.request("session:a");
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.deepEqual(order.slice(0, 3), ["extract", "extract", "classify"]);
     await scheduler.close();
@@ -434,8 +434,8 @@ test("deleted Sessions cannot enqueue and their old jobs are skipped", async () 
       extractor: { async extractPageFromSession() {
         throw Object.assign(new Error("Gone"), { code: "SESSION_NOT_FOUND" });
       } } });
-    scheduler.request("session:a", "after_delete");
-    scheduler.start();
+    await scheduler.request("session:a", "after_delete");
+    await scheduler.start();
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.equal(f.store.listMemoryExtractionJobs()[0].state, "skipped");
     await scheduler.close();

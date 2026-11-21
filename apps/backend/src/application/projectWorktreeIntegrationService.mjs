@@ -1,3 +1,5 @@
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {asyncMap} from "../utils/asyncCollections.mjs";
 const COMPLETED_EXECUTION_STATES = new Set(["completed"]);
 const COMPLETED_TASK_STATES = new Set(["done", "complete", "completed"]);
 
@@ -39,12 +41,12 @@ export class ProjectWorktreeIntegrationService {
   async status(projectId, workId) {
     const scope = await this.#scope(projectId, workId);
     const inspection = await this.inspectProject(scope.projectId);
-    const candidates = this.#candidates(scope, inspection);
-    const latestRun = this.#reconcileResolvedRun(
-      this.store.getLatestProjectIntegrationRun(scope.projectId, scope.work.id),
+    const candidates = (await this.#candidates(scope, inspection));
+    const latestRun = (await this.#reconcileResolvedRun(
+      (await this.store.getLatestProjectIntegrationRun(scope.projectId, scope.work.id)),
       inspection
-    );
-    return this.#present(scope, inspection, candidates, latestRun);
+    ));
+    return (await this.#present(scope, inspection, candidates, latestRun));
   }
 
   async integrateCompleted(projectId, workId) {
@@ -60,11 +62,11 @@ export class ProjectWorktreeIntegrationService {
     try {
       const scope = await this.#scope(projectId, workId);
       const initial = await this.inspectProject(scope.projectId, { forceFresh: true, reason: "integration_execute_preflight" });
-      const candidates = this.#candidates(scope, initial);
-      const latest = this.#reconcileResolvedRun(
-        this.store.getLatestProjectIntegrationRun(scope.projectId, scope.work.id),
+      const candidates = (await this.#candidates(scope, initial));
+      const latest = (await this.#reconcileResolvedRun(
+        (await this.store.getLatestProjectIntegrationRun(scope.projectId, scope.work.id)),
         initial
-      );
+      ));
       if (latest?.items.some((item) => item.status === "conflict")) {
         throw new ProjectWorktreeIntegrationError(
           "UNRESOLVED_INTEGRATION_CONFLICTS",
@@ -78,7 +80,7 @@ export class ProjectWorktreeIntegrationService {
           "There are no completed Worktrees eligible for integration."
         );
       }
-      const run = this.store.createProjectIntegrationRun({
+      const run = (await this.store.createProjectIntegrationRun({
         repositoryId: scope.projectId,
         workId: scope.work.id,
         mainHeadBefore: initial.mainHeadOid,
@@ -89,11 +91,11 @@ export class ProjectWorktreeIntegrationService {
           sourceHeadOid: candidate.headOid,
           ordinal
         }))
-      });
+      }));
       this.onEvent("ProjectWorktreeIntegrationStarted", { run });
 
       for (const item of run.items) {
-        this.store.updateProjectIntegrationItem(run.id, item.worktreeId, { status: "merging", error: null });
+        (await this.store.updateProjectIntegrationItem(run.id, item.worktreeId, { status: "merging", error: null }));
         try {
           const current = await this.inspectProject(scope.projectId, { forceFresh: true, worktreeIds: [initial.mainWorktreeId, item.worktreeId], reason: "integration_item_preflight" });
           const worktree = current.worktrees.find((entry) => entry.worktreeId === item.worktreeId);
@@ -116,11 +118,11 @@ export class ProjectWorktreeIntegrationService {
             );
           }
           if (worktree.mergedIntoMain) {
-            this.store.updateProjectIntegrationItem(run.id, item.worktreeId, {
+            (await this.store.updateProjectIntegrationItem(run.id, item.worktreeId, {
               status: "already_integrated",
               mergedMainHead: current.mainHeadOid,
               error: null
-            });
+            }));
             continue;
           }
           const result = await this.mergeWorktree({
@@ -128,36 +130,37 @@ export class ProjectWorktreeIntegrationService {
             mainPath: current.mainPath,
             worktreeId: item.worktreeId
           });
-          this.store.updateProjectIntegrationItem(run.id, item.worktreeId, {
+          (await this.store.updateProjectIntegrationItem(run.id, item.worktreeId, {
             status: "integrated",
             mergedMainHead: result.mainHead,
             error: null
-          });
+          }));
         } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
           const conflictFiles = conflictFilesFromError(error);
-          this.store.updateProjectIntegrationItem(run.id, item.worktreeId, {
+          (await this.store.updateProjectIntegrationItem(run.id, item.worktreeId, {
             status: conflictFiles.length > 0 ? "conflict" : "failed",
             conflictFiles,
             error: error.message
-          });
+          }));
         }
       }
 
       const finalInspection = await this.inspectProject(scope.projectId, { forceFresh: true, worktreeIds: [initial.mainWorktreeId, ...run.items.map(item => item.worktreeId)], reason: "integration_completed" });
-      const completed = this.store.getProjectIntegrationRun(run.id);
+      const completed = (await this.store.getProjectIntegrationRun(run.id));
       const hasConflicts = completed.items.some((item) => item.status === "conflict");
       const hasFailures = completed.items.some((item) => item.status === "failed");
       const status = hasConflicts
         ? "conflicts_detected"
         : (hasFailures ? "failed" : "integrated");
-      const finalized = this.store.updateProjectIntegrationRun(run.id, {
+      const finalized = (await this.store.updateProjectIntegrationRun(run.id, {
         status,
         mainHeadAfter: finalInspection.mainHeadOid,
         completedAt: new Date().toISOString()
-      });
+      }));
       this.onEvent("ProjectWorktreeIntegrationCompleted", { run: finalized });
-      const refreshedCandidates = this.#candidates(scope, finalInspection);
-      return this.#present(scope, finalInspection, refreshedCandidates, finalized);
+      const refreshedCandidates = (await this.#candidates(scope, finalInspection));
+      return (await this.#present(scope, finalInspection, refreshedCandidates, finalized));
     } finally {
       this.activeProjects.delete(key);
     }
@@ -175,7 +178,7 @@ export class ProjectWorktreeIntegrationService {
     this.activeConflictRuns.add(conflictRunKey);
     try {
     const scope = await this.#scope(projectId, workId);
-    let run = this.store.getProjectIntegrationRun(runId);
+    let run = (await this.store.getProjectIntegrationRun(runId));
     if (!run || run.repositoryId !== scope.projectId || run.workId !== scope.work.id) {
       throw new ProjectWorktreeIntegrationError("INTEGRATION_NOT_FOUND", "Integration Run not found.", 404);
     }
@@ -187,25 +190,25 @@ export class ProjectWorktreeIntegrationService {
       );
     }
     if (run.conflictTaskId) {
-      const existingTask = this.store.getTask(run.conflictTaskId);
+      const existingTask = (await this.store.getTask(run.conflictTaskId));
       if (existingTask) {
         const inspection = await this.inspectProject(scope.projectId);
-        const presented = this.#present(scope, inspection, this.#candidates(scope, inspection), run);
+        const presented = (await this.#present(scope, inspection, (await this.#candidates(scope, inspection)), run));
         return {
           run: presented.latestRun,
           task: this.presentTask(existingTask),
-          session: run.conflictSessionId ? this.store.getSession(run.conflictSessionId) : null,
+          session: run.conflictSessionId ? (await this.store.getSession(run.conflictSessionId)) : null,
           reused: true
         };
       }
-      run = this.store.updateProjectIntegrationRun(run.id, {
+      run = (await this.store.updateProjectIntegrationRun(run.id, {
         status: "conflicts_detected",
         conflictTaskId: null,
         conflictSessionId: null
-      });
+      }));
     }
     const agentId = String(input.agentId ?? "").trim();
-    const agent = agentId ? this.store.getAgent(agentId) : null;
+    const agent = agentId ? (await this.store.getAgent(agentId)) : null;
     if (!agent) {
       throw new ProjectWorktreeIntegrationError(
         "INTEGRATION_AGENT_REQUIRED",
@@ -231,15 +234,15 @@ export class ProjectWorktreeIntegrationService {
           mainHead: run.mainHeadAfter ?? run.mainHeadBefore
         });
     if (!run.integrationWorktreeId) {
-      run = this.store.updateProjectIntegrationRun(run.id, {
+      run = (await this.store.updateProjectIntegrationRun(run.id, {
         status: "conflict_resolution_preparing",
         integrationWorktreeId: workspace.worktreeId,
         integrationWorktreePath: workspace.path,
         integrationBranch: workspace.branchName
-      });
+      }));
     }
     const tasks = new Map(
-      this.store.listTasksByWork(scope.work.id).map((item) => [item.id, item])
+      (await this.store.listTasksByWork(scope.work.id)).map((item) => [item.id, item])
     );
     const sourceLines = conflicts.map((item) => {
       const task = tasks.get(item.taskId);
@@ -287,34 +290,34 @@ export class ProjectWorktreeIntegrationService {
       title,
       prompt,
       integrationRunId: run.id,
-      sourceSessionId: this.#sourceSessionId(run)
+      sourceSessionId: (await this.#sourceSessionId(run))
     });
-    const updatedRun = this.store.updateProjectIntegrationRun(run.id, {
+    const updatedRun = (await this.store.updateProjectIntegrationRun(run.id, {
       status: "conflict_resolution_running",
       integrationWorktreeId: workspace.worktreeId,
       integrationWorktreePath: workspace.path,
       integrationBranch: workspace.branchName,
       conflictTaskId: created.task.id,
       conflictSessionId: created.session.id
-    });
+    }));
     this.onEvent("ProjectWorktreeConflictResolutionStarted", {
       run: updatedRun,
       task: created.task,
       session: created.session
     });
     const inspection = await this.inspectProject(scope.projectId);
-    const presented = this.#present(scope, inspection, this.#candidates(scope, inspection), updatedRun);
+    const presented = (await this.#present(scope, inspection, (await this.#candidates(scope, inspection)), updatedRun));
     return { run: presented.latestRun, ...created, reused: false };
     } finally {
       this.activeConflictRuns.delete(conflictRunKey);
     }
   }
 
-  #sourceSessionId(run) {
+  async #sourceSessionId(run) {
     for (const item of run.items ?? []) {
-      const task = item.taskId ? this.store.getTask(item.taskId) : null;
+      const task = item.taskId ? (await this.store.getTask(item.taskId)) : null;
       const logical = task?.current_session_id
-        ? this.store.getLogicalSessionByLegacySessionId(task.current_session_id)
+        ? (await this.store.getLogicalSessionByLegacySessionId(task.current_session_id))
         : null;
       if (logical?.logicalSessionId && !logical.archived && logical.activeBinding?.state === "active") {
         return logical.logicalSessionId;
@@ -329,11 +332,11 @@ export class ProjectWorktreeIntegrationService {
 
   async #scope(projectId, workId) {
     const project = String(projectId ?? "").trim();
-    const work = this.store.getWork(String(workId ?? "").trim());
+    const work = (await this.store.getWork(String(workId ?? "").trim()));
     if (!work) {
       throw new ProjectWorktreeIntegrationError("WORK_NOT_FOUND", "Work not found.", 404);
     }
-    if (!project || this.store.getGitRepositoryForWorkspace(work.workspaceId)?.id !== project) {
+    if (!project || (await this.store.getGitRepositoryForWorkspace(work.workspaceId))?.id !== project) {
       throw new ProjectWorktreeIntegrationError(
         "WORK_PROJECT_MISMATCH",
         "This Project is not attached to the selected Work."
@@ -342,8 +345,8 @@ export class ProjectWorktreeIntegrationService {
     return { projectId: project, work };
   }
 
-  #candidates(scope, inspection) {
-    const tasks = this.store.listTasksByWork(scope.work.id);
+  async #candidates(scope, inspection) {
+    const tasks = (await this.store.listTasksByWork(scope.work.id));
     const tasksById = new Map(tasks.map((item) => [item.id, item]));
     const tasksBySessionId = new Map(
       tasks.filter((item) => item.current_session_id).map((item) => [item.current_session_id, item])
@@ -352,8 +355,7 @@ export class ProjectWorktreeIntegrationService {
     const excluded = [];
     for (const worktree of inspection.worktrees ?? []) {
       if (worktree.isMain) continue;
-      const sessions = (worktree.sessions ?? [])
-        .map((binding) => binding.sessionId ? this.store.getSession(binding.sessionId) : null)
+      const sessions = (await asyncMap(worktree.sessions ?? [],async (binding) => binding.sessionId ? (await this.store.getSession(binding.sessionId)) : null))
         .filter(Boolean);
       const task = sessions.map((session) => (
         tasksById.get(session.taskId) ?? tasksBySessionId.get(session.id)
@@ -385,12 +387,11 @@ export class ProjectWorktreeIntegrationService {
     return { eligible, excluded };
   }
 
-  #present(scope, inspection, candidates, run) {
+  async #present(scope, inspection, candidates, run) {
     const tasks = new Map(
-      this.store.listTasksByWork(scope.work.id).map((item) => [item.id, item])
+      (await this.store.listTasksByWork(scope.work.id)).map((item) => [item.id, item])
     );
-    const agents = (scope.work.contributorAgentIds ?? [])
-      .map((agentId) => this.store.getAgent(agentId))
+    const agents = (await asyncMap(scope.work.contributorAgentIds ?? [],async (agentId) => (await this.store.getAgent(agentId))))
       .filter(Boolean)
       .map((agent) => ({
         agentId: agent.agentId,
@@ -410,7 +411,7 @@ export class ProjectWorktreeIntegrationService {
     };
   }
 
-  #reconcileResolvedRun(run, inspection) {
+  async #reconcileResolvedRun(run, inspection) {
     if (!run || !["conflict_resolution_preparing", "conflict_resolution_running"].includes(run.status)) {
       return run;
     }
@@ -421,19 +422,19 @@ export class ProjectWorktreeIntegrationService {
       return run;
     }
     for (const item of conflictItems) {
-      this.store.updateProjectIntegrationItem(run.id, item.worktreeId, {
+      (await this.store.updateProjectIntegrationItem(run.id, item.worktreeId, {
         status: "integrated",
         mergedMainHead: inspection.mainHeadOid,
         conflictFiles: [],
         error: null
-      });
+      }));
     }
-    const reconciled = this.store.updateProjectIntegrationRun(run.id, {
+    const reconciled = (await this.store.updateProjectIntegrationRun(run.id, {
       status: "integrated",
       mainHeadAfter: inspection.mainHeadOid,
       completedAt: new Date().toISOString(),
       error: null
-    });
+    }));
     this.onEvent("ProjectWorktreeConflictResolutionCompleted", { run: reconciled });
     return reconciled;
   }

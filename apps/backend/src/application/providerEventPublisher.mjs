@@ -1,57 +1,79 @@
 // Publishes committed outbox records; persistence and Provider ingestion remain
 // separate. Listener failures and broken SSE clients cannot abort other listeners.
 export function createProviderEventPublisher({
-  store, eventLog, sseClients, now, resolveProviderEventBinding,
+  store, eventLog, sseClients, now,
   scheduleTimelineChangePublish, scheduleStateSyncPublish, scheduleAgentWorkDrain,
   onCommittedMessageDelivery, publishDeviceTimeline
 }) {
   const sessionEventListeners = new Set();
+  const publishing = new Map(), published = new Set();
+  let replay = null, timer = null, closed = false;
 
-  function publishProviderEventOutbox(rows = []) {
+  async function publishProviderEventOutbox(rows = []) {
+    let acknowledged = 0, deferred = 0;
     for (const row of rows) {
       // Each publisher acknowledges only the topics it actually delivers.
       // Product events have their own durable replay path and cannot be lost
       // merely because startup returned a mixed outbox page.
       if (!["timeline", "state", "provider-commands", "provider-events"].includes(row.topic)) continue;
+      const existing = publishing.get(row.outbox_id);
+      if (existing) { if (await existing) acknowledged++; else deferred++; continue; }
+      const publication = publishRow(row).finally(() => publishing.delete(row.outbox_id));
+      publishing.set(row.outbox_id, publication);
+      if (await publication) acknowledged++; else deferred++;
+    }
+    return { acknowledged, deferred };
+  }
+
+  async function publishRow(row) {
       try {
+        if (!published.has(row.outbox_id)) {
         const envelope = JSON.parse(row.payload_json);
         if (row.topic === "timeline") {
-          scheduleTimelineChangePublish(envelope);
+          await scheduleTimelineChangePublish(envelope);
         } else if (row.topic === "state") {
-          scheduleStateSyncPublish();
+          await scheduleStateSyncPublish();
         } else if (row.topic === "provider-commands") {
+          await scheduleAgentWorkDrain(envelope.sessionId);
           if (row.event_type === "MessageDeliveryQueued") {
-            onCommittedMessageDelivery(envelope);
+            await onCommittedMessageDelivery(envelope);
           }
-          scheduleAgentWorkDrain(envelope.sessionId);
         } else if (row.topic === "provider-events") {
-          publishCommittedProviderWake(envelope?.event ?? null, row.created_at);
-          notifySessionEventListeners(envelope?.sessionEvent ?? null);
+          await publishCommittedProviderWake(envelope, row.created_at);
+          await notifySessionEventListeners(envelope?.sessionEvent ?? null);
         }
-        store.markEventOutboxPublished(row.outbox_id, now());
+        published.add(row.outbox_id);
+        if (published.size > 4096) published.delete(published.values().next().value);
+        }
+        await store.acknowledgeProviderOutbox(row.outbox_id, now());
+        return true;
       } catch (error) {
-        console.warn(`[provider-outbox] publish deferred id=${row.outbox_id} error=${error.message}`);
+        try { console.warn(`[provider-outbox] publish deferred id=${row.outbox_id} error=${error.message}`); } catch {}
+        return false;
       }
-    }
   }
 
-  function notifySessionEventListeners(sessionEvent) {
+  async function notifySessionEventListeners(sessionEvent) {
     if (!sessionEvent) return;
+    const errors = [];
     for (const listener of sessionEventListeners) {
       try {
-        listener(sessionEvent);
+        await listener(sessionEvent);
       } catch (error) {
-        console.warn(`[session-events] listener failed type=${sessionEvent.type ?? "unknown"} session=${sessionEvent.sessionId ?? "unknown"}: ${error.message}`);
+        errors.push(error);
+        try { console.warn(`[session-events] listener failed type=${sessionEvent.type ?? "unknown"} session=${sessionEvent.sessionId ?? "unknown"}: ${error.message}`); } catch {}
       }
     }
+    if (errors.length) throw new AggregateError(errors, "Session event delivery is pending.");
   }
 
-  function publishCommittedProviderWake(providerEvent, createdAt) {
+  async function publishCommittedProviderWake(envelope, createdAt) {
+    const providerEvent = envelope?.event;
     if (!providerEvent) return;
     const event = eventLog.append({
       type: "ProviderEventCommitted",
       payload: {
-        sessionId: resolveProviderEventBinding(providerEvent)?.sessionId ?? null,
+        sessionId: envelope.sessionId ?? null,
         providerId: providerEvent.providerId,
         bindingId: providerEvent.bindingId,
         turnId: providerEvent.turnId ?? null,
@@ -69,9 +91,9 @@ export function createProviderEventPublisher({
       }
     }
     if (providerEvent.type === "usage.updated") {
-      const sessionId = resolveProviderEventBinding(providerEvent)?.sessionId ?? null;
-      if (sessionId) publishDeviceTimeline(sessionId);
-      const usage = sessionId ? store.getSessionContextUsage(sessionId) : null;
+      const sessionId = envelope.sessionId ?? null;
+      if (sessionId) await publishDeviceTimeline(sessionId);
+      const usage = envelope.usage;
       if (usage?.context) {
         const usageEvent = eventLog.append({
           type: "SessionUsageUpdated",
@@ -89,8 +111,40 @@ export function createProviderEventPublisher({
     }
   }
 
+  async function replayPending({ limit = 100 } = {}) {
+    const pageSize = Math.max(1, Math.min(200, Number(limit) || 100));
+    const rows = await store.readPendingProviderOutboxPage({ limit: pageSize });
+    const result = await publishProviderEventOutbox(rows);
+    return { ...result, count: rows.length, hasMore: result.acknowledged > 0 && rows.length >= pageSize };
+  }
+  function drain() {
+    if (closed) return Promise.resolve();
+    if (replay) return replay;
+    replay = (async () => {
+      // Bound each pass so repeated publication failures cannot occupy startup.
+      for (let page = 0; page < 10 && !closed; page++) {
+        if (!(await replayPending()).hasMore) break;
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    })().finally(() => { replay = null; });
+    return replay;
+  }
   return {
-    publishProviderEventOutbox, notifySessionEventListeners,
+    publishProviderEventOutbox, notifySessionEventListeners, replayPending,
+    async start() {
+      if (closed || timer) return;
+      timer = setInterval(() => { void drain().catch(error => {
+        try { console.warn("[provider-outbox] replay deferred", error?.code ?? "OUTBOX_UNAVAILABLE"); } catch {}
+      }); }, 2000);
+      timer.unref?.();
+      await drain();
+    },
+    async close() {
+      closed = true;
+      clearInterval(timer);
+      await replay?.catch(() => {});
+      await Promise.allSettled([...publishing.values()]);
+    },
     addSessionEventListener(listener) {
       sessionEventListeners.add(listener);
       return () => sessionEventListeners.delete(listener);

@@ -20,10 +20,10 @@ export function handleSessionToolsetHttpRequest({
     const action = sessionProjectToolsetMatch[2];
     Promise.resolve()
       .then(async () => {
-        const cwd = projectWorkingDirectoryForSession(sessionId);
+        const cwd = await projectWorkingDirectoryForSession(sessionId);
         const input = await readJson(request);
         if (action === "initialize" || action === "update") {
-          const authenticatedSession = projectToolsetAuthenticatedSession(sessionId);
+          const authenticatedSession = await projectToolsetAuthenticatedSession(sessionId);
           void projectToolsetInitializer.schedule(cwd, {
             force: action === "update",
             authenticatedSession,

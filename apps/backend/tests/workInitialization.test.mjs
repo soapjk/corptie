@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
@@ -18,11 +19,12 @@ const run = promisify(execFile);
 async function fixture(t, options = {}) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "corptie-work-initialization-")));
   const store = new CorptieStore({ dataRoot: directory, dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
-  await store.initialize();
+  await store.initialize({ initializeRuntimeIndexes: false });
   t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
   const agent = store.createAgent({ name: "Contributor", role: "independentContributor" });
   const events = [];
-  const workService = new WorkApplicationService({ store, onEntityChanged: (...args) => events.push(args) });
+  const databaseStore = workWorkspaceTestStore(store);
+  const workService = new WorkApplicationService({ store: databaseStore, onEntityChanged: (...args) => events.push(args) });
   store.createSession({ id: "provider:admin", title: "Admin", agentId: "assistant", sessionKind: "assistantChat" });
   store.createLogicalSessionRoute({ logicalSessionId: "logical:admin", legacySessionId: "provider:admin",
     providerThreadId: "provider:admin", providerSessionId: "provider:admin", providerId: "test-provider",
@@ -53,9 +55,9 @@ async function fixture(t, options = {}) {
     store.deleteSession(id);
     return { ok: true, deleted: true, providerDeleted: !options.offlineProvider, providerId: "test-provider", providerErrorCode: options.offlineProvider ? "PROVIDER_OFFLINE" : null };
   } };
-  const initialization = createWorkInitializationComposition({ store, workService, sessionApplicationService: sessionService,
+  const initialization = createWorkInitializationComposition({ store: databaseStore, workService, sessionApplicationService: sessionService,
     workDiscussionService: discussion, agentProviderRegistry: registry, getDefaultProviderId: () => "test-provider" });
-  const service = createPlatformOperationComposition({ store, workService, sessionApplicationService: sessionService, workInitializationService: initialization,
+  const service = createPlatformOperationComposition({ store, databaseStore, workService, sessionApplicationService: sessionService, workInitializationService: initialization,
     workDiscussionService: discussion, agentProviderRegistry: registry, getDefaultProviderId: () => "test-provider",
     emitEvent: () => {}, launchAgentSession: () => {}, startWorkSession: () => {} });
   const root = join(directory, "NewWork");

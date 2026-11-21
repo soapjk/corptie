@@ -13,10 +13,10 @@ export class WorkDiscussionApplicationService {
     this.pending = new Map();
   }
 
-  validate({ workId, agentId, providerId }) {
-    const work = this.workService.getWork(workId);
+  async validate({ workId, agentId, providerId }) {
+    const work = await this.workService.getWork(workId);
     if (typeof agentId !== "string" || !agentId.trim()) throw coded("INVALID_INPUT", "agentId is required.", 400);
-    const agent = this.workService.store.getAgent(agentId.trim());
+    const agent = await this.workService.store.getAgent(agentId.trim());
     if (!agent) throw coded("AGENT_NOT_FOUND", "Agent not found.", 404);
     if (!(work.contributorAgentIds ?? []).includes(agent.agentId)) {
       throw coded("AGENT_OUTSIDE_WORK", "只有挂载在当前 Work 下的 Agent 才能创建 Work Chat Session。", 403);
@@ -27,18 +27,18 @@ export class WorkDiscussionApplicationService {
 
   async open(input) {
     if (input.title != null && input.title !== "") validateEntityName(input.title, "title", "Chat");
-    this.validate(input);
     const pending = this.pending.get(input.workId);
     if (pending) {
       // Never let an overlapping click become a second launch, even on failure.
+      await this.validate(input);
       const result = await pending;
-      this.validate(input);
+      await this.validate(input);
       return { session: result.session, created: false };
     }
     // Defer launch until the promise is registered, including synchronous callbacks.
     const operation = Promise.resolve().then(async () => {
-      const context = this.validate(input);
-      const existing = this.workService.store.getWorkChatSession(input.workId);
+      const context = await this.validate(input);
+      const existing = await this.workService.store.getWorkChatSession(input.workId);
       if (existing) return { session: existing, created: false };
       if (typeof this.launch !== "function") throw coded("CAPABILITY_UNAVAILABLE", "Work discussion creation is unavailable.", 503);
       const session = await this.launch({
@@ -54,10 +54,12 @@ export class WorkDiscussionApplicationService {
   }
 
   async ensure(workId, providerId) {
-    const work = this.workService.getWork(workId);
-    const existing = this.workService.store.getWorkChatSession(workId);
+    const pending = this.pending.get(workId);
+    if (pending) return (await pending).session;
+    const work = await this.workService.getWork(workId);
+    const existing = await this.workService.store.getWorkChatSession(workId);
     if (existing) return existing;
-    const agent = (work.contributorAgentIds ?? []).map(id => this.workService.store.getAgent(id)).find(Boolean);
+    const agent = (await Promise.all((work.contributorAgentIds ?? []).map(id => this.workService.store.getAgent(id)))).find(Boolean);
     if (!agent) throw coded("WORK_CONTRIBUTOR_REQUIRED", "创建 Work Chat 需要至少一个有效的 Contributor Agent。", 400);
     return (await this.open({ workId, agentId: agent.agentId, providerId, title: generatedEntityTitle(`${work.name}_Chat`) })).session;
   }

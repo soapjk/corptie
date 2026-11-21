@@ -1,10 +1,8 @@
-import { resolveMemorySourceSession } from "./memorySourceSession.mjs";
-import { coordinationProgressFor } from './coordinationProgressService.mjs';
-import { activeStoredSessionProjections } from "./providerSessionProjection.mjs";
+import { AsyncCoordinationProgressService } from './asyncCoordinationServices.mjs';
 import { DEFAULT_SESSION_HISTORY_WINDOW, MAX_SESSION_HISTORY_PAGE, normalizeSessionHistoryLimit } from "./sessionHistoryWindow.mjs";
 
 export function handleSessionTimelineHttpRequest({
-  request, response, url, store, sessionApplicationService,
+  request, response, url, store, sessionApplicationService, coordinationProgress,
   getStoredSessionSnapshot, getTimelineReadPool, readSessionUsage,
   readSessionHistory, readSessionTimelineWindow, publishStateChangesIfNeeded,
   readJson, sendJson, unifiedErrorStatus
@@ -12,7 +10,7 @@ export function handleSessionTimelineHttpRequest({
   const markerMatch = url.pathname.match(/^\/sessions\/([^/]+)\/message-memory-markers$/);
   if (request.method === "POST" && markerMatch) {
     Promise.resolve().then(async () => {
-      const sessionId = resolveMemorySourceSession(store, decodeURIComponent(markerMatch[1]));
+      const sessionId = await store.readClientMemorySourceSession(decodeURIComponent(markerMatch[1]));
       if (!sessionId) return sendJson(response, 404, { code: "SESSION_NOT_FOUND" });
       const { itemIds } = await readJson(request) ?? {};
       if (!Array.isArray(itemIds) || itemIds.length > 100 ||
@@ -27,7 +25,7 @@ export function handleSessionTimelineHttpRequest({
   const progressMatch=url.pathname.match(/^\/sessions\/([^/]+)\/coordination-progress\/([^/]+)$/);
   if(request.method==='GET'&&progressMatch){
     sessionApplicationService.referenceFor(decodeURIComponent(progressMatch[1]))
-      .then(reference=>{const service=coordinationProgressFor(store),batch=decodeURIComponent(progressMatch[2]),offset=Number(url.searchParams.get('offset')??0);
+      .then(reference=>{const service=coordinationProgress ?? new AsyncCoordinationProgressService({store}),batch=decodeURIComponent(progressMatch[2]),offset=Number(url.searchParams.get('offset')??0);
         return url.searchParams.has('assignment')?service.report(reference.sessionId,batch,url.searchParams.get('assignment'),offset):service.page(reference.sessionId,batch,offset);})
       .then(result=>sendJson(response,200,result)).catch(error=>sendJson(response,unifiedErrorStatus(error),{code:error.code}));
     return true;
@@ -53,13 +51,9 @@ export function handleSessionTimelineHttpRequest({
     return true;
   }
   if (request.method === "GET" && url.pathname === "/session-timelines/revisions") {
-    const activeSessionIds = activeStoredSessionProjections(store).map((session) => session.id);
-    sendJson(response, 200, {
-      sessions: [...store.listSessionTimelineRevisions(activeSessionIds)].map(([sessionId, revision]) => ({
-        sessionId,
-        timelineRevision: revision
-      }))
-    });
+    store.readClientTimelineRevisions()
+      .then(sessions => sendJson(response, 200, {sessions}))
+      .catch(error => sendJson(response, unifiedErrorStatus(error), {code: error.code, error: error.message}));
     return true;
   }
 
@@ -103,9 +97,9 @@ export function handleSessionTimelineHttpRequest({
     if (!provider) {
       sendJson(response, 400, { error: "Provider is required." });
     } else {
-      const account = store.getProviderModelUsage(provider, model)?.account
-        ?? { available: null, provider, model };
-      sendJson(response, 200, { account, context: null, accountFresh: false });
+      Promise.resolve().then(() => store.getProviderModelUsage(provider, model))
+        .then(usage => sendJson(response, 200, { account: usage?.account ?? { available: null, provider, model }, context: null, accountFresh: false }))
+        .catch(error => sendJson(response, unifiedErrorStatus(error), {code: error.code, error: error.message}));
     }
     return true;
   }
@@ -113,14 +107,11 @@ export function handleSessionTimelineHttpRequest({
   const sessionUsageMatch = url.pathname.match(/^\/sessions\/([^/]+)\/usage$/);
   if (request.method === "GET" && sessionUsageMatch) {
     const sessionId = decodeURIComponent(sessionUsageMatch[1]);
-    const session = store.getSession(sessionId);
-    if (!session) {
-      sendJson(response, 404, { error: "Session not found." });
-      return true;
-    }
-    readSessionUsage(sessionId, session, { requireFreshAccount: url.searchParams.get("freshAccount") === "1" })
-      .then((usage) => sendJson(response, 200, usage))
-      .catch((error) => sendJson(response, 503, { error: error.message }));
+    Promise.resolve().then(() => store.getSession(sessionId)).then(async session => {
+      if (!session) return sendJson(response, 404, { error: "Session not found." });
+      const usage = await readSessionUsage(sessionId, session, { requireFreshAccount: url.searchParams.get("freshAccount") === "1" });
+      sendJson(response, 200, usage);
+    }).catch(error => sendJson(response, 503, { error: error.message }));
     return true;
   }
 
@@ -128,19 +119,18 @@ export function handleSessionTimelineHttpRequest({
   if (request.method === "GET" && sessionEventsMatch) {
     const sessionId = decodeURIComponent(sessionEventsMatch[1]);
     sessionApplicationService.referenceFor(sessionId)
-      .then((reference) => {
+      .then(async (reference) => {
         const hasAfter = url.searchParams.has("after");
         const after = Number(url.searchParams.get("after") || 0);
         const beforeSequence = url.searchParams.get("beforeSequence");
         const limit = Number(url.searchParams.get("limit") || 200);
-        const events = beforeSequence != null || !hasAfter
-          ? store.listSessionEventPage(reference.sessionId, { beforeSequence, limit })
-          : store.listSessionEvents(reference.sessionId, after, limit);
+        if (!Number.isFinite(after) || !Number.isFinite(limit)) throw Object.assign(new Error("Invalid event cursor or limit"), {statusCode:400});
+        const { events, lastEventSequence } = await store.readClientTimelineEvents(reference.sessionId, {hasAfter, after, beforeSequence, limit});
         sendJson(response, 200, {
           sessionId: reference.logicalSessionId ?? reference.sessionId,
           legacySessionId: reference.sessionId,
           events,
-          lastEventSequence: store.lastSessionEventSequence(reference.sessionId),
+          lastEventSequence,
           beforeSequence: events[0]?.sequence ?? null,
           hasMoreHistory: !hasAfter && events.length >= Math.max(1, Math.min(500, limit || 200))
             && Number(events[0]?.sequence ?? 0) > 1
@@ -159,9 +149,9 @@ export function handleSessionTimelineHttpRequest({
     readJson(request)
       .then(async (input) => {
         const reference = await sessionApplicationService.referenceFor(publicSessionId);
-        const receipt = store.markSessionMessagesRead(
+        const receipt = await store.markSessionMessagesRead(
           reference.sessionId,
-          input?.throughSequence
+          input?.throughSequence ?? null
         );
         setImmediate(publishStateChangesIfNeeded);
         sendJson(response, 200, {

@@ -8,6 +8,11 @@ const STATE_KEY = "codex.reset-forecast";
 const execFileAsync = promisify(execFile);
 
 export class CodexResetForecastMonitor {
+  static async load(options) {
+    const saved = await options.store?.getRuntimeState?.(STATE_KEY);
+    return new CodexResetForecastMonitor({ ...options, initialState: saved ?? null });
+  }
+
   constructor(options = {}) {
     this.store = options.store ?? null;
     this.feedUrl = options.feedUrl ?? process.env.CORPTIE_TIBO_RSS_URL ?? DEFAULT_FEED_URL;
@@ -20,7 +25,7 @@ export class CodexResetForecastMonitor {
     this.now = options.now ?? (() => new Date());
     this.timer = null;
     this.running = false;
-    this.state = normalizeStoredState(this.store?.getRuntimeState?.(STATE_KEY));
+    this.state = normalizeStoredState(options.initialState);
   }
 
   start() {
@@ -61,7 +66,7 @@ export class CodexResetForecastMonitor {
         sourceHealthy: true,
         sourceError: null
       };
-      this.persist();
+      await this.persist();
       return this.snapshot();
     } catch (error) {
       this.state = {
@@ -70,7 +75,7 @@ export class CodexResetForecastMonitor {
         sourceHealthy: false,
         sourceError: feedErrorMessage(error)
       };
-      this.persist();
+      await this.persist();
       console.warn(`[codex-reset-forecast] refresh failed: ${this.state.sourceError}`);
       return this.snapshot();
     } finally {
@@ -78,9 +83,9 @@ export class CodexResetForecastMonitor {
     }
   }
 
-  persist() {
+  async persist() {
     try {
-      this.store?.setRuntimeState?.(STATE_KEY, this.state);
+      await this.store?.setRuntimeState?.(STATE_KEY, this.state);
     } catch (error) {
       // Data-root migration intentionally freezes persistent writes while the
       // Store is handed off. This best-effort forecast must never crash or

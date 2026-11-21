@@ -1,0 +1,199 @@
+import { createHash, randomUUID } from "node:crypto";
+import { MemoryExtractor } from "../application/memoryExtractor.mjs";
+import { MemoryOperationService } from "../application/memoryOperationService.mjs";
+import { MemoryRecallService, isTrustedMemory, presentMemoryRecallAudit, presentSessionMemoryHits, presentSessionMemoryHitsPage } from "../application/memoryRecallService.mjs";
+import { HubService } from "../application/hubService.mjs";
+import { CollaborationCore } from "../collaboration/collaborationCore.mjs";
+import { memorySchedulerMethods } from "./memoryDomainContract.mjs";
+import { assertWorker, runKnowledgeCommand } from "./knowledgeDomainReceipts.mjs";
+
+export function createMemoryDomain(store) {
+  assertWorker();
+  const extractor = new MemoryExtractor({ store });
+  const hub = new HubService({ store });
+  const recall = new MemoryRecallService({ store, hubService: hub });
+  const collaboration = new CollaborationCore(store, { initialize: false });
+  const operations = new MemoryOperationService({ store, hubService: hub,
+    resolveAgentForSession: id => collaboration.getAgentForSession(id) });
+  // Source-marker effects must survive a lost RPC ACK/process restart. This
+  // writer runs inside the same transaction as Memory/source changes.
+  store.memorySkillRepository.durableSourceRowsWriter = rows => {
+    for (let offset = 0; offset < rows.length; offset += 100) {
+      store.enqueueEventOutbox({ outboxId: `knowledge-memory:${randomUUID()}`, topic: "knowledge-effects", createdAt: new Date().toISOString(),
+        sessionId: null, eventType: "MemorySourcesChanged", payload: { owner: "knowledge", kind: "memory-sources-changed", rows: rows.slice(offset, offset + 100) } });
+    }
+  };
+  const handlers = {
+    readMemoryRecallAuditPage: (options = {}) => store.listMemoryRecallAudit({ ...options,
+      limit: Math.max(1, Math.min(200, Number(options.limit) || 200)) }).map(audit => presentMemoryRecallAudit(store, audit)),
+    readSessionMemoryHitSnapshot: sessionId => { requireSession(store, sessionId); return presentSessionMemoryHits(store, sessionId); },
+    readSessionMemoryHitPage: (sessionId, options) => { requireSession(store, sessionId); return presentSessionMemoryHitsPage(store, sessionId, options); },
+    readMemoryExecutionScope: (sessionId, claimed) => {
+      const scope = extractor.resolveExecutionScope(sessionId, claimed);
+      return { ...scope, scopeProof: assertScope(store, { ...scope, sessionId }) };
+    },
+    readMemoryExtractionWindow: input => { extractor.resolveExecutionScope(input.sessionId); return store.readMemoryMessageWindow(input); },
+    readMemoryExtractionCandidates: input => { extractor.resolveExecutionScope(input.sessionId, input); return store.readExtractionCandidates(input); },
+    readMemoryExtractionProgress: (sessionId, backfill) => { extractor.resolveExecutionScope(sessionId); return extractor.extractionProgress(sessionId, backfill); },
+    readLegacyMemoryClassificationPage: () => extractor.readLegacyClassificationPage(),
+    readMemoryRecallSnapshot: scope => recallSnapshot(store, scope),
+    readMemoryStartupRecall: sessionId => store.hasMemoryStartupRecall(sessionId),
+    readMemoryEmbeddingSnapshot: stamp => matchingMemory(store, stamp) ? store.getMemoryEmbedding(stamp.id) : null,
+    readMemoryToolContext: input => operations.readToolContext(input),
+    readMemoryToolOperation: input => {
+      if (!["corptie_memory_get", "corptie_memory_list"].includes(input?.tool)) fail("HOST_TOOL_UNSUPPORTED");
+      return operations.executeDatabaseOperation(input);
+    },
+    readHubDiscovery: (intent, scope) => { assertScope(store, scope); return hub.discover(intent, scope); },
+    readActiveMemoryTools: sessionId => { requireSession(store, sessionId); return hub.listActiveTools(sessionId); },
+    readMemoryTopicSnapshot: sessionId => topicSnapshot(store, sessionId)
+  };
+  const writes = {
+    commitMemoryExtraction: input => {
+      const { scopeProof, ...scope } = input.scope;
+      assertScopeProof(store, { ...scope, sessionId: input.sessionId }, scopeProof);
+      return extractor.commitExtraction(input);
+    },
+    commitLegacyMemoryClassification: input => extractor.commitLegacyClassifications(input),
+    commitMemoryRecall: input => {
+      assertScopeProof(store, input.scope, input.scopeProof);
+      const selected = resolveSelected(store, input.scope, input.selected);
+      const candidates = input.candidates.map(stamp => matchingMemory(store, stamp)).filter(Boolean);
+      return recall.recordDecision({ ...input, selected, candidates });
+    },
+    commitMemoryApplicablePreferences: (scope, profile) => { assertScope(store, scope); return recall.applicablePreferences(scope, profile); },
+    commitMemoryInjection: ({ id, status }) => {
+      if (!id) return false;
+      if (!["context_included", "provider_accepted", "not_selected", "provider_rejected", "dispatch_failed", "context_omitted"].includes(status)) fail("MEMORY_INJECTION_STATUS_INVALID");
+      const row = store.selectOne("SELECT selected_ids_json FROM memory_recall_audit WHERE id=?", [id]);
+      if (!row) return false;
+      const updated = store.updateMemoryRecallAuditInjection(id, status);
+      if (updated && status === "provider_accepted") {
+        for (const memoryId of JSON.parse(row.selected_ids_json)) {
+          const memory = store.getMemory(memoryId);
+          if (memory && active(memory)) store.touchMemory(memoryId);
+        }
+      }
+      return updated;
+    },
+    commitMemorySelection: ({ scope, scopeProof, selected, touch }) => {
+      assertScopeProof(store, scope, scopeProof);
+      const current = resolveSelected(store, scope, selected);
+      if (touch) for (const memory of current) store.touchMemory(memory.id);
+      return current.map(memory => store.getMemory(memory.id));
+    },
+    commitMemoryEmbedding: (stamp, vector) => {
+      if (!matchingMemory(store, stamp)) return false;
+      if (!Array.isArray(vector) || vector.length < 1 || vector.length > 8192 || vector.some(value => !Number.isFinite(value))) fail("MEMORY_EMBEDDING_INVALID");
+      store.setMemoryEmbedding(stamp.id, vector); return true;
+    },
+    executeMemoryToolOperation: input => {
+      if (!["corptie_memory_remember", "corptie_memory_update", "corptie_memory_revoke"].includes(input?.tool)) fail("HOST_TOOL_UNSUPPORTED");
+      store.db.run("SAVEPOINT memory_tool_operation");
+      try {
+        const result = operations.executeDatabaseOperation(input);
+        store.db.run("RELEASE memory_tool_operation");
+        return result;
+      } catch (error) {
+        store.db.run("ROLLBACK TO memory_tool_operation");
+        store.db.run("RELEASE memory_tool_operation");
+        operations.recordOperationRefusal(input, error);
+        return { rejected: true, error: { code: error.code ?? "MEMORY_OPERATION_FAILED", message: error.message,
+          statusCode: error.statusCode ?? 409, stage: error.stage ?? null } };
+      }
+    },
+    searchMemoryHub: (intent, scope, options) => { assertScope(store, scope); return hub.search(intent, scope, options); },
+    proposeMemorySkill: (draft, options = {}) => {
+      if (options.agentId && !store.getAgent(options.agentId)) fail("AGENT_NOT_FOUND");
+      if (options.sourceSessionId) assertScope(store, { sessionId: options.sourceSessionId, agentId: options.agentId });
+      return hub.proposeSkill(draft, options);
+    },
+    registerMemoryTool: (sessionId, ...args) => { requireSession(store, sessionId); return hub.registerActiveTool(sessionId, ...args); },
+    commitMemoryTopicProfile: input => {
+      const snapshot = topicSnapshot(store, input.sessionId);
+      if (snapshot.scopeProof !== input.scopeProof || snapshot.profileHash !== input.expectedProfileHash || !snapshot.idle) return null;
+      const reservation = store.getRuntimeState(`memory-topic-request:${input.sessionId}`);
+      if (reservation?.requestId !== input.requestId) return null;
+      store.upsertSessionMemoryTopics(input.sessionId, input.profile);
+      return { profile: input.profile, profileHash: hash(input.profile) };
+    },
+    reserveMemoryTopicRequest: input => {
+      const snapshot = topicSnapshot(store, input.sessionId);
+      if (snapshot.scopeProof !== input.scopeProof) return null;
+      store.setRuntimeState(`memory-topic-request:${input.sessionId}`, { requestId: input.requestId });
+      return snapshot;
+    }
+  };
+  for (const [method, execute] of Object.entries(writes)) handlers[method] = request => runKnowledgeCommand(store, method, request, execute);
+  for (const [name, kind] of Object.entries(memorySchedulerMethods)) {
+    const method = `memoryScheduler${name[0].toUpperCase()}${name.slice(1)}`;
+    const execute = (...args) => {
+      if (["enqueueMemoryExtraction", "finishMemoryExtractionJob", "getMemoryExtractionProgress"].includes(name)) requireSession(store, args[0]);
+      return store[name](...args);
+    };
+    handlers[method] = kind === "read" ? execute : request => runKnowledgeCommand(store, method, request, execute);
+  }
+  return Object.freeze(handlers);
+}
+
+function requireSession(store, sessionId) {
+  const session = store.getSession(sessionId);
+  if (!session || session.deletedAt) fail("SESSION_NOT_FOUND");
+  return session;
+}
+function assertScope(store, scope = {}) {
+  const session = scope.sessionId ? requireSession(store, scope.sessionId) : null;
+  if (session) for (const key of ["workId", "taskId", "agentId"]) {
+    if (scope[key] != null && scope[key] !== session[key]) fail("MEMORY_SCOPE_MISMATCH");
+  }
+  const task = scope.taskId ? store.getTask(scope.taskId) : null;
+  if (scope.taskId && (!task || scope.workId && task.work_id !== scope.workId)) fail("MEMORY_SCOPE_MISMATCH");
+  if (scope.workId && !store.getWork(scope.workId)) fail("WORK_NOT_FOUND");
+  const route = session ? store.getLogicalSessionByLegacySessionId(session.id) : null;
+  return hash({ scope, session: session ? { id: session.id, agentId: session.agentId, workId: session.workId,
+    taskId: session.taskId, kind: session.sessionKind, archived: session.archived } : null,
+  task: task ? { id: task.id, workId: task.work_id, currentSessionId: task.current_session_id,
+    deletionStatus: task.deletion_status, resourceVersion: task.resource_version } : null,
+  route: route ? { bindingId: route.activeBinding?.bindingId, bindingState: route.activeBinding?.state,
+    routingVersion: route.routingVersion, activeThreadId: route.activeThreadId, archived: route.archived } : null });
+}
+function assertScopeProof(store, scope, proof) {
+  const current = assertScope(store, scope);
+  if (proof != null && current !== proof) fail("MEMORY_SCOPE_MISMATCH");
+}
+function visible(store, scope) {
+  const owners = [["task", scope.taskId], ["work", scope.workId], ["global", "user:local"], ["agent", scope.agentId]].filter(([, id]) => id);
+  const now = new Date().toISOString();
+  return owners.flatMap(([type, id]) => store.selectAll(`SELECT * FROM memories
+    WHERE owner_type=? AND owner_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
+    ORDER BY confidence DESC, id LIMIT 500`, [type, id, now]));
+}
+function recallSnapshot(store, scope = {}) { return { scopeProof: assertScope(store, scope), memories: visible(store, scope) }; }
+function matchingMemory(store, stamp) {
+  const current = stamp?.id ? store.getMemory(stamp.id) : null;
+  return current && !current.revoked_at && current.version === stamp.version && current.updated_at === stamp.updatedAt ? current : null;
+}
+function resolveSelected(store, scope, stamps) {
+  if (!Array.isArray(stamps) || stamps.length > 100) fail("MEMORY_SELECTION_INVALID");
+  const owners = new Set([["global", "user:local"], ["task", scope.taskId], ["work", scope.workId], ["agent", scope.agentId]]
+    .filter(([, id]) => id).map(value => JSON.stringify(value)));
+  return stamps.map(stamp => {
+    const memory = matchingMemory(store, stamp);
+    if (!memory || !active(memory) || !owners.has(JSON.stringify([memory.owner_type, memory.owner_id]))) fail("MEMORY_SNAPSHOT_CHANGED");
+    return memory;
+  });
+}
+function topicSnapshot(store, sessionId) {
+  const session = requireSession(store, sessionId);
+  const profile = store.getSessionMemoryTopics(sessionId)?.profile ?? null;
+  const scope = { sessionId, workId: session.workId ?? null, taskId: session.taskId ?? null, agentId: session.agentId ?? null };
+  return { session, profile, profileHash: hash(profile), scopeProof: assertScope(store, scope),
+    taskTitle: session.taskId ? store.getTask(session.taskId)?.title ?? "" : "",
+    work: session.workId ? store.getWork(session.workId) : null,
+    idle: !session.archived && session.status !== "running" && !store.getRunningAgentTaskForSession(sessionId)
+      && store.listQueuedAgentTasksForSession(sessionId, 1).length === 0 };
+}
+function active(memory) { return memory.promotion_status === "active" && !memory.revoked_at && isTrustedMemory(memory)
+  && (!memory.expires_at || Date.parse(memory.expires_at) > Date.now()); }
+function hash(value) { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
+function fail(code) { throw Object.assign(new Error(code), { code, statusCode: 409 }); }

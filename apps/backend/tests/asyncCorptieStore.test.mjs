@@ -1,3 +1,4 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -12,11 +13,34 @@ import { PLATFORM_ASSISTANT_ID } from "../src/utils/platformAssistantIdentity.mj
 const faultWorker = new URL("./fixtures/domainStoreFaultWorker.mjs", import.meta.url);
 function fakeStore(options = {}) {
   return new AsyncCorptieStore({ dbPath: join(tmpdir(), "unused-domain-store.sqlite"), readConcurrency: 1,
-    workerURL: faultWorker, startupTimeoutMs: 5000, queueTimeoutMs: 5000, ...options });
+    createWorker: testWorkerAt(faultWorker), startupTimeoutMs: 5000, queueTimeoutMs: 5000, ...options });
 }
 
+test("Worker errors preserve uncertain outcomes and validation context without permitting retry", async () => {
+  const store = fakeStore();
+  await store.initialize();
+  try {
+    await assert.rejects(store.createSession({ error: { code: "WORKSPACE_EFFECT_OUTCOME_UNKNOWN",
+      outcome: "unknown", retryable: true, dispatchState: "unknown", stage: "provider-start" } }), {
+      code: "WORKSPACE_EFFECT_OUTCOME_UNKNOWN", outcome: "unknown", retryable: false,
+      dispatchState: "unknown", stage: "provider-start"
+    });
+    await assert.rejects(store.createSession({ error: { base: "TypeError", name: "EntityValidationError",
+      code: "INVALID_ENTITY_NAME", statusCode: 400, field: "name", details: { reason: "invalid" } } }), error => {
+      assert.ok(error instanceof TypeError);
+      assert.equal(error.name, "EntityValidationError");
+      assert.equal(error.statusCode, 400);
+      assert.equal(error.field, "name");
+      assert.deepEqual(error.details, { reason: "invalid" });
+      return true;
+    });
+    await assert.rejects(store.createSession({ error: { code: "RESPONSE_ENCODING_FAILED", outcome: "not_submitted" },
+      committed: true }), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown", retryable: false });
+  } finally { await store.close(); }
+});
+
 test("server composition cannot submit before path resolution, and suspension preserves one database identity", async () => {
-  const store = new AsyncCorptieStore({ workerURL: faultWorker, readConcurrency: 1 });
+  const store = new AsyncCorptieStore({ createWorker: testWorkerAt(faultWorker), readConcurrency: 1 });
   try {
     await assert.rejects(store.getSession("early"), { code: "STORE_NOT_READY", outcome: "not_submitted" });
     const dbPath = join(tmpdir(), "deferred-domain-store.sqlite");
@@ -161,7 +185,7 @@ test("failed startup rejects pending operations and close reaps all Workers", as
     import { parentPort } from 'node:worker_threads';
     parentPort.postMessage({type:'fatal',error:{code:'INJECTED_INIT_FAILURE',message:'fixture'}});
     parentPort.on('message',()=>{});`)}`);
-  const store = fakeStore({ workerURL });
+  const store = fakeStore({ createWorker: testWorkerAt(workerURL) });
   try {
     await assert.rejects(store.initialize(), { code: "INJECTED_INIT_FAILURE" });
     await assert.rejects(store.getSession("x"), { code: "STORE_CLOSED" });

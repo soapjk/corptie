@@ -1,3 +1,4 @@
+import { Worker } from "node:worker_threads";
 import { ChildArtifactReadPool } from "./childArtifactReadPool.mjs";
 import { DatabaseWorkerPool } from "./databaseWorkerPool.mjs";
 import { AgentClaimPool } from "./agentClaimPool.mjs";
@@ -167,6 +168,7 @@ export class CorptieStore {
 
   async initialize(options = {}) {
     this.closing = false;
+    this.runtimeIndexesEnabled = options.initializeRuntimeIndexes !== false;
     if (options.resolveDataPath !== false) await this.resolveDataPath();
     if (!this.dbPath) throw new Error("Store data path must be resolved before initialization.");
     const readOnly = options.readOnly === true;
@@ -595,7 +597,7 @@ export class CorptieStore {
   }
 
   scheduleArtifactIndex() {
-    if(this.closing || this.migrationInProgress || this.readOnly || this.artifactIndexTimer || this.artifactIndexFlight) return;
+    if(this.runtimeIndexesEnabled === false || this.closing || this.migrationInProgress || this.readOnly || this.artifactIndexTimer || this.artifactIndexFlight) return;
     this.artifactIndexTimer=setTimeout(()=>{
       this.artifactIndexTimer=null;
       this.flushArtifactIndex().catch(error=>{
@@ -607,10 +609,10 @@ export class CorptieStore {
 
   flushArtifactIndex() {
     if(this.artifactIndexFlight) return this.artifactIndexFlight;
-    if(this.closing || this.migrationInProgress || this.readOnly) return Promise.resolve();
+    if(this.runtimeIndexesEnabled === false || this.closing || this.migrationInProgress || this.readOnly) return Promise.resolve();
     clearTimeout(this.artifactIndexTimer); this.artifactIndexTimer=null;
     const pool=this.artifactIndexPool ??= new DatabaseWorkerPool({dbPath:this.dbPath,size:1,maxQueueDepth:2,
-      workerURL:new URL('./artifactIndexWorker.mjs',import.meta.url)});
+      createWorker: (workerData => new Worker(new URL('./artifactIndexWorker.mjs',import.meta.url), { workerData }))});
     const flight=(async()=>{
       while(!this.closing && !this.migrationInProgress) {
         const {processed}=await pool.drainArtifactIndex();

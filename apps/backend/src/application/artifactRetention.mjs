@@ -74,6 +74,10 @@ export function indexDocumentPins(store, id, version, workId, mime, buffer, atta
     }
     storeArtifactPins(store.db, "document", id, String(version), workId, attachments);
   }
+  if (buffer.documentPins) {
+    storeArtifactPins(store.db, "document", id, String(version), workId, buffer.documentPins);
+    return;
+  }
   if (!/^(text\/|application\/(markdown|x-markdown))/i.test(mime) || !buffer.includes("artifact:")) return;
   storeArtifactPins(store.db, "document", id, String(version), workId, linkedArtifactVersions(buffer.toString("utf8")));
 }

@@ -33,11 +33,14 @@ export function inspectorFileImporter({ store, references, artifacts }) {
       // importLocalFile returns the same Artifact descriptor plus an import receipt.
       const artifact = result.artifact ?? result;
       if (scope.task) {
-        try { artifacts.createReference(scope.context, artifact.artifactId, {
+        try { await artifacts.createReference(scope.context, artifact.artifactId, {
           taskId: scope.task.id, relation: "implementation_spec", required: false, versionPolicy: "fixed"
         }); } catch { throw deviceError("ARTIFACT_CREATED_REFERENCE_UNCERTAIN", 500); }
       }
       return { artifactId: artifact.artifactId };
+    } catch (error) {
+      if (action === "reference.import" && (error.outcome === "unknown" || error.code === "STORE_WRITE_OUTCOME_UNKNOWN")) retain = true;
+      throw error;
     } finally { if (!retain) await unlink(path).catch(() => {}); }
   };
 }

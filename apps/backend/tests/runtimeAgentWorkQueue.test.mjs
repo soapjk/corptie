@@ -1,5 +1,11 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { Worker } from "node:worker_threads";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
 import { automaticWorktreeMutationActive } from "../src/application/worktreeAutoFollowService.mjs";
 
@@ -25,7 +31,7 @@ test("integration starting during an asynchronous route probe prevents claiming 
   let mutating = false;
   const f = fixture({ isWorkspaceMutationActive: () => mutating });
   // Active-run reconciliation is an asynchronous boundary before claim.
-  f.deps.store.getSession = id => ({ id, status: "running", external: { activeTurnId: "old" } });
+  f.state.session = id => ({ id, status: "running", external: { activeTurnId: "old" } });
   // Recreate with a probe that observes the run settling as integration starts.
   const queue = createRuntimeAgentWorkQueue({ ...f.deps,
     inspectCollaborationSession: async () => { mutating = true; return "idle"; } });
@@ -49,65 +55,80 @@ test("automatic Worktree mutation holds messages without claiming or exhausting 
 });
 
 function fixture(overrides = {}) {
-  const tasks = new Map();
-  const events = [];
-  const sends = [];
-  const syncs = [];
-  const settled = [];
-  const scheduled = [];
-  const reads = [];
+  // This is a host orchestration contract fixture. Transactional authorization
+  // and compare-and-set races are exercised separately with the real Worker.
+  const tasks = new Map(), events = [], sends = [], syncs = [], settled = [], scheduled = [], reads = [];
+  const state = { session: id => ({ id, status: 'idle' }), boundAgent: { agentId: 'agent' },
+    terminal: () => null, decision: () => ({ allowed: true }) };
+  const copy = value => value == null ? value : structuredClone(value);
+  const writeTask = (id, patch) => { const value={...tasks.get(id),...patch};tasks.set(id,value);return copy(value); };
+  const emit = (type, task, extra={}) => events.push([type,{sessionId:task.sessionId,task:copy(task),...extra}]);
+  const markUnknown = task => writeTask(task.taskId,{executionEvidence:{...task.executionEvidence,restartRecovery:{state:'outcome_unknown'}}});
   const store = {
-    listQueuedAgentTasksForSession(sessionId, limit) {
-      reads.push({ sessionId, limit });
-      return [...tasks.values()].filter(row => row.sessionId === sessionId && row.status === "queued").slice(0, limit);
+    async readRuntimeQueueSnapshot(sessionId, ids) {
+      reads.push({sessionId,limit:ids.length});
+      const running=[...tasks.values()].find(row=>row.sessionId===sessionId&&row.status==='running');
+      return copy({session:state.session(sessionId),boundAgent:state.boundAgent,running,terminal:running?state.terminal(running):null,
+        runIdentity:JSON.stringify(state.session(sessionId)),queued:ids.map(id=>tasks.get(id)).filter(row=>row?.sessionId===sessionId&&row.status==='queued')});
     },
-    getAgentTask: id => tasks.get(id),
-    getRunningAgentTaskForSession: id => [...tasks.values()].find(row => row.sessionId === id && row.status === "running"),
-    terminalTurnForAgentWork: () => null,
-    getSession: id => ({ id, status: "idle" }),
-    getLogicalSessionByLegacySessionId: () => null,
-    updateAgentTask(id, patch) {
-      const updated = { ...tasks.get(id), ...patch };
-      tasks.set(id, updated);
-      return updated;
+    async decideRuntimeQueueOperation(task) { return {task:copy(tasks.get(task.taskId)),decision:await state.decision(task)}; },
+    async recordRuntimeQueueBlock(task, reason) {
+      if(!task)return null;
+      const live=tasks.get(task.taskId);
+      if(!live||['failed','completed','cancelled'].includes(live.status)||reason.allowed)return copy(live);
+      if(JSON.stringify(live.source.dispatchBlock)===JSON.stringify(reason))return copy(live);
+      const value=writeTask(task.taskId,{status:reason.kind==='rejected'?'failed':live.status,lastError:reason.message,
+        source:{...live.source,dispatchBlock:copy(reason)}});
+      emit(value.status==='failed'?'AgentWorkFailed':'AgentWorkDispatchBlocked',value,{reason});return value;
     },
-    claimAgentTask(id) {
-      if (tasks.get(id)?.status !== "queued") return null;
-      return this.updateAgentTask(id, { status: "running" });
-    }
+    async claimRuntimeQueueOperation(task) {
+      return tasks.get(task.taskId)?.status==='queued'?writeTask(task.taskId,{status:'running'}):null;
+    },
+    async prepareRuntimeQueueDispatch(task, input) {
+      const live=tasks.get(task.taskId);
+      if(live?.status!=='running'||live.targetTurnId)return null;
+      if(!input.hostDecision.allowed||(state.session(task.sessionId)?.status==='running'&&!input.reconciledIdle)){
+        const waiting=writeTask(task.taskId,{status:'queued'});
+        return {prepared:false,task:await store.recordRuntimeQueueBlock(waiting,!input.hostDecision.allowed?input.hostDecision:{allowed:false,code:'SESSION_STATE_CHANGED',kind:'waiting'})};
+      }
+      const {dispatchBlock,...source}=live.source;
+      const prepared=writeTask(task.taskId,{source:{...source,runtimeDispatchAttempted:true}});
+      if(dispatchBlock)emit('AgentWorkDispatchReady',prepared);
+      emit('AgentWorkPreparing',prepared);return {prepared:true,task:prepared};
+    },
+    async settleRuntimeQueueDispatch(task,outcome) {
+      const live=tasks.get(task.taskId);
+      if(live?.status!=='running')return null;
+      if(outcome.state==='unknown')return markUnknown(live);
+      if(outcome.state==='started'){
+        const value=writeTask(task.taskId,{targetTurnId:outcome.turnId});emit('AgentWorkStarted',value);settled.push(['started',value]);return value;
+      }
+      const {runtimeDispatchAttempted,...source}=live.source;
+      const value=writeTask(task.taskId,{status:outcome.state==='not_dispatched'?'queued':'running',source});
+      return store.recordRuntimeQueueBlock(value,{allowed:false,code:outcome.code,kind:outcome.state==='not_dispatched'?(outcome.kind??'waiting'):'rejected',message:outcome.message});
+    },
+    async recoverRuntimeQueueOperation(task) {
+      const live=tasks.get(task.taskId);
+      if(live?.status!=='running')return null;
+      const terminal=state.terminal(live);
+      if(terminal){const value=writeTask(task.taskId,{status:terminal.status,lastError:terminal.failure?.message??null});emit('AgentWorkCompleted',value);settled.push(['settled',value]);return value;}
+      if(live.targetTurnId||live.source.runtimeDispatchAttempted||live.executionEvidence?.restartRecovery?.state==='outcome_unknown')return markUnknown(live);
+      const value=writeTask(task.taskId,{status:'queued'});settled.push(['requeued',value]);return value;
+    },
+    async rerouteRuntimeQueueOperation(task,route){return writeTask(task.taskId,{sessionId:route.providerSessionId,source:{...task.source,recipientSessionId:route.sessionId}});}
   };
-  const deps = {
-    store,
-    collaborationCore: { getAgentForSession: () => ({ agentId: "agent" }), getDeliveryEnvelope: () => null },
-    sessionChannelService: { getDeliveryEnvelope: () => null },
-    collaborationDispatcher: {},
-    workspaceContinuationCoordinator: {
-      assertWorkTarget() {},
-      recordWorkStarted: work => settled.push(["started", work]),
-      recordWorkSettled: work => settled.push(["settled", work]),
-      recordWorkRequeued: work => settled.push(["requeued", work])
-    },
-    inspectCollaborationSession: async () => "idle",
-    resolveCollaborationDeliveryRoute: async () => { throw new Error("unexpected route resolution"); },
-    scheduleAgentWorkDrain: (...args) => scheduled.push(args),
-    dispatchSessionChannelDelivery: async () => { throw new Error("unexpected channel dispatch"); },
-    sendUnifiedSessionMessage: async (...args) => {
-      sends.push(args);
-      return { result: { turnId: "turn", turn: { id: "legacy-field-must-not-win" }, delivery: "accepted" } };
-    },
-    emitEvent: (...args) => events.push(args),
-    syncSessionChannelDeliveriesIntoAgentWorkQueue: async () => syncs.push("channel"),
-    syncCollaborationDeliveriesIntoAgentWorkQueue: async () => syncs.push("collaboration"),
-    ...overrides
-  };
-  const queue = createRuntimeAgentWorkQueue(deps);
-  function add(id, patch = {}, admitted = true) {
-    const task = { taskId: id, sessionId: "session", agentId: "agent", kind: "user", text: id, source: {}, status: "queued", ...patch };
-    tasks.set(id, task);
-    if (admitted) queue.registerRuntimeQueuedWork(task.sessionId, id);
-    return task;
-  }
-  return { queue, add, tasks, events, sends, syncs, settled, scheduled, reads, deps };
+  const deps = { store,
+    collaborationCore: {getDeliveryEnvelope:async()=>null},sessionChannelService:{getDeliveryEnvelope:async()=>null},collaborationDispatcher:{},
+    inspectCollaborationSession:async()=>'idle',
+    resolveCollaborationDeliveryRoute:async()=>{throw new Error('unexpected route resolution');},
+    scheduleAgentWorkDrain:(...args)=>scheduled.push(args),
+    dispatchSessionChannelDelivery:async()=>{throw new Error('unexpected channel dispatch');},
+    sendUnifiedSessionMessage:async(...args)=>{sends.push(args);return {result:{turnId:'turn',turn:{id:'legacy-field-must-not-win'},delivery:'accepted'}};},
+    syncSessionChannelDeliveriesIntoAgentWorkQueue:async()=>syncs.push('channel'),
+    syncCollaborationDeliveriesIntoAgentWorkQueue:async()=>syncs.push('collaboration'),...overrides };
+  const queue=createRuntimeAgentWorkQueue(deps);
+  function add(id,patch={},admitted=true){const task={taskId:id,sessionId:'session',agentId:'agent',kind:'user',text:id,source:{},status:'queued',priority:0,createdAt:new Date().toISOString(),...patch};tasks.set(id,task);if(admitted)queue.registerRuntimeQueuedWork(task.sessionId,id);return task;}
+  return {queue,add,tasks,events,sends,syncs,settled,scheduled,reads,deps,state,writeTask};
 }
 
 test("an unknown database commit is never marked failed or redispatched after an idle probe", async () => {
@@ -124,7 +145,7 @@ test("an unknown database commit is never marked failed or redispatched after an
   assert.equal(attempts, 1);
   assert.equal(f.tasks.get("following").status, "queued");
   // A durable completion, not an empty Provider probe, releases the hold.
-  f.deps.store.updateAgentTask("uncertain", { status: "completed", targetTurnId: "proven-turn" });
+  f.writeTask("uncertain", { status: "completed", targetTurnId: "proven-turn" });
   await assert.rejects(f.queue.drainAgentWork("session"), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
   assert.equal(attempts, 2);
 });
@@ -139,7 +160,7 @@ test("a durable unknown-send marker survives runtime reconstruction until a matc
   assert.equal(probes, 0);
   assert.equal(f.sends.length, 0);
   assert.equal(f.tasks.get("retained").status, "running");
-  f.deps.store.terminalTurnForAgentWork = task => task.taskId === "retained" ? { status: "completed" } : null;
+  f.state.terminal = task => task.taskId === "retained" ? { status: "completed" } : null;
   await f.queue.drainAgentWork("session");
   assert.equal(f.tasks.get("retained").status, "completed");
   assert.equal(f.sends.length, 0, "terminal reconciliation never replays the retained send");
@@ -149,7 +170,7 @@ test("an idle probe cannot cancel work already settled by its own turn", async (
   const f = fixture();
   f.add("old", {status:"running",targetTurnId:"turn:old"});
   const queue = createRuntimeAgentWorkQueue({...f.deps,inspectCollaborationSession:async () => {
-    f.deps.store.updateAgentTask("old",{status:"completed"});
+    f.writeTask("old",{status:"completed"});
     return "idle";
   }});
   await queue.drainAgentWork("session");
@@ -161,7 +182,7 @@ test("an idle probe cannot cancel work already settled by its own turn", async (
 test("orphan recovery settles the matching terminal turn before consuming the next message", async () => {
   const f = fixture();
   f.add("old", {status:"running",targetTurnId:"turn:old"});
-  f.deps.store.terminalTurnForAgentWork = task => {
+  f.state.terminal = task => {
     assert.equal(task.targetTurnId,"turn:old"); return {status:"failed",failure:{message:"actual turn failure"}};
   };
   await f.queue.drainAgentWork("session");
@@ -182,15 +203,15 @@ test("durable rows do not reconstruct runtime membership and queue reads remain 
   f.add("first");
   f.add("second");
   f.queue.registerRuntimeQueuedWork("session", "first");
-  assert.equal(f.queue.runtimeQueuePosition("session", "first"), 1);
-  assert.equal(f.queue.runtimeQueuePosition("session", "second"), 2);
-  assert.equal(f.queue.runtimeQueuePosition("session", "missing"), 0);
+  assert.equal((await f.queue.runtimeQueuePosition("session", "first")), 1);
+  assert.equal((await f.queue.runtimeQueuePosition("session", "second")), 2);
+  assert.equal((await f.queue.runtimeQueuePosition("session", "missing")), 0);
   assert.deepEqual(f.reads[0], { sessionId: "session", limit: 2 });
   await f.queue.drainAgentWork("session");
   assert.equal(f.sends.length, 1);
   assert.equal(f.tasks.get("first").targetTurnId, "turn");
-  assert.equal(f.queue.runtimeQueuePosition("session", "first"), 0);
-  assert.equal(f.queue.runtimeQueuePosition("session", "second"), 1);
+  assert.equal((await f.queue.runtimeQueuePosition("session", "first")), 0);
+  assert.equal((await f.queue.runtimeQueuePosition("session", "second")), 1);
 });
 
 test("membership moves to the new Session and stale members are removed", async () => {
@@ -198,8 +219,8 @@ test("membership moves to the new Session and stale members are removed", async 
   f.add("work");
   f.tasks.set("work", { ...f.tasks.get("work"), sessionId: "replacement" });
   f.queue.moveRuntimeQueuedWork("session", "replacement", "work");
-  assert.equal(f.queue.runtimeQueuePosition("session", "work"), 0);
-  assert.equal(f.queue.runtimeQueuePosition("replacement", "work"), 1);
+  assert.equal((await f.queue.runtimeQueuePosition("session", "work")), 0);
+  assert.equal((await f.queue.runtimeQueuePosition("replacement", "work")), 1);
   f.tasks.delete("work");
   await f.queue.tickAgentWorkQueue();
   const reads = f.reads.length;
@@ -238,7 +259,7 @@ test("pre-delivery failures retry three times, then fail and release the drain l
   for (let attempt = 0; attempt < 3; attempt += 1) {
     await f.queue.drainAgentWork("session");
     assert.equal(f.tasks.get("work").status, "queued");
-    assert.equal(f.queue.runtimeQueuePosition("session", "work"), 1);
+    assert.equal((await f.queue.runtimeQueuePosition("session", "work")), 1);
   }
   await assert.rejects(f.queue.drainAgentWork("session"), err => err === error);
   assert.equal(f.tasks.get("work").status, "failed");
@@ -253,12 +274,16 @@ test("already dispatched work is not retried and runtime instances do not share 
     sendUnifiedSessionMessage: async () => { throw Object.assign(new Error("busy"), { code: "SESSION_BUSY" }); }
   });
   f.add("work", { targetTurnId: "existing-turn" });
+  f.state.decision=()=>({allowed:false,code:"DISPATCH_OUTCOME_UNKNOWN",kind:"blocked",message:"The previous dispatch is unresolved."});
   const other = createRuntimeAgentWorkQueue(f.deps);
   await other.tickAgentWorkQueue();
   assert.equal(f.tasks.get("work").status, "queued");
-  await assert.rejects(f.queue.drainAgentWork("session"), /busy/);
-  assert.equal(f.tasks.get("work").status, "failed");
-  assert.equal(f.queue.runtimeQueuePosition("session", "work"), 0);
+  await f.queue.drainAgentWork("session");
+  await f.queue.drainAgentWork("session");
+  assert.equal(f.tasks.get("work").status, "queued");
+  assert.equal(f.tasks.get("work").source.dispatchBlock.code,"DISPATCH_OUTCOME_UNKNOWN");
+  assert.equal(f.sends.length,0);
+  assert.equal((await f.queue.runtimeQueuePosition("session", "work")), 1);
 });
 
 test("unknown delivery and invalid send receipts never requeue or announce running execution", async () => {
@@ -268,21 +293,23 @@ test("unknown delivery and invalid send receipts never requeue or announce runni
     const f = fixture({ sendUnifiedSessionMessage: async () => { sends++; throw failure; } });
     f.add("work");
     await assert.rejects(f.queue.drainAgentWork("session"), error => error === failure);
-    assert.equal(f.tasks.get("work").status, "failed");
+    assert.equal(f.tasks.get("work").status, "running");
+    assert.equal(f.tasks.get("work").executionEvidence.restartRecovery.state,"outcome_unknown");
     assert.equal(f.events.some(([type]) => type === "AgentWorkStarted"), false);
     await f.queue.drainAgentWork("session");
     assert.equal(sends, 1);
   }
 });
 
-test("orphaned dispatched work is cancelled without resending", async () => {
+test("orphaned dispatched work retains an unknown outcome without resending", async () => {
   const f = fixture();
   f.add("work", { status: "running", targetTurnId: "existing-turn" }, false);
   await f.queue.drainAgentWork("session");
-  assert.equal(f.tasks.get("work").status, "cancelled");
+  assert.equal(f.tasks.get("work").status, "running");
+  assert.equal(f.tasks.get("work").executionEvidence.restartRecovery.state,"outcome_unknown");
   assert.equal(f.sends.length, 0);
-  assert.equal(f.events[0][0], "AgentWorkCompleted");
-  assert.equal(f.settled[0][0], "settled");
+  assert.equal(f.events.some(([type])=>type==="AgentWorkCompleted"),false);
+  assert.equal(f.settled.length,0);
 });
 
 test("channel preflight migrates queue membership before dispatch", async () => {
@@ -296,8 +323,8 @@ test("channel preflight migrates queue membership before dispatch", async () => 
   await f.queue.drainAgentWork("session");
   assert.equal(f.tasks.get("work").sessionId, "replacement");
   assert.equal(f.tasks.get("work").source.recipientSessionId, "logical");
-  assert.equal(f.queue.runtimeQueuePosition("session", "work"), 0);
-  assert.equal(f.queue.runtimeQueuePosition("replacement", "work"), 1);
+  assert.equal((await f.queue.runtimeQueuePosition("session", "work")), 0);
+  assert.equal((await f.queue.runtimeQueuePosition("replacement", "work")), 1);
   assert.deepEqual(f.scheduled, [["replacement", null, "work"]]);
   assert.equal(f.sends.length, 0);
 });
@@ -309,7 +336,7 @@ test("missing channel envelopes fail closed and emit a terminal work event", asy
   assert.equal(f.tasks.get("work").status, "failed");
   assert.match(f.tasks.get("work").lastError, /no longer has an envelope/);
   assert.equal(f.events[0][0], "AgentWorkFailed");
-  assert.equal(f.queue.runtimeQueuePosition("session", "work"), 0);
+  assert.equal((await f.queue.runtimeQueuePosition("session", "work")), 0);
 });
 
 test("verified channel dispatch writes the returned turn and publishes work started", async () => {
@@ -332,7 +359,8 @@ test("verified channel dispatch writes the returned turn and publishes work star
 
 test('mailbox dispatch blocks carry reasons once and clear on actual resumption',async()=>{
  let paused=true;
- const f=fixture({sessionMailbox:{dispatchDecision:()=>paused?{allowed:false,code:'MAILBOX_PAUSED',message:'邮箱已暂停',kind:'paused'}:{allowed:true},validateOperation(){}}});
+ const f=fixture();
+ f.state.decision=()=>paused?{allowed:false,code:'MAILBOX_PAUSED',message:'邮箱已暂停',kind:'paused'}:{allowed:true};
  f.add('waiting');
  for(let i=0;i<4;i++) await f.queue.drainAgentWork('session');
  assert.equal(f.sends.length,0);assert.equal(f.tasks.get('waiting').source.dispatchBlock.code,'MAILBOX_PAUSED');
@@ -344,13 +372,13 @@ test('mailbox dispatch blocks carry reasons once and clear on actual resumption'
 
 for(const type of ['role','worktree','running','unknown','transition','missing']) test(`non-dispatchable ${type} returns an explicit recoverable reason`,async()=>{
  const f=fixture();f.add('waiting');let expected;
- if(type==='role'){f.deps.collaborationCore.getAgentForSession=()=>null;expected='SESSION_ROLE_UNBOUND';}
+ if(type==='role'){f.state.boundAgent=null;expected='SESSION_ROLE_UNBOUND';}
  if(type==='worktree'){f.deps.inspectWorkspaceDispatchBlocker=()=>({reason:'WORKTREE_CONFLICT_OR_RECOVERY',message:'工作区有冲突'});expected='WORKTREE_CONFLICT_OR_RECOVERY';}
  if(type==='running'||type==='unknown'){
   f.add('old',{status:'running'});f.deps.inspectCollaborationSession=async()=>type==='running'?'running':'missing';expected=type==='running'?'SESSION_BUSY':'SESSION_STATE_UNAVAILABLE';
  }
- if(type==='transition'){f.deps.store.getLogicalSessionByLegacySessionId=()=>({transitionState:'committingRoute'});expected='WORKSPACE_TRANSITION_IN_PROGRESS';}
- if(type==='missing'){f.deps.store.getSession=()=>null;expected='RECIPIENT_SESSION_NOT_FOUND';}
+ if(type==='transition'){f.state.decision=()=>({allowed:false,kind:'waiting',code:'WORKSPACE_TRANSITION_IN_PROGRESS'});expected='WORKSPACE_TRANSITION_IN_PROGRESS';}
+ if(type==='missing'){f.state.session=()=>null;f.state.decision=()=>({allowed:false,kind:'blocked',code:'RECIPIENT_SESSION_NOT_FOUND'});expected='RECIPIENT_SESSION_NOT_FOUND';}
  const queue=createRuntimeAgentWorkQueue(f.deps);queue.registerRuntimeQueuedWork('session','waiting');
  await queue.drainAgentWork('session');
  assert.equal(f.sends.length,0);assert.equal(f.tasks.get('waiting').status,'queued');assert.equal(f.tasks.get('waiting').source.dispatchBlock.code,expected);
@@ -358,7 +386,7 @@ for(const type of ['role','worktree','running','unknown','transition','missing']
 });
 
 test('mailbox hard rejection fails the operation with its original reason',async()=>{
- const f=fixture({sessionMailbox:{dispatchDecision:()=>({allowed:false,code:'MAILBOX_MESSAGE_NOT_FOUND',message:'消息不存在',kind:'rejected'})}});
+ const f=fixture();f.state.decision=()=>({allowed:false,code:'MAILBOX_MESSAGE_NOT_FOUND',message:'消息不存在',kind:'rejected'});
  f.add('missing');await f.queue.drainAgentWork('session');
  assert.equal(f.tasks.get('missing').status,'failed');assert.equal(f.events.find(([event])=>event==='AgentWorkFailed')[1].reason.code,'MAILBOX_MESSAGE_NOT_FOUND');
  assert.equal(f.sends.length,0);
@@ -383,11 +411,12 @@ for (const change of ['workspace', 'busy', 'cancelled', 'provider']) {
     const f = fixture({ isWorkspaceMutationActive: () => mutating,
       providerDispatchDecision: () => enabled ? { allowed: true } : { allowed: false, code: 'PROVIDER_DISABLED', kind: 'paused', message: 'disabled' } });
     f.add('message');
-    f.deps.store.claimAgentTaskAsync = async item => {
-      const claimed = f.deps.store.claimAgentTask(item.taskId);
+    const claim=f.deps.store.claimRuntimeQueueOperation;
+    f.deps.store.claimRuntimeQueueOperation = async item => {
+      const claimed = await claim(item);
       if (change === 'workspace') mutating = true;
-      if (change === 'busy') f.deps.store.getSession = id => ({ id, status: 'running' });
-      if (change === 'cancelled') f.deps.store.updateAgentTask(item.taskId, { status: 'cancelled' });
+      if (change === 'busy') f.state.session = id => ({ id, status: 'running' });
+      if (change === 'cancelled') f.writeTask(item.taskId, { status: 'cancelled' });
       if (change === 'provider') enabled = false;
       return claimed;
     };
@@ -402,8 +431,7 @@ for (const change of ['workspace', 'busy', 'cancelled', 'provider']) {
 test('asynchronous claim tolerates reconciled stale running flags', async () => {
   const f = fixture();
   f.add('message');
-  f.deps.store.getSession = id => ({ id, status: 'running', external: { activeTurnId: 'stale' } });
-  f.deps.store.claimAgentTaskAsync = async item => f.deps.store.claimAgentTask(item.taskId);
+  f.state.session = id => ({ id, status: 'running', external: { activeTurnId: 'stale' } });
   await f.queue.drainAgentWork('session');
   assert.equal(f.sends.length, 1);
 });
@@ -431,8 +459,9 @@ test('known Session work dispatches while background discovery is stalled', asyn
 test('workspace changes during worker claim release the reservation before Provider execution',async()=>{
   let mutating=false;
   const f=fixture({isWorkspaceMutationActive:()=>mutating});
-  f.deps.store.claimAgentTaskAsync=async item=>{
-    const claimed=f.deps.store.claimAgentTask(item.taskId);
+  const claim=f.deps.store.claimRuntimeQueueOperation;
+  f.deps.store.claimRuntimeQueueOperation=async item=>{
+    const claimed=await claim(item);
     mutating=true;
     return claimed;
   };
@@ -444,11 +473,86 @@ test('workspace changes during worker claim release the reservation before Provi
 
 
 test("a budget-paused message stays unsent while an independent question can run",async()=>{
-  const f=fixture({sessionMailbox:{validateOperation(){},dispatchDecision:op=>op.taskId==='continue'?{allowed:false,kind:'paused',code:'VERIFICATION_BUDGET_EXHAUSTED',message:'预算用尽，不会自动继续',instructionId:'original',sessionId:'logical:root'}:{allowed:true},reportDispatchBlock(){}}});
+  const f=fixture();f.state.decision=op=>op.taskId==='continue'?{allowed:false,kind:'paused',code:'VERIFICATION_BUDGET_EXHAUSTED',message:'预算用尽，不会自动继续',instructionId:'original',sessionId:'logical:root'}:{allowed:true};
   f.add('continue');f.add('question');await f.queue.drainAgentWork('session');
   assert.equal(f.tasks.get('continue').status,'queued');
   assert.equal(f.tasks.get('continue').source.dispatchBlock.kind,'paused');
   assert.equal(f.tasks.get('continue').source.dispatchBlock.instructionId,'original');
   assert.equal(f.sends.length,1);assert.equal(f.sends[0][1],'question');
   assert.ok(f.events.some(event=>event[0]==='AgentWorkDispatchBlocked'));
+});
+
+async function workerQueueFixture(t, options = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'corptie-runtime-watch-'));
+  const paths = { dbPath: join(directory, 'state.sqlite'), configPath: join(directory, 'config.json'), dataRoot: directory };
+  let store;
+  t.after(async () => { await store?.close(); await rm(directory, { recursive: true, force: true }); });
+  const action = action => new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./fixtures/providerEventFixtureWorker.mjs', import.meta.url), { workerData: { paths, action } });
+    let result;
+    worker.once('message', message => { result = message; });
+    worker.once('error', reject);
+    worker.once('exit', code => {
+      if (code || result?.error || !result) reject(new Error(result?.error ?? `Fixture exited ${code}`));
+      else resolve(result.value);
+    });
+  });
+  await action('seed');
+  const task = await action('queue');
+  store = new AsyncCorptieStore({ ...paths, readConcurrency: 1, startupTimeoutMs: 15000, ...options });
+  await store.initialize();
+  return { store, task, action };
+}
+
+test('the sole claimed Session stays watched after a post-claim policy read failure', { timeout: 40000 }, async t => {
+  const { store, task } = await workerQueueFixture(t);
+  let decisions = 0;
+  const unavailable = Object.assign(new Error('policy read unavailable'), { code: 'STORE_READ_FAILED' });
+  const f = fixture({ store, providerDispatchDecision: async () => {
+    // The claim and following snapshot are real Worker operations. Fail only
+    // after that snapshot has removed the claimed ID from queued membership.
+    await store.getSession(task.sessionId);
+    if (++decisions === 3) throw unavailable;
+    return { allowed: true };
+  } });
+  f.queue.registerRuntimeQueuedWork(task.sessionId, task.taskId);
+  await assert.rejects(f.queue.drainAgentWork(task.sessionId), error => error === unavailable);
+  const claimed = await store.getAgentTask(task.taskId);
+  assert.equal(claimed.status, 'running');
+  assert.equal(claimed.source.runtimeDispatchAttempted, undefined);
+  assert.equal(await f.queue.runtimeQueuePosition(task.sessionId, task.taskId), 0);
+  assert.equal(f.sends.length, 0);
+  // No new message, discovery registration or explicit Session drain wakes it.
+  await f.queue.tickAgentWorkQueue();
+  assert.equal(f.sends.length, 1);
+  assert.equal((await store.getAgentTask(task.taskId)).targetTurnId, 'turn');
+  await f.queue.tickAgentWorkQueue();
+  assert.equal(f.sends.length, 1, 'recovery interest never registers a running task for dispatch');
+});
+
+test('a lost real preparation ACK is observed and durably held without another message or Provider probe', { timeout: 40000 }, async t => {
+  const { store, task, action } = await workerQueueFixture(t, {
+    createWorker: testWorkerAt(new URL('./fixtures/runtimeQueueCrashWorker.mjs', import.meta.url))
+  });
+  let probes = 0;
+  const f = fixture({ store, inspectCollaborationSession: async () => {
+    probes++;
+    throw new Error('an unconfirmed dispatch intent must not depend on a Provider probe');
+  } });
+  f.queue.registerRuntimeQueuedWork(task.sessionId, task.taskId);
+  await assert.rejects(f.queue.drainAgentWork(task.sessionId), { code: 'STORE_WRITE_OUTCOME_UNKNOWN', outcome: 'unknown' });
+  assert.equal((await store.getAgentTask(task.taskId)).source.runtimeDispatchAttempted, true);
+  assert.equal(await f.queue.runtimeQueuePosition(task.sessionId, task.taskId), 0);
+  await f.queue.tickAgentWorkQueue();
+  await f.queue.tickAgentWorkQueue();
+  const held = await store.getAgentTask(task.taskId);
+  assert.equal(held.status, 'running');
+  assert.equal(held.executionEvidence.restartRecovery.state, 'outcome_unknown');
+  assert.equal((await store.getMessageDelivery('delivery:queue')).status, 'delivery_unknown');
+  assert.equal(f.sends.length, 0);
+  assert.equal(probes, 0);
+  await action('queueTerminal');
+  await f.queue.tickAgentWorkQueue();
+  assert.equal((await store.getAgentTask(task.taskId)).status, 'completed');
+  assert.equal(f.sends.length, 0, 'a late durable terminal fact releases observation without replay');
 });

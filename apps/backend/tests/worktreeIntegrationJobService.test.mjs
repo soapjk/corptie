@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -143,7 +144,7 @@ function memoryFixture({
   const configuredConflicts = [...remainingConflicts];
   let launchedSession = 0;
   const service = new WorktreeIntegrationJobService({
-    store,
+    store:workWorkspaceTestStore(store),
     candidateTtlMs,
     now,
     inspectRepositorySummary,
@@ -466,7 +467,7 @@ test("wrapped HEAD drift keeps exact diagnostics and requires a fresh plan inste
   assert.match(paused.diagnosticText, /Expected HEAD: expected-head/);
   assert.match(paused.diagnosticText, /Actual HEAD: actual-head/);
   assert.deepEqual(paused.availableActions,["retry","cancel"]);
-  service.retry(plan.id);
+  (await service.retry(plan.id));
   assert.equal((await waitForJob(service,plan.id,"completed")).status,"completed");
 });
 
@@ -528,7 +529,7 @@ test("graph cancellation clears its owned conflict and preserves completed commi
   assert.equal(canceled.cleanupResult.restoredHead, "main:1");
   assert.equal(canceled.cleanupResult.expectedHead, "main:1");
   assert.equal(canceled.cleanupResult.sourceHead, "feature:1");
-  assert.equal(service.get(plan.id).conflictResolution.workspace.path, "/resolution");
+  assert.equal((await service.get(plan.id)).conflictResolution.workspace.path, "/resolution");
 });
 
 test("full error presentation preserves the last diagnostic line and redacts credentials", () => {
@@ -546,7 +547,7 @@ test("full error presentation preserves the last diagnostic line and redacts cre
 
 async function waitForJob(service, id, status) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const job = service.get(id);
+    const job = (await service.get(id));
     if (job.status === status) return job;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
@@ -581,7 +582,7 @@ test("cancel review stops the Job but does not reset Git until explicit confirma
   assert.equal(review.job.phase, "rollback_review");
   assert.equal(worktrees[0].headOid, "manually-resolved");
   assert.ok(!JSON.stringify(review.rollback).includes("reviewState"));
-  assert.throws(() => service.retry(plan.id), { code: "JOB_ACTION_UNAVAILABLE" });
+  (await assert.rejects(async () => (await service.retry(plan.id)), { code: "JOB_ACTION_UNAVAILABLE" }));
   const canceled = await service.confirmRollback(plan.id, { confirmed: true, reviewId: review.rollback.id });
   assert.equal(canceled.phase, "canceled_rolled_back");
   assert.equal(worktrees[0].headOid, "main:1");
@@ -603,7 +604,7 @@ test("changed or lost rollback previews cannot reset a target", async () => {
   service.rollbackReviews.clear(); // A process restart discards only the ephemeral review.
   await assert.rejects(service.confirmRollback(plan.id, { confirmed: true, reviewId: replacement.rollback.id }),
     { code: "ROLLBACK_REVIEW_REQUIRED" });
-  assert.equal(service.get(plan.id).phase, "rollback_review");
+  assert.equal((await service.get(plan.id)).phase, "rollback_review");
   assert.equal(worktrees[0].headOid, "later-head");
 });
 
@@ -614,10 +615,10 @@ test("a rollback review can explicitly return to integration without resetting b
   await waitForJob(service, plan.id, "paused");
   await service.prepareRollback(plan.id);
   const before = worktrees[0].headOid;
-  assert.equal(service.resumeRollbackReview(plan.id).status, "queued");
+  assert.equal((await service.resumeRollbackReview(plan.id)).status, "queued");
   await waitForJob(service, plan.id, "completed");
   assert.notEqual(worktrees[0].headOid, before);
-  assert.equal(service.get(plan.id).phase, "completed");
+  assert.equal((await service.get(plan.id)).phase, "completed");
 });
 
 test("failed rollback names its target and a fresh review can finish it", async () => {
@@ -671,15 +672,16 @@ test("dispatch safety coalesces inspections, fails closed and discards stale lif
   store.updateWorktreeIntegrationJob(plan.id, { status: "paused", phase: "failed" });
   service.inspectRepository = async () => { throw new Error("Git state unavailable"); };
   await service.reconcileDispatchSafety(plan.id);
-  assert.equal(service.get(plan.id).dispatchSafety, undefined);
+  assert.equal((await service.get(plan.id)).dispatchSafety, undefined);
   let finish, scans = 0;
   service.inspectRepository = () => { scans++; return new Promise(resolve => { finish = resolve; }); };
   const first = service.reconcileDispatchSafety(plan.id), second = service.reconcileDispatchSafety(plan.id);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(scans, 1);
   store.updateWorktreeIntegrationJob(plan.id, { status: "running" });
   finish({ worktrees: structuredClone(worktrees) });
   await Promise.all([first, second]);
-  assert.equal(service.get(plan.id).dispatchSafety, undefined);
+  assert.equal((await service.get(plan.id)).dispatchSafety, undefined);
 });
 
 test("startup reconciles legacy paused reservations without replaying their Git operations", async () => {
@@ -688,7 +690,7 @@ test("startup reconciles legacy paused reservations without replaying their Git 
   store.updateWorktreeIntegrationJob(job.id, { status: "paused", phase: "failed", error: "unfinished message deliveries" });
   assert.equal(store.listRecoverableWorktreeIntegrationJobs().length, 0);
   await service.recover();
-  const recovered = service.get(job.id);
+  const recovered = (await service.get(job.id));
   assert.equal(recovered.status, "paused");
   assert.ok(recovered.dispatchSafety.safeWorktrees.some(tree => tree.worktreeId === "wt:feature"));
   assert.equal(recovered.dispatchSafety.verifiedRevision, recovered.dispatchRevision);
@@ -710,12 +712,12 @@ test("canceled graph jobs inspect reservations outside the current step before r
   };
   await service.reconcileDispatchSafety(plan.id);
   assert.deepEqual(new Set(requested[0]), new Set(["wt:main", "wt:feature"]));
-  assert.ok(service.get(plan.id).dispatchSafety.safeWorktrees.some(tree => tree.worktreeId === "wt:feature"));
+  assert.ok((await service.get(plan.id)).dispatchSafety.safeWorktrees.some(tree => tree.worktreeId === "wt:feature"));
   const feature = worktrees.find(tree => tree.worktreeId === "wt:feature");
   feature.operationState = "merge";
   feature.conflictFiles = ["conflict.txt"];
   await service.reconcileDispatchSafety(plan.id);
-  assert.ok(service.get(plan.id).dispatchSafety.blockedWorktreeIds.includes("wt:feature"));
+  assert.ok((await service.get(plan.id)).dispatchSafety.blockedWorktreeIds.includes("wt:feature"));
 });
 
 async function pausedAcceptanceFixture() {
@@ -760,7 +762,7 @@ for (const change of ["commit", "uncommitted edit"]) {
     else { worktrees[1].dirty = true; worktrees[1].statusSummary = " M feature.txt"; }
     await service.reconcileDispatchSafety(id);
     assert.deepEqual(store.getWorktreeIntegrationJob(id).details.dispatchSafety, baseline);
-    service.retry(id);
+    (await service.retry(id));
     const resumed=await waitForJob(service,id,"completed");
     assert.equal(resumed.resumeRequiresReplan,false);
     assert.ok(calls.some(call=>call.startsWith("merge:")));
@@ -773,7 +775,7 @@ test("a resumed ordinary merge waits for already running target work before touc
   store.updateWorktreeIntegrationJob(job.id, { status: "paused", phase: "failed" });
   store.listLogicalSessionsByWorkspaceId = id => id === "wt:main" ? [{ legacySessionId: "session:target" }] : [];
   store.getSession = () => ({ id: "session:target", title: "Target", status: "running" });
-  service.retry(job.id);
+  (await service.retry(job.id));
   const waiting = await waitForJob(service, job.id, "paused");
   assert.equal(waiting.phase, "awaiting_session_idle");
   assert.equal(waiting.waitingForSession.reason, "ACTIVE_TURN");
@@ -793,33 +795,33 @@ test("a standalone commit that starts after child delivery admission pauses the 
       code: "REPOSITORY_BUSY", waitingForDirectCommit: true
     });
   };
-  service.retry(job.id);
+  (await service.retry(job.id));
   const waiting = await waitForJob(service, job.id, "paused");
   assert.equal(waiting.phase, "awaiting_repository_commit");
   assert.equal(waiting.failureDiagnostic.code, "REPOSITORY_BUSY");
   assert.equal(calls.some(call => call.startsWith("merge:")), false);
   commitRunning = false;
-  service.retry(job.id);
+  (await service.retry(job.id));
   await waitForJob(service, job.id, "completed");
   assert.equal(calls.filter(call => call.startsWith("merge:")).length, 1);
 });
 
 async function waitForJobWhere(service, id, predicate) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const job = service.get(id);
+    const job = (await service.get(id));
     if (predicate(job)) return job;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   assert.fail(`job ${id} did not reach the expected state`);
 }
 
-test("repository summary counts only currently available Worktrees", () => {
+test("repository summary counts only currently available Worktrees", async () => {
   const { service, worktrees } = memoryFixture();
   worktrees.push({
     worktreeId: "wt:historical", path: "/repo-removed", isMain: false, availability: "missing"
   });
 
-  const [repository] = service.repositories();
+  const [repository] = (await service.repositories());
 
   assert.equal(repository.worktreeCount, 2);
   assert.equal(repository.mainPath, "/repo");
@@ -985,7 +987,7 @@ test("sync runs at most three sources concurrently, persists independent results
   await waitForJobWhere(fixture.service, plan.id, job => job.syncExecution.runningWorktreeIds.length === 3);
   assert.equal(maximum, 3);
   const scansBeforeRebases = scans;
-  for (let attempt = 0; attempt < 100 && fixture.service.get(plan.id).status !== "completed"; attempt++) {
+  for (let attempt = 0; attempt < 100 && (await fixture.service.get(plan.id)).status !== "completed"; attempt++) {
     gates.splice(0).forEach(resolve => resolve());
     await new Promise(resolve => setTimeout(resolve, 5));
   }
@@ -1011,7 +1013,7 @@ test("sync conflict stops dispatch, drains in-flight sources, preserves successe
   await waitForJobWhere(fixture.service, plan.id, job => job.syncExecution.runningWorktreeIds.length === 3);
   gates.find(gate => gate.path === "/sync-0").resolve();
   await waitForJobWhere(fixture.service, plan.id, job => job.syncExecution.blockedWorktreeIds.length === 1);
-  assert.equal(fixture.service.get(plan.id).status, "running");
+  assert.equal((await fixture.service.get(plan.id)).status, "running");
   gates.forEach(gate => gate.resolve());
   const paused = await waitForJob(fixture.service, plan.id, "paused");
   assert.equal(started.length, 3);
@@ -1033,10 +1035,10 @@ test("sync cancellation waits for all started operations and never dispatches re
   const plan = await fixture.start();
   await waitForJobWhere(fixture.service, plan.id, job => job.syncExecution.runningWorktreeIds.length === 3);
   await fixture.service.cancel(plan.id);
-  assert.equal(fixture.service.get(plan.id).status, "cancellation_requested");
+  assert.equal((await fixture.service.get(plan.id)).status, "cancellation_requested");
   gates[0]();
   await new Promise(resolve => setTimeout(resolve, 5));
-  assert.equal(fixture.service.get(plan.id).phase, "stopping");
+  assert.equal((await fixture.service.get(plan.id)).phase, "stopping");
   gates.forEach(resolve => resolve());
   const canceled = await waitForJob(fixture.service, plan.id, "canceled");
   assert.equal(gates.length, 3);
@@ -1073,9 +1075,9 @@ test("automatic sync requires a persisted grant and checks it again at execution
   assert.match(paused.error, /disabled or its binding changed/);
   assert.deepEqual(calls, []);
   assert.equal(paused.notification.automaticFollow, true);
-  service.retry(plan.id); // Explicit manual retry is not constrained by a revoked auto grant.
+  (await service.retry(plan.id)); // Explicit manual retry is not constrained by a revoked auto grant.
   await waitForJob(service, plan.id, "completed");
-  assert.equal(service.get(plan.id).automaticFollow, null);
+  assert.equal((await service.get(plan.id)).automaticFollow, null);
   assert.deepEqual(calls, ["rebase:/repo-feature:main:1"]);
 });
 
@@ -1368,7 +1370,7 @@ test("an awaiting-confirmation plan prevents duplicate preflight jobs", async ()
 
   const another=await service.preflight("repository:1");
   assert.notEqual(another.id,plan.id);
-  assert.equal(service.get(plan.id).id, plan.id);
+  assert.equal((await service.get(plan.id)).id, plan.id);
 });
 
 test("a stale review can be canceled with an audit record before creating a fresh preflight", async () => {
@@ -1480,7 +1482,7 @@ test("a persisted stop request completes and rebuilds its plan after backend rec
   });
 
   assert.equal(await service.recover(), 1);
-  assert.equal(service.get(plan.id).status, "canceled");
+  assert.equal((await service.get(plan.id)).status, "canceled");
   const replacement = store.listWorktreeIntegrationJobs("repository:1")
     .find((job) => job.id !== plan.id);
   assert.equal(replacement.status, "awaiting_confirmation");
@@ -1495,7 +1497,7 @@ test("merge conflict preserves a paused item and retry resumes the same idempote
   assert.equal(paused.plan.items[1].mergeStatus, "conflict");
   assert.deepEqual(paused.plan.items[1].conflictFiles, ["shared.txt"]);
 
-  service.retry(plan.id);
+  (await service.retry(plan.id));
   const completed = await waitForJob(service, plan.id, "completed");
   assert.equal(completed.plan.items[1].mergeStatus, "recovered");
   assert.equal(completed.plan.items[0].commitStatus, "not_needed");
@@ -1514,9 +1516,9 @@ test("a queued child merge lets the owner of an unresolved merge finish first", 
   assert.equal((await waitForJob(service,first.id,"paused")).phase,"conflict");
   const second=await start("wt:feature-two","child-delivery:second");
   await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(service.get(second.id).status,"queued");
+  assert.equal((await service.get(second.id)).status,"queued");
   assert.ok(!calls.includes("merge:feature:2"));
-  service.retry(first.id);
+  (await service.retry(first.id));
   await waitForJob(service,first.id,"completed");
   await waitForJob(service,second.id,"completed");
   assert.equal(calls.filter(call=>call==="merge:feature:2").length,1);
@@ -1627,7 +1629,7 @@ test("a paused merge conflict launches an Agent and resumes automatically when i
     statusSummary: "", changedFiles: [], aheadOfMain: 1, behindMain: 0, mergedIntoMain: false,
     isLocked: false, isPrunable: false, isDetached: false, operationState: null, conflictFiles: [], sessions: []
   });
-  const [resuming] = service.reconcileConflictResolutionSession(delegated.conflictResolution.sessionId);
+  const [resuming] = await service.reconcileConflictResolutionSession(delegated.conflictResolution.sessionId);
   assert.equal(resuming.status, "queued");
   assert.equal(resuming.phase, "conflict_resolution_resume_queued");
   assert.equal(resuming.conflictResolution.status, "ready");
@@ -1649,7 +1651,7 @@ test("a completed Session with a queued conflict instruction remains running unt
   const paused = await waitForJob(service, plan.id, "paused");
   const delegated = await service.resolveConflictWithAgent(paused.id);
 
-  const [unchanged] = service.reconcileConflictResolutionSession(delegated.conflictResolution.sessionId);
+  const [unchanged] = await service.reconcileConflictResolutionSession(delegated.conflictResolution.sessionId);
   assert.equal(unchanged.status, "paused");
   assert.equal(unchanged.phase, "conflict_resolution_running");
   assert.equal(unchanged.conflictResolution.status, "running");
@@ -1672,7 +1674,7 @@ test("a failed conflict Session preserves the Provider failure and retryability"
   const paused = await waitForJob(service, plan.id, "paused");
   const delegated = await service.resolveConflictWithAgent(paused.id);
 
-  const [failed] = service.reconcileConflictResolutionSession(delegated.conflictResolution.sessionId);
+  const [failed] = await service.reconcileConflictResolutionSession(delegated.conflictResolution.sessionId);
   assert.equal(failed.status, "paused");
   assert.equal(failed.phase, "conflict");
   assert.equal(failed.error, providerFailure.message);
@@ -1764,7 +1766,7 @@ test("conflict fallback retries are bounded and preserve every existing Worktree
       && /Root cause: main is temporarily dirty/.test(error.message)
       && /Preserved all branches, Worktrees, commits/.test(error.message)
   );
-  const failed = service.get(plan.id);
+  const failed = (await service.get(plan.id));
   assert.equal(failed.conflictAutomation.sessionId, "session:conflict");
   assert.equal(failed.conflictAutomation.status, "blocked");
   assert.deepEqual(diagnostics, [["session:conflict", "wt:feature", "CONFLICT_FALLBACK_RETRY_EXHAUSTED"]]);
@@ -1854,7 +1856,7 @@ test("Markdown policy rejection pauses once for a user decision and resumes afte
   assert.equal(paused.commitPolicyBlocker.files[0].path, "docs/new-report.md");
   assert.equal(calls.filter((call) => call === "commit:/repo-feature").length, 1);
   assert.equal(paused.audit.filter((entry) => entry.event === "integration_stage_retry").length, 0);
-  assert.throws(() => service.retry(plan.id), { code: "COMMIT_POLICY_DECISION_REQUIRED" });
+  (await assert.rejects(async () => (await service.retry(plan.id)), { code: "COMMIT_POLICY_DECISION_REQUIRED" }));
 
   await service.resolveCommitPolicy(plan.id, {
     blockerId: paused.commitPolicyBlocker.id,
@@ -2043,7 +2045,7 @@ test("a legacy uncommitted Ignore residue requires explicit per-file recovery an
     }
   });
 
-  const paused = service.get(plan.id);
+  const paused = (await service.get(plan.id));
   assert.deepEqual(paused.commitPolicyResidue.paths, ["docs/ignored.md"]);
   assert.deepEqual(paused.availableActions, ["resolve_commit_policy_residue", "cancel"]);
   await assert.rejects(
@@ -2107,8 +2109,8 @@ test("an unrelated Agent completion signal does not change a paused conflict tas
   await waitForJob(service, plan.id, "paused");
   await service.resolveConflictWithAgent(plan.id);
 
-  assert.deepEqual(service.reconcileConflictResolutionSession("session:unrelated"), []);
-  assert.equal(service.get(plan.id).phase, "conflict_resolution_running");
+  assert.deepEqual(await service.reconcileConflictResolutionSession("session:unrelated"), []);
+  assert.equal((await service.get(plan.id)).phase, "conflict_resolution_running");
 });
 
 test("retry is rejected while the conflict Agent is still running", async () => {
@@ -2118,8 +2120,8 @@ test("retry is rejected while the conflict Agent is still running", async () => 
   await waitForJob(service, plan.id, "paused");
   await service.resolveConflictWithAgent(plan.id);
 
-  assert.throws(() => service.retry(plan.id), { code: "CONFLICT_AGENT_RUNNING" });
-  assert.ok(service.get(plan.id).availableActions.includes("cancel"));
+  (await assert.rejects(async () => (await service.retry(plan.id)), { code: "CONFLICT_AGENT_RUNNING" }));
+  assert.ok((await service.get(plan.id)).availableActions.includes("cancel"));
   assert.equal(calls.filter((call) => call.startsWith("merge:")).length, 1);
 });
 
@@ -2130,7 +2132,7 @@ test("a missing conflict Session exposes recovery instead of remaining running f
   await waitForJob(service, plan.id, "paused");
   await service.resolveConflictWithAgent(plan.id);
   store.getSession = () => null;
-  const recovered = service.get(plan.id);
+  const recovered = (await service.get(plan.id));
   assert.equal(recovered.conflictResolution.status, "failed");
   assert.equal(recovered.conflictResolution.failureCode, "CONFLICT_SESSION_MISSING");
   assert.ok(recovered.availableActions.includes("resolve_conflict_with_agent"));
@@ -2148,13 +2150,13 @@ test("dispatch safety uses live Git conflicts after an external resolution", asy
   worktrees[0].operationState = "merge";
   worktrees[0].conflictFiles = ["shared.txt"];
   await service.reconcileDispatchSafety(plan.id);
-  assert.ok(service.get(plan.id).dispatchSafety.blockedWorktreeIds.includes("wt:main"));
+  assert.ok((await service.get(plan.id)).dispatchSafety.blockedWorktreeIds.includes("wt:main"));
   worktrees[0].operationState = null;
   worktrees[0].conflictFiles = [];
   worktrees[0].headOid = "externally-resolved";
   await service.reconcileDispatchSafety(plan.id);
-  assert.ok(!service.get(plan.id).dispatchSafety.blockedWorktreeIds.includes("wt:main"));
-  assert.ok(service.get(plan.id).dispatchSafety.safeWorktrees.some(tree => tree.worktreeId === "wt:main"));
+  assert.ok(!(await service.get(plan.id)).dispatchSafety.blockedWorktreeIds.includes("wt:main"));
+  assert.ok((await service.get(plan.id)).dispatchSafety.safeWorktrees.some(tree => tree.worktreeId === "wt:main"));
 });
 
 test("one Agent trigger resolves successive conflicting Worktrees across the complete plan", async () => {
@@ -2168,7 +2170,7 @@ test("one Agent trigger resolves successive conflicting Worktrees across the com
   const firstReady = await service.resolveConflictWithAgent(plan.id);
   assert.equal(firstReady.conflictResolution.worktreeId, "wt:feature");
   assert.deepEqual(firstReady.conflictAutomation.scopeWorktreeIds, ["wt:feature", "wt:feature-two"]);
-  assert.equal(service.get(plan.id).phase, "conflict_resolution_resume_queued");
+  assert.equal((await service.get(plan.id)).phase, "conflict_resolution_resume_queued");
   const completed = await waitForJob(service, plan.id, "completed");
   assert.equal(completed.conflictResolution, undefined);
   assert.equal(completed.conflictAutomation.status, "completed");
@@ -2228,7 +2230,7 @@ test("an invalid Agent result stays paused and is never promoted into main", asy
   await service.confirm(plan.id, { confirmed: true, planFingerprint: plan.planFingerprint });
   await waitForJob(service, plan.id, "paused");
   await service.resolveConflictWithAgent(plan.id);
-  assert.equal(service.get(plan.id).phase, "conflict_resolution_resume_queued");
+  assert.equal((await service.get(plan.id)).phase, "conflict_resolution_resume_queued");
   const rejected = await waitForJobWhere(service, plan.id, (job) =>
     job.status === "paused" && job.conflictResolution?.status === "failed");
 
@@ -2252,7 +2254,7 @@ test("failed first instruction cannot be mistaken for completion of a newly crea
     taskId: "initial", status: "failed", targetTurnId: null,
     source: { type: "session-initialization" }, lastError: "Provider Session unavailable"
   }];
-  const rejected = service.get(plan.id);
+  const rejected = (await service.get(plan.id));
   assert.equal(rejected.conflictResolution.status, "failed");
   assert.equal(rejected.conflictResolution.failureCode, "CONFLICT_INSTRUCTION_FAILED");
   assert.equal(rejected.conflictAutomation.status, "blocked");
@@ -2268,7 +2270,7 @@ test("idle Session without a successful instruction and Turn does not promote an
   await service.resolveConflictWithAgent(plan.id);
   store.getSession = id => ({ id, status: "complete" });
   store.getSessionTurn = () => null;
-  assert.equal(service.get(plan.id).conflictResolution.failureCode, "CONFLICT_EXECUTION_UNCONFIRMED");
+  assert.equal((await service.get(plan.id)).conflictResolution.failureCode, "CONFLICT_EXECUTION_UNCONFIRMED");
   assert.equal(calls.some(call => call.startsWith("merge:integration:")), false);
 });
 

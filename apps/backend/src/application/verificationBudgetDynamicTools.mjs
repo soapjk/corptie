@@ -11,11 +11,10 @@ export const verificationBudgetDynamicTools = [{ type: "function", name: "corpti
     then: { required: ["executionId", "developmentComplete", "commands"] } }] }
 }];
 
-export function callVerificationBudgetTool(service, input) {
+export async function callVerificationBudgetTool(service, input) {
   const args = input.arguments ?? {};
   if (args.action === "get") {
-    return { ...service.inspect(input.context,args), defaultLimit:service.defaultLimit(),defaultEnabled:service.defaultEnabled(),
-      workflow: "整条指令及其子任务的开发代码与测试代码全部完成后，统一提交 run；不要逐模块运行验证。原生 Shell 未受强制限制。" };
+    return service.store.query('readVerificationBudgetTool',[{metadata:input.context?.metadata??null,binding:input.context?.binding??null},args]);
   }
   if (args.action !== "run") throw Object.assign(new Error("VERIFICATION_ACTION_INVALID"), { statusCode: 400 });
   return service.execute(input.context, args);

@@ -1,84 +1,49 @@
-// Alias expansion exists only for legacy notification matching; the canonical
-// V2 stream receives exactly one publish request for the original Session ID.
+// Canonical streams receive each committed notification immediately. Only
+// legacy device matching and quick-message scope need a database projection.
 export function createTimelineChangeDispatcher({
-  store, resolveSessionReference, invalidateDevices, publishDeviceTimeline, scheduleTimelineChange,
+  readChangeScope, invalidateDevices, publishDeviceTimeline, scheduleTimelineChange,
   publishQuickMessages = () => {}
 }) {
-  const commonRevision = () => {
-    try { return store?.selectOne?.("SELECT common_revision FROM quick_message_build_v1 WHERE id=1")?.common_revision; }
-    catch { return undefined; }
-  };
-  let lastCommonRevision = commonRevision();
-  function resolveTimelineChangeSessionAliases(sessionId) {
+  let lastCommonRevision = 0;
+
+  async function scope(sessionId, includeRevision) {
+    if (!sessionId || typeof sessionId !== "string") return {};
+    try { return await readChangeScope(sessionId, includeRevision) ?? {}; }
+    catch { return {}; }
+  }
+
+  function aliases(sessionId, facts) {
     if (!sessionId || typeof sessionId !== "string") return [];
-    const ids = new Set();
-    ids.add(sessionId);
-
-    const stripPrefix = (id) => id.replace(/^(codex|logical|session|pty):/, "");
-    const stripped = stripPrefix(sessionId);
+    const ids = new Set([sessionId]);
+    const strip = id => id.replace(/^(codex|logical|session|pty):/, "");
+    const stripped = strip(sessionId);
     if (stripped && stripped !== sessionId) {
-      ids.add(stripped);
-      ids.add(`session:${stripped}`);
-      ids.add(`codex:${stripped}`);
-      ids.add(`logical:${stripped}`);
+      for (const id of [stripped, `session:${stripped}`, `codex:${stripped}`, `logical:${stripped}`]) ids.add(id);
     }
-
-    try {
-      const reference = resolveSessionReference(sessionId);
-      if (reference) {
-        if (reference.sessionId) {
-          ids.add(reference.sessionId);
-          const s = stripPrefix(reference.sessionId);
-          ids.add(s);
-          ids.add(`session:${s}`);
-        }
-        if (reference.logicalSessionId) {
-          ids.add(reference.logicalSessionId);
-          const s = stripPrefix(reference.logicalSessionId);
-          ids.add(s);
-          ids.add(`session:${s}`);
-        }
-        if (reference.requestedSessionId) {
-          ids.add(reference.requestedSessionId);
-        }
-        const session = reference.metadata?.session ?? store?.getSession(reference.sessionId);
-        if (session?.taskId) {
-          ids.add(session.taskId);
-          const s = stripPrefix(session.taskId);
-          ids.add(s);
-        }
-      }
-    } catch {}
-
-    try {
-      const logical = store?.getLogicalSession(sessionId) ?? store?.getLogicalSessionByLegacySessionId(sessionId);
-      if (logical) {
-        if (logical.logicalSessionId) ids.add(logical.logicalSessionId);
-        if (logical.legacySessionId) ids.add(logical.legacySessionId);
-      }
-      const session = store?.getSession(sessionId);
-      if (session?.taskId) ids.add(session.taskId);
-    } catch {}
-
+    for (const id of [facts.sessionId, facts.logicalSessionId]) {
+      if (id) { ids.add(id); ids.add(strip(id)); ids.add(`session:${strip(id)}`); }
+    }
+    if (facts.requestedSessionId) ids.add(facts.requestedSessionId);
+    if (facts.taskId) { ids.add(facts.taskId); ids.add(strip(facts.taskId)); }
     return [...ids].filter(Boolean);
   }
 
-  function scheduleTimelineChangePublish(change = {}) {
-    const sessionIds = resolveTimelineChangeSessionAliases(change.sessionId);
-    invalidateDevices({ sessionId: change.sessionId, sessionIds });
-    // V2 streams receive every changed Session in the background. Use the
-    // canonical source id once; aliases remain necessary only for legacy
-    // notification matching.
+  async function resolveTimelineChangeSessionAliases(sessionId) {
+    return aliases(sessionId, await scope(sessionId, false));
+  }
+
+  async function scheduleTimelineChangePublish(change = {}) {
     publishDeviceTimeline(change.sessionId);
-    if (change.quickMessagesChanged) {
-      const revision = commonRevision();
-      const commonChanged = change.quickMessagesGlobalChanged || (revision !== undefined && revision !== lastCommonRevision);
-      lastCommonRevision = revision;
-      publishQuickMessages({ schemaVersion: 1, sessionId: change.sessionId,
-        taskId: store?.getSession(change.sessionId)?.taskId ?? null,
-        ...(commonChanged ? { commonChanged: true } : {}) });
-    }
     scheduleTimelineChange(change);
+    const facts = await scope(change.sessionId, Boolean(change.quickMessagesChanged));
+    invalidateDevices({ sessionId: change.sessionId, sessionIds: aliases(change.sessionId, facts) });
+    if (change.quickMessagesChanged) {
+      const revision = facts.commonRevision;
+      const advanced = Number.isSafeInteger(revision) && revision > lastCommonRevision;
+      if (advanced) lastCommonRevision = revision;
+      publishQuickMessages({ schemaVersion: 1, sessionId: change.sessionId, taskId: facts.taskId ?? null,
+        ...(advanced || change.quickMessagesGlobalChanged ? { commonChanged: true } : {}) });
+    }
   }
 
   return { scheduleTimelineChangePublish, resolveTimelineChangeSessionAliases };

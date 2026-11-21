@@ -96,7 +96,7 @@ export class SessionApplicationService {
     }
     // All new product Sessions share this policy. Forks retain source runtime.
     if (!context.forkSource) ({ providerId, input } = await measureStartup(startupTiming, "session.resolve-defaults", () => this.resolveCreationDefaults(providerId, input, context)));
-    const executionPolicy = this.resolveExecutionPolicy({ context });
+    const executionPolicy = await this.resolveExecutionPolicy({ context });
     const provider = this.registry.get(providerId);
     if (executionPolicy === "host-coordination" && !provider.descriptor.metadata?.backgroundExecutionPolicies?.includes("no-tools")) {
       throw Object.assign(new Error("Provider does not support isolated coordination execution."), { code: "COORDINATION_ISOLATION_UNSUPPORTED" });
@@ -144,6 +144,10 @@ export class SessionApplicationService {
         ? await measureStartup(startupTiming, "session.store.bind", () => this.bindCreatedSession({ providerId, session, input: preparedInput, context }))
         : null;
     } catch (error) {
+      // A database write may have committed despite its missing acknowledgement.
+      // Preserve the Provider resource until the durable startup/binding receipt
+      // can be reconciled; deleting it here would destroy a valid committed route.
+      if (unknownPersistenceOutcome(error)) throw error;
       // A failed bind can leave a persisted projection without an executable
       // route. Remove only this newly created resource, preserving the cause.
       const failedReference = {
@@ -165,7 +169,7 @@ export class SessionApplicationService {
       } catch (error) {
         // Another committed route now owns this logical Session. Never let stale
         // creation cleanup tombstone or detach the replacement binding.
-        if (error?.cause?.code === "SESSION_BINDING_CHANGED") throw error;
+        if (error?.cause?.code === "SESSION_BINDING_CHANGED" || unknownPersistenceOutcome(error)) throw error;
         const failedReference = {
           sessionId: reference?.sessionId ?? session.id,
           logicalSessionId: reference?.logicalSessionId ?? null,
@@ -269,7 +273,7 @@ export class SessionApplicationService {
       : await this.referenceFor(sessionId);
     assertTaskNotArchived(reference);
     assertExpectedBinding(reference, context);
-    if (this.resolveExecutionPolicy({ reference, context }) === "host-coordination") return { ready: true, executionPolicy: "host-coordination", reference, providerSession: reference.metadata?.session ?? reference.session };
+    if (await this.resolveExecutionPolicy({ reference, context }) === "host-coordination") return { ready: true, executionPolicy: "host-coordination", reference, providerSession: reference.metadata?.session ?? reference.session };
     const storedSession = reference.metadata?.session ?? context.before ?? null;
     const actorId = normalizedText(storedSession?.agentId) ?? normalizedText(context.actorId);
     const {
@@ -655,7 +659,7 @@ export class SessionApplicationService {
 
   async executeCommand(sessionId, command, context = {}) {
     const reference = await this.referenceFor(sessionId);
-    if ((this.coordinationTurns?.enabled(reference) || this.coordinationTurns?.active.has(reference.sessionId)) && !["help", "model", "reasoning", "rename", "stop"].includes(command.name)) {
+    if ((await this.coordinationTurns?.enabled(reference) || this.coordinationTurns?.active?.has(reference.sessionId)) && !["help", "model", "reasoning", "rename", "stop"].includes(command.name)) {
       throw Object.assign(new Error("协调模式禁止通过原生命令执行开发，请派发给子任务。"), { code: "COORDINATION_COMMAND_DENIED" });
     }
     assertTaskNotArchived(reference);
@@ -709,6 +713,11 @@ export class SessionApplicationService {
     }
   }
 
+  async requiresWorkspaceDiscussion(reference, context = {}) {
+    if (!await this.workChatReadOnlyTurns?.required(reference, context)) return false;
+    return !reference.metadata?.session?.taskId || !await this.coordinationTurns?.enabled(reference);
+  }
+
   async sendMessage(sessionId, message, context = {}) {
     let reference;
     try {
@@ -718,18 +727,18 @@ export class SessionApplicationService {
     } catch (error) {
       throw withDispatchStateNotSent(error);
     }
-    const executionPolicy = this.resolveExecutionPolicy({ reference, context });
-    if (executionPolicy === "host-coordination" && !this.coordinationTurns?.enabled(reference)) {
+    const executionPolicy = await this.resolveExecutionPolicy({ reference, context });
+    if (executionPolicy === "host-coordination" && !(await this.coordinationTurns?.enabled(reference))) {
       throw Object.assign(new Error("Coordination executor is unavailable."), { code: "COORDINATION_EXECUTOR_UNAVAILABLE" });
     }
-    if (this.workChatReadOnlyTurns?.required(reference)) return this.workChatReadOnlyTurns.send(reference, message, context);
+    if (await this.requiresWorkspaceDiscussion(reference, context)) return this.workChatReadOnlyTurns.send(reference, message, context);
     // This check precedes native tool preparation and ordinary Provider send.
     // The host owns the route: a failed restricted turn never falls back.
-    this.coordinationTurns?.continuationFor?.(reference, context);
-    if (this.coordinationTurns?.enabled(reference)) {
+    await this.coordinationTurns?.continuationFor?.(reference, context);
+    if (await this.coordinationTurns?.enabled(reference)) {
       return this.coordinationTurns.send(reference, message, context);
     }
-    const releaseNativeAdmission = this.coordinationTurns?.beginNative(reference);
+    const releaseNativeAdmission = await this.coordinationTurns?.beginNative(reference);
     try {
     // Tool readiness is advisory for ordinary conversation admission. Never
     // hold a user message behind catalog refresh, receipt repair or resume.
@@ -787,11 +796,11 @@ export class SessionApplicationService {
     try {
       // A toggle that raced asynchronous context/tool preparation must not
       // admit one last unrestricted execution.
-      if (this.coordinationTurns?.enabled(dispatchReference)) {
+      if (await this.coordinationTurns?.enabled(dispatchReference)) {
         contextReceipt.reject();
         return this.coordinationTurns.send(dispatchReference, message, context);
       }
-      if (this.workChatReadOnlyTurns?.required(dispatchReference)) {
+      if (await this.requiresWorkspaceDiscussion(dispatchReference, context)) {
         contextReceipt.reject();
         return this.workChatReadOnlyTurns.send(dispatchReference, message, context);
       }
@@ -804,13 +813,13 @@ export class SessionApplicationService {
       );
     } catch (error) {
       contextReceipt.reject();
-      this.#recordMemoryDispatch(sessionContext, "provider_rejected");
+      await this.#recordMemoryDispatch(sessionContext, "provider_rejected");
       throw error;
     }
     // The Provider has returned from dispatch. Keep context admission committed
     // even when its receipt is malformed; rejecting it as unsent can replay work.
     contextReceipt.commit();
-    this.#recordMemoryDispatch(sessionContext, "provider_accepted");
+    await this.#recordMemoryDispatch(sessionContext, "provider_accepted");
     const receipt = validateConversationSendReceipt(result);
     if (receipt.delivery === "accepted") this.#scheduleToolReadinessNotice(dispatchReference, receipt.turnId);
     return { ...receipt,
@@ -857,11 +866,11 @@ export class SessionApplicationService {
     });
   }
 
-  #recordMemoryDispatch(sessionContext, status) {
+  async #recordMemoryDispatch(sessionContext, status) {
     for (const recall of [sessionContext?.memoryRecall, sessionContext?.globalPreferenceRecall]) {
       if (!recall?.id || !recall.memories?.length) continue;
       try {
-        this.observeMemoryDispatch?.(recall, status);
+        await this.observeMemoryDispatch?.(recall, status);
       } catch (error) {
         console.warn(`[session-memory] dispatch audit failed: ${error?.message ?? error}`);
       }
@@ -900,6 +909,15 @@ export class SessionApplicationService {
 
   async interrupt(sessionId, context = {}) {
     const reference = await this.referenceFor(sessionId);
+    const expected = context.expectedExecution;
+    if (expected && (reference.bindingId !== expected.bindingId || reference.routingVersion !== expected.routingVersion
+      || reference.providerId !== expected.providerId || reference.providerSessionId !== expected.providerSessionId
+      || (reference.metadata?.session?.external?.activeTurnId
+        && reference.metadata.session.external.activeTurnId !== expected.turnId))) {
+      throw Object.assign(new Error("The observed execution was replaced before interruption."), {
+        code: "STALE_EXECUTION_OBSERVATION", statusCode: 409
+      });
+    }
     const readOnly = await this.workChatReadOnlyTurns?.interrupt(reference);
     if (readOnly) return readOnly;
     const coordinated = await this.coordinationTurns?.interrupt(reference);
@@ -914,6 +932,7 @@ export class SessionApplicationService {
 
   async respondToApproval(sessionId, approval, context = {}) {
     const reference = await this.referenceFor(sessionId);
+    if (context.expectedReference) assertSameBinding(context.expectedReference, reference);
     return this.registry.invoke(
       reference.providerId,
       AGENT_PROVIDER_CAPABILITIES.CONVERSATION_APPROVE,
@@ -925,6 +944,7 @@ export class SessionApplicationService {
 
   async respondToUserInput(sessionId, input, context = {}) {
     const reference = await this.referenceFor(sessionId);
+    if (context.expectedReference) assertSameBinding(context.expectedReference, reference);
     return this.registry.invoke(
       reference.providerId,
       AGENT_PROVIDER_CAPABILITIES.CONVERSATION_USER_INPUT,
@@ -1188,4 +1208,11 @@ function requiredText(value, field) {
   const normalized = typeof value === "string" ? value.trim() : "";
   if (!normalized) throw new TypeError(`${field} is required.`);
   return normalized;
+}
+
+function unknownPersistenceOutcome(error) {
+  for (let depth = 0; error && depth < 5; depth++, error = error.cause) {
+    if (error.outcome === "unknown" || ["STORE_WRITE_OUTCOME_UNKNOWN", "DATABASE_WRITE_OUTCOME_UNKNOWN"].includes(error.code)) return true;
+  }
+  return false;
 }

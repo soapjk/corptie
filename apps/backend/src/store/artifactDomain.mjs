@@ -1,0 +1,77 @@
+import { createArtifactSearchBodyDomain } from "./artifactSearchBodyDomain.mjs";
+import { assertChildDeliveryAuthority } from "./childTaskDeliveryDomainCommands.mjs";
+import { createArtifactMaintenanceDomain } from "./artifactMaintenanceDomain.mjs";
+import { createArtifactBackupDomain } from "./artifactBackupDomain.mjs";
+import { createArtifactFileDomain } from "./artifactFileDomain.mjs";
+import { createArtifactReadDomain } from "./artifactReadDomain.mjs";
+import { createArtifactContentDomain } from "./artifactContentDomain.mjs";
+import { ArtifactService } from "../application/artifactService.mjs";
+import { artifactDatabaseMethods } from "./artifactDomainContract.mjs";
+import { assertWorker, runKnowledgeCommand } from "./knowledgeDomainReceipts.mjs";
+
+export function createArtifactDomain(store) {
+  assertWorker();
+  const service = new ArtifactService({ store });
+  const authority = input => {
+    if (!input?.childDeliveryOperationId) return input;
+    return { ...input, revalidateUser: () => assertChildDeliveryAuthority(store, input.childDeliveryOperationId,
+      { expectedSnapshot: input.childDeliverySnapshot ?? null, requiredPhase: "artifacts" }) };
+
+  };
+  const handlers = {};
+  const noAuthority = new Set(["indexForSession", "present", "verifyRepositoryPromotion"]);
+  for (const [name, kind] of Object.entries(artifactDatabaseMethods)) {
+    const method = `artifact${name[0].toUpperCase()}${name.slice(1)}`;
+    const execute = (...args) => {
+      if (name === "createPreparedTaskReference") {
+        if (!args[0]?.authorizationInput) throw Object.assign(new Error("Prepared Artifact authority is required."), { code: "ARTIFACT_WRITE_FORBIDDEN" });
+        args[0] = { ...args[0], authorizationInput: authority(args[0].authorizationInput) };
+      } else if (!noAuthority.has(name)) args[0] = authority(args[0]);
+      if (name === "indexForSession") args[0] = store.getSession(args[0]?.id);
+      if (name === "present") args[0] = store.getArtifact(args[0]?.artifactId);
+      if (name === "search") drainIndex(32);
+      const implementation = { search: "searchDatabase", updateMetadata: "updateMetadataDatabase" }[name] ?? name;
+      const result = service[implementation](...args);
+      if (name === "context") return serializableContext(result);
+      if (name === "prepareTaskCreationReference") return { ...result, context: serializableContext(result.context),
+        authorizationInput: serializableContext(result.authorizationInput) };
+      return result;
+    };
+    handlers[method] = kind === "read" ? execute : request => runKnowledgeCommand(store, method, request, execute);
+  }
+  Object.assign(handlers, createArtifactSearchBodyDomain(store), createArtifactContentDomain(store, service, authority), createArtifactReadDomain(store, service, authority), createArtifactFileDomain(store, service, authority), createArtifactMaintenanceDomain(store), createArtifactBackupDomain(store, service, authority));
+  function childPlan(input) {
+    const operation = assertChildDeliveryAuthority(store, input.operationId, { expectedSnapshot: input.snapshot, requiredPhase: "artifacts" });
+    const pin = operation.snapshot.artifacts.find(value => value.artifactId === input.artifactId);
+    if (!pin || operation.snapshot.parentTaskId !== operation.parentTaskId) throw Object.assign(new Error("Artifact is outside the accepted delivery."), { code: "ARTIFACT_WRITE_FORBIDDEN" });
+    const selected = pin.deliveryVersions ?? [{ version: pin.currentVersion, contentHash: pin.versions?.find(value => value.version === pin.currentVersion)?.contentHash }];
+    const versions = selected.map(value => {
+      const stored = store.getArtifactVersion(pin.artifactId, value.version);
+      if (!stored || value.contentHash && stored.contentHash !== value.contentHash) throw Object.assign(new Error("Delivery version is unavailable."), { code: "CHILD_ARTIFACT_VERSION_UNAVAILABLE" });
+      return stored;
+    });
+    const context = { kind: operation.actor.type === "shadow_session" ? "child_delivery" : "local_user",
+      actorId: operation.actor.id, workId: operation.workId, childDeliveryOperationId: operation.operationId,
+      childDeliverySnapshot: operation.snapshot };
+    return { operation, pin, versions, context };
+  }
+  handlers.readArtifactChildDeliveryPlan = childPlan;
+  handlers.commitArtifactChildDelivery = request => runKnowledgeCommand(store, "commitArtifactChildDelivery", request, input => {
+    const plan = childPlan(input);
+    return service.commitChildDeliveryDatabase(plan.operation, plan.pin, authority(plan.context));
+  });
+  handlers.drainArtifactIndexJobs = () => drainIndex(32);
+  function drainIndex(limit) {
+    const rows = store.selectAll("SELECT artifact_id,input_json,body FROM artifact_index_jobs ORDER BY rowid LIMIT ?", [limit]);
+    for (const row of rows) {
+      store.upsertArtifactSearchDocument({ ...JSON.parse(row.input_json), body: row.body });
+      store.db.run("DELETE FROM artifact_index_jobs WHERE artifact_id=?", [row.artifact_id]);
+    }
+    return { processed: rows.length, hasMore: rows.length === limit };
+  }
+  return Object.freeze({ handlers: Object.freeze(handlers), service, authority });
+}
+function serializableContext(context) {
+  const { revalidateUser, invocationContext, ...value } = context ?? {};
+  return value;
+}

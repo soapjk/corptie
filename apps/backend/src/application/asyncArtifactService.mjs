@@ -1,0 +1,608 @@
+import { createHash, randomUUID } from "node:crypto";
+import { access, link, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { artifactError } from "./artifactAuthorization.mjs";
+import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
+import { integrationTrackingTargets } from "./worktreeIntegrationGraph.mjs";
+import { constants } from "node:fs";
+import { messageImageBytes } from "./messageImageBytes.mjs";
+import { assertArtifactExportOutsideProjects, materializeArtifactBytes, publishArtifactRepositoryFile } from "./artifactMaterialization.mjs";
+import { readVerifiedArtifactPage, artifactSuggestedFilename, artifactMimeTypeForFilename } from "./artifactService.mjs";
+import { AsyncChildArtifactCleanup } from "./asyncChildArtifactCleanup.mjs";
+import { artifactAuthorityDTO } from "./artifactAuthorityPort.mjs";
+import { artifactDatabaseMethods } from "../store/artifactDomainContract.mjs";
+import { linkedArtifactVersions } from "./messageResources.mjs";
+import { ensureArtifactStorageParent, safeArtifactStoragePath } from "./artifactStorageLayout.mjs";
+import { knowledgeCommand, requireKnowledgeStore } from "./knowledgeCommandPort.mjs";
+
+export class AsyncArtifactService {
+  constructor({ store, contentRoot = null, contentRootResolver = null, clock = () => new Date().toISOString(), idFactory = randomUUID } = {}) {
+    Object.assign(this, { store: requireKnowledgeStore(store), contentRoot: contentRoot ?? store.layout?.artifactsDirectory,
+      clock, idFactory, contentRootResolver, contentFlights: new Set(), hostFlights: new Set() });
+    this.childCleanup = new AsyncChildArtifactCleanup(store, () => this.contentRoot, (id, child) => this.relocateRetiredArtifact(id, child));
+  }
+  async initialize({ performMaintenance = true } = {}) {
+    this.contentRoot ??= this.contentRootResolver?.();
+    if (!this.contentRoot) throw new TypeError("Artifact content root is required.");
+    await mkdir(join(this.contentRoot, "objects"), { recursive: true, mode: 0o700 });
+    await mkdir(join(this.contentRoot, "tmp"), { recursive: true, mode: 0o700 });
+    return performMaintenance ? this.runStartupMaintenance() : [];
+  }
+  runStartupMaintenance() {
+    if (this.startupMaintenance) return this.startupMaintenance;
+    this.startupMaintenance = (async () => {
+      const recovered = await this.ensureContentRecovery();
+      this.childCleanup.start(); this.scheduleIndex();
+      const state = await this.store.readArtifactStartupMaintenanceState();
+      this.searchIndexRebuildPromise = state.search?.completedAt ? Promise.resolve({ indexedArtifacts: 0, skipped: "already_current" })
+        : this.rebuildSearchIndex().then(async result => { if (!this.closed && !this.paused) await knowledgeCommand(this.store, "markArtifactMaintenanceComplete", ["search"]); return result; })
+          .catch(error => { this.searchIndexRebuildError = error; return { indexedArtifacts: 0, errorCode: error.code ?? "ARTIFACT_INDEX_REBUILD_FAILED" }; });
+      if (!state.orphanAudit?.completedAt || Date.now() - Date.parse(state.orphanAudit.completedAt) >= 86400000) {
+        this.orphanAudit = this.auditOrphanedContent({ includeHierarchy: false }).then(async result => {
+          if (!this.closed && !this.paused) await knowledgeCommand(this.store, "markArtifactMaintenanceComplete", ["orphanAudit"]); return result;
+        }).catch(error => { this.orphanAuditError = error; return []; });
+      }
+      return recovered;
+    })();
+    return this.startupMaintenance;
+  }
+  scheduleIndex(delay = 1000) {
+    if (this.closed || this.paused || this.indexTimer) return;
+    this.indexTimer = setTimeout(() => { this.indexTimer = null;
+      this.indexFlight = this.refreshSearchBodies().then(() => this.store.drainArtifactIndexJobs()).catch(() => null).finally(() => { this.indexFlight = null; this.scheduleIndex(); });
+    }, delay);
+    this.indexTimer.unref?.();
+  }
+  ensureContentRecovery() {
+    if (!this.contentRecovery) {
+      const operation = (async () => {
+        const recovered = await this.recoverContentOperations();
+        await knowledgeCommand(this.store, "reconcileArtifactReadReservations", []);
+        return recovered;
+      })();
+      this.contentRecovery = operation;
+      void operation.catch(() => { if (this.contentRecovery === operation) this.contentRecovery = null; });
+    }
+    return this.contentRecovery;
+  }
+  async recoverContentOperations() {
+    const results = []; let after = "";
+    for (;;) {
+      const page = await this.store.readArtifactIncompleteContentPage({ after });
+      for (const operation of page) { after = operation.operation_id; results.push(await knowledgeCommand(this.store, "recoverArtifactContentOperation", [after])); }
+      if (page.length < 64) break;
+    }
+    return results;
+  }
+  refreshSearchBodies() {
+    if (this.closed || this.paused) return Promise.resolve();
+    if (this.searchBodyFlight) return this.searchBodyFlight;
+    this.searchBodyFlight = (async () => {
+      const requests = await this.store.readPendingArtifactSearchBodies();
+      for (const request of requests) {
+        if (this.closed || this.paused) break;
+        try {
+          const body = request.version ? (await this.readVersionBytes(request.version)).toString("utf8") : "";
+          await this.commitSearchBody(request.artifactId, request.version ?? { version: request.requestedVersion, contentHash: request.contentHash }, body);
+        } catch (error) { this.searchBodyError = error; /* Durable request remains retryable. */ }
+      }
+    })().finally(() => { this.searchBodyFlight = null; });
+    return this.searchBodyFlight;
+  }
+  async commitSearchBody(artifactId, version, body) {
+    const indexId = this.idFactory();
+    for (let offset = 0; offset <= body.length;) {
+      if (this.closed || this.paused) return false;
+      let end = Math.min(offset + 65536, body.length);
+      // Never split a UTF-16 surrogate pair across JSON/SQLite chunks.
+      if (end < body.length && /[\uD800-\uDBFF]/u.test(body[end - 1])) end--;
+      const accepted = await knowledgeCommand(this.store, "appendArtifactSearchBody", [{ artifactId,
+        version: version.version, contentHash: version.contentHash, indexId, offset,
+        text: body.slice(offset, end), complete: end === body.length }]);
+      if (!accepted || end === body.length) return accepted;
+      offset = end;
+    }
+  }
+  async rebuildSearchIndex() {
+    let after = "", indexedArtifacts = 0;
+    for (;;) {
+      const page = await this.store.readArtifactMaintenancePage({ after });
+      for (const { artifact, versions } of page) {
+        after = artifact.artifactId;
+        const version = versions.find(value => value.version === (artifact.approvedVersion ?? artifact.currentVersion));
+        if (!version) continue;
+        let body = "";
+        if (version.storageKey && /^(text\/|application\/(markdown|x-markdown))/i.test(version.mimeType)) {
+          try { body = (await this.readVersionBytes(version)).toString("utf8"); }
+          catch (error) { if (error.code !== "ENOENT") throw error; }
+        }
+        if (await this.commitSearchBody(artifact.artifactId, version, body)) indexedArtifacts++;
+      }
+      await this.store.drainArtifactIndexJobs();
+      if (page.length < 32 || this.closed || this.paused) break;
+    }
+    return { indexedArtifacts };
+  }
+  async auditOrphanedContent({ includeHierarchy = true } = {}) {
+    const results = [], roots = includeHierarchy ? [""] : ["objects"];
+    const walk = async (key, depth = 0) => {
+      if (depth > 16 || this.closed || this.paused) return;
+      const path = key ? safeArtifactStoragePath(this.contentRoot, key) : this.contentRoot;
+      let entries;
+      try { entries = await readdir(path, { withFileTypes: true }); } catch (error) { if (error.code === "ENOENT") return; throw error; }
+      for (const entry of entries) {
+        if (this.closed || this.paused) break;
+        if (entry.isSymbolicLink() || !key && entry.name === "tmp") continue;
+        const next = join(key, entry.name);
+        if (entry.isDirectory()) await walk(next, depth + 1);
+        else if (entry.isFile()) {
+          const info = await stat(safeArtifactStoragePath(this.contentRoot, next));
+          if (await knowledgeCommand(this.store, "claimArtifactOrphan", [{ storageKey: next, byteLength: info.size }])) results.push({ storageKey: next, retired: true });
+        }
+      }
+    };
+    for (const root of roots) await walk(root);
+    this.childCleanup.schedule(); return results;
+  }
+  async useDataRoot(layout) {
+    if (!layout?.artifactsDirectory) throw new TypeError("Artifact content root is required.");
+    this.contentRoot = layout.artifactsDirectory; await this.initialize({ performMaintenance: false });
+    let after = "", verifiedArtifacts = 0;
+    for (;;) {
+      const page = await this.store.readArtifactMaintenancePage({ after });
+      for (const { artifact, versions } of page) { after = artifact.artifactId; for (const version of versions) if (version.storageKey) { await this.readVersionBytes(version); verifiedArtifacts++; } }
+      if (page.length < 32) break;
+    }
+    return { verifiedArtifacts };
+  }
+  async migrateStorageLayout({ limit = 100, after = null } = {}) {
+    const maximum = Math.max(1, Math.min(1000, Number(limit) || 100)), results = [];
+    const rows = await this.store.readArtifactStorageMigrationPage({ limit: maximum, after });
+    for (const row of rows) {
+      try {
+        const result = await this.mutateContent("prepareArtifactStorageMigration", {}, row.artifact_id, { version: Number(row.version) });
+        if (!result?.skipped) results.push({ action: "filename_migrated", artifactId: row.artifact_id, version: Number(row.version) });
+      } catch (error) { results.push({ action: "filename_migration_failed", artifactId: row.artifact_id, version: Number(row.version), errorCode: error.code ?? "ARTIFACT_STORAGE_MIGRATION_FAILED" }); }
+    }
+    const last = rows.at(-1); this.childCleanup.schedule();
+    return { results, done: rows.length < maximum, nextCursor: last ? { artifactId: last.artifact_id, version: Number(last.version) } : null };
+  }
+  async migrateStoredFilenames(options) { return (await this.migrateStorageLayout(options)).results; }
+  async get(contextInput, artifactId, options = {}) {
+    const signal = options.signal ?? contextInput.signal;
+    signal?.throwIfAborted();
+    const context = await artifactAuthorityDTO(contextInput);
+    delete context.signal;
+    const { signal: _signal, ...settings } = options;
+    const plan = await knowledgeCommand(this.store, "prepareArtifactPage", [context, artifactId, settings]);
+    let page;
+    try {
+      page = await readVerifiedArtifactPage({ path: plan.authorized.version.storageKey
+        ? safeArtifactStoragePath(this.contentRoot, plan.authorized.version.storageKey) : null,
+      version: plan.authorized.version, offset: plan.input.offset, limit: plan.input.limit, format: plan.input.format });
+      signal?.throwIfAborted();
+      await artifactAuthorityDTO(contextInput);
+    } catch (error) {
+      try { await knowledgeCommand(this.store, "cancelArtifactPage", [plan.readReceiptId]); } catch { /* Keep uncertain reservation charged. */ }
+      throw error;
+    }
+    const committed = await knowledgeCommand(this.store, "commitArtifactPage", [{ readReceiptId: plan.readReceiptId,
+      byteLength: page.byteLength, context, id: artifactId, options: settings }]);
+    return { artifactId, version: plan.input.version, contentHash: plan.input.contentHash,
+      mimeType: plan.authorized.version.mimeType, totalBytes: plan.authorized.version.byteLength,
+      encoding: page.encoding, content: page.content,
+      range: { offset: plan.input.offset, byteLength: page.byteLength, nextOffset: page.nextOffset },
+      complete: page.nextOffset == null, readReceiptId: plan.readReceiptId, ...committed };
+  }
+  async readPinnedEvidence(contextInput, artifactId, options = {}) {
+    const context = await artifactAuthorityDTO(contextInput);
+    const plan = await this.store.artifactEvidenceDatabase(context, artifactId, options);
+    const bytes = await readFile(safeArtifactStoragePath(this.contentRoot, plan.version.storageKey));
+    if (bytes.byteLength !== plan.version.byteLength || digest(bytes) !== plan.version.contentHash) {
+      throw Object.assign(new Error("Artifact content failed verification."), { code: "ARTIFACT_INTEGRITY_FAILED" });
+    }
+    await artifactAuthorityDTO(contextInput);
+    const receipt = await knowledgeCommand(this.store, "commitArtifactEvidence", [context, artifactId,
+      plan.version.version, plan.version.contentHash, bytes.byteLength]);
+    return { artifactId, version: plan.version.version, contentHash: plan.version.contentHash,
+      complete: true, content: bytes.toString("utf8"), byteLength: bytes.byteLength, ...receipt };
+  }
+  async readDocument(contextInput, target, { cursor = null, signal } = {}) {
+    const input = { ...contextInput, coordinationRead: true, signal };
+    const context = await artifactAuthorityDTO(input); delete context.signal;
+    const { artifact, pin } = await this.store.artifactDocumentLocatorDatabase(context, target, { cursor });
+    const artifactId = artifact.artifactId;
+    const chunks = [], receipts = [], startOffset = pin.offset;
+    let page, limit = 65536;
+    do {
+      signal?.throwIfAborted();
+      page = await this.get(input, artifactId, { ...pin, limit, format: "text", signal });
+      chunks.push(page.content); receipts.push(page.readReceiptId);
+      pin.offset = page.range.nextOffset;
+      pin.continuationReceiptId = page.readReceiptId;
+      if (page.complete) break;
+      const remaining = page.turnBudget.uniqueBytesLimit - page.turnBudget.uniqueBytesUsed;
+      if (remaining < 4 || page.turnBudget.uniquePagesUsed >= page.turnBudget.uniquePagesLimit) break;
+      limit = Math.min(65536, remaining);
+    } while (true);
+    return { artifactId, title: artifact.title, version: pin.version, contentHash: pin.contentHash,
+      mimeType: page.mimeType, content: chunks.join(""), encoding: "utf-8", totalBytes: page.totalBytes,
+      range: { offset: startOffset, byteLength: chunks.reduce((n, c) => n + Buffer.byteLength(c), 0), nextOffset: pin.offset },
+      complete: page.complete, truncated: !page.complete, nextCursor: page.complete ? null : JSON.stringify(pin),
+      readReceiptIds: receipts, pendingUpdate: page.pendingUpdate, turnBudget: page.turnBudget,
+      ...(!page.complete ? { readBlocked: { code: "ARTIFACT_TURN_READ_BUDGET_EXCEEDED",
+        message: "Only this range was read. The existing Artifact Turn read budget is exhausted; do not retry in this Turn or claim the whole document was read." } } : {}) };
+  }
+
+  admitFileEffect(kind, context, artifactId, input) {
+    const effectId = `artifact-file:${this.idFactory()}`;
+    return knowledgeCommand(this.store, "admitArtifactFileEffect", [{ effectId, kind, context, artifactId, input }], { operationId: `admit:${effectId}` });
+  }
+  async verifyIntegrity(artifactId) {
+    const versions = await this.store.readArtifactIntegrityVersions(artifactId), results = [];
+    for (const version of versions) {
+      if (!version.storageKey) { results.push({ version: version.version, ok: true, repositoryTracked: true }); continue; }
+      try { await this.readVersionBytes(version); results.push({ version: version.version, ok: true }); }
+      catch (error) { results.push({ version: version.version, ok: false, error: error.code ?? error.message }); }
+    }
+    return { artifactId, ok: results.every(value => value.ok), versions: results };
+  }
+  async readVersionBytes(version) {
+    const bytes = await readFile(safeArtifactStoragePath(this.contentRoot, version.storageKey));
+    if (bytes.byteLength !== version.byteLength || digest(bytes) !== version.contentHash) throw Object.assign(new Error("Artifact content failed verification."), { code: "ARTIFACT_INTEGRITY_FAILED" });
+    return bytes;
+  }
+  async readMessageImage(input) {
+    const plan = await this.store.readArtifactMessageImage(input), selected = plan.version;
+    const bytes = await this.readVersionBytes(selected);
+    const current = await this.store.readArtifactMessageImage({ ...input, version: selected.version, contentHash: selected.contentHash });
+    if (current.version.contentHash !== selected.contentHash) throw Object.assign(new Error("Image changed."), { code: "MESSAGE_IMAGE_UNAVAILABLE" });
+    const image = messageImageBytes(bytes, selected.mimeType);
+    return { ...image, fileName: `image.${image.mimeType === "image/jpeg" ? "jpg" : image.mimeType.split("/")[1]}`,
+      artifactId: input.artifactId, version: selected.version, contentHash: selected.contentHash };
+  }
+  async downloadForUser(contextInput, id, input = {}) {
+    if ((this.userDownloads ?? 0) >= 2) throw Object.assign(new Error("Export limit exceeded."), { code: "ARTIFACT_EXPORT_LIMIT" });
+    this.userDownloads = (this.userDownloads ?? 0) + 1;
+    try {
+      const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactDownloadPlan(context, id, input);
+      const bytes = await this.readVersionBytes(plan.version);
+      await artifactAuthorityDTO(contextInput);
+      await knowledgeCommand(this.store, "commitArtifactDownload", [context, id, input, { contentHash: plan.version.contentHash, byteLength: bytes.length }]);
+      return { schemaVersion: 1, mimeType: plan.version.mimeType, dataBase64: bytes.toString("base64"), fileName: artifactSuggestedFilename(plan.artifact.title, plan.version.mimeType) };
+    } finally { this.userDownloads--; }
+  }
+  async materialize(contextInput, id, input = {}) {
+    const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactMaterializePlan(context, id, input);
+    const bytes = await this.readVersionBytes(plan.version);
+    await artifactAuthorityDTO(contextInput);
+    const latest = await this.store.readArtifactMaterializePlan(context, id, input);
+    const { effectId } = await this.admitFileEffect("materialize", context, id, input);
+    const receipt = await materializeArtifactBytes({ cwd: latest.cwd, relativePath: input.path, content: bytes });
+    await knowledgeCommand(this.store, "commitArtifactMaterialize", [context, id, input, { ...receipt, effectId, contentHash: plan.version.contentHash, byteLength: bytes.length }]);
+    return { artifactId: id, version: plan.version.version, contentHash: plan.version.contentHash, ...receipt, auditAction: "artifact.materialized" };
+  }
+  async exportArtifact(contextInput, id, input = {}) {
+    const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactExportPlan(context, id, input);
+    const destination = resolve(String(input.destinationPath ?? ""));
+    await assertArtifactExportOutsideProjects({ destinationPath: destination, projectRoots: plan.projectRoots });
+    const bytes = await this.readVersionBytes(plan.version);
+    await mkdir(dirname(destination), { recursive: true });
+    const current = await this.store.readArtifactExportPlan(await artifactAuthorityDTO(contextInput), id, input);
+    await assertArtifactExportOutsideProjects({ destinationPath: destination, projectRoots: current.projectRoots });
+    try { await access(destination, constants.F_OK); if (input.confirmedOverwrite !== true) throw Object.assign(new Error("Export destination exists."), { code: "ARTIFACT_EXPORT_EXISTS" }); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    const { effectId } = await this.admitFileEffect("export", context, id, input);
+    const temp = `${destination}.corptie-export-${this.idFactory()}.tmp`;
+    await writeFile(temp, bytes, { flag: "wx", mode: 0o600 });
+    const handle = await open(temp, "r+"); try { await handle.sync(); } finally { await handle.close(); }
+    await rename(temp, destination);
+    await knowledgeCommand(this.store, "commitArtifactExport", [context, id, input, { effectId, destinationPath: destination,
+      repositoryId: null, contentHash: plan.version.contentHash, byteLength: bytes.length }]);
+    return { artifactId: id, version: plan.version.version, contentHash: plan.version.contentHash, destinationPath: destination, repositoryWrite: false };
+  }
+  async promoteToRepository(contextInput, id, input = {}) {
+    const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactPromotionPlan(context, id, input);
+    const bytes = await this.readVersionBytes(plan.version);
+    const current = await this.store.readArtifactPromotionPlan(await artifactAuthorityDTO(contextInput), id, input);
+    const { effectId } = await this.admitFileEffect("promote", context, id, input);
+    const destination = await publishArtifactRepositoryFile({ cwd: current.cwd, path: input.path, content: bytes });
+    const receipt = await knowledgeCommand(this.store, "commitArtifactPromotion", [context, id, input, { ...destination, effectId,
+      contentHash: plan.version.contentHash, byteLength: bytes.length }]);
+    return { artifactId: id, version: plan.version.version, contentHash: plan.version.contentHash,
+      ...destination, ...receipt, staged: false, committed: false };
+  }
+  async promoteExistingRepositoryFileFromUserDecision(contextInput, artifactId, input = {}) {
+    const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactExistingPromotionPlan(context, artifactId, input);
+    const { version } = plan, path = input.path, decisionId = input.decisionId;
+    const repositoryPath = await realpath(requiredText(input.repositoryPath, "repositoryPath"));
+    const sourceRepositoryPath = input.sourceRepositoryPath ? await realpath(input.sourceRepositoryPath) : repositoryPath;
+    if (sourceRepositoryPath !== repositoryPath) {
+      const job = plan.job;
+      const blocker = job?.details?.commitPolicyBlocker;
+      const expectedDecision = blocker && `${job.id}:${blocker.id}:${blocker.version}:${path}:track`;
+      const sourceItem = job?.details?.plan?.items.find(item => item.worktreeId === blocker?.worktreeId);
+      const plannedSource = blocker?.decisionPath ?? sourceItem?.path;
+      if (job?.status !== "paused" || job.phase !== "awaiting_commit_policy_resolution"
+        || !plannedSource || await realpath(plannedSource) !== sourceRepositoryPath
+        || !blocker.files.some(file => file.path === path && file.contentHash === input.contentHash)
+        || decisionId !== `${expectedDecision}:target:${repositoryPath}`
+        || !(await integrationTrackingTargets(job, sourceRepositoryPath)).includes(repositoryPath)) {
+        throw artifactError("ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED", "The reviewed integration does not authorize this exact target.", 403);
+      }
+      const [sourceIdentity, targetIdentity] = await Promise.all([inspectGitWorkspace(sourceRepositoryPath), inspectGitWorkspace(repositoryPath)]);
+      if (sourceIdentity.repositoryId !== targetIdentity.repositoryId || sourceIdentity.repositoryId !== job.repositoryId) {
+        throw artifactError("ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED", "Tracking consent cannot cross repositories.", 403);
+      }
+    }
+    const destination = resolve(repositoryPath, path);
+    const relation = relative(repositoryPath, destination);
+    if (!relation || relation === ".." || relation.startsWith(`..${sep}`) || isAbsolute(relation)) {
+      throw artifactError("ARTIFACT_PATH_INVALID", "The Markdown file is outside the repository.", 400);
+    }
+    const actualPath = await realpath(resolve(sourceRepositoryPath, path));
+    const actualRelation = relative(sourceRepositoryPath, actualPath);
+    if (actualRelation === ".." || actualRelation.startsWith(`..${sep}`) || isAbsolute(actualRelation)) {
+      throw artifactError("ARTIFACT_PATH_INVALID", "The Markdown file resolves outside the repository.", 400);
+    }
+    const [storedContent, repositoryContent] = await Promise.all([
+      readFile(safeArtifactStoragePath(this.contentRoot, version.storageKey)),
+      readFile(actualPath)
+    ]);
+    if (storedContent.byteLength !== version.byteLength || digest(storedContent) !== version.contentHash
+      || digest(repositoryContent) !== version.contentHash) {
+      throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "The repository file no longer matches the approved Artifact version.", 409);
+    }
+    return knowledgeCommand(this.store, "commitArtifactExistingPromotion", [await artifactAuthorityDTO(contextInput), artifactId,
+      { ...input, repositoryPath, sourceRepositoryPath, jobProof: plan.jobProof }]);
+  }
+  async localFile(contextInput, id, input = {}) {
+    const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactLocalFilePlan(context, id, input);
+    let path;
+    if (plan.version.storageKey) path = safeArtifactStoragePath(this.contentRoot, plan.version.storageKey);
+    else {
+      const locator = plan.artifact.repositoryLocator;
+      const paths = isAbsolute(locator) ? [resolve(locator)] : plan.repositories.map(root => {
+        const candidate = resolve(root, locator); return candidate.startsWith(`${resolve(root)}/`) ? candidate : null;
+      }).filter(Boolean);
+      for (const candidate of paths) { try { if ((await stat(candidate)).isFile()) { path = candidate; break; } } catch { /* Try the next configured repository. */ } }
+    }
+    if (!path) throw Object.assign(new Error("Artifact file is unavailable."), { code: "ARTIFACT_LOCAL_FILE_NOT_FOUND" });
+    const info = await stat(path);
+    if (!info.isFile() || plan.version.storageKey && info.size !== plan.version.byteLength) throw Object.assign(new Error("Artifact file changed."), { code: "ARTIFACT_INTEGRITY_FAILED" });
+    await access(path, constants.R_OK);
+    await this.store.readArtifactLocalFilePlan(await artifactAuthorityDTO(contextInput), id, input);
+    return { artifactId: id, version: plan.version.version, path, mimeType: plan.version.mimeType,
+      suggestedFilename: artifactSuggestedFilename(plan.artifact.title, plan.version.mimeType) };
+  }
+  async backupWork(contextInput, input = {}) {
+    const context = await artifactAuthorityDTO(contextInput), scope = await this.store.readArtifactBackupScope(context, input);
+    const destination = resolve(String(input.destinationPath ?? ""));
+    await assertArtifactExportOutsideProjects({ destinationPath: destination, projectRoots: scope.projectRoots });
+    const { effectId } = await this.admitFileEffect("backup", context, null, input);
+    await mkdir(destination, { recursive: false, mode: 0o700 });
+    const manifest = { format: "corptie-work-artifact-backup-v1", workId: scope.context.workId,
+      environment: scope.environment, createdAt: this.clock(), artifacts: [], storageDirectories: [] };
+    const directories = new Map(); let after = "";
+    for (;;) {
+      const page = await this.store.readArtifactBackupPage(await artifactAuthorityDTO(contextInput), input, after);
+      for (const entry of page.entries) {
+        after = entry.artifact.artifactId; const versions = [];
+        for (const version of entry.versions) {
+          let backupPath = null;
+          if (version.storageKey) {
+            const bytes = await this.readVersionBytes(version);
+            backupPath = join("objects", entry.artifact.artifactId.replaceAll(":", "_"), `v${version.version}.bin`);
+            const output = resolve(destination, backupPath);
+            if (!output.startsWith(`${destination}/`)) throw Object.assign(new Error("Unsafe Artifact backup identity."), { code: "ARTIFACT_BACKUP_FORMAT_INVALID" });
+            await mkdir(dirname(output), { recursive: true, mode: 0o700 });
+            await writeFile(output, bytes, { mode: 0o600, flag: "wx" });
+          }
+          versions.push({ ...version, storageKey: null, backupPath, storedFilename: version.storageKey ? basename(version.storageKey) : null });
+        }
+        manifest.artifacts.push({ ...entry, versions });
+      }
+      for (const value of page.storageDirectories) directories.set(JSON.stringify(value), value);
+      if (page.entries.length < 16) break;
+    }
+    manifest.storageDirectories = [...directories.values()];
+    await writeFile(join(destination, "manifest.json"), JSON.stringify(manifest, null, 2), { mode: 0o600, flag: "wx" });
+    await knowledgeCommand(this.store, "recordArtifactBackupReceipt", [await artifactAuthorityDTO(contextInput), input,
+      "artifact.backup_created", { destinationPath: destination, artifactCount: manifest.artifacts.length }]);
+    await knowledgeCommand(this.store, "completeArtifactBackupEffect", [effectId]);
+    return { destinationPath: destination, artifactCount: manifest.artifacts.length, format: manifest.format };
+  }
+  async restoreWork(contextInput, input = {}) {
+    const context = await artifactAuthorityDTO(contextInput), scope = await this.store.readArtifactBackupScope(context, input);
+    const source = resolve(String(input.sourcePath ?? ""));
+    const raw = await readFile(join(source, "manifest.json"));
+    if (raw.length > 16 * 1024 * 1024) throw Object.assign(new Error("Backup manifest is too large."), { code: "ARTIFACT_BACKUP_FORMAT_INVALID" });
+    const manifest = JSON.parse(raw.toString("utf8"));
+    if (manifest?.format !== "corptie-work-artifact-backup-v1" || !Array.isArray(manifest.artifacts)) throw Object.assign(new Error("Unsupported Artifact backup."), { code: "ARTIFACT_BACKUP_FORMAT_INVALID" });
+    if (manifest.workId !== scope.context.workId) throw Object.assign(new Error("Backup belongs to another Work."), { code: "ARTIFACT_CROSS_WORK_FORBIDDEN" });
+    let restoredArtifacts = 0, verifiedContentObjects = 0;
+    for (const entry of manifest.artifacts) {
+      const operationId = `artifact-restore:${this.idFactory()}`;
+      const plan = await knowledgeCommand(this.store, "prepareArtifactRestoreEntry", [{ context: await artifactAuthorityDTO(contextInput),
+        input, operationId, entry, storageDirectories: manifest.storageDirectories }]);
+      if (plan.status === "completed") { restoredArtifacts += Number(plan.result.restored); verifiedContentObjects += plan.result.verifiedContentObjects; continue; }
+      for (const file of plan.files) {
+        const path = resolve(source, file.backupPath);
+        if (!path.startsWith(`${source}/`)) throw Object.assign(new Error("Backup content path escaped its bundle."), { code: "ARTIFACT_BACKUP_FORMAT_INVALID" });
+        await this.publishPreparedFile(file, await readFile(path));
+      }
+      await artifactAuthorityDTO(contextInput);
+      const result = await knowledgeCommand(this.store, "commitArtifactRestoreEntry", [operationId], { operationId: `commit:${operationId}` });
+      restoredArtifacts += Number(result.restored); verifiedContentObjects += result.verifiedContentObjects;
+    }
+    await knowledgeCommand(this.store, "recordArtifactBackupReceipt", [await artifactAuthorityDTO(contextInput), input,
+      "artifact.backup_restored", { sourcePath: source, restoredArtifacts }]);
+    this.childCleanup.schedule();
+    return { sourcePath: source, restoredArtifacts, verifiedContentObjects };
+  }
+  async patch(contextInput, artifactId, input = {}) {
+    const { edits, ...metadata } = input;
+    if (!Array.isArray(edits) || !edits.length || edits.length > 100) throw Object.assign(new Error("Provide 1 to 100 exact text edits."), { code: "ARTIFACT_INVALID_INPUT" });
+    const requestHash = digest(Buffer.from(JSON.stringify({ artifactId, ...input })));
+    const patch = { ...metadata, requestHash, editCount: edits.length };
+    const context = await artifactAuthorityDTO(contextInput), plan = await this.store.readArtifactPatchPlan(context, artifactId, patch);
+    if (plan.replay) return plan.replay;
+    const buffer = await this.readVersionBytes(plan.base);
+    let content = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+    for (const edit of edits) {
+      if (typeof edit.oldText !== "string" || !edit.oldText.length || typeof edit.newText !== "string") throw Object.assign(new Error("Invalid text edit."), { code: "ARTIFACT_INVALID_INPUT" });
+      const at = content.indexOf(edit.oldText);
+      if (at < 0 || content.indexOf(edit.oldText, at + 1) >= 0) throw Object.assign(new Error("Each oldText must match exactly once."), { code: "ARTIFACT_PATCH_AMBIGUOUS" });
+      content = content.slice(0, at) + edit.newText + content.slice(at + edit.oldText.length);
+    }
+    if (Buffer.byteLength(content) > 4 * 1024 * 1024) throw Object.assign(new Error("Patched text exceeds 4 MiB."), { code: "ARTIFACT_PATCH_UNSUPPORTED" });
+    if (content === buffer.toString("utf8")) throw Object.assign(new Error("Patch must change content."), { code: "ARTIFACT_PATCH_NO_CHANGE" });
+    return this.mutateContent("prepareArtifactPatch", contextInput, artifactId, { content, mimeType: plan.base.mimeType,
+      expectedResourceVersion: plan.artifact.resourceVersion, expectedPinnedVersion: input.version,
+      expectedPinnedHash: input.contentHash, referenceId: input.referenceId,
+      idempotencyKey: `patch:${digest(Buffer.from(plan.sessionId + input.idempotencyKey))}` }, patch);
+  }
+  async create(context, input = {}) { return this.mutateContent("prepareArtifactCreate", context, null, input); }
+  async changeVisibility(context, id, visibility, { confirmed = false } = {}) {
+    return this.mutateContent("prepareArtifactVisibility", context, id, { visibility, confirmed });
+  }
+  async disposeBoundArtifactsForTaskDeletion(contextInput, taskId, disposition) {
+    const context = await artifactAuthorityDTO(contextInput);
+    if (disposition !== "work") return knowledgeCommand(this.store, "artifactCommitTaskDisposalDatabase", [context, taskId, disposition]);
+    const plan = await this.store.artifactTaskDisposalPlanDatabase(context, taskId, disposition);
+    for (const artifact of plan.artifacts) await this.transferOwnership(contextInput, artifact.artifactId, {
+      scope: "work", expectedResourceVersion: artifact.resourceVersion,
+      idempotencyKey: `task-deletion:${taskId}:${artifact.artifactId}:${artifact.resourceVersion}` });
+    return { disposition, artifactIds: plan.artifacts.map(value => value.artifactId) };
+  }
+  async transferChildDeliveryArtifact(operation, pin, revalidate) {
+    await revalidate();
+    const request = { operationId: operation.operationId, artifactId: pin.artifactId, snapshot: operation.snapshot };
+    const plan = await this.store.readArtifactChildDeliveryPlan(request);
+    if (plan.pin.disposition === "deliver") for (const version of plan.versions) {
+      if (version.storageKey) await this.readVersionBytes(version);
+    }
+    await revalidate();
+    if (!plan.pin.referenceOnly) await this.transferOwnership({ ...plan.context, revalidateUser: revalidate }, pin.artifactId, {
+      scope: "task", taskId: plan.operation.parentTaskId, expectedResourceVersion: plan.pin.resourceVersion,
+      idempotencyKey: `child-delivery:${operation.operationId}:${pin.artifactId}` });
+    return knowledgeCommand(this.store, "commitArtifactChildDelivery", [request]);
+  }
+  async transferOwnership(context, id, input = {}) { return this.mutateContent("prepareArtifactOwnership", context, id, input); }
+  async relocateRetiredArtifact(id, childTaskId) { return this.mutateContent("prepareArtifactRetiredRelocation", {}, id, { childTaskId }); }
+  async publishVersion(context, id, input = {}) { return this.mutateContent("prepareArtifactPublish", context, id, input); }
+  async publishAndRepin(context, id, input = {}) { return this.mutateContent("prepareArtifactPublishAndRepin", context, id, input); }
+  mutateContent(method, contextInput, artifactId, input, patch = null) {
+    if (this.closed || this.paused) return Promise.reject(Object.assign(new Error("Artifact service is unavailable."), { code: this.closed ? "ARTIFACT_SERVICE_CLOSED" : "ARTIFACT_SERVICE_PAUSED" }));
+    if (this.contentFlights.size >= 32) return Promise.reject(Object.assign(new Error("Artifact writes are busy."), { code: "ARTIFACT_CREATE_BUSY", statusCode: 429 }));
+    const operation = this.performContentMutation(method, contextInput, artifactId, input, patch);
+    this.contentFlights.add(operation);
+    void operation.finally(() => this.contentFlights.delete(operation)).catch(() => {});
+    return operation;
+  }
+  async performContentMutation(method, contextInput, artifactId, input, patch = null) {
+    const context = await artifactAuthorityDTO(contextInput);
+    const bytes = input.content == null ? null : contentBytes(input.content);
+    const { content: _content, ...metadata } = input;
+    const mutationId = `artifact-mutation:${this.idFactory()}`;
+    const descriptor = bytes ? contentDescriptor(bytes, input.mimeType ?? "text/markdown") : null;
+    const plan = await knowledgeCommand(this.store, method, [{ mutationId, context, artifactId,
+      input: metadata, content: descriptor, ...(patch ? { patch } : {}) }], { operationId: `prepare:${mutationId}` });
+    if (plan.status === "completed") return plan.result;
+    for (const file of plan.files) {
+      const content = file.sourceStorageKey ? await readFile(safeArtifactStoragePath(this.contentRoot, file.sourceStorageKey)) : bytes;
+      if (!content) throw Object.assign(new Error("Artifact file plan is missing."), { code: "ARTIFACT_PHASE_INVALID" });
+      await this.publishPreparedFile(file, content);
+    }
+    // Revalidate live host capabilities after file I/O. The fixed Worker
+    // command independently repeats scope/version/reference checks.
+    await artifactAuthorityDTO(contextInput);
+    try { return await knowledgeCommand(this.store, "commitArtifactMutation", [mutationId], { operationId: `commit:${mutationId}` }); }
+    catch (error) {
+      error.artifactMutationId = mutationId;
+      // Unknown writes are never replayed or compensated. Retain the file and
+      // durable plan for an explicit receipt lookup/recovery decision.
+      throw error;
+    }
+  }
+  async publishPreparedFile(file, bytes) {
+    if (bytes.byteLength !== file.byteLength || digest(bytes) !== file.hash) throw Object.assign(new Error("Artifact content changed."), { code: "ARTIFACT_INTEGRITY_FAILED" });
+    const path = await ensureArtifactStorageParent(this.contentRoot, file.storageKey);
+    const temp = await ensureArtifactStorageParent(this.contentRoot, relative(this.contentRoot, file.tempPath));
+    if (resolve(path) !== resolve(file.finalPath)) throw Object.assign(new Error("Artifact data root changed."), { code: "ARTIFACT_DATA_ROOT_CHANGED" });
+    try { await writeFile(temp, bytes, { mode: 0o600, flag: "wx" }); }
+    catch (error) { if (error.code !== "EEXIST" || digest(await readFile(temp)) !== file.hash) throw error; }
+    const handle = await open(temp, "r+");
+    try { await handle.sync(); } finally { await handle.close(); }
+    try { await link(temp, path); }
+    catch (error) { if (error.code !== "EEXIST" || digest(await readFile(path)) !== file.hash) throw error; }
+    await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; });
+  }
+  async importLocalFile(context, input = {}) {
+    const path = resolve(String(input.path ?? "")), info = await stat(path);
+    if (!info.isFile()) throw Object.assign(new Error("Import path must be a local regular file."), { code: "ARTIFACT_IMPORT_NOT_FILE" });
+    const content = await readFile(path);
+    const artifact = await this.create(context, { ...input, content, title: input.title ?? basename(path), mimeType: input.mimeType ?? artifactMimeTypeForFilename(path) });
+    return { artifact, receipt: { sourcePath: path, sourcePreserved: true, byteLength: content.byteLength, contentHash: digest(content), remoteWrite: false } };
+  }
+  async suspend() {
+    this.paused = true; clearTimeout(this.indexTimer); this.indexTimer = null;
+    await Promise.allSettled([this.startupMaintenance, this.contentRecovery, this.searchIndexRebuildPromise,
+      this.orphanAudit, this.indexFlight, this.searchBodyFlight, ...this.contentFlights, ...this.hostFlights]);
+    await this.childCleanup.pause();
+    // A partial maintenance pass must read the new database/path state again.
+    this.startupMaintenance = null;
+  }
+  async resume() {
+    if (this.closed) return;
+    this.paused = false; this.childCleanup.resume();
+    return this.runStartupMaintenance();
+  }
+  async close() {
+    this.closed = true; clearTimeout(this.indexTimer); this.indexTimer = null;
+    await Promise.allSettled([this.startupMaintenance, this.contentRecovery, this.searchIndexRebuildPromise, this.orphanAudit, this.indexFlight, this.searchBodyFlight, ...this.contentFlights, ...this.hostFlights]);
+    await this.childCleanup.close();
+  }
+}
+// Pausing/closing the database boundary must also wait for host I/O that can
+// submit a follow-up commit. New work is rejected before touching any file.
+for (const name of ["get", "readPinnedEvidence", "readDocument", "verifyIntegrity", "readMessageImage",
+  "downloadForUser", "materialize", "exportArtifact", "promoteToRepository", "promoteExistingRepositoryFileFromUserDecision",
+  "localFile", "backupWork", "restoreWork", "patch", "importLocalFile", "migrateStorageLayout"]) {
+  const execute = AsyncArtifactService.prototype[name];
+  Object.defineProperty(AsyncArtifactService.prototype, name, { value: function (...args) {
+    if (this.closed || this.paused) return Promise.reject(unavailable(this));
+    const operation = Promise.resolve().then(() => execute.apply(this, args));
+    this.hostFlights.add(operation);
+    void operation.finally(() => this.hostFlights.delete(operation)).catch(() => {});
+    return operation;
+  } });
+}
+const noAuthority = new Set(["indexForSession", "present", "verifyRepositoryPromotion", "createPreparedTaskReference"]);
+for (const [name, kind] of Object.entries(artifactDatabaseMethods)) {
+  Object.defineProperty(AsyncArtifactService.prototype, name, { value: async function (...args) {
+    if (this.closed || this.paused) throw unavailable(this);
+    if (!noAuthority.has(name)) args[0] = await artifactAuthorityDTO(args[0]);
+    const method = `artifact${name[0].toUpperCase()}${name.slice(1)}`;
+    if (name === "search") await this.refreshSearchBodies();
+    return kind === "read" ? this.store.query(method, args) : knowledgeCommand(this.store, method, args);
+  } });
+}
+function contentBytes(value) {
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof Uint8Array) return Buffer.from(value);
+  if (typeof value === "string") return Buffer.from(value);
+  throw Object.assign(new Error("Artifact content must be text or bytes."), { code: "ARTIFACT_CONTENT_INVALID" });
+}
+function contentDescriptor(bytes, mime) {
+  const text = /^(text\/|application\/(markdown|x-markdown))/i.test(mime) ? bytes.toString("utf8") : "";
+  const documentPins = text ? linkedArtifactVersions(text) : [];
+  if (documentPins.length > 1024) throw Object.assign(new Error("Artifact contains too many linked resources."), { code: "ARTIFACT_LINK_LIMIT" });
+  let indexText = Buffer.from(text).subarray(0, 262140).toString("utf8");
+  return { contentHash: digest(bytes), byteLength: bytes.byteLength, indexText, documentPins };
+}
+function digest(value) { return createHash("sha256").update(value).digest("hex"); }
+
+function requiredText(value, field) { if (typeof value !== "string" || !value.trim()) throw artifactError("ARTIFACT_INVALID_INPUT", `${field} is required.`, 400); return value.trim(); }
+
+function unavailable(service) { return Object.assign(new Error("Artifact service is unavailable."), { code: service.closed ? "ARTIFACT_SERVICE_CLOSED" : "ARTIFACT_SERVICE_PAUSED", statusCode: 503 }); }

@@ -10,10 +10,10 @@ export function createCommitMessageOperations({
 }) {
   async function generateSessionCommitMessage(sessionId, plan) {
     const reference = await sessionApplicationService.referenceFor(sessionId);
-    const session = store.getSession(reference.sessionId);
+    const session = await store.getSession(reference.sessionId);
     const logical = (reference.logicalSessionId
-      ? store.getLogicalSession(reference.logicalSessionId)
-      : null) ?? store.getLogicalSessionByLegacySessionId(reference.sessionId);
+      ? await store.getLogicalSession(reference.logicalSessionId)
+      : null) ?? await store.getLogicalSessionByLegacySessionId(reference.sessionId);
     if (!logical?.activeBinding) throw new Error("The Session no longer has an active workspace route.");
     if (sessionHasActiveRun(session)) {
       const error = new Error("The Session is busy. Wait for its current turn before merging its worktree.");
@@ -47,7 +47,7 @@ export function createCommitMessageOperations({
   }
 
   async function generateUnownedWorktreeCommitMessage(requestingSessionId, cwd, plan) {
-    const reference = requestingSessionId ? sessionBindingRepository.resolve(requestingSessionId) : null;
+    const reference = requestingSessionId ? await sessionBindingRepository.resolve(requestingSessionId) : null;
     const session = reference?.metadata?.session ?? null;
     const result = await backgroundAgentService.run({
       purpose: "commit-message",

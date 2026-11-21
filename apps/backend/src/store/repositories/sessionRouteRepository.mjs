@@ -61,8 +61,7 @@ export class SessionRouteRepository {
       error.conflictingSessionId = nameOwner.logical_session_id;
       throw error;
     }
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
       this.db.run(
         `INSERT INTO logical_sessions (
           logical_session_id, legacy_session_id, active_thread_id, active_workspace_id,
@@ -111,11 +110,7 @@ export class SessionRouteRepository {
         [providerThreadId, logicalSessionId]
       );
       this.assertLogicalSessionRoute(logicalSessionId);
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+    });
     this.scheduleSave();
     return this.getLogicalSession(logicalSessionId);
   }
@@ -246,8 +241,7 @@ export class SessionRouteRepository {
     if (boundCwd !== (target.canonicalPath || target.path)) {
       throw new Error("The rebound cwd does not match the registered worktree path.");
     }
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
       const logical = this.selectOne(
         "SELECT * FROM logical_sessions WHERE logical_session_id = ?",
         [logicalSessionId]
@@ -284,11 +278,7 @@ export class SessionRouteRepository {
         [boundCwd, timestamp, logicalSessionId]
       );
       this.assertLogicalSessionRoute(logicalSessionId);
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+    });
     this.scheduleSave();
     return this.getLogicalSession(logicalSessionId);
   }
@@ -482,8 +472,7 @@ export class SessionRouteRepository {
         retiredAt: timestamp
       }
     };
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
       this.db.run(
         `UPDATE provider_thread_bindings
          SET worktree_id = NULL, updated_at = ?
@@ -505,11 +494,7 @@ export class SessionRouteRepository {
         );
       }
       this.assertLogicalSessionRoute(logicalSessionId);
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+    });
     this.scheduleSave();
     return this.getLogicalSession(logicalSessionId);
   }
@@ -525,8 +510,7 @@ export class SessionRouteRepository {
     const session = logical.legacySessionId ? this.getSession(logical.legacySessionId) : null;
     const rawStatus = { ...(session?.rawStatus ?? {}) };
     delete rawStatus.workspaceRetired;
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
       this.db.run(
         `UPDATE logical_sessions SET archived = 0, updated_at = ? WHERE logical_session_id = ?`,
         [timestamp, logicalSessionId]
@@ -538,11 +522,7 @@ export class SessionRouteRepository {
         );
       }
       this.assertLogicalSessionRoute(logicalSessionId);
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+    });
     this.scheduleSave();
     return this.getLogicalSession(logicalSessionId);
   }

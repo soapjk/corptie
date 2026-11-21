@@ -1,3 +1,4 @@
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 const DEFAULT_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 30_000;
 
@@ -26,7 +27,7 @@ export class SessionRuntimeReleaseService {
     const state = { attempts: 0, timer: null, resolve: null };
     state.promise = new Promise((resolve) => { state.resolve = resolve; });
     this.pending.set(sessionId, state);
-    void this.#attempt(sessionId, reason, state);
+    this.#launchAttempt(sessionId, reason, state);
     return state.promise;
   }
 
@@ -41,17 +42,21 @@ export class SessionRuntimeReleaseService {
 
   async restore(sessionId) {
     this.cancelPending(sessionId);
-    this.store.clearSessionRuntimeReleaseReceipt?.(sessionId);
-    return this.sessionService.resumeSession(sessionId, {
-      source: "session-unarchive-runtime-restore",
-      purpose: "session-unarchive"
-    });
+    const claim=await this.store.prepareSessionRuntimeRestore(sessionId);
+    let resumed=false;
+    try {
+      const result=await this.sessionService.resumeSession(sessionId,{source:'session-unarchive-runtime-restore',purpose:'session-unarchive'});resumed=true;
+      await this.store.settleSessionRuntimeRestore(claim,'completed');return result;
+    } catch(error){
+      if(resumed||isWorkspaceOutcomeUnknown(error))throw workspaceOutcomeUnknown('Session resume outcome requires reconciliation.',error);
+      await this.store.settleSessionRuntimeRestore(claim,'rejected');throw error;
+    }
   }
 
-  reconcileArchivedSessions() {
+  async reconcileArchivedSessions() {
     const sessions = this.store.listArchivedSessionsPendingRuntimeRelease
-      ? this.store.listArchivedSessionsPendingRuntimeRelease({ limit: 100 })
-      : this.store.listSessions({ archived: true });
+      ? (await this.store.listArchivedSessionsPendingRuntimeRelease({ limit: 100 }))
+      : (await this.store.listSessions({ archived: true }));
     void this.#requestReconciliationBatch(sessions);
     return sessions.length;
   }
@@ -67,41 +72,49 @@ export class SessionRuntimeReleaseService {
     };
     await Promise.all(Array.from(
       { length: Math.min(this.reconciliationConcurrency, sessions.length) },
-      () => worker()
+      async () => (await worker())
     ));
   }
 
-  releaseCompletedTaskSessions(taskId) {
+  async releaseCompletedTaskSessions(taskId) {
     const sessions = this.store.listArchivedSessionsPendingRuntimeRelease
-      ? this.store.listArchivedSessionsPendingRuntimeRelease({ taskId, limit: 100 })
-      : this.store.listSessions({ archived: true }).filter((session) => session.taskId === taskId);
+      ? (await this.store.listArchivedSessionsPendingRuntimeRelease({ taskId, limit: 100 }))
+      : (await this.store.listSessions({ archived: true })).filter((session) => session.taskId === taskId);
     for (const session of sessions) void this.request(session.id, "task-completed");
     return sessions.length;
   }
 
+  #launchAttempt(sessionId,reason,state){
+    void this.#attempt(sessionId,reason,state).catch(error=>this.#finish(sessionId,state,{status:isWorkspaceOutcomeUnknown(error)?'unknown':'error',reason:isWorkspaceOutcomeUnknown(error)?'outcome_unknown':error.code??'runtime_release_unavailable'}));
+  }
   async #attempt(sessionId, reason, state) {
     if (this.pending.get(sessionId) !== state) return;
-    const session = this.store.getSession(sessionId);
+    const session = (await this.store.getSession(sessionId));
     if (!session || session.archived !== true) {
       this.#finish(sessionId, state, { status: "skipped", reason: session ? "session_not_archived" : "session_missing" });
       return;
     }
-    if (this.store.hasUnsettledSessionRuntimeWork(sessionId)) {
+    if ((await this.store.hasUnsettledSessionRuntimeWork(sessionId))) {
       this.#retry(sessionId, reason, state);
       return;
     }
+    const claim=await this.store.claimArchivedSessionRuntimeRelease(sessionId,reason);
+    if(!claim.allowed){
+      if(claim.reason==='session_busy'){this.#retry(sessionId,reason,state);return;}
+      this.#finish(sessionId,state,{status:claim.reason==='outcome_unknown'?'unknown':'skipped',reason:claim.reason});return;
+    }
+    let disconnected=false;
     try {
-      const result = await this.sessionService.disconnectSession(sessionId, {
-        source: "session-archive-runtime-release",
-        reason
-      });
-      this.store.markSessionRuntimeReleased?.(sessionId, reason);
-      this.#finish(sessionId, state, { status: "released", result });
-    } catch (error) {
-      // Provider startup races and a just-settled native Turn are transient.
-      // Keep retrying in the background without delaying archive/API readiness.
-      this.logger.warn?.(`[session-runtime-release] retry session=${sessionId} reason=${reason} code=${error?.code ?? "unknown"} error=${error?.message ?? error}`);
-      this.#retry(sessionId, reason, state);
+      const result=await this.sessionService.disconnectSession(sessionId,{source:'session-archive-runtime-release',reason});disconnected=true;
+      await this.store.settleArchivedSessionRuntimeRelease(claim,{outcome:'completed',reason});
+      this.#finish(sessionId,state,{status:'released',result});
+    } catch(error) {
+      if(disconnected||isWorkspaceOutcomeUnknown(error)){
+        this.#finish(sessionId,state,{status:'unknown',reason:'outcome_unknown'});return;
+      }
+      await this.store.settleArchivedSessionRuntimeRelease(claim,{outcome:'rejected',reason});
+      this.logger.warn?.(`[session-runtime-release] retry session=${sessionId} reason=${reason} code=${error?.code??'unknown'}`);
+      this.#retry(sessionId,reason,state);
     }
   }
 
@@ -110,7 +123,7 @@ export class SessionRuntimeReleaseService {
     const delay = Math.min(MAX_RETRY_MS, DEFAULT_RETRY_MS * (2 ** Math.min(5, state.attempts - 1)));
     state.timer = this.schedule(() => {
       state.timer = null;
-      void this.#attempt(sessionId, reason, state);
+      this.#launchAttempt(sessionId, reason, state);
     }, delay);
     state.timer?.unref?.();
   }

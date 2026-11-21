@@ -41,7 +41,10 @@ export class ExecutionChecklistService {
     const session = logical && this.store.getSession(logical.legacySessionId);
     if (!binding || !session?.taskId || metadata.taskId !== session.taskId) fail("CHECKLIST_SESSION_SCOPE_REQUIRED", 403);
     const task = this.task(session.taskId);
-    const delegation = binding.delegation;
+    if(logical.activeBinding?.state!=='active'||logical.archived||session.archived||session.deletedAt
+      ||metadata.providerBindingId&&metadata.providerBindingId!==logical.activeBinding.bindingId)fail('CHECKLIST_SESSION_LEASE_CHANGED',403);
+    const delegation = coordinationDelegation(this.store,logical.logicalSessionId);
+    if(binding.delegation&&(!delegation||delegation.mainSessionId!==binding.delegation.mainSessionId))fail('CHECKLIST_SESSION_LEASE_CHANGED',403);
     if (task.current_session_id !== session.id && !delegation) fail("CHECKLIST_SESSION_LEASE_CHANGED", 403);
     const ownerLogicalSessionId=delegation?.mainSessionId??logical.logicalSessionId;
     const operation=this.store.getRunningAgentTaskForSession(session.id);

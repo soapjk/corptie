@@ -1,4 +1,5 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
+import { providerExecutionIdentity } from "../store/providerEventDomainContract.mjs";
 // Watchdog policy bridges timers to the same durable Provider event path used
 // by normal execution. Terminal projection precedes best-effort interruption.
 export function createProviderResponseHandlers({
@@ -27,6 +28,7 @@ export function createProviderResponseHandlers({
         nativeType: `corptie.provider_response_watchdog.${type}`,
         error,
         failureScope: "turn",
+        ...(type === "turn.failed" ? { suppressAutomaticContinuation: true } : {}),
         ...(willRetry == null ? {} : { willRetry }),
         ...(items ? { items } : {})
       },
@@ -34,10 +36,9 @@ export function createProviderResponseHandlers({
     };
   }
 
-  function handleProviderResponseDelayed(entry) {
-    const turn = store.getSessionTurn(entry.sessionId, entry.bindingId, entry.turnId);
-    if (!turn || !["running", "blocked"].includes(turn.execution_status)) return;
-    providerEventIngestion.ingest(providerResponseWatchdogEnvelope(entry, {
+  async function handleProviderResponseDelayed(entry) {
+    if (!(await store.readProviderTurnContext(providerExecutionIdentity(entry))).isCurrent) return;
+    await providerEventIngestion.ingestObservation(entry, providerResponseWatchdogEnvelope(entry, {
       type: "provider.error",
       error: {
         code: "PROVIDER_RESPONSE_DELAYED",
@@ -57,21 +58,20 @@ export function createProviderResponseHandlers({
   }
 
   async function handleProviderResponseTimeout(entry) {
-    const turn = store.getSessionTurn(entry.sessionId, entry.bindingId, entry.turnId);
-    if (!turn || !["running", "blocked"].includes(turn.execution_status)) return;
+    if (!(await store.readProviderTurnContext(providerExecutionIdentity(entry))).isCurrent) return;
     const timestamp = now();
     const retryTimedOut = entry.timeoutKind === "provider_retry";
     const hadActivity = Boolean(entry.lastActivityAt);
     if (!retryTimedOut && !hadActivity) {
-      handleProviderResponseDelayed({ ...entry, warningKind: "execution_unknown" });
+      await handleProviderResponseDelayed({ ...entry, warningKind: "execution_unknown" });
       return;
     }
     const code = retryTimedOut ? "PROVIDER_RETRY_TIMEOUT"
       : "PROVIDER_STREAM_IDLE_TIMEOUT";
     const message = retryTimedOut
-      ? `模型服务连接持续失败，本次执行已自动结束；您可以检查模型网络后重试。${entry.lastProviderError?.message ? `（${entry.lastProviderError.message}）` : ""}`
-      : "模型流式连接长时间没有新数据，本次执行已自动结束；您可以重试或切换模型。";
-    const ingestion = providerEventIngestion.ingest(providerResponseWatchdogEnvelope(entry, {
+      ? `模型服务连接持续失败，执行结果暂时无法确认；请检查模型网络和操作结果后再决定是否重试。${entry.lastProviderError?.message ? `（${entry.lastProviderError.message}）` : ""}`
+      : "模型流式连接长时间没有新数据，执行结果暂时无法确认；请检查操作结果后再决定是否重试或切换模型。";
+    const ingestion = await providerEventIngestion.ingestObservation(entry, providerResponseWatchdogEnvelope(entry, {
       type: "turn.failed",
       error: { code, message, retryable: true },
       items: [{
@@ -87,24 +87,22 @@ export function createProviderResponseHandlers({
     }));
     if (ingestion.status !== "applied") return;
 
-    const logicalRoute = entry.logicalSessionId
-      ? store.getLogicalSession(entry.logicalSessionId)
-      : null;
-    handleCommittedProviderTerminalLifecycle({
+    await handleCommittedProviderTerminalLifecycle({
       event: ingestion.event,
       projection: ingestion.projection,
-      logicalRoute
+      logicalRoute: ingestion.logicalRoute
     });
 
     try {
       await sessionApplicationService.interrupt(entry.sessionId, {
         summary: {
-          ...store.getSession(entry.sessionId),
+          ...ingestion.session,
           external: {
-            ...(store.getSession(entry.sessionId)?.external ?? {}),
+            ...(ingestion.session?.external ?? {}),
             activeTurnId: entry.turnId
           }
         },
+        expectedExecution: providerExecutionIdentity(entry),
         source: { type: "system", reason: "provider_response_timeout" }
       });
     } catch (error) {

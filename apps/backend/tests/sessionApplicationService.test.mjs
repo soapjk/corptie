@@ -104,6 +104,56 @@ test("binding failure removes the new Provider resource and orphan projection", 
   assert.deepEqual(calls, ["provider-delete", "projection-delete"]);
 });
 
+for (const wrapped of [false, true]) test(`unknown creation commit preserves the Provider resource (${wrapped ? "wrapped" : "direct"})`, async () => {
+  const unknown = Object.assign(new Error("Commit acknowledgement lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+  const cause = wrapped ? new Error("Finalization failed", { cause: unknown }) : unknown;
+  const service = new SessionApplicationService({
+    registry: { get: () => ({}), invoke: async (_id, capability) => {
+      assert.equal(capability, AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, "an uncertain commit cannot authorize deletion");
+      return { id: "session:uncertain" };
+    } }, resolveSessionReference: async () => null,
+    bindCreatedSession: async () => { throw cause; },
+    removeSessionBinding: async () => assert.fail("the route may already have committed")
+  });
+  await assert.rejects(service.createSession("any-provider"), error => error === cause);
+});
+
+test("asynchronous execution policy completes before Provider creation", async () => {
+  let release;
+  const calls = [];
+  const service = new SessionApplicationService({
+    registry: { get: () => ({ descriptor: { metadata: {} } }), invoke: async () => { calls.push("create"); return { id: "created" }; } },
+    resolveSessionReference: async () => null,
+    resolveExecutionPolicy: () => new Promise(resolve => { release = resolve; })
+  });
+  const pending = service.createSession("any-provider");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, []);
+  release("host-coordination");
+  await assert.rejects(pending, { code: "COORDINATION_ISOLATION_UNSUPPORTED" });
+  assert.deepEqual(calls, []);
+});
+
+test("a stale interrupt observation never reaches a replacement execution", async () => {
+  const reference = { sessionId: "session", logicalSessionId: "logical", bindingId: "new-binding",
+    routingVersion: 2, providerId: "any-provider", providerSessionId: "new-native",
+    metadata: { session: { id: "session", external: { activeTurnId: "new-turn" } } } };
+  const service = new SessionApplicationService({ registry: { invoke: () => assert.fail("replacement must keep running") },
+    resolveSessionReference: async () => reference });
+  await assert.rejects(service.interrupt("session", { expectedExecution: { ...reference, bindingId: "old-binding", turnId: "old-turn" } }),
+    { code: "STALE_EXECUTION_OBSERVATION" });
+});
+
+for (const method of ["respondToApproval", "respondToUserInput"]) test(`${method} cannot answer a replacement binding after claim admission`, async () => {
+  const current = { sessionId: "session", logicalSessionId: "logical", bindingId: "new", routingVersion: 2,
+    providerId: "provider", providerSessionId: "new-native" };
+  const service = new SessionApplicationService({ registry: { invoke: () => assert.fail("must not answer the replacement") },
+    resolveSessionReference: async () => current });
+  await assert.rejects(service[method]("session", { itemId: "old-question" }, {
+    expectedReference: { ...current, bindingId: "old", routingVersion: 1, providerSessionId: "old-native" }
+  }), { code: "SESSION_BINDING_CHANGED" });
+});
+
 test("archived Tasks cannot send, resume, or restart through any Provider", async () => {
   const service = new SessionApplicationService({
     registry: { invoke() { assert.fail("Archived Tasks must not invoke a Provider"); } },

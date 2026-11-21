@@ -1,3 +1,4 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -79,7 +80,7 @@ test("synchronous Worker construction failures consume the bounded restart budge
 });
 
 test("a mixed serial database queue treats read interruption as a read failure and replaces its Worker", async () => {
-  const queue = new NamedDatabaseQueue({ kind: "write", size: 1, capacity: 2, workerURL: faultWorker,
+  const queue = new NamedDatabaseQueue({ kind: "write", size: 1, capacity: 2, createWorker: testWorkerAt(faultWorker),
     metadata: {}, readTimeoutMs: 50, operationKind: method => method === "getSession" ? "read" : "write" });
   try {
     await queue.initialize();

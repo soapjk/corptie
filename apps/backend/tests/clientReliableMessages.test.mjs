@@ -26,7 +26,7 @@ test("image chunks resume after restart, reject cross-device access and commit o
     const data = Buffer.alloc(600 * 1024, 42);
     const uploadId = "image_upload_test";
     const metadata = { schemaVersion: 1, uploadId, fileName: "test.png", byteLength: data.length, sha256: digest(data) };
-    assert.equal(api.capabilities(identity, "session:reliable").imageUploads.chunkBytes, 512 * 1024);
+    assert.equal((await api.capabilities(identity, "session:reliable")).imageUploads.chunkBytes, 512 * 1024);
     assert.equal((await api.imageUploads.begin(identity, "session:reliable", metadata)).offset, 0);
     const first = data.subarray(0, 512 * 1024);
     const chunk = { schemaVersion: 1, offset: 0, dataBase64: first.toString("base64"), sha256: digest(first) };
@@ -253,7 +253,7 @@ test("expired messages cannot be re-admitted after receipt cleanup; unsafe opera
     for (const extra of [{ text: "/clear" }, { schedule: {} }, { confirmed: true }, { deviceId: "device:forged" }]) {
       await assert.rejects(f.api.reliableMessage(identity, "session:reliable", { ...input(), ...extra }), { code: "INVALID_MESSAGE" });
     }
-    assert.equal(f.api.capabilities(identity, "session:reliable").reliableMessages.version, 1);
-    assert.equal(makeAPI(f.store, { admitReliableMessage: null }).capabilities(identity, "session:reliable").reliableMessages, null);
+    assert.equal((await f.api.capabilities(identity, "session:reliable")).reliableMessages.version, 1);
+    assert.equal((await makeAPI(f.store, { admitReliableMessage: null }).capabilities(identity, "session:reliable")).reliableMessages, null);
   } finally { await f.close(); }
 });

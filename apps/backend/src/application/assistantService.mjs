@@ -83,7 +83,7 @@ export class AssistantService {
   // 对话主入口：{ content, sessionId? } → { sessionId, messages }
   async chat(content, sessionId = null) {
     const intent = await this.resolveIntent(content);
-    const messages = this.execute(intent, content);
+    const messages = await this.execute(intent, content);
     return { sessionId: sessionId ?? "assistant-chat", messages };
   }
 
@@ -136,7 +136,7 @@ export class AssistantService {
     return cleaned || "未命名";
   }
 
-  execute(intent, content) {
+  async execute(intent, content) {
     const args = intent.args ?? {};
     switch (intent.tool) {
       case "work.create": {
@@ -149,7 +149,7 @@ export class AssistantService {
         ];
       }
       case "task.create": {
-        if (!this.workService.listWorks().length) return [{ role: "user", content },
+        if (!(await this.workService.listWorks()).length) return [{ role: "user", content },
           { role: "assistant", content: "请先新建 Work 并选择 Contributor Agent，然后通过新建 Task 表单创建 Task 与会话。" }];
         return [{ role: "user", content }, { role: "assistant", content: "请使用“新建 Task”表单创建。Task 和会话必须一起完成创建。" }];
       }

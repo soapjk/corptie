@@ -180,8 +180,10 @@ export async function dispatchDshRequest(method, payload, {
 
 async function sessionList(payload, { listStoredSessions, store }) {
   const sessions = await listStoredSessions({ archived: false });
-  const revisions = typeof store?.listSessionTimelineRevisions === "function"
-    ? store.listSessionTimelineRevisions()
+  const revisions = store?.readDshTimelineRevisions
+    ? new Map(await store.readDshTimelineRevisions(sessions.map(session => session.id)))
+    : typeof store?.listSessionTimelineRevisions === "function"
+    ? await store.listSessionTimelineRevisions()
     : new Map();
   return {
     items: mapSessionList(sessions.map((session) => ({
@@ -200,12 +202,12 @@ async function sessionHistory(payload, { store }) {
   const maxMessages = Number(payload?.maxMessages ?? 200);
   const limit = Math.max(1, Math.min(1000, maxMessages));
 
-  const lastSeq = store.lastSessionEventSequence(sessionId);
+  const lastSeq = await store.lastSessionEventSequence(sessionId);
   // DSH is another Corptie client, not a Provider-history importer. Read the
   // same session_items projection as the macOS Timeline and translate only at
   // the presentation boundary. Opening DSH must work with every Provider
   // offline and must never touch Codex rollout/Claude transcript storage.
-  const items = beforeSeq > 0 ? [] : store.getItems(sessionId, limit);
+  const items = beforeSeq > 0 ? [] : await store.getItems(sessionId, limit);
   const events = historyFromStoredTimelineItems(items, lastSeq);
 
   return {
@@ -405,7 +407,7 @@ async function sessionCreate(payload, { sessionApplicationService, createSession
     ? payload.workspaceId.trim()
     : "";
   const candidates = requestedWorkspaceId && store
-    ? (store.listSessions({ archived: false }) ?? [])
+    ? (await store.listSessions({ archived: false }) ?? [])
       .filter((session) => session.workId === requestedWorkspaceId && session.agentId)
       .sort((left, right) => String(right.updatedAt ?? "").localeCompare(String(left.updatedAt ?? "")))
     : [];
@@ -667,19 +669,19 @@ async function workspaceList(_payload, { store }) {
   let items = [];
   let archivedSessionIds = [];
   try {
-    const works = store.listWorks() ?? [];
-    const sessions = store.listSessions({ archived: false }) ?? [];
+    const works = await store.listWorks() ?? [];
+    const sessions = await store.listSessions({ archived: false }) ?? [];
 
     // Work 的唯一 Workspace 提供展示路径；Task 不保存重复的 Workspace 绑定。
     const activePathByWork = new Map();
     for (const work of works) {
-      const resolved = store.resolveWorkspaceRoot?.(work.workspaceId) ?? null;
+      const resolved = await store.resolveWorkspaceRoot?.(work.workspaceId) ?? null;
       if (resolved) activePathByWork.set(work.id, resolved);
     }
 
     items = mapWorkspaceList(works, sessions, activePathByWork);
 
-    const archived = store.listSessions({ archived: true });
+    const archived = await store.listSessions({ archived: true });
     archivedSessionIds = (archived ?? [])
       .map((s) => s?.id)
       .filter((id) => typeof id === "string" && id);

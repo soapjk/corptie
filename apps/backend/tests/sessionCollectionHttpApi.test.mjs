@@ -14,7 +14,7 @@ function fixture() {
       listSessionTimelineRevisions: record("revisions", new Map([["stored", 8]]))
     },
     agentProviderRegistry: { descriptors: () => [{ id: "test" }, { id: "unused" }] },
-    listGatewaySessionPage: record("page", { items: [{ id: "stored", external: { provider: "test" } }], hasMore: true, nextCursor: cursor }),
+    listGatewaySessionPage: record("page", { items: [{ id: "stored", external: { provider: "test" },lastMessageAt:"2026-01-02",lastAgentMessageSequence:9,lastReadMessageSequence:4,timelineRevision:8 }], hasMore: true, nextCursor: cursor }),
     requestedProviderId: (id) => id,
     createSessionThroughApplication: record("create", Promise.resolve({ id: "created" })),
     sessionForkService: {
@@ -41,8 +41,7 @@ test("collection reads cap page size and batch only returned Session identities"
   const f = fixture();
   const result = await f.dispatch("/sessions?limit=999&includeMock=true&sessionKind=worker&sessionId=%20stored%20").result;
   assert.deepEqual(f.calls, [
-    ["page", { archived: false, cursor: null, limit: 100, sessionKind: "worker", sessionId: "stored" }],
-    ["times", ["stored"]], ["cursors", ["stored"]], ["revisions", ["stored"]]
+    ["page", { archived: false, cursor: null, limit: 100, sessionKind: "worker", sessionId: "stored" }]
   ]);
   assert.deepEqual(result.body.sessions.map(({ id }) => id), ["mock", "stored"]);
   const stored = result.body.sessions[1];

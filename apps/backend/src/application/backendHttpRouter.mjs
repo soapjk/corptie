@@ -7,7 +7,7 @@ import { handleSessionMailboxHttp } from "./sessionMailboxHttpApi.mjs";
 import { handleDesktopDetail, handleDesktopDetailSync } from "./detailDocumentService.mjs";
 import { handleDetailActionHttp } from "./detailActionHttpAdapter.mjs";
 
-export function routeBackendHttpRequest(request, response, ports) {
+export async function routeBackendHttpRequest(request, response, ports) {
   const {
     clientDeviceGateway, sendJson, developmentPreview, clientCapabilities, backendStoreReady,
     executionChecklistService, verificationBudgetService, store, sessionMailbox, detailActionService, detailWritesAllowed = false, taskCollaborationEdges, foundationModelSettings, rejectDevelopmentPreviewWrite, handleFoundationModelUpdateHttpRequest,
@@ -63,7 +63,7 @@ export function routeBackendHttpRequest(request, response, ports) {
     if (!backendStoreReady || store.migrationInProgress) {
       sendJson(response, 503, { error: "Store unavailable" });
     } else {
-      sendJson(response, 200, { edges: taskCollaborationEdges(store) });
+      sendJson(response, 200, { edges: await ports.readTaskCollaborationEdges() });
     }
     return;
   }
@@ -114,7 +114,7 @@ export function routeBackendHttpRequest(request, response, ports) {
 
   const taskSummaryRefreshMatch = url.pathname.match(/^\/tasks\/([^/]+)\/summary-refresh$/);
   if (taskSummaryRefreshMatch && request.method === "POST") {
-    const accepted = taskSummaryService.request(decodeURIComponent(taskSummaryRefreshMatch[1]));
+    const accepted = await taskSummaryService.request(decodeURIComponent(taskSummaryRefreshMatch[1]));
     sendJson(response, accepted ? 202 : 409, { accepted,
       ...(accepted ? {} : { code: "TASK_SUMMARY_UNAVAILABLE", error: "此 Task 当前无法生成摘要。" }) });
     return;
@@ -137,14 +137,13 @@ export function routeBackendHttpRequest(request, response, ports) {
     return;
   }
 
-  if (handleCodeTaskObservabilityHttpRequest({ request, response, url, service: turnObservability })) {
+  if (await handleCodeTaskObservabilityHttpRequest({ request, response, url, service: turnObservability })) {
     return;
   }
 
   if (url.pathname.startsWith("/ssh/")) {
     handleSshWorkspaceHttpRequest({
       request, response, url,
-      repository: store.sshWorkspaces,
       ...getSshWorkspaceServices()
     }).catch((error) => {
       logError("ssh.http", error, { stage: "configuration" });
@@ -175,7 +174,7 @@ export function routeBackendHttpRequest(request, response, ports) {
   if (handleEntityRoutes({ request, response, url })) return;
 
   if (handleDshHttpRequest({
-    request, response, url, sessionApplicationService, store, listGatewaySessions,
+    request, response, url, sessionApplicationService, store: ports.dshDatabase, listGatewaySessions,
     sendJson, readJson, readStoredSessionConversation, readStoredSessionTimeline, now,
     createSession: (input, dshContext = {}) => createSessionThroughApplication(
       "codex-app-server",
@@ -183,7 +182,7 @@ export function routeBackendHttpRequest(request, response, ports) {
       { source: "dsh", ...dshContext }
     ),
     sendSessionMessage: async (sessionId, text) => {
-      publishDshPromptStart(sessionId, text);
+      await publishDshPromptStart(sessionId, text);
       try {
         return await sendUnifiedSessionMessage(sessionId, text, { type: "dsh" });
       } catch (error) {

@@ -3,7 +3,7 @@ import test from "node:test";
 import { TaskSummaryService, SUMMARY_INSTRUCTIONS } from "../src/application/taskSummaryService.mjs";
 import { TaskSummaryRepository } from "../src/store/taskSummaryRepository.mjs";
 
-test("attention instructions include unfinished stopped work without requiring authorization", () => {
+test("attention instructions include unfinished stopped work without requiring authorization", async () => {
   assert.match(SUMMARY_INSTRUCTIONS, /当前目标明确未达成，并且执行已经停住/);
   assert.match(SUMMARY_INSTRUCTIONS, /completed仅表示执行回合结束/);
   assert.match(SUMMARY_INSTRUCTIONS, /不得把模型可以做的工作转嫁/);
@@ -13,9 +13,8 @@ test("attention instructions include unfinished stopped work without requiring a
 
 test("startup refresh queues outdated and failed summaries, not current or busy jobs", async () => {
   const requested = [];
-  const service = new TaskSummaryService({ store: { selectAll: sql => {
-    assert.match(sql, /jobs.status IN \('ready','failed'\)/);
-    assert.match(sql, /LIMIT 64/);
+  const service = new TaskSummaryService({ store: { summaryOutdatedPage: cursor => {
+    assert.equal(cursor, "");
     return ["old", "current", "failed"].map(id => ({ id }));
   } }, backgroundAgent: {}, isEnabled: () => true });
   service.repository = {
@@ -35,12 +34,11 @@ test("preview never scans or regenerates historical summaries", async () => {
   service.close();
 });
 
-test("attention context isolates recent dialogue and binds the latest agent reply", () => {
+test("attention context isolates recent dialogue and binds the latest agent reply", async () => {
   const service = new TaskSummaryService({ store: {
     getTask: () => ({ title: "任务", description: "描述", user_summary_json: "OLD_SUMMARY" }),
-    selectAll: (sql) => {
-      assert.match(sql, /type IN \('agentMessage','userMessage'\)/);
-      assert.match(sql, /LIMIT 9/);
+    summaryContextMessages: (sessionID) => {
+      assert.equal(sessionID, "session:1");
       return [
         { id: "user:2", type: "userMessage", text: "已经确认", created_at: "3" },
         { id: "agent:1", type: "agentMessage", text: "请确认", created_at: "2" },
@@ -48,7 +46,7 @@ test("attention context isolates recent dialogue and binds the latest agent repl
       ];
     }
   }, backgroundAgent: {}, isEnabled: () => true });
-  const context = service.context({ taskID: "task:1", basis: { sessionID: "session:1", taskRevision: 1 } });
+  const context = await service.context({ taskID: "task:1", basis: { sessionID: "session:1", taskRevision: 1 } });
   const prompt = JSON.parse(context.prompt);
   assert.equal(context.targetMessageId, "agent:1");
   assert.equal(prompt.latestUserMessage.id, "user:2");
@@ -59,7 +57,7 @@ test("attention context isolates recent dialogue and binds the latest agent repl
   service.close();
 });
 
-test("pending jobs use stable lazy pages instead of stopping at 64 busy Tasks", () => {
+test("pending jobs use stable lazy pages instead of stopping at 64 busy Tasks", async () => {
   const calls = [];
   const first = Array.from({ length: 64 }, (_, index) => ({ task_id: `task:${index}`, requested_at: "same-time" }));
   const repository = new TaskSummaryRepository({ selectAll: (sql, parameters) => {
@@ -77,17 +75,17 @@ test("pending jobs use stable lazy pages instead of stopping at 64 busy Tasks", 
   assert.equal(calls.length, 2);
 });
 
-test("preview rejects summary demands without reading private context", () => {
+test("preview rejects summary demands without reading private context", async () => {
   const service = new TaskSummaryService({ store: new Proxy({}, { get() { assert.fail("preview must not read Store"); } }),
     backgroundAgent: {}, isEnabled: () => false });
-  service.start();
-  service.onSessionEvent({ type: "SessionUserMessageCreated", sessionId: "session:1" });
-  service.onCommittedMessageDelivery({ messageId: "message:1", sessionId: "session:1" });
-  assert.equal(service.request("task:1"), false);
+  await service.start();
+  await service.onSessionEvent({ type: "SessionUserMessageCreated", sessionId: "session:1" });
+  await service.onCommittedMessageDelivery({ messageId: "message:1", sessionId: "session:1" });
+  assert.equal(await service.request("task:1"), false);
   service.close();
 });
 
-test("committed delivery requests a summary only for its authoritative Session event", () => {
+test("committed delivery requests a summary only for its authoritative Session event", async () => {
   const event = { type: "SessionUserMessageCreated", sessionId: "session:1" };
   const service = new TaskSummaryService({
     store: { getSessionEvent: (id) => id === "user-message:message:1" ? event : null },
@@ -95,36 +93,36 @@ test("committed delivery requests a summary only for its authoritative Session e
   });
   const observed = [];
   service.onSessionEvent = (value) => observed.push(value);
-  service.onCommittedMessageDelivery({ messageId: "missing", sessionId: "session:1" });
-  service.onCommittedMessageDelivery({ messageId: "message:1", sessionId: "session:other" });
+  await service.onCommittedMessageDelivery({ messageId: "missing", sessionId: "session:1" });
+  await service.onCommittedMessageDelivery({ messageId: "message:1", sessionId: "session:other" });
   assert.deepEqual(observed, []);
-  service.onCommittedMessageDelivery({ messageId: "message:1", sessionId: "session:1" });
+  await service.onCommittedMessageDelivery({ messageId: "message:1", sessionId: "session:1" });
   assert.deepEqual(observed, [event]);
   service.close();
 });
 
-test("streaming updates do not request model summaries", () => {
+test("streaming updates do not request model summaries", async () => {
   const service = new TaskSummaryService({ store: new Proxy({}, { get() { assert.fail("stream delta read"); } }),
     backgroundAgent: {}, isEnabled: () => true });
-  service.onSessionEvent({ type: "AgentMessageDelta", sessionId: "session:1" });
+  await service.onSessionEvent({ type: "AgentMessageDelta", sessionId: "session:1" });
   assert.equal(service.timer, null);
   service.close();
 });
 
-test("eligible Task requests an automatic summary without per-Task authorization", () => {
+test("eligible Task requests an automatic summary without per-Task authorization", async () => {
   const service = new TaskSummaryService({ store: {}, backgroundAgent: {
     defaultProviderId: "provider:test", selectProvider: (id) => id
   }, isEnabled: () => true });
   const requested = [];
   service.repository = { basis: () => ({ sessionID: "session:1" }), request: (id) => requested.push(id) };
-  assert.equal(service.request("task:1"), true);
+  assert.equal(await service.request("task:1"), true);
   assert.deepEqual(requested, ["task:1"]);
   assert.equal(service.running.size, 0);
   assert.notEqual(service.timer, null);
   service.close();
 });
 
-test("unavailable summary capability blocks before queueing or reading transcript", () => {
+test("unavailable summary capability blocks before queueing or reading transcript", async () => {
   const blocked = [];
   const service = new TaskSummaryService({ store: {}, backgroundAgent: {
     defaultProviderId: "provider:test",
@@ -135,27 +133,27 @@ test("unavailable summary capability blocks before queueing or reading transcrip
     block: (...args) => blocked.push(args),
     request: () => assert.fail("unsupported operation must not queue")
   };
-  assert.equal(service.request("task:1"), false);
+  assert.equal(await service.request("task:1"), false);
   assert.deepEqual(blocked, [["task:1", "BACKGROUND_AGENT_UNAVAILABLE"]]);
   assert.equal(service.timer, null);
   assert.equal(service.running.size, 0);
   service.close();
 });
 
-test("Provider change rechecks blocked demands using the new default", () => {
+test("Provider change rechecks blocked demands using the new default", async () => {
   const requested = [];
   const service = new TaskSummaryService({
-    store: { selectAll: () => [{ task_id: "task:1" }] },
+    store: { summaryBlockedJobs: () => [{ task_id: "task:1" }] },
     backgroundAgent: { defaultProviderId: "provider:new", selectProvider: (id) => id },
     isEnabled: () => true
   });
   service.repository = { basis: () => ({}), request: (id) => requested.push(id) };
-  service.onProviderChanged();
+  await service.onProviderChanged();
   assert.deepEqual(requested, ["task:1"]);
   service.close();
 });
 
-test("summary routing uses the current default Provider without fallback or a Task override", () => {
+test("summary routing uses the current default Provider without fallback or a Task override", async () => {
   const calls = [];
   const backgroundAgent = { defaultProviderId: "default:one", selectProvider: (...args) => {
     calls.push(args); return args[0];

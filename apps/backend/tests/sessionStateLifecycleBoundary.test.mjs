@@ -10,12 +10,14 @@ test("authoritative Session projection is callback-owned and never snapshot-read
   assert.equal(source.includes("reconcileActiveSessionProviderProjections"), false);
   assert.equal(source.includes("startActiveSessionReconciliation"), false);
   const projection = await readFile(new URL("../src/application/controlPlaneProjection.mjs", import.meta.url), "utf8");
-  assert.match(source, /createControlPlaneProjection\(\{\s*store, environmentName, decorateSessionForClient/);
-  assert.match(projection, /function controlPlaneSnapshot\(\)[\s\S]*activeStoredSessionProjections\(store\)/);
+  assert.match(source, /createControlPlaneProjection\(\{\s*store: domainStore, environmentName, decorateSessionForClient/);
+  const databaseProjection = await readFile(new URL('../src/store/clientControlPlaneDatabase.mjs', import.meta.url), 'utf8');
+  assert.match(databaseProjection, /function controlPlaneSnapshot\(\)[\s\S]*activeStoredSessionProjections\(store\)/);
+  assert.match(projection, /store.readClientControlPlaneSnapshot/);
   assert.doesNotMatch(projection, /persistProviderSessionProjection|reconcileActiveSessionProviderProjections/);
   assert.match(
     projection,
-    /function controlPlaneSnapshot\(\)[\s\S]*decorateSessionForClient\(session\)/,
+    /decorateSessionForClient\(session\)/,
     "State Sync must publish the same Provider-backed Session readiness as GET /sessions"
   );
   const snapshotBegin = source.indexOf("async function getUnifiedSessionSnapshot");
@@ -24,7 +26,7 @@ test("authoritative Session projection is callback-owned and never snapshot-read
   assert.notEqual(snapshotBegin, -1);
   assert.notEqual(snapshotEnd, -1);
   assert.match(snapshotBody, /getStoredSessionSnapshot/);
-  assert.match(source, /createSessionTimelineReader\(\{ store, requireSessionReference, decorateSessionForClient \}\)/);
+  assert.match(source, /createSessionTimelineReader\(\{[\s\S]*?store: domainStore[\s\S]*?readPaths/);
   const timelineReader = await readFile(new URL("../src/application/sessionTimelineReader.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(timelineReader, /sessionApplicationService|codexRuntime|claudeProviderRuntime|persistProviderSessionProjection/);
   assert.doesNotMatch(snapshotBody, /readSessionDetailWithStoredFallback/);
@@ -37,7 +39,7 @@ test("Codex notifications and commands cannot fall back to legacy lifecycle proj
   const source = await readFile(sourceURL, "utf8");
   const receiver = await readFile(new URL("../src/adapters/codexNotificationReceiver.mjs", import.meta.url), "utf8");
   assert.match(source, /createCodexNotificationReceiver\(/);
-  const notificationBegin = receiver.indexOf("function handleCodexAppServerNotification(message)");
+  const notificationBegin = receiver.indexOf("async function handleCodexAppServerNotification(message, context, liveItems)");
   const notificationEnd = receiver.indexOf("function handleCommittedCodexProviderEvent", notificationBegin);
   const notificationBody = receiver.slice(notificationBegin, notificationEnd);
   assert.notEqual(notificationBegin, -1);
@@ -157,11 +159,15 @@ test("every Worker Session production entry routes through the authoritative sta
 test("a replaced Worker Session cannot overwrite its Task lifecycle", async () => {
   const server = await readFile(sourceURL, "utf8");
   assert.match(server, /createTaskSessionProjection\(/);
-  const source = await readFile(new URL("../src/application/taskSessionProjection.mjs", import.meta.url), "utf8");
-  const settleBegin = source.indexOf("function settleEntityTaskFromSession");
-  const settleEnd = source.indexOf("function scheduleTaskMemoryExtraction", settleBegin);
-  const settleBody = source.slice(settleBegin, settleEnd);
-  assert.match(settleBody, /task\.current_session_id !== session\.id/);
+  const projection = await readFile(new URL("../src/application/taskSessionProjection.mjs", import.meta.url), "utf8");
+  assert.match(projection, /await store\.settleTaskSessionExecution\(session\.id\)/);
+  assert.doesNotMatch(projection, /store\.getTaskBySessionId|store\.updateTask/);
+  const domain = await readFile(new URL("../src/store/providerTerminalDomain.mjs", import.meta.url), "utf8");
+  const settleBegin = domain.indexOf("function settleTaskSessionExecution");
+  const settleEnd = domain.indexOf("function settleTaskWorkspaceContinuation", settleBegin);
+  const settleBody = domain.slice(settleBegin, settleEnd);
+  assert.ok(settleBegin >= 0 && settleEnd > settleBegin);
+  assert.match(settleBody, /task\.current_session_id !== sessionId/);
   assert.ok(settleBody.indexOf("current_session_id") < settleBody.indexOf("taskExecutionPatch"));
 });
 
@@ -170,34 +176,26 @@ test("every supported streaming Provider isolates lifecycle callback failures", 
   assert.match(source, /onNotification:\s*\(message(?:,\s*profile)?\)[\s\S]*handleCodexAppServerNotificationSafely/);
   assert.match(source, /onTurnSettled:\s*handleClaudeTurnSettledSafely/);
   const openClackyReceiver = await readFile(new URL("../src/agent-provider/bootstrap/openClackyRuntimeManagerComposition.mjs", import.meta.url), "utf8");
-  assert.match(openClackyReceiver, /provider=openclacky[\s\S]*markProviderBindingCursorDegraded/);
+  assert.match(openClackyReceiver, /provider=openclacky[\s\S]*markProviderIngressDegraded/);
   const codexReceiver = await readFile(new URL("../src/adapters/codexNotificationReceiver.mjs", import.meta.url), "utf8");
   assert.match(source, /createCodexNotificationReceiver\(/);
-  assert.match(codexReceiver, /provider=codex-app-server[\s\S]*markProviderBindingCursorDegraded/);
+  assert.match(codexReceiver, /provider=codex-app-server[\s\S]*markProviderIngressDegraded/);
   const claudeReceiver = await readFile(new URL("../src/adapters/claudeNotificationReceiver.mjs", import.meta.url), "utf8");
   assert.match(source, /createClaudeNotificationReceiver\(/);
-  assert.match(claudeReceiver, /provider=claude-sdk[\s\S]*markProviderBindingCursorDegraded/);
+  assert.match(claudeReceiver, /provider=claude-sdk[\s\S]*markProviderIngressDegraded/);
   assert.equal(source.includes("scheduleSessionProviderProjectionReconciliation"), false);
 });
 
 test("Claude turn settlement completes a waiting Provider switch through exactly one route", async () => {
   const source = await readFile(sourceURL, "utf8");
   const receiver = await readFile(new URL("../src/adapters/claudeNotificationReceiver.mjs", import.meta.url), "utf8");
-  const handlerBegin = receiver.indexOf("async function handleClaudeTurnSettled(event)");
-  const handlerEnd = receiver.indexOf("\n  return {", handlerBegin);
-  const handlerBody = receiver.slice(handlerBegin, handlerEnd);
-
-  assert.notEqual(handlerBegin, -1);
-  assert.notEqual(handlerEnd, -1);
-  assert.equal(
-    handlerBody.match(/continuePendingWorkspaceTransition\(logical, event\.turnId\)/g)?.length,
-    1
-  );
-  assert.equal(
-    handlerBody.match(/continuePendingProviderSwitch\(logical\)/g)?.length,
-    1
-  );
-  assert.doesNotMatch(handlerBody, /claudeWorkspaceTransitionManager\.continueWorkspaceTransition/);
+  assert.match(receiver, /handleClaudeTurnSettledSafely: event => submit\(event, true\)/);
+  assert.match(receiver, /receipt\.status === "applied"[\s\S]*await handleCommittedProviderTerminalLifecycle/);
+  assert.doesNotMatch(receiver, /continuePendingWorkspaceTransition|continuePendingProviderSwitch|completeProviderSwitch/);
+  const lifecycle = await readFile(new URL("../src/application/providerTerminalLifecycle.mjs", import.meta.url), "utf8");
+  assert.equal(lifecycle.match(/await continuePendingProviderSwitch\(logicalRoute\)/g)?.length, 1);
+  assert.equal(lifecycle.match(/await continuePendingWorkspaceTransition\(logicalRoute, event\.turnId\)/g)?.length, 1);
+  assert.match(lifecycle, /if \(!switched && context\.terminalStatus === "completed"\)/);
 
   const operations = await readFile(new URL("../src/application/postTurnWorkspaceOperations.mjs", import.meta.url), "utf8");
   assert.match(source, /createPostTurnWorkspaceOperations\(/);

@@ -8,12 +8,12 @@ export function handleFoundationModelUpdateHttpRequest({
       sendJson(response, 503, { error: "Backend is initializing or in maintenance mode.", retryable: true });
       return true;
     }
-    readJson(request).then((input) => {
+    readJson(request).then(async (input) => {
       if (input.mode === "provider") agentProviderRegistry.get(input.providerId);
       const value = foundationModelSettings.save(input);
       backgroundAgentService.cancelCapabilityOperations();
-      for (const taskID of taskSummaryService.running.keys()) taskSummaryService.request(taskID);
-      taskSummaryService.onProviderChanged();
+      for (const taskID of [...taskSummaryService.running.keys()]) await taskSummaryService.request(taskID);
+      await taskSummaryService.onProviderChanged();
       memoryExtractionScheduler?.onModelChanged();
       sendJson(response, 200, value);
     }).catch((error) => {

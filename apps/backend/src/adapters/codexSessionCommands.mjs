@@ -34,7 +34,7 @@ export function createCodexSessionCommands({
     return store.getSession(reference.sessionId) ?? summary;
   }
 
-  function updateCodexProviderConfiguration(reference, updates) {
+  async function updateCodexProviderConfiguration(reference, updates) {
     const sessionId = reference.sessionId;
     const threadId = reference.providerSessionId;
     const previous = store.getSession(sessionId);
@@ -66,11 +66,11 @@ export function createCodexSessionCommands({
         ...updates
       }
     };
-    upsertManagedCodexSession(nextSession);
+    await upsertManagedCodexSession(nextSession);
     return nextSession;
   }
 
-  function updateCodexProviderPermissions(reference, permissions) {
+  async function updateCodexProviderPermissions(reference, permissions) {
     const previous = reference.metadata?.session
       ?? store.getSession(reference.sessionId);
     if (!previous) {
@@ -82,7 +82,7 @@ export function createCodexSessionCommands({
       ...previous,
       updatedAt: now()
     }, permissions);
-    upsertManagedCodexSession(session);
+    await upsertManagedCodexSession(session);
     return session;
   }
 
@@ -115,7 +115,7 @@ export function createCodexSessionCommands({
     const previous = reference.metadata?.session
       ?? store.getSession(reference.sessionId);
     if (!previous) throw new Error("Session not found.");
-    const attachment = withPersistedCodexToolConfirmation(
+    const attachment = await withPersistedCodexToolConfirmation(
       reference,
       context.toolHost?.providerAttachment
         ?? await collaborationThreadOptionsForSession(reference.sessionId)
@@ -203,7 +203,7 @@ export function createCodexSessionCommands({
     if (!previous) throw new Error("Session not found.");
     await codexRuntime.setThreadName(reference.providerSessionId, title);
     const session = { ...previous, title, updatedAt: new Date().toISOString() };
-    upsertManagedCodexSession(session);
+    await upsertManagedCodexSession(session);
     return session;
   }
 

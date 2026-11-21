@@ -20,9 +20,9 @@ export function reconcileStartupExecution(store, coordinationTurns) {
         WHERE kind='user' AND status='queued' AND started_at IS NULL AND target_turn_id IS NULL
           AND COALESCE(json_extract(execution_evidence_json,'$.restartRecovery.state'),'') <> 'outcome_unknown'
           AND COALESCE(json_extract(source_json,'$.mailboxDispatchAttempted'),0)=0
+          AND COALESCE(json_extract(source_json,'$.runtimeDispatchAttempted'),0)=0
           AND (json_extract(source_json,'$.type') IN ('local','desktop','macos','remote','remote-client','imgateway','feishu')
-            OR json_extract(source_json,'$.type') IS NULL AND json_extract(source_json,'$.coordinationContinuation') IS NULL AND json_extract(source_json,'$.mailboxMessageId') IS NULL
-            OR EXISTS (SELECT 1 FROM message_deliveries d WHERE d.session_id=agent_operations.session_id AND d.message_id=agent_operations.task_id))
+            OR json_extract(source_json,'$.type') IS NULL AND json_extract(source_json,'$.coordinationContinuation') IS NULL AND json_extract(source_json,'$.mailboxMessageId') IS NULL)
           AND task_id > ? ORDER BY task_id LIMIT 512`, [cursor]);
       if (!page.length) break;
       for (const row of page) { queued.set(row.task_id, row.session_id); cursor = row.task_id; }
@@ -30,6 +30,7 @@ export function reconcileStartupExecution(store, coordinationTurns) {
     for (const [operationId] of queued) {
       const operation = store.getAgentTask(operationId);
       if (!operation || operation.status !== "queued" || operation.startedAt || operation.targetTurnId
+          || operation.source?.runtimeDispatchAttempted || operation.source?.mailboxDispatchAttempted
           || operation.executionEvidence?.restartRecovery?.state === "outcome_unknown") queued.delete(operationId);
     }
     return result;
@@ -83,8 +84,8 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
           || delivery.provider_turn_id || delivery.provider_acknowledged_at
           || ["dispatching", "accepted", "processing", "delivery_unknown"].includes(delivery.status));
         const markedUnknown = evidence.restartRecovery?.state === "outcome_unknown";
-        const externallyAttempted = Boolean(turnId || source.mailboxDispatchAttempted || deliveryAttempted || markedUnknown);
-        const ordinaryMessage = delivery || isDirectUserMessageSource(source.type)
+        const externallyAttempted = Boolean(turnId || source.runtimeDispatchAttempted || source.mailboxDispatchAttempted || deliveryAttempted || markedUnknown);
+        const ordinaryMessage = isDirectUserMessageSource(source.type)
           || source.type == null && !source.coordinationContinuation && !source.mailboxMessageId;
         const provenUnsent = operation.kind === "user" && ordinaryMessage && !externallyAttempted
           && (delivery?.status === "queued" || operation.status === "queued" && !operation.started_at);

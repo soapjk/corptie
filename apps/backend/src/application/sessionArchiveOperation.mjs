@@ -14,7 +14,7 @@ export async function archiveStoredSession(rawId, archived, {
       void sessionRuntimeReleaseService.request(rawId, "manual-archive");
     } else {
       sessionRuntimeReleaseService.cancelPending(rawId);
-      legacyArchive.upsert(session);
+      await legacyArchive.upsert(session);
       await sessionRuntimeReleaseService.restore(rawId);
     }
     return session;

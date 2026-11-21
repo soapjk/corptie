@@ -1,15 +1,12 @@
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { contractError } from "./receiptContracts.mjs";
 
 const require = createRequire(import.meta.url);
-const nativePath = join(dirname(fileURLToPath(import.meta.url)), "../../native/corptie_native.node");
 
 export function loadNativeSafeDeletion() {
   let native;
   try {
-    native = require(nativePath);
+    native = require("../../native/corptie_native.node");
   } catch (cause) {
     const error = contractError("RUN_NATIVE_SAFETY_UNAVAILABLE", "The native openat/O_NOFOLLOW safety module is unavailable.");
     error.cause = cause;

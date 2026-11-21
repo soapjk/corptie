@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
@@ -28,7 +29,7 @@ async function fixture(t,{owner=true}={}) {
   }
   const artifactService=new ArtifactService({store,contentRoot:join(directory,"artifacts")});
   await artifactService.initialize();
-  const manager=new GitWorkspaceManager({store,ensureCommitGate:(path,args)=>assertManagedArtifactGitOperation(path,args,{verifyPromotion:fixed=>artifactService.verifyRepositoryPromotion(fixed)})}),service=new MarkdownCommitPolicyService({store,gitWorkspaces:manager,artifactService});
+  const manager=new GitWorkspaceManager({store:workWorkspaceTestStore(store),ensureCommitGate:(path,args)=>assertManagedArtifactGitOperation(path,args,{verifyPromotion:fixed=>artifactService.verifyRepositoryPromotion(fixed)})}),service=new MarkdownCommitPolicyService({store:workWorkspaceTestStore(store),gitWorkspaces:manager,artifactService});
   const context={project:{id:repository.id,mainPath:root},workspace};
   const prepare=()=>service.inspectCommitPolicy(context);
   const commit=(reviewId,decisions,extra={})=>service.commit(context,{reviewId,commitMessage:"User supplied message",decisions,...extra},async()=>null);

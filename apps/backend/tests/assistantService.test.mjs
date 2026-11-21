@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from './helpers/workWorkspaceTestStore.mjs';
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,7 +21,7 @@ async function createStore() {
 test("assistant.chat 建目标要求先选择 Contributor Agent", async () => {
   const { store, directory } = await createStore();
   try {
-    const workService = new WorkApplicationService({ store });
+    const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
     const assistant = new AssistantService({ store, workService });
 
     const result = await assistant.chat("建目标 重构 Corptie");
@@ -39,7 +40,7 @@ test("assistant.chat 建目标要求先选择 Contributor Agent", async () => {
 test("assistant.chat 建工作项在没有 Work 时要求先创建带 Contributor 的 Work", async () => {
   const { store, directory } = await createStore();
   try {
-    const workService = new WorkApplicationService({ store });
+    const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
     const assistant = new AssistantService({ store, workService });
 
     const result = await assistant.chat("建工作项 拆巨文件");
@@ -56,7 +57,7 @@ test("assistant.chat 建工作项在没有 Work 时要求先创建带 Contributo
 test("assistant.chat 查记忆 + 兜底回复", async () => {
   const { store, directory } = await createStore();
   try {
-    const workService = new WorkApplicationService({ store });
+    const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
     const assistant = new AssistantService({ store, workService });
 
     const memory = await assistant.chat("查记忆");
@@ -74,7 +75,7 @@ test("assistant.chat 查记忆 + 兜底回复", async () => {
 test("intentResolver 注入：LLM 识别的 Work 创建仍遵守 Contributor 门禁", async () => {
   const { store, directory } = await createStore();
   try {
-    const workService = new WorkApplicationService({ store });
+    const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
     const mockLLM = async () => ({ tool: "work.create", args: { name: "LLM 识别的目标" } });
     const assistant = new AssistantService({ store, workService, intentResolver: mockLLM });
 
@@ -90,7 +91,7 @@ test("intentResolver 注入：LLM 识别的 Work 创建仍遵守 Contributor 门
 test("intentResolver 失败回退规则版仍遵守 Contributor 门禁", async () => {
   const { store, directory } = await createStore();
   try {
-    const workService = new WorkApplicationService({ store });
+    const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
     const failingLLM = async () => {
       throw new Error("boom");
     };
@@ -109,4 +110,14 @@ test("createAssistantIntentResolver：无 openai 配置返回 null", () => {
   assert.equal(createAssistantIntentResolver({ provider: "disabled" }), null);
   assert.equal(createAssistantIntentResolver({ provider: "openai", openaiApiKey: "" }), null);
   assert.equal(createAssistantIntentResolver({ provider: "local-agent" }), null);
+});
+
+test('Task creation guidance awaits existing Works and surfaces database failure',async()=>{
+  const workService={listWorks:async()=>[{id:'work:existing'}]};
+  const assistant=new AssistantService({store:{},workService});
+  const result=await assistant.chat('创建 Task 已有项目');
+  assert.match(result.messages[1].content,/新建 Task/);
+  assert.doesNotMatch(result.messages[1].content,/先新建 Work/);
+  workService.listWorks=async()=>{throw Object.assign(new Error('database unavailable'),{code:'STORE_UNAVAILABLE'});};
+  await assert.rejects(assistant.chat('创建 Task 数据库不可用'),{code:'STORE_UNAVAILABLE'});
 });

@@ -1,3 +1,4 @@
+import {workWorkspaceDataHandlers} from "../src/store/workWorkspaceDataCommands.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { validateEntityName } from "../src/domain/workTaskValidation.mjs";
@@ -17,8 +18,13 @@ function fixture(overrides = {}) {
     getAgent: () => ({ agentId: "agent", name: "Agent" }),
     getWork: () => ({ id: "work" })
   };
+  store.readWorkspaceSnapshotBase=async()=>null;
+  store.readTaskHierarchyDecoration=async()=>({rows:[],parents:[],byTaskId:[],byParentTaskId:[]});
+  store.readRecoverableIntegrationStartup=async(...args)=>store.selectOne(...args);
+  store.readConflictResolutionAgentContext=async items=>workWorkspaceDataHandlers.readConflictResolutionAgentContext(store,items);
+  store.touchIntegrationSessionDependencies=async()=>({count:0});
   const dependencies = {
-    store,
+    store, settings:()=>store.settings?.()??{},
     projectApplicationService: { requireProject: async () => ({ id: "project", mainPath: "/main" }) },
     gitWorkspaces: {
       projectStatusForPath: (...args) => calls.push(["inspect", ...args]),

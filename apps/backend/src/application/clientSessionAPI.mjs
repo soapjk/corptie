@@ -169,7 +169,7 @@ function publicClientMessage(item) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, workDiscussion = null, markRead = null, readiness = null, usage = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToCollaborationConfirmation = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
+  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, workDiscussion = null, markRead = null, readiness = null, usage = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToCollaborationConfirmation = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
     this.providerSettings = providerSettings;
     this.preparations = preparations;
     this.chatCreation = chatCreation;
@@ -178,7 +178,7 @@ export class ClientSessionAPI {
     this.admitReliableMessage = admitReliableMessage;
     this.reliableMessagesInFlight = new Map();
     if (!messageStore) throw new TypeError("ClientSessionAPI requires an asynchronous message Store.");
-    this.messageStore = messageStore;
+    this.messageStore = messageStore ?? store;
     this._schemaReady = null;
     this.schemaReady.catch(() => {});
     this.imageUploads = imageUploads ?? new ClientImageUploads(messageStore);
@@ -186,7 +186,7 @@ export class ClientSessionAPI {
     this.userMessageNavigationReader = userMessageNavigation;
     this.searchPage = searchPage;
     this.inspector = inspector;
-    Object.assign(this, { store, readWindow, send, stop, actions, resolveSession, composer, images, schedule, conversationCommands });
+    Object.assign(this, { store, readWindow, send, stop, actions, resolveSession, readSession, composer, images, schedule, conversationCommands });
     // Optional host projections: Session readiness (desktop ThreadMetaView light) and usage (context / quota).
     this.readiness = readiness;
     this.usageReader = usage;
@@ -218,15 +218,20 @@ export class ClientSessionAPI {
     return this._schemaReady;
   }
 
-  session(id) {
-    const sessionId = this.resolveSession(id);
-    const session = sessionId ? this.store.getSession(sessionId) : null;
+  async session(id) {
+    if (this.readSession) {
+      const data = await this.readSession(id);
+      if (!data?.session || data.session.archived) throw deviceError("SESSION_NOT_AVAILABLE", 404);
+      return {sessionId: data.sessionId, session: data.session};
+    }
+    const sessionId = await this.resolveSession(id);
+    const session = sessionId ? await this.store.getSession(sessionId) : null;
     if (!session || session.archived === true) throw deviceError("SESSION_NOT_AVAILABLE", 404);
     return { sessionId, session };
   }
 
   async cancelQueuedMessage(identity, id, input) {
-    const { sessionId } = this.session(id);
+    const { sessionId } = await this.session(id);
     if (!this.cancelQueuedMessageHandler) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     if (typeof input?.taskId !== "string" || !input.taskId.trim() || input.taskId.length > 512) {
       throw deviceError("INVALID_TASK_ID", 400);
@@ -241,7 +246,7 @@ export class ClientSessionAPI {
   }
 
   async deleteMessage(identity, id, messageId) {
-    const { sessionId } = this.session(id);
+    const { sessionId } = await this.session(id);
     if (!this.deleteUserMessage) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     return this.deleteUserMessage(sessionId, messageId);
   }
@@ -256,9 +261,9 @@ export class ClientSessionAPI {
     return openClientDiscussion(this, identity, workId, input, revalidateIdentity);
   }
   taskManagement(identity, taskId) { return clientTaskManagement(this, identity, taskId); }
-  taskDeletionNotification(_identity, operationId) {
+  async taskDeletionNotification(_identity, operationId) {
     if (typeof operationId !== "string" || !operationId || operationId.length > 512) throw deviceError("INVALID_OPERATION_ID", 400);
-    const operation = this.store.getTaskDeletionOperation(operationId);
+    const operation = await this.store.getTaskDeletionOperation(operationId);
     if (!operation) throw deviceError("TASK_DELETE_OPERATION_NOT_FOUND", 404);
     return { notification: projectTaskDeletionNotification(operation) };
   }
@@ -290,7 +295,7 @@ export class ClientSessionAPI {
   search(_identity, query) { return this.searchPage ? this.searchPage(query) : unifiedSearch(this.store, query); }
 
   async messages(identity, sessionId, query) {
-    sessionId = this.session(sessionId).sessionId;
+    sessionId = (await this.session(sessionId)).sessionId;
     if ([...query.keys()].some(k => !["limit", "before", "around"].includes(k))
         || query.getAll("limit").length > 1 || query.getAll("before").length > 1 || query.getAll("around").length > 1
         || query.has("around") && query.has("before")) throw deviceError("INVALID_QUERY", 400);
@@ -302,7 +307,7 @@ export class ClientSessionAPI {
   }
 
   async userMessageNavigation(identity, sessionId, query) {
-    const resolved = this.session(sessionId);
+    const resolved = await this.session(sessionId);
     if (!this.userMessageNavigationReader) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     if ([...query.keys()].some(key => !["cursor", "direction"].includes(key))
       || query.getAll("cursor").length > 1 || query.getAll("direction").length > 1) throw deviceError("INVALID_QUERY", 400);
@@ -311,7 +316,7 @@ export class ClientSessionAPI {
   }
 
   async quickMessages(identity, sessionId) {
-    const resolved = this.session(sessionId);
+    const resolved = await this.session(sessionId);
     if (!this.quickMessageReader) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     const result = await this.quickMessageReader(resolved.sessionId);
     if (result.preparationStatus === "building") throw deviceError("QUICK_MESSAGE_STATISTICS_PREPARING", 503);
@@ -356,14 +361,14 @@ export class ClientSessionAPI {
   }
 
   async realtimeTimeline(identity, id, after = null, { includeDetail = true, coalesce = false } = {}) {
-    const { sessionId } = this.session(id);
+    const { sessionId } = await this.session(id);
     // Resident timelines carry durable usage even when they are not selected.
     // Never call a Provider for every streamed message or background bootstrap.
     let usage = null;
     try { usage = await this.usage(identity, sessionId, { cached: true }); } catch {}
     const localRevision = Number(after);
     if (Number.isSafeInteger(localRevision) && localRevision > 0) {
-      const envelope = this.store.sessionTimelineChangesAfter(sessionId, localRevision, 200);
+      const envelope = await this.store.sessionTimelineChangesAfter(sessionId, localRevision, 200);
       if (!envelope.snapshotRequired) {
         const lastChanges = new Map(envelope.changes.map((change, index) => [change.itemId, index]));
         return {
@@ -383,14 +388,14 @@ export class ClientSessionAPI {
     // weights. A 50-row raw window can collapse to only one or two cards when
     // a turn contains many reasoning/tool events.
     const messages = await this.messageWindow(sessionId, { limit: 200 });
-    const capabilities = this.capabilities(identity, sessionId);
+    const capabilities = await this.capabilities(identity, sessionId);
     let composer = null;
     if (includeDetail) {
       try { usage = await this.usage(identity, sessionId); } catch {}
       try { composer = await this.configuration(identity, sessionId); } catch {}
     }
     return { schemaVersion: 2, kind: "snapshot", sessionId,
-      revision: messages.revision ?? this.store.sessionTimelineRevision(sessionId),
+      revision: messages.revision ?? await this.store.sessionTimelineRevision(sessionId),
       messages, capabilities, usage, composer };
   }
 
@@ -401,8 +406,8 @@ export class ClientSessionAPI {
       || typeof input.optionId !== "string" || !input.optionId || input.optionId.length > 200) {
       throw deviceError("INVALID_APPROVAL", 400);
     }
-    const { sessionId } = this.session(id);
-    const item = this.store.getSessionItem(sessionId, input.itemId);
+    const { sessionId } = await this.session(id);
+    const item = await this.store.getSessionItem(sessionId, input.itemId);
     if (!item || !["choice", "approval"].includes(item.type)) {
       throw deviceError("APPROVAL_NOT_PENDING", 409);
     }
@@ -427,22 +432,24 @@ export class ClientSessionAPI {
     this.approvalsInFlight.add(key);
     const metadata = approvalMetadata(item);
     const submissionMetadata = JSON.stringify({ ...metadata, approvalSubmission: { optionId: option.id } });
-    this.store.upsertTimelineItemProjection(sessionId, {
-      ...item, status: "dispatching", rawMetadataJSON: submissionMetadata
-    });
+    let dispatching;
     try {
+      dispatching = await this.messageStore.transitionClientInteraction(sessionId, item, {
+        ...item, status: "dispatching", rawMetadataJSON: submissionMetadata
+      });
+      if (!dispatching) throw deviceError("APPROVAL_NOT_PENDING", 409);
       await this.respondToApproval(sessionId, {
         itemId: item.id, choiceId: item.id, optionId: option.id,
         approved: option.role === "approve" || option.role === "approve_always"
       }, { type: "remote-client", deviceId: identity.deviceId });
-      const current = this.store.getSessionItem(sessionId, item.id);
+      const current = dispatching && await this.store.getSessionItem(sessionId, item.id);
       if (current?.status === "dispatching") {
-        this.store.upsertTimelineItemProjection(sessionId, { ...current, status: "submitted" });
+        await this.messageStore.transitionClientInteraction(sessionId, current, { ...current, status: "submitted" });
       }
     } catch (error) {
-      const current = this.store.getSessionItem(sessionId, item.id);
+      const current = dispatching && await this.store.getSessionItem(sessionId, item.id);
       if (current?.status === "dispatching") {
-        this.store.upsertTimelineItemProjection(sessionId, { ...current, status: "unknown" });
+        await this.messageStore.transitionClientInteraction(sessionId, current, { ...current, status: "unknown" });
       }
       throw error;
     } finally { this.approvalsInFlight.delete(key); }
@@ -455,8 +462,8 @@ export class ClientSessionAPI {
       || typeof input.itemId !== "string" || !input.itemId || input.itemId.length > 300) {
       throw deviceError("INVALID_USER_INPUT", 400);
     }
-    const { sessionId } = this.session(id);
-    const item = this.store.getSessionItem(sessionId, input.itemId);
+    const { sessionId } = await this.session(id);
+    const item = await this.store.getSessionItem(sessionId, input.itemId);
     if (!item || item.type !== "userInput") throw deviceError("USER_INPUT_NOT_PENDING", 409);
     if (item.status === "submitted") {
       return { schemaVersion: 1, sessionId, itemId: item.id, status: "submitted" };
@@ -477,22 +484,24 @@ export class ClientSessionAPI {
     const key = `${sessionId}:${item.id}`;
     if (this.userInputInFlight.has(key)) throw deviceError("USER_INPUT_IN_PROGRESS", 409);
     this.userInputInFlight.add(key);
-    this.store.upsertTimelineItemProjection(sessionId, { ...item, status: "dispatching" });
+    let dispatching;
     try {
+      dispatching = await this.messageStore.transitionClientInteraction(sessionId, item, { ...item, status: "dispatching" });
+      if (!dispatching) throw deviceError("USER_INPUT_NOT_PENDING", 409);
       await this.respondToUserInput(sessionId, {
         itemId: item.id, answers: input.answers, ...(input.action ? { action: input.action } : {})
       }, { type: "remote-client", deviceId: identity.deviceId });
-      const current = this.store.getSessionItem(sessionId, item.id);
+      const current = dispatching && await this.store.getSessionItem(sessionId, item.id);
       if (current?.status === "dispatching") {
-        this.store.upsertTimelineItemProjection(sessionId, {
+        await this.messageStore.transitionClientInteraction(sessionId, current, {
           ...(input.action === "cancel" ? current : withSubmittedUserInputAnswers(current, input.answers)),
           status: input.action === "cancel" ? "cancelled" : "submitted"
         });
       }
     } catch (error) {
-      const current = this.store.getSessionItem(sessionId, item.id);
+      const current = dispatching && await this.store.getSessionItem(sessionId, item.id);
       if (current?.status === "dispatching") {
-        this.store.upsertTimelineItemProjection(sessionId, {
+        await this.messageStore.transitionClientInteraction(sessionId, current, {
           ...current, status: error?.code === "INVALID_USER_INPUT_ANSWER" ? "pending" : error?.code === "USER_INPUT_NOT_PENDING" ? "expired" : "unknown"
         });
       }
@@ -508,8 +517,8 @@ export class ClientSessionAPI {
       || !["confirm", "reject"].includes(input.decision)) {
       throw deviceError("INVALID_COLLABORATION_CONFIRMATION", 400);
     }
-    const { sessionId } = this.session(id);
-    const item = this.store.getSessionItem(sessionId, input.itemId);
+    const { sessionId } = await this.session(id);
+    const item = await this.store.getSessionItem(sessionId, input.itemId);
     if (!item || (item.type !== "collaborationConfirmation"
       && item.presentationRole !== "collaboration_confirmation")) {
       throw deviceError("COLLABORATION_CONFIRMATION_NOT_PENDING", 409);
@@ -546,7 +555,7 @@ export class ClientSessionAPI {
 
   /** Bytes of one managed attachment of this Session. Same ownership check as the desktop image route. */
   async resource(identity, id, query) {
-    const { sessionId } = this.session(id);
+    const { sessionId } = await this.session(id);
     if ([...query.keys()].some(key => !["itemId", "path", "variant"].includes(key))
       || query.getAll("itemId").length !== 1 || query.getAll("path").length !== 1
       || !this.images?.readResource) throw deviceError("RESOURCE_NOT_AVAILABLE", 404);
@@ -556,7 +565,7 @@ export class ClientSessionAPI {
   }
 
   async image(identity, id, query) {
-    const { sessionId } = this.session(id);
+    const { sessionId } = await this.session(id);
     if ([...query.keys()].some(k => !["path", "variant"].includes(k)) || query.getAll("path").length !== 1) throw deviceError("INVALID_QUERY", 400);
     const managedPath = query.get("path");
     if (!managedPath || managedPath.length > 1024 || !this.images?.read) throw deviceError("IMAGE_NOT_AVAILABLE", 404);
@@ -572,14 +581,14 @@ export class ClientSessionAPI {
   }
 
   /** Acknowledge agent messages through an exact cursor the device rendered; never "everything". */
-  readReceipt(identity, id, input) {
-    const { sessionId } = this.session(id);
+  async readReceipt(identity, id, input) {
+    const { sessionId } = await this.session(id);
     const through = input?.throughSequence;
     if (!Number.isSafeInteger(through) || through < 0 || Object.keys(input).some(key => key !== "throughSequence")) {
       throw deviceError("INVALID_READ_SEQUENCE", 400);
     }
     let receipt;
-    try { receipt = this.markRead(sessionId, through); }
+    try { receipt = await this.markRead(sessionId, through); }
     catch (error) {
       if (error?.code === "INVALID_READ_SEQUENCE") throw deviceError("INVALID_READ_SEQUENCE", 409);
       if (error?.code === "SESSION_NOT_FOUND") throw deviceError("SESSION_NOT_AVAILABLE", 404);
@@ -590,11 +599,12 @@ export class ClientSessionAPI {
       lastReadMessageSequence: Number(receipt?.lastReadMessageSequence ?? 0) };
   }
 
-  capabilities(identity, sessionId) {
-    const resolved = this.session(sessionId);
+  async capabilities(identity, sessionId) {
+    const resolved = await this.session(sessionId);
     sessionId = resolved.sessionId;
-    const actions = this.actions(resolved.session);
-    const readiness = this.readiness ? this.readiness(resolved.session) : null;
+    const readiness = this.readiness ? await this.readiness(resolved.session) : null;
+    const actions = readiness?.actions ?? await this.actions(resolved.session);
+    const sendImages = Boolean(await this.images?.available(resolved.session));
     const notReadyReason = readiness?.notReadyReason && typeof readiness.notReadyReason === "object"
       ? { code: String(readiness.notReadyReason.code ?? "SESSION_NOT_READY"),
         message: String(readiness.notReadyReason.message ?? ""),
@@ -611,8 +621,8 @@ export class ClientSessionAPI {
       composer: Boolean(this.composer),
       cancelQueuedMessage: Boolean(this.cancelQueuedMessageHandler),
       deleteUnreceivedMessage: Boolean(this.deleteUserMessage),
-      sendImages: Boolean(this.images?.available(resolved.session)),
-      imageUploads: this.admitReliableMessage && this.images?.available(resolved.session) ? imageUploadPolicy : null,
+      sendImages: sendImages,
+      imageUploads: this.admitReliableMessage && sendImages ? imageUploadPolicy : null,
       sendMentions: true,
       reliableMessages: this.admitReliableMessage ? { version: 1, maximumAgeSeconds: 604800, messageIdentityVersion: 2 } : null,
       scheduleMessage: Boolean(this.schedule),
@@ -658,20 +668,20 @@ export class ClientSessionAPI {
 
   /** Context window and account quota of a Session: the desktop ChatUsageBar data, read-only. */
   async usage(identity, id, { cached = false, freshAccount = false } = {}) {
-    const { sessionId, session } = this.session(id);
+    const { sessionId, session } = await this.session(id);
     if (!cached && !this.usageReader) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-    const logical = this.store.getLogicalSessionByLegacySessionId?.(sessionId);
+    const logical = await this.store.getLogicalSessionByLegacySessionId?.(sessionId);
     const binding = logical?.activeBinding ?? null;
     const providerId = binding?.providerId ?? session.external?.provider ?? "unknown";
     const modelId = session.external?.currentModel ?? null;
-    const storedContext = this.store.getSessionContextUsage?.(sessionId);
+    const storedContext = await this.store.getSessionContextUsage?.(sessionId);
     const cachedSnapshot = {
       route: { providerId, model: modelId, bindingId: binding?.bindingId ?? null,
         routingVersion: binding?.routingVersion ?? logical?.routingVersion ?? null },
       context: storedContext?.providerId === providerId
         && (!storedContext.bindingId || !binding?.bindingId || storedContext.bindingId === binding.bindingId)
         ? storedContext.context : null,
-      account: this.store.getProviderModelUsage?.(providerId, modelId)?.account ?? null
+      account: (await this.store.getProviderModelUsage?.(providerId, modelId))?.account ?? null
     };
     const snapshot = cached ? cachedSnapshot
       : await this.usageReader(sessionId, { requireFreshAccount: freshAccount });
@@ -713,7 +723,7 @@ export class ClientSessionAPI {
   }
 
   async configuration(identity, id, input = null) {
-    const { sessionId, session } = this.session(id);
+    const { sessionId, session } = await this.session(id);
     if (!this.composer) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     if (input !== null) {
       if (!input || Array.isArray(input) || typeof input !== "object"
@@ -721,12 +731,12 @@ export class ClientSessionAPI {
       const key = Object.keys(input)[0];
       if (!["model", "reasoningLevel"].includes(key) || typeof input[key] !== "string"
           || !input[key].trim() || input[key].length > 256) throw deviceError("INVALID_CONFIGURATION", 400);
-      const action = this.actions(session)[key === "model" ? "switchModel" : "switchReasoning"];
+      const action = (await this.actions(session))[key === "model" ? "switchModel" : "switchReasoning"];
       if (action?.available !== true) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
       await this.composer.update(sessionId, key, input[key]);
     }
     const catalog = await this.composer.read(sessionId);
-    const actions = this.actions(this.session(sessionId).session);
+    const actions = await this.actions((await this.session(sessionId)).session);
     return { schemaVersion: 1, sessionId, currentModel: catalog.currentModel ?? null,
       currentReasoningLevel: catalog.currentReasoningLevel ?? null,
       models: (catalog.models ?? []).map(model => ({ id: model.id, name: model.name,
@@ -740,20 +750,20 @@ export class ClientSessionAPI {
     const principalKey = clientCommandPrincipalKey(identity);
     const reliable = identity.kind === "local_user" ? null : await reliableReceipt(this.messageStore, identity, requestId);
     if (reliable) return reliable;
-    const row = this.store.selectOne("SELECT * FROM client_command_receipts WHERE device_id = ? AND request_id = ?", [principalKey, requestId]);
+    const row = await this.messageStore.readClientCommandReceipt(principalKey, requestId);
     if (!row) throw deviceError("COMMAND_NOT_FOUND", 404);
     const key = `${principalKey}:${requestId}`;
     if (row.kind === "send" && ["dispatching", "unknown"].includes(row.status) && !this.inFlight.has(key)) {
       const deliveryId = `delivery:client:${createHash("sha256").update(key).digest("hex")}`;
-      if (this.store.getMessageDelivery?.(deliveryId)) {
-        this.update(identity.deviceId, requestId, "accepted", null);
+      if (await this.messageStore.getMessageDelivery(deliveryId)) {
+        await this.update(principalKey, requestId, "accepted", null);
         return this.receipt(identity, requestId);
       }
     }
     return { schemaVersion: 1, requestId: row.request_id, sessionId: row.session_id, kind: row.kind,
       status: row.status === "dispatching" && !this.inFlight.has(key) ? "unknown" : row.status,
       errorCode: row.error_code, updatedAt: row.updated_at,
-      ...(row.kind === "send" && row.status === "accepted" && this.store.getMessageDelivery?.(`delivery:client:${createHash("sha256").update(key).digest("hex")}`)
+      ...(row.kind === "send" && row.status === "accepted" && await this.messageStore.getMessageDelivery(`delivery:client:${createHash("sha256").update(key).digest("hex")}`)
         ? { messageId: `client:${createHash("sha256").update(key).digest("hex")}` } : {}),
       ...(row.result_json ? { [row.kind === "create_task" ? "taskResult" : row.kind === "open_work_discussion" ? "discussionResult"
         : row.kind.startsWith("inspector:") ? "inspectorResult"
@@ -761,7 +771,7 @@ export class ClientSessionAPI {
   }
 
   async commandCatalog(identity, id) {
-    const { sessionId } = this.session(id);
+    const { sessionId } = await this.session(id);
     if (!this.conversationCommands) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     const commands = await this.conversationCommands.list(sessionId);
     return { schemaVersion: 1, sessionId, commands: commands.map(({ requiredPermissions: _, ...command }) => ({
@@ -780,12 +790,12 @@ export class ClientSessionAPI {
     validateSessionCommand(command);
     // Fingerprint the submitted target, not a binding that a command may replace.
     const fingerprint = createHash("sha256").update(JSON.stringify([id, "conversation_command", command.name, command.arguments])).digest("hex");
-    const existing = this.store.selectOne("SELECT payload_hash FROM client_command_receipts WHERE device_id = ? AND request_id = ?", [identity.deviceId, input.requestId]);
+    const existing = await this.messageStore.readClientCommandReceipt(identity.deviceId, input.requestId);
     if (existing) {
       if (existing.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
       return this.receipt(identity, input.requestId);
     }
-    const { sessionId } = this.session(id);
+    const { sessionId } = await this.session(id);
     if (sessionCommandNeedsConfirmation(command) && input.confirmed !== true) throw deviceError("COMMAND_CONFIRMATION_REQUIRED", 409);
     if (!this.conversationCommands) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     await this.conversationCommands.validate(sessionId, command);
@@ -794,19 +804,10 @@ export class ClientSessionAPI {
       if (current.deviceId !== identity.deviceId) throw deviceError("INVALID_CREDENTIAL", 401);
       identity = current;
     }
-    // Validation may await a capability read. Claim synchronously afterwards;
-    // a concurrent copy may have created the receipt while it was suspended.
-    const raced = this.store.selectOne("SELECT payload_hash FROM client_command_receipts WHERE device_id = ? AND request_id = ?", [identity.deviceId, input.requestId]);
-    if (raced) {
-      if (raced.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
-      return this.receipt(identity, input.requestId);
-    }
-    if (this.store.selectOne("SELECT COUNT(*) AS count FROM client_command_receipts").count >= 10000) throw deviceError("COMMAND_JOURNAL_FULL", 503);
-    const now = new Date().toISOString(), key = `${identity.deviceId}:${input.requestId}`;
-    this.store.db.run(`INSERT INTO client_command_receipts
-      (device_id, request_id, session_id, kind, payload_hash, status, error_code, created_at, updated_at)
-      VALUES (?, ?, ?, 'conversation_command', ?, 'dispatching', NULL, ?, ?)`,
-      [identity.deviceId, input.requestId, sessionId, fingerprint, now, now]);
+    const key = `${identity.deviceId}:${input.requestId}`;
+    const claim = await this.messageStore.claimClientCommandReceipt({ principal: identity.deviceId, requestId: input.requestId,
+      sessionId, kind: "conversation_command", fingerprint });
+    if (!claim.inserted) return this.receipt(identity, input.requestId);
     this.inFlight.add(key);
     try {
       const result = await this.conversationCommands.execute(sessionId, command,
@@ -814,13 +815,13 @@ export class ClientSessionAPI {
           messageId: `client:${createHash("sha256").update(key).digest("hex")}` });
       // Explicit public projection, never expose raw Provider payloads.
       const text = typeof result?.text === "string" ? result.text : "命令已执行。";
-      this.update(identity.deviceId, input.requestId, "completed", null,
+      await this.update(identity.deviceId, input.requestId, "completed", null,
         { text: text.slice(0, 64000), truncated: text.length > 64000,
           ...(result?.conversationCleared === true ? { conversationCleared: true } : {}),
           ...(typeof result?.messageId === "string" ? { messageId: result.messageId } : {}) });
     } catch (error) {
       const rejected = error.commandStage === "validation";
-      this.update(identity.deviceId, input.requestId, rejected ? "rejected" : "unknown",
+      await this.update(identity.deviceId, input.requestId, rejected ? "rejected" : "unknown",
         rejected ? error.code ?? "INVALID_COMMAND_ARGUMENTS" : "COMMAND_OUTCOME_UNCERTAIN");
     } finally { this.inFlight.delete(key); }
     return this.receipt(identity, input.requestId);
@@ -838,7 +839,7 @@ export class ClientSessionAPI {
         || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")) throw deviceError("INVALID_COMMAND", 400);
     if (kind === "send" && (typeof input.text !== "string" || (!input.text.trim() && !input.images?.length) || input.text.length > 16000
       || parseSlashCommand(input.text))) throw deviceError("INVALID_MESSAGE", 400);
-    const resolved = this.session(sessionId);
+    const resolved = await this.session(sessionId);
     sessionId = resolved.sessionId;
     const images = input.images ?? [], mentions = input.mentions ?? [];
     if (!Array.isArray(images) || images.length > 8 || images.some(image => !image || typeof image !== "object"
@@ -849,7 +850,7 @@ export class ClientSessionAPI {
       || !image.dataBase64.length)
       || images.reduce((sum, image) => sum + image.dataBase64.length / 4 * 3
         - (image.dataBase64.endsWith("==") ? 2 : image.dataBase64.endsWith("=") ? 1 : 0), 0) > 20 * 1024 * 1024) throw deviceError("INVALID_IMAGES", 400);
-    if (images.length && !this.images?.available(resolved.session)) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+    if (images.length && !(await this.images?.available(resolved.session))) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     if (!Array.isArray(mentions) || mentions.length > 8 || mentions.some(mention => !mention
       || Object.keys(mention).some(key => !["targetType", "targetId", "displayName"].includes(key))
       || !["work", "session", "skill", "mcp"].includes(mention.targetType) || typeof mention.targetId !== "string"
@@ -871,23 +872,19 @@ export class ClientSessionAPI {
     if (images.length || mentions.length) payload.push(images, mentions);
     if (input.schedule) payload.push(input.schedule);
     const fingerprint = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
-    const existing = this.store.selectOne("SELECT payload_hash FROM client_command_receipts WHERE device_id = ? AND request_id = ?", [identity.deviceId, input.requestId]);
+    const existing = await this.messageStore.readClientCommandReceipt(identity.deviceId, input.requestId);
     if (existing) {
       if (existing.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
       return this.receipt(identity, input.requestId);
     }
     if (input.schedule && Date.parse(input.schedule.runAt) <= Date.now()) throw deviceError("INVALID_SCHEDULE", 400);
-    const actions = this.actions(resolved.session);
+    const actions = await this.actions(resolved.session);
     const action = kind === "send" ? actions.send : actions.interrupt;
     if (action?.available !== true) throw deviceError(action?.reason ?? "CAPABILITY_UNSUPPORTED", 409);
-    // Bound retention without silently evicting deduplication keys.
-    const count = this.store.selectOne("SELECT COUNT(*) AS count FROM client_command_receipts").count;
-    if (count >= 10000) throw deviceError("COMMAND_JOURNAL_FULL", 503);
-    const now = new Date().toISOString(), key = `${identity.deviceId}:${input.requestId}`;
-    this.store.db.run(`INSERT INTO client_command_receipts
-      (device_id, request_id, session_id, kind, payload_hash, status, error_code, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'dispatching', NULL, ?, ?)`,
-      [identity.deviceId, input.requestId, sessionId, kind, fingerprint, now, now]);
+    const key = `${identity.deviceId}:${input.requestId}`;
+    const claim = await this.messageStore.claimClientCommandReceipt({ principal: identity.deviceId, requestId: input.requestId,
+      sessionId, kind, fingerprint });
+    if (!claim.inserted) return this.receipt(identity, input.requestId);
     this.inFlight.add(key);
     const commandSource = { type: "remote-client", deviceId: identity.deviceId,
       messageId: `client:${createHash("sha256").update(key).digest("hex")}` };
@@ -900,17 +897,17 @@ export class ClientSessionAPI {
           ...(mentions.length ? { mentions } : {}) }, commandSource);
       }
       else await this.stop(sessionId, commandSource);
-      this.update(identity.deviceId, input.requestId, kind === "send" ? "accepted" : "stop_requested", null);
+      await this.update(identity.deviceId, input.requestId, kind === "send" ? "accepted" : "stop_requested", null);
     } catch {
       // Failure can occur after side effects. Never auto-replay an uncertain command.
-      this.update(identity.deviceId, input.requestId, "unknown", "COMMAND_OUTCOME_UNCERTAIN");
+      await this.update(identity.deviceId, input.requestId, "unknown", "COMMAND_OUTCOME_UNCERTAIN");
     } finally { this.inFlight.delete(key); }
     return this.receipt(identity, input.requestId);
   }
 
-  update(deviceId, requestId, status, errorCode, result = null) {
-    this.store.db.run("UPDATE client_command_receipts SET status = ?, error_code = ?, updated_at = ?, result_json = ? WHERE device_id = ? AND request_id = ?",
-      [status, errorCode, new Date().toISOString(), result ? JSON.stringify(result) : null, deviceId, requestId]);
+  async update(deviceId, requestId, status, errorCode, result = null) {
+    const {changed} = await this.messageStore.settleClientCommandReceipt(deviceId, requestId, status, errorCode, result);
+    if (!changed) return;
     if (this.onReceiptChanged) void this.receipt({ deviceId }, requestId).then(receipt => this.onReceiptChanged?.(deviceId, receipt)).catch(() => {});
   }
 }

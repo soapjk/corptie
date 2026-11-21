@@ -2,7 +2,7 @@ import { handleEntityHttpRequest } from "./entityHttpApi.mjs";
 
 // Domain route composition; global request guards and ordering stay in rootRouter.
 export function createEntityHttpRoutes({
-  workService, hubService, collaborationRouter, memoryExtractor, memoryRecallService,
+  readSettings, workService, hubService, collaborationRouter, memoryExtractor, memoryRecallService,
   memoryLifecycleService, assistantService, workSessionStartApplicationService,
   agentProviderRegistry, launchAgentSession, workDiscussionService, ensureWorkChatSession, workInitializationService,
   requestedProviderId, createSessionThroughApplication, backgroundAgentService,
@@ -15,7 +15,7 @@ export function createEntityHttpRoutes({
     request,
     response,
     url,
-    workService,
+    workService, readSettings,
     createWork: (input, options) => workInitializationService.createForClient(input, options),
     workLocalState: (workId, options) => workInitializationService.localState(workId, options),
     hubService,

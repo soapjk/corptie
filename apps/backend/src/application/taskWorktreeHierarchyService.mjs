@@ -1,3 +1,4 @@
+import {asyncMap} from "../utils/asyncCollections.mjs";
 import { integrationBlocksWorkspaceCapture } from "../domain/worktreeCreationScope.mjs";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -18,13 +19,9 @@ export class TaskWorktreeHierarchyService {
   constructor({ store, execGit = runGit }) { this.store = store; this.git = execGit; }
   async scalar(path, args) { return gitScalarOutput(await this.git(path, args)); }
 
-  deliveryChildren(taskId) {
-    return (this.store.readTaskDeliveryParticipation({parentTaskIds:[taskId]}).byParentTaskId.get(taskId) ?? [])
-      .filter(child=>child.participates);
-  }
-
+  async deliveryChildren(taskId) { return (await this.store.readTaskDeliveryChildren(taskId)); }
   async inspectChildDeliveryChanges(childTaskId, observation=null) {
-    const item = observation?.item ?? this.resolveTaskDelivery(childTaskId, { allowAdoption: false });
+    const item = observation?.item ?? (await this.resolveTaskDelivery(childTaskId, { allowAdoption: false }));
     if(!observation) await this.assertClean(item.inventory);
     const path = item.inventory.canonicalPath || item.inventory.path;
     const currentHeadOid = observation?.headOid ?? await this.scalar(path, ["rev-parse", "HEAD"]);
@@ -45,11 +42,11 @@ export class TaskWorktreeHierarchyService {
   }
 
   async inspectIntegrationRequirement(rootTaskId) {
-    const root = this.resolveTaskDelivery(rootTaskId, { allowAdoption: false });
+    const root = (await this.resolveTaskDelivery(rootTaskId, { allowAdoption: false }));
     await this.assertClean(root.inventory);
     const parentHeadOid = await this.scalar(root.inventory.canonicalPath || root.inventory.path, ["rev-parse", "HEAD"]);
     const children = [];
-    for (const child of this.deliveryChildren(rootTaskId)) children.push(await this.inspectChildDeliveryChanges(child.id));
+    for (const child of (await this.deliveryChildren(rootTaskId))) children.push(await this.inspectChildDeliveryChanges(child.id));
     return { requirement: children.some(child => !["no_changes", "history_only"].includes(child.changeState)) ? "required" : "none",
       parentHeadOid, hierarchyRevision: root.task.hierarchy_revision, bindingRevision: root.binding.binding_revision, children };
   }
@@ -75,14 +72,14 @@ export class TaskWorktreeHierarchyService {
   async resolveOperationScope(repositoryId, input, inspection) {
     const scope=input.taskScope;
     const ids=[...input.sourceWorktreeIds,input.targetWorktreeId];
-    if(!scope) { this.store.assertStandaloneWorktreeMutation?.({worktreeIds:ids}); return null; }
+    if(!scope) { (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:ids})); return null; }
     const allowed=["version","rootTaskId","action","expectedHierarchyRevision","expectedBindingRevision","acceptanceReceiptId"];
     if(Object.keys(scope).some(k=>!allowed.includes(k)) || scope.version!==1
       || !["merge_children","sync_children","sync_main","promote_parent"].includes(scope.action)
       || input.sourceWorktreeIds.length>100 || new Set(input.sourceWorktreeIds).size!==input.sourceWorktreeIds.length
       || input.sourceWorktreeIds.includes(input.targetWorktreeId)) throw error("TASK_HIERARCHY_CHANGED");
-    const root=this.resolveTaskDelivery(scope.rootTaskId);
-    const participatingChildren=this.deliveryChildren(root.task.id);
+    const root=(await this.resolveTaskDelivery(scope.rootTaskId));
+    const participatingChildren=(await this.deliveryChildren(root.task.id));
     if(participatingChildren.some(child=>child.work_id!==root.task.work_id)) throw error("TASK_PARENT_INVALID");
     if(scope.action!=="promote_parent" && (root.task.archived || root.task.lifecycle_state==="done" || root.task.deletion_status)) throw error("TASK_PARENT_UNAVAILABLE");
     if(root.binding.repository_id!==repositoryId) throw error("TASK_PARENT_INVALID");
@@ -102,46 +99,29 @@ export class TaskWorktreeHierarchyService {
     if(!["auto","merge","rebase"].includes(syncStrategy)) throw error("INVALID_SYNC_STRATEGY");
     if(isSync && syncStrategy==="auto") {
       // Never automatically rewrite a tracked/published branch.
-      const published=await Promise.all(input.sourceWorktreeIds.map(async id=>{
+      const published=await Promise.all((await asyncMap(input.sourceWorktreeIds,async id=>{
         const tree=inspection.worktrees.find(w=>w.worktreeId===id);
         if(!tree?.branchName) throw error("WORKTREE_STATE_CHANGED");
         return Boolean(await this.scalar(tree.path,["for-each-ref","--format=%(upstream)",`refs/heads/${tree.branchName}`]));
-      }));
+      })));
       syncStrategy=published.some(Boolean) ? "merge" : "rebase";
     }
     const reservedWorktreeIds=[...new Set(ids)];
-    this.assertIdle(reservedWorktreeIds,true);
+    (await this.assertIdle(reservedWorktreeIds,true));
     return {taskScope:{...scope,expectedHierarchyRevision:root.task.hierarchy_revision,expectedBindingRevision:root.binding.binding_revision},hierarchyDigest:hierarchyDigest([root.task.id,root.task.hierarchy_revision,root.binding,children]),
       baseHeadOid:inspection.worktrees.find(w=>w.worktreeId===targetId)?.headOid,
       syncStrategy:isSync ? syncStrategy : null,mergeStrategy:"merge",
       reservedWorktreeIds,writeWorktreeIds:isSync ? [...input.sourceWorktreeIds] : [targetId]};
   }
 
-  assertIdle(ids,includeQueued=false) {
-    for(const id of ids) for(const logical of this.store.listLogicalSessionsByWorkspaceId?.(id) ?? []) {
-      const session=this.store.getSession(logical.legacySessionId);
-      const blocker=sessionHasActiveRun(session)
-        ? {reason:session.status==="blocked" ? "WAITING_APPROVAL" : "ACTIVE_TURN"}
-        : this.store.getSessionRuntimeBlocker?.(logical.legacySessionId, { includeQueued }) ?? null;
-      if(blocker) {
-        const title=session?.title || logical.title || logical.legacySessionId || id;
-        const reason={ACTIVE_TURN:"is still running",WAITING_APPROVAL:"is waiting for input or approval",
-          UNSETTLED_DELIVERY:`has unfinished message deliveries (${blocker.count ?? "unknown"})`,
-          BACKGROUND_OPERATION:"has unfinished background work"}[blocker.reason];
-        throw Object.assign(error("TASK_HIERARCHY_BUSY", `Session "${title}" ${reason}. Finish that work before retrying integration.`), {
-          busyContext:{worktreeId:id,sessionId:logical.logicalSessionId ?? logical.legacySessionId,sessionTitle:title,...blocker}
-        });
-      }
-    }
-  }
-
+  async assertIdle(ids,includeQueued=false) { return (await this.store.assertTaskWorktreesIdle(ids,includeQueued)); }
   async assertOperationFresh(plan,jobId) {
-    if(!plan.taskScope) { this.store.assertStandaloneWorktreeMutation?.({worktreeIds:plan.items.map(w=>w.worktreeId)});return; }
-    const scope=plan.taskScope,root=this.resolveTaskDelivery(scope.rootTaskId);
-    this.assertIdle(plan.reservedWorktreeIds ?? [],this.store.getWorktreeIntegrationJob?.(jobId)?.status==="awaiting_confirmation");
+    if(!plan.taskScope) { (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:plan.items.map(w=>w.worktreeId)}));return; }
+    const scope=plan.taskScope,root=(await this.resolveTaskDelivery(scope.rootTaskId));
+    (await this.assertIdle(plan.reservedWorktreeIds ?? [],(await this.store.getWorktreeIntegrationJob?.(jobId))?.status==="awaiting_confirmation"));
     if(root.task.archived || root.task.deletion_status) throw error("TASK_PARENT_UNAVAILABLE");
     if(root.binding.repository_id!==plan.repositoryId) throw error("TASK_PARENT_INVALID");
-    const children=new Set(this.deliveryChildren(root.task.id).map(child=>child.worktree_id));
+    const children=new Set((await this.deliveryChildren(root.task.id)).map(child=>child.worktree_id));
     if(["merge_children","sync_children"].includes(scope.action)
       && plan.sourceWorktreeIds.some(id=>!children.has(id))) throw error("CHILD_TARGET_NOT_PARENT");
     if(["merge_children","sync_children"].includes(scope.action)
@@ -152,18 +132,12 @@ export class TaskWorktreeHierarchyService {
   }
 
   async decorateInspection(inspection) {
-    const rows=this.store.selectAll(`SELECT t.*,d.worktree_id,d.binding_revision FROM task_delivery_worktrees d
-      JOIN tasks t ON t.id=d.task_id WHERE d.repository_id=? AND COALESCE(t.deletion_status,'')<>'deleted'`,[inspection.repositoryId ?? inspection.repository?.id ?? inspection.worktrees[0]?.repositoryId]);
+    const data=await this.store.readTaskHierarchyDecoration(inspection.repositoryId ?? inspection.repository?.id ?? inspection.worktrees[0]?.repositoryId);
+    const rows=data.rows;
     const bindings=new Map(rows.map(t=>[t.id,t])),byTree=new Map(rows.map(t=>[t.worktree_id,t]));
-    const missingParents=[...new Set(rows.map(t=>t.parent_task_id).filter(id=>id && !bindings.has(id)))];
-    for(let offset=0;offset<missingParents.length;offset+=400) {
-      const batch=missingParents.slice(offset,offset+400);
-      for(const parent of this.store.selectAll(`SELECT t.*,d.worktree_id,d.binding_revision FROM tasks t
-        LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id WHERE t.id IN (${batch.map(()=>"?").join(",")})`,batch)) bindings.set(parent.id,parent);
-    }
-    const main=inspection.worktrees.find(w=>w.isMain);
-    const trees=new Map(inspection.worktrees.map(w=>[w.worktreeId,w]));
-    const participation=this.store.readTaskDeliveryParticipation({parentTaskIds:rows.map(task=>task.id)});
+    for(const parent of data.parents)bindings.set(parent.id,parent);
+    const main=inspection.worktrees.find(w=>w.isMain),trees=new Map(inspection.worktrees.map(w=>[w.worktreeId,w]));
+    const participation={byParentTaskId:new Map(data.byParentTaskId),byTaskId:new Map(data.byTaskId)};
     const counts=new Map([...participation.byParentTaskId].flatMap(([id,children])=>{
       const count=children.filter(child=>child.participates).length;
       return count ? [[id,count]] : [];
@@ -224,52 +198,11 @@ export class TaskWorktreeHierarchyService {
     return {...inspection,deliveryNotices,taskHierarchyCapabilities:{version:1,maxDepth:null,createChild:true,worktreeOperations:true,integrationAcceptance:true},worktrees:result};
   }
 
-  resolveTaskDelivery(taskId,{allowAdoption=true}={}) {
-    const task = this.store.getTask(taskId);
-    if (!task) throw error("TASK_PARENT_UNAVAILABLE");
-    let binding = this.store.getTaskDeliveryBinding(taskId);
-    if(task.creation_state!=="ready") throw this.deliveryFailure(task,binding,
-      task.creation_state==="failed" ? "FAILED_TASK_WITH_DELIVERY_EVIDENCE" : "TASK_STARTUP_INCOMPLETE");
-    if (!binding) {
-      if(!allowAdoption) throw this.deliveryFailure(task,binding,"DELIVERY_BINDING_MISSING");
-      // Legacy adoption requires exactly one proven ready allocation. Never
-      // infer ownership from a Session's latest cwd or Git association order.
-      const proofs = this.store.selectAll(`SELECT o.startup_operation_id,o.repository_id,o.worktree_id
-        FROM work_session_startup_operations o JOIN work_session_startup_receipts r
-          ON r.startup_operation_id=o.startup_operation_id
-        WHERE o.task_id=? AND o.state='ready'`, [taskId]);
-      if (proofs.length !== 1) throw this.deliveryFailure(task,binding,"STARTUP_PROOF_MISSING_OR_AMBIGUOUS");
-      const proof = proofs[0];
-      const candidate = { repository_id: proof.repository_id, worktree_id: proof.worktree_id,
-        startup_operation_id: proof.startup_operation_id };
-      this.validateDeliveryProof(task, candidate);
-      binding = this.store.runInTransaction(() => this.store.getTaskDeliveryBinding(taskId)
-        ?? this.store.bindTaskDeliveryWorktree({taskId,
-          repositoryId:proof.repository_id,worktreeId:proof.worktree_id,startupOperationId:proof.startup_operation_id}));
-    }
-    const inventory = this.validateDeliveryProof(task, binding);
-    return { task, binding, inventory };
-  }
-
-  validateDeliveryProof(task, binding) {
-    const taskId = task.id;
-    const inventory = this.store.getGitWorktree(binding.worktree_id);
-    const proof = this.store.selectOne(`SELECT o.task_id,o.repository_id,o.worktree_id FROM work_session_startup_operations o
-      JOIN work_session_startup_receipts r ON r.startup_operation_id=o.startup_operation_id
-      WHERE o.startup_operation_id=? AND o.state='ready'`, [binding.startup_operation_id]);
-    if (!inventory || inventory.availability !== "available" || inventory.isMain || inventory.isDetached
-      || inventory.repositoryId !== binding.repository_id || !proof || proof.task_id !== taskId
-      || proof.worktree_id !== inventory.worktreeId || proof.repository_id !== binding.repository_id
-      || this.store.getTaskWorkspaceContext(task)?.repository?.id !== binding.repository_id) {
-      throw this.deliveryFailure(task,binding,!inventory || inventory.availability!=="available"
-        ? "WORKTREE_UNAVAILABLE" : !proof ? "STARTUP_PROOF_MISSING" : "DELIVERY_PROOF_MISMATCH");
-    }
-    return inventory;
-  }
+  async resolveTaskDelivery(taskId,{allowAdoption=true}={}) { return allowAdoption?(await this.store.resolveTaskDeliveryProof(taskId)):(await this.store.readTaskDeliveryProof(taskId)); }
 
   async validateCreate(taskInput) {
     if (!taskInput?.parentTaskId) return;
-    this.store.assertParentForCreate(taskInput);
+    (await this.store.assertParentForCreate(taskInput));
   }
 
   async assertClean(inventory) {
@@ -279,7 +212,7 @@ export class TaskWorktreeHierarchyService {
 
   async assertSnapshotSource(inventory) {
     const path = inventory.canonicalPath || inventory.path;
-    const repository = this.store.getGitRepository(inventory.repositoryId);
+    const repository = (await this.store.getGitRepository(inventory.repositoryId));
     const common = await this.scalar(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
     if (!repository || await realpath(common) !== await realpath(repository.commonGitDirCanonicalPath)) {
       throw error("TASK_DELIVERY_BINDING_CHANGED");
@@ -287,16 +220,10 @@ export class TaskWorktreeHierarchyService {
   }
 
   async freezeBaseForStartup({ startupOperationId, taskId, repositoryId, startupTiming = null }) {
-    const task = this.store.getTask(taskId);
-    if (!task?.parent_task_id) return null;
-    const operation = this.store.selectOne("SELECT * FROM work_session_startup_operations WHERE startup_operation_id=?", [startupOperationId]);
-    if (!operation || operation.task_id !== taskId || operation.repository_id !== repositoryId) throw error("START_REFERENCE_INVALID");
-    if (operation.worktree_base_context_json) {
-      const frozen = JSON.parse(operation.worktree_base_context_json);
-      this.assertBaseBinding(task, frozen);
-      return frozen;
-    }
-    const { task:parent, binding, inventory } = this.resolveTaskDelivery(task.parent_task_id);
+    const {task,operation,base:existing}=await this.store.readTaskStartupBase(startupOperationId,taskId,repositoryId);
+    if(!task?.parent_task_id)return null;
+    if(existing)return existing;
+    const { task:parent, binding, inventory } = (await this.resolveTaskDelivery(task.parent_task_id));
     if (parent.work_id !== task.work_id || binding.repository_id !== repositoryId) throw error("TASK_PARENT_INVALID");
     if (parent.archived || parent.lifecycle_state === "done" || parent.deletion_status) throw error("TASK_PARENT_UNAVAILABLE");
     const path = inventory.canonicalPath || inventory.path;
@@ -304,32 +231,13 @@ export class TaskWorktreeHierarchyService {
       bindingContext:{parentTaskId:parent.id,parentWorktreeId:binding.worktree_id,parentBindingRevision:binding.binding_revision},
       startupTiming,
       validate:async()=>{
-        const jobs=this.store.selectAll(`SELECT * FROM worktree_integration_jobs WHERE repository_id=?
-          AND status IN ('queued','running','paused','cancellation_requested','replanning')`,[repositoryId]);
-        if(jobs.some(job=>integrationBlocksWorkspaceCapture(job,inventory.worktreeId,this.store.listGitWorktrees(repositoryId)))) throw error("TASK_HIERARCHY_BUSY");
+        await this.store.assertTaskWorkspaceCaptureAllowed(repositoryId,inventory.worktreeId);
         await this.assertSnapshotSource(inventory);
       }});
     const base = {...snapshot,rootTaskId:parent.id,parentTaskId:parent.id,
       parentWorktreeId:binding.worktree_id,parentBindingRevision:binding.binding_revision,
       hierarchyRevision:parent.hierarchy_revision};
-    return this.store.runInTransaction(() => {
-      this.assertBaseBinding(this.store.getTask(taskId), base);
-      this.store.db.run(`UPDATE work_session_startup_operations SET worktree_base_context_json=?
-        WHERE startup_operation_id=? AND worktree_base_context_json IS NULL`, [JSON.stringify(base),startupOperationId]);
-      this.store.scheduleSave();
-      const persisted = JSON.parse(this.store.selectOne("SELECT worktree_base_context_json FROM work_session_startup_operations WHERE startup_operation_id=?", [startupOperationId]).worktree_base_context_json);
-      this.assertBaseBinding(this.store.getTask(taskId), persisted);
-      return persisted;
-    });
+    return (await this.store.freezeTaskStartupBase(startupOperationId,taskId,base));
   }
 
-  assertBaseBinding(task, base) {
-    const parent = this.store.getTask(base.parentTaskId);
-    const binding = this.store.getTaskDeliveryBinding(base.parentTaskId);
-    if (!task || task.parent_task_id !== base.parentTaskId || !parent
-      || parent.work_id !== task.work_id || !binding
-      || binding.repository_id!==this.store.getTaskWorkspaceContext(task)?.repository?.id) throw error("TASK_DELIVERY_BINDING_CHANGED");
-    // Sibling creation and subsequent parent commits intentionally do not
-    // invalidate the already captured commit. Only this relationship/binding does.
-  }
-}
+  async assertBaseBinding(task,base) { return (await this.store.assertTaskStartupBaseBinding(task,base)); }}

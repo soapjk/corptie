@@ -5,18 +5,20 @@ import { ProjectCodeSearchService } from "../project-code/projectCodeSearchServi
 import { ProjectCodeSourceRevisionMonitor } from "../project-code/projectCodeSourceRevisionMonitor.mjs";
 import { ProjectCodeRunIsolationPort } from "../project-code/projectCodeRunIsolationPort.mjs";
 import { RepositorySourceSnapshotBuilder } from "../project-code/projectCodeSnapshot.mjs";
-import { ProjectCodeStartupReceiptRepository } from "../project-code/projectCodeStartupReceiptRepository.mjs";
 import { createProjectToolsetProductionComposition } from "./projectToolsetProductionComposition.mjs";
 import { disabledProjectToolsetInitializer } from "./projectToolsetAuthority.mjs";
 
 export function createProjectCodeProductionComposition({
-  store, runIsolationCoordinator, backgroundAgentService,
+  store, dataRoot, runIsolationCoordinator, backgroundAgentService,
   environmentName, emitEvent
 }) {
-  const projectCodeStartupReceipts = new ProjectCodeStartupReceiptRepository({ store });
+  const projectCodeStartupReceipts = {
+    requireReady: id => store.requireProjectCodeStartupReceipt(id),
+    getByReference: reference => store.readProjectStartupReceiptByReference(reference)
+  };
   const snapshotBuilder = new RepositorySourceSnapshotBuilder();
   const projectCodeIndexStore = new ProjectCodeIndexStore({
-    dataRoot: join(store.dataRoot, "project-code-index")
+    dataRoot: join(dataRoot, "project-code-index")
   });
   const projectCodeFreshnessMonitor = new ProjectCodeSourceRevisionMonitor();
   void projectCodeIndexStore.initialize().catch((error) => {
@@ -44,12 +46,11 @@ export function createProjectCodeProductionComposition({
   let projectToolsetProduction = null;
   const projectCodeApplicationService = new ProjectCodeSearchApplicationService({
     store,
-    startupReceipts: projectCodeStartupReceipts,
     snapshotBuilder,
     searchService,
     freshnessMonitor: projectCodeFreshnessMonitor,
     toolsetReceipts: {
-      require: ({ receiptId }) => projectToolsetProduction?.resolveToolsetReceipt(receiptId) ?? null
+      requireReceipt: ({ receiptId }) => projectToolsetProduction?.resolveToolsetReceipt(receiptId) ?? null
     }
   });
   let projectToolsetInitializer;
@@ -61,7 +62,7 @@ export function createProjectCodeProductionComposition({
       projectCodeApplicationService,
       runIsolationCoordinator,
       backgroundAgentService,
-      dataRoot: store.dataRoot,
+      dataRoot,
       environment: environmentName,
       onEvent: (type, payload) => emitEvent(type, payload)
     });

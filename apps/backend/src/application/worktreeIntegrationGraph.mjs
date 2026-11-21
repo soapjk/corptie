@@ -39,9 +39,9 @@ export class WorktreeIntegrationGraph {
     const included = new Set();
     const groups = new Map();
     const ordinary = [];
-    const ensureGroup = taskId => {
+    const ensureGroup = async taskId => {
       if(groups.has(taskId)) return groups.get(taskId);
-      const root=this.hierarchy.resolveTaskDelivery(taskId,{allowAdoption:false});
+      const root=(await this.hierarchy.resolveTaskDelivery(taskId,{allowAdoption:false}));
       if(root.task.archived || root.task.deletion_status || root.binding.repository_id!==inspection.repositoryId)
         throw fail("TASK_PARENT_INVALID","The Task delivery is unavailable in this repository.");
       const parent=byId.get(root.binding.worktree_id);
@@ -58,34 +58,30 @@ export class WorktreeIntegrationGraph {
       if(!tree || tree.isMain) throw fail("WORKTREE_NOT_FOUND",`Invalid source Worktree: ${id}.`);
       included.add(id);
       if(!tree.hierarchy) {ordinary.push(id);continue;}
-      let delivery=this.hierarchy.resolveTaskDelivery(tree.hierarchy.taskId,{allowAdoption:false});
+      let delivery=(await this.hierarchy.resolveTaskDelivery(tree.hierarchy.taskId,{allowAdoption:false}));
       const seen=new Set();
       while(delivery.task.parent_task_id) {
         if(seen.has(delivery.task.id)) throw fail("TASK_PARENT_INVALID","Cyclic Task hierarchy.");
         seen.add(delivery.task.id);
-        const group=ensureGroup(delivery.task.parent_task_id);
+        const group=await ensureGroup(delivery.task.parent_task_id);
         if(!group.childWorktreeIds.includes(delivery.binding.worktree_id)) {
           group.childWorktreeIds.push(delivery.binding.worktree_id);
           group.bindings.push({taskId:delivery.task.id,worktreeId:delivery.binding.worktree_id,
             bindingRevision:delivery.binding.binding_revision,parentTaskId:delivery.task.parent_task_id});
         }
-        delivery=this.hierarchy.resolveTaskDelivery(delivery.task.parent_task_id,{allowAdoption:false});
+        delivery=(await this.hierarchy.resolveTaskDelivery(delivery.task.parent_task_id,{allowAdoption:false}));
       }
-      ensureGroup(delivery.task.id);
+      await ensureGroup(delivery.task.id);
     }
     const steps = [];
     const add = step => steps.push({ id: `step:${steps.length + 1}`, dependsOn: steps.at(-1)?.id ?? null,
       sourceBranchNames: step.sourceWorktreeIds.map(id => byId.get(id)?.branchName ?? id),
       targetBranchName: byId.get(step.targetWorktreeId)?.branchName ?? step.targetWorktreeId, ...step });
-    const depth=group=>{
-      let n=0,current=this.store.getTask(group.rootTaskId);const seen=new Set();
-      while(current?.parent_task_id && !seen.has(current.id)) {seen.add(current.id);n++;current=this.store.getTask(current.parent_task_id);}
-      return n;
-    };
-    for(const group of [...groups.values()].sort((a,b)=>depth(b)-depth(a) || a.rootTaskId.localeCompare(b.rootTaskId))) {
+    const ordered=await this.store.readTaskIntegrationGroupOrder([...groups.values()]);
+    for(const group of ordered) {
       if(group.childWorktreeIds.length) add({kind:"merge_children",rootTaskId:group.rootTaskId,
         sourceWorktreeIds:group.childWorktreeIds,targetWorktreeId:group.parentWorktreeId});
-      if(!this.store.getTask(group.rootTaskId)?.parent_task_id) {
+      if(!(await this.store.getTask(group.rootTaskId))?.parent_task_id) {
         add({kind:"merge_main_into_parent",rootTaskId:group.rootTaskId,
           sourceWorktreeIds:[main.worktreeId],targetWorktreeId:group.parentWorktreeId});
         add({kind:"promote_parent",rootTaskId:group.rootTaskId,
@@ -99,20 +95,7 @@ export class WorktreeIntegrationGraph {
       groups: [...groups.values()], steps };
   }
 
-  assertFresh(graph) {
-    if (graph.version !== 1) throw fail("TASK_HIERARCHY_CHANGED", "Unsupported integration graph version.");
-    for(const group of graph.groups) {
-      const root=this.store.getTask(group.rootTaskId);
-      if(!root || root.archived || root.deletion_status) throw fail("TASK_PARENT_UNAVAILABLE","The Task was removed or archived.");
-      for(const item of group.bindings) {
-        const binding=this.store.getTaskDeliveryBinding(item.taskId),task=this.store.getTask(item.taskId);
-        if(!binding || !task || binding.worktree_id!==item.worktreeId
-          || (task.parent_task_id ?? null)!==item.parentTaskId || task.work_id!==root.work_id)
-          throw fail("TASK_DELIVERY_BINDING_CHANGED","A delivery target is no longer owned by this Task.");
-      }
-    }
-    return graph;
-  }
+  async assertFresh(graph) {return (await this.store.assertTaskIntegrationGraphFresh(graph));}
 
   async acceptanceStatus(step, jobId) {
     return this.acceptance.readStatus(step.rootTaskId, { ownJobId: jobId });

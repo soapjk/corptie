@@ -111,7 +111,17 @@ export class ChildArtifactCleanup {
 
   async collect(row) {
     const { artifact_id: id, retired_task_id: child } = row, store = this.store;
-    const move = store.runInTransaction(() => {
+    const move = this.collectDecision(row);
+    if (move) {
+      await this.relocate(id, child);
+      // A concurrent unkeep or revoked reference may have arrived during I/O.
+      await this.collect({ ...row, relocated: 1 });
+    }
+  }
+
+  collectDecision(row) {
+    const { artifact_id: id, retired_task_id: child } = row, store = this.store;
+    return store.runInTransaction(() => {
       const artifact = store.getArtifact(id);
       if (!artifact) return false;
       if (store.selectOne("SELECT 1 FROM artifact_content_operations WHERE artifact_id=? AND status IN ('prepared','file_committed') LIMIT 1", [id])) {
@@ -147,10 +157,5 @@ export class ChildArtifactCleanup {
       store.db.run("DELETE FROM artifact_storage_directories WHERE entity_kind='artifact' AND entity_id=?", [id]);
       return false;
     });
-    if (move) {
-      await this.relocate(id, child);
-      // A concurrent unkeep or revoked reference may have arrived during I/O.
-      await this.collect({ ...row, relocated: 1 });
-    }
   }
 }

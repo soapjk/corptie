@@ -11,6 +11,8 @@ function fixture({ known = true, reused = false, foreign = false } = {}) {
     listScheduledSessionTasks: () => [{ taskId: 'automation', status: 'active', resourceVersion: 1,
       processSpec: { pid: 100, expectedStartTime: known ? new Date(start).toISOString() : null } }],
     updateScheduledSessionTask: (...args) => calls.push(args) };
+  store.readTaskDeletionAutomations=async()=>store.listScheduledSessionTasks();
+  store.cancelTaskDeletionWakeups=async()=>{for(const task of store.listScheduledSessionTasks())store.updateScheduledSessionTask(task.taskId,{status:'cancelled'},task.resourceVersion);};
   const service = createTaskDeletionBackgroundWork({ store, processOwner: async () => false, probe: async () => processes, groups: async () => new Map([[100,100],[101,100],[200,200]]),
     supervisor: { identity: async () => ({ pid: 100, kernelStartTime: reused ? 'Fri Nov 13 15:00:00 2026' : start, executableRealpathHash: 'hash' }),
       terminate: async identity => { calls.push(identity); processes = []; return { status: 'matchedExited' }; } } });
@@ -19,7 +21,7 @@ function fixture({ known = true, reused = false, foreign = false } = {}) {
 test('owned process group stops and wakeups cancel only for the bound Session', async () => {
   const f = fixture(); assert.equal((await f.service.inspect('task','/work')).canStop, true);
   await f.service.stop('task','/work'); assert.equal(f.calls[0].pgid, 100);
-  f.service.cancelWakeups('task'); assert.equal(f.calls[1][1].status, 'cancelled');
+  await f.service.cancelWakeups('task'); assert.equal(f.calls[1][1].status, 'cancelled');
 });
 for (const input of [{ known: false }, { reused: true }, { foreign: true }]) test(`unproven process identity never signals: ${JSON.stringify(input)}`, async () => {
   const f = fixture(input); assert.equal((await f.service.inspect('task','/work')).canStop, false);
@@ -36,7 +38,7 @@ function orphanFixture({ orphan = true, moved = false, result = 'matchedExited' 
   let probes = 0;
   const signals = [];
   const service = createTaskDeletionBackgroundWork({
-    store: { listSessionsByTask: () => [] },
+    store: { readTaskDeletionAutomations: async () => [] },
     groups: async () => new Map([[200, 999]]),
     processOwner: async () => orphan,
     probe: async () => { probes++; return moved && probes > 1 ? [] : processes; },
@@ -79,7 +81,7 @@ test('real detached legacy backend in an isolated directory can stop and release
       root]);
     pid = Number(stdout.trim());
     assert.ok(pid > 1);
-    const service = createTaskDeletionBackgroundWork({ store: { listSessionsByTask: () => [] } });
+    const service = createTaskDeletionBackgroundWork({ store: { readTaskDeletionAutomations: async () => [] } });
     const started = performance.now();
     const state = await service.inspect('isolated-task', root);
     assert.equal(state.canStop, true);
@@ -103,7 +105,7 @@ test('explicit stop can include an unregistered live same-user process, not just
   const child = spawn(process.execPath, ['-e', 'console.log("ready");setInterval(()=>{},1000)'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] });
   try {
     await new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('error', reject); });
-    const service = createTaskDeletionBackgroundWork({ store: { listSessionsByTask: () => [] } });
+    const service = createTaskDeletionBackgroundWork({ store: { readTaskDeletionAutomations: async () => [] } });
     const state = await service.inspect('isolated-task', root);
     assert.equal(state.canStop, true);
     assert.equal(state.processDetails[0].orphaned, false);
@@ -119,7 +121,7 @@ test('explicit stop can include an unregistered live same-user process, not just
 
 test('unobservable identity keeps process details visible without granting stop permission', async () => {
   const service = createTaskDeletionBackgroundWork({
-    store: { listSessionsByTask: () => [] },
+    store: { readTaskDeletionAutomations: async () => [] },
     probe: async () => [{ pid: 123, path: '/work' }], groups: async () => new Map(),
     processOwner: async () => true,
     describe: async () => [{ pid: 123, processName: 'node', workingDirectory: '/work' }],
@@ -133,7 +135,7 @@ test('unobservable identity keeps process details visible without granting stop 
 
 test('current backend and its parent remain protected even inside an inspected directory', async () => {
   const service = createTaskDeletionBackgroundWork({
-    store: { listSessionsByTask: () => [] },
+    store: { readTaskDeletionAutomations: async () => [] },
     probe: async () => [{ pid: process.pid, path: '/work' }, { pid: process.ppid, path: '/work' }],
     groups: async () => new Map(), describe: async () => [],
     supervisor: { identity: async () => { throw new Error('must not inspect protected process'); } }

@@ -5,12 +5,12 @@ const failure = code => Object.assign(new Error(code), { code, statusCode: 503 }
 
 // One bounded writer for named claims, not arbitrary SQL or serialized callbacks.
 export class AgentClaimPool {
-  constructor({ dbPath, timeoutMs = 10000, maxQueue = 64, workerURL = new URL('./agentClaimWorker.mjs', import.meta.url) }) {
-    this.options = { dbPath, timeoutMs, maxQueue, workerURL };
+  constructor({ dbPath, timeoutMs = 10000, maxQueue = 64, createWorker = workerData => new Worker(new URL('./agentClaimWorker.mjs', import.meta.url), {workerData}) }) {
+    this.options = { dbPath, timeoutMs, maxQueue, createWorker };
     this.queue = []; this.current = null; this.closed = false; this.ready = false;
   }
   spawn() {
-    const worker = new Worker(this.options.workerURL, { workerData: { dbPath: this.options.dbPath } });
+    const worker = this.options.createWorker({ dbPath: this.options.dbPath });
     this.worker = worker; this.ready = false;
     this.startupTimer = setTimeout(() => { void this.retire(worker, 'CLAIM_WORKER_UNAVAILABLE'); }, this.options.timeoutMs);
     this.startupTimer.unref?.();

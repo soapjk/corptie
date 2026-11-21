@@ -26,7 +26,7 @@ export class TaskWorkspaceService {
     if (task.parent_task_id && !session?.id) {
       return { ...(await this.ensureWorktree({ taskId: task.id, startupTiming })), requiresSessionTransition: false };
     }
-    const context = this.store.getTaskWorkspaceContext(task);
+    const context = (await this.store.getTaskWorkspaceContext(task));
     if (!context?.workspace) throw workspaceRequiredError();
     const repositoryId = context.repository?.id ?? "";
     if (!repositoryId) throw workspaceCapabilityUnavailableError(context.workspace.workspaceId);
@@ -60,7 +60,7 @@ export class TaskWorkspaceService {
       };
     }
 
-    const route = this.store.getLogicalSessionByLegacySessionId(session.id);
+    const route = (await this.store.getLogicalSessionByLegacySessionId(session.id));
     const inspection = await this.inspectProject(project.mainPath, repositoryId, {
       inspectionLevel: "session", activeWorkspaceId: route?.activeWorkspaceId
     });

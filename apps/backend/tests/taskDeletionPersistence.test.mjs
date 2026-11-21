@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,7 +18,7 @@ test("durable deletion ignores client target overrides and preserves authenticat
       actor: { type: "user", id: "user:forged" }
     }, localUser);
     await f.deletion.inFlight.get(accepted.operation.operationId);
-    const operation = f.deletion.getOperation(accepted.operation.operationId);
+    const operation = (await f.deletion.getOperation(accepted.operation.operationId));
     assert.equal(operation.state, "succeeded");
     assert.equal(operation.input.target.taskId, "task:delete");
     assert.equal(operation.input.target.path, null);
@@ -29,9 +30,9 @@ test("legacy recovery resolves the same Task without requesting confirmation", a
   const f = await fixture();
   try {
     const old = f.store.beginTaskDeletionOperation("task:delete", { mode: "force", actor: localUser }, "legacy:unbound");
-    assert.equal(f.deletion.recoverInterruptedDeletions(), 1);
+    assert.equal((await f.deletion.recoverInterruptedDeletions()), 1);
     await f.deletion.inFlight.get(old.operationId);
-    const result = f.deletion.getOperation(old.operationId);
+    const result = (await f.deletion.getOperation(old.operationId));
     assert.equal(result.state, "succeeded");
     assert.equal(result.errorCode, null);
     assert.equal(f.store.getTask("task:delete"), null);
@@ -47,7 +48,7 @@ test("leaf retirement survives reload and retains parent identity without retiri
     const before = f.store.getTask(parent.id).hierarchy_revision;
     const accepted = await f.deletion.request("task:child", { idempotencyKey: "leaf:retire" }, localUser);
     await f.deletion.inFlight.get(accepted.operation.operationId);
-    assert.equal(f.deletion.getOperation(accepted.operation.operationId).state, "succeeded");
+    assert.equal((await f.deletion.getOperation(accepted.operation.operationId)).state, "succeeded");
     assert.ok(f.store.getTask(parent.id));
     assert.equal(f.store.getTask(parent.id).hierarchy_revision, before + 1);
     assert.equal(f.store.hasTaskChildren(parent.id), false);
@@ -72,7 +73,7 @@ async function fixture() {
   store.createTask({ id: "task:delete", workId: "work:delete", title: "Deleteme", mainAgentId: agent.agentId });
   const changed = [];
   const deletion = new TaskDeletionService({
-    store,
+    store:workWorkspaceTestStore(store),
     authorize: ({ actor }) => actor?.type === "user" && actor.id === "user:local-macos",
     inspectWorktree: async () => ({ status: "none", worktree: null, blocker: null }),
     removeWorktree: async () => assert.fail("metadata-only deletion must not clean a Worktree"),
@@ -140,13 +141,13 @@ test("deletion request returns a durable operation before slow cleanup completes
     assert.equal(accepted.operation.state, "queued");
     assert.equal(f.store.getTask("task:delete").deletion_status, "deleting");
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(f.deletion.getOperation(accepted.operation.operationId).state, "running");
+    assert.equal((await f.deletion.getOperation(accepted.operation.operationId)).state, "running");
     releaseCleanup();
     for (let attempt = 0; attempt < 20; attempt += 1) {
-      if (f.deletion.getOperation(accepted.operation.operationId).state === "succeeded") break;
+      if ((await f.deletion.getOperation(accepted.operation.operationId)).state === "succeeded") break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    assert.equal(f.deletion.getOperation(accepted.operation.operationId).state, "succeeded");
+    assert.equal((await f.deletion.getOperation(accepted.operation.operationId)).state, "succeeded");
     const replay = await f.deletion.request("task:delete", {
       mode: "safe", idempotencyKey: "delete:slow"
     }, localUser);
@@ -267,7 +268,7 @@ test("root deletion cascades real child records and preserves unrelated Tasks ac
     f.store.createTask({id:"task:unrelated",workId:parent.work_id,title:"Unrelated"},{},{});
     const accepted=await f.deletion.request(parent.id,{idempotencyKey:"cascade"},localUser);
     await f.deletion.inFlight.get(accepted.operation.operationId);
-    assert.equal(f.deletion.getOperation(accepted.operation.operationId).state,"succeeded");
+    assert.equal((await f.deletion.getOperation(accepted.operation.operationId)).state,"succeeded");
     assert.equal(f.store.getTask("task:cascade"),null);
     assert.equal(f.store.getTask(parent.id),null);
     assert.ok(f.store.getTask("task:unrelated"));
@@ -291,7 +292,7 @@ test("same-key failed cleanup resumes once, preserves intent and skips removed W
     const input = { idempotencyKey: "resume:one", artifactDisposition: "work" };
     const first = await f.deletion.request("task:delete", input, localUser);
     await f.deletion.inFlight.get(first.operation.operationId);
-    const failed = f.deletion.getOperation(first.operation.operationId);
+    const failed = (await f.deletion.getOperation(first.operation.operationId));
     assert.equal(failed.state, "failed");
     assert.equal(removals, 1);
     await assert.rejects(f.deletion.request("task:delete", input, { type: "user", id: "someone-else" }), { code: "TASK_DELETE_FORBIDDEN" });
@@ -302,7 +303,7 @@ test("same-key failed cleanup resumes once, preserves intent and skips removed W
     const retries = await Promise.all([f.deletion.request("task:delete", input, localUser), f.deletion.request("task:delete", input, localUser)]);
     assert.ok(retries.every(r => r.operation.operationId === first.operation.operationId));
     await f.deletion.inFlight.get(first.operation.operationId);
-    const done = f.deletion.getOperation(first.operation.operationId);
+    const done = (await f.deletion.getOperation(first.operation.operationId));
     assert.equal(done.state, "succeeded");
     assert.equal(done.attempt, failed.attempt + 1);
     assert.equal(removals, 1);
@@ -322,13 +323,13 @@ test('a new client request key resumes the same failed operation when disposal o
     f.deletion.inspectWorktree = async () => ({ status: 'available', repositoryId: 'repo', worktree: { worktreeId: 'tree', path: '/test/child', branchName: 'task/child', mergedIntoMain: true } });
     const first = await f.deletion.request('task:delete', { idempotencyKey: 'client:first' }, localUser);
     await f.deletion.inFlight.get(first.operation.operationId);
-    assert.equal(f.deletion.getOperation(first.operation.operationId).state, 'failed');
+    assert.equal((await f.deletion.getOperation(first.operation.operationId)).state, 'failed');
     let receivedOperation;
     f.deletion.inspectWorktree = async (_taskId, operation) => { receivedOperation = operation; return { status: 'none', worktree: null }; };
     const retry = await f.deletion.request('task:delete', { idempotencyKey: 'client:retry' }, localUser);
     assert.equal(retry.operation.operationId, first.operation.operationId);
     assert.equal(receivedOperation.operationId, first.operation.operationId);
     await f.deletion.inFlight.get(retry.operation.operationId);
-    assert.equal(f.deletion.getOperation(retry.operation.operationId).state, 'succeeded');
+    assert.equal((await f.deletion.getOperation(retry.operation.operationId)).state, 'succeeded');
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });

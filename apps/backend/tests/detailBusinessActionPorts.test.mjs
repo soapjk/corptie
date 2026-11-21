@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClientInspectorAPI } from "../src/application/clientInspectorAPI.mjs";
-import { SessionContextReferenceService } from "../src/application/sessionContextReferenceService.mjs";
+import { AsyncSessionContextReferenceService } from "../src/application/asyncSessionContextReferenceService.mjs";
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import { createDetailBusinessActionPorts } from "../src/application/detailBusinessActionPorts.mjs";
 import { createDetailActionRegistry } from "../src/application/detailActionService.mjs";
 
@@ -18,8 +19,8 @@ async function fixture(t) {
   store.createSession({ id: "session", workId: "work:test", title: "Test" });
   const row = store.createMemory({ ownerType: "work", ownerId: "work:test", kind: "fact", content: "Before",
     sourceType: "user", trustLevel: "trusted", promotionStatus: "active" });
-  const references = new SessionContextReferenceService({ store });
-  const inspector = new ClientInspectorAPI({ store, references, resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }) });
+  const references = new AsyncSessionContextReferenceService({ store: workWorkspaceTestStore(store) });
+  const inspector = new ClientInspectorAPI({ store, databaseStore: workWorkspaceTestStore(store), references, resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }) });
   const ports = createDetailBusinessActionPorts({ inspector }), registry = createDetailActionRegistry(ports);
   let revoked = false;
   const scope = { sessionId: "session", identity: { kind: "local_user", principalId: "owner" },
@@ -59,9 +60,9 @@ test("reference removal is owner-bound, confirmation/revision checked and uses e
   const row = await f.references.create("session", { targetType: "work", targetId: "work:test" });
   const target = { resourceType: "reference", id: row.referenceId }, fields = { confirmed: true };
   const prepared = await f.prepare("reference.remove", target, fields);
-  assert.equal(f.references.list("session").length, 1);
+  assert.equal((await f.references.list("session")).length, 1);
   assert.deepEqual(await prepared.port.execute(f.scope, target, fields, { resource: prepared.resource }), { removed: true });
-  assert.equal(f.references.list("session").length, 0);
+  assert.equal((await f.references.list("session")).length, 0);
   await assert.rejects(f.prepare("memory.delete", { resourceType: "memory", id: "foreign" }, fields));
 });
 test("schedule port passes actual expected resourceVersion and trusted local actor, never client boolean authority", async () => {
@@ -88,10 +89,10 @@ test("reference add uses existing async normalization and rechecks owner revisio
     if (mode === "changed") await f.references.create("session", { targetType: "work", targetId: "work:test" });
     if (mode === "retired") f.scope.readGuard = () => { throw Object.assign(new Error("retired"), { code: "DETAIL_READ_INVALIDATED" }); };
     release();
-    if (mode === "success") { await pending; assert.equal(f.references.list("session").length, 1); }
+    if (mode === "success") { await pending; assert.equal((await f.references.list("session")).length, 1); }
     else {
       await assert.rejects(pending, { code: mode === "revoke" ? "AUTH_REVOKED" : mode === "retired" ? "DETAIL_READ_INVALIDATED" : "DETAIL_REVISION_CONFLICT" });
-      assert.equal(f.references.list("session").filter(row => row.targetType === "webURL").length, 0);
+      assert.equal((await f.references.list("session")).filter(row => row.targetType === "webURL").length, 0);
     }
   }
 });
@@ -111,4 +112,11 @@ test("verification controls use the shared user command service and reject forei
   await port.execute(scope,target,fields,{fingerprint:'durable-command'});
   assert.deepEqual(calls,[['logical:s',fields,{requestId:'durable-command'}]]);
   revoked=true;assert.throws(()=>port.execute(scope,target,fields,{fingerprint:'next'}),{code:'AUTH_REVOKED'});
+});
+
+test('coordination field preparation awaits an asynchronous policy refusal', async () => {
+  const refusal = Object.assign(new Error('policy changed'), { code: 'COORDINATION_POLICY_CHANGED' });
+  const inspector = { assertCoordinationCanEnable: async () => { await Promise.resolve(); throw refusal; } };
+  const port = createDetailBusinessActionPorts({ inspector })['task.coordination.update'];
+  await assert.rejects(port.validateFields({}, {}, { coordinationEnabled: true }, { id: 'task' }), error => error === refusal);
 });

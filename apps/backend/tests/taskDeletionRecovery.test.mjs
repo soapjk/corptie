@@ -1,3 +1,4 @@
+import {workWorkspaceDataHandlers} from "../src/store/workWorkspaceDataCommands.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, unlink, rm, realpath, rename, symlink, access } from 'node:fs/promises';
@@ -28,6 +29,7 @@ async function fixture(t, checkpoint = true) {
     updateTaskDeletionOperation: (_id, patch) => { updates.push(patch); Object.assign(operation, patch); },
     upsertGitWorkspaceSnapshot: () => {}
   }, gitOutput: git, runGit: git, gitOptionalOutput: async (cwd, args) => { try { return await git(cwd, args); } catch (e) { if ([1,128].includes(e.code)) return null; throw e; } }, operationSnapshot: async () => ({}) };
+  manager.store.readTaskDeletionRecoveryScope=async target=>workWorkspaceDataHandlers.readTaskDeletionRecoveryScope(manager.store,target);
   async function partiallyRemove() { await unlink(join(path, '.git')); await git(main, ['worktree', 'prune', '--expire=now']); }
   return { main, path, root, operation, manager, git, updates, partiallyRemove, rebind: () => { binding = { worktree_id: 'other', binding_revision: 2 }; } };
 }

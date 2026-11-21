@@ -49,7 +49,7 @@ export function createCodexChoiceProjection({
       id: `codex:${threadId}`,
       provider: "codex-app-server"
     })
-      .then((parsed) => {
+      .then(async (parsed) => {
         codexChoiceParseRetryAfter.delete(cacheKey);
         codexChoiceParseRetryAfter.delete(parserBackoffKey);
         if (!parsed || !Array.isArray(parsed.options) || parsed.options.length < 2 || parsed.confidence < 0.45) {
@@ -66,7 +66,7 @@ export function createCodexChoiceProjection({
         if (codexChoiceOptionsCache.size > 200) {
           codexChoiceOptionsCache.delete(codexChoiceOptionsCache.keys().next().value);
         }
-        applyCodexChoiceOptionsToManagedSession(threadId, text, options, generation);
+        await applyCodexChoiceOptionsToManagedSession(threadId, text, options, generation);
         console.log(`[choice-parser] event=codex-app-server-detail-accepted session=codex:${threadId} ${JSON.stringify({ at: new Date().toISOString(), queuedMs: Date.now() - scheduledAt, options: options.length, confidence: parsed.confidence, source: parsed.source, async: true })}`);
         emitEvent("CodexThreadChoiceOptionsUpdated", { threadId, optionsCount: options.length });
       })
@@ -110,13 +110,13 @@ export function createCodexChoiceProjection({
     const cacheKey = choiceOptionsCacheKey(cleanText, choiceParser);
     const generation = currentChoiceGeneration(sessionIdForProviderThread(threadId));
     if (codexChoiceOptionsCache.has(cacheKey)) {
-      applyCodexChoiceOptionsToManagedSession(threadId, cleanText, codexChoiceOptionsCache.get(cacheKey), generation);
+      void applyCodexChoiceOptionsToManagedSession(threadId, cleanText, codexChoiceOptionsCache.get(cacheKey), generation).catch(error => console.warn("[choice-parser] cached projection failed", error.code ?? error.message));
       return;
     }
     scheduleCodexChoiceParse(threadId, cleanText, choiceParser, cacheKey, generation);
   }
 
-  function applyCodexChoiceOptionsToManagedSession(threadId, text, options, generation = currentChoiceGeneration(sessionIdForProviderThread(threadId))) {
+  async function applyCodexChoiceOptionsToManagedSession(threadId, text, options, generation = currentChoiceGeneration(sessionIdForProviderThread(threadId))) {
     const sessionId = sessionIdForProviderThread(threadId);
     const session = store.getSession(sessionId);
     if (!session) {
@@ -142,7 +142,7 @@ export function createCodexChoiceProjection({
       suggestedOptions: options.map((option) => ({ ...option })),
       updatedAt: now()
     };
-    upsertManagedCodexSession(nextSession);
+    await upsertManagedCodexSession(nextSession);
     store.setActiveChoicePrompt(sessionId, text, nextSession.suggestedOptions);
     return nextSession;
   }

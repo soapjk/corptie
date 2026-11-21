@@ -8,8 +8,8 @@ function fixture() {
   const cleared = [];
   const dependencies = {
     store: {
-      stateRevision: () => 10, oldestStateChangeRevision: () => 4, stateConsistencyIssues: () => [],
-      queryMetrics: (input) => input
+      readClientStateDiagnostics: async () => ({revision:10,oldestRevision:4,consistencyIssues:[]}),
+      readClientDatabaseQueryMetrics: (input) => input
     },
     eventLog: { replayAfter: () => ({ gap: false, entries: [{ id: 4, type: "updated" }], oldestId: 4, latestId: 4 }) },
     sseClients: new Set(), stateSyncClients: new Map(),
@@ -28,7 +28,7 @@ function fixture() {
     },
     cancelHeartbeat: (timer) => cleared.push(timer)
   };
-  function dispatch(path, method = "GET") {
+  async function dispatch(path, method = "GET") {
     const request = Object.assign(new EventEmitter(), { method });
     const response = {
       chunks: [], frames: [],
@@ -37,15 +37,16 @@ function fixture() {
       flushHeaders() { this.flushed = true; }
     };
     const handled = handleStateSyncHttpRequest({ ...dependencies, request, response, url: new URL(path, "http://localhost") });
+    await new Promise(resolve => setImmediate(resolve));
     return { handled, request, response };
   }
   return { dependencies, timers, cleared, dispatch };
 }
 
-test("event replay gaps send a repair instruction without a partial tail", () => {
+test("event replay gaps send a repair instruction without a partial tail", async () => {
   const f = fixture();
   f.dependencies.eventLog.replayAfter = () => ({ gap: true, oldestId: 4, latestId: 8, entries: [{ id: 8, type: "must-not-replay" }] });
-  const { response, request } = f.dispatch("/events?cursor=1");
+  const { response, request } = (await f.dispatch("/events?cursor=1"));
   assert.equal(response.status, 200);
   assert.equal(response.chunks.length, 1);
   assert.match(response.chunks[0], /event: EventReplayRequired/);
@@ -57,9 +58,9 @@ test("event replay gaps send a repair instruction without a partial tail", () =>
   assert.deepEqual(f.cleared, f.timers);
 });
 
-test("event replay and heartbeats preserve framing and release resources on close", () => {
+test("event replay and heartbeats preserve framing and release resources on close", async () => {
   const f = fixture();
-  const { request, response } = f.dispatch("/events?cursor=3");
+  const { request, response } = (await f.dispatch("/events?cursor=3"));
   assert.equal(response.chunks[0], 'id: 4\nevent: updated\ndata: {"id":4,"type":"updated"}\n\n');
   assert.equal(f.timers[0].delay, 15000);
   assert.equal(f.timers[0].unreferenced, true);
@@ -70,11 +71,11 @@ test("event replay and heartbeats preserve framing and release resources on clos
   assert.deepEqual(f.cleared, f.timers);
 });
 
-test("state event delivery tracks the revision actually sent and closes cleanly", () => {
+test("state event delivery tracks the revision actually sent and closes cleanly", async () => {
   for (const snapshotRequired of [false, true]) {
     const f = fixture();
     f.dependencies.stateSyncService.changesAfter = () => ({ baseRevision: 8, revision: 9, snapshotRequired });
-    const { request, response } = f.dispatch("/state/events?after=8");
+    const { request, response } = (await f.dispatch("/state/events?after=8"));
     assert.equal(response.flushed, true);
     assert.equal(response.frames[0].name, snapshotRequired ? "state-snapshot" : "state-change-set");
     assert.equal(f.dependencies.stateSyncClients.get(response), snapshotRequired ? 10 : 9);
@@ -84,11 +85,11 @@ test("state event delivery tracks the revision actually sent and closes cleanly"
   }
 });
 
-test("state initialization failure returns JSON before opening a stream", () => {
+test("state initialization failure returns JSON before opening a stream", async () => {
   const f = fixture();
   f.dependencies.stateSyncService.changesAfter = () => ({ snapshotRequired: true });
   f.dependencies.stateSyncService.snapshot = () => { throw new Error("not ready"); };
-  const { response } = f.dispatch("/state/events");
+  const { response } = (await f.dispatch("/state/events"));
   assert.equal(response.status, 503);
   assert.equal(response.body.code, "STATE_SNAPSHOT_FAILED");
   assert.equal(response.headers, undefined);
@@ -96,18 +97,18 @@ test("state initialization failure returns JSON before opening a stream", () => 
   assert.deepEqual(f.timers, []);
 });
 
-test("diagnostics remain opt-in and snapshot-required changes retain HTTP 410", () => {
+test("diagnostics remain opt-in and snapshot-required changes retain HTTP 410", async () => {
   const f = fixture();
-  assert.equal(f.dispatch("/state/snapshot").response.body.revision, 10);
-  assert.equal(f.dispatch("/state/diagnostics").response.body.terminalTimelines, undefined);
-  const selected = f.dispatch("/state/diagnostics?sessionId=session").response.body;
+  assert.equal((await f.dispatch("/state/snapshot")).response.body.revision, 10);
+  assert.equal((await f.dispatch("/state/diagnostics")).response.body.terminalTimelines, undefined);
+  const selected = (await f.dispatch("/state/diagnostics?sessionId=session")).response.body;
   assert.equal(selected.replayDepth, 7);
   assert.equal(selected.healthy, true);
   assert.deepEqual(selected.terminalTimelines, [{ id: "session" }]);
-  assert.deepEqual(f.dispatch("/state/diagnostics?includeTimelines=1").response.body.terminalTimelines, [{ id: "all" }]);
+  assert.deepEqual((await f.dispatch("/state/diagnostics?includeTimelines=1")).response.body.terminalTimelines, [{ id: "all" }]);
   f.dependencies.stateSyncService.changesAfter = () => ({ snapshotRequired: true });
-  assert.equal(f.dispatch("/state/changes").response.status, 410);
-  assert.deepEqual(f.dispatch("/diagnostics/sqlite-queries?limit=20").response.body, { limit: "20" });
-  assert.equal(f.dispatch("/state/events", "POST").handled, false);
-  assert.equal(f.dispatch("/other").handled, false);
+  assert.equal((await f.dispatch("/state/changes")).response.status, 410);
+  assert.deepEqual((await f.dispatch("/diagnostics/sqlite-queries?limit=20")).response.body, { limit: "20" });
+  assert.equal((await f.dispatch("/state/events", "POST")).handled, false);
+  assert.equal((await f.dispatch("/other")).handled, false);
 });

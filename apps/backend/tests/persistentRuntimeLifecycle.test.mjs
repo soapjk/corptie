@@ -2,15 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createPersistentRuntimeLifecycle } from "../src/application/persistentRuntimeLifecycle.mjs";
 
-test("migration blockers include durable work and transient background activity", () => {
-  const counts = [2, 0, 3, 0, 1];
+test("migration blockers include durable work and transient background activity", async () => {
+  const durable = [{ kind: "active_session_turns", count: 2 }, { kind: "scheduled_tasks", count: 3 }, { kind: "artifact_writes", count: 1 }];
   const lifecycle = createPersistentRuntimeLifecycle({
-    store: { selectOne: () => ({ count: counts.shift() }) },
+    domainStore: { readDataRootMigrationBlockers: async () => durable },
     dshLivePublisher: { activeTurnCount: 1 },
     taskSessionProjection: { pendingMemoryCount: 0 },
     codexChoiceProjection: { pendingCount: 4 }
   });
-  assert.deepEqual(lifecycle.inspectDataRootMigrationBlockers(), [
+  assert.deepEqual(await lifecycle.inspectDataRootMigrationBlockers(), [
     { kind: "active_session_turns", count: 2 },
     { kind: "scheduled_tasks", count: 3 },
     { kind: "artifact_writes", count: 1 },

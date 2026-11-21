@@ -55,9 +55,8 @@ function drain() {
     active.add(job);
     let worker;
     try {
-      worker = job.worker = new Worker(job.options.workerURL ?? new URL("./codexStateWorker.mjs", import.meta.url), {
-        workerData: job.command
-      });
+      worker = job.worker = job.options.createWorker ? job.options.createWorker(job.command)
+        : new Worker(new URL("./codexStateWorker.mjs", import.meta.url), { workerData: job.command });
     } catch (error) {
       active.delete(job); pending.delete(job.key);
       job.finish(failure("CODEX_STATE_WORKER_START_FAILED", error.message, "not_submitted"));

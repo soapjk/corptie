@@ -92,16 +92,17 @@ export class SshConnectionService {
       await writeFile(pinnedPath, pinned, { flag: "wx", mode: 0o600 });
       await writeFile(referencePath, JSON.stringify({ version: 1, hostAlias, hostKeyAlias, hostIdentity,
         target: inspected.target, configPath: this.configPath, knownHostsPath: this.knownHostsPath, pinnedHash: hash(pinned) }), { flag: "wx", mode: 0o600 });
-      return this.repository.registerConnection({ connectionId: `ssh-connection:${id}`, label: label.trim(),
+      return await this.repository.registerConnection({ connectionId: `ssh-connection:${id}`, label: label.trim(),
         hostIdentity, credentialRef, hostAlias, hostKeyAlias });
     } catch (error) {
+      if (error.outcome === "unknown") throw error;
       await Promise.all([rm(pinnedPath, { force: true }), rm(referencePath, { force: true })]);
       throw error;
     }
   }
 
   async resolve(connectionId) {
-    const connection = this.repository.connection(connectionId);
+    const connection = await this.repository.connection(connectionId);
     const match = REFERENCE.exec(connection?.credentialRef ?? "");
     if (!match) throw failure("SSH_REFERENCE_UNAVAILABLE", "SSH authentication reference is unavailable.");
     const referencePath = join(this.referenceDirectory, `${match[1]}.json`);

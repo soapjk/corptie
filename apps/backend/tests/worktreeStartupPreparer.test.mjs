@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { execFile as execFileCallback } from "node:child_process";
 import { mkdtemp, rm, writeFile, realpath } from "node:fs/promises";
@@ -37,18 +38,18 @@ async function fixture({ detached = false } = {}) {
   store.upsertGitWorkspaceSnapshot(snapshot);
   const repositoryId = snapshot.repository.id;
   const agent = store.createAgent({ id: "agent:worker", name: "Worker", role: "independentContributor" });
-  const workService = new WorkApplicationService({ store });
-  const work = workService.createWork({
+  const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
+  const work = (await workService.createWork({
     id: "work:one", name: "Work",
     workspaceId: store.getGitRepository(repositoryId).workspaceId,
     contributorAgentIds: [agent.agentId]
-  });
-  const task = workService.createTask({
+  }));
+  const task = (await workService.createTask({
     id: "task:one", workId: work.id, title: "Prepare",
     mainAgentId: agent.agentId
-  });
+  }));
   const preparer = new WorktreeStartupPreparer({
-    store,
+    store:workWorkspaceTestStore(store),
     ensureWorkspace: async () => {
       await git(main, "worktree", "add", ...(detached ? ["--detach"] : ["-b", "task/one"]), target, "HEAD");
       snapshot = await createGitWorkspaceSnapshot(target);
@@ -66,6 +67,16 @@ async function fixture({ detached = false } = {}) {
   return { directory, main, other, target, store, preparer, repositoryId, task };
 }
 
+function seedAllocatedOperation(f, id, task = f.task) {
+  const now = new Date().toISOString();
+  f.store.db.run(`INSERT INTO work_session_startup_operations
+    (startup_operation_id,work_id,task_id,assignee_agent_id,expected_task_version,provider_id,repository_id,
+     source_session_id,idempotency_key,request_fingerprint,state,correlation_id,allocated_at,updated_at)
+    VALUES(?,?,?,?,?,'codex-app-server',?,'session:preparation',?,?,'allocated',?,?,?)`,
+    [id, task.work_id, task.id, "agent:worker", f.store.getTask(task.id).resource_version,
+      f.repositoryId, id, id, id, now, now]);
+}
+
 async function cleanup(f) {
   await f.store.close();
   await rm(f.directory, { recursive: true, force: true });
@@ -75,6 +86,7 @@ test("creates and verifies exact owned Worktree without changing another dirty W
   const f = await fixture();
   try {
     const before = { head: await git(f.other, "rev-parse", "HEAD"), status: await git(f.other, "status", "--porcelain=v1") };
+    seedAllocatedOperation(f, "startup:one");
     const allocation = await f.preparer.prepare({
       startupOperationId: "startup:one", taskId: f.task.id,
       repositoryId: f.repositoryId, idempotencyKey: "start:one", task: f.task
@@ -100,6 +112,7 @@ test("creates and verifies exact owned Worktree without changing another dirty W
 test("preserves detached HEAD identity as a full commit OID", async () => {
   const f = await fixture({ detached: true });
   try {
+    seedAllocatedOperation(f, "startup:detached");
     const allocation = await f.preparer.prepare({
       startupOperationId: "startup:detached", taskId: f.task.id,
       repositoryId: f.repositoryId, idempotencyKey: "start:detached", task: f.task
@@ -111,17 +124,20 @@ test("preserves detached HEAD identity as a full commit OID", async () => {
 test("refuses to claim a reused Worktree owned by another startup operation", async () => {
   const f = await fixture();
   try {
+    seedAllocatedOperation(f, "startup:first");
     const first = await f.preparer.prepare({
       startupOperationId: "startup:first", taskId: f.task.id,
       repositoryId: f.repositoryId, idempotencyKey: "start:first", task: f.task
     });
     const second = new WorktreeStartupPreparer({
-      store: f.store,
+      store: workWorkspaceTestStore(f.store),
       ensureWorkspace: async () => ({
         worktreeId: first.worktreeId, path: first.canonicalWorktreePath,
         branchName: "task/one", headOid: first.sourceCommitOid, reused: true
       })
     });
+    f.store.db.run("UPDATE work_session_startup_operations SET state='failed_compensated' WHERE startup_operation_id='startup:first'");
+    seedAllocatedOperation(f, "startup:second");
     await assert.rejects(() => second.prepare({
       startupOperationId: "startup:second", taskId: f.task.id,
       repositoryId: f.repositoryId, idempotencyKey: "start:second", task: f.task
@@ -142,9 +158,10 @@ test("revalidates a programmatically prepared Worktree owned by the startup oper
       ["startup:integration", target.worktreeId, f.repositoryId]
     );
     const preparer = new WorktreeStartupPreparer({
-      store: f.store,
+      store: workWorkspaceTestStore(f.store),
       ensureWorkspace: async () => assert.fail("operation-owned Store Worktree must be reused")
     });
+    seedAllocatedOperation(f, "startup:integration");
     const allocation = await preparer.prepare({
       startupOperationId: "startup:integration", taskId: f.task.id,
       repositoryId: f.repositoryId, idempotencyKey: "start:integration",
@@ -161,7 +178,7 @@ test("child preparation returns the created directory without freezing or verify
   try {
     const child = f.store.createTask({ workId: f.task.work_id, title: "Child", parentTaskId: f.task.id });
     let creates = 0;
-    const preparer = new WorktreeStartupPreparer({ store: f.store,
+    const preparer = new WorktreeStartupPreparer({ store: workWorkspaceTestStore(f.store),
       execGit: async () => assert.fail("No verification Git calls for child startup"),
       ensureWorkspace: async input => {
         creates++;
@@ -170,6 +187,7 @@ test("child preparation returns the created directory without freezing or verify
         return { ...workspace, sourceTreeOid: await git(workspace.path, "rev-parse", "HEAD^{tree}") };
       } });
     preparer.hierarchy.freezeBaseForStartup = async () => assert.fail("Do not freeze the parent workspace");
+    seedAllocatedOperation(f, "startup:child", child);
     const allocation = await preparer.prepare({ startupOperationId: "startup:child", taskId: child.id,
       repositoryId: f.repositoryId });
     assert.equal(creates, 1);

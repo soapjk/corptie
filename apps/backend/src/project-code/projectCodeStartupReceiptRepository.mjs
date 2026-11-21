@@ -8,7 +8,7 @@ export class ProjectCodeStartupReceiptRepository {
     this.store = options.store;
   }
 
-  require(logicalSessionId) {
+  requireReady(logicalSessionId) {
     const receipt = this.get(logicalSessionId);
     if (!receipt) {
       throw contractError("STARTUP_BINDING_NOT_READY", "The active Work Session has no authoritative ready StartupBindingReceipt.", 409);
@@ -59,4 +59,11 @@ export class ProjectCodeStartupReceiptRepository {
     verifyReceiptHash(receipt, "STARTUP_RECEIPT_HASH_MISMATCH");
     return receipt;
   }
+}
+
+export function readProjectCodeContext(store, startupReceipts, logicalSessionId) {
+  const ownership = store.assertLogicalWorkSessionBinding(logicalSessionId);
+  return { ownership, logical: store.getLogicalSession(logicalSessionId),
+    session: ownership.sessionId ? store.getSession(ownership.sessionId) : null,
+    task: store.getTask(ownership.taskId), startupReceipt: startupReceipts.requireReady(logicalSessionId) };
 }

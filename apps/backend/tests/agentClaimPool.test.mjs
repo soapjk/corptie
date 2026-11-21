@@ -1,3 +1,4 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -55,7 +56,7 @@ test('receipt and claim roll back together; replay does not claim again after se
 for (const mode of ['lost-reply', 'before-commit', 'late-reply']) {
   test(`outcome reconciliation without replay: ${mode}`, async t => {
     const { store, dbPath, add } = await fixture(t);
-    const pool = new AgentClaimPool({ dbPath, timeoutMs: 1000, workerURL: new URL('./fixtures/agentClaimFaultWorker.mjs', import.meta.url) });
+    const pool = new AgentClaimPool({ dbPath, timeoutMs: 1000, createWorker: testWorkerAt(new URL('./fixtures/agentClaimFaultWorker.mjs', import.meta.url)) });
     t.after(() => pool.close());
     const result = await pool.claim(add(mode));
     assert.equal(result?.status ?? null, mode === 'before-commit' ? null : 'running');
@@ -66,7 +67,7 @@ for (const mode of ['lost-reply', 'before-commit', 'late-reply']) {
 
 test('unready worker and bounded queues fail promptly and close cleanly', async () => {
   const pool = new AgentClaimPool({ dbPath: 'unused', timeoutMs: 100, maxQueue: 1,
-    workerURL: new URL('data:text/javascript,import {parentPort} from "node:worker_threads";parentPort.on("message",()=>{});') });
+    createWorker: testWorkerAt(new URL('data:text/javascript,import {parentPort} from "node:worker_threads";parentPort.on("message",()=>{});')) });
   const pending = assert.rejects(pool.request('inspect', {}), /CLAIM_WORKER_UNAVAILABLE|CLAIM_QUEUE_TIMEOUT/);
   await assert.rejects(pool.request('inspect', {}), { code: 'CLAIM_QUEUE_FULL' });
   await pending;

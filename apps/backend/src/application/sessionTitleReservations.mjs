@@ -9,10 +9,10 @@ export function createSessionTitleReservations({ store }) {
   const reservedSessionTitleKeys = new Set();
   const knownSessionsForTitleValidation = () => store.listSessionTitleIdentities();
 
-  function reserveSessionTitle(title, excludingSessionId = null) {
-    const knownSessions = knownSessionsForTitleValidation();
+  async function reserveSessionTitle(title, excludingSessionId = null) {
+    const knownSessions = await knownSessionsForTitleValidation();
     const logical = excludingSessionId
-      ? (store.getLogicalSession(excludingSessionId) ?? store.getLogicalSessionByLegacySessionId(excludingSessionId))
+      ? (await store.getLogicalSession(excludingSessionId) ?? await store.getLogicalSessionByLegacySessionId(excludingSessionId))
       : null;
     const canonicalExclusion = logical?.legacySessionId ?? excludingSessionId;
     try {
@@ -45,11 +45,11 @@ export function createSessionTitleReservations({ store }) {
 
   return {
     reserveSessionTitle,
-    availableTitle: (baseTitle) => resolveAvailableSessionTitle(
-      knownSessionsForTitleValidation(), baseTitle, null, reservedSessionTitleKeys
+    availableTitle: async (baseTitle) => resolveAvailableSessionTitle(
+      await knownSessionsForTitleValidation(), baseTitle, null, reservedSessionTitleKeys
     ),
-    availableAgentTitle: (name) => resolveAvailableAgentSessionTitle(
-      knownSessionsForTitleValidation(), name, null, reservedSessionTitleKeys
+    availableAgentTitle: async (name) => resolveAvailableAgentSessionTitle(
+      await knownSessionsForTitleValidation(), name, null, reservedSessionTitleKeys
     )
   };
 }

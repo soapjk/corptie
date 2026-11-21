@@ -1,3 +1,4 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -58,7 +59,7 @@ test("worker death after commit reports unknown and does not replay the mutation
   const { context } = await service.prepareRun(prepareInput({ idempotencyKey: "worker-crash" }), session);
   const before = await service.store.eventRefs(context.runId);
   await service.store.close();
-  const store = new RunIsolationStore(service.store.path, { workerURL: faultWorker });
+  const store = new RunIsolationStore(service.store.path, { createWorker: testWorkerAt(faultWorker) });
   t.after(() => store.close());
   await store.initialize();
   await assert.rejects(store.appendEvent(context.runId, "CrashAfterCommit"), error => {
@@ -82,7 +83,7 @@ test("queue overload is not submitted and a timed out commit is reconciled once"
   const before = await service.store.eventRefs(context.runId);
   await service.store.close();
   const store = new RunIsolationStore(service.store.path, {
-    workerURL: faultWorker, queueCapacity: 1, writeTimeoutMs: 25, queueTimeoutMs: 2000
+    createWorker: testWorkerAt(faultWorker), queueCapacity: 1, writeTimeoutMs: 25, queueTimeoutMs: 2000
   });
   t.after(() => store.close());
   await store.initialize();

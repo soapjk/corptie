@@ -1,9 +1,10 @@
+import { Worker } from "node:worker_threads";
 import { DatabaseWorkerPool } from './databaseWorkerPool.mjs';
 // Single writer for atomic message admission. Never apply read deadlines to a
 // write: loss of the response means unknown commit outcome, not safe retry.
 export class SessionWritePool extends DatabaseWorkerPool {
   constructor(options) {
-    super({...options,size:1,maxQueueDepth:128,workerURL:new URL('./sessionWriteWorker.mjs',import.meta.url)});
+    super({...options,size:1,maxQueueDepth:128,createWorker: (workerData => new Worker(new URL('./sessionWriteWorker.mjs',import.meta.url), { workerData }))});
     this.pendingWrites = new Set();
     this.stopping = false;
   }

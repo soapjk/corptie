@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,16 +20,21 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
     await store.initialize();
     await import("node:fs/promises").then(({ mkdir }) => mkdir(source, { recursive: true }));
     await writeFile(join(source, "brief.md"), "original");
-    const workService = new WorkApplicationService({ store });
+    const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
     const agent = store.createAgent({ id: "agent:worker", name: "Worker", role: "independentContributor" });
     store.createWorkspace({ workspaceId: "workspace:plain", kind: "linkedLocal", ownership: "userManaged", rootPath: source });
-    const work = workService.createWork({
+    const work = (await workService.createWork({
       id: "work:plain", name: "Plain", workspaceId: "workspace:plain",
       contributorAgentIds: [agent.agentId]
-    });
-    const task = workService.createTask({
+    }));
+    const task = (await workService.createTask({
       id: "task:plain", workId: work.id, title: "Write_docs", mainAgentId: agent.agentId
-    });
+    }));
+    store.createSession({ id: "session:source", provider: "codex-app-server", title: "Work discussion",
+      sessionKind: "workChat", workId: work.id, agentId: agent.agentId, cwd: source });
+    store.createLogicalSessionRoute({ logicalSessionId: "logical:source", legacySessionId: "session:source",
+      providerId: "codex-app-server", providerSessionId: "sandbox-source", providerThreadId: "sandbox-source",
+      boundCwd: source, sessionName: "Work discussion" });
     let createdCwd = null;
     const providerWorkSessionPort = {
       async createSession(input) {
@@ -57,7 +63,7 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
       async compensateSession() {}
     };
     const coordinator = new ManagedSandboxStartupCoordinator({
-      store, providerWorkSessionPort, root: join(dataRoot, "execution-spaces")
+      store:workWorkspaceTestStore(store), providerWorkSessionPort, root: join(dataRoot, "execution-spaces")
     });
     const command = {
       taskId: task.id, assigneeAgentId: agent.agentId, expectedTaskVersion: task.resource_version,

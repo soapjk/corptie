@@ -79,6 +79,15 @@ export class SessionReadRepository {
     }));
   }
 
+  hasVisibleProvider(providerId) {
+    return Boolean(this.selectOne(
+      `SELECT 1 FROM (${sessionProjectionSelectSQL()} WHERE sessions.deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM coordination_shadow_sessions sh JOIN logical_sessions sl ON sl.logical_session_id=sh.shadow_session_id WHERE sl.legacy_session_id=sessions.id)
+      AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)
+         AND ${effectiveSessionArchivedSQL()} = ?)
+       WHERE COALESCE(projection_provider_id, provider) = ? LIMIT 1`, [0, providerId]));
+  }
+
   listSessions(options = {}) {
     const archived = options.archived === true ? 1 : 0;
     const rows = this.selectAll(

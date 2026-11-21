@@ -1,4 +1,4 @@
-export function handleCodeTaskObservabilityHttpRequest({ request, response, url, service }) {
+export async function handleCodeTaskObservabilityHttpRequest({ request, response, url, service }) {
   const context = requestContext(request);
   const executions = url.pathname.match(/^\/sessions\/([^/]+)\/turns\/([^/]+)\/executions$/);
   const summary = url.pathname.match(/^\/turn-executions\/([^/]+)\/summary$/);
@@ -8,17 +8,17 @@ export function handleCodeTaskObservabilityHttpRequest({ request, response, url,
   const exported = url.pathname.match(/^\/turn-executions\/([^/]+)\/export$/);
   const latest = url.pathname.match(/^\/sessions\/([^/]+)\/turn-observability\/latest$/);
   try {
-    if (request.method === "GET" && executions) return send(response, 200, { executions: service.executions(
+    if (request.method === "GET" && executions) return send(response, 200, { executions: await service.executions(
       decodeURIComponent(executions[1]), decodeURIComponent(executions[2]), context) });
-    if (request.method === "GET" && summary) return send(response, 200, { summary: service.summary(decodeURIComponent(summary[1]), context) });
-    if (request.method === "GET" && timeline) return send(response, 200, service.timeline(decodeURIComponent(timeline[1]), {
+    if (request.method === "GET" && summary) return send(response, 200, { summary: await service.summary(decodeURIComponent(summary[1]), context) });
+    if (request.method === "GET" && timeline) return send(response, 200, await service.timeline(decodeURIComponent(timeline[1]), {
       cursor: url.searchParams.get("cursor"), limit: url.searchParams.get("limit"), context }));
-    if (request.method === "GET" && spans) return send(response, 200, service.spans(decodeURIComponent(spans[1]), {
+    if (request.method === "GET" && spans) return send(response, 200, await service.spans(decodeURIComponent(spans[1]), {
       cursor: url.searchParams.get("cursor"), limit: url.searchParams.get("limit"), context }));
-    if (request.method === "GET" && correlations) return send(response, 200, service.correlations(decodeURIComponent(correlations[1]), context));
-    if (request.method === "GET" && exported) return send(response, 200, service.export(decodeURIComponent(exported[1]),
+    if (request.method === "GET" && correlations) return send(response, 200, await service.correlations(decodeURIComponent(correlations[1]), context));
+    if (request.method === "GET" && exported) return send(response, 200, await service.export(decodeURIComponent(exported[1]),
       url.searchParams.get("format") ?? "corptie-json-v4", context));
-    if (request.method === "GET" && latest) return send(response, 200, { summary: service.latestSummary(decodeURIComponent(latest[1]), context) });
+    if (request.method === "GET" && latest) return send(response, 200, { summary: await service.latestSummary(decodeURIComponent(latest[1]), context) });
   } catch (error) { return sendError(response, error); }
   return false;
 }

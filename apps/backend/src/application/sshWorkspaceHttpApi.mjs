@@ -12,13 +12,13 @@ export async function handleSshWorkspaceHttpRequest({ request, response, url, co
     // browser page or accept cross-origin configuration mutations.
     if (request.headers.origin) throw error("SSH_BROWSER_ORIGIN_FORBIDDEN", "SSH configuration is available only to the native local client.", 403);
     if (request.method === "GET" && url.pathname === "/ssh/connections") {
-      send(200, { connections: repository.listConnections(), aliases: await connections.listAliases() });
+      send(200, { connections: await repository.listConnections(), aliases: await connections.listAliases() });
       return true;
     }
     const observationMatch = /^\/ssh\/workspaces\/(workspace:[a-f0-9-]+)\/observation$/u.exec(url.pathname);
     if (request.method === "GET" && observationMatch) {
-      if (!repository.location(observationMatch[1])) throw error("SSH_WORKSPACE_NOT_FOUND", "Remote Workspace was not found.", 404);
-      send(200, { observation: repository.observation(observationMatch[1]) });
+      if (!await repository.location(observationMatch[1])) throw error("SSH_WORKSPACE_NOT_FOUND", "Remote Workspace was not found.", 404);
+      send(200, { observation: await repository.observation(observationMatch[1]) });
       return true;
     }
     if (request.method !== "POST") { send(404, { error: "SSH configuration route not found." }); return true; }
@@ -42,12 +42,12 @@ export async function handleSshWorkspaceHttpRequest({ request, response, url, co
       send(201, { connection: await connections.register(input) });
     } else if (url.pathname === "/ssh/workspaces") {
       fields(input, ["connectionId", "rootPath"]);
-      send(201, { workspace: repository.registerWorkspace(input), repository: null, gitCapability: "unverified" });
+      send(201, { workspace: await repository.registerWorkspace(input), repository: null, gitCapability: "unverified" });
     } else {
       send(404, { error: "SSH configuration route not found." });
     }
   } catch (failure) {
-    const known = failure instanceof RemoteWorkspaceError;
+    const known = failure instanceof RemoteWorkspaceError || failure.name === "RemoteWorkspaceError";
     send(known ? failure.statusCode : 500, {
       code: known ? failure.code : "SSH_CONFIGURATION_FAILED",
       error: known ? failure.message : "SSH configuration operation failed."

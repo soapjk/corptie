@@ -2,7 +2,6 @@ import { logError } from "../utils/errorDiagnostics.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { TaskSummaryRepository } from "../store/taskSummaryRepository.mjs";
 import { TASK_SUMMARY_OUTPUT_SCHEMA, validateTaskSummaryOutput } from "./taskSummaryContract.mjs";
 
 const BOUNDARY_EVENTS = new Set(["SessionUserMessageCreated", "AgentTurnCompleted", "CodexThreadCompleted",
@@ -20,29 +19,35 @@ suggestedTitle用于建议当前Task标题：根据当前任务定义和有来�
 不得修改任务描述、目标、验收、执行状态，不调用工具。旧摘要只能帮助定位上下文，事实必须引用本次提供的材料。`;
 
 export class TaskSummaryService {
-  constructor({ store, backgroundAgent, isEnabled = () => false, logger = console }) {
-    Object.assign(this, { store, backgroundAgent, isEnabled, logger });
-    this.repository = new TaskSummaryRepository(store);
+  constructor({ store, runtimeDirectory, backgroundAgent, isEnabled = () => false, logger = console }) {
+    Object.assign(this, { store, runtimeDirectory, backgroundAgent, isEnabled, logger });
+    this.repository = {
+      basis: (...args) => store.taskSummaryBasis(...args),
+      get: (...args) => store.taskSummaryGet(...args),
+      request: (...args) => store.taskSummaryRequest(...args),
+      cancel: (...args) => store.taskSummaryCancel(...args),
+      block: (...args) => store.taskSummaryBlock(...args),
+      complete: (...args) => store.taskSummaryComplete(...args),
+      fail: (...args) => store.taskSummaryFail(...args),
+      claim: (...args) => store.taskSummaryClaim(...args)
+    };
     this.running = new Map();
     this.timer = null;
     this.closed = false;
     this.unverifiedRuntimeProvider = null;
   }
 
-  start() {
+  async start() {
     if (!this.isEnabled() || this.closed) return;
     // Recover demands, not Provider executions. Never resume an old thread.
-    for (const job of this.store.selectAll("SELECT task_id FROM task_summary_jobs WHERE status='running'")) {
-      if (this.repository.basis(job.task_id)) this.request(job.task_id);
-      else this.repository.cancel(job.task_id);
+    for (const job of await this.store.summaryRunningJobs()) {
+      if (await this.repository.basis(job.task_id)) await this.request(job.task_id);
+      else await this.repository.cancel(job.task_id);
     }
-    for (const task of this.store.selectAll(`SELECT tasks.id FROM tasks
-      LEFT JOIN task_summary_jobs jobs ON jobs.task_id=tasks.id
-      WHERE (jobs.task_id IS NULL OR jobs.status='cancelled') AND tasks.current_session_id IS NOT NULL
-        AND COALESCE(tasks.archived,0)=0 AND tasks.lifecycle_state <> 'done'`)) {
-      if (this.repository.basis(task.id)) this.request(task.id);
+    for (const task of await this.store.summaryMissingJobs()) {
+      if (await this.repository.basis(task.id)) await this.request(task.id);
     }
-    this.onProviderChanged();
+    await this.onProviderChanged();
     void this.refreshOutdatedSummaries().catch((error) => {
       logError("task-summary.refresh", error, { stage: "refresh-scan" });
       this.logger.warn("[task-summary] refresh scan failed");
@@ -57,15 +62,11 @@ export class TaskSummaryService {
     let cursor = "";
     while (true) {
       if (!this.isEnabled() || this.closed) return;
-      const page = this.store.selectAll(`SELECT tasks.id FROM tasks
-        JOIN task_summary_jobs jobs ON jobs.task_id=tasks.id
-        WHERE tasks.id > ? AND COALESCE(tasks.archived,0)=0
-          AND tasks.lifecycle_state <> 'done' AND tasks.current_session_id IS NOT NULL
-          AND jobs.status IN ('ready','failed') ORDER BY tasks.id LIMIT 64`, [cursor]);
+      const page = await this.store.summaryOutdatedPage(cursor);
       for (const task of page) {
-        const basis = this.repository.basis(task.id);
-        const job = this.repository.get(task.id);
-        if (basis && (job?.basis_hash !== basis.hash || job?.status === "failed")) this.request(task.id);
+        const basis = await this.repository.basis(task.id);
+        const job = await this.repository.get(task.id);
+        if (basis && (job?.basis_hash !== basis.hash || job?.status === "failed")) await this.request(task.id);
       }
       if (page.length < 64) break;
       cursor = page.at(-1).id;
@@ -73,13 +74,11 @@ export class TaskSummaryService {
     }
   }
 
-  onProviderChanged() {
+  async onProviderChanged() {
     if (!this.isEnabled() || this.closed) return;
     this.unverifiedRuntimeProvider = null;
-    for (const job of this.store.selectAll(`SELECT task_id FROM task_summary_jobs
-      WHERE status='blocked' OR (status='failed' AND error_code IN
-        ('BACKGROUND_AGENT_UNAVAILABLE','TASK_SUMMARY_PROVIDER_UNAVAILABLE'))`)) {
-      this.request(job.task_id);
+    for (const job of await this.store.summaryBlockedJobs()) {
+      await this.request(job.task_id);
     }
   }
 
@@ -103,38 +102,38 @@ export class TaskSummaryService {
     });
   }
 
-  onSessionEvent(event) {
+  async onSessionEvent(event) {
     if (!this.isEnabled() || !BOUNDARY_EVENTS.has(event.type)) return;
-    const session = this.store.getSession(event.sessionId);
-    if (session?.taskId) this.request(session.taskId);
+    const session = await this.store.getSession(event.sessionId);
+    if (session?.taskId) await this.request(session.taskId);
   }
 
   configuredProviderId() {
     return this.backgroundAgent.capabilityProviderId?.() ?? this.backgroundAgent.defaultProviderId;
   }
 
-  onCommittedMessageDelivery(envelope) {
+  async onCommittedMessageDelivery(envelope) {
     if (this.closed || !this.isEnabled() || !envelope?.messageId || !envelope.sessionId) return;
     // User delivery writes its event inside the delivery transaction, bypassing
     // emitEvent. Resolve that committed authority instead of synthesizing an
     // event (or broadcasting it again to unrelated subscribers).
-    const event = this.store.getSessionEvent(`user-message:${envelope.messageId}`);
+    const event = await this.store.getSessionEvent(`user-message:${envelope.messageId}`);
     if (event?.type === "SessionUserMessageCreated" && event.sessionId === envelope.sessionId) {
-      this.onSessionEvent(event);
+      await this.onSessionEvent(event);
     }
   }
 
-  request(taskID) {
+  async request(taskID) {
     if (this.closed || !this.isEnabled()) return false;
-    const basis = this.repository.basis(taskID);
-    if (!basis) { this.cancel(taskID); return false; }
+    const basis = await this.repository.basis(taskID);
+    if (!basis) { await this.cancel(taskID); return false; }
     const unavailable = this.availabilityError();
     if (unavailable) {
       if (this.running.has(taskID)) this.backgroundAgent.cancel(this.running.get(taskID));
-      this.repository.block(taskID, unavailable);
+      await this.repository.block(taskID, unavailable);
       return false;
     }
-    this.repository.request(taskID);
+    await this.repository.request(taskID);
     const operationID = this.running.get(taskID);
     if (operationID) this.backgroundAgent.cancel(operationID);
     this.schedule();
@@ -145,22 +144,37 @@ export class TaskSummaryService {
     if (this.closed || this.timer || !this.isEnabled()) return;
     this.timer = setTimeout(() => {
       this.timer = null;
-      this.pump();
+      void this.pump().catch(error => logError("task-summary.pump", error));
     }, 500);
     this.timer.unref?.();
   }
 
   pump() {
+    if (!this.pumpFlight) this.pumpFlight = this.pumpOnce().finally(() => { this.pumpFlight = null; });
+    return this.pumpFlight;
+  }
+
+  async *pending() {
+    let cursor = null;
+    while (!this.closed) {
+      const page = await this.store.taskSummaryPendingPage(cursor);
+      yield* page;
+      if (page.length < 64) return;
+      cursor = page.at(-1);
+    }
+  }
+
+  async pumpOnce() {
     if (this.closed || !this.isEnabled() || this.running.size) return;
     // Only one automatic summary occupies the shared two-slot pool.
-    for (const job of this.repository.pending()) {
-      const basis = this.repository.basis(job.task_id);
-      if (!basis) { this.repository.cancel(job.task_id); continue; }
+    for await (const job of this.pending()) {
+      const basis = await this.repository.basis(job.task_id);
+      if (!basis) { await this.repository.cancel(job.task_id); continue; }
       const unavailable = this.availabilityError();
-      if (unavailable) { this.repository.block(job.task_id, unavailable); continue; }
+      if (unavailable) { await this.repository.block(job.task_id, unavailable); continue; }
       if (BUSY.has(basis.executionStatus)) continue;
       const operationID = `task-summary:${randomUUID()}`;
-      const claim = this.repository.claim(job.task_id, operationID);
+      const claim = await this.repository.claim(job.task_id, operationID);
       if (!claim) continue;
       this.running.set(job.task_id, operationID);
       void this.generate(claim).catch((error) => {
@@ -175,12 +189,9 @@ export class TaskSummaryService {
     }
   }
 
-  context(claim) {
-    const task = this.store.getTask(claim.taskID);
-    const rows = this.store.selectAll(`SELECT id, type, title, substr(text,1,6000) AS text,
-      length(text) AS full_length, created_at FROM session_items WHERE session_id=?
-      AND type IN ('agentMessage','userMessage')
-      ORDER BY created_at DESC, id DESC LIMIT 9`, [claim.basis.sessionID]);
+  async context(claim) {
+    const task = await this.store.getTask(claim.taskID);
+    const rows = await this.store.summaryContextMessages(claim.basis.sessionID);
     // Older history is intentionally omitted, not evidence that the latest reply
     // is incomplete. Only actual truncation affects certainty.
     let incomplete = rows.some((row) => row.full_length > 6000);
@@ -218,16 +229,16 @@ export class TaskSummaryService {
       selectedProviderId = providerId;
       // Capability check precedes both reading the transcript and creating a
       // scratch directory. No silent alternate Provider may receive this data.
-      const context = this.context(claim);
-      const root = join(this.store.layout.runtimeDirectory, "task-summary");
+      const context = await this.context(claim);
+      const root = join(this.runtimeDirectory(), "task-summary");
       await mkdir(root, { recursive: true, mode: 0o700 });
       directory = await mkdtemp(join(root, "generation-"));
       if (!this.isEnabled() || this.closed) throw failure("BACKGROUND_EXECUTION_DISABLED");
       if (providerId !== this.configuredProviderId()) {
-        this.request(claim.taskID);
+        await this.request(claim.taskID);
         throw failure("TASK_SUMMARY_PROVIDER_CHANGED");
       }
-      if (this.repository.get(claim.taskID)?.generation !== claim.generation) throw failure("TASK_SUMMARY_SUPERSEDED");
+      if ((await this.repository.get(claim.taskID))?.generation !== claim.generation) throw failure("TASK_SUMMARY_SUPERSEDED");
       const result = await this.backgroundAgent.run({ purpose: "task-summary", operationId: claim.operationID,
         requestingSessionId: claim.basis.sessionID,
         cwd: directory, allowedRoots: [], permissionProfile: "read-only", executionPolicy: "no-tools",
@@ -238,16 +249,16 @@ export class TaskSummaryService {
         validateOutput: (text) => validateTaskSummaryOutput(text, context) });
       if (!this.isEnabled() || this.closed) throw failure("BACKGROUND_EXECUTION_DISABLED");
       if (providerId !== this.configuredProviderId()) {
-        this.request(claim.taskID);
+        await this.request(claim.taskID);
         throw failure("TASK_SUMMARY_PROVIDER_CHANGED");
       }
-      const session = this.store.getSession(claim.basis.sessionID);
+      const session = await this.store.getSession(claim.basis.sessionID);
       if (session?.attention?.kind === "choice" || (session?.suggestedOptions?.length > 0 && (session.executionStatus ?? session.status) === "blocked")) {
         result.validatedOutput.intervention = "required";
         result.validatedOutput.reason = session.attention?.reason || "存在尚未处理的选择或授权请求。";
         result.validatedOutput.nextAction = "查看并处理会话中的选择或授权请求。";
       }
-      this.repository.complete(claim, result.validatedOutput, {
+      await this.repository.complete(claim, result.validatedOutput, {
         providerId: result.providerId, model: result.model ?? null,
         inputHash: createHash("sha256").update(SUMMARY_INSTRUCTIONS).update("\n").update(context.prompt).digest("hex")
       });
@@ -257,11 +268,11 @@ export class TaskSummaryService {
         // Missing no-tools configuration is not a transient generation error.
         // Re-evaluate after a Provider change or restart.
         this.unverifiedRuntimeProvider = this.configuredProviderId();
-        if (this.repository.get(claim.taskID)?.generation === claim.generation) {
-          this.repository.block(claim.taskID, error.code);
+        if ((await this.repository.get(claim.taskID))?.generation === claim.generation) {
+          await this.repository.block(claim.taskID, error.code);
         }
       } else {
-        this.repository.fail(claim, error.code ?? "TASK_SUMMARY_FAILED");
+        await this.repository.fail(claim, error.code ?? "TASK_SUMMARY_FAILED");
       }
       throw error;
     } finally {
@@ -270,9 +281,9 @@ export class TaskSummaryService {
     }
   }
 
-  cancel(taskID) {
+  async cancel(taskID) {
     if (this.running.has(taskID)) this.backgroundAgent.cancel(this.running.get(taskID));
-    this.repository.cancel(taskID);
+    await this.repository.cancel(taskID);
   }
 
   close() {

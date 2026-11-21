@@ -1,3 +1,6 @@
+import { seedCoordinationStartupReceipt } from "./helpers/coordinationStartupTestReceipt.mjs";
+import { AsyncCollaborationCore, AsyncSessionChannelService } from "../src/application/asyncCoordinationServices.mjs";
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -7,9 +10,7 @@ import test from "node:test";
 
 import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
 import { SessionCollaborationService } from "../src/application/sessionCollaborationService.mjs";
-import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { handleCollaborationHttpRequest } from "../src/collaboration/collaborationHttpApi.mjs";
-import { SessionChannelService } from "../src/collaboration/sessionChannelService.mjs";
 import { CollaborationHttpClient } from "../src/mcp/collaborationHttpClient.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
@@ -24,45 +25,46 @@ test("Channel HTTP routing opens a request to an exact peer Work Chat Session", 
   });
   let server;
   try {
-    await store.initialize();
-    const core = new CollaborationCore(store, { idFactory: deterministicIds() });
-    const works = new WorkApplicationService({ store });
+    await store.initialize({resolveDataPath:false,initializeRuntimeIndexes:false});
+    store.testDefaultProviderId="test-provider";
+    const core = new AsyncCollaborationCore({ store: workWorkspaceTestStore(store) });
+    const works = new WorkApplicationService({ store: workWorkspaceTestStore(store) });
     const source = store.createAgent({
       id: "agent:channel-source", name: "Channel Source", role: "independentContributor"
     });
     const target = store.createAgent({
       id: "agent:channel-target", name: "Channel Target", role: "independentContributor"
     });
-    const sourceWork = works.createWork({
+    const sourceWork = (await works.createWork({
       id: "work:channel-source", name: "Channel_Source", contributorAgentIds: [source.agentId]
-    });
-    const targetWork = works.createWork({
+    }));
+    const targetWork = (await works.createWork({
       id: "work:channel-target", name: "Channel_Target", contributorAgentIds: [target.agentId]
-    });
-    const sourceTask = works.createTask({
+    }));
+    const sourceTask = (await works.createTask({
       id: "task:channel-source", workId: sourceWork.id, title: "Open_exact_Channel",
       mainAgentId: source.agentId
-    });
-    bindSession(store, core, {
+    }));
+    (await bindSession(store, core, {
       providerSessionId: "provider:channel-source", logicalSessionId: "logical:channel-source",
       agentId: source.agentId, workId: sourceWork.id, taskId: sourceTask.id
-    });
-    bindSession(store, core, {
+    }));
+    (await bindSession(store, core, {
       providerSessionId: "provider:channel-target", logicalSessionId: "logical:channel-target",
       agentId: target.agentId, workId: targetWork.id, taskId: null, kind: "workChat"
-    });
+    }));
     const collaboration = new SessionCollaborationService({
-      store, workService: works, collaborationCore: core,
+      store: workWorkspaceTestStore(store), workService: works, collaborationCore: core,
       defaultProviderId: "test-provider",
       workSessionStartApplicationService: { start: async () => { throw new Error("must not launch"); } }
     });
-    const channels = new SessionChannelService({
-      store, collaborationCore: core, idFactory: deterministicIds()
+    const channels = new AsyncSessionChannelService({
+      store: workWorkspaceTestStore(store), collaborationCore: core, idFactory: deterministicIds()
     });
     const staged = [];
-    server = http.createServer((request, response) => {
+    server = http.createServer(async (request, response) => {
       const url = new URL(request.url, `http://${request.headers.host}`);
-      if (!handleCollaborationHttpRequest({
+      if (!await handleCollaborationHttpRequest({
         request, response, url, core,
         sessionCollaborationService: collaboration,
         sessionChannelService: channels,
@@ -93,7 +95,7 @@ test("Channel HTTP routing opens a request to an exact peer Work Chat Session", 
     assert.equal(store.listTasksByWork(targetWork.id).length, 0);
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
-    store.close();
+    await store.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -106,37 +108,38 @@ test("legacy Agent discovery delegates to the authoritative runtime binding and 
   });
   let server;
   try {
-    await store.initialize();
-    const core = new CollaborationCore(store, { idFactory: deterministicIds() });
-    const works = new WorkApplicationService({ store });
+    await store.initialize({resolveDataPath:false,initializeRuntimeIndexes:false});
+    store.testDefaultProviderId="test-provider";
+    const core = new AsyncCollaborationCore({ store: workWorkspaceTestStore(store) });
+    const works = new WorkApplicationService({ store: workWorkspaceTestStore(store) });
     const sourceAgent = store.createAgent({
       id: "agent:source", name: "Source Agent", role: "independentContributor"
     });
     const marketCow = store.createAgent({
       id: "agent:marketcow", name: "MarketCow", role: "independentContributor"
     });
-    const sourceWork = works.createWork({
+    const sourceWork = (await works.createWork({
       id: "work:source", name: "Source", contributorAgentIds: [sourceAgent.agentId]
-    });
-    const marketCowWork = works.createWork({
+    }));
+    const marketCowWork = (await works.createWork({
       id: "work:marketcow", name: "MarketCow", contributorAgentIds: [marketCow.agentId]
-    });
-    works.createTask({
+    }));
+    (await works.createTask({
       id: LEGACY_DISCOVERY_TASK, workId: sourceWork.id, title: "Expired_discovery_parent"
-    });
-    works.createTask({
+    }));
+    (await works.createTask({
       id: AUTHORITATIVE_TASK, workId: sourceWork.id, title: "Authoritative_runtime_parent"
-    });
-    bindSession(store, core, {
+    }));
+    (await bindSession(store, core, {
       providerSessionId: "provider:legacy", logicalSessionId: "session:legacy",
       agentId: sourceAgent.agentId, workId: sourceWork.id,
       taskId: LEGACY_DISCOVERY_TASK
-    });
-    bindSession(store, core, {
+    }));
+    (await bindSession(store, core, {
       providerSessionId: "provider:authoritative", logicalSessionId: "session:authoritative",
       agentId: sourceAgent.agentId, workId: sourceWork.id,
       taskId: AUTHORITATIVE_TASK
-    });
+    }));
     // Reproduce the production split: legacy Agent discovery points at the old
     // Provider cursor while the authenticated runtime is bound to the new Session.
     store.db.run(
@@ -146,29 +149,30 @@ test("legacy Agent discovery delegates to the authoritative runtime binding and 
 
     let collaborationService;
     collaborationService = new SessionCollaborationService({
-      store,
+      store: workWorkspaceTestStore(store),
       workService: works,
       collaborationCore: core,
       defaultProviderId: "test-provider",
       workSessionStartApplicationService: { start: async (command) => {
         const task = store.getTask(command.taskId);
         const agent = store.getAgent(command.assigneeAgentId);
-        bindSession(store, core, {
+        (await bindSession(store, core, {
           providerSessionId: `provider:${task.id}`,
           logicalSessionId: `session:${task.id}`,
           agentId: agent.agentId,
           workId: task.work_id,
           taskId: task.id
-        });
-        return { session: store.getSession(`provider:${task.id}`) };
+        }));
+        return seedCoordinationStartupReceipt(store, { taskId: task.id, sessionId: `provider:${task.id}`,
+          sourceSessionId: command.sourceSessionId, idempotencyKey: command.idempotencyKey });
       } }
     });
     const staged = [];
     let stagingError = null;
-    const channels = new SessionChannelService({ store, collaborationCore: core });
-    server = http.createServer((request, response) => {
+    const channels = new AsyncSessionChannelService({ store: workWorkspaceTestStore(store) });
+    server = http.createServer(async (request, response) => {
       const url = new URL(request.url, `http://${request.headers.host}`);
-      if (!handleCollaborationHttpRequest({
+      if (!await handleCollaborationHttpRequest({
         request,
         response,
         url,
@@ -180,10 +184,10 @@ test("legacy Agent discovery delegates to the authoritative runtime binding and 
           staged.push(confirmation);
         },
         onConfirmationResolved: async (confirmationId, approved) => {
-          if (!approved) return core.rejectTaskConfirmation(confirmationId);
-          const pending = core.getTaskConfirmation(confirmationId);
+          if (!approved) return (await core.rejectTaskConfirmation(confirmationId));
+          const pending = (await core.getTaskConfirmation(confirmationId));
           const prepared = await collaborationService.prepareTaskConfirmationTarget(pending);
-          return core.confirmTaskConfirmation(confirmationId, prepared);
+          return (await core.confirmTaskConfirmation(confirmationId, prepared));
         }
       })) response.writeHead(404).end();
     });
@@ -243,9 +247,9 @@ test("legacy Agent discovery delegates to the authoritative runtime binding and 
     assert.equal(staged.length, 0);
     assert.equal(store.selectAll("SELECT * FROM collaboration_request_confirmations").length, 0);
     assert.equal(store.selectAll("SELECT * FROM collaboration_requests").length, 0);
-    assert.equal(core.listPendingDeliveries().length, 0);
+    assert.equal((await core.listPendingDeliveries()).length, 0);
     assert.equal(store.listTasksByWork(marketCowWork.id).length, targetItemsBeforeFailure);
-    assert.equal(core.listInbox(marketCow.agentId).length, 0);
+    assert.equal((await core.listInbox(marketCow.agentId)).length, 0);
 
     store.db.run(
       `INSERT INTO task_completion_authorizations
@@ -269,7 +273,7 @@ test("legacy Agent discovery delegates to the authoritative runtime binding and 
     assert.equal(staged.length, 0);
     assert.equal(store.selectAll("SELECT * FROM collaboration_request_confirmations").length, 0);
     assert.equal(store.selectAll("SELECT * FROM collaboration_requests").length, 0);
-    assert.equal(core.listPendingDeliveries().length, 0);
+    assert.equal((await core.listPendingDeliveries()).length, 0);
     assert.equal(store.listTasksByWork(marketCowWork.id).length, targetItemsBeforeFailure);
     store.db.run("UPDATE tasks SET lifecycle_state='todo' WHERE id=?", [AUTHORITATIVE_TASK]);
 
@@ -282,9 +286,9 @@ test("legacy Agent discovery delegates to the authoritative runtime binding and 
     assert.equal(staged.length, 0);
     assert.equal(store.selectAll("SELECT * FROM collaboration_request_confirmations").length, 0);
     assert.equal(store.selectAll("SELECT * FROM collaboration_requests").length, 0);
-    assert.equal(core.listPendingDeliveries().length, 0);
+    assert.equal((await core.listPendingDeliveries()).length, 0);
     assert.equal(store.listTasksByWork(marketCowWork.id).length, targetItemsBeforeFailure);
-    assert.equal(core.listInbox(marketCow.agentId).length, 0);
+    assert.equal((await core.listInbox(marketCow.agentId)).length, 0);
 
     const proposed = await authoritative.post(
       "/internal/collaboration/task-confirmations",
@@ -303,17 +307,17 @@ test("legacy Agent discovery delegates to the authoritative runtime binding and 
     assert.equal(resolutionResponse.status, 200);
     const resolved = await resolutionResponse.json();
     assert.ok(resolved.confirmation.taskId);
-    const task = core.getTask(resolved.confirmation.taskId);
+    const task = (await core.getTask(resolved.confirmation.taskId));
     assert.ok(task);
     assert.ok(task.taskId);
     assert.equal(store.getTask(task.targetTaskId).work_id, marketCowWork.id);
     assert.equal(task.recipientAgentId, marketCow.agentId);
     assert.ok(task.recipientSessionId);
-    assert.equal(core.listPendingDeliveries().some((delivery) =>
+    assert.equal((await core.listPendingDeliveries()).some(async (delivery) =>
       delivery.recipientAgentId === marketCow.agentId
-      && core.getDeliveryEnvelope(delivery.deliveryId).task.taskId === task.taskId
+      && (await core.getDeliveryEnvelope(delivery.deliveryId)).task.taskId === task.taskId
     ), true);
-    assert.equal(core.listInbox(task.recipientSessionId).some((item) => item.taskId === task.taskId), true);
+    assert.equal((await core.listInbox(task.recipientSessionId)).some((item) => item.taskId === task.taskId), true);
     assert.equal(store.listTasksByWork(marketCowWork.id).length, targetItemsBeforeFailure + 1);
 
     const taskCountAfterFirstApproval = store.selectAll("SELECT * FROM collaboration_requests").length;
@@ -337,7 +341,7 @@ test("legacy Agent discovery delegates to the authoritative runtime binding and 
       store.selectAll("SELECT * FROM collaboration_requests").length,
       taskCountAfterFirstApproval + 1
     );
-    assert.equal(core.listInbox(task.recipientSessionId).some((item) =>
+    assert.equal((await core.listInbox(task.recipientSessionId)).some((item) =>
       item.taskId === repeated.confirmation.taskId
     ), true);
 
@@ -358,17 +362,17 @@ test("legacy Agent discovery delegates to the authoritative runtime binding and 
       title: "Follow up through the trusted parent relationship",
       summary: "The backend should derive the parent Task and Context from this Task."
     });
-    const repeatedTask = core.getTask(repeated.confirmation.taskId);
+    const repeatedTask = (await core.getTask(repeated.confirmation.taskId));
     assert.equal(child.confirmation.request.parentTaskId, repeatedTask.taskId);
     assert.equal(child.confirmation.request.contextId, repeatedTask.contextId);
     assert.equal(child.confirmation.status, "pending");
     assert.equal(staged.length, stagedCountBeforeReverseRoute + 1);
 
-    const channelRequest = channels.requestChannel({
+    const channelRequest = (await channels.requestChannel({
       requestingSessionId: "session:authoritative", recipientSessionId: task.recipientSessionId,
       body: "Establish the exact pair", idempotencyKey: "channel:pair"
-    });
-    const authorized = channels.confirmRequest(channelRequest.requestId);
+    }));
+    const authorized = (await channels.confirmRequest(channelRequest.requestId));
     const grant = core.hasConfirmedSessionRoute.bind(core);
     core.hasConfirmedSessionRoute = () => false;
     const channelFollowup = await authoritative.post("/internal/collaboration/task-confirmations", {
@@ -377,7 +381,7 @@ test("legacy Agent discovery delegates to the authoritative runtime binding and 
     });
     assert.equal(channelFollowup.confirmation.status, "confirmed");
     core.hasConfirmedSessionRoute = grant;
-    channels.revokeChannel(authorized.channelId, "session:authoritative", "User revoked");
+    (await channels.revokeChannel(authorized.channelId, "session:authoritative", "User revoked"));
     const revokedFollowup = await authoritative.post("/internal/collaboration/task-confirmations", {
       recipientSessionId: task.recipientSessionId, type: "question", title: "Do not revive revoked permission",
       summary: "Require authorization", idempotencyKey: "channel:revoked"
@@ -398,30 +402,31 @@ test("collaboration request permission is absent and the endpoint returns a stru
   });
   let server;
   try {
-    await store.initialize();
-    const core = new CollaborationCore(store);
-    const works = new WorkApplicationService({ store });
+    await store.initialize({resolveDataPath:false,initializeRuntimeIndexes:false});
+    store.testDefaultProviderId="test-provider";
+    const core = new AsyncCollaborationCore({ store: workWorkspaceTestStore(store) });
+    const works = new WorkApplicationService({ store: workWorkspaceTestStore(store) });
     const source = store.createAgent({ id: "agent:permission-source", name: "Source", role: "independentContributor" });
     const target = store.createAgent({ id: "agent:permission-target", name: "Target", role: "independentContributor" });
-    const sourceWork = works.createWork({
+    const sourceWork = (await works.createWork({
       id: "work:permission-source", name: "Source", contributorAgentIds: [source.agentId]
-    });
-    const targetWork = works.createWork({
+    }));
+    const targetWork = (await works.createWork({
       id: "work:permission-target", name: "Target", contributorAgentIds: [target.agentId]
-    });
-    bindSession(store, core, {
+    }));
+    (await bindSession(store, core, {
       providerSessionId: "provider:assistant", logicalSessionId: "session:assistant",
       agentId: source.agentId, workId: sourceWork.id, taskId: null,
       kind: "assistantChat"
-    });
+    }));
     const service = new SessionCollaborationService({
-      store, workService: works, collaborationCore: core,
+      store: workWorkspaceTestStore(store), workService: works, collaborationCore: core,
       defaultProviderId: "test-provider",
       workSessionStartApplicationService: { start: async () => { throw new Error("must not launch"); } }
     });
-    server = http.createServer((request, response) => {
+    server = http.createServer(async (request, response) => {
       const url = new URL(request.url, `http://${request.headers.host}`);
-      if (!handleCollaborationHttpRequest({ request, response, url, core, sessionCollaborationService: service })) {
+      if (!await handleCollaborationHttpRequest({ request, response, url, core, sessionCollaborationService: service })) {
         response.writeHead(404).end();
       }
     });
@@ -442,9 +447,9 @@ test("collaboration request permission is absent and the endpoint returns a stru
     );
     assert.equal(store.selectAll("SELECT * FROM collaboration_request_confirmations").length, 0);
     assert.equal(store.selectAll("SELECT * FROM collaboration_requests").length, 0);
-    assert.equal(core.listPendingDeliveries().length, 0);
+    assert.equal((await core.listPendingDeliveries()).length, 0);
     assert.equal(store.listTasksByWork(targetWork.id).length, 0);
-    assert.equal(core.listInbox(target.agentId).length, 0);
+    assert.equal((await core.listInbox(target.agentId)).length, 0);
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     await store.close();
@@ -452,7 +457,7 @@ test("collaboration request permission is absent and the endpoint returns a stru
   }
 });
 
-function bindSession(store, core, input) {
+async function bindSession(store, core, input) {
   store.createSession({
     id: input.providerSessionId,
     title: input.logicalSessionId,
@@ -470,7 +475,7 @@ function bindSession(store, core, input) {
     boundCwd: "/tmp/corptie-collaboration-routing",
     sessionName: input.logicalSessionId
   });
-  core.bindSession({ agentId: input.agentId, sessionId: input.providerSessionId });
+  (await core.bindSession({ agentId: input.agentId, sessionId: input.providerSessionId }));
 }
 
 function marketCowSwitchRequest(recipient, work) {

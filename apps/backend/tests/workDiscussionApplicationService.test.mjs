@@ -7,13 +7,13 @@ function fixture(launchOverride) {
   const sessions = new Map();
   const calls = [];
   const workService = {
-    getWork(id) {
+    async getWork(id) {
       if (!works.has(id)) throw Object.assign(new Error("Work not found"), { code: "WORK_NOT_FOUND" });
       return works.get(id);
     },
     store: {
-      getAgent: id => ["agent", "outsider"].includes(id) ? { agentId: id, name: id } : null,
-      getWorkChatSession: id => sessions.get(id)
+      getAgent: async id => ["agent", "outsider"].includes(id) ? { agentId: id, name: id } : null,
+      getWorkChatSession: async id => sessions.get(id)
     }
   };
   const service = new WorkDiscussionApplicationService({ workService, launch: async input => {
@@ -59,10 +59,10 @@ test("validation is enforced even when a discussion already exists", async () =>
 test("joining callers are revalidated after asynchronous creation", async () => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
-  const { service, works } = fixture(() => gate);
+  const { service, works, calls } = fixture(() => gate);
   const first = service.open(input);
   const second = service.open(input);
-  await Promise.resolve();
+  while (!calls.length) await new Promise(resolve => setImmediate(resolve));
   works.get("one").contributorAgentIds = [];
   release();
   await first;

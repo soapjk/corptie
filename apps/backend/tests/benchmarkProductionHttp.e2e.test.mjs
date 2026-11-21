@@ -1,3 +1,4 @@
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -48,7 +49,7 @@ test("production HTTP composition runs bounded S1 and Search S6 through authorit
 
   const startupReceipts = new ProjectCodeStartupReceiptRepository({ store });
   const snapshotBuilder = new RepositorySourceSnapshotBuilder();
-  const projectCode = new ProjectCodeSearchApplicationService({ store, startupReceipts, snapshotBuilder,
+  const projectCode = new ProjectCodeSearchApplicationService({ store: workWorkspaceTestStore(store), snapshotBuilder,
     searchService: new ProjectCodeSearchService({ snapshotBuilder,
       indexStore: new ProjectCodeIndexStore({ dataRoot: join(dataRoot, "project-code-index"), requireExternal: false }) }) });
   const { service: runService } = await createRunFixture(t);

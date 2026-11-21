@@ -3,8 +3,9 @@ import { resolve } from "node:path";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 
 export class WorkspaceRepository {
-  constructor({ getDatabase, selectAll, selectOne, scheduleSave, getSshWorkspaces }) {
+  constructor({ runInTransaction, getDatabase, selectAll, selectOne, scheduleSave, getSshWorkspaces }) {
     this.getDatabase = getDatabase;
+    this.runInTransaction = runInTransaction;
     this.selectAll = selectAll;
     this.selectOne = selectOne;
     this.scheduleSave = scheduleSave;
@@ -39,8 +40,7 @@ export class WorkspaceRepository {
         .sort(compareGitWorktreeRows)
         .map(presentGitWorktreeRow);
     }
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
       const rootPath = snapshot.worktrees?.find((entry) => entry.isMain)?.canonicalPath
         ?? snapshot.worktrees?.find((entry) => entry.isMain)?.path
         ?? repository.commonGitDirCanonicalPath.replace(/\/\.git$/, "");
@@ -161,11 +161,7 @@ export class WorkspaceRepository {
           ]
         );
       }
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+    });
     this.scheduleSave();
     return snapshot.partial ? snapshot.worktrees : this.listGitWorktrees(repository.id);
   }

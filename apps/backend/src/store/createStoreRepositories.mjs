@@ -103,6 +103,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       selectAll: (...args) => ports.selectAll(...args),
     });
     const agentRepository = new RoleRepository({
+      runInTransaction: (...args) => ports.runInTransaction(...args),
       getDatabase: () => getDatabase(),
       environmentName,
       selectAll: (...args) => ports.selectAll(...args),
@@ -217,6 +218,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       getTask: (...args) => ports.getTask(...args)
     });
     const workspaceTransitionRepository = new WorkspaceTransitionRepository({
+      runInTransaction: (...args) => ports.runInTransaction(...args),
       getDatabase: () => getDatabase(),
       toRawStatus,
       getLogicalSession: (...args) => ports.getLogicalSession(...args),
@@ -265,6 +267,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       runInTransaction: (...args) => ports.runInTransaction(...args)
     });
     const workspaceRepository = new WorkspaceRepository({
+      runInTransaction: (...args) => ports.runInTransaction(...args),
       getDatabase: () => getDatabase(),
       selectAll: (...args) => ports.selectAll(...args),
       selectOne: (...args) => ports.selectOne(...args),
@@ -298,6 +301,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       selectOne: bound.selectOne
     });
     const skillRegistryRepository = new SkillRegistryRepository({
+      runInTransaction: (...args) => ports.runInTransaction(...args),
       getDatabase: () => getDatabase(),
       selectAll: bound.selectAll,
       selectOne: bound.selectOne,

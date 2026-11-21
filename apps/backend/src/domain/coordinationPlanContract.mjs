@@ -1,0 +1,30 @@
+import Ajv from "ajv";
+import {COORDINATION_READ_QUERY_SCHEMA} from "./coordinationReadContract.mjs";
+const text = { type: "string", maxLength: 16000 };
+export const COORDINATION_PLAN_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["kind", "reply", "items", "queries", "progressUpdates", "focus", "requestRelation", "decisionRequest", "continuationPlans", "verificationRequired"], properties: {
+    kind: { enum: ["discussion", "clarification", "read", "dispatch", "deliver"] }, reply: text,
+    requestRelation: { type: ["object", "null"], additionalProperties: false, required: ["kind", "requestId"],
+      properties: { kind: { enum: ["supplement", "depends_on", "cancel"] }, requestId: { type: "string", maxLength: 512 } } },
+    focus:{type:"string",maxLength:500},
+    verificationRequired:{type:'boolean'},
+    decisionRequest:{type:['object','null'],additionalProperties:false,required:['question','category','topicKey','existingDecisionId','stepIds','recommendation','impact','allowsText','options'],properties:{
+      question:text,category:{enum:['engineering','business','authorization','external_input']},topicKey:{type:'string',maxLength:500},existingDecisionId:{type:['string','null']},
+      stepIds:{type:'array',items:{type:'string'}},recommendation:{type:['string','null']},impact:{type:['string','null']},allowsText:{type:'boolean'},
+      options:{type:'array',maxItems:12,items:{type:'object',additionalProperties:false,required:['id','label','description'],properties:{id:{type:'string'},label:{type:'string'},description:{type:'string'}}}}}},
+    continuationPlans:{type:'array',maxItems:200,items:{type:'object',additionalProperties:false,required:['stepId','action','resourceKind','resourceId','dependencyPlanId','taskId'],properties:{
+      stepId:{type:'string'},action:{enum:['reuse','wait','needs_user','dispatch']},resourceKind:{enum:['operation','dispatch','step','decision',null]},resourceId:{type:['string','null']},dependencyPlanId:{type:['string','null']},taskId:{type:['string','null']}}}},
+    progressUpdates:{type:"array",maxItems:10,items:{type:"object",additionalProperties:false,required:["taskId","summary","outcome"],
+      properties:{taskId:{type:"string",maxLength:512},summary:{type:"string",maxLength:240},outcome:{enum:["ready","needs_work","needs_input",null]}}}},
+    queries: { type:"array",maxItems:3,items:COORDINATION_READ_QUERY_SCHEMA },
+    items: { type: "array", maxItems: 10, items: {
+      type: "object", additionalProperties: false, required: ["action", "taskId", "title", "text", "agentId", "evidence", "requiredFileTypes"], properties: {
+        action: { enum: ["create", "send", "deliver"] }, taskId: { type: ["string", "null"], maxLength: 512 },
+        title: { type: "string", maxLength: 120 }, text, agentId: { type: "string", maxLength: 512 },
+        requiredFileTypes: { type: ["array","null"], items: { type: "string" } },
+        evidence: { type: ["array", "null"], minItems: 1, maxItems: 20, items: { type: "string", maxLength: 512 } }
+      }
+    } }
+  }
+};
+export const validateCoordinationPlan = new Ajv({ strict: false }).compile(COORDINATION_PLAN_SCHEMA);

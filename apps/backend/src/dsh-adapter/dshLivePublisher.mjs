@@ -42,8 +42,8 @@ export function createDshLivePublisher({
     return [];
   }
 
-  function publishDshPromptStart(sessionId, text) {
-    const storedTail = lastSessionEventSequence(sessionId);
+  async function publishDshPromptStart(sessionId, text) {
+    const storedTail = await lastSessionEventSequence(sessionId);
     let seq = Math.max(storedTail, dshLiveSequenceBySession.get(sessionId) ?? storedTail) + 1;
     const turn = seq;
     const time = Date.now();

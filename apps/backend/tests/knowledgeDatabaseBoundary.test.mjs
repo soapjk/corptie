@@ -1,0 +1,299 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
+import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
+import { AsyncSceneApplicationService } from "../src/scenes/asyncSceneApplicationService.mjs";
+import { AsyncMemoryExtractor } from "../src/application/asyncMemoryExtractor.mjs";
+import { AsyncSessionContextReferenceService } from "../src/application/asyncSessionContextReferenceService.mjs";
+import { AsyncMemoryTopicService } from "../src/application/asyncMemoryTopicService.mjs";
+import { KnowledgeEffectDispatcher } from "../src/application/knowledgeEffectDispatcher.mjs";
+import { knowledgeCommand } from "../src/application/knowledgeCommandPort.mjs";
+
+async function fixture() {
+  const directory = await mkdtemp(join(tmpdir(), "corptie-knowledge-boundary-"));
+  const paths = { dbPath: join(directory, "corptie.sqlite"), configPath: join(directory, "config.json"), dataRoot: directory };
+  const seed = new CorptieStore(paths);
+  let store, artifacts;
+  try {
+    await seed.initialize({ initializeRuntimeIndexes: false });
+    const agent = seed.createAgent({ id: "agent:knowledge", name: "Knowledge", role: "independentContributor" });
+    for (const id of ["work:one", "work:two"]) seed.createWork({ id, name: id.replace(":", "_"), contributorAgentIds: [agent.agentId] });
+    seed.createTask({ id: "task:one", workId: "work:one", title: "One", mainAgentId: agent.agentId });
+    seed.upsertSession({ id: "session:knowledge", title: "Knowledge", provider: "test-provider", sessionKind: "worker",
+      status: "idle", agentId: agent.agentId, workId: "work:one", taskId: "task:one" });
+    seed.bindSessionToTask("session:knowledge", "task:one", "work:one");
+    seed.upsertSession({ id: "session:chat", title: "Chat", provider: "test-provider", sessionKind: "assistantChat", status: "idle", agentId: agent.agentId });
+    seed.upsertTimelineItemProjection("session:knowledge", { id: "message:memory", type: "userMessage", text: "I prefer concise answers across all projects." });
+    seed.appendSessionEvent({ eventId: "event:memory", sessionId: "session:knowledge", type: "SessionUserMessageCreated", producer: "user",
+      source: { type: "desktop" }, payload: { message: { id: "message:memory", text: "I prefer concise answers across all projects." } } });
+    const contentRoot = seed.layout.artifactsDirectory;
+    await seed.close();
+    store = new AsyncCorptieStore({ ...paths, readConcurrency: 1, startupTimeoutMs: 15000, writeTimeoutMs: 10000 });
+    await store.initialize();
+    artifacts = new AsyncArtifactService({ store, contentRoot });
+    await artifacts.initialize({ performMaintenance: false });
+    async function replaceWorker() {
+      const writer = new CorptieStore({ ...paths, manageProcessEnvironment: false });
+      try {
+        await writer.initialize({resolveDataPath:false, performMigrations:false, initializeRuntimeIndexes:false});
+        writer.createSession({id:"session:replacement", title:"Replacement", sessionKind:"worker", provider:"test-provider",
+          agentId:agent.agentId, workId:"work:one", taskId:"task:one", deferTaskProjection:true});
+        writer.bindSessionToTask("session:replacement", "task:one", "work:one");
+        assert.equal(writer.getTask("task:one").current_session_id, "session:replacement");
+      } finally { await writer.close({checkpoint:false}); }
+    }
+    return { directory, store, artifacts, contentRoot, replaceWorker,
+      local: { kind: "local_user", actorId: "user:test", workId: "work:one" },
+      worker: { actorId: agent.agentId, sessionId: "session:knowledge", workId: "work:one", taskId: "task:one" },
+      close: async () => { await artifacts.close(); await store.close(); await rm(directory, { recursive: true, force: true }); } };
+  } catch (error) { await artifacts?.close(); await store?.close(); await seed.close().catch(() => {}); await rm(directory, { recursive: true, force: true }); throw error; }
+}
+
+function intercept(store, command) {
+  return new Proxy(store, { get(target, property) {
+    if (property === "command") return command;
+    const value = Reflect.get(target, property, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+}
+
+test("real Artifact worker stores multi-megabyte bytes on host and replays only committed identities", { timeout: 30000 }, async () => {
+  const f = await fixture();
+  try {
+    const content = Buffer.alloc(2 * 1024 * 1024, 41);
+    const created = await f.artifacts.create(f.local, { artifactId: "artifact:large", title: "Large", content, mimeType: "image/png" });
+    assert.equal(f.store.db, undefined);
+    const version = created.versions[0];
+    assert.deepEqual(await readFile(join(f.contentRoot, version.storageKey)), content);
+    const replay = await f.artifacts.create(f.local, { artifactId: "artifact:large", title: "Large", content, mimeType: "image/png" });
+    assert.equal(replay.idempotentReplay, true);
+    assert.equal(replay.currentVersion, 1);
+    const page = await f.artifacts.get(f.local, created.artifactId, { version: 1, contentHash: version.contentHash, format: "base64", limit: 8192, turnExecutionId: "turn:large" });
+    assert.equal(page.range.byteLength, 8192);
+    const duplicate = await f.artifacts.get(f.local, created.artifactId, { version: 1, contentHash: version.contentHash, format: "base64", limit: 8192, turnExecutionId: "turn:large" });
+    assert.equal(duplicate.deduplicated, true);
+    assert.equal(duplicate.turnBudget.uniqueBytesUsed, 8192);
+  } finally { await f.close(); }
+});
+
+test("lost Artifact commit ACK reconciles the durable receipt without publishing twice", { timeout: 30000 }, async () => {
+  const f = await fixture();
+  let submissions = 0;
+  const proxy = intercept(f.store, async (method, args, options) => {
+    const result = await f.store.command(method, args, options);
+    if (method === "commitArtifactMutation" && ++submissions === 1) throw Object.assign(new Error("ACK lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+    return result;
+  });
+  const service = new AsyncArtifactService({ store: proxy, contentRoot: f.contentRoot });
+  try {
+    const created = await service.create(f.local, { artifactId: "artifact:ack", title: "ACK", content: "committed" });
+    assert.equal(submissions, 1);
+    assert.equal(created.currentVersion, 1);
+    assert.equal(await readFile(join(f.contentRoot, created.versions[0].storageKey), "utf8"), "committed");
+  } finally { await service.close(); await f.close(); }
+});
+
+test("Artifact publish rechecks session binding after host file I/O and recovery fences abandoned paths", { timeout: 30000 }, async () => {
+  const f = await fixture();
+  const publish = f.artifacts.publishPreparedFile.bind(f.artifacts);
+  let path;
+  f.artifacts.publishPreparedFile = async (file, bytes) => {
+    path = file.finalPath;
+    await publish(file, bytes);
+    await f.replaceWorker();
+  };
+  try {
+    await assert.rejects(f.artifacts.create(f.worker, { title: "Stale", content: "retained until fenced", idempotencyKey: "stale" }), { code: "ARTIFACT_SESSION_BINDING_INVALID" });
+    assert.ok((await stat(path)).isFile());
+    await f.artifacts.recoverContentOperations();
+    await f.artifacts.childCleanup.drain();
+    await assert.rejects(stat(path), { code: "ENOENT" });
+    f.artifacts.publishPreparedFile = publish;
+    const created = await f.artifacts.create(f.local, { title: "After refusal", content: "connection remains usable" });
+    assert.equal(created.currentVersion, 1);
+  } finally { await f.close(); }
+});
+
+test("Scene preview rolls back its savepoint inside the writer transaction before storing the token", { timeout: 30000 }, async () => {
+  const f = await fixture();
+  try {
+    const scene = new AsyncSceneApplicationService({ store: f.store });
+    await scene.createScene({ instanceId: "scene:boundary", templateId: "daily-checklist", name: "Boundary", timezone: "UTC" });
+    await scene.bindSession("scene:boundary", "session:chat");
+    const preview = await scene.previewCommand({ instanceId: "scene:boundary", sourceKind: "session", sourceSessionId: "session:chat",
+      command: "createRecord", payload: { recordId: "list:boundary", recordType: "List", data: { title: "Boundary", archived: false } } });
+    assert.equal(await scene.getRecord("scene:boundary", "list:boundary"), null);
+    await scene.commitPreview(preview.previewToken, { idempotencyKey: "boundary-preview", sessionId: "session:chat" });
+    assert.equal((await scene.getRecord("scene:boundary", "list:boundary")).data.title, "Boundary");
+  } finally { await f.close(); }
+});
+
+test("Memory model output is rejected when session scope changes while the host model is running", { timeout: 30000 }, async () => {
+  const f = await fixture();
+  try {
+    const extractor = new AsyncMemoryExtractor({ store: f.store, classifyMany: async events => {
+      await f.replaceWorker();
+      return [{ eventSequence: events[0].sequence, evidence: events[0].text, content: events[0].text,
+        kind: "preference", scope: "global", scopeRationale: "Across all projects", rationale: "Durable preference",
+        confidence: 0.99, conflict: false, primaryTopic: "communication" }];
+    } });
+    await assert.rejects(extractor.extractFromSession("session:knowledge"), error => ["MEMORY_SCOPE_MISMATCH", "INVALID_TASK_SESSION"].includes(error.code));
+    assert.deepEqual((await f.store.readMemoryRecallSnapshot({})).memories, []);
+  } finally { await f.close(); }
+});
+
+test("a delayed local reference refresh cannot recreate a deleted reference and notifications remain durable", { timeout: 30000 }, async () => {
+  const f = await fixture();
+  try {
+    const path = join(f.directory, "context.txt"); await writeFile(path, "private context");
+    const refs = new AsyncSessionContextReferenceService({ store: f.store, onChanged: () => { throw new Error("offline notification sink"); } });
+    const reference = await refs.create("session:chat", { targetType: "localFile", locator: path });
+    let release, entered;
+    const started = new Promise(resolve => { entered = resolve; });
+    refs.stat = async file => { entered(); await new Promise(resolve => { release = resolve; }); return stat(file); };
+    const refreshing = refs.refresh("session:chat", reference.referenceId);
+    const rejection = assert.rejects(refreshing, error => ["CONTEXT_REFERENCE_NOT_FOUND", "CONTEXT_REFERENCE_CHANGED"].includes(error.code));
+    await started; await refs.delete("session:chat", reference.referenceId); release(); await rejection;
+    assert.deepEqual(await refs.list("session:chat"), []);
+    assert.ok((await f.store.readPendingKnowledgeEffects()).some(value => value.kind === "context-reference-changed"));
+  } finally { await f.close(); }
+});
+
+test("unknown Knowledge writes without an available receipt never replay", async () => {
+  let calls = 0;
+  const error = Object.assign(new Error("unknown"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+  const store = { command: async () => { calls++; throw error; }, readKnowledgeOperationReceipt: async () => null };
+  await assert.rejects(knowledgeCommand(store, "commitMemoryRecall", [{}]), value => value === error);
+  assert.equal(calls, 1);
+  assert.equal(typeof error.operationId, "string");
+});
+
+
+test("a newer topic request fences a late model response and close drains the host flight", async () => {
+  let profile = null, version = 0, reservation, release, entered;
+  const enteredModel = new Promise(resolve => { entered = resolve; });
+  const committed = [];
+  const session = { id: "session:topic" };
+  const store = {
+    query() {},
+    readMemoryTopicSnapshot: async () => ({ session, scopeProof: "scope:stable", profile,
+      profileHash: String(version), idle: true, work: null, taskTitle: "" }),
+    command: async (method, [{ args: [input] }]) => {
+      if (method === "reserveMemoryTopicRequest") { reservation = input.requestId; return true; }
+      assert.equal(method, "commitMemoryTopicProfile");
+      if (input.requestId !== reservation || input.expectedProfileHash !== String(version)) return null;
+      profile = structuredClone(input.profile); version++; committed.push(profile);
+      return { profile, profileHash: String(version) };
+    }
+  };
+  const topics = new AsyncMemoryTopicService({ store, classify: async ({ message }) => {
+    if (message === "old request") { entered(); await new Promise(resolve => { release = resolve; }); }
+    return { topics: ["programming"], contexts: ["development"], keywords: [message] };
+  } });
+  try {
+    await topics.requestUpdate(session, "old request");
+    const old = topics.flushPending(session.id);
+    await enteredModel;
+    await topics.requestUpdate(session, "new request");
+    const latest = topics.flushPending(session.id);
+    release();
+    await Promise.all([old, latest]);
+    assert.equal(profile.lastMessage, "new request");
+    assert.deepEqual(profile.keywords, ["new request"]);
+    assert.equal(committed.some(value => value.keywords?.includes("old request")), false);
+  } finally { release?.(); await topics.close(); }
+  assert.equal(topics.inFlight.size, 0);
+});
+
+test("Knowledge effects remain durable after callback failure and are acknowledged only after success", async () => {
+  const rows = [{ effectId: "effect:one", owner: "knowledge", kind: "memory-sources-changed",
+    rows: [{ sessionId: "session:one", itemId: "message:one" }] }];
+  let attempts = 0, acknowledgements = 0;
+  const dispatcher = new KnowledgeEffectDispatcher({
+    store: { readPendingKnowledgeEffects: async () => [...rows], acknowledgeKnowledgeEffect: async id => {
+      assert.equal(id, "effect:one"); acknowledgements++; rows.length = 0;
+    } },
+    onMemorySourcesChanged: async () => { if (++attempts === 1) throw new Error("sink unavailable"); }
+  });
+  try {
+    assert.equal((await dispatcher.drain()).processed, 0);
+    assert.equal(acknowledgements, 0); assert.equal(rows.length, 1);
+    assert.equal((await dispatcher.drain()).processed, 1);
+    assert.equal(acknowledgements, 1); assert.equal(rows.length, 0);
+  } finally { await dispatcher.close(); }
+});
+
+test("unknown Artifact commit with unavailable reconciliation keeps referenced bytes", { timeout: 30000 }, async () => {
+  const f = await fixture();
+  let committed, writes = 0;
+  const proxy = new Proxy(f.store, { get(target, property) {
+    if (property === "readKnowledgeOperationReceipt") return async () => { throw new Error("reader unavailable"); };
+    if (property === "command") return async (method, args, options) => {
+      const result = await target.command(method, args, options);
+      if (method === "commitArtifactMutation") {
+        writes++; committed = result;
+        throw Object.assign(new Error("ACK lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+      }
+      return result;
+    };
+    const value = Reflect.get(target, property, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+  const service = new AsyncArtifactService({ store: proxy, contentRootResolver: () => f.contentRoot });
+  try {
+    await service.initialize({ performMaintenance: false });
+    await assert.rejects(service.create(f.local, { title: "Committed without ACK", content: "keep these bytes" }), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+    assert.equal(writes, 1);
+    const path = join(f.contentRoot, committed.versions[0].storageKey);
+    assert.equal(await readFile(path, "utf8"), "keep these bytes");
+    await f.artifacts.recoverContentOperations();
+    await f.artifacts.childCleanup.drain();
+    assert.equal(await readFile(path, "utf8"), "keep these bytes");
+    assert.equal((await f.artifacts.present({ artifactId: committed.artifactId })).currentVersion, 1);
+  } finally { await service.close(); await f.close(); }
+});
+
+
+test("large document search indexes text beyond the RPC descriptor without large requests", { timeout: 30000 }, async () => {
+  const f = await fixture();
+  let largestRequest = 0;
+  const proxy = intercept(f.store, async (method, args, options) => {
+    largestRequest = Math.max(largestRequest, Buffer.byteLength(JSON.stringify(args)));
+    return f.store.command(method, args, options);
+  });
+  const service = new AsyncArtifactService({ store: proxy, contentRoot: f.contentRoot });
+  try {
+    const body = "ordinary document content ".repeat(14000) + " rareboundaryneedle";
+    const created = await service.create(f.local, { title: "Full text", content: body });
+    const matches = await service.search(f.local, "rareboundaryneedle");
+    assert.ok(matches.results.some(value => value.artifact.artifactId === created.artifactId));
+    assert.ok(largestRequest < 1024 * 1024);
+    assert.deepEqual(await f.store.readPendingArtifactSearchBodies(), []);
+  } finally { await service.close(); await f.close(); }
+});
+
+test("pausing Knowledge effects drains the active callback and prevents new database reads", async () => {
+  let release, entered, reads = 0;
+  const started = new Promise(resolve => { entered = resolve; });
+  const rows = [{ effectId: "effect:pause", owner: "knowledge", kind: "context-reference-changed", sessionId: "session:one" }];
+  const dispatcher = new KnowledgeEffectDispatcher({
+    store: { readPendingKnowledgeEffects: async () => { reads++; return [...rows]; },
+      acknowledgeKnowledgeEffect: async () => { rows.length = 0; } },
+    onContextReferencesChanged: async () => { entered(); await new Promise(resolve => { release = resolve; }); }
+  });
+  try {
+    const active = dispatcher.drain(); await started;
+    let paused = false;
+    const pause = dispatcher.pause().then(() => { paused = true; });
+    await dispatcher.drain();
+    assert.equal(reads, 1); assert.equal(paused, false);
+    release(); await Promise.all([active, pause]);
+    assert.equal(paused, true);
+    await dispatcher.drain(); assert.equal(reads, 1);
+    dispatcher.resume(); await dispatcher.drain(); assert.equal(reads, 2);
+  } finally { release?.(); await dispatcher.close(); }
+});

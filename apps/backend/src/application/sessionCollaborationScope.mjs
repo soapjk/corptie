@@ -24,6 +24,7 @@ export function collaborationScope(store, collaborationCore, metadata, actorId, 
     throw coded("COLLABORATION_CONTEXT_MISMATCH",
       `Runtime parent Task ${claimedTaskId} does not match authenticated Session ${logical?.logicalSessionId ?? session.id} bound Task ${session.taskId ?? "none"}. Refresh the Session route before retrying.`, 409);
   }
+  if((options.mutation||options.validateContext)&&metadata?.providerBindingId&&metadata.providerBindingId!==logical?.activeBinding?.bindingId)throw coded('STALE_SESSION_ROUTE','The authenticated binding was superseded.',409);
   if (options.mutation && logical && logical.activeBinding?.state !== "active") {
     throw coded("STALE_SESSION_ROUTE", "The source Session route is superseded; recover the active Session before mutating collaboration state.", 409);
   }

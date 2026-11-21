@@ -10,10 +10,6 @@ export function createTaskDeletionBackgroundWork({ store, probe = worktreeProces
   const { stdout } = await exec('/bin/ps', ['-axo', 'pid=,pgid='], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 });
   return new Map(stdout.trim().split('\n').map(line => line.trim().split(/\s+/).map(Number)));
 } }) {
-  function automations(taskId) {
-    const sessions = store.listSessionsByTask(taskId).map(session => store.getLogicalSessionByLegacySessionId?.(session.id)?.logicalSessionId).filter(Boolean);
-    return sessions.flatMap(logicalSessionId => store.listScheduledSessionTasks?.({ environment: store.environmentName, logicalSessionId }) ?? []);
-  }
   async function identity(pid, runToken) {
     try { return await supervisor.identity(pid, { runToken }); }
     catch { return null; } // Keep details visible, but never authorize a signal.
@@ -23,7 +19,7 @@ export function createTaskDeletionBackgroundWork({ store, probe = worktreeProces
     if (!processes.length) return { processes: [], owners: [], canStop: false };
     const processGroups = await groups();
     const owners = [];
-    for (const automation of automations(taskId)) {
+    for (const automation of await store.readTaskDeletionAutomations(taskId)) {
       const spec = automation.processSpec;
       const expectedStart = spec?.expectedStartTime ?? automation.processState?.lastObservation?.startedAt;
       if (!spec?.pid || !expectedStart || !processes.some(p => p.pid === spec.pid)) continue;
@@ -69,12 +65,7 @@ export function createTaskDeletionBackgroundWork({ store, probe = worktreeProces
       }
       if ((await probe(path)).length) throw error('TASK_BACKGROUND_STOP_INCOMPLETE', '仍有后台工作使用该目录，请等待退出。');
     },
-    cancelWakeups(taskId) {
-      for (const task of automations(taskId)) {
-        if (!['active', 'paused', 'error'].includes(task.status)) continue;
-        store.updateScheduledSessionTask(task.taskId, { status: 'cancelled', cancelledAt: new Date().toISOString(), nextRunAt: null, pendingScheduledFor: null }, task.resourceVersion);
-      }
-    }
+    cancelWakeups(taskId) { return store.cancelTaskDeletionWakeups(taskId); }
   };
 }
 

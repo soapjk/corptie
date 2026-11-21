@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -5,10 +6,10 @@ import {
   WorkspaceContinuationCoordinator
 } from "../src/application/workspaceContinuationCoordinator.mjs";
 
-test("a committed transition queues one hidden continuation with a stable idempotency key", () => {
+test("a committed transition queues one hidden continuation with a stable idempotency key", async () => {
   const fixture = coordinatorFixture();
-  const first = fixture.coordinator.enqueueForTransition("transition:one");
-  const second = fixture.coordinator.enqueueForTransition("transition:one");
+  const first = (await fixture.coordinator.enqueueForTransition("transition:one"));
+  const second = (await fixture.coordinator.enqueueForTransition("transition:one"));
 
   assert.equal(first.taskId, continuationTaskId("transition:one"));
   assert.equal(second.taskId, first.taskId);
@@ -21,33 +22,33 @@ test("a committed transition queues one hidden continuation with a stable idempo
   assert.equal(first.source.bindingId, "binding:next");
   assert.equal(first.source.providerSessionId, "provider:next");
   assert.equal(fixture.transition.continuationState, "queued");
-  assert.equal(fixture.coordinator.assertWorkTarget(first).logical.activeThreadId, "route:next");
+  assert.equal((await fixture.coordinator.assertWorkTarget(first)).logical.activeThreadId, "route:next");
 });
 
-test("restart recovery completes an intent whose durable work item already finished", () => {
+test("restart recovery completes an intent whose durable work item already finished", async () => {
   const fixture = coordinatorFixture();
-  fixture.coordinator.enqueueForTransition("transition:one");
+  (await fixture.coordinator.enqueueForTransition("transition:one"));
   fixture.work.get(continuationTaskId("transition:one")).status = "completed";
 
-  fixture.coordinator.recover();
+  (await fixture.coordinator.recover());
 
   assert.equal(fixture.transition.continuationState, "completed");
 });
 
-test("restart recovery requeues a failed continuation for a bounded new delivery attempt", () => {
+test("restart recovery requeues a failed continuation for a bounded new delivery attempt", async () => {
   const fixture = coordinatorFixture();
-  fixture.coordinator.enqueueForTransition("transition:one");
+  (await fixture.coordinator.enqueueForTransition("transition:one"));
   const task = fixture.work.get(continuationTaskId("transition:one"));
   task.status = "failed";
   fixture.transition.continuationState = "failed";
 
-  fixture.coordinator.recover();
+  (await fixture.coordinator.recover());
 
   assert.equal(task.status, "queued");
   assert.equal(fixture.transition.continuationState, "queued");
 });
 
-test("restart recovery enriches legacy queued continuation work with the committed target binding", () => {
+test("restart recovery enriches legacy queued continuation work with the committed target binding", async () => {
   const fixture = coordinatorFixture();
   const id = continuationTaskId("transition:one");
   fixture.work.set(id, {
@@ -63,60 +64,60 @@ test("restart recovery enriches legacy queued continuation work with the committ
     }
   });
 
-  fixture.coordinator.recover();
+  (await fixture.coordinator.recover());
 
   assert.equal(fixture.work.get(id).source.bindingId, "binding:next");
   assert.equal(fixture.work.get(id).source.productSessionId, "session:one");
-  assert.equal(fixture.coordinator.assertWorkTarget(fixture.work.get(id)).logical.activeThreadId, "route:next");
+  assert.equal((await fixture.coordinator.assertWorkTarget(fixture.work.get(id))).logical.activeThreadId, "route:next");
 });
 
-test("restart recovery retires a continuation superseded by a newer route", () => {
+test("restart recovery retires a continuation superseded by a newer route", async () => {
   const fixture = coordinatorFixture();
   const id = continuationTaskId("transition:one");
-  fixture.coordinator.enqueueForTransition("transition:one");
+  (await fixture.coordinator.enqueueForTransition("transition:one"));
   fixture.logical.routingVersion = 3;
   fixture.logical.activeThreadId = "route:newer";
 
-  fixture.coordinator.recover();
+  (await fixture.coordinator.recover());
 
   assert.equal(fixture.work.get(id).status, "failed");
   assert.equal(fixture.transition.continuationState, "failed");
   assert.match(fixture.transition.continuationError, /does not match its continuation checkpoint/);
 });
 
-test("requeued interrupted continuation returns its durable transition to queued", () => {
+test("requeued interrupted continuation returns its durable transition to queued", async () => {
   const fixture = coordinatorFixture();
-  const task = fixture.coordinator.enqueueForTransition("transition:one");
+  const task = (await fixture.coordinator.enqueueForTransition("transition:one"));
   task.status = "queued";
   task.targetTurnId = null;
   task.lastError = "Provider restarted.";
   fixture.transition.continuationState = "running";
 
-  fixture.coordinator.recordWorkRequeued(task);
+  (await fixture.coordinator.recordWorkRequeued(task));
 
   assert.equal(fixture.transition.continuationState, "queued");
   assert.equal(fixture.transition.continuationTurnId, null);
   assert.equal(fixture.transition.continuationError, "Provider restarted.");
 });
 
-test("continuation delivery fails closed when the logical route no longer matches", () => {
+test("continuation delivery fails closed when the logical route no longer matches", async () => {
   const fixture = coordinatorFixture();
   fixture.logical.routingVersion = 3;
-  assert.throws(
-    () => fixture.coordinator.enqueueForTransition("transition:one"),
+  (await assert.rejects(
+    async () => (await fixture.coordinator.enqueueForTransition("transition:one")),
     /does not match its continuation checkpoint/
-  );
+  ));
   assert.equal(fixture.work.size, 0);
 });
 
-test("continuation delivery fails closed when the Task points to another Work Session", () => {
+test("continuation delivery fails closed when the Task points to another Work Session", async () => {
   const fixture = coordinatorFixture();
-  const task = fixture.coordinator.enqueueForTransition("transition:one");
+  const task = (await fixture.coordinator.enqueueForTransition("transition:one"));
   fixture.ownership.taskId = "task:replacement";
-  assert.throws(
-    () => fixture.coordinator.assertWorkTarget(task),
+  (await assert.rejects(
+    async () => (await fixture.coordinator.assertWorkTarget(task)),
     /target changed before dispatch/
-  );
+  ));
 });
 
 function coordinatorFixture() {
@@ -167,7 +168,7 @@ function coordinatorFixture() {
     }
   };
   const coordinator = new WorkspaceContinuationCoordinator({
-    store,
+    store:workWorkspaceTestStore(store),
     resolveAgent: () => ({ agentId: "agent:one" }),
     enqueueWork(item) {
       if (!work.has(item.taskId)) work.set(item.taskId, { ...item, status: "queued" });

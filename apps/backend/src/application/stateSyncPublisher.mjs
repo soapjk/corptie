@@ -1,73 +1,67 @@
-// Owns revision cursors and the coalescing timer for resident state streams.
-// Getters keep startup/recovery service replacement visible without caching it.
+import {deliveredStateRevision} from './stateSyncService.mjs';
+
 export function createStateSyncPublisher({
   readService, readRevision, invalidateDevices, recordSessionDiagnostic,
   scheduleTimeout = setTimeout, cancelTimeout = clearTimeout,
-  warn = (message) => console.warn(message)
+  warn = message => console.warn(message)
 }) {
   const stateSyncClients = new Map();
-  let stateSyncPublishTimer = null;
-
+  let stateSyncPublishTimer = null, publishing = null, publishAgain = false;
   function writeStateSyncFrame(response, name, data) {
     response.write(`id: ${data.revision}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
   }
-
-  function publishStateChangesIfNeeded() {
-    const stateSyncService = readService();
-    if (!stateSyncService) return;
+  async function publishPass() {
+    const service = readService();
+    if (!service) return;
     try {
-      const current = readRevision();
-      const deliveryByRevision = new Map();
-      for (const [response, deliveredRevision] of stateSyncClients) {
-        if (deliveredRevision === current) continue;
-        let delivery = deliveryByRevision.get(deliveredRevision);
+      const current = await readRevision();
+      const deliveries = new Map();
+      for (const [response, before] of [...stateSyncClients]) {
+        if (before === current) continue;
+        let delivery = deliveries.get(before);
         if (!delivery) {
-          const changes = stateSyncService.changesAfter(deliveredRevision);
+          const changes = await service.changesAfter(before);
           delivery = changes.snapshotRequired
-            ? { name: "state-snapshot", data: stateSyncService.snapshot() }
-            : { name: "state-change-set", data: changes };
-          deliveryByRevision.set(deliveredRevision, delivery);
+            ? { name: 'state-snapshot', data: await service.snapshot() }
+            : { name: 'state-change-set', data: changes };
+          deliveries.set(before, delivery);
         }
-        writeStateSyncFrame(response, delivery.name, delivery.data);
-        stateSyncClients.set(response, delivery.data.revision);
+        // A disconnected/replaced stream must not be resurrected by a late read.
+        if (stateSyncClients.get(response) !== before || response.destroyed) continue;
+        const revision = deliveredStateRevision({revision:delivery.data.revision});
+        if (revision <= before) continue;
+        try {
+          writeStateSyncFrame(response, delivery.name, delivery.data);
+          stateSyncClients.set(response, revision);
+        } catch { stateSyncClients.delete(response); continue; }
         for (const session of delivery.data?.upserts?.sessions ?? []) {
-          recordSessionDiagnostic(session.id, "statePublished", {
-            revision: delivery.data.revision,
-            status: session.status
-          });
+          recordSessionDiagnostic(session.id, 'statePublished', { revision, status: session.status });
         }
       }
     } catch (error) {
-      // A hot mutation boundary can prevent a stable read for this pass. Keep
-      // every client cursor unchanged and retry; never acknowledge a revision
-      // with an inconsistent payload or crash the backend timer callback.
-      warn(`[state-sync] publish deferred code=${error.code ?? "unknown"} error=${error.message}`);
+      warn(`[state-sync] publish deferred code=${error.code ?? 'unknown'} error=${error.message}`);
       scheduleStateSyncPublish();
     }
   }
-
+  function publishStateChangesIfNeeded() {
+    if (publishing) { publishAgain = true; return publishing; }
+    publishing = (async () => {
+      do { publishAgain = false; await publishPass(); } while (publishAgain);
+    })().finally(() => { publishing = null; });
+    return publishing;
+  }
   function scheduleStateSyncPublish() {
     invalidateDevices();
-    if (stateSyncClients.size === 0 || stateSyncPublishTimer) return;
-    // Collapse a burst of Provider item/progress events into one revision-aware
-    // delivery. This avoids rebuilding the control-plane projection once per
-    // event while keeping terminal propagation effectively immediate.
+    if (!stateSyncClients.size || stateSyncPublishTimer) return;
     stateSyncPublishTimer = scheduleTimeout(() => {
       stateSyncPublishTimer = null;
-      publishStateChangesIfNeeded();
+      return publishStateChangesIfNeeded();
     }, 20);
     stateSyncPublishTimer.unref?.();
   }
-
   function cancelPendingPublish() {
-    if (stateSyncPublishTimer) {
-      cancelTimeout(stateSyncPublishTimer);
-      stateSyncPublishTimer = null;
-    }
+    if (stateSyncPublishTimer) cancelTimeout(stateSyncPublishTimer);
+    stateSyncPublishTimer = null;
   }
-
-  return {
-    stateSyncClients, writeStateSyncFrame,
-    publishStateChangesIfNeeded, scheduleStateSyncPublish, cancelPendingPublish
-  };
+  return {stateSyncClients, writeStateSyncFrame, publishStateChangesIfNeeded, scheduleStateSyncPublish, cancelPendingPublish};
 }

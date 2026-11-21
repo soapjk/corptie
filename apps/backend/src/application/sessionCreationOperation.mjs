@@ -11,7 +11,7 @@ export function createSessionCreationOperation({
   async function createSessionThroughApplication(providerId, input = {}, context = {}) {
     if (context.forkSource) {
       const reference = context.forkSource.reference;
-      const materialization = store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId);
+      const materialization = await store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId);
       context = { ...context, desiredToolDomains: desiredToolDomainIds(materialization) };
     }
     if (input.title != null && input.title !== "") validateEntityName(input.title, "title", "Chat");
@@ -22,7 +22,7 @@ export function createSessionCreationOperation({
     const baseTitle = requestedTitle || generatedEntityTitle(defaultTitle || defaultSessionTitleForWorkspace(cwd));
     const title = requestedTitle && input.autoUniqueTitle !== true
       ? baseTitle
-      : sessionTitleReservations.availableTitle(baseTitle);
+      : await sessionTitleReservations.availableTitle(baseTitle);
     const {
       defaultTitle: _defaultTitle,
       autoUniqueTitle: _autoUniqueTitle,
@@ -34,15 +34,15 @@ export function createSessionCreationOperation({
       cwd,
       title
     };
-    const releaseTitle = reserveSessionTitle(title);
+    const releaseTitle = await reserveSessionTitle(title);
     try {
       const createdSession = await sessionApplicationService.createSession(providerId, prepared, context);
       if (context.forkSource) {
-        const operationId = context.forkRequestId ?? sessionForkService.forTask(context.taskId)?.request_id;
-        if (operationId) sessionForkService.recordTarget(operationId, createdSession.id);
+        const operationId = context.forkRequestId ?? (await sessionForkService.forTask(context.taskId))?.request_id;
+        if (operationId) await sessionForkService.recordTarget(operationId, createdSession.id);
       }
       const session = input.sessionKind
-        ? (store.setSessionKind(createdSession.id, input.sessionKind, context.actorId) ?? {
+        ? (await store.setSessionKind(createdSession.id, input.sessionKind, context.actorId) ?? {
             ...createdSession,
             sessionKind: input.sessionKind,
             agentId: context.actorId ?? null
@@ -60,7 +60,7 @@ export function createSessionCreationOperation({
           origin: context.source ?? "application"
         });
       }
-      return store.getSession(session.id) ?? session;
+      return await store.getSession(session.id) ?? session;
     } finally {
       releaseTitle();
     }

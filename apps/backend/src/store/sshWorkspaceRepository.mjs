@@ -91,8 +91,7 @@ export class SshWorkspaceRepository {
     if (existing) return this.store.getWorkspace(existing.workspace_id);
     const workspaceId = `workspace:${randomUUID()}`;
     const now = new Date().toISOString();
-    this.store.db.run("BEGIN IMMEDIATE");
-    try {
+    this.store.runInTransaction(() => {
       // The existing generic external kind is stored internally. The public
       // model derives sshRemote from its explicit transport resource.
       this.store.db.run(
@@ -105,11 +104,7 @@ export class SshWorkspaceRepository {
          VALUES(?,?,?,?,'unknown')`,
         [workspaceId, connection.connectionId, connection.hostIdentity, rootPath]
       );
-      this.store.db.run("COMMIT");
-    } catch (error) {
-      this.store.db.run("ROLLBACK");
-      throw error;
-    }
+    });
     this.store.scheduleSave();
     return this.store.getWorkspace(workspaceId);
   }

@@ -40,14 +40,14 @@ export class DetailActionService {
     } };
   }
   row(identity, requestId) {
-    return this.commandAPI.store.selectOne("SELECT * FROM client_command_receipts WHERE device_id=? AND request_id=?", [clientCommandPrincipalKey(identity), requestId]);
+    return this.commandAPI.messageStore.readClientCommandReceipt(clientCommandPrincipalKey(identity), requestId);
   }
   async receipt(identity, sessionId, requestId, authenticate) {
     return (await this.prepareReceipt(identity, sessionId, requestId, authenticate)).value;
   }
   async prepareReceipt(identity, sessionId, requestId, authenticate) {
     const scope = await this.scope(identity, sessionId, authenticate);
-    const row = this.row(scope.identity, requestId);
+    const row = await this.row(scope.identity, requestId);
     if (!row || row.session_id !== scope.sessionId || !row.detail_request_hash) throw deviceError("COMMAND_NOT_FOUND", 404);
     return Object.freeze({ value: await this.commandAPI.receipt(scope.identity, requestId), revalidate: scope.revalidateSync });
   }
@@ -91,7 +91,7 @@ export class DetailActionService {
     const scope = await this.scope(identity, sessionId, authenticate, input.documentId);
     const requestHash = hash({ principal: clientCommandPrincipalKey(scope.identity), authority: authority(scope.identity),
       sessionId: scope.sessionId, catalog: scope.catalog ?? null, capabilityDigest: scope.capabilityDigest ?? null, request: input });
-    const existing = this.row(scope.identity, input.requestId);
+    const existing = await this.row(scope.identity, input.requestId);
     // Original identity is sufficient to recover a completed command even if
     // its card has vanished or its resource has since changed revision.
     if (existing) {

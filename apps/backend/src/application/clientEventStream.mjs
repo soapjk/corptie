@@ -196,12 +196,16 @@ export class ClientEventStream {
     heartbeat.unref?.();
     this.clients.add(client);
     response.once("close", close);
-    if(client.operationNotifications && this.operationNotices)for(const notice of this.operationNotices())client.write('operation-notice',notice);
-    if (client.operationNotifications && this.userDecisionNotices) for (const notice of this.userDecisionNotices()) client.write("user-decision-notice", notice);
     client.write("stream-ready", { schemaVersion: 2, pushPayloads: true,
       ...(this.automationNotifications ? { automationNotifications: true } : {}),
       backgroundTimelines: true, eventRecovery: "server-snapshot" });
     this.#enqueue(client, async () => {
+      if (client.operationNotifications && this.operationNotices) {
+        for (const notice of await this.operationNotices()) client.write("operation-notice", notice);
+      }
+      if (client.operationNotifications && this.userDecisionNotices) {
+        for (const notice of await this.userDecisionNotices()) client.write("user-decision-notice", notice);
+      }
       const state = await this.#pushState(client, true);
       const selectedSessionIds = new Set(client.sessionId ? [client.sessionId] : []);
       if (client.sessionId) await this.#pushTimeline(client, false);

@@ -15,39 +15,16 @@ export function handleSessionWorkspaceHttpRequest({
         const reference = await sessionApplicationService.referenceFor(sessionId);
         const session = reference.metadata.session;
         let logical = reference.logicalSessionId
-          ? store.getLogicalSession(reference.logicalSessionId)
+          ? await store.getLogicalSession(reference.logicalSessionId)
           : await ensureLogicalRouteForProviderSession(session, reference.providerId);
         if (!logical) {
           const error = new Error("Session workspace route not found.");
           error.code = "SESSION_NOT_FOUND";
           throw error;
         }
-        sendJson(response, 200, {
-          logicalSession: logical,
-          workspaces: logical.repositoryId
-            ? store.listGitWorktrees(logical.repositoryId)
-            : [],
-          history: store.listProviderThreadBindings(logical.logicalSessionId).map((binding) => {
-            const worktree = binding.worktreeId
-              ? store.getGitWorktree(binding.worktreeId)
-              : null;
-            return {
-              bindingId: binding.bindingId,
-              providerId: binding.providerId,
-              providerThreadId: binding.providerThreadId,
-              state: binding.state,
-              readOnly: binding.state !== "active",
-              boundCwd: binding.boundCwd,
-              worktreeId: binding.worktreeId,
-              repositoryId: worktree?.repositoryId ?? null,
-              branchName: worktree?.branchName ?? null,
-              headOid: worktree?.headOid ?? null,
-              availability: worktree?.availability ?? null,
-              createdAt: binding.createdAt,
-              updatedAt: binding.updatedAt
-            };
-          })
-        });
+        const inventory = await store.readClientSessionWorkspaceInventory(logical.logicalSessionId);
+        if (!inventory) throw Object.assign(new Error('Session workspace route not found.'), {code:'SESSION_NOT_FOUND'});
+        sendJson(response, 200, inventory);
       })
       .catch((error) => sendJson(response, errorStatus(error, 400), { error: error.message }));
     return true;
@@ -57,23 +34,11 @@ export function handleSessionWorkspaceHttpRequest({
   if (request.method === "GET" && sessionBindingSnapshotMatch) {
     const sessionId = decodeURIComponent(sessionBindingSnapshotMatch[1]);
     const bindingId = decodeURIComponent(sessionBindingSnapshotMatch[2]);
-    try {
-      const reference = requireSessionReference(sessionId);
-      const binding = store.getAgentSessionBinding(bindingId);
-      if (!binding || binding.logicalSessionId !== reference.logicalSessionId) {
-        const error = new Error("Session Binding not found.");
-        error.code = "SESSION_BINDING_NOT_FOUND";
-        throw error;
-      }
-      const summary = store.getSession(reference.sessionId);
-      const session = storedSessionDetail({
-        summary,
-        storedDetail: { items: store.getItemsForBinding(reference.sessionId, bindingId) }
-      });
-      sendJson(response, 200, { session });
-    } catch (error) {
-      sendJson(response, unifiedErrorStatus(error), { error: error.message, code: error.code ?? null });
-    }
+    void (async () => {
+      const reference = await requireSessionReference(sessionId);
+      const snapshot = await store.readClientBindingSnapshot(reference.sessionId, reference.logicalSessionId, bindingId);
+      sendJson(response, 200, { session: storedSessionDetail(snapshot) });
+    })().catch(error => sendJson(response, unifiedErrorStatus(error), {error:error.message,code:error.code??null}));
     return true;
   }
 
@@ -102,13 +67,13 @@ export function handleSessionWorkspaceHttpRequest({
           return switchSessionWorkspace(sessionId, input.targetWorktreeId);
         }
         if (input.action === "rebuild") {
-          const logical = store.getLogicalSessionByLegacySessionId(sessionId);
+          const logical = await store.getLogicalSessionByLegacySessionId(sessionId);
           if (!logical.repositoryId) {
             if (status.recoveryKind !== "agentWorkspace" || status.canRebuild !== true) {
               throw new Error("This Session workspace cannot be rebuilt safely.");
             }
-            const session = store.getSession(sessionId);
-            const agent = session ? store.getAgent(session.agentId) : null;
+            const session = await store.getSession(sessionId);
+            const agent = session ? await store.getAgent(session.agentId) : null;
             const recoveryTarget = recoverableAgentWorkDir(agent, logical.activeBinding?.boundCwd);
             if (!recoveryTarget) {
               throw new Error("This Session workspace cannot be rebuilt safely.");
@@ -171,17 +136,24 @@ export function handleSessionWorkspaceHttpRequest({
         );
         sendJson(response, result.status === "waitingForTurn" ? 202 : 200, result);
       })
-      .catch((error) => {
-        const current = error.code === "STALE_SESSION_ROUTE"
-          ? store.getSession(sessionId)
-          : null;
+      .catch(async (error) => {
+        let current = null;
+        if (error.code === "STALE_SESSION_ROUTE") {
+          try {
+            const stored = await store.getSession(sessionId);
+            current = stored ? await decorateSessionForClient(stored) : null;
+          } catch (readError) {
+            sendJson(response, errorStatus(readError, 503), {error:readError.message,code:readError.code??"SESSION_READ_FAILED"});
+            return;
+          }
+        }
         sendJson(response, errorStatus(error, unifiedErrorStatus(error)), {
           error: error.message,
           code: error.code,
           ...(error.code === "STALE_SESSION_ROUTE" ? {
             expectedRoutingVersion: error.expectedRoutingVersion ?? null,
             currentRoutingVersion: error.currentRoutingVersion ?? null,
-            session: current ? decorateSessionForClient(current) : null
+            session: current
           } : {})
         });
       });

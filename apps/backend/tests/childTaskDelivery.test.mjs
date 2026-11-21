@@ -1,3 +1,5 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {CoordinationEffectDispatcher} from "../src/application/coordinationEffectDispatcher.mjs";
 import { CoordinationProgressService } from "../src/application/coordinationProgressService.mjs";
 import { ClientResourceAPI } from "../src/application/clientResourceAPI.mjs";
 import assert from "node:assert/strict";
@@ -6,19 +8,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { ArtifactService } from "../src/application/artifactService.mjs";
+import { AsyncArtifactService as ArtifactService } from "../src/application/asyncArtifactService.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
 import { handleChildTaskDeliveryHttp } from "../src/application/childTaskDeliveryHttp.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 
+const override=(object,name,value)=>Object.defineProperty(object,name,{value,writable:true,configurable:true});
 const actor={type:"user",id:"user:local-macos"};
 async function fixture(t,provider="codex-app-server",nested=false) {
   const directory=await mkdtemp(join(tmpdir(),"corptie-child-closeout-"));
-  const options={dbPath:join(directory,"db.sqlite"),configPath:join(directory,"config.json"),manageProcessEnvironment:false};
-  const store=new CorptieStore(options);await store.initialize({resolveDataPath:false});
-  t.after(async()=>{await store.close();await rm(directory,{recursive:true,force:true});});
+  const options={dataRoot:directory,dbPath:join(directory,"db.sqlite"),configPath:join(directory,"config.json"),manageProcessEnvironment:false};
+  const store=new CorptieStore(options);await store.initialize({initializeRuntimeIndexes:false});
+  t.after(async()=>{await artifacts.close();await store.close();await rm(directory,{recursive:true,force:true});});
   const agent=store.createAgent({name:"Delivery",provider});
   const work=store.createWork({name:"Delivery",contributorAgentIds:[agent.agentId]});
   const grandparent=nested ? store.createTask({workId:work.id,title:"Grandparent",mainAgentId:agent.agentId}) : null;
@@ -28,25 +31,37 @@ async function fixture(t,provider="codex-app-server",nested=false) {
     {expectedParentResourceVersion:store.getTask(parent.id).resource_version});
   store.upsertSession({id:"session:child",title:"Child",provider,status:"idle",sessionKind:"worker",workId:work.id,taskId:child.id,agentId:agent.agentId});
   store.bindSessionToTask("session:child",child.id,work.id);
-  const artifacts=new ArtifactService({store,contentRoot:join(directory,"artifacts")});await artifacts.initialize();
+  const artifacts=new ArtifactService({store:workWorkspaceTestStore(store),contentRoot:store.layout.artifactsDirectory});await artifacts.initialize({performMaintenance:false});
   let service;
-  const deletion=new TaskDeletionService({store,
-    authorize:({actor,task})=>actor?.type==="child_delivery" && service.authorizesCleanup(task.id,actor.id),
+  const deletion=new TaskDeletionService({store:workWorkspaceTestStore(store),
+    authorize:async ({actor,task})=>actor?.type==="child_delivery" && (await service.authorizesCleanup(task.id,actor.id)),
     inspectWorktree:async()=>({status:"none",worktree:null,blocker:null}),
     removeWorktree:async()=>assert.fail("Gitless child must not remove a Worktree"),
     deleteSession:async id=>store.deleteSession(id),
-    handleArtifacts:async({artifacts,disposition})=>{assert.equal(disposition,"retain");return {artifactIds:artifacts.map(a=>a.artifactId)};}});
-  service=new ChildTaskDeliveryService({store,gitWorkspaces:{},jobs:{},artifactService:artifacts,deletionService:deletion});
-  const completion=new TaskCompletionService({store});completion.childDelivery=service;
+    handleArtifacts:async({artifacts,disposition})=>{assert.equal(disposition,"retain");return {artifactIds:(await artifacts.map(a=>a.artifactId))};}});
+  service=new ChildTaskDeliveryService({readChildArtifacts:input=>store.getChildArtifactReadPool().readChildArtifacts(input),store:workWorkspaceTestStore(store),gitWorkspaces:{},jobs:{},artifactService:artifacts,deletionService:deletion});
+  const requestShadow=service.requestShadowDelivery.bind(service);
+  override(service,"requestShadowDelivery",async taskId=>{await requestShadow(taskId);await drainChildEffects(service);const row=store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE child_task_id=? ORDER BY rowid DESC LIMIT 1",[taskId]);return row?(await service.repository.getOperation(row.operation_id)):null;});
+  const completion=new TaskCompletionService({store:workWorkspaceTestStore(store)});completion.childDelivery=service;
   const context={kind:"local_user",actorId:actor.id,workId:work.id};
-  const issue=async(suffix="one",user=actor)=>completion.issueUserIntent(child.id,{requestId:`request:${suffix}`,interactionId:`click:${suffix}`,
-    uiSurface:"task_completion_confirmation",displayedTaskId:child.id,displayedTaskTitle:store.getTask(child.id).title},user);
-  const accept=async(receipt,user=actor)=>completion.completeFromUser(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:`accept:${receipt.requestId}`},user);
+  const issue=async(suffix="one",user=actor)=>(await completion.issueUserIntent(child.id,{requestId:`request:${suffix}`,interactionId:`click:${suffix}`,
+    uiSurface:"task_completion_confirmation",displayedTaskId:child.id,displayedTaskTitle:store.getTask(child.id).title},user));
+  const accept=async(receipt,user=actor)=>(await completion.completeFromUser(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:`accept:${receipt.requestId}`},user));
   return {store,options,directory,grandparent,parent,child,agent,work,artifacts,service,deletion,completion,context,issue,accept};
 }
+async function drainChildEffects(service) {
+  const failures=[];
+  const dispatcher=new CoordinationEffectDispatcher({store:service.store,handlers:{
+    'child.delivery':async input=>(await service.executeDeliveryEffect(input)),
+    'shadow.deliver_child':async input=>(await service.executeShadowDeliveryEffect(input))
+  },onError:error=>failures.push(error)});
+  await dispatcher.drain();await dispatcher.close();
+  if(failures.length)throw failures[0];
+}
 async function settled(f,id) {
+  await drainChildEffects(f.service);
   await f.service.inFlight.get(id);
-  return f.service.repository.getOperation(id);
+  return (await f.service.repository.getOperation(id));
 }
 
 for (const policyVersion of [1, 2]) {
@@ -59,14 +74,14 @@ for (const policyVersion of [1, 2]) {
       f.store.db.run("UPDATE tasks SET resource_version=resource_version+1 WHERE id=?", [f.child.id]);
       return result;
     };
-    await assert.rejects(f.service.captureVersion(f.child.id, policyVersion), { code: "CHILD_DELIVERY_CHANGED" });
-    assert.equal(f.service.listParentDeliveries(f.parent.id).items.length, 0);
+    await assert.rejects((f.service.captureVersion(f.child.id, policyVersion)), { code: "CHILD_DELIVERY_CHANGED" });
+    assert.equal((await f.service.listParentDeliveries(f.parent.id)).items.length, 0);
   });
 }
 
 async function workingFile(f, title, content = title, extra = {}) {
-  return f.artifacts.create({actorId:f.agent.agentId, sessionId:"session:child"},
-    {title,content,idempotencyKey:`working:${title}`, ...extra});
+  return (await f.artifacts.create({actorId:f.agent.agentId, sessionId:"session:child"},
+    {title,content,idempotencyKey:`working:${title}`, ...extra}));
 }
 
 function fileLink(f, file, version = 1) {
@@ -93,7 +108,7 @@ test("read-only preview selects the fixed version from the result and leaves int
   const preview = await f.service.previewArtifacts(f.store.getTask(f.child.id));
   assert.deepEqual(preview.deliverables, [{ artifactId: report.artifactId, title: "Report", version: 1, contentHash: first.contentHash }]);
   assert.equal(f.store.getArtifact(draft.artifactId).boundTaskId, f.child.id);
-  assert.equal(f.service.listParentDeliveries(f.parent.id).items.length, 0);
+  assert.equal((await f.service.listParentDeliveries(f.parent.id)).items.length, 0);
 });
 
 for(const provider of ["codex-app-server","claude-code"]) {
@@ -106,7 +121,7 @@ for(const provider of ["codex-app-server","claude-code"]) {
     f.store.db.run("DELETE FROM child_artifact_lifecycle WHERE artifact_id IN (?,?)", [owned.artifactId, privateFile.artifactId]);
     const shared=await f.artifacts.create(f.context,{scope:"work",title:"Shared",content:"shared"});
     const before=f.store.listArtifactVersions(owned.artifactId).map(v=>[v.version,v.contentHash]);
-    f.artifacts.createReference(f.context,owned.artifactId,{taskId:f.parent.id,relation:"research_evidence",versionPolicy:"fixed",version:1});
+    (await f.artifacts.createReference(f.context,owned.artifactId,{taskId:f.parent.id,relation:"research_evidence",versionPolicy:"fixed",version:1}));
     const receipt=await f.issue(); const result=await f.accept(receipt);
     const final=await settled(f,result.childDelivery.operationId);
     assert.equal(final.state,"completed",final.errorMessage);
@@ -119,7 +134,7 @@ for(const provider of ["codex-app-server","claude-code"]) {
     const parentRefs=f.store.listArtifactReferences({artifactId:owned.artifactId}).filter(r=>r.taskId===f.parent.id);
     assert.ok(parentRefs.some(r=>r.pinnedVersion===1 && r.relation==="research_evidence"));
     assert.ok(parentRefs.some(r=>r.pinnedVersion===2 && r.versionPolicy==="fixed" && r.relation==="handoff"));
-    assert.equal(f.service.listParentDeliveries(f.parent.id).items[0].state,"completed");
+    assert.equal((await f.service.listParentDeliveries(f.parent.id)).items[0].state,"completed");
     assert.equal(f.store.listTaskCompletionOperations(f.child.id).filter(op=>op.result==="succeeded").length,1);
     const replay=await f.accept(receipt);
     assert.equal(replay.idempotentReplay,true);
@@ -147,7 +162,8 @@ test("shadow technical review delivers Artifacts without fabricating user comple
     VALUES(?,?,?,?,0,?,?)`, ["review:one", "logical:main", "logical:shadow", "review-turn", "技术验收通过", now]);
   f.store.db.run(`INSERT INTO coordination_shadow_reclamation(task_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at)
     VALUES(?,?,?,?,'delivery','{"evidence":["final"]}',?,?)`, [f.child.id, "logical:main", "logical:shadow", "review:one", now, now]);
-  f.store.db.run("UPDATE coordination_shadow_sessions SET shadow_session_id='logical:replacement' WHERE main_session_id='logical:main'");
+  f.store.createSession({id:'session:shadow',title:'Summary',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',workId:f.work.id,taskId:f.parent.id,deferTaskProjection:true});
+  f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'session:shadow',providerId:'codex-app-server',providerThreadId:'shadow',providerSessionId:'session:shadow',boundCwd:'/tmp'});
   const operation = await f.service.requestShadowDelivery(f.child.id);
   const result = await settled(f, operation.operationId);
   assert.equal(result.actor.id, "logical:shadow");
@@ -177,7 +193,7 @@ test("ownership write followed by a coordinator crash recovers without duplicati
   const accepted=await f.accept(await f.issue()),id=accepted.childDelivery.operationId;
   assert.equal((await settled(f,id)).state,"blocked");assert.ok(f.store.getTask(f.child.id));
   assert.equal(f.store.getArtifact(artifact.artifactId).boundTaskId,f.parent.id);
-  f.service.retry(id);
+  (await f.service.retry(id));
   assert.equal((await settled(f,id)).state,"completed");
   assert.equal(f.store.selectOne("SELECT COUNT(*) AS count FROM artifact_ownership_operations").count,1);
 });
@@ -186,7 +202,7 @@ test("failed cleanup retries using the same approval and exact deletion target",
   f.deletion.deleteSession=async(...args)=>{if(failOnce){failOnce=false;throw new Error("temporary failure");}return original(...args);};
   const result=await f.accept(await f.issue()),id=result.childDelivery.operationId;
   assert.equal((await settled(f,id)).state,"blocked");
-  f.service.retry(id);const final=await settled(f,id);
+  (await f.service.retry(id));const final=await settled(f,id);
   assert.equal(final.state,"completed",final.errorMessage);
   assert.equal(f.store.listTaskCompletionOperations(f.child.id).filter(op=>op.result==="succeeded").length,1);
 });
@@ -194,29 +210,29 @@ test("paired native acceptance is actor-bound and device revocation is revalidat
   const f=await fixture(t),paired={type:"user",id:"user:paired-device:phone"};
   const receipt=await f.issue("paired",paired);
   await assert.rejects(()=>f.accept(receipt,actor),{code:"COMPLETION_INTENT_TARGET_MISMATCH"});
-  await assert.rejects(()=>f.completion.completeFromUser(f.child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"revoked"},paired,
-    {revalidate:()=>{throw Object.assign(new Error("revoked"),{code:"DEVICE_REVOKED"});}}),{code:"DEVICE_REVOKED"});
+  await assert.rejects(async ()=>(await f.completion.completeFromUser(f.child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"revoked"},paired,
+    {revalidate:()=>{throw Object.assign(new Error("revoked"),{code:"DEVICE_REVOKED"});}})),{code:"DEVICE_REVOKED"});
   const accepted=await f.completion.completeFromUser(f.child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"paired:actual"},paired);
   assert.equal((await settled(f,accepted.childDelivery.operationId)).state,"completed");
 });
 test("machine assessment and historical done tasks never enqueue automatic retirement",async t=>{
-  const f=await fixture(t);const completion=new TaskCompletionService({store:f.store});
+  const f=await fixture(t);const completion=new TaskCompletionService({store:workWorkspaceTestStore(f.store)});
   const receipt=await completion.issueMacOSIntent(f.child.id,{requestId:"legacy",interactionId:"legacy",uiSurface:"task_completion_confirmation",
     displayedTaskId:f.child.id,displayedTaskTitle:f.child.title},actor);
   await completion.completeFromMacOS(f.child.id,{requestId:"legacy",intentToken:receipt.intentToken,idempotencyKey:"legacy"});
-  await f.service.recover();assert.equal(f.service.repository.listRecoverableOperations().length,0);assert.ok(f.store.getTask(f.child.id));
+  await f.service.recover();assert.equal(f.store.selectAll("SELECT operation_id FROM child_task_delivery_operations WHERE state IN ('queued','running','waiting')").length,0);assert.ok(f.store.getTask(f.child.id));
 });
 test("approval and durable enqueue roll back together",async t=>{
   const f=await fixture(t),receipt=await f.issue();
-  f.service.recordApproval=()=>{throw new Error("enqueue unavailable");};
+  f.store.db.run("CREATE TRIGGER reject_child_approval BEFORE INSERT ON child_task_delivery_operations BEGIN SELECT RAISE(ABORT, 'enqueue unavailable'); END");
   await assert.rejects(()=>f.accept(receipt),/enqueue unavailable/);
   assert.notEqual(f.store.getTask(f.child.id).lifecycle_state,"done");
   assert.equal(f.store.getTaskCompletionIntentByRequest("direct_macos_ui_action",receipt.requestId).consumedOperationId,null);
 });
 test("new Artifact writes into an approved child are frozen, but parent writes are not",async t=>{
-  const f=await fixture(t);const wake=f.service.wake;f.service.wake=()=>{};
+  const f=await fixture(t);const wake=f.service.wake;override(f.service,"wake",()=>{});
   const accepted=await f.accept(await f.issue());
-  await assert.rejects(()=>f.artifacts.create(f.context,{scope:"task",boundTaskId:f.child.id,title:"Late",content:"late"}),{code:"CHILD_DELIVERY_IN_PROGRESS"});
+  await assert.rejects(async ()=>(await f.artifacts.create(f.context,{scope:"task",boundTaskId:f.child.id,title:"Late",content:"late"})),{code:"CHILD_DELIVERY_IN_PROGRESS"});
   const parentArtifact=await f.artifacts.create(f.context,{scope:"task",boundTaskId:f.parent.id,title:"Parent",content:"safe"});
   assert.equal(parentArtifact.boundTaskId,f.parent.id);
   f.service.wake=wake;await f.service.wake(accepted.childDelivery.operationId);
@@ -249,24 +265,24 @@ test("active child waits for a completion event without polling or another accep
   const accepted=await f.accept(await f.issue()),id=accepted.childDelivery.operationId;
   assert.equal((await settled(f,id)).state,"waiting");assert.ok(f.store.getTask(f.child.id));
   f.store.upsertSession({...f.store.getSession("session:child"),status:"idle"});
-  f.service.onRuntimeEvent("AgentTurnCompleted",{sessionId:"session:child"});
+  (await f.service.onRuntimeEvent("AgentTurnCompleted",{sessionId:"session:child"}));
   assert.equal((await settled(f,id)).state,"completed");
 });
 
 test("persisted approval and records survive database reload and startup recovery",async t=>{
-  const f=await fixture(t);f.service.wake=()=>{};
+  const f=await fixture(t);override(f.service,"wake",()=>{});
   const accepted=await f.accept(await f.issue()),id=accepted.childDelivery.operationId;
   await f.store.save();
-  const restored=new CorptieStore(f.options);await restored.initialize({resolveDataPath:false});
+  const restored=new CorptieStore(f.options);await restored.initialize({initializeRuntimeIndexes:false});
   t.after(()=>restored.close());
   let resumed;
-  const deletion=new TaskDeletionService({store:restored,authorize:({actor,task})=>actor?.type==="child_delivery" && resumed.authorizesCleanup(task.id,actor.id),
+  const deletion=new TaskDeletionService({store:workWorkspaceTestStore(restored),authorize:async ({actor,task})=>actor?.type==="child_delivery" && (await resumed.authorizesCleanup(task.id,actor.id)),
     inspectWorktree:async()=>({status:"none",worktree:null}),removeWorktree:async()=>assert.fail("no Git"),
     deleteSession:async sessionId=>restored.deleteSession(sessionId),handleArtifacts:async()=>({disposition:"retain"})});
-  resumed=new ChildTaskDeliveryService({store:restored,gitWorkspaces:{},jobs:{},artifactService:f.artifacts,deletionService:deletion});
-  await resumed.recover();await resumed.inFlight.get(id);
-  assert.equal(resumed.read(id).state,"completed");
-  assert.equal(resumed.listParentDeliveries(f.parent.id).items[0].operationId,id);
+  resumed=new ChildTaskDeliveryService({readChildArtifacts:input=>restored.getChildArtifactReadPool().readChildArtifacts(input),store:workWorkspaceTestStore(restored),gitWorkspaces:{},jobs:{},artifactService:f.artifacts,deletionService:deletion});
+  await resumed.recover();await drainChildEffects(resumed);await resumed.inFlight.get(id);
+  assert.equal((await resumed.read(id)).state,"completed");
+  assert.equal((await resumed.listParentDeliveries(f.parent.id)).items[0].operationId,id);
   assert.deepEqual(restored.selectAll("PRAGMA foreign_key_check"),[]);
 });
 
@@ -290,17 +306,17 @@ test("cleanup recovery delivers missing Artifacts before deleting, using the ori
   const artifact=await workingFile(f,"Pending","deliver me");
   reply(f, fileLink(f, artifact));
   const wake=f.service.wake.bind(f.service);
-  f.service.wake=()=>Promise.resolve();
+  override(f.service,"wake",()=>Promise.resolve());
   const accepted=await f.accept(await f.issue("incomplete"));
   const id=accepted.childDelivery.operationId;
-  let operation=f.service.repository.getOperation(id);
-  operation=f.service.advance(operation,{state:"running",phase:"cleanup",progress:{codeDelivered:true,artifactsDelivered:false}});
+  let operation=(await f.service.repository.getOperation(id));
+  operation=(await f.service.advance(operation,{state:"running",phase:"cleanup",progress:{codeDelivered:true,artifactsDelivered:false}}));
   f.service.wake=wake;
   const result=await f.deletion.requestAfterChildDelivery(operation);
   assert.equal(result.accepted,true);
   assert.ok(result.operation);
   await f.deletion.resumeChildDeliveryDeletion(result.operation.operationId,id);
-  assert.equal(f.deletion.getOperation(result.operation.operationId).state,"succeeded");
+  assert.equal((await f.deletion.getOperation(result.operation.operationId)).state,"succeeded");
   assert.equal(f.store.getArtifact(artifact.artifactId).boundTaskId,f.parent.id);
   assert.equal(f.store.getTask(f.child.id),null);
 });
@@ -308,11 +324,11 @@ test("cleanup recovery delivers missing Artifacts before deleting, using the ori
 test("cleanup recovery starts pending code delivery and does not delete until its job finishes", async t => {
   const f=await fixture(t);
   const wake=f.service.wake.bind(f.service);
-  f.service.wake=()=>Promise.resolve();
+  override(f.service,"wake",()=>Promise.resolve());
   const accepted=await f.accept(await f.issue("pending-code"));
   const id=accepted.childDelivery.operationId;
-  let operation=f.service.repository.getOperation(id);
-  operation=f.service.advance(operation,{state:"running",phase:"cleanup",progress:{codeDelivered:false,artifactsDelivered:false}});
+  let operation=(await f.service.repository.getOperation(id));
+  operation=(await f.service.advance(operation,{state:"running",phase:"cleanup",progress:{codeDelivered:false,artifactsDelivered:false}}));
   let attempts=0,ready=false;
   f.service.ensureCodeDelivered=async()=>{attempts++;return ready;};
   f.service.wake=wake;
@@ -323,7 +339,7 @@ test("cleanup recovery starts pending code delivery and does not delete until it
   assert.ok(f.store.getTask(f.child.id));
   assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM task_deletion_operations").n,0);
   ready=true;
-  f.service.onRuntimeEvent("SessionRunCompleted",{sessionId:"session:child"});
+  (await f.service.onRuntimeEvent("SessionRunCompleted",{sessionId:"session:child"}));
   const final=await settled(f,id);
   assert.equal(final.state,"completed",final.errorMessage);
   assert.equal(f.store.getTask(f.child.id),null);
@@ -331,18 +347,17 @@ test("cleanup recovery starts pending code delivery and does not delete until it
 });
 
 test('reviewed preparation is single-flight and resumes from the same record after child becomes idle',async t=>{
- const f=await fixture(t), now=new Date().toISOString();
- f.store.db.run(`INSERT INTO coordination_shadow_reclamation(task_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at)
-  VALUES(?,?,?,?,'delivery','{}',?,?)`,[f.child.id,'logical:main','logical:shadow','review:resume',now,now]);
+ const f=await shadowReviewFixture(t);
  const prepare=f.service.prepareVersion.bind(f.service);let calls=0,busy=true;
  f.service.prepareVersion=async(...args)=>{calls++;if(busy)throw Object.assign(new Error('child still running'),{code:'TASK_HIERARCHY_BUSY'});return prepare(...args);};
- const one=f.service.requestShadowDelivery(f.child.id),two=f.service.requestShadowDelivery(f.child.id);assert.equal(one,two);
+ const one=f.service.executeShadowDeliveryEffect({taskId:f.child.id}),two=f.service.executeShadowDeliveryEffect({taskId:f.child.id});assert.equal(one,two);
  await assert.rejects(one,{code:'TASK_HIERARCHY_BUSY'});assert.equal(calls,1);
  assert.equal(f.store.selectOne('SELECT last_error FROM coordination_shadow_reclamation WHERE task_id=?',[f.child.id]).last_error,'TASK_HIERARCHY_BUSY');
- let starts=0;f.service.wake=()=>{starts++;return Promise.resolve();};busy=false;
- f.service.onRuntimeEvent('AgentWorkCompleted',{sessionId:'session:child'});
- const operation=await f.service.preparing.get(f.child.id);assert.ok(operation.operationId);
- await f.service.requestShadowDelivery(f.child.id);assert.equal(starts,2);
+ busy=false;
+ await f.service.onRuntimeEvent('AgentWorkCompleted',{sessionId:'session:child'});
+ await drainChildEffects(f.service);
+ const row=f.store.selectOne('SELECT operation_id FROM child_task_delivery_operations WHERE child_task_id=?',[f.child.id]);
+ assert.ok(row.operation_id);
  assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM child_task_delivery_operations WHERE child_task_id=?',[f.child.id]).n,1);
  assert.equal(f.store.selectOne('SELECT last_error FROM coordination_shadow_reclamation WHERE task_id=?',[f.child.id]).last_error,null);
 });
@@ -351,6 +366,8 @@ async function shadowReviewFixture(t) {
  const f=await fixture(t),now=new Date().toISOString();
  f.store.createSession({id:'session:main',title:'Main',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',workId:f.work.id,taskId:f.parent.id});
  f.store.createLogicalSessionRoute({logicalSessionId:'logical:main',legacySessionId:'session:main',providerId:'codex-app-server',providerThreadId:'main',providerSessionId:'session:main',boundCwd:'/tmp'});
+ f.store.createSession({id:'session:shadow',title:'Summary',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',workId:f.work.id,taskId:f.parent.id,deferTaskProjection:true});
+ f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'session:shadow',providerId:'codex-app-server',providerThreadId:'shadow',providerSessionId:'session:shadow',boundCwd:'/tmp'});
  f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_task_id,shadow_session_id,state,scope_json,created_at,updated_at) VALUES(?,?,?,'ready','[]',?,?)`,['logical:main',f.parent.id,'logical:shadow',now,now]);
  f.store.db.run(`INSERT INTO coordination_shadow_reports(report_id,main_session_id,shadow_session_id,source_turn_id,requirement_revision,body,created_at) VALUES(?,?,?,?,0,?,?)`,['review:auto','logical:main','logical:shadow','auto-turn','结果已检查',now]);
  f.store.db.run(`INSERT INTO coordination_shadow_reclamation(task_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at) VALUES(?,?,?,?,'delivery','{}',?,?)`,[f.child.id,'logical:main','logical:shadow','review:auto',now,now]);
@@ -361,21 +378,36 @@ test('post-delivery purge failure never changes completed delivery into blocked 
  const f=await shadowReviewFixture(t);
  let purges=0;f.service.reclaimChild=async()=>{purges++;throw new Error('temporary purge failure');};
  const operation=await f.service.requestShadowDelivery(f.child.id),result=await settled(f,operation.operationId);
- assert.equal(result.state,'completed',result.errorMessage);assert.equal(purges,1);
- assert.equal(f.service.repository.getOperation(operation.operationId).state,'completed');
+ assert.equal(result.state,'completed',result.errorMessage);
+ const errors=[];const purge=new CoordinationEffectDispatcher({store:f.service.store,handlers:{'child.reclaim':({taskId})=>f.service.reclaimChild(taskId)},onError:e=>errors.push(e)});
+ await purge.drain();await purge.close();assert.equal(purges,1);assert.equal(errors[0].message,'temporary purge failure');
+ assert.equal((await f.service.repository.getOperation(operation.operationId)).state,'completed');
  assert.equal(f.store.getTask(f.child.id),null);
 });
 
-test('transient shadow cleanup failure retries its existing delivery without another model turn',async t=>{
- const f=await shadowReviewFixture(t);let resume,scheduled=0;
- f.service.schedule=callback=>{resume=callback;scheduled++;return {unref(){}};};f.service.cancelTimer=()=>{};
- const deletion=f.deletion.deleteSession;let fail=true;
- f.deletion.deleteSession=async(...args)=>{if(fail){fail=false;throw new Error('temporary cleanup failure');}return deletion(...args);};
+test('a confirmed cleanup refusal retries the existing delivery only on explicit retry',async t=>{
+ const f=await shadowReviewFixture(t);
+ const deletion=f.deletion.deleteSession;let fail=true,attempts=0;
+ f.deletion.deleteSession=async(...args)=>{attempts++;if(fail){fail=false;throw Object.assign(new Error('cleanup refused before execution'),{dispatchState:'not_sent'});}return deletion(...args);};
  const operation=await f.service.requestShadowDelivery(f.child.id);
- assert.equal((await settled(f,operation.operationId)).state,'blocked');assert.equal(scheduled,1);
- resume();assert.equal((await settled(f,operation.operationId)).state,'completed');
+ assert.equal((await settled(f,operation.operationId)).state,'blocked');assert.equal(attempts,1);
+ await drainChildEffects(f.service);assert.equal(attempts,1,'no automatic external cleanup replay');
+ await f.service.retry(operation.operationId);
+ assert.equal((await settled(f,operation.operationId)).state,'completed');
  assert.equal(f.store.getTask(f.child.id),null);
  assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM child_task_delivery_operations').n,1);
+});
+
+test('unknown cleanup preserves its original receipt and never retries external deletion',async t=>{
+ const f=await fixture(t);let attempts=0;
+ f.deletion.deleteSession=async()=>{attempts++;throw Object.assign(new Error('lost external response'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown'});};
+ const accepted=await f.accept(await f.issue('unknown-cleanup'));
+ await assert.rejects(settled(f,accepted.childDelivery.operationId),{code:'CHILD_DELIVERY_CLEANUP_OUTCOME_UNKNOWN'});
+ const current=await f.service.getOperation(accepted.childDelivery.operationId);
+ assert.equal(current.state,'running');assert.equal(attempts,1);
+ await f.service.recover();await drainChildEffects(f.service);assert.equal(attempts,1);
+ await assert.rejects(f.service.retry(current.operationId),{code:'CHILD_DELIVERY_OUTCOME_UNKNOWN'});
+ assert.ok(f.store.getTask(f.child.id));
 });
 
 test("a competing commit releases only deliveries waiting for its repository", async t => {
@@ -395,11 +427,11 @@ test("a competing commit releases only deliveries waiting for its repository", a
   const first = await settled(f, operationId);
   assert.equal(first.state, "waiting");
   assert.equal(first.errorCode, "REPOSITORY_COMMIT_IN_PROGRESS");
-  f.service.onRepositoryCommitReleased("repo:other");
-  f.service.onRuntimeEvent("SessionRunCompleted", {sessionId:"session:child"});
+  (await f.service.onRepositoryCommitReleased("repo:other"));
+  (await f.service.onRuntimeEvent("SessionRunCompleted", {sessionId:"session:child"}));
   assert.equal(f.service.inFlight.size, 0);
   f.service.gitWorkspaces.directCommitRepositories.delete("repo:one");
-  f.service.onRepositoryCommitReleased("repo:one");
+  (await f.service.onRepositoryCommitReleased("repo:one"));
   assert.equal((await settled(f, operationId)).errorCode, null);
   assert.equal(attempts, 2);
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM child_task_delivery_operations").n, 1);
@@ -410,7 +442,7 @@ test("recovery revisits historical repository contention without a second delive
   f.service.ensureCodeDelivered = async () => false;
   const { operationId } = await f.service.requestShadowDelivery(f.child.id);
   const waiting = await settled(f, operationId);
-  f.service.advance(waiting, {state:"blocked",errorCode:"REPOSITORY_BUSY",errorMessage:"A standalone commit is running."});
+  (await f.service.advance(waiting, {state:"blocked",errorCode:"REPOSITORY_BUSY",errorMessage:"A standalone commit is running."}));
   await f.service.recover();
   const resumed = await settled(f, operationId);
   assert.equal(resumed.state, "waiting");
@@ -427,9 +459,10 @@ test("resource release resumes only the bound Git job; queued child input surviv
   const operation = {operationId:"delivery:original",taskId:f.child.id,phase:"code",snapshot:{git},progress:{gitJobId:job.id}};
   const attempts = [];
   f.service.jobs = {get:() => job,retry:id => attempts.push(id),createAcceptedChildDelivery:() => assert.fail("duplicate Git job")};
-  f.store.getGitWorktree = () => ({path:f.directory});
+  const actualPort=f.service.store;
+  f.service.store=new Proxy(actualPort,{get(target,key){if(key==='getGitWorktree')return async()=>({path:f.directory});const value=Reflect.get(target,key);return typeof value==='function'?value.bind(target):value;}});
   f.service.gitWorkspaces.gitSucceeds = async () => false;
-  f.service.assertAuthority = id => assert.equal(id, operation.operationId);
+  override(f.service, "assertAuthority", id => assert.equal(id, operation.operationId));
   f.store.createWorkspace({workspaceId:"workspace:merge",kind:"linkedLocal",ownership:"userManaged",rootPath:f.directory});
   f.store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES (?,?,?,?,?)",
     [git.repositoryId,"workspace:merge",join(f.directory,".git"),"now","now"]);
@@ -438,36 +471,37 @@ test("resource release resumes only the bound Git job; queued child input surviv
       plan:{targetWorktreeId:git.parentWorktreeId,reservedWorktreeIds:[git.parentWorktreeId,"tree:sibling"],
         items:[{worktreeId:"tree:sibling",mergeStatus:"conflict"}]}}});
   for (const progress of [operation.progress,{}]) {
-    await assert.rejects(f.service.ensureCodeDelivered({...operation,progress}),
+    await assert.rejects((f.service.ensureCodeDelivered({...operation,progress})),
       error => error.code === "REPOSITORY_BUSY" && error.message.includes(sibling.id));
   }
   assert.deepEqual(attempts, []);
   f.store.updateWorktreeIntegrationJob(sibling.id,{status:"completed"});
   f.service.hierarchy.assertIdle = () => { throw Object.assign(new Error("running"),{code:"TASK_HIERARCHY_BUSY"}); };
-  await assert.rejects(f.service.ensureCodeDelivered(operation), {code:"TASK_HIERARCHY_BUSY"});
+  await assert.rejects((f.service.ensureCodeDelivered(operation)), {code:"TASK_HIERARCHY_BUSY"});
   assert.deepEqual(attempts, []);
   f.service.hierarchy.assertIdle = (ids, includeQueued) => {
     assert.deepEqual(ids, [git.worktreeId, git.parentWorktreeId]);
     assert.equal(includeQueued, false);
   };
-  f.store.getSessionRuntimeBlocker = (_id, { includeQueued }) => includeQueued ? { reason:"UNSETTLED_DELIVERY" } : null;
-  f.service.assertDeliveryIdle(operation);
-  assert.throws(() => f.service.assertDeliveryIdle({...operation, phase:"artifacts"}), {code:"TASK_HIERARCHY_BUSY"});
+  f.store.createWorktreeIntegrationJob({id:job.id,repositoryId:git.repositoryId,status:job.status,phase:job.phase,planFingerprint:'original',details:{plan:job.plan,waitingForSession:job.waitingForSession}});
+  f.store.enqueueAgentTask({taskId:'operation:queued-during-delivery',sessionId:'session:child',agentId:f.agent.agentId,kind:'user',priority:10,text:'queued child input',source:{type:'desktop'}});
+  (await f.service.assertDeliveryIdle(operation));
+  (await assert.rejects(async () => (await f.service.assertDeliveryIdle({...operation, phase:"artifacts"})), {code:"TASK_HIERARCHY_BUSY"}));
   assert.equal(await f.service.ensureCodeDelivered(operation), false);
   job.phase = "awaiting_repository_commit";
   job.waitingForSession = null;
   f.service.gitWorkspaces.directCommitRepositories = new Set([git.repositoryId]);
-  await assert.rejects(f.service.ensureCodeDelivered(operation), {code:"REPOSITORY_BUSY",waitingForDirectCommit:true});
+  await assert.rejects((f.service.ensureCodeDelivered(operation)), {code:"REPOSITORY_BUSY",waitingForDirectCommit:true});
   assert.deepEqual(attempts, [job.id]);
   f.service.gitWorkspaces.directCommitRepositories.delete(git.repositoryId);
   assert.equal(await f.service.ensureCodeDelivered(operation), false);
   job.phase = "conflict"; job.error = "Resolve file.js";
-  await assert.rejects(f.service.ensureCodeDelivered(operation), error => error.code === "CHILD_DELIVERY_GIT_PAUSED" && error.message.includes("file.js"));
+  await assert.rejects((f.service.ensureCodeDelivered(operation)), error => error.code === "CHILD_DELIVERY_GIT_PAUSED" && error.message.includes("file.js"));
   job.phase = "awaiting_session_idle";job.plan.targetWorktreeId = "tree:other";
   job.waitingForSession = {code:"TASK_HIERARCHY_BUSY"};
-  await assert.rejects(f.service.ensureCodeDelivered(operation), {code:"CHILD_DELIVERY_GIT_PAUSED"});
+  await assert.rejects((f.service.ensureCodeDelivered(operation)), {code:"CHILD_DELIVERY_GIT_PAUSED"});
   job.plan.targetWorktreeId = git.parentWorktreeId;job.plan.items[0].sourceHeadBefore = "older";
-  await assert.rejects(f.service.ensureCodeDelivered(operation), {code:"CHILD_DELIVERY_GIT_PAUSED"});
+  await assert.rejects((f.service.ensureCodeDelivered(operation)), {code:"CHILD_DELIVERY_GIT_PAUSED"});
   assert.deepEqual(attempts, [job.id, job.id]);
 });
 
@@ -476,7 +510,7 @@ test("a renewed shadow review reuses its blocked delivery only after its evidenc
   f.service.ensureCodeDelivered = async () => false;
   const { operationId } = await f.service.requestShadowDelivery(f.child.id);
   const waiting = await settled(f, operationId);
-  f.service.advance(waiting, {state:"blocked",errorCode:"SHADOW_REVIEW_CHANGED"});
+  (await f.service.advance(waiting, {state:"blocked",errorCode:"SHADOW_REVIEW_CHANGED"}));
   f.store.db.run("UPDATE coordination_shadow_reclamation SET recovery_json=? WHERE task_id=?",
     [JSON.stringify({latestDispatchId:"dispatch:obsolete"}), f.child.id]);
   await f.service.requestShadowDelivery(f.child.id);
@@ -496,16 +530,17 @@ test("a preparation policy failure names the path and waits for changes to that 
     if (++attempts === 1) throw Object.assign(new Error("packages/server-auth/node_modules/better-sqlite3/README.md"), {code:"GIT_ARTIFACT_POLICY_REJECTED"});
     return snapshot;
   };
-  f.service.wake = () => Promise.resolve();
-  await assert.rejects(f.service.requestShadowDelivery(f.child.id), {code:"GIT_ARTIFACT_POLICY_REJECTED"});
+  override(f.service,"wake",() => Promise.resolve());
+  await assert.rejects((f.service.requestShadowDelivery(f.child.id)), {code:"GIT_ARTIFACT_POLICY_REJECTED"});
   assert.match(f.store.selectOne("SELECT last_error FROM coordination_shadow_reclamation WHERE task_id=?", [f.child.id]).last_error, /better-sqlite3\/README\.md/);
-  f.service.onRuntimeEvent("SessionRunCompleted", {sessionId:"session:child"});
-  f.service.onRuntimeEvent("WorktreeIntegrationJobChanged", {job:{id:"job:sibling",repositoryId:"repo:one",status:"paused"}});
-  f.service.onRuntimeEvent("GitWorktreeChanged", {worktreeId:"tree:other"});
+  (await f.service.onRuntimeEvent("SessionRunCompleted", {sessionId:"session:child"}));
+  (await f.service.onRuntimeEvent("WorktreeIntegrationJobChanged", {job:{id:"job:sibling",repositoryId:"repo:one",status:"paused"}}));
+  (await f.service.onRuntimeEvent("GitWorktreeChanged", {worktreeId:"tree:other"}));
   assert.equal(f.service.preparing.size, 0);
-  f.service.onRepositoryCommitReleased("repo:one", "tree:child");
-  const created = await f.service.preparing.get(f.child.id);
-  assert.equal(created.taskId, f.child.id);
+  (await f.service.onRepositoryCommitReleased("repo:one", "tree:child"));
+  await drainChildEffects(f.service);
+  const created=f.store.selectOne("SELECT child_task_id FROM child_task_delivery_operations WHERE child_task_id=?",[f.child.id]);
+  assert.equal(created.child_task_id, f.child.id);
   assert.equal(attempts, 2);
 });
 
@@ -521,14 +556,14 @@ test("thirty child files deliver one fixed report, protect a screenshot and phys
   reply(f, fileLink(f, files[2]), "interim");
   reply(f, fileLink(f, files[0]));
   assert.deepEqual((await f.service.previewArtifacts(f.store.getTask(f.child.id))).counts, {deliver:1,retain:1,purge:28,legacy:0});
-  const historyReads = [], readVersions = f.store.listArtifactVersionsByArtifactIds.bind(f.store);
-  f.store.listArtifactVersionsByArtifactIds = ids => { historyReads.push(...ids); return readVersions(ids); };
+  const historyReads = [], readVersions = f.service.artifactVersions.bind(f.service);
+  override(f.service, "artifactVersions", ids => { historyReads.push(...ids); return readVersions(ids); });
   await f.service.captureVersion(f.child.id, 1);
   assert.equal(historyReads.length, 30);
   historyReads.length = 0;
   const captured = await f.service.captureVersion(f.child.id);
   assert.equal(historyReads.length, 0);
-  f.store.listArtifactVersionsByArtifactIds = readVersions;
+  f.service.artifactVersions = readVersions;
   assert.deepEqual(captured.artifacts.map(pin => pin.artifactId), [files[0].artifactId]);
   const progress = new CoordinationProgressService(f.store);
   const batch = progress.ensure({parent:f.parent,logicalSessionId:"logical:parent"},"acceptance-turn");
@@ -538,11 +573,14 @@ test("thirty child files deliver one fixed report, protect a screenshot and phys
   const final = await settled(f, receipt.childDelivery.operationId);
   assert.deepEqual(progress.facts(batch)[0].deliverables.map(file=>file.artifactId), [files[0].artifactId]);
   assert.equal(final.state, "completed", final.errorMessage);
-  const delivery = f.service.read(final.operationId);
+  const delivery = (await f.service.read(final.operationId));
   assert.deepEqual(delivery.artifacts.map(file => file.artifactId), [files[0].artifactId]);
-  assert.equal(delivery.cleanupPending, false);
-  const api = new ClientResourceAPI({store:f.store,artifacts:f.artifacts});
-  assert.deepEqual(api.list(new URLSearchParams({status:"delivered"})).items.map(item=>[item.id,item.matchedVersion]),
+  assert.equal(delivery.cleanupPending, false, JSON.stringify({
+    artifacts: f.store.selectAll("SELECT artifact_id,last_error FROM child_artifact_sweep WHERE last_error IS NOT NULL"),
+    files: f.store.selectAll("SELECT storage_key,last_error FROM child_artifact_cleanup_files WHERE task_id=?", [f.child.id])
+  }));
+  const api = new ClientResourceAPI({store:workWorkspaceTestStore(f.store),artifacts:f.artifacts});
+  assert.deepEqual((await api.list(new URLSearchParams({status:"delivered"}))).items.map(item=>[item.id,item.matchedVersion]),
     [[files[0].artifactId,1]]);
   assert.equal(f.store.getArtifact(files[1].artifactId).boundTaskId, f.child.id);
   assert.ok(!f.store.listArtifactReferences({artifactId:files[1].artifactId}).some(ref=>ref.relation==="handoff" && ref.taskId===f.parent.id));
@@ -563,7 +601,7 @@ test("thirty child files deliver one fixed report, protect a screenshot and phys
 
 test("keep a fixed older version across devices and reclaim a document cycle after the last keep is released", async t => {
   const f = await fixture(t), owner={deviceId:"device-one"}, peer={deviceId:"device-two"};
-  const api = new ClientResourceAPI({store:f.store,artifacts:f.artifacts});
+  const api = new ClientResourceAPI({store:workWorkspaceTestStore(f.store),artifacts:f.artifacts});
   const first = await workingFile(f, "diagram");
   const second = await workingFile(f, "doc", fileLink(f, first));
   await f.artifacts.publishVersion(f.context, first.artifactId, {content:fileLink(f,second)});
@@ -577,8 +615,8 @@ test("keep a fixed older version across devices and reclaim a document cycle aft
   const received = await f.accept(await f.issue());
   const final = await settled(f,received.childDelivery.operationId);
   assert.equal(final.state,"completed",final.errorMessage);
-  assert.deepEqual(f.service.read(final.operationId).artifacts,[]);
-  const kept = api.list(new URLSearchParams({status:"kept"})).items;
+  assert.deepEqual((await f.service.read(final.operationId)).artifacts,[]);
+  const kept = (await api.list(new URLSearchParams({status:"kept"}))).items;
   assert.deepEqual(kept.map(item=>[item.id,item.matchedVersion,item.matchedHash]), [[first.artifactId,1,pin.contentHash]]);
   assert.ok(f.store.getArtifact(second.artifactId));
   await api.command(peer,first.artifactId,{...keep,action:"unkeep",expectedRevision:kept[0].revision});
@@ -602,7 +640,7 @@ test("a missing required file preserves the task; a later exact reply delivers t
   const accepted = await f.accept(await f.issue("ready"));
   const final = await settled(f,accepted.childDelivery.operationId);
   assert.equal(final.state,"completed",final.errorMessage);
-  assert.deepEqual(f.service.read(final.operationId).artifacts.map(pin=>pin.artifactId),[file.artifactId]);
+  assert.deepEqual((await f.service.read(final.operationId)).artifacts.map(pin=>pin.artifactId),[file.artifactId]);
   assert.equal(f.store.getArtifact(original.artifactId).boundTaskId,f.child.id);
   assert.equal(await readFile(join(f.artifacts.contentRoot,f.store.getArtifactVersion(original.artifactId,1).storageKey),"utf8"),"source bytes");
 });
@@ -616,19 +654,19 @@ test("physical deletion failure survives a database reopen and retries only the 
   const accepted=await f.accept(await f.issue());
   const final=await settled(f,accepted.childDelivery.operationId);
   assert.equal(final.state,"completed",final.errorMessage);
-  assert.equal(f.service.read(final.operationId).cleanupPending,true);
+  assert.equal((await f.service.read(final.operationId)).cleanupPending,true);
   assert.equal(f.store.getArtifact(file.artifactId),null);
   assert.ok(f.store.selectOne("SELECT last_error FROM child_artifact_cleanup_files WHERE storage_key=?",[key]).last_error);
   await rmdir(path);
   await rename(path+".held",path);
   const reopened=new CorptieStore(f.options);
-  await reopened.initialize({resolveDataPath:false});
+  await reopened.initialize({initializeRuntimeIndexes:false});
   t.after(()=>reopened.close());
-  const resumed=new ArtifactService({store:reopened,contentRoot:f.artifacts.contentRoot});
+  const resumed=new ArtifactService({store:workWorkspaceTestStore(reopened),contentRoot:f.artifacts.contentRoot});
   await resumed.initialize({performMaintenance:false});
   const metrics=await resumed.childCleanup.drain(f.child.id);
   assert.deepEqual(metrics,{releasedFiles:1,releasedBytes:Buffer.byteLength("temporary")});
-  assert.equal(resumed.childCleanup.pending(f.child.id),false);
+  assert.equal(await resumed.childCleanup.pending(f.child.id),false);
   assert.deepEqual(await resumed.childCleanup.drain(f.child.id),{releasedFiles:0,releasedBytes:0});
   await assert.rejects(access(path),{code:"ENOENT"});
 });
@@ -639,7 +677,7 @@ test("the parent receives v3 while v1 and v4 remain distinct, and a legacy v1 op
   for (const content of ["two","three","four"]) await f.artifacts.publishVersion(f.context,file.artifactId,{content});
   await workingFile(f,"Scratch","only a draft");
   reply(f,fileLink(f,file,3));
-  f.artifacts.createReference(f.context,file.artifactId,{taskId:f.parent.id,relation:"research_evidence",versionPolicy:"fixed",version:1});
+  (await f.artifacts.createReference(f.context,file.artifactId,{taskId:f.parent.id,relation:"research_evidence",versionPolicy:"fixed",version:1}));
   const legacy=await f.service.captureVersion(f.child.id,1);
   assert.equal(legacy.version,1);
   assert.equal(legacy.artifacts.length,2);
@@ -647,7 +685,7 @@ test("the parent receives v3 while v1 and v4 remain distinct, and a legacy v1 op
   const accepted=await f.accept(await f.issue());
   const final=await settled(f,accepted.childDelivery.operationId);
   assert.equal(final.state,"completed",final.errorMessage);
-  const [pinned]=f.service.read(final.operationId).artifacts;
+  const [pinned]=(await f.service.read(final.operationId)).artifacts;
   assert.deepEqual([pinned.version,pinned.contentHash],[3,f.store.getArtifactVersion(file.artifactId,3).contentHash]);
   assert.deepEqual(f.store.listArtifactReferences({artifactId:file.artifactId}).filter(r=>r.taskId===f.parent.id).map(r=>r.pinnedVersion).sort(),[1,3]);
   assert.equal(f.store.getArtifact(file.artifactId).currentVersion,4);
@@ -659,7 +697,7 @@ test("binary deliverable attachments keep nested drafts; wrong-Work and missing 
   const target={artifactId:dependency.artifactId,version:1,contentHash:f.store.getArtifactVersion(dependency.artifactId,1).contentHash};
   const report=await workingFile(f,"Report","PDF",{mimeType:"application/pdf",attachments:[target]});
   const other=f.store.createWork({name:"Other",contributorAgentIds:[f.agent.agentId]});
-  await assert.rejects(f.artifacts.create({...f.context,workId:other.id},{scope:"work",title:"Invalid",content:"PDF",mimeType:"application/pdf",attachments:[target]}),
+  await assert.rejects((f.artifacts.create({...f.context,workId:other.id},{scope:"work",title:"Invalid",content:"PDF",mimeType:"application/pdf",attachments:[target]})),
     {code:"ARTIFACT_ATTACHMENT_INVALID"});
   reply(f,fileLink(f,report));
   const accepted=await f.accept(await f.issue());
@@ -702,7 +740,7 @@ test("grandparent message survives two levels of reclamation without inheriting 
   assert.equal(f.store.getArtifact(transient.artifactId),null);
   const version=f.store.getArtifactVersion(saved.artifactId,1);
   assert.equal(await readFile(join(f.artifacts.contentRoot,version.storageKey),"utf8"),"Saved");
-  assert.deepEqual(f.service.read(final.operationId).artifacts,[]);
+  assert.deepEqual((await f.service.read(final.operationId)).artifacts,[]);
 });
 
 
@@ -722,4 +760,14 @@ test("child artifact inspection rejects direct main-thread database access", asy
   for (const query of [childResultArtifactPins, ownedChildArtifacts, selectChildArtifacts]) {
     assert.throws(() => query(store, {}), { code: 'DATABASE_THREAD_BOUNDARY' });
   }
+});
+
+test('a replaced shadow cannot prepare a previously reviewed child delivery',async t=>{
+  const f=await shadowReviewFixture(t);
+  f.store.db.run("UPDATE coordination_shadow_sessions SET shadow_session_id='logical:replacement' WHERE main_session_id='logical:main'");
+  let preparations=0;f.service.prepareVersion=async()=>{preparations++;throw new Error('must not reach Git or Artifact preparation');};
+  await assert.rejects(f.service.requestShadowDelivery(f.child.id),{code:'SHADOW_REVIEW_CHANGED'});
+  assert.equal(preparations,0);
+  assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM child_task_delivery_operations WHERE child_task_id=?',[f.child.id]).n,0);
+  assert.ok(f.store.getTask(f.child.id));
 });

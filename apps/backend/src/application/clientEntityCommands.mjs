@@ -18,13 +18,13 @@ function entityId(value, code) {
   if (typeof value !== "string" || !value.trim() || value.length > 512) throw deviceError(code, 400);
   return value;
 }
-function requireTask(api, taskId) {
-  const task = api.store.getTask(entityId(taskId, "INVALID_TASK_ID"));
+async function requireTask(api, taskId) {
+  const task = await api.store.getTask(entityId(taskId, "INVALID_TASK_ID"));
   if (!task) throw deviceError("TASK_NOT_FOUND", 404);
   return task;
 }
-function requireWork(api, workId) {
-  const work = api.store.getWork(entityId(workId, "INVALID_WORK_ID"));
+async function requireWork(api, workId) {
+  const work = await api.store.getWork(entityId(workId, "INVALID_WORK_ID"));
   if (!work) throw deviceError("WORK_NOT_FOUND", 404);
   return work;
 }
@@ -35,8 +35,8 @@ function requireSupport(api) {
 function action(available, reason = null) {
   return { available: available === true, reason: available === true ? null : reason };
 }
-function contributors(api, work) {
-  return (work?.contributorAgentIds ?? []).map(id => api.store.getAgent(id)).filter(Boolean)
+async function contributors(api, work) {
+  return (await Promise.all((work?.contributorAgentIds ?? []).map(id => api.store.getAgent(id)))).filter(Boolean)
     .map(agent => ({ id: agent.agentId, name: agent.name }));
 }
 function text(value, code, { limit = TEXT_LIMIT, required = false } = {}) {
@@ -75,15 +75,15 @@ function projectTask(task) {
 }
 
 /** Same gates as the desktop menu: deleting hides everything, restart follows the Session action projection. */
-export function taskActions(api, task) {
+export async function taskActions(api, task) {
   const deleting = task.deletion_status === "deleting";
   const archived = Boolean(task.archived);
   const done = task.lifecycle_state === "done";
   let restart = action(false, deleting ? "TASK_DELETING" : "SESSION_NOT_AVAILABLE");
   if (!deleting && task.current_session_id) {
-    const session = api.store.getSession(task.current_session_id);
+    const session = await api.store.getSession(task.current_session_id);
     if (session && session.archived !== true) {
-      const projected = api.actions?.(session)?.restart;
+      const projected = (await api.actions?.(session))?.restart;
       restart = action(projected?.available === true, projected?.reason ?? "RESTART_UNAVAILABLE");
     }
   }
@@ -97,18 +97,18 @@ export function taskActions(api, task) {
   };
 }
 
-export function clientTaskManagement(api, identity, taskId) {
+export async function clientTaskManagement(api, identity, taskId) {
   requireSupport(api);
-  const task = requireTask(api, taskId);
-  const work = api.store.getWork(task.work_id);
-  return { schemaVersion: 1, task: projectTask(task), agents: contributors(api, work),
-    priorities: [...TASK_PRIORITIES], actions: taskActions(api, task) };
+  const task = await requireTask(api, taskId);
+  const work = await api.store.getWork(task.work_id);
+  return { schemaVersion: 1, task: projectTask(task), agents: await contributors(api, work),
+    priorities: [...TASK_PRIORITIES], actions: await taskActions(api, task) };
 }
 
 /** Deletion confirmation: process paths are explicitly disclosed for an informed stop decision. */
 export async function clientTaskDeletionPlan(api, identity, taskId) {
   const commands = requireSupport(api);
-  const task = requireTask(api, taskId);
+  const task = await requireTask(api, taskId);
   let plan;
   try { plan = await commands.inspectTaskDeletion(task.id, pairedDeviceActor(identity)); }
   catch (error) {
@@ -134,10 +134,10 @@ export async function clientTaskDeletionPlan(api, identity, taskId) {
     risks: (plan?.risks ?? []).map(risk), blockers: (plan?.blockers ?? []).map(risk) };
 }
 
-export function clientWorkManagement(api, identity, workId) {
+export async function clientWorkManagement(api, identity, workId) {
   const commands = requireSupport(api);
-  const work = requireWork(api, workId);
-  const deleting = api.store.listTasksByWork(work.id).some(task => task.deletion_status === "deleting");
+  const work = await requireWork(api, workId);
+  const deleting = (await api.store.listTasksByWork(work.id)).some(task => task.deletion_status === "deleting");
   return { schemaVersion: 1, work: { id: work.id, name: work.name, description: work.description ?? "", status: work.status },
     actions: { edit: action(true), delete: action(!deleting, "WORK_TASK_DELETING"),
       ...(typeof commands.repairWorkLocalState === "function" ? { repairLocalState: action(true) } : {}) } };
@@ -145,19 +145,19 @@ export function clientWorkManagement(api, identity, workId) {
 
 export async function clientWorkLocalState(api, identity, workId) {
   const commands = requireSupport(api);
-  const work = requireWork(api, workId);
+  const work = await requireWork(api, workId);
   if (typeof commands.inspectWorkLocalState !== "function") throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   const result = await commands.inspectWorkLocalState(work.id);
   return { schemaVersion: 1, state: result.state, scope: result.scope, gitStatus: result.gitStatus ?? null, code: result.code ?? null };
 }
 
-export function clientWorkCreationOptions(api) {
+export async function clientWorkCreationOptions(api) {
   const commands = requireSupport(api);
   if (!commands.createWork) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-  return { schemaVersion: 1, agents: api.store.listAgents().map(agent => ({ id: agent.agentId, name: agent.name })) };
+  return { schemaVersion: 1, agents: (await api.store.listAgents()).map(agent => ({ id: agent.agentId, name: agent.name })) };
 }
 
-export function createClientWork(api, identity, input, revalidateIdentity) {
+export async function createClientWork(api, identity, input, revalidateIdentity) {
   const commands = requireSupport(api);
   if (!commands.createWork) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   const code = "INVALID_WORK_COMMAND";
@@ -167,7 +167,7 @@ export function createClientWork(api, identity, input, revalidateIdentity) {
   if (!Array.isArray(input.contributorAgentIds) || !input.contributorAgentIds.length
       || input.contributorAgentIds.length > 100) throw deviceError(code, 400);
   fields.contributorAgentIds = [...new Set(input.contributorAgentIds.map(id => entityId(id, code)))].sort();
-  for (const id of fields.contributorAgentIds) if (!api.store.getAgent(id)) throw deviceError("AGENT_NOT_FOUND", 404);
+  for (const id of fields.contributorAgentIds) if (!(await api.store.getAgent(id))) throw deviceError("AGENT_NOT_FOUND", 404);
   return execute(api, identity, revalidateIdentity, { kind: "work_create", entityId: "works",
     requestId: input.requestId, fields, uncertainCode: "WORK_CREATE_OUTCOME_UNCERTAIN",
     run: async fingerprint => {
@@ -176,15 +176,15 @@ export function createClientWork(api, identity, input, revalidateIdentity) {
     } });
 }
 
-export function clientTaskCommand(api, identity, taskId, command, input, revalidateIdentity) {
+export async function clientTaskCommand(api, identity, taskId, command, input, revalidateIdentity) {
   if (!TASK_COMMANDS.includes(command)) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   const commands = requireSupport(api);
-  const task = requireTask(api, taskId);
-  const fields = validateTaskCommand(api, task, command, input);
+  const task = await requireTask(api, taskId);
+  const fields = await validateTaskCommand(api, task, command, input);
   return execute(api, identity, revalidateIdentity, { kind: `task_${command}`,
     entityId: task.id, requestId: input.requestId, fields, uncertainCode: `TASK_${command.toUpperCase()}_OUTCOME_UNCERTAIN`,
     run: async fingerprint => {
-      const current = requireTask(api, task.id);
+      const current = await requireTask(api, task.id);
       if (current.deletion_status === "deleting") throw Object.assign(new Error("TASK_DELETING"), { code: "TASK_DELETING", status: 409 });
       switch (command) {
         case "update": {
@@ -196,7 +196,7 @@ export function clientTaskCommand(api, identity, taskId, command, input, revalid
           return { taskId: current.id, archived: Boolean(updated?.archived ?? fields.archived) };
         }
         case "restart": {
-          const session = current.current_session_id ? api.store.getSession(current.current_session_id) : null;
+          const session = current.current_session_id ? await api.store.getSession(current.current_session_id) : null;
           if (!session || session.archived === true) throw Object.assign(new Error("SESSION_NOT_AVAILABLE"), { code: "SESSION_NOT_AVAILABLE", status: 409 });
           const result = await commands.restartTask(current.id, { source: "client-device", idempotencyKey: `task-restart:device:${fingerprint}` });
           return { taskId: current.id, status: typeof result?.status === "string" ? result.status : "restarted" };
@@ -211,15 +211,15 @@ export function clientTaskCommand(api, identity, taskId, command, input, revalid
     } });
 }
 
-export function clientWorkCommand(api, identity, workId, command, input, revalidateIdentity) {
+export async function clientWorkCommand(api, identity, workId, command, input, revalidateIdentity) {
   if (!WORK_COMMANDS.includes(command)) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   const commands = requireSupport(api);
-  const work = requireWork(api, workId);
+  const work = await requireWork(api, workId);
   const fields = validateWorkCommand(command, input);
   return execute(api, identity, revalidateIdentity, { kind: `work_${command}`,
     entityId: work.id, requestId: input.requestId, fields, uncertainCode: `WORK_${command.toUpperCase().replaceAll("-", "_")}_OUTCOME_UNCERTAIN`,
     run: async () => {
-      const current = requireWork(api, work.id);
+      const current = await requireWork(api, work.id);
       if (command === "repair-local-state") {
         if (typeof commands.repairWorkLocalState !== "function") throw deviceError("CAPABILITY_UNSUPPORTED", 409);
         const localState = await commands.repairWorkLocalState(current.id);
@@ -229,7 +229,7 @@ export function clientWorkCommand(api, identity, workId, command, input, revalid
         const updated = await commands.updateWork(current.id, fields);
         return { workId: current.id, name: updated?.name ?? fields.name ?? current.name };
       }
-      if (api.store.listTasksByWork(current.id).some(task => task.deletion_status === "deleting")) {
+      if ((await api.store.listTasksByWork(current.id)).some(task => task.deletion_status === "deleting")) {
         throw Object.assign(new Error("WORK_TASK_DELETING"), { code: "WORK_TASK_DELETING", status: 409 });
       }
       await commands.deleteWork(current.id);
@@ -237,7 +237,7 @@ export function clientWorkCommand(api, identity, workId, command, input, revalid
     } });
 }
 
-function validateTaskCommand(api, task, command, input) {
+async function validateTaskCommand(api, task, command, input) {
   const code = "INVALID_TASK_COMMAND";
   switch (command) {
     case "update": {
@@ -258,9 +258,9 @@ function validateTaskCommand(api, task, command, input) {
       }
       if ("mainAgentId" in input) {
         entityId(input.mainAgentId, code);
-        const work = api.store.getWork(task.work_id);
+        const work = await api.store.getWork(task.work_id);
         if (!(work?.contributorAgentIds ?? []).includes(input.mainAgentId)) throw deviceError("AGENT_OUTSIDE_WORK", 403);
-        if (!api.store.getAgent(input.mainAgentId)) throw deviceError("AGENT_NOT_FOUND", 404);
+        if (!(await api.store.getAgent(input.mainAgentId))) throw deviceError("AGENT_NOT_FOUND", 404);
         fields.mainAgentId = input.mainAgentId;
       }
       if (Object.keys(fields).length === 0) throw deviceError(code, 400);
@@ -321,36 +321,40 @@ export async function executeClientCommand(api, identity, revalidateIdentity, { 
     identity = current;
   }
   const fingerprint = payloadHash ?? createHash("sha256").update(JSON.stringify([kind, id, requestId, fields])).digest("hex");
-  const replay = () => {
-    const row = api.store.selectOne("SELECT payload_hash, session_id, detail_request_hash FROM client_command_receipts WHERE device_id=? AND request_id=?", [principalKey, requestId]);
-    if (!row) return null;
-    if (strictSessionScope && row.session_id !== sessionId) throw deviceError("COMMAND_NOT_FOUND", 404);
-    if (requestHash ? row.detail_request_hash !== requestHash : row.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
-    return api.receipt(identity, requestId);
-  };
-  const existing = replay();
-  if (existing) return existing;
-  if (api.store.selectOne("SELECT COUNT(*) AS count FROM client_command_receipts").count >= 10000) throw deviceError("COMMAND_JOURNAL_FULL", 503);
-  const now = new Date().toISOString();
-  api.store.db.run(`INSERT INTO client_command_receipts
-    (device_id, request_id, session_id, kind, payload_hash, status, error_code, created_at, updated_at, detail_request_hash)
-    VALUES (?, ?, ?, ?, ?, 'dispatching', NULL, ?, ?, ?)`, [principalKey, requestId, sessionId, kind, fingerprint, now, now, requestHash]);
+  let claim;
+  try {
+    claim = await api.messageStore.claimClientCommandReceipt({ principal: principalKey, requestId, sessionId,
+    kind, fingerprint, requestHash, strictSessionScope });
+  } catch (error) {
+    if (error.code === "IDEMPOTENCY_CONFLICT") throw deviceError(error.code, 409);
+    throw error;
+  }
+  if (!claim.inserted) return api.receipt(identity, requestId);
   const key = `${principalKey}:${requestId}`;
   api.inFlight.add(key);
   try {
     if (preflight) {
       try { await preflight(); }
       catch (error) {
-        api.update(principalKey, requestId, "rejected", rejection(error)?.code ?? "DETAIL_PREFLIGHT_FAILED");
+        await api.update(principalKey, requestId, "rejected", rejection(error)?.code ?? "DETAIL_PREFLIGHT_FAILED");
         return api.receipt(identity, requestId);
       }
     }
+    if (revalidateIdentity) {
+      try {
+        if (clientCommandPrincipalKey(await revalidateIdentity()) !== principalKey) throw deviceError("INVALID_CREDENTIAL", 401);
+      } catch {
+        await api.update(principalKey, requestId, "rejected", "INVALID_CREDENTIAL");
+        throw deviceError("INVALID_CREDENTIAL", 401);
+      }
+    }
     const result = await run(fingerprint);
-    api.update(principalKey, requestId, "completed", null, result);
+    await api.update(principalKey, requestId, "completed", null, result);
   } catch (error) {
+    if (error.code === "INVALID_CREDENTIAL") throw error;
     const rejected = executionErrorsAreUnknown ? null : rejection(error);
     // A 4xx host code is a definite refusal before side effects; anything else may have partially applied.
-    api.update(principalKey, requestId, rejected ? "rejected" : "unknown", rejected?.code ?? uncertainCode);
+    await api.update(principalKey, requestId, rejected ? "rejected" : "unknown", rejected?.code ?? uncertainCode);
   } finally { api.inFlight.delete(key); }
   return api.receipt(identity, requestId);
 }

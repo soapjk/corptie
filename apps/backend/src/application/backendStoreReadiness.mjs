@@ -6,10 +6,10 @@ import { StateSyncService } from "./stateSyncService.mjs";
 import { CodexResetForecastMonitor } from "../runtime/codexResetForecastMonitor.mjs";
 
 export async function initializeBackendStoreReadiness({
-  store, benchmarkControlPlane, runIsolationCoordinator, runIsolationDataRoot,
+  store, databaseStore, benchmarkControlPlane, runIsolationCoordinator, runIsolationDataRoot,
   developmentPreview, dataRootMigrationCoordinator, turnObservability,
   artifactService, cleanupArtifactCommitHook, chatResourceService,
-  collaborationCore, controlPlaneSnapshot, readControlPlaneEntity,
+  collaborationCore, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, stateRevision,
   runtimeActivity, scheduleStateSyncPublish, scheduleTimelineChangePublish,
   activateStoredBackendLogging, onStateSyncReady,
   onResetForecastMonitorReady
@@ -21,7 +21,7 @@ export async function initializeBackendStoreReadiness({
     console.log(`[run-isolation] production coordinator ready dataRootHash=${runIsolationCoordinator.service.binding.canonicalPathHash}`);
   }
   if (!developmentPreview) await dataRootMigrationCoordinator.initialize();
-  const telemetryConfiguration = turnObservability.initialize();
+  const telemetryConfiguration = await turnObservability.initialize();
   console.log(`[turn-observability] ${JSON.stringify(telemetryConfiguration)}`);
   // Only establish local Artifact directories before readiness. Traversal,
   // orphan audits, FTS rebuilds and usage reconciliation are maintenance.
@@ -29,7 +29,7 @@ export async function initializeBackendStoreReadiness({
   // Development Preview is diagnostic-only: it must never race production to
   // rewrite repository-local Git configuration. Production retires old installations once per
   // repository common directory rather than once per linked Worktree.
-  if (!developmentPreview) void Promise.allSettled(store.listGitRepositories().map((repository) => {
+  if (!developmentPreview) void databaseStore.listGitRepositories().then(repositories => Promise.allSettled(repositories.map((repository) => {
     return (async () => {
       try {
         await cleanupArtifactCommitHook(repository.path);
@@ -41,28 +41,28 @@ export async function initializeBackendStoreReadiness({
         console.error(`[artifact-commit-gate] cleanup failed repository=${repository.id} path=${repository.path} code=${error.code ?? "ERROR"} message=${error.message}`);
       }
     })();
-  }));
+  }))).catch(error => console.error("[artifact-commit-gate] repository inventory failed", error));
   await chatResourceService.initialize();
-  const collaborationMigration = collaborationCore.initialize();
+  const collaborationMigration = await collaborationCore.initialize();
   if (collaborationMigration.status === "applied") {
     console.log(`[collaboration-migration] id=${collaborationMigration.migrationId} migratedTasks=${collaborationMigration.migratedTaskCount}`);
   }
   const stateSyncService = new StateSyncService({
-    store, snapshot: controlPlaneSnapshot, readEntity: readControlPlaneEntity
+    snapshot: readControlPlaneSnapshotEnvelope, changes: readControlPlaneChanges, revision: stateRevision
   });
   onStateSyncReady(stateSyncService);
   runtimeActivity.startTimelinePublisher();
   store.setStateDirtyListener(scheduleStateSyncPublish);
   store.setTimelineDirtyListener(scheduleTimelineChangePublish);
   const codexResetProxy = store.settings().agentProxy?.codex;
-  const codexResetForecastMonitor = new CodexResetForecastMonitor({
-    store,
+  const codexResetForecastMonitor = await CodexResetForecastMonitor.load({
+    store: databaseStore,
     proxyUrl: codexResetProxy?.enabled
       ? codexResetProxy.httpsProxy || codexResetProxy.httpProxy || codexResetProxy.allProxy
       : null
   });
   onResetForecastMonitorReady(codexResetForecastMonitor);
-  const detachedOrphanedAgents = collaborationCore.detachMissingSessionBindings();
+  const detachedOrphanedAgents = await collaborationCore.detachMissingSessionBindings();
   if (detachedOrphanedAgents.length > 0) {
     console.log(`[collaboration] detached deleted Session bindings from ${detachedOrphanedAgents.length} Agent(s)`);
   }

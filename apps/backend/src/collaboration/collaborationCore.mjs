@@ -825,11 +825,11 @@ export class CollaborationCore {
     const timestamp = this.clock();
     this.store.db.run(
       `UPDATE collaboration_deliveries
-       SET status = 'failed', next_attempt_at = ?,
-           last_error = COALESCE(last_error, 'Delivery interrupted by process restart.'),
+       SET status = 'failed', next_attempt_at = NULL,
+           last_error = 'COLLABORATION_DELIVERY_OUTCOME_UNKNOWN',
            updated_at = ?
        WHERE status = 'delivering'`,
-      [timestamp, timestamp]
+      [timestamp]
     );
     const recovered = this.store.db.getRowsModified();
     if (recovered > 0) this.store.scheduleSave();

@@ -23,7 +23,7 @@ export function createCodexConversationClear({
     const model = session.external?.currentModel ?? undefined;
     const reasoningLevel = session.external?.currentReasoningLevel ?? null;
     const title = session.title || "Codex";
-    const releaseTitle = reserveSessionTitle(title, sessionId);
+    const releaseTitle = await reserveSessionTitle(title, sessionId);
     try {
     const started = await codexRuntime.startThread({
       sourceThreadId: session.external?.threadId,
@@ -69,7 +69,7 @@ export function createCodexConversationClear({
     store.deleteSession(sessionId);
     const logicalRoute = await ensureLogicalRouteForCodexSession(replacement, started);
     replacement = sessionWithLogicalWorkspace(replacement, logicalRoute);
-    upsertManagedCodexSession(replacement, previousAgent?.agentId ?? null);
+    await upsertManagedCodexSession(replacement, previousAgent?.agentId ?? null);
     emitEvent("SessionCleared", {
       previousSessionId: sessionId,
       session: replacement,

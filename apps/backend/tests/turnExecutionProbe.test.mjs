@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { probeCodexTurnExecution } from "../src/adapters/codexTurnExecutionProbe.mjs";
 import { TurnExecutionProbeScheduler } from "../src/application/turnExecutionProbeScheduler.mjs";
 import { createTurnExecutionProbe } from "../src/application/turnExecutionProbeComposition.mjs";
-import { createProviderTerminalLifecycle } from "../src/application/providerTerminalLifecycle.mjs";
 import { createCodexAppServerProvider } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
 
 test("Codex probe uses bounded non-resuming reads and does not infer running from thread alone", async () => {
@@ -69,6 +68,7 @@ test("late probe after real activity or terminal event is discarded", async () =
   for (const type of ["tool.completed","turn.cancelled"]) {
     let finish; const f=fixture({probe:()=>new Promise(resolve=>{finish=resolve;})});
     const pending=f.scheduler.run(f.target);
+    await new Promise(resolve => setImmediate(resolve));
     f.scheduler.observe(observation(type));
     finish({...entry,state:"absent"}); await pending;
     assert.equal(f.results.length,0);
@@ -80,7 +80,9 @@ test("timeout retains concurrency permit until underlying request settles", asyn
   let finish; let calls=0;
   const f=fixture({maxConcurrent:1,probe:()=>{calls++;return new Promise(resolve=>{finish=resolve;});}});
   const pending=f.scheduler.run(f.target);
+  await new Promise(resolve => setImmediate(resolve));
   [...f.timers].find(t=>t.delay===20000).fn();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.results[0].reasonCode,"PROBE_TIMEOUT");
   await f.scheduler.run(f.target); assert.equal(calls,1);
   finish({...entry,state:"terminal",terminalStatus:"completed"}); await pending;
@@ -101,9 +103,9 @@ test("composition reconciles through ingestion and suppresses automatic continua
   let result={...entry,state:"absent",reasonCode:"NATIVE_SESSION_IDLE"};
   const events=[]; const terminal=[];
   const service=createTurnExecutionProbe({
-    store:{getSessionTurn:()=>({execution_status:"running"}),getSession:()=>({external:{activeTurnId:"turn"}}),getLogicalSession:()=>({})},
+    store:{readProviderTurnContext:async()=>({isCurrent:true,logicalRoute:{logicalSessionId:"logical"},session:{external:{activeTurnId:"turn"}}})},
     registry:{get:()=>({descriptor:{capabilities:["turn.execution.probe"]}}),invoke:async()=>result},
-    bindings:{resolve:()=>entry}, ingestion:{ingest:event=>{events.push(event);return {status:"applied",event,projection:{}};}},
+    bindings:{resolve:()=>entry}, ingestion:{ingestObservation:async(_,event)=>{events.push(event);return {status:"applied",event,projection:{}};}},
     onTerminal:r=>terminal.push(r),now:()=>"2026-10-09T00:00:00Z"
   });
   service.observe(observation("turn.started"));
@@ -116,17 +118,6 @@ test("composition reconciles through ingestion and suppresses automatic continua
   service.close();
 });
 
-test("reconciled terminal lifecycle settles bookkeeping without advancing queue", () => {
-  const calls=[];
-  const handle=createProviderTerminalLifecycle({
-    store:{getAgentTaskForTurn:()=>null,getRunningAgentTaskForSession:()=>null},
-    settleEntityTaskFromSession:()=>calls.push("settle"),
-    collaborationCore:{getAgentForSession:()=>{throw Error("must not continue");}},
-    scheduleAgentWorkDrain:()=>calls.push("drain")
-  });
-  handle({event:{type:"turn.failed",payload:{suppressAutomaticContinuation:true}},projection:{session:{id:"s"}}});
-  assert.deepEqual(calls,["settle"]);
-});
 
 test("Codex advertises status query only when an adapter operation exists", () => {
   assert.equal(createCodexAppServerProvider({}).descriptor.metadata.turnLiveness.supportsStatusProbe,false);
@@ -140,10 +131,10 @@ test("accepted turns are probed without presentation state and unknown results n
   let status = "running";
   const running = [], uncertain = [], events = [];
   const service = createTurnExecutionProbe({
-    store: { getSessionTurn: () => ({ execution_status: status }), getLogicalSession: () => ({}) },
+    store: { readProviderTurnContext: async () => ({ isCurrent: status === "running", logicalRoute: { logicalSessionId: "logical" }, session: {} }) },
     registry: { get: () => ({ descriptor: { capabilities: ["turn.execution.probe"] } }), invoke: async () => result },
     bindings: { resolve: () => entry },
-    ingestion: { ingest: event => { events.push(event); return { status: "applied", event, projection: {} }; } },
+    ingestion: { ingestObservation: async (_, event) => { events.push(event); return { status: "applied", event, projection: {} }; } },
     onTerminal: () => {}, onRunning: item => running.push(item), onUncertain: item => uncertain.push(item),
     now: () => "2026-10-17T00:00:00Z"
   });
@@ -170,4 +161,23 @@ test("accepted turns are probed without presentation state and unknown results n
     await service.run(target);
     assert.equal(events.length, 1, "settled turns are not probed again");
   } finally { service.close(); }
+});
+
+test("asynchronous route validation reserves one permit and cannot probe after intervening activity", async () => {
+  let validate;
+  let requests = 0;
+  const f = fixture({ isCurrent: () => new Promise(resolve => { validate = resolve; }),
+    probe: async () => { requests++; return { ...entry, state: "running" }; } });
+  const pending = f.scheduler.run(f.target);
+  assert.equal(f.scheduler.inflight, 1);
+  await f.scheduler.run(f.target);
+  assert.equal(f.scheduler.inflight, 1);
+  f.scheduler.observe(observation("tool.progress"));
+  const activityTimer = f.target.timer;
+  validate(true);
+  await pending;
+  assert.equal(requests, 0);
+  assert.equal(f.scheduler.inflight, 0);
+  assert.equal(f.target.timer, activityTimer, "stale validation cannot postpone an activity timer");
+  f.scheduler.close();
 });

@@ -104,6 +104,7 @@ export class CollaborationDeliveryReader {
     return this.store.selectAll(
       `SELECT * FROM collaboration_deliveries
        WHERE status IN ('pending', 'failed')
+         AND COALESCE(last_error,'') <> 'COLLABORATION_DELIVERY_OUTCOME_UNKNOWN'
          AND attempt_count < ?
          AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
        ORDER BY created_at ASC LIMIT ?`,

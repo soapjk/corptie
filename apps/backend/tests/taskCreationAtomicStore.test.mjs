@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -14,10 +15,10 @@ test("pending and failed creation is hidden from lists, hierarchy and delta; ret
   await store.initialize();
   t.after(async () => { await store.close(); await rm(root, { recursive: true, force: true }); });
   const events = [];
-  const workService = new WorkApplicationService({ store, onEntityChanged: (type, data) => events.push({ type, ...data }) });
+  const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store), onEntityChanged: (type, data) => events.push({ type, ...data }) });
   const agent = store.createAgent({ name: "Worker", role: "independentContributor" });
-  const work = workService.createWork({ name: "Creation", contributorAgentIds: [agent.agentId] });
-  const projection = createControlPlaneProjection({ store, environmentName: "test", decorateSessionForClient: x => x });
+  const work = (await workService.createWork({ name: "Creation", contributorAgentIds: [agent.agentId] }));
+  const projection = createControlPlaneProjection({ store:workWorkspaceTestStore(store), environmentName: "test", decorateSessionForClient: x => x });
   let taskId;
   const options = { workService, sourceSessionId: "logical:source", providerId: "test", idempotencyKey: "atomic",
     taskInput: { workId: work.id, title: "Atomic", mainAgentId: agent.agentId } };
@@ -26,7 +27,7 @@ test("pending and failed creation is hidden from lists, hierarchy and delta; ret
     assert.equal(store.getTask(taskId).creation_state, "pending");
     assert.deepEqual(store.listTasksByWork(work.id), []);
     assert.deepEqual(store.listTasks(), []);
-    assert.equal(projection.readControlPlaneEntity("task", taskId), null);
+    assert.equal((await projection.readControlPlaneEntity("task", taskId)), null);
     assert.equal(JSON.stringify(store.listTaskHierarchyPage({ workId: work.id })).includes(taskId), false);
     assert.equal(events.some(event => event.type === "TaskChanged" && event.action === "created"), false);
     throw Object.assign(new Error("Provider unavailable"), { code: "PROVIDER_UNAVAILABLE" });
@@ -44,7 +45,7 @@ test("pending and failed creation is hidden from lists, hierarchy and delta; ret
   assert.equal(created.task.id, taskId);
   assert.equal(store.getTask(taskId).creation_state, "ready");
   assert.equal(store.listTasksByWork(work.id).length, 1);
-  assert.equal(projection.readControlPlaneEntity("task", taskId).currentSessionId, "session:companion");
+  assert.equal((await projection.readControlPlaneEntity("task", taskId)).currentSessionId, "session:companion");
   const revision = store.stateRevision();
   await createTaskAndSession({ ...options, startWorkSession: async () => assert.fail("Replay must not start another Session") });
   assert.equal(store.stateRevision(), revision, "successful idempotent replay does not invalidate the UI again");

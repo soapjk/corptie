@@ -46,7 +46,7 @@ export function createEntitySessionLaunchers({
       error.code = "START_EXECUTION_SPACE_BINDING_REQUIRED";
       throw error;
     }
-    const task = workService.getTask(taskId);
+    const task = await workService.getTask(taskId);
     const prompt = typeof requestedPrompt === "string" && requestedPrompt.trim()
       ? requestedPrompt.trim()
       : taskExecutionPrompt(task);
@@ -110,11 +110,11 @@ export function createEntitySessionLaunchers({
       { source: "agent", actorId: agent.agentId }
     );
     // 把自由会话归属到该 Agent，使 GET /agents/:id/sessions 与前端按 Agent 分组能定位到它。
-    collaborationCore.bindSession({ agentId: agent.agentId, sessionId: session.id });
+    await collaborationCore.bindSession({ agentId: agent.agentId, sessionId: session.id });
     if (isPlatformAssistant(agent)) {
-      store.grantSessionCapability(session.id, "platform.manage");
+      await store.grantSessionCapability(session.id, "platform.manage");
     }
-    return store.getSession(session.id) ?? session;
+    return await store.getSession(session.id) ?? session;
   }
 
   async function launchWorkChatSession({ agent, work, providerId: requestedProviderId, title, prompt: requestedPrompt }) {
@@ -129,14 +129,14 @@ export function createEntitySessionLaunchers({
       error.code = "PROVIDER_UNSUPPORTED";
       throw error;
     }
-    const workspacePath = store.resolveWorkspaceRoot(work.workspaceId);
+    const workspacePath = await store.resolveWorkspaceRoot(work.workspaceId);
     const workspacePaths = workspacePath ? [workspacePath] : [];
     const cwd = workspacePath ?? await ensureAgentWorkDir(agent, { environmentName });
     const openingPrompt = typeof requestedPrompt === "string" ? requestedPrompt.trim() : "";
     const prompt = openingPrompt
       ? (agentProviderRegistry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH)
           ? openingPrompt
-          : `${workChatContextService.build(work.id).prompt}\n\nUser opening message:\n${openingPrompt}`)
+          : `${(await workChatContextService.build(work.id)).prompt}\n\nUser opening message:\n${openingPrompt}`)
       : undefined;
     const session = await createSessionThroughApplication(
       providerId,
@@ -151,7 +151,7 @@ export function createEntitySessionLaunchers({
       },
       { source: "work", actorId: agent.agentId, workId: work.id, sessionKind: "workChat" }
     );
-    collaborationCore.bindSession({ agentId: agent.agentId, sessionId: session.id });
+    await collaborationCore.bindSession({ agentId: agent.agentId, sessionId: session.id });
     return store.bindSessionToWork(session.id, work.id);
   }
 
@@ -160,8 +160,8 @@ export function createEntitySessionLaunchers({
   }
 
   async function reconcileWorkChatsAtStartup() {
-    for (const work of workService.listWorks()) {
-      if (store.getWorkChatSession(work.id)) continue;
+    for (const work of await workService.listWorks()) {
+      if (await store.getWorkChatSession(work.id)) continue;
       try {
         const session = await ensureWorkChatSession(work);
         console.log(`[work-chat] backfilled work=${work.id} session=${session.id}`);

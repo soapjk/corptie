@@ -1,0 +1,6 @@
+const reads = ["readBoundTaskForActor", "readSessionExecutionPolicy", "readSessionDispatchContext", "readWorkChatContext", "readConversationWorktreeBlocker"];
+const writes = ["bindExistingManagedSessionAgent", "upsertManagedProviderSession", "commitManagedProviderWorkspaceProjection", "reviseBoundTaskForActor", "commitProviderSessionRoute", "persistCreatedProviderSession", "commitCreatedSessionReservation", "persistSessionModelConfiguration", "removeSessionApplicationBinding", "rerouteUnsentMessageDelivery"];
+export const sessionApplicationDomainOperations = Object.freeze(Object.fromEntries([
+  ...reads.map(method => [method, Object.freeze({ method, kind: "read" })]),
+  ...writes.map(method => [method, Object.freeze({ method, kind: "write" })])
+]));

@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -22,7 +23,7 @@ async function fixture() {
     dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json")
   });
   await store.initialize();
-  const workService = new WorkApplicationService({ store });
+  const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
   const worker = store.createAgent({
     id: "agent:worker", name: "Worker", role: "independentContributor"
   });
@@ -32,13 +33,13 @@ async function fixture() {
     "INSERT INTO git_repositories (repository_id, workspace_id, common_git_dir, discovered_at, last_validated_at) VALUES (?, ?, ?, ?, ?)",
     ["repository:one", "workspace:one", join(directory, ".git"), now, now]
   );
-  const work = workService.createWork({
+  const work = (await workService.createWork({
     id: "work:one", name: "One", contributorAgentIds: [worker.agentId],
     workspaceId: "workspace:one"
-  });
-  const task = workService.createTask({
+  }));
+  const task = (await workService.createTask({
     id: "task:one", workId: work.id, title: "Task"
-  });
+  }));
   store.createSession({
     id: "provider:source", title: "Source", provider: "codex-app-server",
     agentId: worker.agentId, sessionKind: "workChat", workId: work.id, cwd: directory
@@ -54,7 +55,7 @@ async function fixture() {
   };
   const providerRegistry = { supports: (_providerId, capability) => REQUIRED.has(capability) };
   const service = new WorkSessionStartApplicationService({
-    store, coordinator, providerRegistry, resolveProviderId: (value) => value
+    store:workWorkspaceTestStore(store), coordinator, providerRegistry, resolveProviderId: (value) => value
   });
   return { directory, store, workService, work, task, worker, service, calls };
 }
@@ -135,9 +136,9 @@ test("Task version conflict and Work authorization failures create no startup op
     await assert.rejects(() => f.service.start(command({ expectedTaskVersion: 2 })), {
       code: "TASK_VERSION_CONFLICT"
     });
-    const other = f.workService.createWork({
+    const other = (await f.workService.createWork({
       id: "work:other", name: "Other", contributorAgentIds: [f.worker.agentId]
-    });
+    }));
     f.store.db.run("UPDATE sessions SET work_id=? WHERE id=?", [other.id, "provider:source"]);
     await assert.rejects(() => f.service.start(command()), { code: "TASK_OUTSIDE_WORK" });
     assert.equal(f.store.selectOne("SELECT COUNT(*) AS count FROM work_session_startup_operations").count, 0);

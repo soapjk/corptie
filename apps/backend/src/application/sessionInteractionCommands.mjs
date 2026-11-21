@@ -1,5 +1,4 @@
 import { approvalRequestIsCurrent } from "./clientSessionAPI.mjs";
-import { validateInteractionAnswers, withSubmittedUserInputAnswers } from "./interactionInput.mjs";
 
 // Session interaction command boundary; pending input dispatches belong to this
 // instance, while durable item status stays in the shared timeline authority.
@@ -9,25 +8,22 @@ export function createSessionInteractionCommands({
   interruptTimeoutMs = 15_000, onInterruptRequested = () => {}, mcpInteractions = null, childTaskDiscard = () => null, coordinationDecisions = () => null
 }) {
   async function interruptUnifiedSession(sessionId, source = { type: "desktop" }, options = {}) {
-    const reference = requireSessionReference(sessionId);
+    const reference = await requireSessionReference(sessionId);
     const summary = reference.metadata.session;
-    const activeTurnId = summary?.external?.activeTurnId
-      ?? summary?.rawStatus?.activeTurnId
-      ?? store.listUnsettledSessionTurns(reference.sessionId).at(-1)?.turn_id
-      ?? (options.reason === "parent_user_interrupt" ? store.getRunningAgentTaskForSession(reference.sessionId)?.targetTurnId : null)
-      ?? null;
+    const activeTurnId = await store.readSessionInterruptTurn(reference.sessionId, reference.bindingId,
+      { includeRunningWork: options.reason === "parent_user_interrupt" });
     if (options.expectedBindingId && options.expectedBindingId !== reference.bindingId
       || options.expectedTurnId && options.expectedTurnId !== activeTurnId) {
       throw Object.assign(new Error("The target execution changed before interruption."), { code: "SESSION_INTERRUPT_TARGET_CHANGED" });
     }
     let session;
-    try { onInterruptRequested({ ...reference, turnId: activeTurnId, source, reason: options.reason ?? "user_interrupt" }); }
+    try { await onInterruptRequested({ ...reference, turnId: activeTurnId, source, reason: options.reason ?? "user_interrupt" }); }
     catch (error) { console.warn("[session-interrupt] runtime cleanup failed", error?.code ?? "CLEANUP_FAILED"); }
     let timeout;
     console.info(`[session-interrupt] requested session=${reference.sessionId} binding=${reference.bindingId} turn=${activeTurnId}`);
     try {
       session = await Promise.race([
-        sessionApplicationService.interrupt(sessionId, { summary, source }),
+        sessionApplicationService.interrupt(sessionId, { summary, source, expectedExecution: { ...reference, turnId: activeTurnId } }),
         new Promise((_, reject) => {
           timeout = setTimeout(() => reject(Object.assign(
             new Error("Stop acknowledgement timed out; Provider execution state is unknown. No cancellation has been confirmed."),
@@ -40,7 +36,7 @@ export function createSessionInteractionCommands({
       const inactive = error?.code === "PROVIDER_TURN_NOT_ACTIVE"
         && error.turnId === activeTurnId && error.providerSessionId === reference.providerSessionId;
       if ((!inactive && error?.code !== "PROVIDER_SESSION_UNAVAILABLE") || !activeTurnId) throw error;
-      session = settleUnavailableProviderSessionInterrupt(reference, activeTurnId, source, inactive);
+      session = await settleUnavailableProviderSessionInterrupt(reference, activeTurnId, source, inactive);
     } finally {
       clearTimeout(timeout);
     }
@@ -53,9 +49,9 @@ export function createSessionInteractionCommands({
     return session;
   }
 
-  function settleUnavailableProviderSessionInterrupt(reference, activeTurnId, source, inactive = false) {
+  async function settleUnavailableProviderSessionInterrupt(reference, activeTurnId, source, inactive = false) {
     const timestamp = now();
-    const ingestion = providerEventIngestion.ingest({
+    const ingestion = await providerEventIngestion.ingestObservation({ ...reference, turnId: activeTurnId }, {
       schemaVersion: 1,
       providerId: reference.providerId,
       providerSessionId: reference.providerSessionId,
@@ -82,16 +78,11 @@ export function createSessionInteractionCommands({
       rawPayload: { source }
     });
     if (ingestion.status === "applied") {
-      const logicalRoute = reference.logicalSessionId
-        ? store.getLogicalSession(reference.logicalSessionId)
-        : null;
-      handleCommittedProviderTerminalLifecycle({
-        event: ingestion.event,
-        projection: ingestion.projection,
-        logicalRoute
+      await handleCommittedProviderTerminalLifecycle({
+        event: ingestion.event, projection: ingestion.projection, logicalRoute: ingestion.logicalRoute
       });
       console.warn(`[session-interrupt] settled unavailable Provider Session locally session=${reference.sessionId} turn=${activeTurnId}`);
-      return ingestion.projection?.session ?? store.getSession(reference.sessionId);
+      return ingestion.projection?.session ?? await store.getSession(reference.sessionId);
     }
     if (ingestion.status === "duplicate") return store.getSession(reference.sessionId);
     const error = new Error("The unavailable Provider Session could not be settled locally.");
@@ -100,13 +91,13 @@ export function createSessionInteractionCommands({
   }
 
   async function respondUnifiedSessionApproval(sessionId, input = {}, source = { type: "desktop" }) {
-    const reference = requireSessionReference(sessionId);
+    const reference = await requireSessionReference(sessionId);
     const summary = reference.metadata.session;
     const discard = childTaskDiscard();
     const hostItemId = input.itemId ?? input.choiceId;
     if (discard?.owns(hostItemId)) return discard.respond(reference, { ...input, itemId: hostItemId }, source);
     if (typeof input.itemId === "string" && input.itemId) {
-      const item = store.getSessionItem(reference.sessionId, input.itemId);
+      const item = await store.getSessionItem(reference.sessionId, input.itemId);
       if (!approvalRequestIsCurrent(item, reference.bindingId, input, source)) {
         const error = new Error("Approval request is no longer current.");
         error.code = "APPROVAL_NOT_PENDING";
@@ -115,7 +106,7 @@ export function createSessionInteractionCommands({
     }
 
     const approved = input.approved === true;
-    const session = await sessionApplicationService.respondToApproval(sessionId, input, { summary, source });
+    const session = await sessionApplicationService.respondToApproval(sessionId, input, { summary, source, expectedReference: reference });
 
     emitEvent("SessionApprovalResponded", {
       sessionId: reference.sessionId,
@@ -129,33 +120,22 @@ export function createSessionInteractionCommands({
 
   const userInputDispatches = new Set();
   async function respondUnifiedSessionUserInput(sessionId, input = {}, source = { type: "desktop" }) {
-    const reference = requireSessionReference(sessionId);
-    const item = store.getSessionItem(reference.sessionId, input.itemId);
-    const expectedStatus = source?.type === "remote-client" ? "dispatching" : "pending";
-    if (!item || item.type !== "userInput" || item.status !== expectedStatus
-      || (item.bindingId && item.bindingId !== reference.bindingId)) {
-      const error = new Error("User-input request is no longer current.");
-      error.code = "USER_INPUT_NOT_PENDING";
-      throw error;
-    }
-    const cancelling = input.action === "cancel" && item.userInput?.canCancel === true;
-    if ((input.action != null && !["submit", "cancel"].includes(input.action))
-      || (input.action === "cancel" && !cancelling)
-      || (!cancelling && !validateInteractionAnswers(item.userInput, input.answers))) {
-      const error = new Error("Every question requires a valid answer.");
-      error.code = "INVALID_USER_INPUT_ANSWER";
-      throw error;
-    }
-    const key = `${reference.sessionId}:${item.id}`;
+    const reference = await requireSessionReference(sessionId);
+    const key = `${reference.sessionId}:${input.itemId}`;
     if (userInputDispatches.has(key)) throw Object.assign(new Error("回答正在提交。"), { code: "USER_INPUT_IN_PROGRESS" });
     userInputDispatches.add(key);
-    store.upsertTimelineItemProjection(reference.sessionId, { ...item, status: "dispatching" });
+    let claimed;
+    try {
+      claimed = await store.claimSessionUserInput({ sessionId: reference.sessionId, bindingId: reference.bindingId,
+        input, expectedStatus: source?.type === "remote-client" ? "dispatching" : "pending" });
+    } catch (error) { userInputDispatches.delete(key); throw error; }
+    const { item, cancelling, claimId } = claimed;
     try {
       let result;
       if(item.userInput?.kind==='coordination_decision'){
         result=await coordinationDecisions().answer(reference.sessionId,item.id,input.answers,source);
       } else if (mcpInteractions?.owns(input.itemId)) {
-        result = mcpInteractions.respond(reference, input);
+        result = await mcpInteractions.respond(reference, input);
       } else if (String(input.itemId).startsWith("mcp-input:")) {
         throw Object.assign(new Error("MCP approval expired or the runtime was restarted."), { code: "USER_INPUT_NOT_PENDING" });
       } else if (item.userInput?.responseMode === "message") {
@@ -164,31 +144,31 @@ export function createSessionInteractionCommands({
           // Async questions do not suspend the Provider. Stop the obsolete
           // branch before admitting the answer to the ordinary work queue.
           // Never claim a submitted answer when stopping was not confirmed.
-          const session = store.getSession(reference.sessionId);
+          const session = await store.getSession(reference.sessionId);
           if (session?.external?.activeTurnId || session?.rawStatus?.activeTurnId
             || session?.turnState === "running" || session?.status === "running") {
             await interruptUnifiedSession(sessionId, source, { reason: "user_input_answer" });
           }
           await sendUnifiedSessionMessage(sessionId, text, source);
         }
-        result = store.getSession(reference.sessionId);
+        result = await store.getSession(reference.sessionId);
       } else {
-        result = await sessionApplicationService.respondToUserInput(sessionId, input, { summary: reference.metadata.session, source });
+        result = await sessionApplicationService.respondToUserInput(sessionId, input, { summary: reference.metadata.session, source, expectedReference: reference });
       }
-      const current = store.getSessionItem(reference.sessionId, item.id);
-      if (current && ["pending", "dispatching", "submitted"].includes(current.status)) {
-        store.upsertTimelineItemProjection(reference.sessionId, {
-          ...(cancelling ? current : withSubmittedUserInputAnswers(current, input.answers)),
-          status: cancelling ? "cancelled" : "submitted"
-        });
-      }
+      await store.settleSessionUserInput({ sessionId: reference.sessionId, bindingId: reference.bindingId,
+        itemId: item.id, claimId, status: cancelling ? "cancelled" : "submitted", answers: input.answers ?? null });
       emitEvent("SessionUserInputResponded", { sessionId: reference.sessionId, itemId: item.id,
         status: cancelling ? "cancelled" : "submitted" }, { sessionId: reference.sessionId, source });
       return result;
     } catch (error) {
-      const current = store.getSessionItem(reference.sessionId, item.id);
-      if (current?.status === "dispatching") store.upsertTimelineItemProjection(reference.sessionId, { ...current,
-        status: error?.code === "INVALID_USER_INPUT_ANSWER" ? "pending" : error?.code === "USER_INPUT_NOT_PENDING" ? "expired" : "unknown" });
+      // A lost database receipt may already contain the submitted answer.
+      // Never compensate an unknown write with another state transition.
+      if (error?.outcome !== "unknown" && error?.code !== "STORE_WRITE_OUTCOME_UNKNOWN") {
+        try { await store.settleSessionUserInput({ sessionId: reference.sessionId, bindingId: reference.bindingId,
+          itemId: item.id, claimId,
+          status: error?.code === "INVALID_USER_INPUT_ANSWER" ? "pending" : error?.code === "USER_INPUT_NOT_PENDING" ? "expired" : "unknown" }); }
+        catch { /* Preserve the Provider failure; the durable claim prevents replay. */ }
+      }
       throw error;
     } finally { userInputDispatches.delete(key); }
   }

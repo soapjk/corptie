@@ -28,13 +28,13 @@ test("scene Tool Host domain only exposes bound scenes and commits exact preview
       "corptie_scene_preview_command", "corptie_scene_commit_preview"
     ]);
     const context = { metadata: { sessionId: "session:bound" } };
-    const listed = callSceneDynamicTool(service, { ...context, tool: "corptie_scene_list", arguments: {} });
+    const listed = await callSceneDynamicTool(service, { ...context, tool: "corptie_scene_list", arguments: {} });
     assert.deepEqual(listed.scenes.map((scene) => scene.instanceId), ["scene:bound"]);
-    assert.throws(() => callSceneDynamicTool(service, { ...context,
+    await assert.rejects(() => callSceneDynamicTool(service, { ...context,
       tool: "corptie_scene_read_view", arguments: { instance_id: "scene:hidden", view_id: "checklist" }
     }), { code: "SCENE_ACCESS_DENIED" });
 
-    const preview = callSceneDynamicTool(service, { ...context,
+    const preview = await callSceneDynamicTool(service, { ...context,
       tool: "corptie_scene_preview_command", arguments: {
         instance_id: "scene:bound", command: "createRecord", payload: {
           recordId: "list:tool", recordType: "List", data: { title: "Tool", archived: false }
@@ -42,7 +42,7 @@ test("scene Tool Host domain only exposes bound scenes and commits exact preview
       }
     });
     assert.equal(service.getRecord("scene:bound", "list:tool"), null);
-    const committed = callSceneDynamicTool(service, { ...context,
+    const committed = await callSceneDynamicTool(service, { ...context,
       tool: "corptie_scene_commit_preview", arguments: {
         preview_token: preview.previewToken, idempotency_key: "tool-commit"
       }

@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 
 const require = createRequire(import.meta.url);
-const nativePath = join(dirname(fileURLToPath(import.meta.url)), "../../native/corptie_native.node");
 
 // The database stores only a Keychain account reference and credential field
 // names. Values never enter SQLite, management responses, or command arguments.
@@ -14,7 +12,7 @@ export function createLegacyMcpSecretStore({ dataRoot, native } = {}) {
   let bridge = native;
   function keychain() {
     if (!bridge) {
-      try { bridge = require(nativePath); } catch { throw secretError("MCP_KEYCHAIN_UNAVAILABLE"); }
+      try { bridge = require("../../native/corptie_native.node"); } catch { throw secretError("MCP_KEYCHAIN_UNAVAILABLE"); }
     }
     if (!["mcpKeychainPut", "mcpKeychainGet", "mcpKeychainDelete"].every((name) => typeof bridge[name] === "function")) {
       throw secretError("MCP_KEYCHAIN_UNAVAILABLE");

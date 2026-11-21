@@ -6,7 +6,7 @@ import { preferredSessionCwd, preferredSessionTitle } from "../utils/sessionPres
 // Owns the lazy read pool and all materialized timeline reads. Closing detaches
 // the pool before awaiting workers, so data-root recovery can create a fresh one.
 export function createSessionTimelineReader({
-  store, requireSessionReference, decorateSessionForClient,
+  store, requireSessionReference, decorateSessionForClient, readPaths,
   createReadPool = (options) => new TimelineReadPool(options)
 }) {
   let timelineReadPool = null;
@@ -14,9 +14,7 @@ export function createSessionTimelineReader({
   function getTimelineReadPool() {
     if (timelineReadPool) return timelineReadPool;
     timelineReadPool = createReadPool({
-      dbPath: store.dbPath,
-      configPath: store.configPath,
-      dataRoot: store.dataRoot,
+      ...readPaths(),
       size: Number(process.env.CORPTIE_TIMELINE_READ_CONCURRENCY) || 4
     });
     return timelineReadPool;
@@ -29,9 +27,9 @@ export function createSessionTimelineReader({
   }
 
   async function getStoredSessionSnapshot(sessionId) {
-    const reference = requireSessionReference(sessionId);
+    const reference = await requireSessionReference(sessionId);
     const summary = reference.metadata.session;
-    const stored = store.getDetail(reference.sessionId, { includeItems: false }) ?? {};
+    const stored = await store.readClientStoredSessionDetail(reference.sessionId, { includeItems: false }) ?? {};
     const provider = summary.external?.provider ?? stored.source ?? "";
     const timelineRead = await getTimelineReadPool().readStoredTimelineSnapshot({
       sessionId: reference.sessionId,
@@ -39,7 +37,7 @@ export function createSessionTimelineReader({
       provider
     });
     const timelineWindow = timelineRead.window;
-    const detail = decorateSessionForClient({
+    const detail = await decorateSessionForClient({
       ...stored,
       ...summary,
       id: reference.sessionId,
@@ -73,7 +71,7 @@ export function createSessionTimelineReader({
   // session_items authority. It never scans Provider history or reconstructs
   // supplementary cards during a GET.
   async function readSessionHistory(sessionId, beforeId, limit) {
-    const reference = requireSessionReference(sessionId);
+    const reference = await requireSessionReference(sessionId);
     const provider = reference.metadata?.session?.external?.provider ?? "";
     const page = await getTimelineReadPool().readTimelineHistoryPage({
       sessionId: reference.sessionId,
@@ -89,7 +87,7 @@ export function createSessionTimelineReader({
   }
 
   async function readSessionTimelineWindow(sessionId, options) {
-    const reference = requireSessionReference(sessionId);
+    const reference = await requireSessionReference(sessionId);
     const provider = reference.metadata?.session?.external?.provider ?? "";
     const timelineRead = await getTimelineReadPool().readTimelineWindow({
       sessionId: reference.sessionId,
@@ -135,7 +133,7 @@ export function createSessionTimelineReader({
   }
 
   async function readStoredSessionDetail(reference) {
-    const summary = reference.metadata?.session ?? store.getSession(reference.sessionId);
+    const summary = reference.metadata?.session ?? await store.getSession(reference.sessionId);
     if (!summary) {
       const error = new Error("Session not found.");
       error.code = "SESSION_NOT_FOUND";
@@ -143,7 +141,7 @@ export function createSessionTimelineReader({
     }
     return storedSessionDetail({
       summary,
-      storedDetail: store.getDetail(reference.sessionId)
+      storedDetail: await store.readClientStoredSessionDetail(reference.sessionId, {})
     });
   }
 

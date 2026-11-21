@@ -39,7 +39,7 @@ export class SessionToolCatalogRepository {
     return rows.map(sessionToolCatalogMaterializationFromRow);
   }
 
-  writeSessionToolCatalogDesired(input, expectedResourceVersion = null) {
+  writeSessionToolCatalogDesired(input, expectedResourceVersion = undefined) {
     const now = input.updatedAt ?? createdAtFromOrNow();
     const existing = this.getSessionToolCatalogMaterialization(input.logicalSessionId, input.providerBindingId);
     if (!existing) {
@@ -59,6 +59,15 @@ export class SessionToolCatalogRepository {
       );
       this.scheduleSave();
       return this.getSessionToolCatalogMaterialization(input.logicalSessionId, input.providerBindingId);
+    }
+    // An explicit null is a create-only CAS. Another caller may have
+    // created exactly this intent while its peers were reading the catalog.
+    if (expectedResourceVersion === null) {
+      if (existing.desiredVersion === input.desiredVersion
+        && existing.desiredCatalogVersion === input.desiredCatalogVersion
+        && existing.exposurePlan?.refreshMode === input.exposurePlan?.refreshMode
+        && existing.exposurePlan?.exposurePlanHash === input.exposurePlan?.exposurePlanHash) return existing;
+      return null;
     }
     const expected = expectedResourceVersion ?? existing.resourceVersion;
     this.db.run(

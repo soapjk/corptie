@@ -1,4 +1,4 @@
-import { execFileSync, execFile } from "node:child_process";
+import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { lstat, realpath, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -54,13 +54,15 @@ export async function assertArtifactExportOutsideProjects({ destinationPath, pro
   }
 }
 
-export function publishArtifactRepositoryFile({ cwd, path, content }) {
+export async function publishArtifactRepositoryFile({ cwd, path, content }) {
   if (!cwd) throw failure("ARTIFACT_WORKSPACE_REQUIRED", "The authenticated Session has no workspace.");
   if (!path || path.includes("\\") || path.includes("\0") || path.split("/").some(part => !part || part === "." || part === ".." || [".git", ".corptie"].includes(part.toLowerCase()))) {
     throw failure("ARTIFACT_PATH_INVALID", "Unsafe repository target.");
   }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  const root = realpathSync(execFileSync("git", ["-C", realpathSync(cwd), "rev-parse", "--show-toplevel"], { env, encoding: "utf8", timeout: 10000 }).trim());
+  const result = await promisify(execFile)("git", ["-C", await realpath(cwd), "rev-parse", "--show-toplevel"],
+    { env, encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024 });
+  const root = await realpath(result.stdout.trim());
   const native = require("../../native/corptie_native.node");
   native.writeNewFileOpenat(root, path, content);
   return { repositoryPath: root, path };

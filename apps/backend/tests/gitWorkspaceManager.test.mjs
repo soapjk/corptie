@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { lstat, mkdtemp, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -27,7 +28,7 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
   for(const interruptBranchCleanup of [false,true]) {
     const f=await createFixture("automatic-child-closeout");
     try {
-      const manager=new GitWorkspaceManager({store:f.store,transitions:{}});
+      const manager=new GitWorkspaceManager({store:workWorkspaceTestStore(f.store),transitions:{}});
       const agent=f.store.createAgent({name:"Delivery",role:"independentContributor"});
       const work=f.store.createWork({name:"Delivery",workspaceId:f.store.getGitRepository(f.repositoryId).workspaceId,contributorAgentIds:[agent.agentId]});
       const parent=f.store.createTask({workId:work.id,title:"Parent"});
@@ -65,12 +66,12 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
       }
       const ops=createTaskWorktreeOperations({store:f.store,gitWorkspaces:manager,projectApplicationService:{requireProject:async()=>({mainPath:f.repository})},emitEvent(){}});
       let delivery;
-      const deletion=new TaskDeletionService({store:f.store,
+      const deletion=new TaskDeletionService({store:workWorkspaceTestStore(f.store),
         authorize:({actor,task})=>actor?.type==="child_delivery" && delivery.authorizesCleanup(task.id,actor.id),
         inspectWorktree:ops.inspectTaskWorktree,removeWorktree:ops.removeTaskDeletionWorktree,
         deleteSession:async()=>assert.fail("no Sessions"),handleArtifacts:async()=>({disposition:"retain"})});
       delivery=new ChildTaskDeliveryService({store:f.store,gitWorkspaces:manager,jobs:{},artifactService:{},deletionService:deletion});
-      const completion=new TaskCompletionService({store:f.store});completion.childDelivery=delivery;
+      const completion=new TaskCompletionService({store:workWorkspaceTestStore(f.store)});completion.childDelivery=delivery;
       const run=manager.runGit.bind(manager);let interrupted=false;
       manager.runGit=async(path,args,...rest)=>{
         if(interruptBranchCleanup && args[0]==="branch" && !interrupted) {interrupted=true;throw new Error("temporary branch lock");}
@@ -95,7 +96,7 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
   for (const mode of ["empty", "delivered", "force", "branch_retry", "changed", "locked"]) {
     const f = await createFixture(`child-delete-${mode}`);
     try {
-      const manager = new GitWorkspaceManager({ store: f.store, transitions: {} });
+      const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store), transitions: {} });
       const agent = f.store.createAgent({ name: "Delete_worker", role: "independentContributor" });
       const work = f.store.createWork({ name: "Delete_children", workspaceId: f.store.getGitRepository(f.repositoryId).workspaceId,
         contributorAgentIds: [agent.agentId] });
@@ -128,7 +129,7 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
       }
       const ops = createTaskWorktreeOperations({ store: f.store, gitWorkspaces: manager,
         projectApplicationService: { requireProject: async () => ({ mainPath: f.repository }) }, emitEvent() {} });
-      const deletion = new TaskDeletionService({ store: f.store, authorize: ({ actor }) => actor?.type === "user",
+      const deletion = new TaskDeletionService({ store: workWorkspaceTestStore(f.store), authorize: ({ actor }) => actor?.type === "user",
         inspectWorktree: ops.inspectTaskWorktree, removeWorktree: ops.removeTaskDeletionWorktree,
         deleteSession: async () => assert.fail("No Sessions in this fixture"), handleArtifacts: async () => ({}) });
       const actor = { type: "user", id: "user:paired-device:fixture" };
@@ -160,14 +161,14 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
         idempotencyKey: `delete-${mode}` };
       let accepted = await deletion.request(child.id, input, actor);
       await deletion.inFlight.get(accepted.operation.operationId);
-      let result = deletion.getOperation(accepted.operation.operationId);
+      let result = (await deletion.getOperation(accepted.operation.operationId));
       assert.equal(result.input.actor.id, actor.id);
       if (mode === "branch_retry") {
         assert.equal(result.state, "failed");
         assert.equal(result.result.cleanup.worktreeRemoved, true);
         accepted = await deletion.request(child.id, { ...input, idempotencyKey: "retry-cleanup" }, actor);
         await deletion.inFlight.get(accepted.operation.operationId);
-        result = deletion.getOperation(accepted.operation.operationId);
+        result = (await deletion.getOperation(accepted.operation.operationId));
       }
       assert.equal(result.state, "succeeded", result.errorMessage);
       assert.equal(f.store.getTask(child.id), null);
@@ -215,7 +216,7 @@ test("createWorktree uses parameterized Git arguments, validates identity, and s
   await git(["commit", "-m", "add tracked instructions"], fixture.repository);
   const switches = [];
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: {
       async switchWorkspace(input) {
         switches.push(input);
@@ -263,7 +264,7 @@ test("createWorktree uses parameterized Git arguments, validates identity, and s
 
 test("createWorktree ignores unrelated stale inventory and registers only its new directory", async () => {
   const fixture = await createFixture("stale");
-  const manager = new GitWorkspaceManager({ store: fixture.store });
+  const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(fixture.store) });
   const target = join(fixture.directory, "stale target");
   try {
     const result = await manager.createWorktree({ logicalSessionId: "logical:one", targetPath: target,
@@ -276,7 +277,7 @@ test("createWorktree ignores unrelated stale inventory and registers only its ne
 test("createWorktree rejects a branch already checked out by another worktree", async () => {
   const fixture = await createFixture("branch-conflict");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
 
@@ -297,7 +298,7 @@ test("createWorktree rejects a branch already checked out by another worktree", 
 test("a failed post-create transition preserves the worktree and retry does not duplicate it", async () => {
   const fixture = await createFixture("transition-retry");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: {
       async switchWorkspace() {
         throw new Error("simulated transition failure");
@@ -337,7 +338,7 @@ test("a failed post-create transition preserves the worktree and retry does not 
 test("session deletion plan commits a dirty bound worktree and merges it into main", async () => {
   const fixture = await createFixture("delete-merge", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.activeWorktree, "session-change.txt"), "made by the session\n");
@@ -371,7 +372,7 @@ test("session deletion plan commits a dirty bound worktree and merges it into ma
 test("session deletion merge refuses to modify a dirty main worktree", async () => {
   const fixture = await createFixture("dirty-main", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.repository, "main-change.txt"), "keep me\n");
@@ -394,7 +395,7 @@ test("session deletion merge refuses to modify a dirty main worktree", async () 
 test("uncommitted changes in the main worktree can be committed explicitly", async () => {
   const fixture = await createFixture("commit-main", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.repository, "main-change.txt"), "commit from manager\n");
@@ -421,7 +422,7 @@ test("uncommitted changes in the main worktree can be committed explicitly", asy
 test("Task deletion status inspects only the known target Worktree without rebuilding inventory", async () => {
   const fixture = await createFixture("task-delete-targeted", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") },
     createSnapshot: async () => assert.fail("Task deletion must not rebuild the full Worktree inventory")
   });
@@ -440,7 +441,7 @@ test("Task deletion status inspects only the known target Worktree without rebui
 test("project status distinguishes working, pending, and synchronized worktrees", async () => {
   const fixture = await createFixture("project-status", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") },
     inspectionCacheTtlMs: 0
   });
@@ -475,7 +476,7 @@ test("project status distinguishes working, pending, and synchronized worktrees"
 test("project status can be inspected by repository path without an Agent Session", async () => {
   const fixture = await createFixture("project-status-without-session", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -495,7 +496,7 @@ test("project inspection merges 1, 3, and 5 concurrent clients and caches within
     let releaseSnapshot;
     const snapshotGate = new Promise((resolve) => { releaseSnapshot = resolve; });
     const manager = new GitWorkspaceManager({
-      store: fixture.store,
+      store: workWorkspaceTestStore(fixture.store),
       transitions: { switchWorkspace: async () => assert.fail("must not switch") },
       inspectionCacheTtlMs: 1_000,
       createSnapshot: async (...args) => {
@@ -534,7 +535,7 @@ test("inspection TTL expiry and precise Git-write invalidation force a new scan"
   let now = 1_000;
   let snapshotCount = 0;
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") },
     inspectionCacheTtlMs: 50,
     now: () => now,
@@ -567,7 +568,7 @@ test("management inspection keeps a longer snapshot cache and supports an explic
   let now = 1_000;
   let snapshotCount = 0;
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") },
     inspectionCacheTtlMs: 5,
     now: () => now,
@@ -598,7 +599,7 @@ test("a superseded inspection cannot overwrite a newer force-fresh cache entry",
   const firstStarted = new Promise((resolve) => { signalFirstStarted = resolve; });
   const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") },
     inspectionCacheTtlMs: 60_000,
     createSnapshot: async (...args) => {
@@ -643,7 +644,7 @@ test("commit and workspace switch invalidate only the affected repository inspec
   let snapshotCount = 0;
   let switchCount = 0;
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => { switchCount += 1; return { status: "switched" }; } },
     inspectionCacheTtlMs: 60_000,
     createSnapshot: async (...args) => {
@@ -685,7 +686,7 @@ test("session inspection probes status only for main and the active Worktree", a
   const fixture = await createFixture("session-level", { activeFeatureWorktree: true });
   const calls = [];
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") },
     execFile: async (file, args, options) => {
       assert.equal(args.includes("worktree") && args.includes("list"), false, "session status must not enumerate siblings");
@@ -710,7 +711,7 @@ test("session inspection probes status only for main and the active Worktree", a
 
 test("integration inspection forwards cache freshness options to project status", async () => {
   const manager = new GitWorkspaceManager({
-    store: {},
+    store: workWorkspaceTestStore({}),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   const calls = [];
@@ -738,7 +739,7 @@ test("management inspection preserves list fields while avoiding deep per-Worktr
   const fixture = await createFixture("management-inspection", { activeFeatureWorktree: true });
   const calls = [];
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") },
     execFile: async (file, args, options) => {
       calls.push(args.slice(2));
@@ -793,7 +794,7 @@ test("management inspection preserves list fields while avoiding deep per-Worktr
 test("project status excludes stale logical routes whose Sessions were deleted", async () => {
   const fixture = await createFixture("project-status-live-sessions");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -839,7 +840,7 @@ test("the primary worktree branch is not required to be named main", async () =>
     mainBranch: "dev_nau"
   });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -862,7 +863,7 @@ test("the primary worktree branch is not required to be named main", async () =>
 test("project workspace changes can be committed without a logical Session id", async () => {
   const fixture = await createFixture("project-commit-without-session", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.activeWorktree, "project-api.txt"), "project owned\n");
@@ -889,7 +890,7 @@ test("project workspace changes can be committed without a logical Session id", 
 test("project merge preserves conflict diagnostics and aborts the failed merge", async () => {
   const fixture = await createFixture("project-conflict", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.repository, "shared.txt"), "main\n");
@@ -917,7 +918,7 @@ test("project merge preserves conflict diagnostics and aborts the failed merge",
       }
     );
     assert.equal((await gitOutput(["status", "--porcelain=v1"], fixture.repository)).trim(), "");
-    await assert.rejects(() => gitOutput(["rev-parse", "-q", "--verify", "MERGE_HEAD"], fixture.repository));
+    await assert.rejects(async () => (await gitOutput(["rev-parse", "-q", "--verify", "MERGE_HEAD"], fixture.repository)));
   } finally {
     await fixture.close();
   }
@@ -926,7 +927,7 @@ test("project merge preserves conflict diagnostics and aborts the failed merge",
 test("Agent conflict delegation safely moves a task-owned merge into a dedicated Integration Worktree", async () => {
   const fixture = await createFixture("agent-conflict", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.repository, "shared.txt"), "main\n");
@@ -960,7 +961,7 @@ test("Agent conflict delegation safely moves a task-owned merge into a dedicated
     assert.match(workspace.branchName, /^integration\/worktree-integration-/);
     assert.equal(workspace.headOid, mainHead);
     assert.equal((await gitOutput(["status", "--porcelain=v1"], fixture.repository)).trim(), "");
-    await assert.rejects(() => gitOutput(["rev-parse", "-q", "--verify", "MERGE_HEAD"], fixture.repository));
+    await assert.rejects(async () => (await gitOutput(["rev-parse", "-q", "--verify", "MERGE_HEAD"], fixture.repository)));
   } finally {
     await fixture.close();
   }
@@ -969,7 +970,7 @@ test("Agent conflict delegation safely moves a task-owned merge into a dedicated
 test("verified Agent resolution stays isolated until the backend promotes its Integration commit", async () => {
   const fixture = await createFixture("agent-resolution-promotion", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.repository, "shared.txt"), "main\n");
@@ -996,7 +997,7 @@ test("verified Agent resolution stays isolated until the backend promotes its In
       jobId: "job:agent-resolution"
     });
 
-    await assert.rejects(() => git(["merge", "--no-ff", "--no-edit", sourceHead], workspace.path));
+    await assert.rejects(async () => (await git(["merge", "--no-ff", "--no-edit", sourceHead], workspace.path)));
     await writeFile(join(workspace.path, "shared.txt"), "main and feature\n");
     await git(["add", "shared.txt"], workspace.path);
     await git(["commit", "--no-edit"], workspace.path);
@@ -1029,7 +1030,7 @@ test("verified Agent resolution stays isolated until the backend promotes its In
 test("conflict workspace writable roots permit merge and commit without exposing Worktree deletion metadata", async () => {
   const fixture = await createFixture("agent-resolution-metadata-permissions", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.repository, "shared.txt"), "main\n");
@@ -1077,7 +1078,7 @@ test("conflict workspace writable roots permit merge and commit without exposing
     for (const root of writableRoots.slice(1)) {
       await execFileAsync("chmod", ["-R", "u+w", root]);
     }
-    await assert.rejects(() => git(["merge", "--no-ff", "--no-edit", sourceHead], workspace.path));
+    await assert.rejects(async () => (await git(["merge", "--no-ff", "--no-edit", sourceHead], workspace.path)));
     await writeFile(join(workspace.path, "shared.txt"), "main and feature\n");
     await git(["add", "shared.txt"], workspace.path);
     await git(["commit", "--no-edit"], workspace.path);
@@ -1092,7 +1093,7 @@ test("conflict workspace writable roots permit merge and commit without exposing
 test("Agent conflict delegation recognizes a source already merged after the recorded conflict", async () => {
   const fixture = await createFixture("externally-resolved-conflict", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.repository, "shared.txt"), "main\n");
@@ -1132,7 +1133,7 @@ test("Agent conflict delegation recognizes a source already merged after the rec
 test("creates a dedicated Integration Worktree from the current main revision", async () => {
   const fixture = await createFixture("integration-worktree");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1155,7 +1156,7 @@ test("creates a dedicated Integration Worktree from the current main revision", 
 test("Integration Worktree allocation suffixes an occupied branch and path without deleting either", async () => {
   const fixture = await createFixture("integration-worktree-occupied");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await git(["branch", "integration/run-one"], fixture.repository);
@@ -1178,7 +1179,7 @@ test("Integration Worktree allocation suffixes an occupied branch and path witho
 test("retry reuses an intact Integration Worktree while concurrent distinct tasks get unique identifiers", async () => {
   const fixture = await createFixture("integration-worktree-concurrent");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1218,7 +1219,7 @@ test("retry reuses an intact Integration Worktree while concurrent distinct task
 test("one plan advances and reuses the same clean Integration Worktree for later conflicts", async () => {
   const fixture = await createFixture("integration-worktree-plan-reuse");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1251,7 +1252,7 @@ test("one plan advances and reuses the same clean Integration Worktree for later
 test("ensures one deterministic Task Worktree and reuses it on retry", async () => {
   const fixture = await createFixture("task-worktree");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1283,7 +1284,7 @@ test("ensures one deterministic Task Worktree and reuses it on retry", async () 
 test("child Worktree starts from parent HEAD without a frozen context; unrelated integration rules remain unchanged", async () => {
   const f=await createFixture("frozen-parent");
   const store=f.store;
-  const manager=new GitWorkspaceManager({store,transitions:{switchWorkspace:async()=>assert.fail("must not switch")}});
+  const manager=new GitWorkspaceManager({store:workWorkspaceTestStore(store),transitions:{switchWorkspace:async()=>assert.fail("must not switch")}});
   try {
     const agent=store.createAgent({name:"Worker",role:"independentContributor"});
     const work=store.createWork({name:"Parent_tree",workspaceId:store.getGitRepository(f.repositoryId).workspaceId,contributorAgentIds:[agent.agentId]});
@@ -1333,7 +1334,7 @@ test("child Worktree starts from parent HEAD without a frozen context; unrelated
 test("uses the shortest available UUID prefix for Task Worktrees and preserves ownership on retry", async () => {
   const fixture = await createFixture("task-worktree-short-uuid");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   const root = join(fixture.directory, `.corptie-worktrees-${fixture.repositoryId.split(":").at(-1)}`);
@@ -1371,7 +1372,7 @@ test("uses the shortest available UUID prefix for Task Worktrees and preserves o
 test("reuses an existing legacy full-UUID Task Worktree without renaming it", async () => {
   const fixture = await createFixture("task-worktree-legacy-uuid");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   const identifier = "983714ea-d464-4023-b76f-e716d560e2cd";
@@ -1397,7 +1398,7 @@ test("reuses an existing legacy full-UUID Task Worktree without renaming it", as
 test("an unborn repository starts its first Task in the main checkout without inventing a commit", async () => {
   const fixture = await createFixture("task-unborn", { initialCommit: false });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.repository, "untracked-project.txt"), "bootstrap project\n");
@@ -1416,7 +1417,7 @@ test("an unborn repository starts its first Task in the main checkout without in
     assert.equal(prepared.workspaceMode, "unborn-main");
     assert.equal(await readFile(join(prepared.path, "untracked-project.txt"), "utf8"), "bootstrap project\n");
     assert.equal((await gitOutput(["worktree", "list", "--porcelain"], fixture.repository)).match(/^worktree /gm)?.length, 1);
-    await assert.rejects(() => gitOutput(["rev-parse", "--verify", "HEAD"], fixture.repository));
+    await assert.rejects(async () => (await gitOutput(["rev-parse", "--verify", "HEAD"], fixture.repository)));
 
     const project = await manager.projectStatusForPath(fixture.repository, fixture.repositoryId);
     assert.equal(project.mainHeadOid, null);
@@ -1431,7 +1432,7 @@ test("an unborn repository starts its first Task in the main checkout without in
 test("creates Task Worktrees inside a missing managed non-nested root for paths with spaces and non-ASCII characters", async () => {
   const fixture = await createFixture("task-unicode", { repositoryName: "主项目 repo" });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   const root = join(fixture.directory, `.corptie-worktrees-${fixture.repositoryId.split(":").at(-1)}`);
@@ -1455,7 +1456,7 @@ test("creates Task Worktrees inside a missing managed non-nested root for paths 
 test("allocates distinct Task Worktrees for names that normalize to the same readable suffix", async () => {
   const fixture = await createFixture("task-distinct");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1481,7 +1482,7 @@ test("allocates distinct Task Worktrees for names that normalize to the same rea
 
 test("Task allocation does not enumerate sibling paths to reject a configured nested root", async () => {
   const fixture = await createFixture("task-nested-root");
-  const manager = new GitWorkspaceManager({ store: fixture.store,
+  const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(fixture.store),
     taskWorktreesRoot: join(fixture.repository, "nested-task-worktrees"),
     execFile: async (file, args, options) => {
       assert.equal(args.includes("worktree") && args.includes("list"), false);
@@ -1498,7 +1499,7 @@ test("Task allocation does not enumerate sibling paths to reject a configured ne
 test("reports an explicit error when the managed Worktree target is occupied", async () => {
   const fixture = await createFixture("task-conflict");
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   const root = join(fixture.directory, `.corptie-worktrees-${fixture.repositoryId.split(":").at(-1)}`);
@@ -1514,7 +1515,7 @@ test("reports an explicit error when the managed Worktree target is occupied", a
       (error) => error?.message?.includes("worktree target path already exists:")
         && error.message.endsWith("/occupied")
     );
-    await assert.rejects(() => gitOutput(["show-ref", "--verify", "refs/heads/task/occupied"], fixture.repository));
+    await assert.rejects(async () => (await gitOutput(["show-ref", "--verify", "refs/heads/task/occupied"], fixture.repository)));
   } finally {
     await fixture.close();
   }
@@ -1523,7 +1524,7 @@ test("reports an explicit error when the managed Worktree target is occupied", a
 test("stage merge retains and synchronizes the source worktree", async () => {
   const fixture = await createFixture("stage-merge", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.activeWorktree, "stage.txt"), "stage\n");
@@ -1554,7 +1555,7 @@ test("stage merge retains and synchronizes the source worktree", async () => {
 test("merge blocks a committed local Agent link that would loop in the main Worktree", async () => {
   const fixture = await createFixture("shared-link-merge", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   const mainToolsetPath = join(await realpath(fixture.repository), ".corptie");
@@ -1578,7 +1579,7 @@ test("merge blocks a committed local Agent link that would loop in the main Work
 test("a merged worktree can be synchronized with main as a separate operation", async () => {
   const fixture = await createFixture("separate-sync", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.activeWorktree, "separate.txt"), "separate\n");
@@ -1609,7 +1610,7 @@ test("a merged worktree can be synchronized with main as a separate operation", 
 test("completed merge removes the worktree and its merged branch", async () => {
   const fixture = await createFixture("complete", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   await writeFile(join(fixture.activeWorktree, "complete.txt"), "complete\n");
@@ -1628,7 +1629,7 @@ test("completed merge removes the worktree and its merged branch", async () => {
     assert.equal(removed.branchDeleted, true);
     await assert.rejects(() => inspectGitWorkspace(fixture.activeWorktree));
     await assert.rejects(
-      () => gitOutput(["rev-parse", "--verify", "feature/session-worktree"], fixture.repository)
+      async () => (await gitOutput(["rev-parse", "--verify", "feature/session-worktree"], fixture.repository))
     );
   } finally {
     await fixture.close();
@@ -1638,7 +1639,7 @@ test("completed merge removes the worktree and its merged branch", async () => {
 test("explicit unmerged Worktree deletion needs no second content-loss confirmation", async () => {
   const fixture = await createFixture("force-delete", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1661,7 +1662,7 @@ test("explicit unmerged Worktree deletion needs no second content-loss confirmat
     assert.equal(removed.discardedCommitCount, 2);
     await assert.rejects(() => inspectGitWorkspace(fixture.activeWorktree));
     await assert.rejects(
-      () => gitOutput(["rev-parse", "--verify", "feature/session-worktree"], fixture.repository)
+      async () => (await gitOutput(["rev-parse", "--verify", "feature/session-worktree"], fixture.repository))
     );
   } finally {
     await fixture.close();
@@ -1671,7 +1672,7 @@ test("explicit unmerged Worktree deletion needs no second content-loss confirmat
 test("confirmed permanent deletion also discards uncommitted worktree changes", async () => {
   const fixture = await createFixture("force-delete-dirty", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1694,7 +1695,7 @@ test("confirmed permanent deletion also discards uncommitted worktree changes", 
 test("safe-only deletion blocks uncommitted changes even when force flags are supplied", async () => {
   const fixture = await createFixture("safe-delete-dirty", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1721,7 +1722,7 @@ test("safe-only deletion blocks uncommitted changes even when force flags are su
 test("a manually deleted worktree can be rebuilt from its surviving branch", async () => {
   const fixture = await createFixture("restore-missing", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1747,7 +1748,7 @@ test("a manually deleted worktree can be rebuilt from its surviving branch", asy
 test("integration commit is traceable and a retry recognizes its persisted job marker", async () => {
   const fixture = await createFixture("integration-commit-marker", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1794,7 +1795,7 @@ test("integration commit is traceable and a retry recognizes its persisted job m
 test("integration retry removes only the exact legacy Artifact hook pollution signature", async () => {
   const fixture = await createFixture("integration-hook-pollution", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1829,7 +1830,7 @@ test("integration retry removes only the exact legacy Artifact hook pollution si
 test("integration staging rejects an undeclared nested Git repository without changing the real index", async () => {
   const fixture = await createFixture("integration-candidate-index", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1860,7 +1861,7 @@ test("integration staging rejects an undeclared nested Git repository without ch
 test("integration staging does not reject an unchanged historical unsafe symlink", async () => {
   const fixture = await createFixture("integration-historical-symlink", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1891,7 +1892,7 @@ test("integration staging does not reject an unchanged historical unsafe symlink
 test("Markdown decisions verify exact content before ignoring or deleting individual files", async () => {
   const fixture = await createFixture("integration-markdown-decisions", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1929,7 +1930,7 @@ test("Markdown decisions verify exact content before ignoring or deleting indivi
 test("Markdown Ignore residue can be committed as-is or replaced by exact-version Git tracking", async () => {
   const fixture = await createFixture("integration-markdown-residue", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1973,7 +1974,7 @@ test("Markdown Ignore residue can be committed as-is or replaced by exact-versio
 test("integration merge rejects a dirty target even when the source is already merged", async () => {
   const fixture = await createFixture("integration-postcondition-dirty", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -1990,7 +1991,7 @@ test("integration merge rejects a dirty target even when the source is already m
 test("integration merge keeps conflicts in main and safely finishes them on retry", async () => {
   const fixture = await createFixture("integration-conflict-preserved", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -2031,7 +2032,7 @@ test("integration merge keeps conflicts in main and safely finishes them on retr
 test("replanning aborts only the recorded task-owned integration merge and restores clean main", async () => {
   const fixture = await createFixture("integration-conflict-abort", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -2056,7 +2057,7 @@ test("replanning aborts only the recorded task-owned integration merge and resto
 
     assert.equal(aborted.aborted, true);
     assert.equal(aborted.mainHead, expectedMainHead);
-    await assert.rejects(() => gitOutput(["rev-parse", "--verify", "MERGE_HEAD"], fixture.repository));
+    await assert.rejects(async () => (await gitOutput(["rev-parse", "--verify", "MERGE_HEAD"], fixture.repository)));
     assert.equal((await gitOutput(["status", "--porcelain=v1"], fixture.repository)).trim(), "");
     await assert.rejects(() => manager.mergeIntegrationSource({ mainPath: fixture.repository,
       sourceHead, expectedMainHead, jobId: "job:conflict-abort" }), { code: "MERGE_CONFLICT" });
@@ -2072,7 +2073,7 @@ test("replanning aborts only the recorded task-owned integration merge and resto
 test("owned merge abort handles native index contention without removing locks or losing concurrent edits", async () => {
   for (const mode of ["released", "persistent", "edited", "head_changed", "other_lock"]) {
     const f = await createFixture(`abort-index-${mode}`, { activeFeatureWorktree: true });
-    const manager = new GitWorkspaceManager({ store: f.store, transitions: {} });
+    const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store), transitions: {} });
     try {
       await writeFile(join(f.repository, "shared.txt"), "main\n");
       await git(["add", "shared.txt"], f.repository);
@@ -2127,7 +2128,7 @@ test("owned merge abort handles native index contention without removing locks o
 test("Git operation recovery continues only the exact displayed operation and HEAD", async () => {
   const fixture = await createFixture("git-operation-recovery", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -2174,7 +2175,7 @@ test("Git operation recovery continues only the exact displayed operation and HE
 test("one-way synchronization rebases only the source Worktree onto the frozen target head", async () => {
   const fixture = await createFixture("one-way-rebase", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -2202,7 +2203,7 @@ test("one-way synchronization rebases only the source Worktree onto the frozen t
 test("multi-branch convergence uses an isolated Worktree then fast-forwards every selected branch", async () => {
   const fixture = await createFixture("convergence", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
-    store: fixture.store,
+    store: workWorkspaceTestStore(fixture.store),
     transitions: { switchWorkspace: async () => assert.fail("must not switch") }
   });
   try {
@@ -2260,7 +2261,7 @@ test("sync rebase recovery checks original head, target and branch and never res
     const targetHead = (await gitOutput(["rev-parse", "HEAD"], fixture.repository)).trim();
     const item = { ...identity, path: fixture.activeWorktree, branchName: "feature/session-worktree", mergeStatus: "running",
       sourceHeadBefore: (await gitOutput(["rev-parse", "HEAD"], fixture.activeWorktree)).trim() };
-    const manager = new GitWorkspaceManager({ store: fixture.store });
+    const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(fixture.store) });
     await assert.rejects(manager.rebaseIntegrationSource({ path: item.path, targetHead, expectedSourceHead: item.sourceHeadBefore }), { code: "REBASE_CONFLICT" });
     await assert.rejects(manager.inspectSyncWorktree({ repositoryId: fixture.repositoryId, item, targetHead, allowResume: false }), { code: "SYNC_RECOVERY_REQUIRED" });
     await assert.rejects(manager.inspectSyncWorktree({ repositoryId: fixture.repositoryId, item: { ...item, sourceHeadBefore: targetHead }, targetHead }), { code: "GIT_OPERATION_IN_PROGRESS" });
@@ -2298,7 +2299,7 @@ test("parallel sync inspects only each source and rebases independent branches o
     const targetHead = (await gitOutput(["rev-parse", "HEAD"], fixture.repository)).trim();
     fixture.store.upsertGitWorkspaceSnapshot(await createGitWorkspaceSnapshot(fixture.repository));
     const commands = [];
-    const manager = new GitWorkspaceManager({ store: fixture.store, execFile: async (binary, args, options) => {
+    const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(fixture.store), execFile: async (binary, args, options) => {
       commands.push(args);
       return execFileAsync(binary, args, options);
     } });
@@ -2319,7 +2320,7 @@ test("parallel sync inspects only each source and rebases independent branches o
 
 test("parent conflict resolution retains earlier child merges and completion requires actual main containment", async () => {
   const f = await createFixture("parent-target-continuation");
-  const manager = new GitWorkspaceManager({ store: f.store, transitions: {} });
+  const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store), transitions: {} });
   try {
     await writeFile(join(f.repository, "shared.txt"), "base\n");
     await git(["add", "shared.txt"], f.repository);
@@ -2340,7 +2341,7 @@ test("parent conflict resolution retains earlier child merges and completion req
       if (index < 3) await git(["merge", "--no-edit", children.at(-1)], parent);
     }
     const targetHead = (await gitOutput(["rev-parse", "HEAD"], parent)).trim();
-    await assert.rejects(git(["merge", "--no-edit", children[2]], parent));
+    await assert.rejects((await git(["merge", "--no-edit", children[2]], parent)));
     f.store.upsertGitWorkspaceSnapshot(await createGitWorkspaceSnapshot(f.repository));
     const parentIdentity = await inspectGitWorkspace(parent);
     const mainIdentity = await inspectGitWorkspace(f.repository);
@@ -2351,7 +2352,7 @@ test("parent conflict resolution retains earlier child merges and completion req
     assert.equal((await gitOutput(["rev-parse", "HEAD"], workspace.path)).trim(), targetHead);
     assert.equal((await gitOutput(["status", "--porcelain=v1"], parent)).trim(), "");
     for (const child of children.slice(0, 2)) await git(["merge-base", "--is-ancestor", child, "HEAD"], workspace.path);
-    await assert.rejects(git(["merge", "--no-edit", children[2]], workspace.path));
+    await assert.rejects((await git(["merge", "--no-edit", children[2]], workspace.path)));
     await writeFile(join(workspace.path, "shared.txt"), "parent and child-3\n");
     await git(["add", "shared.txt"], workspace.path); await git(["commit", "--no-edit"], workspace.path);
     const verified = await manager.inspectIntegrationConflictResolutionForProject({ ...input, workspace });
@@ -2380,7 +2381,7 @@ test("parent conflict resolution retains earlier child merges and completion req
 
 test("Git failure keeps complete diagnostics beyond the old limit while removing credentials", async () => {
   const f = await createFixture("complete-git-diagnostic", { activeFeatureWorktree: true });
-  const manager = new GitWorkspaceManager({ store: f.store, transitions: {} });
+  const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store), transitions: {} });
   try {
     await writeFile(join(f.activeWorktree, "feature.txt"), "feature\n");
     await git(["add", "feature.txt"], f.activeWorktree); await git(["commit", "-m", "feature"], f.activeWorktree);
@@ -2463,7 +2464,7 @@ async function gitOutput(arguments_, cwd) {
 
 test("permanent deletion removes a Git-locked Worktree with uncommitted files",async()=>{
   const fixture=await createFixture("delete-locked",{activeFeatureWorktree:true});
-  const manager=new GitWorkspaceManager({store:fixture.store,transitions:{switchWorkspace:async()=>assert.fail("must not switch")}});
+  const manager=new GitWorkspaceManager({store:workWorkspaceTestStore(fixture.store),transitions:{switchWorkspace:async()=>assert.fail("must not switch")}});
   try{
     await writeFile(join(fixture.activeWorktree,"draft.txt"),"discard");
     await git(["worktree","lock",fixture.activeWorktree],fixture.repository);
@@ -2478,7 +2479,7 @@ test("permanent deletion removes a Git-locked Worktree with uncommitted files",a
 test("stale registration cleanup targets one missing Worktree and preserves branches and HEAD", async () => {
   const f = await createFixture("stale-registration");
   try {
-    const manager = new GitWorkspaceManager({ store: f.store, transitions: {} });
+    const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store), transitions: {} });
     const paths = [join(await realpath(f.directory), "missing-one"), join(await realpath(f.directory), "missing-two")];
     for (const [index, path] of paths.entries()) await git(["worktree", "add", "-b", `retained-${index}`, path], f.repository);
     await manager.managementInspectionForProject(f.repository, f.repositoryId, { forceFresh: true });
@@ -2506,7 +2507,7 @@ test("stale cleanup refuses restored directories, symlinks, locks, bindings and 
   for (const mode of ["restored", "symlink", "locked", "bound", "unreferenced", "wrong-repository"]) {
     const f = await createFixture(`stale-${mode}`, { activeFeatureWorktree: mode === "bound" });
     try {
-      const manager = new GitWorkspaceManager({ store: f.store, transitions: {} });
+      const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store), transitions: {} });
       const path = mode === "bound" ? await realpath(f.activeWorktree) : join(await realpath(f.directory), "missing");
       if (mode !== "bound") await git(["worktree", "add", "--detach", path], f.repository);
       if (mode === "unreferenced") await git(["commit", "--allow-empty", "-m", "only in detached worktree"], path);
@@ -2529,7 +2530,7 @@ test("stale cleanup refuses restored directories, symlinks, locks, bindings and 
 
 test("one Job retains its conflict Worktree across parent and main targets without losing results", async () => {
   const f = await createFixture("cross-target-conflict");
-  const manager = new GitWorkspaceManager({ store: f.store, transitions: {} });
+  const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store), transitions: {} });
   try {
     const parentPath = join(await realpath(f.directory), "parent");
     await git(["worktree", "add", "-b", "parent-target", parentPath], f.repository);

@@ -12,7 +12,7 @@ export class SshWorkspaceProbeService {
   }
 
   async inspect(workspaceId, { signal } = {}) {
-    const location = this.repository.location(workspaceId);
+    const location = await this.repository.location(workspaceId);
     if (!location) throw failure("SSH_WORKSPACE_NOT_FOUND", "Remote Workspace was not found.");
     if (this.active.has(workspaceId)) throw failure("SSH_WORKSPACE_BUSY", "This Workspace is already being inspected.");
     this.active.add(workspaceId);
@@ -44,9 +44,10 @@ export class SshWorkspaceProbeService {
         return { path: remoteAbsolutePath(tree.path), headOid: tree.headOid, branchRef: tree.branchRef ?? null,
           detached: tree.detached === true, locked: Boolean(tree.locked), prunable: Boolean(tree.prunable) };
       }) };
-      return this.repository.recordObservation(workspaceId, observation);
+      return await this.repository.recordObservation(workspaceId, observation);
     } catch (error) {
-      this.repository.recordConnectionState(workspaceId, "unknown");
+      if (error.outcome === "unknown") throw error;
+      await this.repository.recordConnectionState(workspaceId, "unknown");
       if (error instanceof RemoteWorkspaceError) throw error;
       throw failure("SSH_PROBE_FAILED", "Repository inspection failed. Existing observations are retained.");
     } finally {

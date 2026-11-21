@@ -7,7 +7,8 @@ function runStoreWorker(options, operation) {
         dbPath: options.dbPath,
         configPath: options.configPath,
         dataRoot: options.dataRoot,
-        operation
+        operation,
+        repairCoordinationSummaries: options.repairCoordinationSummaries === true
       }
     });
     let settled = false;

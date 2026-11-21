@@ -963,12 +963,12 @@ test("Session creation requires an existing Agent actorId (no silent actor gener
   );
 });
 
-test('catalog change signal exposes pending desired generation rather than hiding it behind applied version', () => {
+test('catalog change signal exposes pending desired generation rather than hiding it behind applied version', async () => {
   const record = { desiredVersion: 'new', appliedVersion: 'old', status: 'refreshing' };
   const service = new ToolHostService({ resolveInvocation: input => input, registry: {}, catalog: {}, coordinator: {
     store: { getSessionToolCatalogMaterialization: () => record }
   } });
-  assert.equal(service.catalogRevision({ metadata: {
+  assert.equal(await service.catalogRevision({ metadata: {
     logicalSessionId: 'logical:one', providerBindingId: 'binding:one'
   } }), 'new:none');
 });

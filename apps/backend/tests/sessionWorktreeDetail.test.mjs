@@ -16,7 +16,7 @@ function fixture() {
   const latest = { value: null };
   const service = createProjectWorktreeStatusReader({ store: { getLogicalSession: () => logical,
     getLogicalSessionByLegacySessionId: () => logical, getSession: () => session,
-    listLogicalSessionsByWorkspaceId: () => [logical] },
+    hasBusyWorktreeSession: () => false },
     requireSessionReference: () => ({ sessionId: "session", logicalSessionId: "logical", metadata: { session } }),
     readLatestJob: () => latest.value,
     gitWorkspaces: { projectStatus: async id => { assert.equal(id, "logical"); reads++; return { mainWorktreeId: "main", worktrees: [tree, main] }; } } });

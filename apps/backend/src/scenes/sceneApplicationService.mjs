@@ -250,6 +250,15 @@ export class SceneApplicationService {
     ));
   }
 
+  listForSession(sessionId) {
+    return this.listScenes().filter(scene => this.sessionCanAccess(scene.instanceId, sessionId));
+  }
+
+  readViewForSession(sessionId, instanceId, viewId, options) {
+    if (!this.sessionCanAccess(instanceId, sessionId)) throw sceneError("SCENE_ACCESS_DENIED", 403, "Session is not bound to this scene instance.");
+    return this.readView(instanceId, viewId, options);
+  }
+
   previewCommand(input, { ttlMilliseconds = 5 * 60_000 } = {}) {
     const instanceId = requiredString(input?.instanceId, "instanceId");
     const command = requiredString(input?.command, "command");
@@ -271,21 +280,21 @@ export class SceneApplicationService {
       sourceSessionId: commandInput.sourceSessionId ?? null,
       sourceKind: commandInput.sourceKind ?? "manual"
     })).digest("hex");
-    const marker = Symbol("scene-preview-rollback");
     let changes;
+    // The preview may run inside the central writer's transaction. A nested
+    // coordinator call does not roll back its writes; an explicit savepoint does.
+    this.store.db.run("SAVEPOINT scene_preview_simulation");
     try {
-      this.store.runInTransaction(() => {
-        const template = this.getTemplate(scene.templateId, scene.templateVersion);
-        if (!template.allowedActions.includes(command)) {
-          throw sceneError("SCENE_COMMAND_FORBIDDEN", 422, "Template does not allow this command.");
-        }
-        changes = command === "batchApply"
-          ? this.applyBatch(scene, template, commandInput.payload)
-          : [this.applySingle(scene, template, commandInput.command, commandInput.payload)];
-        throw marker;
-      });
-    } catch (error) {
-      if (error !== marker) throw error;
+      const template = this.getTemplate(scene.templateId, scene.templateVersion);
+      if (!template.allowedActions.includes(command)) {
+        throw sceneError("SCENE_COMMAND_FORBIDDEN", 422, "Template does not allow this command.");
+      }
+      changes = command === "batchApply"
+        ? this.applyBatch(scene, template, commandInput.payload)
+        : [this.applySingle(scene, template, commandInput.command, commandInput.payload)];
+    } finally {
+      this.store.db.run("ROLLBACK TO scene_preview_simulation");
+      this.store.db.run("RELEASE scene_preview_simulation");
     }
     const createdAt = this.now();
     const expiresAt = new Date(Date.parse(createdAt) + ttlMilliseconds).toISOString();
@@ -340,6 +349,9 @@ export class SceneApplicationService {
       }
       if (row.session_id && row.session_id !== sessionId) {
         throw sceneError("SCENE_PREVIEW_FORBIDDEN", 403, "Scene command preview belongs to another Session.");
+      }
+      if (row.session_id && !this.sessionCanAccess(row.instance_id, row.session_id)) {
+        throw sceneError("SCENE_ACCESS_DENIED", 403, "Session is no longer bound to this scene instance.");
       }
       const scene = this.requireScene(row.instance_id);
       if (scene.instanceRevision !== Number(row.expected_instance_revision)) {

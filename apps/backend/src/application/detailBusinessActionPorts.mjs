@@ -16,13 +16,20 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
   };
   const memory = (scope, target) => inspector.memory(bound(scope), target.id);
   const reference = (scope, target) => inspector.references.ownedReference(bound(scope).sessionId, target.id);
-  const referenceOwner = scope => ({ sessionId: bound(scope).sessionId,
-    references: inspector.references.list(bound(scope).sessionId) });
+  const referenceOwner = async scope => ({ sessionId: bound(scope).sessionId,
+    references: await inspector.references.list(bound(scope).sessionId) });
   const revision = resource => createHash("sha256").update(JSON.stringify(resource)).digest("hex");
   const requireCurrent = (scope, target, previous, get) => {
     scope.revalidateSync?.();
     scope.readGuard?.();
     const current = get(scope, target);
+    if (revision(current) !== revision(previous)) deny("DETAIL_REVISION_CONFLICT");
+    return current;
+  };
+  const requireCurrentReference = async (scope, target, previous, get) => {
+    scope.revalidateSync?.(); scope.readGuard?.();
+    const current = await get(scope, target);
+    scope.revalidateSync?.(); scope.readGuard?.();
     if (revision(current) !== revision(previous)) deny("DETAIL_REVISION_CONFLICT");
     return current;
   };
@@ -82,8 +89,8 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
       resource: (scope, target) => { const value = bound(scope); return value.task?.id === target.id ? value.task : null; },
       revision: row => String(row.resource_version),
       authorize: (scope, target, row) => !row.archived && !row.deletion_status && bound(scope).task?.id === target.id,
-      validateFields: (_scope, _target, fields, resource) => {
-        if (fields.coordinationEnabled === true) inspector.assertCoordinationCanEnable?.(resource);
+      validateFields: async (_scope, _target, fields, resource) => {
+        if (fields.coordinationEnabled === true) await inspector.assertCoordinationCanEnable?.(resource);
         return typeof fields.coordinationEnabled === "boolean";
       },
       execute: (scope, target, fields, { resource, fingerprint }) => {
@@ -106,11 +113,11 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
             && fields.locator.length <= 4096 && (!fields.displayName || fields.displayName.length <= 512);
         } catch { return false; }
       },
-      execute: (scope, target, fields, { resource }) => {
-        requireCurrent(scope, target, resource, referenceOwner);
+      execute: async (scope, target, fields, { resource }) => {
+        await requireCurrentReference(scope, target, resource, referenceOwner);
         return inspector.references.create(bound(scope).sessionId,
           { targetType: "webURL", locator: fields.locator, ...(fields.displayName ? { displayName: fields.displayName } : {}) },
-          { beforeWrite: () => requireCurrent(scope, target, resource, referenceOwner) });
+          { beforeWrite: () => requireCurrentReference(scope, target, resource, referenceOwner) });
       }
     },
     "memory.update": memoryPort("memory.update"),
@@ -119,11 +126,11 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
     "reference.remove": {
       capability: () => typeof inspector.references?.delete === "function",
       resource: reference, revision,
-      authorize: (scope, target) => Boolean(reference(scope, target)),
+      authorize: async (scope, target) => Boolean(await reference(scope, target)),
       validateFields: (_scope, _target, fields) => fields.confirmed === true,
-      execute: (scope, target, _fields, { resource }) => {
-        requireCurrent(scope, target, resource, reference);
-        inspector.references.delete(bound(scope).sessionId, target.id);
+      execute: async (scope, target, _fields, { resource }) => {
+        await requireCurrentReference(scope, target, resource, reference);
+        await inspector.references.delete(bound(scope).sessionId, target.id);
         return { removed: true };
       }
     },

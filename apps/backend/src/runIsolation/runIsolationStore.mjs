@@ -32,9 +32,7 @@ export class RunIsolationStore {
       maximumInputBytes: options.maximumInputBytes ?? 8 * 1024 * 1024,
       maximumResultBytes: options.maximumResultBytes ?? 8 * 1024 * 1024,
       operationKind: requireRunIsolationOperation,
-      createWorker: data => options.workerURL
-        ? new Worker(options.workerURL, { workerData: data })
-        : new Worker(new URL("./runIsolationStoreWorker.mjs", import.meta.url), { workerData: data })
+      createWorker: options.createWorker ?? (workerData => new Worker(new URL("./runIsolationStoreWorker.mjs", import.meta.url), {workerData}))
     });
     this.#initializing = this.#queue.initialize();
     try { await this.#initializing; return this; }

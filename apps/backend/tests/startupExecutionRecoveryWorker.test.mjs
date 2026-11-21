@@ -1,3 +1,4 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -108,7 +109,7 @@ const inline = source => new URL(`data:text/javascript,${encodeURIComponent(sour
 
 test("a crashed Worker rejects its lost completion receipt without retrying", async () => {
   const options = { dbPath: "startup-crash-test" };
-  const settings = { workerURL: inline("process.exit(17)") };
+  const settings = { createWorker: testWorkerAt(inline("process.exit(17)")) };
   const first = recoverStartupExecutionOffMainThread(options, settings);
   assert.equal(recoverStartupExecutionOffMainThread(options, settings), first, "one Worker per database");
   await assert.rejects(first, { code: "STARTUP_RECOVERY_OUTCOME_UNKNOWN" });
@@ -116,10 +117,10 @@ test("a crashed Worker rejects its lost completion receipt without retrying", as
 
 test("a timed-out writer retains its singleflight until exit and cannot start a competing retry", async () => {
   const options = { dbPath: "startup-timeout-test" };
-  const settings = { timeoutMs: 5, workerURL: inline(`
+  const settings = { timeoutMs: 5, createWorker: testWorkerAt(inline(`
     import { parentPort } from 'node:worker_threads';
     setTimeout(() => parentPort.postMessage({ok:true,result:{counts:{tasks:0},queued:[]}}), 150);
-  `) };
+  `)) };
   const first = recoverStartupExecutionOffMainThread(options, settings);
   await assert.rejects(first, { code: "STARTUP_RECOVERY_OUTCOME_UNKNOWN" });
   assert.equal(recoverStartupExecutionOffMainThread(options, settings), first);
@@ -135,7 +136,7 @@ for (const phase of ["database-receipt", "provider-acknowledgement"]) {
     const paths = { dbPath: seed.dbPath, configPath: seed.configPath, dataRoot: seed.dataRoot };
     const port = new AsyncCorptieStore({ ...paths, readConcurrency: 1, writeTimeoutMs: 250,
       ...(phase === "database-receipt" ? {
-        workerURL: new URL("./fixtures/messageDomainDelayedAcknowledgementWorker.mjs", import.meta.url),
+        createWorker: testWorkerAt(new URL("./fixtures/messageDomainDelayedAcknowledgementWorker.mjs", import.meta.url)),
         config: { messageDomainTestFault: { method: "recordMessageDispatchReceipt", delayMs: 800 } }
       } : {}) });
     t.after(() => port.close());
@@ -194,4 +195,25 @@ test("restart restores only original never-dispatched queue IDs and keeps image 
   assert.equal(store.getAgentTask("message:test").startedAt, null);
   assert.deepEqual(store.getAgentTask("message:test").source.messageContent.images, [{ managedPath: "images/owned.png" }]);
   assert.deepEqual(store.getMessageDelivery("delivery:test"), before);
+});
+
+test('restart restores direct user IDs but holds uncertain runtime intents and retires unstarted automation', async t => {
+  const store = await fixture(t, { dispatched: false, seedTurn: false });
+  store.updateAgentTask('message:test', { status: 'completed' });
+  store.updateMessageDelivery('delivery:test', { status: 'completed' });
+  const binding = { bindingId: 'binding:test', providerId: 'provider:test', providerSessionId: 'thread:test', routingVersion: 1 };
+  const add = (id, type = 'desktop') => store.createUserMessageDelivery({ deliveryId: `delivery:${id}`, messageId: id,
+    sessionId: 'session:test', agentId: 'agent:test', binding, text: id, source: { type } });
+  add('desktop'); add('remote', 'remote-client'); add('automation', 'scheduled_session_task');
+  add('withdrawn'); store.updateAgentTask('withdrawn', { status: 'cancelled' }); store.updateMessageDelivery('delivery:withdrawn', { status: 'cancelled' });
+  add('intent'); store.updateAgentTask('intent', { source: { type: 'desktop', runtimeDispatchAttempted: true } });
+  for (let boot = 0; boot < 2; boot++) {
+    const registered = [];
+    await reconcileStartupQueue(store, (_session, id) => registered.push(id));
+    assert.deepEqual(registered.sort(), ['desktop', 'remote']);
+    assert.equal(store.getAgentTask('intent').executionEvidence.restartRecovery.state, 'outcome_unknown');
+    assert.equal(store.getMessageDelivery('delivery:intent').status, 'delivery_unknown');
+    assert.equal(store.getAgentTask('automation').status, 'failed');
+    assert.equal(store.getAgentTask('withdrawn').status, 'cancelled');
+  }
 });

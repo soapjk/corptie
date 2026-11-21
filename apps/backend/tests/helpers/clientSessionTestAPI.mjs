@@ -10,7 +10,7 @@ export * from "../../src/application/clientSessionAPI.mjs";
 // adapter. Production always supplies the central asynchronous Store port.
 export class ClientSessionAPI extends ApplicationClientSessionAPI {
   constructor(options) {
-    super({ ...options, messageStore: options.messageStore ?? messageDomainTestAdapter(options.store),
+    super({ ...options, messageStore: options.messageStore ?? (options.store?.command ? options.store : messageDomainTestAdapter(options.store)),
       imageUploads: options.imageUploads ?? testImageUploads(options.store) });
   }
 }

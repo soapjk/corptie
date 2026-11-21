@@ -1,6 +1,6 @@
 import { isMissingProviderSession } from "./automaticSessionRecovery.mjs";
 import { randomUUID } from "node:crypto";
-import { normalizeConversationMessage } from "./conversationMessage.mjs";
+import { isUserConversation, normalizeConversationMessage } from "./conversationMessage.mjs";
 import { AGENT_PROVIDER_CAPABILITIES, validateConversationSendReceipt } from "../agent-provider/contracts.mjs";
 import { assertAgentWorkSessionReference, shouldReportAgentWorkQueued } from "../utils/agentWorkQueue.mjs";
 import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
@@ -27,7 +27,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   const message = normalizeConversationMessage(input);
   const value = message.text;
   let reference = await requireSessionReference(sessionId);
-  await assertSessionRecoveryMessageBoundary(reference);
+  const directAdmission = !options.fromAgentWorkQueue && !options.agentTask && isUserConversation({ kind: "user", source });
+  if (!directAdmission) await assertSessionRecoveryMessageBoundary(reference);
   if (message.images.length > 0 && !agentProviderRegistry.supports(
     reference.providerId,
     AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_IMAGE
@@ -75,12 +76,16 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     return { accepted: true, mode: "collaboration-confirmation", sessionId: publicSessionId, collaborationConfirmation: confirmation };
   }
 
+  const slashCommand = parseSlashCommand(value);
+  if (directAdmission && !slashCommand && !isClearCommand(value)) return admitReliableMessage(sessionId, message, source, latencyTrace);
+  if (directAdmission) await assertSessionRecoveryMessageBoundary(reference);
+
   // A successful probe is scoped to the exact logical Session + Binding
   // generation. Reuse that proof until Provider restart, route replacement,
   // or a failed dispatch invalidates it; ordinary messages must not resume the
   // same Provider thread merely to rediscover that it is still present.
   if (options.fromAgentWorkQueue === true) {
-    try { memoryTopicService?.requestUpdate(before, value, source.messageId ?? source.deliveryId ?? null); }
+    try { Promise.resolve(memoryTopicService?.requestUpdate(before, value, source.messageId ?? source.deliveryId ?? null)).catch(() => console.warn("[memory-topic] optional scheduling unavailable")); }
     catch { console.warn("[memory-topic] optional scheduling unavailable"); }
   }
   const bindingStartedAt = Date.now();
@@ -93,7 +98,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
       code: "PROVIDER_CAPABILITY_UNSUPPORTED", dispatchState: "not_sent"
     });
   }
-  const bindingVerification = hostExecution ? { ready: true }
+  const discussion = await sessionApplicationService.requiresWorkspaceDiscussion?.(reference, { source, options });
+  const bindingVerification = hostExecution || discussion ? { ready: true }
     : await sessionBindingReadinessProbe.verify(routedSessionId, { reuseReady: true, triggerDeliveryId: source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null });
   logSessionMessageLatency(latencyTrace, "binding_verification_completed", { durationMs: Date.now() - bindingStartedAt });
   if (bindingVerification.ready !== true) {
@@ -103,6 +109,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     error.code = "SESSION_NOT_READY";
     error.reason = bindingVerification.readiness?.reasonCode ?? "PROVIDER_SESSION_UNAVAILABLE";
     error.safeToRetry = true;
+    error.dispatchState = "not_sent";
     const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId;
     if (deliveryId) {
       const failed = await store.recordMessageDispatchFailure({ sessionId: routedSessionId, deliveryId,
@@ -120,7 +127,6 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     if (recoveredDeliveryId) await store.rerouteUnsentMessageDelivery(recoveredDeliveryId, databaseReference(reference));
   }
 
-  const slashCommand = parseSlashCommand(value);
   if (slashCommand && !(isClearCommand(value) && message.images.length === 0) && options.fromAgentWorkQueue !== true && !options.agentTask
       && ["desktop", "feishu", "remote-client"].includes(source.type)) {
     if (message.images.length > 0) {
@@ -195,6 +201,16 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     return { accepted: true, queued: false, requestId: request.request_id, sessionId: routedSessionId };
   }
   const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null;
+  if (deliveryId) {
+    const delivery = await store.getMessageDelivery(deliveryId);
+    if (delivery?.bindingId && reference.bindingId && delivery.bindingId !== reference.bindingId) {
+      if (delivery.sessionId !== routedSessionId || delivery.status !== "queued" || delivery.attemptCount !== 0
+        || delivery.lastAttemptAt || delivery.providerAcknowledgedAt || delivery.providerTurnId) {
+        throw Object.assign(new Error("消息已有投递记录，无法在新的会话绑定中自动重发。"), { code: "MESSAGE_DELIVERY_REROUTE_UNSAFE", dispatchState: "unknown" });
+      }
+      await store.rerouteUnsentMessageDelivery(deliveryId, databaseReference(reference));
+    }
+  }
   // Recheck the live route, execution and delivery under the writer's transaction.
   // Only its committed dispatch claim permits the external Provider effect.
   let claim;
@@ -209,7 +225,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   }
   if (!claim.allowed) throw Object.assign(new Error("Queued message cannot enter Provider dispatch."), {
     code: claim.code, statusCode: 409,
-    ...(claim.code === "DELIVERY_UNKNOWN" ? { dispatchState: "unknown", deliveryStatus: claim.delivery?.status } : {})
+    ...(claim.code === "DELIVERY_UNKNOWN" ? { dispatchState: "unknown", deliveryStatus: claim.delivery?.status } : { dispatchState: "not_sent" })
   });
   logSessionMessageLatency(latencyTrace, "provider_dispatch_started", { providerId: reference.providerId });
   let result;
@@ -235,7 +251,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
       error.dispatchState = "unknown";
       error.stage = "provider_dispatch";
     }
-    if (!["context_assembly", "context_delivery", "attachment_resolution"].includes(error.stage)) {
+    if (isMissingProviderSession(error)) {
       sessionBindingReadinessProbe.invalidateBinding(reference);
     }
     if (!options.missingThreadRetry && error.dispatchState === "not_sent" && isMissingProviderSession(error)) {
@@ -282,17 +298,17 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
 // Durable admission is independent of Provider startup. The existing queue
 // verifies runtime readiness when it dispatches. This entry point never treats
 // chat text as a command or an authorization response.
-async function admitReliableMessage(sessionId, input, source) {
+async function admitReliableMessage(sessionId, input, source, latencyTrace = null) {
   const reference = await requireSessionReference(sessionId);
   const message = normalizeConversationMessage(input);
   if (parseSlashCommand(message.text)) throw Object.assign(new Error("Use the explicit command endpoint"), {
     code: "INVALID_MESSAGE", statusCode: 400
   });
   const logical = await store.getLogicalSessionByLegacySessionId(reference.sessionId);
-  if (logical?.archived || !logical?.activeBinding || logical.activeBinding.state !== "active") {
+  if (reference.metadata.session.archived || reference.metadata.session.deletedAt || logical?.archived || logical?.deletedAt || !logical?.activeBinding || logical.activeBinding.state !== "active") {
     throw Object.assign(new Error("Session is not available"), { code: "SESSION_NOT_AVAILABLE", statusCode: 409 });
   }
-  if (logical?.transitionState !== "sessionRecovery" && workspaceTransitionBlocksWork(logical)) throw Object.assign(new Error("Session is transitioning"), {
+  if (!isUserConversation({ kind: "user", source }) && workspaceTransitionBlocksWork(logical)) throw Object.assign(new Error("Session is transitioning"), {
     code: "SESSION_BUSY", statusCode: 503
   });
   if (await parentStopCommand(reference.metadata.session, message, { kind: "user", source })) {
@@ -304,7 +320,7 @@ async function admitReliableMessage(sessionId, input, source) {
       throw Object.assign(new Error("Provider capability unavailable"), { code: "CAPABILITY_UNSUPPORTED", statusCode: 409 });
     }
   }
-  return enqueueUserAgentWork(reference.metadata.session, message, source, null, reference);
+  return enqueueUserAgentWork(reference.metadata.session, message, source, latencyTrace, reference);
 }
 
 async function assertSessionRecoveryMessageBoundary(reference) {
@@ -399,7 +415,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   });
   // In-memory only: a newly admitted message supersedes optional work even
   // before its turn reaches context assembly. Never compromise durable admission.
-  try { memoryTopicService?.requestUpdate(session, message.text, messageId); }
+  try { Promise.resolve(memoryTopicService?.requestUpdate(session, message.text, messageId)).catch(() => console.warn("[memory-topic] optional scheduling unavailable")); }
   catch { console.warn("[memory-topic] optional scheduling unavailable"); }
   delete persistedSource.clientReceipt;
   const task = created.task;
@@ -416,7 +432,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
       requestId: request.request_id, task: await store.getAgentTask(task.taskId) };
   }
   registerRuntimeQueuedWork(session.id, task.taskId);
-  const queuePosition = runtimeQueuePosition(session.id, task.taskId);
+  const queuePosition = await runtimeQueuePosition(session.id, task.taskId);
   const reportAsQueued = shouldReportAgentWorkQueued({
     sessionHasActiveRun: activeRun,
     hasRunningTask,

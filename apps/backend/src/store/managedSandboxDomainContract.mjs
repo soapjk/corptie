@@ -1,0 +1,16 @@
+export const managedSandboxDomainOperations=Object.freeze({
+allocateManagedSandboxStartup:Object.freeze({method:"allocateManagedSandboxStartup",kind:"write"}),
+readManagedSandboxStartup:Object.freeze({method:"readManagedSandboxStartup",kind:"read"}),
+readManagedSandboxReceipt:Object.freeze({method:"readManagedSandboxReceipt",kind:"read"}),
+readManagedSandboxSessionBinding:Object.freeze({method:"readManagedSandboxSessionBinding",kind:"read"}),
+readManagedSandboxView:Object.freeze({method:"readManagedSandboxView",kind:"read"}),
+recordManagedSandboxPrepared:Object.freeze({method:"recordManagedSandboxPrepared",kind:"write"}),
+recordManagedSandboxSessionBound:Object.freeze({method:"recordManagedSandboxSessionBound",kind:"write"}),
+releaseManagedSandboxStartup:Object.freeze({method:"releaseManagedSandboxStartup",kind:"write"}),
+recordManagedSandboxFailure:Object.freeze({method:"recordManagedSandboxFailure",kind:"write"}),
+claimManagedSandboxEffect:Object.freeze({method:"claimManagedSandboxEffect",kind:"write"}),
+settleManagedSandboxEffect:Object.freeze({method:"settleManagedSandboxEffect",kind:"write"}),
+commitManagedSandboxReady:Object.freeze({method:"commitManagedSandboxReady",kind:"write"}),
+listTaskManagedSandboxStartups:Object.freeze({method:"listTaskManagedSandboxStartups",kind:"read"}),
+listTaskManagedSandboxResources:Object.freeze({method:"listTaskManagedSandboxResources",kind:"read"}),
+});

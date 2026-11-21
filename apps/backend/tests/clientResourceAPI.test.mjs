@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -27,7 +28,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
   let id = 0;
   const artifacts = new ArtifactService({ store, contentRoot: join(directory, "objects"), idFactory: () => `resource-${++id}` });
   await artifacts.initialize();
-  const api = new ClientResourceAPI({ store, artifacts }), identity = { deviceId: "test-user" };
+  const api = new ClientResourceAPI({ store: workWorkspaceTestStore(store), artifacts }), identity = { deviceId: "test-user" };
   const core = new CollaborationCore(store);
   const agent = store.createAgent({ name: "Resource Session", provider: "claude-sdk" });
   for (const workId of ["work:a", "work:b"]) store.createWork({ id: workId, name: workId.replace(":", "-"), contributorAgentIds: [agent.agentId] });
@@ -50,23 +51,23 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.equal(store.listArtifactReferences({ artifactId: created.artifactId })[0].pinnedVersion, 1);
     });
     await t.test("metadata-only SQL pages filter before paging, bind cursors and include drafts", async () => {
-      const works = api.works(new URLSearchParams({ limit: "1" }));
+      const works = await api.works(new URLSearchParams({ limit: "1" }));
       assert.equal(works.items.length, 1); assert.equal(works.hasMore, true);
-      assert.equal(api.works(new URLSearchParams({ cursor: works.nextCursor })).items[0].id, "work:b");
+      assert.equal((await api.works(new URLSearchParams({ cursor: works.nextCursor }))).items[0].id, "work:b");
       await artifacts.create(local("work:b"), { title: "Other Work", content: "secret body" });
       const legacy = await artifacts.create(worker, { scope: "work", title: "Legacy source-only", content: "legacy body", idempotencyKey: "legacy", associateWithSource: false });
       assert.equal(legacy.references.length, 0);
-      const page = api.list(new URLSearchParams({ workId: "work:a", limit: "1" }));
+      const page = await api.list(new URLSearchParams({ workId: "work:a", limit: "1" }));
       assert.equal(page.items.length, 1); assert.equal(page.hasMore, true);
-      const next = api.list(new URLSearchParams({ workId: "work:a", limit: "1", cursor: page.nextCursor }));
+      const next = await api.list(new URLSearchParams({ workId: "work:a", limit: "1", cursor: page.nextCursor }));
       assert.equal(next.items.length, 1); assert.notEqual(page.items[0].id, next.items[0].id);
       assert.equal(next.hasMore, false);
-      assert.throws(() => api.list(new URLSearchParams({ workId: "work:b", cursor: page.nextCursor })), { code: "INVALID_CURSOR" });
-      assert.throws(() => api.list(new URLSearchParams("limit=1&limit=2")), { code: "INVALID_QUERY" });
-      assert.throws(() => api.list(new URLSearchParams({ limit: "101" })), { code: "INVALID_QUERY" });
+      await assert.rejects(() => api.list(new URLSearchParams({ workId: "work:b", cursor: page.nextCursor })), { code: "INVALID_CURSOR" });
+      await assert.rejects(() => api.list(new URLSearchParams("limit=1&limit=2")), { code: "INVALID_QUERY" });
+      await assert.rejects(() => api.list(new URLSearchParams({ limit: "101" })), { code: "INVALID_QUERY" });
       const source = artifacts.listForSession(local("work:a"), "session:a", "task:a");
       assert.ok(source.some(row => row.artifactId === legacy.artifactId));
-      const draft = api.list(new URLSearchParams({ workId: "work:a", status: "draft", query: "SDK" }));
+      const draft = await api.list(new URLSearchParams({ workId: "work:a", status: "draft", query: "SDK" }));
       assert.equal(draft.items.length, 1);
       const json = JSON.stringify(draft);
       for (const key of ["storageKey", "repositoryLocator", "new draft", "legacy body", "audit"]) assert.ok(!json.includes(key));
@@ -74,19 +75,19 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
     await t.test("legal Session-owned artifacts without Work are readable and absent from Work pages", async () => {
       store.upsertSession({ id: "session:chat", title: "Independent", provider: "codex-app-server", status: "running", sessionKind: "assistantChat", agentId: agent.agentId });
       const chat = await artifacts.create({ actorId: agent.agentId, sessionId: "session:chat" }, { title: "Independent note", content: "independent bytes", idempotencyKey: "independent" });
-      const item = api.list(new URLSearchParams()).items.find(row => row.id === chat.artifactId);
+      const item = (await api.list(new URLSearchParams())).items.find(row => row.id === chat.artifactId);
       assert.equal(item.workId, null); assert.equal(item.owner.type, "session");
-      assert.ok(!api.list(new URLSearchParams({ workId: "work:a" })).items.some(row => row.id === item.id));
+      assert.ok(!(await api.list(new URLSearchParams({ workId: "work:a" }))).items.some(row => row.id === item.id));
       const page = await api.read(identity, item.id, new URLSearchParams({ version: "1", hash: chat.versions[0].contentHash, readId: "independent-read" }));
       assert.equal(page.content, "independent bytes");
     });
     await t.test("fixed reads, export integrity and revoke reauthorization", async () => {
-      const detail = api.detail(identity, created.artifactId, 1), old = detail.versions.find(v => v.version === 1);
+      const detail = await api.detail(identity, created.artifactId, 1), old = detail.versions.find(v => v.version === 1);
       const page = await api.read(identity, created.artifactId, new URLSearchParams({ version: "1", hash: old.contentHash, readId: "fixed-resource-read" }));
       assert.ok(page.content.includes("夏普比率"));
       const exported = await api.command(identity, created.artifactId, { action: "export", version: 1, hash: old.contentHash, confirmed: true, expectedRevision: detail.resource.revision });
       assert.equal(Buffer.from(exported.dataBase64, "base64").toString(), page.content);
-      assert.ok(api.detail(identity, created.artifactId).references.every(ref => ref.taskId || ref.sessionId));
+      assert.ok((await api.detail(identity, created.artifactId)).references.every(ref => ref.taskId || ref.sessionId));
       await assert.rejects(api.command(identity, created.artifactId, { action: "metadata", title: "bad", expectedRevision: -1 }), { code: "RESOURCE_REVISION_CONFLICT" });
       const storedVersions = store.listArtifactVersions(created.artifactId).map(version => [version.storageKey, version.contentHash]);
       await api.command(identity, created.artifactId, { action: "metadata", title: "SDK updated", expectedRevision: detail.resource.revision });
@@ -108,7 +109,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.equal(artifacts.readCoordinator.limits.maxUniqueBytesPerTurn, 131072);
       assert.equal(artifacts.userReadCoordinator.limits.maxUniqueBytesPerTurn, 2097152);
     });
-    await t.test("1000-row catalog is summary-only, indexed and bounded without per-row Session reads", () => {
+    await t.test("1000-row catalog is summary-only, indexed and bounded without per-row Session reads", async () => {
       store.createWork({ id: "work:bulk", name: "Bulk", contributorAgentIds: [agent.agentId] });
       store.runInTransaction(() => {
         for (let i = 0; i < 1000; i++) {
@@ -125,7 +126,7 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
         do {
           const params = new URLSearchParams({ workId: "work:bulk", limit: "50" });
           if (cursor) params.set("cursor", cursor);
-          const page = api.list(params);
+          const page = await api.list(params);
           assert.ok(Buffer.byteLength(JSON.stringify(page)) < 256 * 1024);
           count += page.items.length; cursor = page.nextCursor; requests += 1;
         } while (cursor);
@@ -139,8 +140,8 @@ test("resource catalog: scoped metadata, fixed versions, source discovery and au
       assert.equal(a.resource.id, b.resource.id);
       const parallel = await Promise.all(Array.from({ length: 4 }, () => api.create(identity, input)));
       assert.equal(new Set(parallel.map(row => row.resource.id)).size, 1);
-      const readonly = new ClientResourceAPI({ store, artifacts, writesAllowed: false });
-      assert.deepEqual(readonly.list(new URLSearchParams()).capabilities, ["artifactRetention"]);
+      const readonly = new ClientResourceAPI({ store: workWorkspaceTestStore(store), artifacts, writesAllowed: false });
+      assert.deepEqual((await readonly.list(new URLSearchParams())).capabilities, ["artifactRetention"]);
       await assert.rejects(readonly.create(identity, input), { status: 403 });
       await assert.rejects(readonly.command(identity, a.resource.id, { action: "revoke", confirmed: true, expectedRevision: a.resource.revision }), { status: 403 });
     });

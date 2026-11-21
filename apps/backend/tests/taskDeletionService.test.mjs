@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
@@ -51,6 +52,12 @@ function fixture(options = {}) {
   const store = {
     getTask: () => item,
     listSessionsByTask: () => options.sessions ?? [],
+    readFailedTaskDeletion: () => null,
+    readPriorFailedTaskDeletion: () => null,
+    readTaskActiveStartup: () => options.activeStart ? {operation_id:'start:one'} : null,
+    readTaskActiveExecutionSpace: () => null,
+    readDeletionChildTasks: () => [],
+    readDeletionWorktreeTasks: () => [],
     selectOne: (sql) => sql.includes("FROM tasks WHERE parent_task_id") ? (options.hasChildren ? { found: 1 } : null)
       : sql.includes("work_session_startup_operations") && options.activeStart ? { operation_id: "start:one" } : null,
     listTaskDeletionBlockingAssociations: () => options.associations ?? { artifacts: [] },
@@ -69,7 +76,7 @@ function fixture(options = {}) {
   };
   const inspection = options.inspection ?? { status: "none", worktree: null, blocker: null };
   const service = new TaskDeletionService({
-    store,
+    store:workWorkspaceTestStore(store),
     authorize: async (input) => options.authorize ? options.authorize(input) : true,
     inspectWorktree: async () => inspection,
     removeWorktree: async (input) => {
@@ -230,12 +237,12 @@ test("Session deletion failure stops before Worktree cleanup and remains retryab
 test("missing and unauthorized Tasks return explicit errors before inspection or mutation", async () => {
   // Simulate a missing record with the same Store contract used in production.
   const missingService = new TaskDeletionService({
-    store: {
+    store: workWorkspaceTestStore({
       getTask: () => null,
       listSessionsByTask: () => [],
       listTaskDeletionBlockingAssociations: () => ({ artifacts: [] }),
       finalizeTaskDeletion: () => {}
-    },
+    }),
     authorize: async () => true,
     inspectWorktree: async () => assert.fail("missing Task must not inspect a Worktree"),
     removeWorktree: async () => assert.fail("missing Task must not remove a Worktree"),

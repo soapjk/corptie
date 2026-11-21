@@ -1,3 +1,4 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,9 +12,9 @@ import { NativeDatabase } from '../src/store/nativeDatabase.mjs';
 const inline = code => new URL(`data:text/javascript,${encodeURIComponent(code)}`);
 
 test('fatal initialization rejects both waiting and future requests and permits close', async () => {
-  const pool = new TimelineReadPool({ dbPath: 'unused', size: 1, workerURL: inline(`
+  const pool = new TimelineReadPool({ dbPath: 'unused', size: 1, createWorker: testWorkerAt(inline(`
     import {parentPort} from 'node:worker_threads';
-    parentPort.postMessage({type:'fatal',error:{message:'injected',code:'INIT_FAILED'}});`) });
+    parentPort.postMessage({type:'fatal',error:{message:'injected',code:'INIT_FAILED'}});`)) });
   await assert.rejects(pool.readMailboxDispatchPage({}), { code: 'INIT_FAILED' });
   // A request during termination is bounded, too.
   await assert.rejects(pool.readMailboxDispatchPage({ afterFailure: true }));
@@ -21,10 +22,10 @@ test('fatal initialization rejects both waiting and future requests and permits 
 });
 
 test('ready-then-crash cannot reset the restart budget indefinitely', async () => {
-  const pool = new TimelineReadPool({ dbPath: 'unused', size: 1, queueTimeoutMs: 2000, workerURL: inline(`
+  const pool = new TimelineReadPool({ dbPath: 'unused', size: 1, queueTimeoutMs: 2000, createWorker: testWorkerAt(inline(`
     import {parentPort} from 'node:worker_threads';
     parentPort.postMessage({type:'ready'});
-    parentPort.on('message',()=>process.exit(1));`) });
+    parentPort.on('message',()=>process.exit(1));`)) });
   try {
     for (let i = 0; i < 3; i++) await assert.rejects(pool.readMailboxDispatchPage({ i }));
     await delay(50);
@@ -34,7 +35,7 @@ test('ready-then-crash cannot reset the restart budget indefinitely', async () =
 
 test('queue deadline covers a worker which never becomes ready', async () => {
   const pool = new TimelineReadPool({ dbPath: 'unused', size: 1, queueTimeoutMs: 50,
-    workerURL: inline(`import {parentPort} from 'node:worker_threads';parentPort.on('message',()=>{});`) });
+    createWorker: testWorkerAt(inline(`import {parentPort} from 'node:worker_threads';parentPort.on('message',()=>{});`)) });
   try { await assert.rejects(pool.readMailboxDispatchPage({}), { code: 'TIMELINE_READ_QUEUE_TIMEOUT' }); }
   finally { await pool.close(); }
 });
@@ -43,7 +44,7 @@ test('30-second SQLite background read leaves HTTP and independent interactive c
   const directory = await mkdtemp(join(tmpdir(), 'corptie-read-isolation-'));
   const dbPath = join(directory, 'test.sqlite');
   const db = new NativeDatabase(dbPath); db.run('CREATE TABLE fixture(id INTEGER)'); db.close();
-  const options = { dbPath, size: 1, requestTimeoutMs: 35000, workerURL: new URL('./fixtures/slowReadWorker.mjs', import.meta.url) };
+  const options = { dbPath, size: 1, requestTimeoutMs: 35000, createWorker: testWorkerAt(new URL('./fixtures/slowReadWorker.mjs', import.meta.url)) };
   const background = new TimelineReadPool(options), interactive = new TimelineReadPool(options);
   const server = createServer((_req, res) => res.end('ok'));
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -75,7 +76,7 @@ test('execution timeout retires the active reader and subsequent reads recover',
   const dbPath = join(directory, 'test.sqlite');
   const db = new NativeDatabase(dbPath); db.run('CREATE TABLE fixture(id INTEGER)'); db.close();
   const pool = new TimelineReadPool({ dbPath, size: 1, requestTimeoutMs: 100, queueTimeoutMs: 3000,
-    workerURL: new URL('./fixtures/slowReadWorker.mjs', import.meta.url) });
+    createWorker: testWorkerAt(new URL('./fixtures/slowReadWorker.mjs', import.meta.url)) });
   try {
     await pool.readMailboxDispatchPage({});
     await assert.rejects(pool.readMailboxDispatchPage({ delay: 300 }), { code: 'BACKGROUND_READ_TIMEOUT' });

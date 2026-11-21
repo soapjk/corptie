@@ -1,3 +1,4 @@
+import { Worker } from "node:worker_threads";
 import { DatabaseWorkerPool } from './databaseWorkerPool.mjs';
 
 // Separate capacity from interactive timeline reads. Background discovery must
@@ -5,6 +6,6 @@ import { DatabaseWorkerPool } from './databaseWorkerPool.mjs';
 export class BackgroundReadPool extends DatabaseWorkerPool {
   constructor(options) {
     super({ ...options, size: 1, maxQueueDepth: 32, requestTimeoutMs: 5000,
-      workerURL: new URL('./dispatchReadWorker.mjs', import.meta.url) });
+      createWorker: (workerData => new Worker(new URL('./dispatchReadWorker.mjs', import.meta.url), { workerData })) });
   }
 }

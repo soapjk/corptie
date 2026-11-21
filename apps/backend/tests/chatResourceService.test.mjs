@@ -205,8 +205,7 @@ test("delivered image loads coalesce and queue instead of failing a normal multi
   let active = 0, maximum = 0, calls = 0;
   const releases = [];
   const service = new ChatResourceService({
-    store: { getSessionItem: (_session, id) => ({ type: 'agentMessage', text: `![image](artifact:${id})`, createdAt: '2026-11-13T00:00:00Z' }),
-      getSession: () => ({ id: 's', workId: 'w' }) },
+    store: { readDeliveredImageAuthority: async (_reference,id) => ({kind:'artifact',session:{id:'s',workId:'w'},sessionId:'s',artifactId:`artifact:${id}`,version:null,contentHash:null,messageCreatedAt:'2026-11-13T00:00:00Z',fingerprint:`authority:${id}`}) },
     artifacts: { readMessageImage: async () => {
       calls++; maximum = Math.max(maximum, ++active);
       await new Promise(resolve => releases.push(resolve)); active--;
@@ -222,4 +221,20 @@ test("delivered image loads coalesce and queue instead of failing a normal multi
   }
   await Promise.all(requests);
   assert.equal(calls, 8); assert.equal(maximum, 3); assert.equal(service.imageReads.size, 0);
+});
+
+test('deleted child cleanup uses the real database scope and retains resources for active Tasks',async t=>{
+ const {messageResourceTestStore}=await import('./helpers/messageResourceTestStore.mjs');
+ const f=await messageResourceTestStore(t);
+ const agent=f.seed.createAgent({name:'Contributor',role:'independentContributor'});
+ const work=f.seed.createWork({name:'Cleanup',contributorAgentIds:[agent.agentId]}),parent=f.seed.createTask({workId:work.id,title:'Parent',mainAgentId:agent.agentId}),child=f.seed.createTask({workId:work.id,title:'Child',parentTaskId:parent.id,mainAgentId:agent.agentId});
+ const service=new ChatResourceService({store:f.store,environmentRoot:f.directory});await service.initialize();
+ const reference={sessionId:'cleanup',metadata:{session:{taskId:child.id}}};
+ const image=await service.importImageData(reference,PNG,'image.png');
+ await assert.rejects(service.reclaimDeletedTask(child.id),{code:'CHAT_RESOURCE_RECLAMATION_SCOPE_INVALID'});
+ assert.equal(await service.exists(reference,image.managedPath),true);
+ f.seed.db.run("UPDATE tasks SET deletion_status='deleting' WHERE id=?",[child.id]);
+ f.seed.db.run("UPDATE tasks SET deletion_status='deleted' WHERE id=?",[child.id]);
+ await service.reclaimDeletedTask(child.id);
+ assert.equal(await service.exists(reference,image.managedPath),false);
 });

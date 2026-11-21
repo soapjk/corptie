@@ -16,3 +16,11 @@ export function getCoordinationRequestForUserOperation(store, taskId) {
   if (isMainThread) throw new Error("Message coordination reads require a database Worker.");
   return store.selectOne("SELECT request_id,main_session_id FROM coordination_requests WHERE operation_id=?", [taskId]);
 }
+
+export function getHistoricalSessionReferenceData(store, sessionId, bindingId) {
+  const data = getSessionReferenceData(store, sessionId);
+  if (!data?.logical || !bindingId) return null;
+  const binding = store.getAgentSessionBinding(bindingId);
+  if (!binding || binding.logicalSessionId !== data.logical.logicalSessionId) return null;
+  return { ...data, binding };
+}

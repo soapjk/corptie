@@ -68,7 +68,7 @@ export class ToolHostService {
     if (this.coordinator && context.logicalSessionId && context.providerBindingId) {
       if (options.preparedMaterialization) {
         const prepared = options.preparedMaterialization;
-        const current = this.coordinator.store.getSessionToolCatalogMaterialization(
+        const current = await this.coordinator.store.getSessionToolCatalogMaterialization(
           context.logicalSessionId, context.providerBindingId
         );
         if (prepared.record?.logicalSessionId !== context.logicalSessionId
@@ -172,7 +172,7 @@ export class ToolHostService {
   async execute(input = {}) {
     const started = performance.now();
     try {
-      input = this.resolveInvocation(input);
+      input = await this.resolveInvocation(input);
       input.signal?.throwIfAborted();
       const result = await this.#execute(input);
       this.#recordToolCall(input, "success", performance.now() - started, null, result);
@@ -188,7 +188,7 @@ export class ToolHostService {
     const entry = canonical ? this.catalog.entry(canonical) : null;
     const discovery = input.tool === TOOL_CATALOG_SEARCH || input.tool === TOOL_DOMAIN_LOAD;
     await this.assertExecutionAllowed?.({ ...input, executionEffect: discovery ? "read" : entry?.executionEffect ?? "write" });
-    const current = input.context?.revalidate();
+    const current = await input.context?.revalidate();
     if (current) input = { ...input, metadata: current.metadata, context: current };
     input.signal?.throwIfAborted();
     if (canonical === "corptie_collaboration_tasks_delete_child" && this.requestRetiredChildDiscard) {
@@ -302,7 +302,7 @@ export class ToolHostService {
         }, { expectedCatalogVersion });
       }
       const snapshot = this.catalog.snapshot();
-      const applied = this.coordinator.assertCanonicalToolApplied(
+      const applied = await this.coordinator.assertCanonicalToolApplied(
         scope.logicalSessionId, scope.providerBindingId, canonicalName, "restricted_gateway"
       );
       // A Provider may retain the catalog version returned by an earlier Turn
@@ -328,7 +328,7 @@ export class ToolHostService {
       const entry = this.catalog.entry(input.tool);
       if (entry?.exposure === "deferred") {
         const scope = exactScope(input);
-        this.coordinator.assertCanonicalToolApplied(scope.logicalSessionId, scope.providerBindingId, entry.canonicalName);
+        await this.coordinator.assertCanonicalToolApplied(scope.logicalSessionId, scope.providerBindingId, entry.canonicalName);
       }
     }
     if (this.catalog.entry(input.tool)) return this.catalog.execute(input);
@@ -372,14 +372,14 @@ export class ToolHostService {
     });
   }
 
-  appliedDefinitions(input = {}, surface = "generated_authenticated_mcp") {
-    return this.#appliedDefinitions(this.resolveInvocation(input), surface);
+  async appliedDefinitions(input = {}, surface = "generated_authenticated_mcp") {
+    return this.#appliedDefinitions(await this.resolveInvocation(input), surface);
   }
 
-  #appliedDefinitions(input, surface) {
+  async #appliedDefinitions(input, surface) {
     if (!this.coordinator) throw toolError("TOOL_HOST_COORDINATOR_REQUIRED", "The authoritative Tool Host coordinator is unavailable.");
     const scope = exactScope(input);
-    const record = this.coordinator.store.getSessionToolCatalogMaterialization(
+    const record = await this.coordinator.store.getSessionToolCatalogMaterialization(
       scope.logicalSessionId, scope.providerBindingId
     );
     if (!record || record.status !== "applied" || record.appliedVersion !== record.desiredVersion) {
@@ -407,7 +407,7 @@ export class ToolHostService {
   async observeGeneratedMcpToolsList(input = {}) {
     this.#recordMcpObservation(input, "received");
     try {
-      input = this.resolveInvocation(input);
+      input = await this.resolveInvocation(input);
       const result = await this.#observeGeneratedMcpToolsList(input);
       this.#recordMcpObservation(input, "accepted", null, result);
       return result;
@@ -449,13 +449,13 @@ export class ToolHostService {
       desiredVersion: input.desiredVersion,
       observationId: input.observationId
     });
-    const current = input.context?.revalidate();
+    const current = await input.context?.revalidate();
     if (current) input = { ...input, metadata: current.metadata, context: current };
-    const applied = this.#appliedDefinitions(input, "generated_authenticated_mcp");
+    const applied = await this.#appliedDefinitions(input, "generated_authenticated_mcp");
     let skillTools = [];
     if (!applied.tools.some(tool => tool.name === TOOL_RESTRICTED_GATEWAY) && this.skillMcpGateway) {
       skillTools = await this.skillMcpGateway.definitions(input);
-      const current = input.context?.revalidate();
+      const current = await input.context?.revalidate();
       if (current) input = { ...input, metadata: current.metadata, context: current };
     }
     const names = new Set(applied.tools.map((tool) => tool.name.toLocaleLowerCase()));
@@ -466,7 +466,7 @@ export class ToolHostService {
       }
       names.add(key);
     }
-    const revision = this.#catalogRevision(input);
+    const revision = await this.#catalogRevision(input);
     return Object.freeze({
       ...applied,
       revision,
@@ -474,13 +474,13 @@ export class ToolHostService {
     });
   }
 
-  catalogRevision(input = {}) {
-    return this.#catalogRevision(this.resolveInvocation(input));
+  async catalogRevision(input = {}) {
+    return this.#catalogRevision(await this.resolveInvocation(input));
   }
 
-  #catalogRevision(input) {
+  async #catalogRevision(input) {
     const scope = exactScope(input);
-    const record = this.coordinator?.store.getSessionToolCatalogMaterialization(
+    const record = await this.coordinator?.store.getSessionToolCatalogMaterialization(
       scope.logicalSessionId, scope.providerBindingId
     );
     const skillRevision = this.skillMcpGateway?.revision(input.actorId) ?? "none";
@@ -499,7 +499,7 @@ export class ToolHostService {
     const deadline = Date.now() + timeoutMs;
     // Inspect at least once, including an already-applied preparation or zero timeout.
     while (true) {
-      const record = this.coordinator.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
+      const record = await this.coordinator.store.getSessionToolCatalogMaterialization(logicalSessionId, providerBindingId);
       if (!matchesToolMaterializationGeneration(record, expected)) {
         throw toolError("PROVIDER_TOOL_OBSERVATION_STALE", "The prepared Tool Host generation changed while awaiting confirmation.", 409);
       }

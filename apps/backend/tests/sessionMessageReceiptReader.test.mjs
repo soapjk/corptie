@@ -1,3 +1,4 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -60,7 +61,7 @@ test("real receipt Worker resolves logical and stored IDs, scopes ownership and 
 test("route ownership and receipt are read from one WAL snapshot", async t => {
   const { database, dbPath } = await fixture(t);
   const pool = new MessageReceiptReadPool({ dbPath,
-    workerURL:new URL("./fixtures/messageReceiptSnapshotWorker.mjs", import.meta.url) });
+    createWorker: testWorkerAt(new URL("./fixtures/messageReceiptSnapshotWorker.mjs", import.meta.url)) });
   const worker = pool.slots[0].worker;
   const paused = new Promise(resolve => {
     const listen = message => { if (message.type === "snapshotPaused") { worker.off("message",listen); resolve(); } };
@@ -79,7 +80,7 @@ test("route ownership and receipt are read from one WAL snapshot", async t => {
 test("slow background SQLite work cannot consume receipt capacity or stop HTTP health", async t => {
   const { database, dbPath } = await fixture(t);
   const background = new DatabaseWorkerPool({dbPath,size:1,requestTimeoutMs:3000,
-    workerURL:new URL("./fixtures/slowReadWorker.mjs",import.meta.url)});
+    createWorker: testWorkerAt(new URL("./fixtures/slowReadWorker.mjs",import.meta.url))});
   const reader = createSessionMessageReceiptReader({getDatabasePath:() => dbPath});
   const server = createServer((request,response) => {
     if (request.url === "/health") { response.end("ok"); return; }
@@ -114,7 +115,7 @@ test("slow background SQLite work cannot consume receipt capacity or stop HTTP h
 test("a stalled receipt Worker yields a bounded 503 instead of permitting resend", async t => {
   const { dbPath } = await fixture(t);
   const pool = new MessageReceiptReadPool({dbPath,requestTimeoutMs:50,queueTimeoutMs:3000,
-    workerURL:new URL("./fixtures/slowReadWorker.mjs",import.meta.url)});
+    createWorker: testWorkerAt(new URL("./fixtures/slowReadWorker.mjs",import.meta.url))});
   try {
     // Initialize the real Worker before measuring its execution deadline.
     await pool.readSessionMessageReceipt({});

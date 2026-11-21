@@ -152,7 +152,8 @@ export function scanDependencies(source) {
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index], next = tokens[index + 1];
     if (token.kind !== "id") continue;
-    if (token.value === "import" && next?.value === ".") continue;
+    // A property named import is an ordinary method, including optional chaining.
+    if (token.value === "import" && (next?.value === "." || tokens[index - 1]?.value === ".")) continue;
     if ((token.value === "import" || requireNames.has(token.value)) && next?.value === "(") {
       const args = firstArgument(index + 1);
       if (args.length === 1 && literal(args[0])) imports.push({ specifier: token.value === "getBuiltinModule" && args[0].value === "sqlite" ? "node:sqlite" : args[0].value, line: token.line });

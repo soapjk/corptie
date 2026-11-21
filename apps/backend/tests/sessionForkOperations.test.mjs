@@ -4,6 +4,7 @@ import { createSessionForkOperations } from "../src/application/sessionForkOpera
 
 test("fork workspace refuses a stale source binding before creating files", async () => {
   const { prepareConversationForkWorkspace } = createSessionForkOperations({
+    layout: {worktreesDirectory:"/worktrees"},
     store: { getLogicalSessionByLegacySessionId: () => ({
       repositoryId: "repository:one", activeBinding: { bindingId: "current", boundCwd: "/source" }
     }) },
@@ -17,8 +18,9 @@ test("fork workspace refuses a stale source binding before creating files", asyn
 test("fork worktree is inventoried and gated before its identity is returned", async () => {
   const calls = [];
   const { prepareConversationForkWorkspace } = createSessionForkOperations({
+    layout: {worktreesDirectory:"/worktrees"},
     store: {
-      layout: { worktreesDirectory: "/worktrees" }, dbPath: "/state/database",
+      dbPath: "/state/database",
       getLogicalSessionByLegacySessionId: () => ({
         repositoryId: "repository:one", activeBinding: { bindingId: "binding", boundCwd: "/source" }
       }),
@@ -47,8 +49,9 @@ test("fork worktree is inventoried and gated before its identity is returned", a
 test("fork workspace rolls back when post-allocation preparation fails", async () => {
   const calls = [];
   const { prepareConversationForkWorkspace } = createSessionForkOperations({
+    layout: {worktreesDirectory:"/worktrees"},
     store: {
-      layout: { worktreesDirectory: "/worktrees" }, dbPath: "/state/database",
+      dbPath: "/state/database",
       getLogicalSessionByLegacySessionId: () => ({
         repositoryId: "repository:one", activeBinding: { bindingId: "binding", boundCwd: "/source" }
       }),
@@ -73,8 +76,9 @@ test("fork workspace rolls back when post-allocation preparation fails", async (
 test("chat fork removes its allocated worktree when session creation fails", async () => {
   const calls = [];
   const { sessionForkService } = createSessionForkOperations({
+    layout: {worktreesDirectory:"/worktrees"},
     store: {
-      layout: { worktreesDirectory: "/worktrees" }, dbPath: "/state/database",
+      dbPath: "/state/database",
       getLogicalSessionByLegacySessionId: () => ({
         repositoryId: "repository:one", activeBinding: { bindingId: "binding", boundCwd: "/source" }
       }),

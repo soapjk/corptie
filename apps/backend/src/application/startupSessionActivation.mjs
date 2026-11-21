@@ -1,5 +1,5 @@
 export async function activateStartupSessions({
-  store, storedSessionsAtStartup, developmentPreview, environmentName,
+  store, readSettings = () => store.settings(), storedSessionsAtStartup, developmentPreview, environmentName,
   corptieCodexRuntimePaths, corptieClaudeRuntimePaths,
   ensureAgentWorkDir, ensureCollaborationAgentForSession,
   publishProviderEventOutbox, workspaceContinuationCoordinator,
@@ -11,7 +11,7 @@ export async function activateStartupSessions({
   process.env.CODEX_HOME = corptieCodexRuntimePaths.codexHome;
   process.env.CLAUDE_CONFIG_DIR = corptieClaudeRuntimePaths.configDir;
 
-  for (const agent of developmentPreview ? [] : store.listAgents()) {
+  for (const agent of developmentPreview ? [] : await store.listAgents()) {
     try {
       await ensureAgentWorkDir(agent, { environmentName });
     } catch (error) {
@@ -19,18 +19,18 @@ export async function activateStartupSessions({
     }
   }
   for (const session of developmentPreview ? [] : storedSessionsAtStartup) {
-    ensureCollaborationAgentForSession(session);
+    await ensureCollaborationAgentForSession(session);
   }
-  // Re-delivery consumes Corptie's committed Outbox, never Provider history.
-  if (!developmentPreview) {
-    publishProviderEventOutbox(store.listPendingEventOutbox(500));
-    workspaceContinuationCoordinator.recover();
-  }
+  // Install consumers before replaying durable notifications.
   providerEventPublisher.addSessionEventListener((event) => feishuGateway.handleSessionEvent(event));
   providerEventPublisher.addSessionEventListener((event) => taskSummaryService.onSessionEvent(event));
+  if (!developmentPreview) {
+    await providerEventPublisher.start();
+    await workspaceContinuationCoordinator.recover();
+  }
   if (!developmentPreview) configureChoiceParserRuntime({
-    ...(store.settings().choiceParser ?? {}),
-    agentProxy: store.settings().agentProxy
+    ...(readSettings().choiceParser ?? {}),
+    agentProxy: readSettings().agentProxy
   });
   if (!developmentPreview && enableMockSessions) {
     seedSessions();

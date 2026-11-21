@@ -1,3 +1,4 @@
+import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
@@ -34,7 +35,7 @@ async function fixture(options = {}) {
       error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(device_id, request_id))`);
     await seed.close();
     store = new AsyncCorptieStore({ ...paths, readConcurrency: 1, startupTimeoutMs: 10000,
-      ...(options.fault ? { workerURL: new URL("./fixtures/messageDomainDelayedAcknowledgementWorker.mjs", import.meta.url),
+      ...(options.fault ? { createWorker: testWorkerAt(new URL("./fixtures/messageDomainDelayedAcknowledgementWorker.mjs", import.meta.url)),
         writeTimeoutMs: 250, config: { messageDomainTestFault: options.fault } } : {}) });
     await store.initialize();
     await store.initializeReliableMessageSchema();

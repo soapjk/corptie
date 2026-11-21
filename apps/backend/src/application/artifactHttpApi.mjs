@@ -19,13 +19,13 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
     if (path === "/resources" || path.startsWith("/resources/")) {
       const api = new ClientResourceAPI({ store: service.store, artifacts: service, writesAllowed });
       const identity = { deviceId: "local-macos" };
-      if (path === "/resources" && request.method === "GET") return sendJson(response, 200, api.list(url.searchParams));
+      if (path === "/resources" && request.method === "GET") return sendJson(response, 200, await api.list(url.searchParams));
       if (path === "/resources" && request.method === "POST") return sendJson(response, 201, await api.create(identity, await readJson(request)));
-      if (path === "/resources/works" && request.method === "GET") return sendJson(response, 200, api.works(url.searchParams));
+      if (path === "/resources/works" && request.method === "GET") return sendJson(response, 200, await api.works(url.searchParams));
       const match = path.match(/^\/resources\/([^/]+)(?:\/(read|commands))?$/);
       if (!match) throw httpError("RESOURCE_ROUTE_NOT_FOUND", "Not found", 404);
       const id = decodeURIComponent(match[1]);
-      if (!match[2] && request.method === "GET") return sendJson(response, 200, api.detail(identity, id, numberParam(url, "version")));
+      if (!match[2] && request.method === "GET") return sendJson(response, 200, await api.detail(identity, id, numberParam(url, "version")));
       if (match[2] === "read" && request.method === "GET") return sendJson(response, 200, await api.read(identity, id, url.searchParams));
       if (match[2] === "commands" && request.method === "POST") return sendJson(response, 200, await api.command(identity, id, await readJson(request)));
       throw httpError("RESOURCE_METHOD_INVALID", "Method not allowed", 405);
@@ -54,8 +54,8 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
         const includeRevoked = url.searchParams.get("includeRevoked") === "true";
         const limit = boundedQueryInteger(url, "limit", 1, 200, 100);
         const offset = boundedQueryInteger(url, "offset", 0, Number.MAX_SAFE_INTEGER, 0);
-        const artifacts = service.list(context, { includeRevoked, limit, offset, currentWorkOnly: true });
-        const totalCount = service.store.countArtifactsByWork(workId, { includeRevoked });
+        const artifacts = await service.list(context, { includeRevoked, limit, offset, currentWorkOnly: true });
+        const totalCount = await service.store.countArtifactsByWork(workId, { includeRevoked });
         const nextOffset = offset + artifacts.length < totalCount ? offset + artifacts.length : null;
         return sendJson(response, 200, { artifacts, totalCount, nextOffset });
       }
@@ -71,13 +71,13 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
     const taskList = path.match(/^\/tasks\/([^/]+)\/artifacts$/);
     if (request.method === "GET" && taskList) {
       const taskId = decodeURIComponent(taskList[1]);
-      const task = service.store.getTask(taskId);
+      const task = await service.store.getTask(taskId);
       if (!task) throw httpError("ARTIFACT_TASK_NOT_FOUND", "Task not found.", 404);
       const context = localContext(task.work_id);
       const limit = boundedQueryInteger(url, "limit", 1, 200, 100);
       const offset = boundedQueryInteger(url, "offset", 0, Number.MAX_SAFE_INTEGER, 0);
-      const artifacts = service.listForTask(context, taskId, { limit, offset });
-      const totalCount = service.store.countArtifactsReferencedByTask(taskId);
+      const artifacts = await service.listForTask(context, taskId, { limit, offset });
+      const totalCount = await service.store.countArtifactsReferencedByTask(taskId);
       const nextOffset = offset + artifacts.length < totalCount ? offset + artifacts.length : null;
       return sendJson(response, 200, { artifacts, totalCount, nextOffset });
     }
@@ -86,7 +86,7 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
     if (request.method === "POST" && taskPublish) {
       const taskId = decodeURIComponent(taskPublish[1]);
       const artifactId = decodeURIComponent(taskPublish[2]);
-      const task = service.store.getTask(taskId);
+      const task = await service.store.getTask(taskId);
       if (!task) throw httpError("ARTIFACT_TASK_NOT_FOUND", "Task not found.", 404);
       const input = await readJson(request);
       return sendJson(response, 201, await service.publishAndRepin(
@@ -102,7 +102,7 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
     const artifactMatch = path.match(/^\/artifacts\/([^/]+)$/);
     if (artifactMatch) {
       const artifactId = decodeURIComponent(artifactMatch[1]);
-      const artifact = service.store.getArtifact(artifactId);
+      const artifact = await service.store.getArtifact(artifactId);
       if (!artifact) throw httpError("ARTIFACT_NOT_FOUND", "Artifact not found.", 404);
       const context = localContext(artifact.workId);
       if (request.method === "GET") {
@@ -117,8 +117,8 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
       if (request.method === "PATCH") {
         const input = await readJson(request);
         if (input.visibility) return sendJson(response, 200, await service.changeVisibility(context, artifactId, input.visibility, { confirmed: input.confirmed === true }));
-        if (input.status === "superseded") return sendJson(response, 200, service.supersede(context, artifactId));
-        if (input.status === "revoked") return sendJson(response, 200, service.revokeArtifact(context, artifactId, input.reason));
+        if (input.status === "superseded") return sendJson(response, 200, await service.supersede(context, artifactId));
+        if (input.status === "revoked") return sendJson(response, 200, await service.revokeArtifact(context, artifactId, input.reason));
         throw httpError("ARTIFACT_INVALID_INPUT", "A supported visibility or status change is required.", 400);
       }
     }
@@ -126,16 +126,16 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
     const versionsMatch = path.match(/^\/artifacts\/([^/]+)\/versions$/);
     if (request.method === "POST" && versionsMatch) {
       const artifactId = decodeURIComponent(versionsMatch[1]);
-      const artifact = requiredArtifact(service, artifactId);
+      const artifact = await requiredArtifact(service, artifactId);
       return sendJson(response, 201, await service.publishVersion(localContext(artifact.workId), artifactId, mapInput(await readJson(request))));
     }
 
     const referencesMatch = path.match(/^\/artifacts\/([^/]+)\/references$/);
     if (request.method === "POST" && referencesMatch) {
       const artifactId = decodeURIComponent(referencesMatch[1]);
-      const artifact = requiredArtifact(service, artifactId);
+      const artifact = await requiredArtifact(service, artifactId);
       const input = await readJson(request);
-      return sendJson(response, 201, service.createReference(localContext(artifact.workId), artifactId, {
+      return sendJson(response, 201, await service.createReference(localContext(artifact.workId), artifactId, {
         taskId: input.taskId, sessionId: input.sessionId, relation: input.relation,
         required: input.required, versionPolicy: input.versionPolicy, version: input.version
       }));
@@ -144,20 +144,20 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
     const revokeReferenceMatch = path.match(/^\/artifacts\/references\/([^/]+)\/revoke$/);
     if (request.method === "POST" && revokeReferenceMatch) {
       const referenceId = decodeURIComponent(revokeReferenceMatch[1]);
-      const reference = service.store.getArtifactReference(referenceId);
+      const reference = await service.store.getArtifactReference(referenceId);
       if (!reference) throw httpError("ARTIFACT_REFERENCE_NOT_FOUND", "Artifact reference not found.", 404);
       const input = await readJson(request);
-      return sendJson(response, 200, service.revokeReference(localContext(reference.workId), referenceId, input.reason));
+      return sendJson(response, 200, await service.revokeReference(localContext(reference.workId), referenceId, input.reason));
     }
 
     const acknowledgeMatch = path.match(/^\/artifacts\/references\/([^/]+)\/acknowledge-update$/);
     if (request.method === "POST" && acknowledgeMatch) {
       const referenceId = decodeURIComponent(acknowledgeMatch[1]);
-      const reference = service.store.getArtifactReference(referenceId);
+      const reference = await service.store.getArtifactReference(referenceId);
       if (!reference) throw httpError("ARTIFACT_REFERENCE_NOT_FOUND", "Artifact reference not found.", 404);
       const input = await readJson(request);
       if (input.confirmed !== true) throw httpError("ARTIFACT_CONFIRMATION_REQUIRED", "Acknowledging a version impact requires explicit confirmation.", 409);
-      return sendJson(response, 200, service.acknowledgePendingReference(localContext(reference.workId), referenceId));
+      return sendJson(response, 200, await service.acknowledgePendingReference(localContext(reference.workId), referenceId));
     }
 
     const integrityMatch = path.match(/^\/artifacts\/([^/]+)\/integrity$/);
@@ -168,7 +168,7 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
     const localFileMatch = path.match(/^\/artifacts\/([^/]+)\/local-file$/);
     if (request.method === "GET" && localFileMatch) {
       const artifactId = decodeURIComponent(localFileMatch[1]);
-      const artifact = requiredArtifact(service, artifactId);
+      const artifact = await requiredArtifact(service, artifactId);
       return sendJson(response, 200, await service.localFile(
         localContext(artifact.workId),
         artifactId,
@@ -183,7 +183,7 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
     const exportMatch = path.match(/^\/artifacts\/([^/]+)\/export$/);
     if (request.method === "POST" && exportMatch) {
       const artifactId = decodeURIComponent(exportMatch[1]);
-      const artifact = requiredArtifact(service, artifactId);
+      const artifact = await requiredArtifact(service, artifactId);
       const input = await readJson(request);
       return sendJson(response, 200, await service.exportArtifact(localContext(artifact.workId), artifactId, {
         destinationPath: input.destinationPath, version: input.version,
@@ -202,7 +202,7 @@ export function handleArtifactHttpRequest({ request, response, url, service, req
 }
 
 function localContext(workId) { return { kind: "local_user", actorId: "macos-local-user", workId }; }
-function requiredArtifact(service, artifactId) { const artifact = service.store.getArtifact(artifactId); if (!artifact) throw httpError("ARTIFACT_NOT_FOUND", "Artifact not found.", 404); return artifact; }
+async function requiredArtifact(service, artifactId) { const artifact = await service.store.getArtifact(artifactId); if (!artifact) throw httpError("ARTIFACT_NOT_FOUND", "Artifact not found.", 404); return artifact; }
 function mapInput(input) {
   return {
     artifactId: input.artifactId, title: input.title, summary: input.summary, content: input.content,

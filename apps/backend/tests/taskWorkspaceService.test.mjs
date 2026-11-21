@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TaskWorkspaceService } from "../src/application/taskWorkspaceService.mjs";
@@ -5,7 +6,7 @@ import { TaskWorkspaceService } from "../src/application/taskWorkspaceService.mj
 function createService(overrides = {}) {
   const calls = [];
   const service = new TaskWorkspaceService({
-    store: {
+    store: workWorkspaceTestStore({
       getTaskWorkspaceContext() {
         return overrides.workspaceContext === null
           ? { workspace: null, repository: null }
@@ -18,7 +19,7 @@ function createService(overrides = {}) {
         calls.push(["route", sessionId]);
         return overrides.route ?? null;
       }
-    },
+    }),
     requireProject: async (repositoryId) => {
       calls.push(["project", repositoryId]);
       return { id: repositoryId, mainPath: "/repo" };

@@ -10,6 +10,8 @@ function fixture() {
   const record = (name, result) => async (...args) => { calls.push([name, ...args]); return result; };
   const dependencies = {
     store: {
+      readClientSessionWorkspaceInventory: async () => ({logicalSession:logical,workspaces:[{worktreeId:'tree'}],history:[{bindingId:'old',state:'retired',readOnly:true,branchName:'feature'}]}),
+      readClientBindingSnapshot: async () => {throw Object.assign(new Error('not found'),{code:'SESSION_BINDING_NOT_FOUND'});},
       getLogicalSession: () => logical,
       getLogicalSessionByLegacySessionId: () => logical,
       upsertGitWorkspaceSnapshot: (snapshot) => calls.push(["snapshot", snapshot]),

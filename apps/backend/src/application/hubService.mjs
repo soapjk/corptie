@@ -194,23 +194,22 @@ export class HubService {
     if (intentVec) {
       const missing = [];
       for (const memory of memories) {
-        const cached = this.store.getMemoryEmbedding(memory.id);
+        const cached = await this.readEmbedding(memory);
         if (cached) embeddings.set(memory.id, cached);
         else missing.push(memory);
       }
       // 每条记忆的 embedding 彼此独立。并发发起可把 N 次串行网络往返
       // 收敛为一次并发等待；持久化仍按原顺序执行，保持数据库行为确定。
-      const generated = await Promise.all(missing.map(async (memory) => {
-        try {
-          return await this.embedder(memory.content);
-        } catch {
-          return null;
-        }
-      }));
+      const generated = [];
+      for (let offset = 0; offset < missing.length; offset += 4) {
+        generated.push(...await Promise.all(missing.slice(offset, offset + 4).map(async memory => {
+          try { return await this.embedder(memory.content); } catch { return null; }
+        })));
+      }
       for (let index = 0; index < missing.length; index += 1) {
         const vector = generated[index];
         if (!vector) continue;
-        this.store.setMemoryEmbedding(missing[index].id, vector);
+        if (!await this.commitEmbedding(missing[index], vector)) continue;
         embeddings.set(missing[index].id, vector);
       }
     }
@@ -238,6 +237,9 @@ export class HubService {
     return results;
   }
 
+
+  readEmbedding(memory) { return this.store.getMemoryEmbedding(memory.id); }
+  commitEmbedding(memory, vector) { this.store.setMemoryEmbedding(memory.id, vector); return true; }
 
   // 工具/技能发现 + 去抖缓存
   search(intent, scope = {}, _options = {}) {

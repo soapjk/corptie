@@ -504,8 +504,7 @@ export class SessionRecoveryRepository {
     const providerSessionId = requiredText(replacement.providerSessionId, "replacement.providerSessionId");
     const bindingId = requiredText(replacement.bindingId, "replacement.bindingId");
     const timestamp = input.committedAt ?? createdAtFromOrNow();
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
       const currentAttempt = this.getSessionRecoveryAttempt(input.attemptId);
       if (!currentAttempt
         || !["replacement_created", "validated"].includes(currentAttempt.state)
@@ -646,11 +645,7 @@ export class SessionRecoveryRepository {
       );
       this.assertLogicalSessionRoute(attempt.logicalSessionId);
       this.assertLogicalWorkSessionBinding(attempt.logicalSessionId);
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+    });
     this.scheduleSave();
     return this.getSessionRecoveryAttempt(attempt.attemptId);
   }

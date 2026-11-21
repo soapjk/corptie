@@ -145,3 +145,22 @@ export function appliedToolDomainIds(materialization = null) {
     .map((domain) => typeof domain === "string" ? domain : domain?.domainId)
     .filter(Boolean))].sort();
 }
+
+export function createAsyncSessionToolBindingProjection({ store, prepareDesiredReplacement }) {
+  const prospectiveToolHostBinding = input => store.readProspectiveSessionToolBinding(input);
+  return {
+    sessionToolMetadata: session => store.readSessionToolMetadata(session),
+    resolveToolHostBinding: (logicalId, bindingId) => store.readSessionToolBinding(logicalId, bindingId),
+    prospectiveToolHostBinding,
+    async prepareDesiredWorkspaceToolMaterialization({ logicalSessionId, sessionId, sourceBinding, binding }) {
+      const [session, source] = await Promise.all([
+        sessionId ? store.getSession(sessionId) : null,
+        sourceBinding?.bindingId ? store.getSessionToolCatalogMaterialization(logicalSessionId, sourceBinding.bindingId) : null
+      ]);
+      return prepareDesiredReplacement({
+        binding: await prospectiveToolHostBinding({ logicalSessionId, binding, session }),
+        desiredDomains: desiredToolDomainIds(source)
+      });
+    }
+  };
+}

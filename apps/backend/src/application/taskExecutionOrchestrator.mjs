@@ -43,7 +43,7 @@ export class TaskExecutionOrchestrator {
   }
 
   async restore(taskId) {
-    const task = this.getTask(requiredText(taskId, "taskId"));
+    const task = await this.getTask(requiredText(taskId, "taskId"));
     if (!task) {
       throw new TaskExecutionOrchestratorError(
         "TASK_NOT_FOUND",
@@ -59,7 +59,7 @@ export class TaskExecutionOrchestrator {
       );
     }
     const sessionId = requiredOptionalText(task.current_session_id);
-    const session = sessionId ? this.getSession(sessionId) : null;
+    const session = sessionId ? await this.getSession(sessionId) : null;
     if (!session) {
       throw new TaskExecutionOrchestratorError(
         "TASK_SESSION_REQUIRED",
@@ -68,7 +68,7 @@ export class TaskExecutionOrchestrator {
       );
     }
 
-    const route = this.getSessionRoute(session.id);
+    const route = await this.getSessionRoute(session.id);
     if (!route?.activeBinding) {
       throw new TaskExecutionOrchestratorError(
         "TASK_SESSION_ROUTE_REQUIRED",
@@ -95,11 +95,11 @@ export class TaskExecutionOrchestrator {
 
     await this.restoreSessionRoute(session.id);
     const resumedSession = await this.resumeSession(session.id);
-    const updatedTask = this.updateTask(task.id, {
+    const updatedTask = await this.updateTask(task.id, {
       lifecycleState: "in_progress",
       executionStatus: "idle",
       acceptanceAssessment: null
-    });
+    }, {task,sessionId:session.id});
     this.onChanged("TaskChanged", {
       action: "execution-restored",
       entity: updatedTask

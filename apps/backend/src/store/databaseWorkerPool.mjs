@@ -11,7 +11,7 @@ export class DatabaseWorkerPool {
     this.options = options;
     this.size = Math.max(1, Math.min(16, Number(options.size) || DEFAULT_POOL_SIZE));
     this.maxQueueDepth = Math.max(this.size, Number(options.maxQueueDepth) || 512);
-    this.workerURL = options.workerURL ?? new URL("./timelineReadWorker.mjs", import.meta.url);
+    this.createWorker = options.createWorker ?? (workerData => new Worker(new URL("./timelineReadWorker.mjs", import.meta.url), { workerData }));
     this.slots = [];
     this.queue = [];
     this.retiringWorkers = new Set();
@@ -142,14 +142,12 @@ export class DatabaseWorkerPool {
 
   #spawn(index, restartCount = 0) {
     if (this.closing) return;
-    const worker = new Worker(this.workerURL, {
-      workerData: {
+    const worker = this.createWorker({
         dbPath: this.options.dbPath,
         configPath: this.options.configPath,
         dataRoot: this.options.dataRoot,
         readCacheSizeKiB: this.options.readCacheSizeKiB ?? 65_536,
         readMmapSizeBytes: this.options.readMmapSizeBytes ?? 268_435_456
-      }
     });
     const slot = { index, worker, ready: false, request: null, restartCount };
     this.slots[index] = slot;

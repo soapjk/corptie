@@ -45,7 +45,7 @@ export function createCodexSessionConfiguration({ store, upsertManagedCodexSessi
           reasoningLevel: defaults.codexReasoningLevel
         })
       : withPermissions;
-    if (session.id) upsertManagedCodexSession(next);
+    if (session.id) await upsertManagedCodexSession(next);
     return next;
   }
 

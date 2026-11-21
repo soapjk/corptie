@@ -1,3 +1,4 @@
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { WorkSessionStartupCoordinator } from "./workSessionStartupCoordinator.mjs";
@@ -12,7 +13,7 @@ import { measureStartup } from "../utils/startupTiming.mjs";
 // One startup composition for managed Worktree and sandbox execution. The
 // Provider port returns proofs; only the coordinator commits readiness.
 export function createWorkSessionStartupComposition({
-  store, workService, agentProviderRegistry, sessionApplicationService,
+  store, readDataRoot, workService, agentProviderRegistry, sessionApplicationService,
   forkContextForTask, prepareConversationForkWorkspace, ensureTaskWorkspace,
   createProviderWorkSession, requiredWorkspaceInstructionSources, knownGlobalInstructionSources,
   admitReliableSessionMessage, projectApplicationService, gitWorkspaces,
@@ -33,8 +34,8 @@ export function createWorkSessionStartupComposition({
   const providerWorkSessionPort = new ProviderWorkSessionPort({
     workspaceBinding: providerWorkspaceBindingService,
     createSession: async ({ taskId, assigneeAgentId, providerId, title, model, reasoningLevel, workspace, startupTiming }) => {
-      const task = workService.getTask(taskId);
-      const agent = store.getAgent(assigneeAgentId);
+      const task = await workService.getTask(taskId);
+      const agent = (await store.getAgent(assigneeAgentId));
       return createProviderWorkSession({
         assigneeAgentId,
         assigneeName: agent?.name,
@@ -57,7 +58,7 @@ export function createWorkSessionStartupComposition({
       session, taskId, assigneeAgentId, workingDirectory, dispatchInitialTurn,
       initialPrompt, startupOperationId, activationProof, startupTiming
     }) => {
-      const task = workService.getTask(taskId);
+      const task = await workService.getTask(taskId);
       try {
         // Creation deliberately defers Tool Host finalization until the
         // authoritative logical binding exists. Finalize and verify that
@@ -71,11 +72,11 @@ export function createWorkSessionStartupComposition({
           taskId,
           sessionKind: "worker"
         }));
-        const current = store.getSession(session.id);
-        const logical = store.getLogicalSessionByLegacySessionId(session.id);
+        const current = (await store.getSession(session.id));
+        const logical = (await store.getLogicalSessionByLegacySessionId(session.id));
         const activeBinding = logical?.activeBinding;
         const materialization = activeBinding?.bindingId
-          ? store.getSessionToolCatalogMaterialization(logical.logicalSessionId, activeBinding.bindingId)
+          ? (await store.getSessionToolCatalogMaterialization(logical.logicalSessionId, activeBinding.bindingId))
           : null;
         const toolContractHash = materialization?.status === "applied"
           ? materialization.providerReceipt?.providerDefinitionsHash
@@ -122,6 +123,7 @@ export function createWorkSessionStartupComposition({
               }
             );
           } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
             error.code = "START_INITIAL_TURN_FAILED";
             error.stage = "initial_turn";
             console.error(`[task-start] initial prompt enqueue failed session=${session.id}: ${error.message}`);
@@ -130,6 +132,7 @@ export function createWorkSessionStartupComposition({
         }
         return proof;
       } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
         if (error?.code !== "START_INITIAL_TURN_FAILED") {
           error.code = "START_PROVIDER_BINDING_FAILED";
           error.stage = "provider_activation";
@@ -145,11 +148,8 @@ export function createWorkSessionStartupComposition({
           reason: errorCode
         });
       } catch (error) {
-        store.db.run(
-          "UPDATE sessions SET status='failed', updated_at=? WHERE id=? AND status NOT IN ('completed','deleted')",
-          [new Date().toISOString(), sessionId]
-        );
-        store.scheduleSave();
+      if(isWorkspaceOutcomeUnknown(error))throw error;
+        await store.recordStartupSessionCompensationFailure(sessionId);
         throw error;
       }
     }
@@ -161,7 +161,7 @@ export function createWorkSessionStartupComposition({
     inspectWorktree: (input) => startupWorktreePreparer.inspect(input),
     providerWorkSessionPort,
     compensateWorktree: async ({ operation, allocation }) => {
-      const inventory = store.getGitWorktree(allocation.worktreeId);
+      const inventory = (await store.getGitWorktree(allocation.worktreeId));
       if (!inventory || inventory.repositoryId !== allocation.repositoryId
         || resolve(inventory.canonicalPath || inventory.path) !== resolve(allocation.canonicalWorktreePath)) {
         return { manualRequired: true, removed: false };
@@ -178,6 +178,7 @@ export function createWorkSessionStartupComposition({
         });
         return { removed: true, manualRequired: false };
       } catch (error) {
+      if(isWorkspaceOutcomeUnknown(error))throw error;
         if (["UNCOMMITTED_CHANGES", "UNMERGED_WORKTREE_CONFIRMATION_REQUIRED"].includes(error?.code)) {
           return { removed: false, dirty: error.code === "UNCOMMITTED_CHANGES", manualRequired: true };
         }
@@ -202,7 +203,7 @@ export function createWorkSessionStartupComposition({
   const managedSandboxStartupCoordinator = new ManagedSandboxStartupCoordinator({
     store,
     providerWorkSessionPort,
-    root: join(store.dataRoot, "execution-spaces"),
+    root: () => join(readDataRoot(), "execution-spaces"),
     onChanged: (type, payload) => emitEvent(type, payload)
   });
   const workSessionStartApplicationService = new WorkSessionStartApplicationService({

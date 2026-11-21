@@ -48,7 +48,7 @@ export class ClientControlReadAPI {
       .filter(row => row.id > after).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     const items = rows.slice(0, limit);
     if (kind === "automations") {
-      for (const item of items) item.sessionId ??= this.resolveSession(item.logicalSessionId);
+      for (const item of items) item.sessionId ??= await this.resolveSession(item.logicalSessionId);
     }
     const hasMore = rows.length > limit;
     const result = { schemaVersion: 1, items, hasMore, nextCursor: hasMore
@@ -80,7 +80,7 @@ export class ClientControlReadAPI {
       } while (cursor);
       result[kind] = items;
     }
-    const resourceRevision = this.resourceRevision();
+    const resourceRevision = await this.resourceRevision();
     return { schemaVersion: 2, ...result, ...(resourceRevision == null ? {} : { resourceRevision }) };
   }
   async projectRepository(id) {

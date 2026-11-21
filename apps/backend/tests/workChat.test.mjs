@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -41,7 +42,7 @@ test("startup migration repairs illegal stored classifications from authoritativ
   const configPath = join(directory, "config.json");
   let store = new CorptieStore({ dbPath, configPath });
   try {
-    await store.initialize();
+    await store.initialize({resolveDataPath:false,initializeRuntimeIndexes:false});
     const assistant = store.createAgent({ id: "agent:assistant", name: "Assistant", role: "assistant" });
     store.createSession({ id: "recoverable", agentId: assistant.agentId, sessionKind: "assistantChat" });
     store.createSession({ id: "unowned", sessionKind: "assistantChat" });
@@ -49,7 +50,7 @@ test("startup migration repairs illegal stored classifications from authoritativ
     await store.close();
 
     store = new CorptieStore({ dbPath, configPath });
-    await store.initialize();
+    await store.initialize({resolveDataPath:false,initializeRuntimeIndexes:false});
 
     assert.equal(store.getSession("recoverable").sessionKind, "assistantChat");
     assert.equal(store.getSession("unowned").sessionKind, "assistantChat");
@@ -62,24 +63,24 @@ test("startup migration repairs illegal stored classifications from authoritativ
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-work-chat-"));
   const store = new CorptieStore({ dbPath: join(directory, "corptie.sqlite"), configPath: join(directory, "config.json") });
-  await store.initialize();
+  await store.initialize({resolveDataPath:false,initializeRuntimeIndexes:false});
   const contributor = store.createAgent({
     id: "agent:work-chat-default",
     name: "Work Chat Worker",
     role: "independentContributor"
   });
-  const workService = new WorkApplicationService({ store });
+  const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
   return { directory, store, workService, contributor };
 }
 
-function createWork(workService, contributor, input) {
-  return workService.createWork({ ...input, contributorAgentIds: [contributor.agentId] });
+async function createWork(workService, contributor, input) {
+  return (await workService.createWork({ ...input, contributorAgentIds: [contributor.agentId] }));
 }
 
 test("workChat is a distinct persisted Session kind bound to an Work without a Task", async () => {
   const { directory, store, workService, contributor } = await fixture();
   try {
-    const work = createWork(workService, contributor, { name: "Work_Chat" });
+    const work = (await createWork(workService, contributor, { name: "Work_Chat" }));
     store.createSession({ id: "chat", title: "Chat", agentId: "assistant", sessionKind: "assistantChat" });
     const session = store.bindSessionToWork("chat", work.id);
     assert.equal(session.sessionKind, "workChat");
@@ -96,7 +97,7 @@ test("workChat is a distinct persisted Session kind bound to an Work without a T
 test("an Work keeps only its first bound Work Chat Session", async () => {
   const { directory, store, workService, contributor } = await fixture();
   try {
-    const work = createWork(workService, contributor, { name: "Unique_Work_Chat" });
+    const work = (await createWork(workService, contributor, { name: "Unique_Work_Chat" }));
     store.createSession({ id: "first-chat", title: "First", sessionKind: "assistantChat" });
     store.createSession({ id: "second-chat", title: "Second", sessionKind: "assistantChat" });
 
@@ -118,17 +119,17 @@ test("an Work keeps only its first bound Work Chat Session", async () => {
 test("Work Chat context is bounded and includes traceable Work state", async () => {
   const { directory, store, workService, contributor } = await fixture();
   try {
-    const work = createWork(workService, contributor, {
+    const work = (await createWork(workService, contributor, {
       name: "Ship_feature", description: "Delivery remains reliable across every path", profile: "software"
-    });
-    workService.createTask({ workId: work.id, title: "Backend" });
-    const context = new WorkChatContextService({ store }).build(work.id);
+    }));
+    (await workService.createTask({ workId: work.id, title: "Backend" }));
+    const context = await new WorkChatContextService({ store:workWorkspaceTestStore(store) }).build(work.id);
     assert.equal(context.workId, work.id);
     assert.ok(context.prompt.includes("Delivery remains reliable"));
     assert.match(context.prompt, /Delivery remains reliable across every path/);
     assert.match(context.prompt, /Backend/);
     assert.ok(context.generatedAt);
-    const again = new WorkChatContextService({ store }).build(work.id);
+    const again = await new WorkChatContextService({ store:workWorkspaceTestStore(store) }).build(work.id);
     assert.equal(again.prompt, context.prompt);
     assert.equal(context.contextSections.map(section => section.prompt).join("\n\n"), context.prompt);
   } finally {
@@ -140,8 +141,8 @@ test("Work Chat context is bounded and includes traceable Work state", async () 
 test("Work Chat context forbids Task creation without a direct explicit user request", async () => {
   const { directory, store, workService, contributor } = await fixture();
   try {
-    const work = createWork(workService, contributor, { name: "Delegated_implementation" });
-    const context = new WorkChatContextService({ store }).build(work.id);
+    const work = (await createWork(workService, contributor, { name: "Delegated_implementation" }));
+    const context = await new WorkChatContextService({ store:workWorkspaceTestStore(store) }).build(work.id);
 
     assert.ok(context.prompt.includes(WORK_CHAT_REPOSITORY_CHANGE_RULE));
     assert.match(context.prompt, /recommend doing them in a Task/);
@@ -177,15 +178,17 @@ test("Work Chat tools enforce the bound Work and contributor scope", async () =>
     const contributor = store.createAgent({ name: "IC", role: "independentContributor", provider: "codex" });
     const planner = store.createAgent({ name: "Planner", role: "independentContributor", provider: "codex" });
     const outsider = store.createAgent({ name: "Outside", role: "independentContributor", provider: "codex" });
-    const work = workService.createWork({ name: "Scoped", contributorAgentIds: [contributor.agentId, planner.agentId] });
-    const other = createWork(workService, contributor, { name: "Other" });
-    const scopedItem = workService.createTask({ workId: work.id, title: "Scoped_item" });
-    const otherItem = workService.createTask({ workId: other.id, title: "Other_item" });
+    const work = (await workService.createWork({ name: "Scoped", contributorAgentIds: [contributor.agentId, planner.agentId] }));
+    const other = (await createWork(workService, contributor, { name: "Other" }));
+    const scopedItem = (await workService.createTask({ workId: work.id, title: "Scoped_item" }));
+    const otherItem = (await workService.createTask({ workId: other.id, title: "Other_item" }));
+    store.createSession({id:"session:work",agentId:contributor.agentId,workId:work.id,sessionKind:"workChat",provider:"codex-app-server"});
+    store.createLogicalSessionRoute({logicalSessionId:"logical:work",legacySessionId:"session:work",providerId:"codex-app-server",providerThreadId:"work",providerSessionId:"session:work",boundCwd:directory,sessionName:"Work"});
     const starts = [];
     const service = new WorkChatOperationService({
-      store,
+      store:workWorkspaceTestStore(store),
       workService,
-      contextService: new WorkChatContextService({ store }),
+      contextService: new WorkChatContextService({ store:workWorkspaceTestStore(store) }),
       workSessionStartApplicationService: {
         start: (input) => { starts.push(input); return { session: { id: "worker" } }; }
       },
@@ -226,4 +229,49 @@ test("Work Chat dynamic tools expose no arbitrary Task update or delete surface"
   const names = workChatDynamicTools.map((tool) => tool.name);
   assert.deepEqual(names, ["corptie_work_context", "corptie_work_agents_list"]);
   assert.equal(names.some((name) => name.includes("manage") || name.includes("delete") || name.includes("update")), false);
+});
+
+test('Work Chat mutations recheck live scope and reconcile an uncertain committed reply once',async()=>{
+ const f=await fixture();
+ try{
+  const work=await createWork(f.workService,f.contributor,{name:'Receipt_scope'});
+  f.store.createSession({id:'work-chat:receipt',agentId:f.contributor.agentId,workId:work.id,sessionKind:'workChat',provider:'codex-app-server'});
+  f.store.createLogicalSessionRoute({logicalSessionId:'logical:receipt',legacySessionId:'work-chat:receipt',providerId:'codex-app-server',providerThreadId:'receipt',providerSessionId:'work-chat:receipt',boundCwd:f.directory,sessionName:'Receipt'});
+  const port=workWorkspaceTestStore(f.store);let writes=0;
+  const interrupted={readWorkChatOperation:(...args)=>port.readWorkChatOperation(...args),
+   readKnowledgeOperationReceipt:(...args)=>port.readKnowledgeOperationReceipt(...args),
+   command:async(...args)=>{writes++;await port.command(...args);throw Object.assign(new Error('Lost reply'),{code:'STORE_WRITE_OUTCOME_UNKNOWN',outcome:'unknown'});}};
+  const service=new WorkChatOperationService({store:interrupted,contextService:new WorkChatContextService({store:port}),workSessionStartApplicationService:{start:()=>assert.fail('No startup expected')}});
+  const metadata={sessionId:'work-chat:receipt',workId:work.id};
+  const result=await service.execute({metadata,tool:'corptie_work_update',arguments:{patch:{description:'Committed once'}}});
+  assert.equal(result.description,'Committed once');assert.equal(writes,1);
+  assert.equal(f.store.getWork(work.id).description,'Committed once');
+  f.store.db.run('UPDATE sessions SET archived=1 WHERE id=?',[metadata.sessionId]);
+  await assert.rejects(service.execute({metadata,tool:'corptie_work_agents_list'}),{code:'WORK_CHAT_SCOPE_CHANGED'});
+  await assert.rejects(service.execute({metadata,tool:'corptie_work_update',arguments:{patch:{description:'Unauthorized'}}}),{code:'WORK_CHAT_SCOPE_CHANGED'});
+  assert.equal(f.store.getWork(work.id).description,'Committed once');
+ }finally{await f.store.close();await rm(f.directory,{recursive:true,force:true});}
+});
+
+test('Work Chat context reads keep scope checks in the same snapshot and cannot downgrade missing Sessions to bootstrap', async () => {
+  const f = await fixture();
+  try {
+    const work = await createWork(f.workService, f.contributor, { name: 'Snapshot_scope' });
+    const id = 'work-chat:context';
+    f.store.createSession({ id, agentId: f.contributor.agentId, workId: work.id, sessionKind: 'workChat', provider: 'codex-app-server' });
+    const route = f.store.createLogicalSessionRoute({ logicalSessionId: 'logical:context', legacySessionId: id,
+      providerId: 'codex-app-server', providerThreadId: 'context', providerSessionId: id, boundCwd: f.directory, sessionName: 'Context' });
+    const port = workWorkspaceTestStore(f.store);
+    const service = new WorkChatOperationService({ store: port,
+      contextService: { build: () => assert.fail('scope and context must not be separate database reads') },
+      workSessionStartApplicationService: { start: () => assert.fail('no startup expected') } });
+    assert.match((await service.execute({ metadata: { sessionId: id, workId: work.id }, tool: 'corptie_work_context' })).prompt, /Snapshot_scope/);
+    const context = new WorkChatContextService({ store: port });
+    await assert.rejects(context.build(work.id, { id: 'missing-session' }), { code: 'WORK_CHAT_SCOPE_CHANGED' });
+    f.store.db.run("UPDATE provider_thread_bindings SET state='invalid' WHERE binding_id=?", [route.activeBinding.bindingId]);
+    await assert.rejects(context.build(work.id, { id }), { code: 'WORK_CHAT_SCOPE_CHANGED' });
+    f.store.db.run("UPDATE provider_thread_bindings SET state='active' WHERE binding_id=?", [route.activeBinding.bindingId]);
+    f.store.db.run('UPDATE sessions SET archived=1 WHERE id=?', [id]);
+    await assert.rejects(context.build(work.id, { id }), { code: 'WORK_CHAT_SCOPE_CHANGED' });
+  } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });

@@ -6,7 +6,7 @@ import { WorkSessionStartApplicationService } from "../src/application/workSessi
 
 function compose(getService) {
   return createSessionCollaborationComposition({
-    store: {}, workService: {}, collaborationCore: {}, defaultProviderId: "test",
+    store: { query() { throw new Error("Wiring test must not read the database."); }, command() { throw new Error("Wiring test must not write the database."); } }, workService: {}, collaborationCore: {}, defaultProviderId: "test",
     getWorkSessionStartApplicationService: getService
   }).workSessionStartApplicationService;
 }
@@ -15,21 +15,21 @@ test("production collaboration port resolves startup lazily and preserves argume
   let service = null, reads = 0;
   const port = compose(() => { reads++; return service; });
   assert.equal(reads, 0);
-  assert.throws(() => port.getSessionBinding("logical:one"), { code: "START_REFERENCE_INVALID" });
-  assert.throws(() => port.start({}), { code: "CAPABILITY_UNAVAILABLE" });
+  (await assert.rejects(async () => (await port.getSessionBinding("logical:one")), { code: "START_REFERENCE_INVALID" }));
+  (await assert.rejects(async () => (await port.start({})), { code: "CAPABILITY_UNAVAILABLE" }));
   const command = { taskId: "task:one" }, proof = { status: "ready" };
   service = {
     start(input) { assert.equal(this, service); assert.equal(input, command); return Promise.resolve(proof); },
     getSessionBinding(id) { assert.equal(this, service); assert.equal(id, "logical:one"); return proof; }
   };
   assert.equal(await port.start(command), proof);
-  assert.equal(port.getSessionBinding("logical:one"), proof);
+  assert.equal((await port.getSessionBinding("logical:one")), proof);
   const failure = Object.assign(new Error("Proof no longer valid"), { code: "START_REFERENCE_INVALID" });
   service = { getSessionBinding() { throw failure; } };
-  assert.throws(() => port.getSessionBinding("logical:one"), error => error === failure);
+  (await assert.rejects(async () => (await port.getSessionBinding("logical:one")), error => error === failure));
 });
 
-test("production collaboration port delegates real startup proof lookup including managed Sandbox fallback", () => {
+test("production collaboration port delegates real startup proof lookup including managed Sandbox fallback", async () => {
   const gitProof = { status: "ready", task: { id: "task:git" } };
   const sandboxProof = { status: "ready", task: { id: "task:sandbox" } };
   const calls = [];
@@ -51,13 +51,13 @@ test("production collaboration port delegates real startup proof lookup includin
   };
   const service = new WorkSessionStartApplicationService({ store: {}, providerRegistry: {}, coordinator, managedSandboxCoordinator });
   const port = compose(() => service);
-  assert.equal(port.getSessionBinding("logical:git"), gitProof);
-  assert.equal(port.getSessionBinding("logical:sandbox"), sandboxProof);
-  assert.throws(() => port.getSessionBinding("logical:missing"), { code: "START_REFERENCE_INVALID" });
+  assert.equal((await port.getSessionBinding("logical:git")), gitProof);
+  assert.equal((await port.getSessionBinding("logical:sandbox")), sandboxProof);
+  (await assert.rejects(async () => (await port.getSessionBinding("logical:missing")), { code: "START_REFERENCE_INVALID" }));
   assert.deepEqual(calls, [["git", "logical:git"], ["git", "logical:sandbox"], ["sandbox", "logical:sandbox"],
     ["git", "logical:missing"], ["sandbox", "logical:missing"]]);
   coordinator.getSessionBinding = () => { throw Object.assign(new Error("Store unavailable"), { code: "STORE_UNAVAILABLE" }); };
-  assert.throws(() => port.getSessionBinding("logical:sandbox"), { code: "STORE_UNAVAILABLE" });
+  (await assert.rejects(async () => (await port.getSessionBinding("logical:sandbox")), { code: "STORE_UNAVAILABLE" }));
   assert.equal(calls.length, 5, "non-reference errors must not fall back or synthesize proof");
 });
 

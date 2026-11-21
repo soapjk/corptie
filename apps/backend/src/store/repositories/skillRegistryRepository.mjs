@@ -4,8 +4,9 @@ import { parseJson } from "../storedJson.mjs";
 
 // Agent creation and assignment transactions remain in the Store coordinator.
 export class SkillRegistryRepository {
-  constructor({ getDatabase, selectAll, selectOne, scheduleSave }) {
+  constructor({ getDatabase, selectAll, selectOne, scheduleSave, runInTransaction }) {
     this.getDatabase = getDatabase;
+    this.runInTransaction = runInTransaction;
     this.selectAll = selectAll;
     this.selectOne = selectOne;
     this.scheduleSave = scheduleSave;
@@ -147,8 +148,7 @@ export class SkillRegistryRepository {
   deleteRegistrySkill(skillId) {
     const existing = this.getRegistrySkill(skillId);
     if (!existing) return false;
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+    this.runInTransaction(() => {
       const impact = this.registrySkillDeletionImpact(skillId);
       if (impact?.activeSessionCount > 0) {
         const error = new Error(`Skill has active Sessions: ${skillId}`);
@@ -166,11 +166,7 @@ export class SkillRegistryRepository {
         error.code = "SKILL_DELETE_INTEGRITY_FAILED";
         throw error;
       }
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
+    });
     this.scheduleSave();
     return true;
   }

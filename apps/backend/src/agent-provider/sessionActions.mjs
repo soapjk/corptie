@@ -83,8 +83,8 @@ export function sessionActionAvailability(action, session, providerOrDescriptor,
     // Provider-native canSend commonly means "dispatch another Provider Turn
     // right now". Corptie's send action means "accept an application message",
     // which remains available while the current Turn is running/blocked because
-    // the backend owns a serial in-memory queue. Separate readiness boundaries
-    // (recovery, archive, workspace transition, Provider preparation) close it.
+    // the backend owns a durable serial queue. Readiness independently verifies
+    // the live route; transient execution preparation only delays dispatch.
     if (["running", "blocked", "cancelled", "canceled"].includes(session.status)) return available();
     if (session.canSend === false || legacy.canSend === false) {
       if (session.status === "failed" && providerSupports(

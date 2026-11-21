@@ -23,13 +23,13 @@ export class AgentContextService {
   // 组装指定 Agent 的完整上下文。intent 用于记忆语义召回（可为空，此时取全部 active 记忆）。
   // 返回 { agent, systemPrompt, description, memories, skills, instructions }。
   async buildAgentContext(agentId, { intent = "", scope = {}, includeMemories = true } = {}) {
-    const agent = this.store.getAgent(agentId);
+    const agent = await this.store.getAgent(agentId);
     if (!agent) return null;
 
     const recallScope = { ...scope, agentId };
-    const profile = scope.sessionId ? this.store.getSessionMemoryTopics?.(scope.sessionId)?.profile : null;
+    const profile = scope.sessionId ? (await this.store.readMemoryTopicSnapshot(scope.sessionId)).profile : null;
     const pinned = includeMemories && profile
-      ? this.recallService?.applicablePreferences?.(recallScope, profile) : null;
+      ? await this.recallService?.applicablePreferences?.(recallScope, profile) : null;
     const recall = includeMemories && this.recallService
       ? await this.recallService.startup(recallScope, {
         intent, profile, excludeIds: new Set(pinned?.selectedIds ?? []) })
@@ -54,9 +54,9 @@ export class AgentContextService {
 
     const instructions = this.#renderInstructions({ agent, systemPrompt, description, memories, skills });
     if (recall && scope.sessionId) {
-      this.recallService.markInjection?.(recall, recall.memories.length > 0 ? "context_included" : "not_selected");
+      await this.recallService.markInjection?.(recall, recall.memories.length > 0 ? "context_included" : "not_selected");
     }
-    if (pinned) this.recallService.markInjection?.(pinned, "context_included");
+    if (pinned) await this.recallService.markInjection?.(pinned, "context_included");
 
     return { agent, systemPrompt, description, memories, skills, instructions, recall };
   }

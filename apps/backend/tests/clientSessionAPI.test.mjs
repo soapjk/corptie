@@ -48,12 +48,12 @@ test("deletion capability is explicit and session resolution precedes mutation",
     const calls = [];
     const api = new ClientSessionAPI({ store: f.store, ...callbacks,
       deleteUserMessage: async (...args) => { calls.push(args); return { schemaVersion: 1, status: "deleted", messageId: args[1] }; } });
-    assert.equal(api.capabilities(identity, "session:test").deleteUnreceivedMessage, true);
+    assert.equal((await api.capabilities(identity, "session:test")).deleteUnreceivedMessage, true);
     assert.equal((await api.deleteMessage(identity, "session:test", "message:1")).status, "deleted");
     await assert.rejects(api.deleteMessage(identity, "session:missing", "message:1"), { code: "SESSION_NOT_AVAILABLE" });
     assert.deepEqual(calls, [["session:test", "message:1"]]);
     const unsupported = new ClientSessionAPI({ store: f.store, ...callbacks });
-    assert.equal(unsupported.capabilities(identity, "session:test").deleteUnreceivedMessage, false);
+    assert.equal((await unsupported.capabilities(identity, "session:test")).deleteUnreceivedMessage, false);
     await assert.rejects(unsupported.deleteMessage(identity, "session:test", "message:1"), { code: "CAPABILITY_UNSUPPORTED" });
   } finally { await f.close(); }
 });
@@ -67,7 +67,7 @@ test("queued cancellation is capability gated, scoped, and never interrupts exec
         calls.push([session, task]);
         if (task === "running") throw Object.assign(new Error("busy"), { code: "SESSION_BUSY" });
       }, stop: () => assert.fail("queue cancellation must not stop a session") });
-    assert.equal(api.capabilities(identity, "session:test").cancelQueuedMessage, true);
+    assert.equal((await api.capabilities(identity, "session:test")).cancelQueuedMessage, true);
     assert.deepEqual(await api.cancelQueuedMessage(identity, "session:test", { taskId: "queued" }),
       { schemaVersion: 1, status: "cancelled" });
     await assert.rejects(api.cancelQueuedMessage(identity, "session:test", { taskId: "running" }),
@@ -77,7 +77,7 @@ test("queued cancellation is capability gated, scoped, and never interrupts exec
     await assert.rejects(api.cancelQueuedMessage(identity, "session:test", {}), { code: "INVALID_TASK_ID" });
     assert.deepEqual(calls, [["session:test", "queued"], ["session:test", "running"]]);
     const unsupported = new ClientSessionAPI({ store: f.store, ...callbacks });
-    assert.equal(unsupported.capabilities(identity, "session:test").cancelQueuedMessage, false);
+    assert.equal((await unsupported.capabilities(identity, "session:test")).cancelQueuedMessage, false);
     await assert.rejects(unsupported.cancelQueuedMessage(identity, "session:test", { taskId: "queued" }),
       { code: "CAPABILITY_UNSUPPORTED" });
   } finally { await f.close(); }
@@ -339,7 +339,7 @@ test("device resolves only a pending collaboration confirmation owned by the Ses
         calls.push(args);
         return { status: args[1] ? "confirmed" : "rejected" };
       } });
-    assert.equal(api.capabilities(identity, "session:test").collaborationConfirmation.available, true);
+    assert.equal((await api.capabilities(identity, "session:test")).collaborationConfirmation.available, true);
     const response = await api.collaborationConfirmation(identity, "session:test",
       { itemId: item.id, decision: "confirm" });
     assert.equal(response.status, "confirmed");
@@ -688,7 +688,7 @@ test("capabilities carry Session readiness and usage is a sanitized read-only pr
   const f = await fixture();
   try {
     const plain = new ClientSessionAPI({ store: f.store, ...callbacks });
-    const withoutReadiness = plain.capabilities(identity, "session:test");
+    const withoutReadiness = (await plain.capabilities(identity, "session:test"));
     assert.equal(withoutReadiness.readiness, null);
     assert.equal(withoutReadiness.notReadyReason, null);
     await assert.rejects(plain.usage(identity, "session:test"), { code: "CAPABILITY_UNSUPPORTED" });
@@ -704,20 +704,20 @@ test("capabilities carry Session readiness and usage is a sanitized read-only pr
         ] } },
         context: { usedTokens: 1200, contextWindow: 4000, remainingTokens: 2800, usedPercent: 30, trace: "private" },
         resetForecast: { forecast: { url: "https://example.invalid" } } }) });
-    const capabilities = api.capabilities(identity, "session:test");
+    const capabilities = (await api.capabilities(identity, "session:test"));
     assert.equal(capabilities.readiness, "not_ready");
     assert.deepEqual(capabilities.notReadyReason, { code: "PROVIDER_INITIALIZING", message: "starting", retryable: true });
     const ready = new ClientSessionAPI({ store: f.store, ...callbacks,
       readiness: () => ({ readiness: "ready", notReadyReason: { code: "STALE", message: "ignored" } }) });
-    assert.equal(ready.capabilities(identity, "session:test").readiness, "ready");
-    assert.equal(ready.capabilities(identity, "session:test").notReadyReason, null);
+    assert.equal((await ready.capabilities(identity, "session:test")).readiness, "ready");
+    assert.equal((await ready.capabilities(identity, "session:test")).notReadyReason, null);
     const waiting = new ClientSessionAPI({ store: f.store, ...callbacks,
       readiness: () => ({ readiness: "ready", executionWait: { reason: "WORKTREE_INTEGRATION_IN_PROGRESS",
         jobId: "job", worktreeId: "tree", message: "waiting", privateField: "private" } }) });
-    assert.deepEqual(waiting.capabilities(identity, "session:test").executionWait, {
+    assert.deepEqual((await waiting.capabilities(identity, "session:test")).executionWait, {
       reason: "WORKTREE_INTEGRATION_IN_PROGRESS", jobId: "job", worktreeId: "tree", message: "waiting"
     });
-    assert.equal(waiting.capabilities(identity, "session:test").readiness, "ready",
+    assert.equal((await waiting.capabilities(identity, "session:test")).readiness, "ready",
       "waiting for execution must not disable durable message admission");
 
     const usage = await api.usage(identity, "session:test");
@@ -809,7 +809,7 @@ test("stable logical Session ids resolve to the current executable Session", asy
       send: async id => { calls.push(id); } });
     const page = await api.messages(identity, "logical:test", new URLSearchParams());
     assert.equal(page.sessionId, "session:test");
-    assert.equal(api.capabilities(identity, "logical:test").sessionId, "session:test");
+    assert.equal((await api.capabilities(identity, "logical:test")).sessionId, "session:test");
     const receipt = await api.command(identity, "logical:test", "send",
       { requestId: "logical_request", text: "Hello" });
     assert.equal(receipt.sessionId, "session:test");
@@ -829,16 +829,16 @@ test("read receipts acknowledge an exact rendered cursor and publish through the
       return receipt;
     } });
     const latest = f.store.lastAgentMessageSequence("session:test");
-    const receipt = api.readReceipt(identity, "session:test", { throughSequence: latest });
+    const receipt = await api.readReceipt(identity, "session:test", { throughSequence: latest });
     assert.equal(receipt.schemaVersion, 1);
     assert.equal(receipt.sessionId, "session:test");
     assert.equal(receipt.lastReadMessageSequence, latest);
     assert.deepEqual(published, [["session:test", latest]]);
-    assert.throws(() => api.readReceipt(identity, "session:test", { throughSequence: latest + 1 }), { code: "INVALID_READ_SEQUENCE", status: 409 });
+    await assert.rejects(() => api.readReceipt(identity, "session:test", { throughSequence: latest + 1 }), { code: "INVALID_READ_SEQUENCE", status: 409 });
     for (const input of [{}, { throughSequence: -1 }, { throughSequence: "1" }, { throughSequence: 0, extra: true }]) {
-      assert.throws(() => api.readReceipt(identity, "session:test", input), { code: "INVALID_READ_SEQUENCE", status: 400 });
+      await assert.rejects(() => api.readReceipt(identity, "session:test", input), { code: "INVALID_READ_SEQUENCE", status: 400 });
     }
-    assert.throws(() => api.readReceipt(identity, "session:missing", { throughSequence: 0 }), { code: "SESSION_NOT_AVAILABLE" });
+    await assert.rejects(() => api.readReceipt(identity, "session:missing", { throughSequence: 0 }), { code: "SESSION_NOT_AVAILABLE" });
   } finally { await f.close(); }
 });
 
@@ -918,15 +918,15 @@ test("message attachments project managed paths only and stream through the owne
 });
 
 
-test("paired cleanup reads remain available after the Task is gone and reject invalid IDs", () => {
+test("paired cleanup reads remain available after the Task is gone and reject invalid IDs", async () => {
   const receiver = { store: { getTaskDeletionOperation: id => id === "operation:one" ? {
     operationId: id, taskId: "deleted-task", state: "succeeded", stage: "completed", createdAt: "2026-10-07T00:00:00.000Z"
   } : null } };
   const read = id => ClientSessionAPI.prototype.taskDeletionNotification.call(receiver, { deviceId: "paired" }, id);
-  assert.equal(read("operation:one").notification.status, "completed");
-  assert.throws(() => read("missing"), { code: "TASK_DELETE_OPERATION_NOT_FOUND" });
-  assert.throws(() => read(""), { code: "INVALID_OPERATION_ID" });
-  assert.throws(() => read("x".repeat(513)), { code: "INVALID_OPERATION_ID" });
+  assert.equal((await read("operation:one")).notification.status, "completed");
+  await assert.rejects(() => read("missing"), { code: "TASK_DELETE_OPERATION_NOT_FOUND" });
+  await assert.rejects(() => read(""), { code: "INVALID_OPERATION_ID" });
+  await assert.rejects(() => read("x".repeat(513)), { code: "INVALID_OPERATION_ID" });
 });
 
 test("device keeps checklist child links and strips undeclared assignment fields", async () => {

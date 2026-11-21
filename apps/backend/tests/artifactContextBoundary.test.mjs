@@ -1,3 +1,4 @@
+import {messageResourceTestStore} from "./helpers/messageResourceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
@@ -196,13 +197,13 @@ class MemoryReadStore {
   }
 }
 
-test("Work Chat does not enumerate Artifacts and reports omitted Tasks", () => {
-  const work = { id: "w", name: "Work", workspaceId: "ws", contributorAgentIds: [], tags: [] };
-  const context = new WorkChatContextService({ store: {
-    getWork: () => work, listTasksByWork: () => Array.from({ length: 85 }, (_, i) => ({ id: `t:${i}`, title: "Task" })),
-    resolveWorkspaceRoot: () => "/tmp/project", getWorkChatSession: () => ({ id: "s" })
-  }, artifactService: { indexForSession: () => assert.fail("no directory") } }).build("w");
-  assert.equal(context.counts.omittedTasks, 5);
-  assert.equal(context.truncated, true);
-  assert.doesNotMatch(context.prompt, /artifactId/);
+test("Work Chat does not enumerate Artifacts and reports omitted Tasks", async t => {
+  const f=await messageResourceTestStore(t);
+  const agent=f.seed.createAgent({name:'Contributor',role:'independentContributor'});
+  const work=f.seed.createWork({name:'Work',contributorAgentIds:[agent.agentId]});
+  for(let i=0;i<85;i++)f.seed.createTask({workId:work.id,title:`Task_${i}`,mainAgentId:agent.agentId});
+  const context=await new WorkChatContextService({store:f.store,artifactService:{indexForSession:()=>assert.fail('no directory')}}).build(work.id);
+  assert.equal(context.counts.omittedTasks,5);
+  assert.equal(context.truncated,true);
+  assert.doesNotMatch(context.prompt,/artifactId/);
 });

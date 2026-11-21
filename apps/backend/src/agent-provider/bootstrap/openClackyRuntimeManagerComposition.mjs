@@ -1,14 +1,19 @@
 import { OpenClackyManager, mergeOpenClackyRuntimeInstructions } from "../../adapters/openClackyManager.mjs";
 import { collaborationRuntimeInstructions } from "../../application/collaborationRuntimeInstructions.mjs";
 import { mapOpenClackyProviderChange } from "../../application/providerEventEnvelope.mjs";
+import { OrderedProviderIngress } from "../../application/orderedProviderIngress.mjs";
 
 export function createOpenClackyRuntimeManager({
   configuredOpenClackyBaseURL, managedOpenClackyRuntime,
-  corptieOpenClackyRuntimePaths, store, executeToolCall,
+  corptieOpenClackyRuntimePaths, store, eventStore, executeToolCall,
   collaborationAgentContextInstructions, sessionStateDiagnostics,
   providerEventIngestion, handleCommittedProviderTerminalLifecycle, now
 }) {
-  return new OpenClackyManager({
+  if (typeof eventStore?.readProviderIngressContext !== "function") {
+    throw new TypeError("OpenClacky ingress requires the asynchronous domain Store.");
+  }
+  const ingress = new OrderedProviderIngress();
+  const manager = new OpenClackyManager({
     baseURL: configuredOpenClackyBaseURL ?? managedOpenClackyRuntime.baseURL,
     accessKey: process.env.OPENCLACKY_ACCESS_KEY,
     ensureRuntime: managedOpenClackyRuntime ? () => managedOpenClackyRuntime.ensureRunning() : null,
@@ -45,10 +50,11 @@ export function createOpenClackyRuntimeManager({
         }
       };
     },
-    onSessionChanged: (change) => {
+    onSessionChanged: change => ingress.run(change.event?.session_id ?? change.sessionId ?? change.session?.id ?? "unbound", change, async change => {
       const sessionId = change.session?.id
         ?? (change.sessionId ? `openclacky:${String(change.sessionId).replace(/^openclacky:/, "")}` : null);
       const providerEvent = change.event ?? null;
+      if (!providerEvent) return;
       const providerEventType = String(providerEvent?.type ?? "");
       if (sessionId) {
         sessionStateDiagnostics.record(sessionId, "providerReceived", {
@@ -58,12 +64,10 @@ export function createOpenClackyRuntimeManager({
         });
       }
       try {
-        const logical = sessionId ? store.getLogicalSessionByLegacySessionId(sessionId) : null;
         const physicalSessionId = String(providerEvent?.session_id ?? change.sessionId ?? sessionId ?? "")
           .replace(/^openclacky:/, "");
-        const providerBinding = physicalSessionId
-          ? store.getAgentSessionBindingByProviderSession("openclacky", physicalSessionId)
-          : null;
+        const context = physicalSessionId ? await eventStore.readProviderIngressContext("openclacky", physicalSessionId) : {};
+        const logical = context.logicalRoute, providerBinding = context.binding;
         if (providerEvent) {
           const envelopeBinding = providerBinding ?? {
             bindingId: `unresolved:openclacky:${physicalSessionId || "unknown"}`,
@@ -76,17 +80,17 @@ export function createOpenClackyRuntimeManager({
             change, binding: envelopeBinding, receivedAt: now()
           });
           if (envelope) {
-            const ingestion = providerEventIngestion.ingest(envelope);
+            const ingestion = await providerEventIngestion.ingest(envelope);
             if (ingestion.status === "applied") {
-              handleCommittedProviderTerminalLifecycle({
+              await handleCommittedProviderTerminalLifecycle({
                 event: ingestion.event,
                 projection: ingestion.projection,
-                logicalRoute: logical
+                logicalRoute: ingestion.logicalRoute
               });
             }
             if (sessionId && providerEventType === "task_finished") {
               sessionStateDiagnostics.record(sessionId, "persisted", {
-                status: store.getSession(sessionId)?.status ?? null,
+                status: ingestion.session?.status ?? null,
                 eventName: providerEventType
               });
             }
@@ -113,10 +117,21 @@ export function createOpenClackyRuntimeManager({
           });
           const physicalSessionId = String(providerEvent?.session_id ?? change.sessionId ?? sessionId)
             .replace(/^openclacky:/, "");
-          const binding = store.getAgentSessionBindingByProviderSession("openclacky", physicalSessionId);
-          if (binding) store.markProviderBindingCursorDegraded(binding, now());
+          const binding = (await eventStore.readProviderIngressContext("openclacky", physicalSessionId)).binding;
+          if (binding) await eventStore.markProviderIngressDegraded(binding.bindingId, now());
         }
       }
-    }
+    }).catch(async error => {
+      try {
+        console.warn(`[provider-notification] openclacky ingress unavailable code=${error?.code ?? "unknown"}`);
+        const physical = String(change.event?.session_id ?? change.sessionId ?? change.session?.id ?? "").replace(/^openclacky:/, "");
+        if (physical) {
+          const { binding } = await eventStore.readProviderIngressContext("openclacky", physical);
+          if (binding) await eventStore.markProviderIngressDegraded(binding.bindingId, now());
+        }
+      } catch { /* Reporting cannot reject an SDK callback. */ }
+    })
   });
+  manager.closeIngress = () => ingress.close();
+  return manager;
 }

@@ -108,7 +108,7 @@ test("scoped scheduled-task reads distinguish empty results from revoked authori
 test("overview counts history without embedding runs and respects authorization", async () => {
   const f = await fixture();
   try {
-    const task = f.service.create({ logicalSessionId: "logical:stable", message: "check",
+    const task = await f.service.create({ logicalSessionId: "logical:stable", message: "check",
       scheduleType: "once", runAt: "2026-08-22T12:01:00Z" }, f.actor);
     const overview = () => f.service.list({ overview: true, includeRuns: true }, f.actor);
     assert.equal(overview()[0].historyCount, 0);
@@ -125,7 +125,7 @@ test("overview counts history without embedding runs and respects authorization"
 test("cancelling a queued instruction cancels its run, not completes it", async () => {
   const f = await fixture();
   try {
-    const task = f.service.create({logicalSessionId: "logical:stable", message: "check",
+    const task = await f.service.create({logicalSessionId: "logical:stable", message: "check",
       scheduleType: "once", runAt: "2026-08-22T12:01:00Z"}, f.actor);
     await f.service.runNow(task.taskId, f.actor);
     const operation = f.queued[0];
@@ -171,21 +171,21 @@ test("collection and run-history queries use their covering sort indexes", async
 test("validates time zones, schedule fields, authorization, and full lifecycle operations", async () => {
   const f = await fixture();
   try {
-    assert.throws(() => f.service.create({
+    await assert.rejects(() => f.service.create({
       logicalSessionId: "logical:stable",
       message: "check",
       scheduleType: "once",
       runAt: "2026-08-22T12:01:00Z",
       timezone: "Mars/Olympus"
     }, f.actor), (error) => error.code === "INVALID_SCHEDULED_SESSION_TASK");
-    assert.throws(() => f.service.create({
+    await assert.rejects(() => f.service.create({
       logicalSessionId: "logical:stable",
       message: "check",
       scheduleType: "interval",
       intervalSeconds: 60
     }, { type: "agent", id: "agent:other" }), (error) => error.code === "AUTHORIZATION_REVOKED");
 
-    const created = f.service.create({
+    const created = await f.service.create({
       logicalSessionId: "logical:stable",
       message: { text: "check", payload: { report: true } },
       scheduleType: "interval",
@@ -231,7 +231,7 @@ test("validates time zones, schedule fields, authorization, and full lifecycle o
 test("a newly created Automation runs immediately through the production route and exposes its queued result", async () => {
   const f = await fixture();
   try {
-    const created = f.service.create({
+    const created = await f.service.create({
       logicalSessionId: "logical:stable",
       name: "Immediate production-route check",
       message: "run immediately",
@@ -259,25 +259,25 @@ test("a newly created Automation runs immediately through the production route a
 test("requires an expiration, supports timestamp and countdown inputs, and defaults to the system time zone", async () => {
   const f = await fixture();
   try {
-    assert.throws(() => f.createWithoutExpirationDefault({
+    await assert.rejects(() => f.createWithoutExpirationDefault({
       logicalSessionId: "logical:stable", message: "missing", scheduleType: "after", delaySeconds: 10
     }, f.actor), (error) => error.code === "INVALID_SCHEDULED_SESSION_TASK"
       && error.field === "expiresAt" && /requires exactly one/.test(error.message));
 
-    assert.throws(() => f.createWithoutDefaults({
+    await assert.rejects(() => f.createWithoutDefaults({
       logicalSessionId: "logical:stable", message: "missing title", scheduleType: "after",
       delaySeconds: 10, expiresAfterSeconds: 60
     }, f.actor), (error) => error.code === "INVALID_SCHEDULED_SESSION_TASK"
       && error.field === "name" && /required/.test(error.message));
 
-    const absolute = f.createWithoutExpirationDefault({
+    const absolute = await f.createWithoutExpirationDefault({
       logicalSessionId: "logical:stable", message: "absolute", scheduleType: "after", delaySeconds: 10,
       expiresAt: "2026-08-22T13:00:00+00:00"
     }, f.actor);
     assert.equal(absolute.expiresAt, "2026-08-22T13:00:00.000Z");
     assert.equal(absolute.timezone, Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
 
-    const countdown = f.createWithoutExpirationDefault({
+    const countdown = await f.createWithoutExpirationDefault({
       logicalSessionId: "logical:stable", message: "countdown", scheduleType: "after", delaySeconds: 10,
       expiresAfterSeconds: 3600, timezone: "Asia/Shanghai"
     }, f.actor);
@@ -297,7 +297,7 @@ test("expiration is persisted, transitions before trigger evaluation, and permit
     return { state: "matched", exitCode: 0, stdout: "", stderr: "" };
   } });
   try {
-    const task = f.createWithoutExpirationDefault({
+    const task = await f.createWithoutExpirationDefault({
       logicalSessionId: "logical:stable", message: "do not run", scheduleType: "condition",
       condition: { script: "true" }, expiresAfterSeconds: 10
     }, f.actor);
@@ -333,7 +333,7 @@ test("one-time and interval due runs enqueue stable work without interrupting a 
       kind: "user", priority: 100, text: "busy", source: {}, createdAt: "2026-08-22T11:59:00Z"
     });
     f.store.claimAgentTask("busy");
-    const once = f.service.create({
+    const once = await f.service.create({
       logicalSessionId: "logical:stable", message: "wake once", scheduleType: "once",
       runAt: "2026-08-22T12:00:01Z", timezone: "UTC"
     }, f.actor);
@@ -346,7 +346,7 @@ test("one-time and interval due runs enqueue stable work without interrupting a 
     assert.equal(f.store.getAgentTask(f.queued[0].taskId).status, "queued");
     assert.equal(f.store.getRunningAgentTaskForSession("session:stable").taskId, "busy");
 
-    const interval = f.service.create({
+    const interval = await f.service.create({
       logicalSessionId: "logical:stable", message: "wake interval", scheduleType: "interval",
       runAt: "2026-08-22T12:00:02Z", intervalSeconds: 10, timezone: "UTC"
     }, f.actor);
@@ -362,7 +362,7 @@ test("one-time and interval due runs enqueue stable work without interrupting a 
 test("delivery resolves the latest Provider binding after a Provider switch", async () => {
   const f = await fixture();
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable", message: "route latest", scheduleType: "once",
       runAt: "2026-08-22T12:00:05Z", timezone: "UTC"
     }, f.actor);
@@ -401,7 +401,7 @@ test("delivery resolves the latest Provider binding after a Provider switch", as
 test("delivery resolves the latest binding after a Workspace transition", async () => {
   const f = await fixture();
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable", message: "route workspace", scheduleType: "once",
       runAt: "2026-08-22T12:00:05Z", timezone: "UTC"
     }, f.actor);
@@ -448,7 +448,7 @@ test("missed schedules coalesce once, survive restart, and a lost receipt cannot
     return result;
   };
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable", message: "recover", scheduleType: "once",
       runAt: "2026-08-22T11:00:00Z", timezone: "UTC"
     }, f.actor);
@@ -465,7 +465,7 @@ test("missed schedules coalesce once, survive restart, and a lost receipt cannot
     assert.equal(f.store.listScheduledSessionEvents(task.taskId)
       .some((event) => event.type === "ScheduledSessionDeliveryDeduplicated"), true);
 
-    const interval = f.service.create({
+    const interval = await f.service.create({
       logicalSessionId: "logical:stable", message: "recover interval", scheduleType: "interval",
       runAt: "2026-08-22T10:00:00Z", intervalSeconds: 10, timezone: "UTC"
     }, f.actor);
@@ -489,7 +489,7 @@ test("missed schedules coalesce once, survive restart, and a lost receipt cannot
 test("a committed one-time delivery timing out downstream never reactivates or redelivers the task", async () => {
   const f = await fixture();
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       name: "PolyMarket实时套利，小资金实盘跑通 1 equivalent",
       logicalSessionId: "logical:stable",
       message: "single-cycle acceptance check",
@@ -558,7 +558,7 @@ test("concurrent dispatch after a lease expires commits one delivery and records
     enqueue
   });
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable", message: "concurrent once", scheduleType: "once",
       runAt: "2026-08-22T12:00:01Z", timezone: "UTC"
     }, f.actor);
@@ -589,7 +589,7 @@ test("concurrent dispatch after a lease expires commits one delivery and records
 test("identical message actions deduplicate within one run while later interval cycles still deliver", async () => {
   const f = await fixture();
   try {
-    const duplicate = f.service.create({
+    const duplicate = await f.service.create({
       logicalSessionId: "logical:stable",
       scheduleType: "once",
       runAt: "2026-08-22T12:00:01Z",
@@ -599,7 +599,7 @@ test("identical message actions deduplicate within one run while later interval 
       ],
       timezone: "UTC"
     }, f.actor);
-    const interval = f.service.create({
+    const interval = await f.service.create({
       logicalSessionId: "logical:stable", message: "next cycle", scheduleType: "interval",
       runAt: "2026-08-22T12:00:01Z", intervalSeconds: 10, timezone: "UTC"
     }, f.actor);
@@ -635,7 +635,7 @@ test("atomic leases prevent concurrent ticks and cancellation wins the pre-deliv
     return { sessionId: logical.legacySessionId, agentId: "agent:owner", binding: logical.activeBinding };
   };
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable", message: "race", scheduleType: "once",
       runAt: "2026-08-22T12:00:01Z", timezone: "UTC"
     }, f.actor);
@@ -681,7 +681,7 @@ test("process monitor restores polling, wakes once on termination, and records d
   ];
   const f = await fixture({ inspectProcess: async () => observations.shift() });
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable",
       message: "report process",
       scheduleType: "process",
@@ -705,7 +705,7 @@ test("process monitor restores polling, wakes once on termination, and records d
       reason: "process_normal_exit",
       exitStatus: { kind: "normal", code: 0, signal: null }
     });
-    const normal = f.service.create({
+    const normal = await f.service.create({
       logicalSessionId: "logical:stable",
       message: "report normal process",
       scheduleType: "process",
@@ -729,7 +729,7 @@ test("condition tasks poll scripts until exit zero, then wake exactly once with 
   ];
   const f = await fixture({ evaluateCondition: async () => observations.shift() });
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable",
       message: "condition met",
       scheduleType: "condition",
@@ -851,7 +851,7 @@ test("condition scripts never execute after creator authorization is revoked", a
     }
   });
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable",
       message: "must not run",
       scheduleType: "condition",
@@ -891,7 +891,7 @@ test("macOS wait status distinguishes normal exit codes from abnormal signals", 
 test("creator authorization is rechecked before delivery and revocation fails without side effects", async () => {
   const f = await fixture();
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable", message: "must not wake", scheduleType: "once",
       runAt: "2026-08-22T12:00:01Z", timezone: "UTC"
     }, f.actor);
@@ -910,7 +910,7 @@ test("creator authorization is rechecked before delivery and revocation fails wi
 test("deleted logical Session keeps its schedule audit and records a diagnostic terminal failure", async () => {
   const f = await fixture();
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable", message: "must not wake", scheduleType: "once",
       runAt: "2026-08-22T12:00:01Z", timezone: "UTC"
     }, f.actor);
@@ -938,7 +938,7 @@ test("Development and Production task claims and reads remain isolated even in o
     enqueue: f.service.enqueue
   });
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable", message: "development only", scheduleType: "once",
       runAt: "2026-08-22T12:00:01Z", timezone: "UTC"
     }, f.actor);
@@ -961,7 +961,7 @@ test("Automation projection supports after plus ordered message, activation, and
     notify: async (value) => actionCalls.push(["notify", value])
   });
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       name: "Follow up",
       logicalSessionId: "logical:stable",
       message: "follow up now",
@@ -999,7 +999,7 @@ test("top-level message is the sole source for Session delivery alongside supple
   const actionCalls = [];
   const f = await fixture({ activate: async (value) => actionCalls.push(value) });
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       name: "Wake with a message",
       logicalSessionId: "logical:stable",
       message: "inspect the scheduled evidence",
@@ -1029,7 +1029,7 @@ test("omitting top-level message runs supplemental actions without queueing a Se
   const actionCalls = [];
   const f = await fixture({ activate: async (value) => actionCalls.push(value) });
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       name: "Activate silently",
       logicalSessionId: "logical:stable",
       scheduleType: "after",
@@ -1055,7 +1055,7 @@ test("omitting top-level message runs supplemental actions without queueing a Se
 test("legacy nested message cannot conflict with the top-level message", async () => {
   const f = await fixture();
   try {
-    assert.throws(() => f.service.create({
+    await assert.rejects(() => f.service.create({
       name: "Conflicting messages",
       logicalSessionId: "logical:stable",
       message: "authoritative message",
@@ -1075,7 +1075,7 @@ test("conversation creation defaults to the authenticated Agent's current Logica
       assert.deepEqual(actor, f.actor);
       return "logical:stable";
     };
-    const task = f.service.create({
+    const task = await f.service.create({
       name: "Current conversation follow-up",
       scheduleType: "after",
       delaySeconds: 30,
@@ -1093,16 +1093,16 @@ test("canonical at, interval, processExit, and condition Trigger models persist 
     state: "exited", reason: "process_normal_exit", exitStatus: { kind: "normal", code: 0, signal: null }
   }) });
   try {
-    const at = f.service.create({
+    const at = await f.service.create({
       logicalSessionId: "logical:stable", message: "at", scheduleType: "at", runAt: "2026-08-22T12:01:00Z"
     }, f.actor);
-    const interval = f.service.create({
+    const interval = await f.service.create({
       logicalSessionId: "logical:stable", message: "interval", scheduleType: "interval", intervalSeconds: 30
     }, f.actor);
-    const processExit = f.service.create({
+    const processExit = await f.service.create({
       logicalSessionId: "logical:stable", message: "process", scheduleType: "processExit", process: { pid: 99 }
     }, f.actor);
-    const condition = f.service.create({
+    const condition = await f.service.create({
       logicalSessionId: "logical:stable", message: "condition", scheduleType: "condition", condition: { script: "false" }
     }, f.actor);
     assert.deepEqual([at.trigger.type, interval.trigger.type, processExit.trigger.type, condition.trigger.type], [
@@ -1124,7 +1124,7 @@ test("structured condition protocol returns fire/message/state and overrides the
     })
   });
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable",
       scheduleType: "condition",
       message: "fallback",
@@ -1149,7 +1149,7 @@ test("structured condition protocol returns fire/message/state and overrides the
 test("misfire policies support skip, fireOnce, and bounded catchUp", async () => {
   const f = await fixture({ missedGraceMs: 100 });
   try {
-    const caught = f.service.create({
+    const caught = await f.service.create({
       logicalSessionId: "logical:stable", message: "catch up", scheduleType: "interval",
       runAt: "2026-08-22T11:59:50Z", intervalSeconds: 2,
       misfirePolicy: "catchUp", maxCatchUpRuns: 3, backpressureLimit: 10
@@ -1159,7 +1159,7 @@ test("misfire policies support skip, fireOnce, and bounded catchUp", async () =>
     assert.equal(caughtRuns.filter((run) => run.triggerReason === "misfire_catch_up").length, 3);
     assert.ok(new Date(f.store.getScheduledSessionTask(caught.taskId).nextRunAt) > f.service.now());
 
-    const skipped = f.service.create({
+    const skipped = await f.service.create({
       logicalSessionId: "logical:stable", message: "skip", scheduleType: "once",
       runAt: "2026-08-22T11:00:00Z", misfirePolicy: "skip", expiresAfterSeconds: 1
     }, f.actor);
@@ -1170,7 +1170,7 @@ test("misfire policies support skip, fireOnce, and bounded catchUp", async () =>
     await f.service.tick();
     assert.equal(f.store.getScheduledSessionTask(skipped.taskId).status, "expired");
 
-    const fireOnce = f.service.create({
+    const fireOnce = await f.service.create({
       logicalSessionId: "logical:stable", message: "one", scheduleType: "once",
       runAt: "2026-08-22T11:00:00Z", misfirePolicy: "fireOnce"
     }, f.actor);
@@ -1186,7 +1186,7 @@ test("read-only observer validation rejects remote, destructive, and filesystem-
   const f = await fixture();
   try {
     for (const script of ["curl https://example.com", "rm -f flag", "printf x > flag", "python3 -c 'open(\"x\",\"w\")'"]) {
-      assert.throws(() => f.service.create({
+      await assert.rejects(() => f.service.create({
         logicalSessionId: "logical:stable", message: "unsafe", scheduleType: "condition",
         condition: { script }
       }, f.actor), (error) => error.code === "INVALID_SCHEDULED_SESSION_TASK");
@@ -1204,7 +1204,7 @@ test("read-only observer accepts only bounded SSH file probes and preserves remo
   const f = await fixture({ evaluateCondition: async () => observations.shift() });
   try {
     const script = "/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=8 czx@u1 'test -f /mnt/p44pro/runtime/build.exit-code'";
-    const matched = f.service.create({
+    const matched = await f.service.create({
       logicalSessionId: "logical:stable",
       message: "remote build ready",
       scheduleType: "condition",
@@ -1215,7 +1215,7 @@ test("read-only observer accepts only bounded SSH file probes and preserves remo
     assert.equal(completed.status, "completed");
     assert.equal(f.store.listScheduledSessionRuns(matched.taskId)[0].conditionResult.exitCode, 0);
 
-    const pending = f.service.create({
+    const pending = await f.service.create({
       logicalSessionId: "logical:stable",
       message: "remote build pending",
       scheduleType: "condition",
@@ -1232,7 +1232,7 @@ test("read-only observer accepts only bounded SSH file probes and preserves remo
       "/usr/bin/ssh -o BatchMode=yes -o ProxyCommand=evil czx@u1 'test -f /tmp/marker'",
       "/usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=8 czx@u1 'test -f /tmp/marker; touch /tmp/pwned'"
     ]) {
-      assert.throws(() => f.service.create({
+      await assert.rejects(() => f.service.create({
         logicalSessionId: "logical:stable",
         message: "unsafe ssh",
         scheduleType: "condition",
@@ -1247,7 +1247,7 @@ test("read-only observer accepts only bounded SSH file probes and preserves remo
 test("the same provider-neutral Automation contract routes across Codex, Claude, and OpenClacky bindings", async () => {
   const f = await fixture();
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable", message: "provider neutral", scheduleType: "interval", intervalSeconds: 60
     }, f.actor);
     const providers = ["codex-app-server", "claude-sdk", "openclacky"];
@@ -1289,7 +1289,7 @@ test("the same provider-neutral Automation contract routes across Codex, Claude,
 test("concurrency, backpressure, deadlines, and retry state remain explicit", async () => {
   const f = await fixture();
   try {
-    const task = f.service.create({
+    const task = await f.service.create({
       logicalSessionId: "logical:stable", message: "bounded", scheduleType: "interval", intervalSeconds: 60,
       maxConcurrentRuns: 1, backpressureLimit: 1, timeoutSeconds: 2
     }, f.actor);
@@ -1311,7 +1311,7 @@ test("concurrency, backpressure, deadlines, and retry state remain explicit", as
     assert.equal(f.store.getScheduledSessionTask(task.taskId).nextRunAt, "2026-08-22T12:01:00.000Z");
     assert.equal(f.store.getScheduledSessionTask(task.taskId).lastRunStatus, "retry_wait");
 
-    const second = f.service.create({
+    const second = await f.service.create({
       logicalSessionId: "logical:stable", message: "pressure", scheduleType: "at",
       runAt: "2026-08-22T12:01:00Z", backpressureLimit: 1
     }, f.actor);
@@ -1363,12 +1363,22 @@ test("background scheduler retries a transient Store lock without an unhandled r
 test("host-owned management scope persists across schedule edits without changing the original recipient", async () => {
   const f = await fixture();
   try {
-    f.service.executionOwner = () => ({ childManagementMainSessionId: "logical:main" });
-    const task = f.service.create({ logicalSessionId: "logical:stable", name: "Verification", scheduleType: "once",
+    f.service.executionOwner = async () => ({ childManagementMainSessionId: "logical:main" });
+    const task = await f.service.create({ logicalSessionId: "logical:stable", name: "Verification", scheduleType: "once",
       runAt: "2026-08-22T12:01:00.000Z", message: { text: "collect result" } }, f.actor);
     assert.equal(task.logicalSessionId, "logical:stable");
     assert.equal(task.policySpec.childManagementMainSessionId, "logical:main");
     const updated = f.service.update(task.taskId, { name: "Verification updated" }, f.actor);
     assert.equal(updated.policySpec.childManagementMainSessionId, "logical:main");
+  } finally { await cleanup(f); }
+});
+
+test("schedule admission rechecks revoked authorization after asynchronous execution ownership", async () => {
+  const f = await fixture();
+  try {
+    f.service.executionOwner = async () => { f.revokeAuthorization(); return { childManagementMainSessionId: "logical:main" }; };
+    await assert.rejects(f.service.create({ logicalSessionId: "logical:stable", name: "Revoked", scheduleType: "once",
+      runAt: "2026-08-22T12:01:00.000Z", message: { text: "do not admit" } }, f.actor), { code: "AUTHORIZATION_REVOKED" });
+    assert.deepEqual(f.store.listScheduledSessionTasks({}), []);
   } finally { await cleanup(f); }
 });

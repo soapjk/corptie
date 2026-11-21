@@ -1,3 +1,4 @@
+import { withSubmittedUserInputAnswers } from "../src/application/interactionInput.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSessionInteractionCommands } from "../src/application/sessionInteractionCommands.mjs";
@@ -13,6 +14,18 @@ function fixture(options = {}) {
   };
   const commands = createSessionInteractionCommands({
     store: {
+      readSessionInterruptTurn: async () => session.external.activeTurnId,
+      claimSessionUserInput: async ({ input }) => {
+        const previous = item;
+        item = { ...item, status: "dispatching" };
+        calls.push(["item", "dispatching"]);
+        return { item: previous, cancelling: input.action === "cancel", claimId: "claim:one" };
+      },
+      settleSessionUserInput: async ({ status, answers }) => {
+        item = { ...(status === "submitted" ? withSubmittedUserInputAnswers(item, answers) : item), status };
+        calls.push(["item", status]);
+        return item;
+      },
       getSession: () => session,
       getLogicalSession: () => ({ logicalSessionId: "logical" }),
       getSessionItem: () => item,
@@ -23,9 +36,9 @@ function fixture(options = {}) {
       providerId: "test", providerSessionId: "native", routingVersion: 1, metadata: { session }
     }),
     sessionApplicationService: service,
-    providerEventIngestion: { ingest: (event) => {
+    providerEventIngestion: { ingestObservation: (_, event) => {
       calls.push(["ingest", event]);
-      return { status: "applied", event, projection: { session } };
+      return { status: "applied", event, projection: { session }, logicalRoute: { logicalSessionId: "logical" }, session };
     } },
     handleCommittedProviderTerminalLifecycle: () => calls.push(["terminal"]),
     sendUnifiedSessionMessage: async () => {},

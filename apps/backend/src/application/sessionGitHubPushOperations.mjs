@@ -8,7 +8,7 @@ export function createSessionGitHubPushOperations({
     await sessionApplicationService.referenceFor(sessionId);
     return gitHubPushes.prepare({
       sessionId,
-      workingDirectory: projectWorkingDirectoryForSession(sessionId)
+      workingDirectory: await projectWorkingDirectoryForSession(sessionId)
     });
   }
 

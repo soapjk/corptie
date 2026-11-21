@@ -22,7 +22,7 @@ export function readTaskHierarchyPage(store, workId, query) {
     query:query.get("q") ?? "",limit,cursor:query.get("cursor"),
     includeCompleted:query.get("includeCompleted") !== "false",includeArchived:query.get("includeArchived") === "true"});
   const summaries = store.hierarchySummaries([...page.items,...page.ancestors].map(t=>t.id));
-  const wakeIDs = new Set(store.listTaskIdsWithPendingScheduledWake());
+  const wakeIDs = new Set([...page.items,...page.ancestors].filter(task => store.hasPendingScheduledWakeForTask(task.id)).map(task => task.id));
   const project = task => presentTaskAcceptance(task,{hierarchy:summaries.get(task.id),hasPendingScheduledWake:wakeIDs.has(task.id)});
   const {items,ancestors,...rest} = page;
   return {...rest,tasks:items.map(project),ancestors:ancestors.map(project),taskHierarchyCapabilities};

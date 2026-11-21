@@ -43,6 +43,32 @@ export class MemoryOperationService {
     }
   }
 
+  // Worker entry: only synchronous database decisions, with no model/embedding
+  // path or host callbacks. The enclosing command owns the transaction.
+  executeDatabaseOperation(input = {}) {
+    const context = this.#context(input.actorId ?? input.agentId, input.metadata);
+    const args = input.arguments ?? {};
+    switch (input.tool) {
+      case "corptie_memory_remember": return this.#remember(context, args);
+      case "corptie_memory_get": return this.#get(context, args);
+      case "corptie_memory_list": return this.#list(context, args);
+      case "corptie_memory_update": return this.#update(context, args);
+      case "corptie_memory_revoke": return this.#revoke(context, args);
+      default: throw operationError("HOST_TOOL_UNSUPPORTED", "The operation requires host orchestration.");
+    }
+  }
+
+  readToolContext(input) {
+    const context = this.#context(input.actorId ?? input.agentId, input.metadata);
+    return { scopes: context.scopes };
+  }
+
+  recordOperationRefusal(input, error) {
+    if (input.tool !== "corptie_memory_remember") return;
+    this.#recordRememberFailure(null, input.actorId ?? input.agentId, input.metadata, error, error.stage ?? "memory_persistence");
+    locateRememberError(error, null, input.metadata, error.stage ?? "memory_persistence");
+  }
+
   #executeRemember(actorValue, metadata, args) {
     let context = null;
     let failureStage = "context_resolution";

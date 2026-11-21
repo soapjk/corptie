@@ -1,3 +1,4 @@
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -42,11 +43,11 @@ async function fixture() {
   store.createWork({ id: "work:test", name: "Test", contributorAgentIds: ["agent:test"] });
   store.createSession({ id: "s", workId: "work:test", title: "Test" });
   const calls = [];
-  const inspector = new ClientInspectorAPI({ store, resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }),
+  const inspector = new ClientInspectorAPI({ store, databaseStore: workWorkspaceTestStore(store), resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }),
     references: { list: () => [], create: async (id, fields) => { calls.push([id, fields]); return { id: "ref" }; } },
     artifacts: { list: () => [], get: async (...args) => args },
     schedules: { list: () => [] }, providers: () => [], observability: { latestSummary: () => null, summary: () => null } });
-  const api = new ClientSessionAPI({ store, inspector });
+  const api = new ClientSessionAPI({ store: workWorkspaceTestStore(store), inspector });
   return { store, inspector, api, calls, close: async () => { await store.close(); await rm(dir, { recursive: true, force: true }); } };
 }
 test("section failures are not projected as empty successful results", async () => {

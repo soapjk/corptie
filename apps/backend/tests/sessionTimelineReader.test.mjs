@@ -10,9 +10,9 @@ function fixture() {
   const window = { items: [{ id: "item" }], hasEarlier: true, historyItemsCount: 5 };
   const result = { window, timelineRevision: 9, lastEventSequence: 12, lastAgentMessageSequence: 7 };
   const reader = createSessionTimelineReader({
+    readPaths: () => ({dbPath: "/data/store.db", configPath: "/data/config", dataRoot: "/data"}),
     store: {
-      dbPath: "/data/store.db", configPath: "/data/config", dataRoot: "/data",
-      getDetail: (_id, options) => { calls.push(["detail", options]); return { title: "Old", cwd: "/project" }; },
+      readClientStoredSessionDetail: async (_id, options) => { calls.push(["detail", options]); return { title: "Old", cwd: "/project" }; },
       getSession: () => session
     },
     requireSessionReference: (id) => { calls.push(["resolve", id]); return reference; },

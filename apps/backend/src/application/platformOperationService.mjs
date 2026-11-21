@@ -144,7 +144,7 @@ export class PlatformOperationService {
     }
   }
 
-  #works(args, commit) {
+  async #works(args, commit) {
     assertKnown(args, ["action", "work_id", "name", "patch", "directory", "git", "agent_id", "provider_id", "idempotency_key"]);
     switch (required(args.action, "action")) {
       case "list": return this.workService.listWorks();
@@ -161,7 +161,7 @@ export class PlatformOperationService {
         if (args.patch?.name !== undefined) validateEntityName(args.patch.name, "name", "Work");
         return this.workService.updateWork(required(args.work_id, "work_id"), args.patch ?? {});
       }
-      case "delete": this.workService.deleteWork(required(args.work_id, "work_id")); return { deleted: true };
+      case "delete": await this.workService.deleteWork(required(args.work_id, "work_id")); return { deleted: true };
       default: throw unsupported("Work", args.action);
     }
   }
@@ -193,10 +193,10 @@ export class PlatformOperationService {
         if (args.patch?.title !== undefined) validateEntityName(args.patch.title, "title", "Task");
         return this.workService.updateTask(required(args.task_id, "task_id"), args.patch ?? {});
       }
-      case "delete": this.workService.deleteTask(required(args.task_id, "task_id")); return { deleted: true };
+      case "delete": await this.workService.deleteTask(required(args.task_id, "task_id")); return { deleted: true };
       case "dependencies": return this.workService.listDependencies(required(args.task_id, "task_id"));
       case "add_dependency": return this.workService.addDependency(required(args.task_id, "task_id"), required(args.target_task_id, "target_task_id"), args.dependency_type ?? "depends_on");
-      case "remove_dependency": this.workService.removeDependency(required(args.task_id, "task_id"), required(args.target_task_id, "target_task_id")); return { removed: true };
+      case "remove_dependency": await this.workService.removeDependency(required(args.task_id, "task_id"), required(args.target_task_id, "target_task_id")); return { removed: true };
       default: throw unsupported("Task", args.action);
     }
   }
@@ -262,7 +262,7 @@ export class PlatformOperationService {
       this.confirmationService.consume({ confirmationId: args.confirmation_id, actorSessionId: binding.actorSessionId, tool, arguments: args });
     }
     switch (action) {
-      case "list": return { artifacts: this.artifactService.list(context, { includeRevoked: args.include_revoked }) };
+      case "list": return { artifacts: await this.artifactService.list(context, { includeRevoked: args.include_revoked }) };
       case "get": return this.artifactService.get(context, required(args.artifact_id, "artifact_id"), { version: args.version, offset: args.offset, limit: args.limit });
       case "search": return this.artifactService.search(context, required(args.query, "query"), { limit: args.limit, scope: args.scope, kinds: args.kinds, categoryPrefix: args.category_prefix, tags: args.tags });
       case "create": return this.artifactService.create(context, artifactCreateInput(args, args.visibility === "repository_tracked"));
