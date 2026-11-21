@@ -38,3 +38,25 @@ test("non-Markdown deliverables require explicit exact-path Git tracking, not ex
     assert.equal(containsExplicitArtifactPromotion(`Please add ${path} to Git`, "docs/other.pdf"), false);
   }
 });
+
+test("direct Chinese Git tracking consent names the exact root README", () => {
+  const grant = "我授权将仓库根目录的 README.md 纳入 Git 版本管理。";
+  assert.equal(containsExplicitArtifactPromotion(grant, "README.md"), true);
+  assert.equal(containsExplicitArtifactPromotion(grant, "docs/README.md"), false);
+  for (const text of [`> ${grant}`, `示例：“${grant}”`, `如果需要，${grant}`, grant.replace("我授权", "我不授权")]) {
+    assert.equal(containsExplicitArtifactPromotion(text, "README.md"), false, text);
+  }
+});
+
+test("Markdown tracking intent accepts everyday wording and binds the operation to the file", () => {
+  for (const text of ["README.md 可以被 Git 追踪", "我希望 README.md 被 Git 跟踪。",
+    "把README.md加入Git", "用 Git 跟踪 README.md", "让 Git 管理 README.md", "I want README.md to be tracked by Git"]) {
+    assert.equal(containsExplicitArtifactPromotion(text, "README.md"), true, text);
+  }
+  for (const text of ["README.md 可以被 Git 跟踪吗？", "我不希望 README.md 被 Git 跟踪",
+    "用 Git 跟踪 docs/README.md", "README.md 可以修改，把 other.md 加入 Git", "他说：“README.md 可以被 Git 跟踪”"]) {
+    assert.equal(containsExplicitArtifactPromotion(text, "README.md"), false, text);
+  }
+  assert.equal(containsExplicitArtifactPromotion("计划.md 可以被 Git 追踪", "计划.md"), true);
+  assert.equal(containsExplicitArtifactPromotion("报告.pdf 可以被 Git 追踪", "报告.pdf"), false);
+});

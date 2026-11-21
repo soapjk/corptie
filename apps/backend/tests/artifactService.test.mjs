@@ -212,13 +212,18 @@ test("promotion records durable exact-path evidence without staging and the Git 
     f.store.upsertSession({ ...f.store.getSession("session:worker"), cwd: root });
     f.store.createUserMessageDelivery({ deliveryId: "delivery:promotion", messageId: "message:promotion", sessionId: "session:worker",
       binding: { bindingId: "binding:promotion", routingVersion: 1, providerId: "claude-sdk", providerSessionId: "thread:worker" },
-      agentId: f.worker.agentId, source: { type: "desktop" }, text: "请将 `docs/spec.md` 纳入版本控制。" });
+      agentId: f.worker.agentId, source: { type: "desktop" }, text: "我希望 README.md 被 Git 追踪。" });
     const event = f.store.getSessionEvent("user-message:message:promotion");
     const artifact = await f.service.create(managerContext(f), { title: "Spec", content: "approved spec" });
-    const input = { path: "docs/spec.md", version: 1, contentHash: artifact.versions[0].contentHash, eventId: event.eventId, sequence: event.sequence };
+    const input = { path: "README.md", version: 1, contentHash: artifact.versions[0].contentHash, eventId: event.eventId, sequence: event.sequence };
     await assert.rejects(() => f.service.promoteToRepository(workerContext(f), artifact.artifactId, input), { code: "ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED" });
     const context = { ...workerContext(f), turnExecutionId: "delivery:promotion" };
-    await assert.rejects(() => f.service.promoteToRepository(context, artifact.artifactId, { ...input, path: "docs/other.md" }), { code: "ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED" });
+    await assert.rejects(() => f.service.promoteToRepository(context, artifact.artifactId, { ...input, path: "docs/README.md" }), { code: "ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED" });
+    await assert.rejects(() => f.service.promoteToRepository({ ...context, turnExecutionId: "other-turn" }, artifact.artifactId, input),
+      { code: "ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED", reason: "turn_mismatch" });
+    await assert.rejects(() => f.service.promoteToRepository(context, artifact.artifactId, { ...input, contentHash: "0".repeat(64) }),
+      { code: "ARTIFACT_VERSION_HASH_MISMATCH" });
+    await assert.rejects(readFile(join(root, input.path)), { code: "ENOENT" });
     const receipt = await f.service.promoteToRepository(context, artifact.artifactId, input);
     assert.equal(receipt.staged, false);
     assert.equal(git("ls-files"), "");

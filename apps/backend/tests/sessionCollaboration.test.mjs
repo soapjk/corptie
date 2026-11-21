@@ -11,7 +11,6 @@ import {
   resolveRecipientSession,
   SessionCollaborationService
 } from "../src/application/sessionCollaborationService.mjs";
-import { containsExplicitTaskCreationIntent } from "../src/application/directUserTaskCreationAuthorization.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { resolveChannelRecipientSession } from "../src/collaboration/collaborationHttpApi.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -865,7 +864,8 @@ test("tool Task creation uses one service operation to persist the Task and bind
       providerSessionId: "provider:atomic-source",
       logicalSessionId: "session:atomic-source",
       agentId: agent.agentId,
-      suffix: "atomic-create"
+      suffix: "atomic-create",
+      text: "看它如何切换 Provider，客户端如何优化，你单独创建一个 task 去分析这个项目"
     });
     const input = {
       title: "Createdandstarted",
@@ -900,7 +900,7 @@ test("tool Task creation uses one service operation to persist the Task and bind
   }
 });
 
-test("tool Task creation rejects assistant initiative and accepts only an explicit direct-user request", async () => {
+test("tool Task creation rejects peer evidence", async () => {
   const f = await fixture();
   try {
     const agent = f.store.createAgent({ id: "agent:creation-guard", name: "Guard", role: "independentContributor" });
@@ -910,20 +910,6 @@ test("tool Task creation rejects assistant initiative and accepts only an explic
       agentId: agent.agentId, kind: "workChat", workId: work.id, cwd: f.directory
     });
     const metadata = { sessionId: "provider:creation-guard" };
-    const policyOnly = taskCreationEvidence(f.store, {
-      providerSessionId: "provider:creation-guard", logicalSessionId: "session:creation-guard",
-      agentId: agent.agentId, suffix: "policy-only",
-      text: "除非用户明确要求创建新的 Task，否则不允许模型擅自创建一个 Task。"
-    });
-    await assert.rejects(
-      f.service.createTaskAndSession(metadata, agent.agentId, {
-        title: "Unauthorized_initiative", agentId: agent.agentId,
-        ...policyOnly, idempotencyKey: "create:unauthorized"
-      }),
-      (error) => error.code === "USER_MESSAGE_TASK_CREATION_INTENT_MISSING"
-    );
-    assert.equal(f.store.listTasksByWork(work.id).length, 0);
-
     const collaborationEvidence = taskCreationEvidence(f.store, {
       providerSessionId: "provider:creation-guard", logicalSessionId: "session:creation-guard",
       agentId: agent.agentId, suffix: "peer-create", source: { type: "collaboration", taskId: "task:peer" },
@@ -937,9 +923,6 @@ test("tool Task creation rejects assistant initiative and accepts only an explic
       (error) => error.code === "COLLABORATION_MESSAGE_NOT_AUTHORIZED"
     );
 
-    assert.equal(containsExplicitTaskCreationIntent("下面这份可以直接交给另一个 Task。"), true);
-    assert.equal(containsExplicitTaskCreationIntent("Please create a task for this work."), true);
-    assert.equal(containsExplicitTaskCreationIntent("This is complex, so maybe parallelize it."), false);
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });

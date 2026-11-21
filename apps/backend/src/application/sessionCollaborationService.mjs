@@ -70,7 +70,7 @@ export class SessionCollaborationService {
       taskHierarchyCapabilities: { ...taskHierarchyCapabilities, createChild: !childReason },
       taskCreation: { independent: canCreate && !requestDenial, child: !childReason,
         parentTaskId: scope.session.sessionKind === "worker" ? scope.session.taskId : null,
-        requiresExplicitUserIntent: false, independentRequiresExplicitUserIntent: true, requiresParentPreflight: true,
+        requiresExplicitUserIntent: false, independentRequiresExplicitUserIntent: false, independentRequiresDirectUserEvidence: true, requiresParentPreflight: true,
         childCountPolicy: "session_decides", childBatch: !childReason, maxChildBatchSize: MAX_CHILD_TASK_BATCH_SIZE },
       channelPolicy: {
         actor: "authenticated_session",
@@ -333,9 +333,7 @@ export class SessionCollaborationService {
     let item;
     this.store.runInTransaction(() => {
       if (creationAuthorization && !input.parentTaskId) {
-        const grant = this.#authorizeDirectUserTaskCreation(scope, input);
-        const used = this.store.selectOne("SELECT COUNT(*) AS count FROM task_creation_origins WHERE creator_session_id=? AND creation_context_message_id=?", [scope.logicalSessionId, grant.eventId]).count;
-        if (used >= grant.maxTaskCount) throw coded("TASK_CREATION_QUOTA_EXCEEDED", "The direct user request has already created its authorized Task count. Read existing Tasks or obtain an explicit new creation request.", 409);
+        this.#authorizeDirectUserTaskCreation(scope, input);
       }
       item = this.workService.createTask(prepared?.taskInput ?? {
         workId: scope.session.workId,
