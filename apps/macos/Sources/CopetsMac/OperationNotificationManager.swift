@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import CorptieClientCore
 import Foundation
 import OSLog
@@ -15,7 +14,6 @@ final class OperationNotificationManager {
     var visibleRepositoryID: String?
     var visibleJobID: String?
     var visibleSessionIDs: () -> Set<String> = { [] }
-    private var resultWindow: NSWindow?
     private var recovery: Task<Void, Never>?
     private static let logger = Logger(subsystem: "com.corptie.mac", category: "OperationNotifications")
 
@@ -126,40 +124,20 @@ final class OperationNotificationManager {
     }
 
     func handleResponse(_ info: [AnyHashable: Any]) {
-        NSApp.activate(ignoringOtherApps: true)
-        if info["category"] as? String == OperationNotificationCategory.verification.rawValue
-            || (info["operationEventId"] as? String)?.hasPrefix("child-discard:") == true,
-           let session = info["sessionId"] as? String {
+        let eventID = info["operationEventId"] as? String
+        let event = eventID.flatMap { id in ledger.results.first { $0.id == id } }
+        let repository = info["repositoryId"] as? String ?? event?.repositoryID
+        let session = info["sessionId"] as? String ?? event?.sessionID
+        let category = info["category"] as? String ?? event?.category.rawValue
+        let prefersSession = category == OperationNotificationCategory.verification.rawValue
+            || eventID?.hasPrefix("child-discard:") == true
+
+        if let session, prefersSession || repository == nil {
             NotificationCenter.default.post(name: .openSessionConversation, object: nil, userInfo: ["sessionId": session])
-            return
-        }
-        if let id = info["operationEventId"] as? String, let event = ledger.results.first(where: { $0.id == id }) {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 200),
-                styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = L10n(event.outcome.title)
-            window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: VStack(alignment: .leading, spacing: 12) {
-                Text(L10n(event.name)).font(.headline)
-                Text(L10n(event.outcome.title))
-                if !summary(event).isEmpty { Text(summary(event)).textSelection(.enabled) }
-                if let repository = event.repositoryID {
-                    Button(L10n("View operation")) {
-                        AppDelegate.shared?.openWorktreeManagement(repositoryId: repository,
-                            worktreeId: event.worktreeID, worktreePath: nil, jobId: event.jobID)
-                    }
-                }
-            }.padding(20).frame(maxWidth: .infinity, alignment: .leading))
-            resultWindow?.close()
-            resultWindow = window
-            window.center()
-            window.makeKeyAndOrderFront(nil)
-        }
-        if let repository = info["repositoryId"] as? String {
+        } else if repository != nil || category == OperationNotificationCategory.worktree.rawValue {
             AppDelegate.shared?.openWorktreeManagement(repositoryId: repository,
-                worktreeId: info["worktreeId"] as? String, worktreePath: nil,
-                jobId: info["jobId"] as? String)
-        } else if let session = info["sessionId"] as? String {
-            NotificationCenter.default.post(name: .openSessionConversation, object: nil, userInfo: ["sessionId": session])
+                worktreeId: info["worktreeId"] as? String ?? event?.worktreeID, worktreePath: nil,
+                jobId: info["jobId"] as? String ?? event?.jobID)
         } else {
             AppDelegate.shared?.openSettings()
         }

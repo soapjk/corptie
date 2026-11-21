@@ -377,7 +377,9 @@ extension SessionCompletionSoundManager {
     ) {
         let userInfo = response.notification.request.content.userInfo
         if userInfo["destination"] as? String == "operation" {
-            OperationNotificationManager.shared.handleResponse(userInfo)
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+                OperationNotificationManager.shared.handleResponse(userInfo)
+            }
             completionHandler()
             return
         }
