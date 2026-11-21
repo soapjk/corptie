@@ -45,7 +45,8 @@ async function fixture(options = {}) {
     environment: "production",
     selectionPath: selectorPath,
     inspectBlockers: options.inspectBlockers,
-    quiesce: options.quiesce
+    quiesce: options.quiesce,
+    resume: options.resume
   });
   await coordinator.initialize();
   return { directory, sourceRoot, selectorPath, store, artifacts, artifact, coordinator };
@@ -57,6 +58,50 @@ test("default root and Development layout remain isolated", () => {
   const development = resolveDataRootLayout("/Users/example/.corptie", "development");
   assert.equal(production.databasePath, "/Users/example/.corptie/database/corptie.sqlite");
   assert.equal(development.databasePath, "/Users/example/.corptie/development/database/corptie.sqlite");
+});
+
+for (const failureStage of ["quiesce", "closeClaimWriter", "closeArtifactIndex"]) {
+  test(`a partial pause failure at ${failureStage} resumes the original root and its database port`, async () => {
+    let paused = false, resumes = 0;
+    const injected = () => { throw Object.assign(new Error("pause fault"), { code: "DATA_ROOT_PAUSE_FAULT" }); };
+    const f = await fixture({
+      quiesce: async () => { paused = true; if (failureStage === "quiesce") injected(); },
+      resume: async () => { paused = false; resumes++; }
+    });
+    const original = f.store[failureStage];
+    if (failureStage !== "quiesce") f.store[failureStage] = injected;
+    try {
+      await assert.rejects(f.coordinator.migrate(join(f.directory, "target")), { code: "DATA_ROOT_PAUSE_FAULT" });
+      assert.equal(paused, false);
+      assert.equal(resumes, 1);
+      assert.equal(f.store.migrationInProgress, false);
+      assert.equal(f.store.db.writeBlocked, false);
+      assert.equal(JSON.parse(await readFile(f.selectorPath, "utf8")).dataRoot, f.sourceRoot);
+    } finally {
+      if (failureStage !== "quiesce") f.store[failureStage] = original;
+      await f.store.close(); await rm(f.directory, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a failed old-root resume keeps admission closed until restart", async () => {
+  const f = await fixture({
+    quiesce: async () => { throw new Error("partial pause"); },
+    resume: async () => { throw new Error("database worker unavailable"); }
+  });
+  try {
+    await assert.rejects(f.coordinator.migrate(join(f.directory, "target")), { code: "DATA_ROOT_RESUME_FAILED" });
+    assert.equal(f.coordinator.status().restartRequired, true);
+    assert.equal(f.coordinator.isMaintaining(), true);
+    assert.equal(f.store.migrationInProgress, true);
+    assert.equal(f.store.db.writeBlocked, true);
+    assert.equal(JSON.parse(await readFile(f.selectorPath, "utf8")).dataRoot, f.sourceRoot);
+    await assert.rejects(f.coordinator.migrate(join(f.directory, "another")), { code: "DATA_ROOT_MIGRATION_IN_PROGRESS" });
+  } finally {
+    f.store.setWritesBlocked(false);
+    f.store.migrationInProgress = false;
+    await f.store.close(); await rm(f.directory, { recursive: true, force: true });
+  }
 });
 
 test("migration verifies a full copy, commits only the selector, and requires restart", async () => {

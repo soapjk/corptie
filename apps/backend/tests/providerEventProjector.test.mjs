@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { withSubmittedUserInputAnswers } from "../src/application/interactionInput.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";

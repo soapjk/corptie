@@ -1,17 +1,16 @@
-export function reconcileStartupQueue(store, coordinationTurns, registerQueuedWork) {
-  // The coordinator owns its read checkpoints. Settle everything else before
-  // handing the exact recovered operations to the process-local queue.
-  const queued = new Map();
-  const counts = store.runInTransaction(() => {
-    coordinationTurns.recover((sessionId, operationId) => queued.set(operationId, sessionId));
-    return store.reconcileInterruptedSessionExecutionAtStartup(undefined, [...queued.keys()]);
+import { recoverStartupExecutionOffMainThread } from "../store/startupExecutionRecoveryRunner.mjs";
+
+export async function reconcileStartupQueue(store, registerQueuedWork) {
+  const { counts, queued } = await recoverStartupExecutionOffMainThread({
+    dbPath: store.dbPath, configPath: store.configPath, dataRoot: store.dataRoot
   });
   for (const [operationId, sessionId] of queued) registerQueuedWork(sessionId, operationId);
+  store.scheduleSave();
   return counts;
 }
 
 export function scheduleBackendStartupMaintenance({
-  store, coordinationTurns, registerQueuedWork, taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
+  store, taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
   knownActiveWorktrees, worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
   reconcileWorkChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
   tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
@@ -22,10 +21,6 @@ export function scheduleBackendStartupMaintenance({
   // capabilities: start them only after the frontend can connect, and contain
   // every failure inside the affected background capability.
   setImmediate(() => {
-    const reconciled = reconcileStartupQueue(store, coordinationTurns, registerQueuedWork);
-    if (Object.values(reconciled).some((count) => count > 0)) {
-      console.warn(`[startup-interruption-reconcile] ${JSON.stringify(reconciled)}`);
-    }
     const recoveredTaskDeletions = taskDeletionService.recoverInterruptedDeletions();
     taskCoordinationService?.recover();
     if (recoveredTaskDeletions > 0) {

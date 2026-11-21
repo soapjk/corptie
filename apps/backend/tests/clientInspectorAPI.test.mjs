@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { ClientInspectorAPI } from "../src/application/clientInspectorAPI.mjs";
 
 const identity = { deviceId: "test-device" };

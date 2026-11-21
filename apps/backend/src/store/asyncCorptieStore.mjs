@@ -1,0 +1,165 @@
+import { Worker } from "node:worker_threads";
+import { resolve } from "node:path";
+import { NamedDatabaseQueue } from "./namedDatabaseWorkerPort.mjs";
+import {
+  storeDomainOperations, requireStoreDomainOperation, storeDomainError,
+  validateStoreDomainArguments
+} from "./storeDomainContract.mjs";
+
+// No NativeDatabase/CorptieStore import is allowed here: even opening a database
+// connection, changing pragmas, or closing/checkpointing belongs to the Worker.
+export class AsyncCorptieStore {
+  #reads;
+  #writes;
+  #closed = false;
+  #stateListener;
+  #timelineListener;
+  #invalidatedListener;
+  #options;
+  #metadata;
+  #initializing = null;
+  #suspending = null;
+  #paused = false;
+  #queueGeneration = 0;
+
+  constructor(options = {}) {
+    this.#options = { ...options };
+    // Server composition may construct the port before filesystem path
+    // resolution/migration. It cannot submit work before explicit initialize.
+    if (options.dbPath != null) this.#configure(options);
+  }
+
+  #configure(options) {
+    if (!options.dbPath || options.dbPath === ":memory:") {
+      throw new TypeError("AsyncCorptieStore requires an explicitly resolved file database path.");
+    }
+    validateStoreDomainArguments([options.config ?? {}]);
+    this.#metadata = deepFreeze(structuredClone({
+      dbPath: resolve(options.dbPath),
+      configPath: options.configPath ? resolve(options.configPath) : null,
+      dataRoot: options.dataRoot ? resolve(options.dataRoot) : null,
+      config: options.config ?? {}
+    }));
+    this.#openQueues();
+  }
+
+  #openQueues() {
+    this.#queueGeneration++;
+    const options = this.#options;
+    const common = {
+      ...options, metadata: this.metadata,
+      createWorker: options.createWorker ?? (workerData => options.workerURL
+        ? new Worker(options.workerURL, { workerData })
+        : new Worker(new URL("./storeDomainWorker.mjs", import.meta.url), { workerData })),
+      committed: notifications => this.#committed(notifications),
+      invalidated: error => this.#notify(this.#invalidatedListener, error)
+    };
+    this.#reads = new NamedDatabaseQueue({ ...common, kind: "read", size: bounded(options.readConcurrency, 2, 1, 8),
+      capacity: bounded(options.readQueueCapacity, 128, 1, 4096) });
+    this.#writes = new NamedDatabaseQueue({ ...common, kind: "write", size: 1,
+      capacity: bounded(options.writeQueueCapacity, 64, 1, 4096) });
+  }
+
+  get metadata() { return this.#metadata; }
+
+  get dbPath() { return this.metadata?.dbPath; }
+  get configPath() { return this.metadata?.configPath; }
+  get dataRoot() { return this.metadata?.dataRoot; }
+  get config() { return this.metadata?.config; }
+  get closed() { return this.#closed; }
+
+  async initialize(paths = null) {
+    if (this.#closed) throw storeDomainError("STORE_CLOSED", "The asynchronous Store is closed.");
+    if (this.#suspending) await this.#suspending;
+    if (this.#closed) throw storeDomainError("STORE_CLOSED", "The asynchronous Store is closed.");
+    if (!this.#metadata) this.#configure({ ...this.#options, ...paths });
+    else if (paths?.dbPath && resolve(paths.dbPath) !== this.dbPath) {
+      throw storeDomainError("STORE_REBIND_FORBIDDEN", "A running database port cannot switch database identity.");
+    }
+    if (!this.#reads) this.#openQueues();
+    const generation = this.#queueGeneration;
+    const reads = this.#reads, writes = this.#writes;
+    if (!this.#initializing) {
+      this.#initializing = (async () => {
+        // Finish writer WAL setup before readers take their first snapshots.
+        await writes.initialize();
+        if (generation !== this.#queueGeneration) throw unavailable(this.#closed);
+        await reads.initialize();
+        if (generation !== this.#queueGeneration) throw unavailable(this.#closed);
+        this.#paused = false;
+        return this;
+      })();
+    }
+    try { return await this.#initializing; }
+    catch (error) {
+      if (generation === this.#queueGeneration) await this.close();
+      throw error;
+    }
+  }
+
+  async suspend(options = {}) {
+    if (this.#suspending) return this.#suspending;
+    this.#paused = true;
+    this.#queueGeneration++;
+    const reads = this.#reads, writes = this.#writes;
+    this.#suspending = Promise.all([reads?.close(options), writes?.close(options)]);
+    try { await this.#suspending; }
+    finally { this.#reads = null; this.#writes = null; this.#initializing = null; this.#suspending = null; }
+  }
+
+  query(method, args = [], options = {}) {
+    try { requireStoreDomainOperation(method, "read"); }
+    catch (error) { return Promise.reject(error); }
+    if (!this.#reads || this.#paused || this.#closed) return Promise.reject(unavailable(this.#closed));
+    return this.#reads.request(method, args, options);
+  }
+
+  command(method, args = [], options = {}) {
+    try { requireStoreDomainOperation(method, "write"); }
+    catch (error) { return Promise.reject(error); }
+    if (!this.#writes || this.#paused || this.#closed) return Promise.reject(unavailable(this.#closed));
+    return this.#writes.request(method, args, options);
+  }
+
+  setStateDirtyListener(listener) { this.#stateListener = listener; }
+  setTimelineDirtyListener(listener) { this.#timelineListener = listener; }
+  setInvalidatedListener(listener) { this.#invalidatedListener = listener; }
+
+  #notify(listener, payload) {
+    try { Promise.resolve(listener?.(payload)).catch(() => {}); }
+    catch { /* A consumer failure must never relabel a committed write as failed. */ }
+  }
+
+  #committed(notifications) {
+    if (notifications?.stateDirty) this.#notify(this.#stateListener);
+    for (const change of notifications?.timelines ?? []) this.#notify(this.#timelineListener, change);
+  }
+
+  async close(options = {}) {
+    this.#closed = true;
+    await this.suspend(options);
+  }
+
+}
+
+for (const operation of Object.values(storeDomainOperations)) {
+  Object.defineProperty(AsyncCorptieStore.prototype, operation.method, {
+    value: function (...args) {
+      return operation.kind === "read" ? this.query(operation.method, args) : this.command(operation.method, args);
+    }
+  });
+}
+
+function deepFreeze(value) {
+  for (const child of Object.values(value)) if (child && typeof child === "object") deepFreeze(child);
+  return Object.freeze(value);
+}
+
+function bounded(value, fallback, minimum, maximum) {
+  return Number.isFinite(value) ? Math.max(minimum, Math.min(maximum, Math.trunc(value))) : fallback;
+}
+
+function unavailable(closed) {
+  return storeDomainError(closed ? "STORE_CLOSED" : "STORE_NOT_READY",
+    "The database port is not accepting work.", 503, { outcome: "not_submitted" });
+}

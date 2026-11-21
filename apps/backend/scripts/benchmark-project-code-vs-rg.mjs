@@ -119,7 +119,7 @@ try {
   }, null, 2)}\n`);
 } finally {
   freshnessMonitor?.close();
-  closeProjectCodeQueryConnections();
+  await closeProjectCodeQueryConnections();
   await rm(dataRoot, { recursive: true, force: true });
 }
 

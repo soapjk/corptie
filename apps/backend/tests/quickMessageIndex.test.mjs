@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { buildQuickMessageBatch, initializeQuickMessageIndex } from "../src/store/quickMessageIndex.mjs";
 import { readQuickMessages } from "../src/application/quickMessageRecommendations.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-quick-index-"));

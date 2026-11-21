@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 const identity = { deviceId: "device:test" };
 const input = { requestId: "create_123", workId: "work:test", title: "Task", mainAgentId: "agent:test", providerId: "provider:test" };
@@ -69,7 +69,7 @@ test("task creation uses paired-device identity, Work scope, shared callback and
   try {
     const api = f.make();
     await assert.rejects(api.createTask(identity, "session:test", { ...input, workId: "work:other" }), { code: "TASK_OUTSIDE_WORK" });
-    await assert.rejects(api.createTask(identity, "session:test", { ...input, mainAgentId: "agent:other" }), { code: "AGENT_OUTSIDE_WORK" });
+    await assert.rejects(api.createTask(identity, "session:test", { ...input, mainAgentId: "agent:other" }), { code: "AGENT_NOT_FOUND" });
     for (const extra of [{ sourceSessionId: "session:other" }, { id: "task:chosen" }, { workspacePath: "/private" }]) {
       await assert.rejects(api.createTask(identity, "session:test", { ...input, ...extra }), { code: "INVALID_TASK_CREATION" });
     }

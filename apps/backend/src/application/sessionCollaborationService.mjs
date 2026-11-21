@@ -1,3 +1,4 @@
+import { collaborationScope, coordinationScope, assertCollaborationCreationSource, resolveCollaborationSession } from "./sessionCollaborationScope.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, accessSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
@@ -415,12 +416,7 @@ export class SessionCollaborationService {
   }
 
   #assertCreationSource(scope) {
-    if (!scope.logical || scope.logical.archived || scope.session.archived || scope.session.deletedAt
-      || scope.logical.activeBinding?.state !== "active") throw coded("STALE_SESSION_ROUTE", "An active authenticated Session is required for Task creation.", 409);
-    if (!["workChat", "worker"].includes(scope.session.sessionKind)) throw coded("COLLABORATION_CREATE_FORBIDDEN", "A bound Work Chat or Worker Session is required.", 403);
-    if (scope.session.sessionKind === "worker" && this.store.getTask(scope.session.taskId)?.work_id !== scope.session.workId) {
-      throw coded("COLLABORATION_CONTEXT_MISMATCH", "Worker Task does not belong to the authenticated Work.", 409);
-    }
+    return assertCollaborationCreationSource(this.store, scope);
   }
 
   #creationReplay(scope, input, intent) {
@@ -540,13 +536,7 @@ export class SessionCollaborationService {
   }
 
   coordinationScope(metadata, actorId) {
-    const scope = this.#scope(metadata, actorId, { mutation: true });
-    this.#assertCreationSource(scope);
-    const parent = this.store.getTask(scope.session.taskId);
-    if (scope.session.sessionKind !== "worker" || !parent || parent.archived
-      || parent.deletion_status || parent.lifecycle_state === "done") throw coded("TASK_PARENT_UNAVAILABLE", "An active root Task Session is required.", 403);
-    if (metadata.providerBindingId && metadata.providerBindingId !== scope.logical.activeBinding.bindingId) throw coded("STALE_SESSION_ROUTE", "Refresh the Session route.", 409);
-    return { ...scope, parent };
+    return coordinationScope(this.store, this.collaborationCore, metadata, actorId);
   }
 
   assertDirectChild(scope, child) {
@@ -720,32 +710,7 @@ export class SessionCollaborationService {
   }
 
   #scope(metadata, actorId, options = {}) {
-    const sourceId = required(metadata?.sessionId, "source session metadata");
-    const session = this.#resolveSession(sourceId);
-    if (!session) throw coded("SOURCE_SESSION_NOT_FOUND", "Authenticated source Session was not found.");
-    const bound = this.collaborationCore.getAgentForSession(session.id);
-    if (!bound || bound.agentId !== actorId) throw coded("SOURCE_SESSION_ACTOR_MISMATCH", "Authenticated Agent does not own the source Session.");
-    const logical = this.store.getLogicalSession(sourceId) ?? this.store.getLogicalSessionByLegacySessionId(session.id);
-    const claimedWorkId = optional(metadata?.workId);
-    const claimedTaskId = optional(metadata?.taskId);
-    if ((options.mutation || options.validateContext) && claimedWorkId && claimedWorkId !== session.workId) {
-      throw coded(
-        "COLLABORATION_CONTEXT_MISMATCH",
-        `Runtime Work ${claimedWorkId} does not match authenticated Session ${logical?.logicalSessionId ?? session.id} bound Work ${session.workId ?? "none"}. Refresh the Session route before retrying.`,
-        409
-      );
-    }
-    if ((options.mutation || options.validateContext) && claimedTaskId && claimedTaskId !== session.taskId) {
-      throw coded(
-        "COLLABORATION_CONTEXT_MISMATCH",
-        `Runtime parent Task ${claimedTaskId} does not match authenticated Session ${logical?.logicalSessionId ?? session.id} bound Task ${session.taskId ?? "none"}. Refresh the Session route before retrying.`,
-        409
-      );
-    }
-    if (options.mutation && logical && logical.activeBinding?.state !== "active") {
-      throw coded("STALE_SESSION_ROUTE", "The source Session route is superseded; recover the active Session before mutating collaboration state.", 409);
-    }
-    return { agent: bound, session, logical, logicalSessionId: logical?.logicalSessionId ?? session.logicalSessionId ?? session.id };
+    return collaborationScope(this.store, this.collaborationCore, metadata, actorId, options);
   }
 
   #collaborationRequestDenial(scope) {
@@ -1163,9 +1128,7 @@ export class SessionCollaborationService {
   }
 
   #resolveSession(sessionId) {
-    if (!sessionId) return null;
-    const logical = this.store.getLogicalSession(sessionId);
-    return logical?.legacySessionId ? this.store.getSession(logical.legacySessionId) : this.store.getSession(sessionId);
+    return resolveCollaborationSession(this.store, sessionId);
   }
 
   #canReadTask(scope, item, includeHierarchy = true) {

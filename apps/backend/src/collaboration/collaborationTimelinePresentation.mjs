@@ -3,11 +3,11 @@ import { collaborationMessagePresentationRoute } from "./collaborationPresentati
 import { collaborationWorkPresentation } from "./collaborationWorkPresentation.mjs";
 import { collaborationEnvelopeFailure } from "../utils/sessionEventPresentation.mjs";
 import { userMessageStatusForAgentWork, agentWorkExecutionBlock } from "../utils/agentWorkQueue.mjs";
-import { userMessageWithdrawalEligibility } from "../application/userMessageWithdrawal.mjs";
-import { userMessageDeletionEligibility } from "../application/userMessageDeletion.mjs";
+import { messageDomainHandlers } from "../store/messageDomainCommands.mjs";
 import { isMailboxOperation } from "../application/mailboxTimelinePolicy.mjs";
 
-// Read-only presentation: event publishing and delivery execution stay with their owners.
+// Synchronous database projection used inside the product-event Worker transaction.
+// Eligibility calls the pure handlers directly, never the asynchronous HTTP facade.
 export function createCollaborationTimelinePresentation({ store, collaborationCore, sessionChannelService }) {
   function agentWorkTimelineItem(task, sessionId, queuePosition = null) {
     if (isMailboxOperation(task)) return null;
@@ -30,13 +30,13 @@ export function createCollaborationTimelinePresentation({ store, collaborationCo
       text: task.source?.withdrawnMessage ? "已撤回" : task.text,
       withdrawnMessage: task.source?.withdrawnMessage ?? null,
       withdrawalAvailable: task.kind === "user" && !task.source?.withdrawnMessage
-        && ["queued", "failed", "cancelled"].includes(task.status) && userMessageWithdrawalEligibility(store, sessionId, canonicalId).available,
+        && ["queued", "failed", "cancelled"].includes(task.status) && messageDomainHandlers.userMessageWithdrawalEligibility(store, sessionId, canonicalId).available,
       images: task.source?.withdrawnMessage ? [] : task.source?.messageContent?.images ?? [],
       status: task.status,
       userMessageStatus,
       executionBlock:agentWorkExecutionBlock(task),
       deletionAvailable: task.kind === "user" && !task.source?.withdrawnMessage && ["failed", "cancelled"].includes(task.status)
-        && userMessageDeletionEligibility(store, sessionId, canonicalId).available,
+        && messageDomainHandlers.userMessageDeletionEligibility(store, sessionId, canonicalId).available,
       queuePosition: userMessageStatus==='queued' && Number(queuePosition) > 0 ? Number(queuePosition) : null,
       processingError: task.lastError ?? null,
       createdAt: task.createdAt,

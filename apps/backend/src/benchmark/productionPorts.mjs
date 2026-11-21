@@ -60,14 +60,14 @@ export function createBenchmarkProductionPorts(options = {}) {
     });
   };
 
-  const rawRun = (runId) => {
-    const receipt = runIsolation.service.store?.latestRunReceipt(runId);
+  const rawRun = async (runId) => {
+    const receipt = await runIsolation.service.store?.latestRunReceipt(runId);
     if (!receipt) fail("BENCHMARK_PORT_UNAVAILABLE", "Authoritative Run receipt is unavailable.", 503);
     return receipt;
   };
-  const rawCleanup = (runId) => {
-    const receipt = runIsolation.service.store?.latestCleanupReceipt?.(runId)
-      ?? runIsolation.service.store?.latestCleanup?.(runId)?.receipt ?? null;
+  const rawCleanup = async (runId) => {
+    const receipt = await runIsolation.service.store?.latestCleanupReceipt?.(runId)
+      ?? (await runIsolation.service.store?.latestCleanup?.(runId))?.receipt ?? null;
     if (!receipt) fail("BENCHMARK_PORT_UNAVAILABLE", "Authoritative Cleanup receipt is unavailable.", 503);
     return receipt;
   };
@@ -126,24 +126,24 @@ export function createBenchmarkProductionPorts(options = {}) {
         }, session);
         return envelope("RunReceipt", receipt, request, { evidence: runEvidence(receipt) });
       },
-      async queryRunReceipt(request) { return envelope("RunReceipt", rawRun(request.runId), request, { evidence: runEvidence(rawRun(request.runId)) }); },
+      async queryRunReceipt(request) { const receipt = await rawRun(request.runId); return envelope("RunReceipt", receipt, request, { evidence: runEvidence(receipt) }); },
       async cleanup({ runReceipt, ...request }) {
-        const completedCleanup = runIsolation.service.store?.latestCleanupReceipt?.(runReceipt.payload.runId)
-          ?? runIsolation.service.store?.latestCleanup?.(runReceipt.payload.runId)?.receipt ?? null;
+        const completedCleanup = await runIsolation.service.store?.latestCleanupReceipt?.(runReceipt.payload.runId)
+          ?? (await runIsolation.service.store?.latestCleanup?.(runReceipt.payload.runId))?.receipt ?? null;
         if (completedCleanup) return envelope("CleanupReceipt", completedCleanup, request);
         const authority = await authorityFor(request.scope.logicalSessionId);
         const session = authenticatedSession(authority);
-        const current = runIsolation.service.inspect(runReceipt.payload.runId, session);
+        const current = await runIsolation.service.inspect(runReceipt.payload.runId, session);
         const receipt = await runIsolation.cleanup({ runId: runReceipt.payload.runId, policy: "success_default",
           expectedResourceVersion: current.resourceVersion, fencingToken: current.fencingToken,
           idempotencyKey: `benchmark:${request.attemptId}:cleanup` }, session);
         return envelope("CleanupReceipt", receipt, request);
       },
-      async queryCleanupReceipt({ runReceipt, ...request }) { return envelope("CleanupReceipt", rawCleanup(runReceipt.payload.runId), request); },
+      async queryCleanupReceipt({ runReceipt, ...request }) { return envelope("CleanupReceipt", await rawCleanup(runReceipt.payload.runId), request); },
       async cancel({ runId, scope }) {
         if (!runId) return { accepted: false };
         const authority = await authorityFor(scope.logicalSessionId); const session = authenticatedSession(authority);
-        const current = runIsolation.service.inspect(runId, session);
+        const current = await runIsolation.service.inspect(runId, session);
         return runIsolation.cancel({ runId, expectedResourceVersion: current.resourceVersion,
           fencingToken: current.fencingToken, idempotencyKey: `benchmark:${runId}:cancel` }, session);
       }

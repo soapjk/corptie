@@ -81,7 +81,7 @@ test("Codex binding readiness preserves a live empty thread until its first Turn
     new URL("../src/application/providerSessionLifecycle.mjs", import.meta.url),
     "utf8"
   );
-  assert.match(lifecycleSource, /adapter\.ensureResumed\(threadId/);
+  assert.match(lifecycleSource, /adapter\.ensureResumed\(providerSessionId/);
   assert.doesNotMatch(lifecycleSource, /bindingReadinessProbe[\s\S]*resumeThread/);
 
   const commands = await readFile(new URL("../src/adapters/codexSessionCommands.mjs", import.meta.url), "utf8");

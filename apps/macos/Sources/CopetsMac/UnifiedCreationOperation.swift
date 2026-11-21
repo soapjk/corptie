@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import CorptieClientCore
+import CorptieClientSecurity
 
 /// Frozen intent, independent of selection or subsequent editor changes. These
 /// identities are reused by the existing backend creation and delivery journals.
@@ -44,11 +45,14 @@ enum UnifiedCreationStage: String {
 
 @MainActor
 protocol UnifiedCreationServing {
+    var sendsLocalImages: Bool { get }
     func create(_ input: UnifiedCreationSubmission, progress: @escaping (UnifiedCreationStage) -> Void) async throws -> TaskSession
     func configure(_ session: TaskSession, route: String, values: [String: String]) async throws -> TaskSession
     func importImage(_ url: URL, session: TaskSession) async throws -> ChatImageReference
     func send(_ input: UnifiedCreationSubmission, session: TaskSession, images: [ChatImageReference]) async throws
 }
+
+extension UnifiedCreationServing { var sendsLocalImages: Bool { false } }
 
 extension UnifiedCreationDraft {
     /// Publish the conversation presentation synchronously, before any I/O.
@@ -93,13 +97,15 @@ extension UnifiedCreationDraft {
                     serviceTierApplied = true
                 }
                 configurationApplied = true
-                while importedImages.count < submission.imageURLs.count {
+                while !service.sendsLocalImages && importedImages.count < submission.imageURLs.count {
                     stage = .images
                     importedImages.append(try await service.importImage(submission.imageURLs[importedImages.count], session: session))
                 }
                 stage = .sending
                 try await service.send(submission, session: session, images: importedImages)
                 stage = .completed
+                for image in localDraftImages { try? await ComposerDraftImageStore.shared.remove(image) }
+                localDraftImages = []
             } catch {
                 // Keep the real stage, frozen intent, completed preparation and
                 // all identities. An uncertain receipt must never start a new operation.
@@ -117,6 +123,7 @@ extension UnifiedCreationDraft {
 
 @MainActor
 final class UnifiedCreationService: UnifiedCreationServing {
+    let sendsLocalImages = true
     let backend: BackendClient
     let urlSession: URLSession
     private var taskCreationAttempted = false
@@ -172,9 +179,29 @@ final class UnifiedCreationService: UnifiedCreationServing {
     }
 
     func send(_ input: UnifiedCreationSubmission, session: TaskSession, images: [ChatImageReference]) async throws {
-        _ = try await post("sessions/\(session.id)/messages", fields: ["text": input.text,
+        let urls = input.imageURLs
+        let localImages = try await Task.detached {
+            try urls.map { url -> ClientDraftImage in
+                let data = try Data(contentsOf: url)
+                guard !data.isEmpty, data.count <= ComposerImagePasteboard.maximumBytes else { throw CocoaError(.fileReadTooLarge) }
+                return ClientDraftImage(fileName: url.lastPathComponent, data: data)
+            }
+        }.value
+        var request = URLRequest(url: backend.baseURL.appending(path: "sessions/\(session.id)/messages"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["text": input.text,
             "messageId": input.messageID, "deliveryId": input.deliveryID,
             "images": images.map { ["managedPath": $0.managedPath] }, "mentions": [], "isChoiceSelection": false])
+        do {
+            let (data, response) = try await MacCredentialServices.loopbackMessageSender.send(request,
+                baseURL: backend.baseURL, sessionID: session.id, messageID: input.messageID, images: localImages)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw BackendError.message(BackendClient.errorMessage(from: data) ?? L10n("发送失败，草稿已保留。"))
+            }
+        } catch LoopbackSubmissionError.awaitingConfirmation {
+            // Session creation is complete; the durable outbox owns delivery.
+        }
     }
 
     private func post(_ path: String, fields: [String: Any], headers: [String: String] = [:]) async throws -> Data {

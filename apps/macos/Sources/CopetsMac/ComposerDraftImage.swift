@@ -1,0 +1,150 @@
+import Foundation
+import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
+import CorptieClientCore
+
+/// A draft owns a local immutable copy. A withdrawn, already delivered image
+/// may retain its server reference; it is never deleted by editing a draft.
+struct ComposerDraftImage: Codable, Hashable, Identifiable, Sendable {
+    struct Local: Codable, Hashable, Sendable {
+        let id: UUID
+        let fileURL: URL
+        let thumbnailURL: URL
+        let sha256: String
+        let byteLength: Int
+    }
+    let local: Local?
+    let server: ChatImageReference?
+    var id: String { local?.id.uuidString ?? server?.id ?? "invalid" }
+    var previewURL: URL? { local?.thumbnailURL }
+
+    enum CodingKeys: String, CodingKey { case local, server }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let local = try values.decodeIfPresent(Local.self, forKey: .local)
+        let server = try values.decodeIfPresent(ChatImageReference.self, forKey: .server)
+        guard (local == nil) != (server == nil) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                debugDescription: "A draft image must have exactly one owner"))
+        }
+        self.local = local; self.server = server
+    }
+
+    init(local: Local) { self.local = local; server = nil }
+    init(server: ChatImageReference) { self.server = server; local = nil }
+    init(managedPath: String, originalPath: String?) {
+        self.init(server: ChatImageReference(managedPath: managedPath, originalPath: originalPath))
+    }
+}
+
+struct PersistedComposerDraft: Codable, Sendable {
+    var text: String
+    var images: [ComposerDraftImage]
+}
+
+/// No transport or backend dependency. All file work runs on this actor;
+/// original clipboard/source files can disappear immediately after import.
+actor ComposerDraftImageStore {
+    @MainActor static let shared = ComposerDraftImageStore(directory:
+        CorptieAppEnvironment.credentialDirectory.deletingLastPathComponent()
+            .appendingPathComponent("ComposerDrafts", isDirectory: true))
+    let directory: URL
+    private var pendingRemovals: [String: ComposerDraftImage] = [:]
+    init(directory: URL) { self.directory = directory }
+
+    func importImage(at source: URL) throws -> ComposerDraftImage {
+        try prepareDirectory()
+        let bytes = try Data(contentsOf: source)
+        guard !bytes.isEmpty, bytes.count <= ComposerImagePasteboard.maximumBytes,
+              let imageSource = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 160
+              ] as CFDictionary) else { throw ComposerImagePasteboard.PasteError.unreadable }
+        let id = UUID()
+        let ext = source.pathExtension.isEmpty ? "png" : source.pathExtension
+        let file = directory.appendingPathComponent(id.uuidString + "." + ext)
+        let preview = directory.appendingPathComponent(id.uuidString + ".thumbnail.png")
+        do {
+            try bytes.write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            guard let destination = CGImageDestinationCreateWithURL(preview as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            CGImageDestinationAddImage(destination, thumbnail, nil)
+            guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: preview.path)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: preview)
+            throw error
+        }
+        return ComposerDraftImage(local: .init(id: id, fileURL: file, thumbnailURL: preview,
+            sha256: Self.digest(bytes), byteLength: bytes.count))
+    }
+
+    func previewData(at url: URL) throws -> Data {
+        try assertOwned(url)
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size > 0, size <= ComposerImagePasteboard.maximumBytes else { throw CocoaError(.fileReadTooLarge) }
+        return try Data(contentsOf: url)
+    }
+
+    func outgoingImages(_ images: [ComposerDraftImage]) throws -> [ClientDraftImage] {
+        try images.compactMap { image in
+            guard let local = image.local else { return nil }
+            try assertOwned(local.fileURL)
+            let data = try Data(contentsOf: local.fileURL)
+            guard data.count == local.byteLength, Self.digest(data) == local.sha256 else { throw CocoaError(.fileReadCorruptFile) }
+            return ClientDraftImage(fileName: local.fileURL.lastPathComponent, data: data)
+        }
+    }
+
+    func remove(_ image: ComposerDraftImage) throws {
+        guard let local = image.local else { return }
+        // A delayed manifest save or another draft can still own this file.
+        // Deletion is deferred until all durable draft references are gone.
+        if try isReferenced(image.id) { pendingRemovals[image.id] = image; return }
+        pendingRemovals.removeValue(forKey: image.id)
+        for url in [local.fileURL, local.thumbnailURL] {
+            try assertOwned(url)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    func save(_ draft: PersistedComposerDraft, sessionID: String) throws {
+        try prepareDirectory()
+        let url = manifest(sessionID)
+        try JSONEncoder().encode(draft).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        for image in Array(pendingRemovals.values) { try? remove(image) }
+    }
+    private func isReferenced(_ id: String) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return false }
+        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            where file.pathExtension == "draft" {
+            let draft = try JSONDecoder().decode(PersistedComposerDraft.self, from: Data(contentsOf: file))
+            if draft.images.contains(where: { $0.id == id }) { return true }
+        }
+        return false
+    }
+    func load(sessionID: String) throws -> PersistedComposerDraft? {
+        let url = manifest(sessionID)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let draft = try JSONDecoder().decode(PersistedComposerDraft.self, from: Data(contentsOf: url))
+        for image in draft.images { if let local = image.local { try assertOwned(local.fileURL); try assertOwned(local.thumbnailURL) } }
+        return draft
+    }
+    private func manifest(_ id: String) -> URL { directory.appendingPathComponent(Self.digest(Data(id.utf8)) + ".draft") }
+    private func assertOwned(_ url: URL) throws {
+        guard url.isFileURL, url.deletingLastPathComponent().resolvingSymlinksInPath() == directory.resolvingSymlinksInPath() else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+    }
+    private func prepareDirectory() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+    private static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+}

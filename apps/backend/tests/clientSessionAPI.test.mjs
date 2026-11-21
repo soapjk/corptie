@@ -4,10 +4,25 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { ClientSessionAPI, approvalRequestIsCurrent } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI, approvalRequestIsCurrent } from "./helpers/clientSessionTestAPI.mjs";
 import { ChatResourceService } from "../src/application/chatResourceService.mjs";
 
 const identity = { deviceId: "device:one" };
+
+test("a transient schema preparation failure does not poison subsequent receipt requests", async () => {
+  let preparations = 0, reads = 0;
+  const receipt = { status: "accepted", requestId: "request:retry" };
+  const api = new ClientSessionAPI({ store: {}, imageUploads: {}, messageStore: {
+    async initializeReliableMessageSchema() {
+      if (++preparations === 1) throw Object.assign(new Error("writer unavailable"), { code: "STORE_QUEUE_FULL" });
+    },
+    async readReliableMessageIntent() { reads++; return { receipt }; }
+  } });
+  await assert.rejects(api.receipt(identity, "request:retry"), { code: "STORE_QUEUE_FULL" });
+  assert.deepEqual(await api.receipt(identity, "request:retry"), receipt);
+  assert.equal(preparations, 2);
+  assert.equal(reads, 1);
+});
 
 test("scheduled messages remain user messages with explicit source and run state metadata", async () => {
   const f = await fixture();
@@ -641,7 +656,7 @@ test("commands dispatch once, replay durable receipt and reject changed payload"
     assert.equal((await restarted.command(identity, "session:test", "send", input)).status, "accepted");
     assert.equal(sends, 1);
     await assert.rejects(api.command(identity, "session:test", "send", { ...input, text: "changed" }), { code: "IDEMPOTENCY_CONFLICT" });
-    assert.throws(() => api.receipt({ ...identity, deviceId: "another" }, input.requestId), { code: "COMMAND_NOT_FOUND" });
+    await assert.rejects(() => api.receipt({ ...identity, deviceId: "another" }, input.requestId), { code: "COMMAND_NOT_FOUND" });
     let stops = 0;
     const stopping = new ClientSessionAPI({ store: f.store, ...callbacks, stop: async () => { stops++; } });
     const stop = { requestId: "stop_12345" };

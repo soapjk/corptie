@@ -15,6 +15,52 @@ function fakeClient(name, closed) {
   };
 }
 
+test("asynchronous Session guards fail closed before MCP connection and dispatch", async () => {
+  let connected = 0, called = 0;
+  const denied = () => Object.assign(new Error("disabled"), { code: "SESSION_CAPABILITY_DISABLED" });
+  const gateway = new SkillMcpGateway({
+    resolveServers: async () => ({ fixture: {} }),
+    assertSessionRequest: async () => { throw denied(); },
+    connectServer: async () => { connected++; return {
+      listTools: async () => ({ tools: [{ name: "run", inputSchema: { type: "object" } }] }),
+      callTool: async () => { called++; return {}; }, close: async () => {}
+    }; }
+  });
+  const input = { actorId: "agent:one", providerId: "test", tool: "run" };
+  try {
+    await assert.rejects(gateway.execute(input), { code: "SESSION_CAPABILITY_DISABLED" });
+    assert.equal(connected, 0);
+    gateway.assertSessionRequest = async () => {};
+    gateway.assertSessionEnabled = async () => { throw denied(); };
+    await assert.rejects(gateway.execute(input), { code: "SESSION_CAPABILITY_DISABLED" });
+    assert.equal(connected, 1);
+    assert.equal(called, 0);
+  } finally { await gateway.close(); }
+});
+
+test("an MCP host retired while async permission is pending cannot receive a call", async () => {
+  let servers = { fixture: {} }, called = 0, entered, release;
+  const guarded = new Promise(resolve => { entered = resolve; });
+  const allowed = new Promise(resolve => { release = resolve; });
+  const gateway = new SkillMcpGateway({ resolveServers: async () => servers,
+    assertSessionEnabled: async () => { entered(); await allowed; },
+    connectServer: async () => ({
+      listTools: async () => ({ tools: [{ name: "run", inputSchema: { type: "object" } }] }),
+      callTool: async () => { called++; return {}; }, close: async () => {}
+    })
+  });
+  const input = { actorId: "agent:one", providerId: "test", tool: "run" };
+  const pending = assert.rejects(gateway.execute(input), { code: "TOOL_CATALOG_STALE" });
+  try {
+    await guarded;
+    servers = {};
+    assert.deepEqual(await gateway.definitions(input), []);
+    release();
+    await pending;
+    assert.equal(called, 0);
+  } finally { release(); await gateway.close(); }
+});
+
 test("MCP exact discovery ignores wrong hints while domain loading stays exact", async () => {
   const gateway = new SkillMcpGateway({ resolveServers: async () => ({ first: {}, second: {} }),
     connectServer: async name => fakeClient(name, []) });

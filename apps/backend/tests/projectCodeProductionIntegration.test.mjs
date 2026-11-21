@@ -118,7 +118,7 @@ test("Project Tool Host production entry persists authoritative L0-L3 receipts t
     assert.equal(l3.searchReceipt.outcome, "success", l3.searchReceipt.errorCode);
     assert.equal(l3.searchReceipt.runIsolationReceiptRef.schemaVersion, 6);
     assert.equal(l3.searchReceipt.cleanupReceiptRef.schemaVersion, 4);
-    assert.equal(runIsolationService.store.latestCleanupReceipt(l3.searchReceipt.runId).outcome, "cleaned");
+    assert.equal((await runIsolationService.store.latestCleanupReceipt(l3.searchReceipt.runId)).outcome, "cleaned");
     assert.equal(JSON.stringify(receipts.get(l3.searchReceipt.receiptId).receipt).includes("ProductionNeedleCoordinator"), false);
 
     const cancellationSnapshot = await builder.build(fixture);

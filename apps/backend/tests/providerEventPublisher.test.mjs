@@ -47,6 +47,12 @@ test("a malformed outbox row remains unpublished without blocking subsequent row
   assert.deepEqual(f.calls, [["state"], ["published", "state"]]);
 });
 
+test("provider startup never acknowledges product events or unowned topics", () => {
+  const f = fixture();
+  f.publisher.publishProviderEventOutbox([f.row("product-events"), f.row("future-topic"), f.row("state")]);
+  assert.deepEqual(f.calls, [["state"], ["published", "state"]]);
+});
+
 test("usage wake publishes persisted context and notifies durable session listeners", () => {
   const f = fixture();
   const received = [];

@@ -48,7 +48,9 @@ final class UnifiedCreationDraft: ObservableObject {
     @Published var error: String? = nil
     @Published var editingWork = false
     @Published var choosingImages = false
+    @Published var importingLocalImages = false
     @Published var imageURLs: [URL] = []
+    @Published var localDraftImages: [ComposerDraftImage] = []
     @Published var importedImages: [ChatImageReference] = []
     @Published var createdSession: TaskSession? = nil
     @Published var submissionStarted = false
@@ -197,7 +199,9 @@ struct UnifiedConversationCreateView: View {
         .onChange(of: client.works) { _, _ in reconcile() }
         .onChange(of: catalog.agentProviders) { _, _ in reconcile() }
         .fileImporter(isPresented: $choosingImages, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { imageURLs.append(contentsOf: urls) }
+            if case .success(let urls) = result {
+                addLocalImages(.init(items: urls.prefix(9).map { [.file($0)] }))
+            }
         }
     }
 
@@ -215,18 +219,20 @@ struct UnifiedConversationCreateView: View {
                             placeholder: L10n("你想做什么？"),
                             font: WorkbenchTypography.nativeFont(for: .composerInput),
                             onSendableTextChange: { hasSendableText = $0 },
+                            onPasteImages: { board in
+                                guard !submissionStarted, let snapshot = ComposerImagePasteboard.capture(board) else { return false }
+                                addLocalImages(snapshot)
+                                return true
+                            },
                             onSubmit: { _ in submit() })
                             .frame(height: 112)
                             .accessibilityLabel(L10n("你想做什么？"))
-                        if !imageURLs.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(Array(imageURLs.enumerated()), id: \.offset) { index, url in
-                                        Button { imageURLs.remove(at: index) } label: {
-                                            Label(url.lastPathComponent, systemImage: "xmark.circle")
-                                        }.buttonStyle(.plain)
-                                    }
-                                }
+                        if !draftState.localDraftImages.isEmpty {
+                            ComposerAttachmentsSurface(images: draftState.localDraftImages) { image in
+                                draftState.localDraftImages.removeAll { $0.id == image.id }
+                                imageURLs.removeAll { $0 == image.local?.fileURL }
+                                draftState.editor.draft.images = draftState.localDraftImages
+                                Task { try? await ComposerDraftImageStore.shared.remove(image) }
                             }.disabled(submissionStarted)
                         }
                     }.padding(.horizontal, 10)
@@ -310,7 +316,7 @@ struct UnifiedConversationCreateView: View {
                 .fixedSize().disabled(submissionStarted)
                 .help(modelID.isEmpty ? (selectedProvider?.displayName ?? L10n("执行引擎")) : modelID)
                 .accessibilityIdentifier("creation-provider-model-menu")
-            ComposerSendControl(disabled: busy || validation != nil || (!hasSendableText && imageURLs.isEmpty),
+            ComposerSendControl(disabled: busy || draftState.importingLocalImages || validation != nil || (!hasSendableText && imageURLs.isEmpty),
                                 busy: busy, action: submit)
                 .keyboardShortcut(.return, modifiers: .command)
         }
@@ -391,13 +397,32 @@ struct UnifiedConversationCreateView: View {
         }
     }
 
+    private func addLocalImages(_ snapshot: ComposerImagePasteboard.Snapshot) {
+        guard !submissionStarted, !draftState.importingLocalImages else { return }
+        draftState.importingLocalImages = true
+        Task {
+            defer { draftState.importingLocalImages = false }
+            let batch = await ComposerImagePreparation.shared.prepare(snapshot, capacity: max(0, 8 - imageURLs.count))
+            defer { batch.cleanup() }
+            for prepared in batch.images {
+                do {
+                    let image = try await ComposerDraftImageStore.shared.importImage(at: prepared.url)
+                    draftState.localDraftImages.append(image)
+                    imageURLs.append(image.local!.fileURL)
+                    draftState.editor.draft.images = draftState.localDraftImages
+                } catch { draftState.error = error.localizedDescription }
+            }
+            if batch.failed > 0 { draftState.error = ComposerImagePasteboard.PasteError.partial(batch.failed).message }
+        }
+    }
+
     private func submit() {
         let service = UnifiedCreationService(backend: backend)
         if let submission = draftState.submission {
             draftState.start(submission, service: service)
             return
         }
-        guard !busy, validation == nil, let roleID,
+        guard !busy, !draftState.importingLocalImages, validation == nil, let roleID,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !imageURLs.isEmpty else { return }
         let source = workID.flatMap { work in
             CorptieTaskSessionSourcePolicy.resolve(workId: work, preferred: backend.selectedSession, sessions: backend.sessions)

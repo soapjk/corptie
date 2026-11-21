@@ -8,7 +8,10 @@ export class WorkspaceRoutePreparationCache {
 
   async resolve(input = {}) {
     const logical = input.logicalSession;
-    const key = workspaceRoutePreparationKey(input.store, logical, input.providerThreadId);
+    const key = workspaceRoutePreparationKey(logical, input.providerThreadId, input.worktree);
+    // A newer route also supersedes old in-flight validation. Its completion
+    // must not evict a newer result or return an already invalidated route.
+    this.#pruneLogicalSession(logical.logicalSessionId, key);
     const cached = this.entries.get(key);
     const now = this.now();
     if (cached && cached.expiresAt > now) {
@@ -18,57 +21,61 @@ export class WorkspaceRoutePreparationCache {
 
     const pending = this.inFlight.get(key);
     if (pending) {
-      return { route: await pending, cacheHit: true, coalesced: true };
+      return { route: await pending.promise, cacheHit: true, coalesced: true };
     }
 
     if (typeof input.resolve !== "function") {
       throw new TypeError("Workspace route preparation requires a resolver.");
     }
-    const promise = Promise.resolve().then(input.resolve);
-    this.inFlight.set(key, promise);
-    try {
-      const route = await promise;
+    const entry = {};
+    entry.promise = Promise.resolve().then(input.resolve).then(route => {
+      if (this.inFlight.get(key) !== entry) throw staleRoute();
       this.entries.set(key, { route, expiresAt: this.now() + this.ttlMs });
-      this.#pruneLogicalSession(logical?.logicalSessionId, key);
-      return { route, cacheHit: false };
-    } finally {
-      if (this.inFlight.get(key) === promise) this.inFlight.delete(key);
-    }
+      return route;
+    }).finally(() => {
+      if (this.inFlight.get(key) === entry) this.inFlight.delete(key);
+    });
+    this.inFlight.set(key, entry);
+    return { route: await entry.promise, cacheHit: false };
   }
 
   invalidate(logicalSessionId = null) {
     if (!logicalSessionId) {
       this.entries.clear();
+      this.inFlight.clear();
       return;
     }
-    const prefix = `${logicalSessionId}\u0000`;
-    for (const key of this.entries.keys()) {
-      if (key.startsWith(prefix)) this.entries.delete(key);
-    }
+    this.#pruneLogicalSession(logicalSessionId, null);
   }
 
   #pruneLogicalSession(logicalSessionId, retainedKey) {
     if (!logicalSessionId) return;
     const prefix = `${logicalSessionId}\u0000`;
-    for (const key of this.entries.keys()) {
-      if (key !== retainedKey && key.startsWith(prefix)) this.entries.delete(key);
+    for (const collection of [this.entries, this.inFlight]) {
+      for (const key of collection.keys()) {
+        if (key !== retainedKey && key.startsWith(prefix)) collection.delete(key);
+      }
     }
   }
 }
 
-export function workspaceRoutePreparationKey(store, logical, providerThreadId) {
-  if (!logical?.logicalSessionId) {
-    throw new TypeError("Workspace route preparation requires a logical Session.");
+// Database-free: callers await a coherent route/worktree snapshot first.
+export function workspaceRoutePreparationKey(logical, providerThreadId, worktree) {
+  if (!logical?.logicalSessionId || typeof logical.then === "function") {
+    throw new TypeError("Workspace route preparation requires a resolved logical Session.");
   }
-  const worktree = logical.activeWorkspaceId && store?.getGitWorktree
-    ? store.getGitWorktree(logical.activeWorkspaceId)
-    : null;
+  if (worktree === undefined || typeof worktree?.then === "function") {
+    throw new TypeError("Workspace route preparation requires a resolved worktree snapshot (or null).");
+  }
   return `${logical.logicalSessionId}\u0000${JSON.stringify({
     providerThreadId: providerThreadId ?? null,
     activeThreadId: logical.activeThreadId ?? null,
     routingVersion: logical.routingVersion ?? null,
     repositoryId: logical.repositoryId ?? null,
     activeWorkspaceId: logical.activeWorkspaceId ?? null,
+    bindingId: logical.activeBinding?.bindingId ?? null,
+    providerId: logical.activeBinding?.providerId ?? null,
+    bindingState: logical.activeBinding?.state ?? null,
     boundCwd: logical.activeBinding?.boundCwd ?? null,
     worktree: worktree ? {
       worktreeId: worktree.worktreeId ?? null,
@@ -78,6 +85,12 @@ export function workspaceRoutePreparationKey(store, logical, providerThreadId) {
       inventoryVersion: worktree.inventoryVersion ?? null
     } : null
   })}`;
+}
+
+function staleRoute() {
+  return Object.assign(new Error("The workspace route changed while it was being prepared."), {
+    code: "STALE_WORKSPACE_ROUTE", statusCode: 409
+  });
 }
 
 function positiveNumber(value, fallback) {

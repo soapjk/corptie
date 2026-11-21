@@ -23,6 +23,7 @@ test("resume reads the current monitor and restarts services in the original ord
   const calls = [];
   let monitor = null;
   const lifecycle = createPersistentRuntimeLifecycle({
+    domainStore: { initialize: async () => calls.push("database") },
     activateStoredBackendLogging: () => calls.push("logging"),
     runtimeActivity: {
       startTimelinePublisher: () => calls.push("timeline"),
@@ -37,6 +38,6 @@ test("resume reads the current monitor and restarts services in the original ord
   monitor = { start: () => calls.push("monitor") };
   await lifecycle.resumePersistentRuntime();
   assert.deepEqual(calls, [
-    "logging", "timeline", "scheduled", "monitor", "provider", "queue", "gateway", "maintenance"
+    "database", "logging", "timeline", "scheduled", "monitor", "provider", "queue", "gateway", "maintenance"
   ]);
 });

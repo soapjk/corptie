@@ -138,7 +138,7 @@ test("production HTTP composition runs bounded S1 and Search S6 through authorit
     sourceToolHostReceipt,
     "Benchmark Tool Host mapping is a read-only projection"
   );
-  assert.ok(runService.store.listRuns().length >= 8);
+  assert.ok((await runService.store.listRuns()).length >= 8);
 
   const reportResponse = await fetch(`${origin}/benchmark/reports/${encodeURIComponent(result.suiteReport.reportId)}`, { headers });
   assert.equal(reportResponse.status, 200);

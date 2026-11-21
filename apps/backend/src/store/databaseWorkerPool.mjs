@@ -20,6 +20,10 @@ export class DatabaseWorkerPool {
     for (let index = 0; index < this.size; index += 1) this.#spawn(index);
   }
 
+  readChildArtifacts(input) { return this.#singleFlight("childArtifactSelection", input); }
+
+  readSessionMessageReceipt(input) { return this.#singleFlight("sessionMessageReceipt", input); }
+
   searchArtifactDocuments(input) { return this.#enqueue("searchArtifactDocuments", input); }
 
   drainArtifactIndex() { return this.#enqueue("drainArtifactIndex", {}); }

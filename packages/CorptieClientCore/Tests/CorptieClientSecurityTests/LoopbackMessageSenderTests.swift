@@ -31,6 +31,34 @@ private actor LostAcknowledgementServer {
     }
 }
 final class LoopbackMessageSenderTests: XCTestCase {
+    @MainActor
+    func testDefaultURLSessionTransportRefusalAfterActorCallbackRetainsDurableMessage() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+        // Exercise the production URLSession closure and its throwing async
+        // frame, with no keychain or shared application state in the fixture.
+        let sender = LoopbackMessageSender(outbox: outbox)
+        let base = URL(string: "http://127.0.0.1:1")!
+        let messageID = "message:" + UUID().uuidString
+        var request = URLRequest(url: base.appending(path: "sessions/session/messages"))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["messageId": messageID, "text": "offline"])
+        @MainActor final class CallbackState { var persisted = false }
+        let callback = CallbackState()
+        do {
+            _ = try await sender.send(request, baseURL: base, sessionID: "session", messageID: messageID,
+                onPersisted: { await MainActor.run { callback.persisted = true } })
+            XCTFail("An unavailable loopback service cannot confirm delivery")
+        } catch LoopbackSubmissionError.awaitingConfirmation {}
+        await sender.stopRecovery()
+        XCTAssertTrue(callback.persisted)
+        let records = try await outbox.all()
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records.first?.state, .waiting)
+        XCTAssertEqual(records.first?.id, String(messageID.dropFirst("message:".count)))
+    }
+
     func testCommittedMessageWithLostReplyIsReconciledWithoutSecondPost() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

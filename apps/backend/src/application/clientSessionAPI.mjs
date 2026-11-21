@@ -169,7 +169,7 @@ function publicClientMessage(item) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, store, readWindow, send, stop, actions, resolveSession = id => id, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, workDiscussion = null, markRead = null, readiness = null, usage = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToCollaborationConfirmation = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
+  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, workDiscussion = null, markRead = null, readiness = null, usage = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToCollaborationConfirmation = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
     this.providerSettings = providerSettings;
     this.preparations = preparations;
     this.chatCreation = chatCreation;
@@ -177,8 +177,11 @@ export class ClientSessionAPI {
     this.cancelQueuedMessageHandler = cancelQueuedMessage;
     this.admitReliableMessage = admitReliableMessage;
     this.reliableMessagesInFlight = new Map();
-    ensureReliableMessageSchema(store);
-    this.imageUploads = new ClientImageUploads(store);
+    if (!messageStore) throw new TypeError("ClientSessionAPI requires an asynchronous message Store.");
+    this.messageStore = messageStore;
+    this._schemaReady = null;
+    this.schemaReady.catch(() => {});
+    this.imageUploads = imageUploads ?? new ClientImageUploads(messageStore);
     this.quickMessageReader = quickMessages;
     this.userMessageNavigationReader = userMessageNavigation;
     this.searchPage = searchPage;
@@ -198,21 +201,21 @@ export class ClientSessionAPI {
     this.respondToCollaborationConfirmation = respondToCollaborationConfirmation;
     this.respondToSessionChannelRequest = respondToSessionChannelRequest;
     this.onReceiptChanged = onReceiptChanged;
-    store.db.run(`CREATE TABLE IF NOT EXISTS client_command_receipts (
-      device_id TEXT NOT NULL, request_id TEXT NOT NULL, session_id TEXT NOT NULL,
-      kind TEXT NOT NULL, payload_hash TEXT NOT NULL, status TEXT NOT NULL,
-      error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-      PRIMARY KEY(device_id, request_id))`);
-    if (!store.selectAll("PRAGMA table_info(client_command_receipts)").some(column => column.name === "result_json")) {
-      store.db.run("ALTER TABLE client_command_receipts ADD COLUMN result_json TEXT");
-    }
-    if (!store.selectAll("PRAGMA table_info(client_command_receipts)").some(column => column.name === "detail_request_hash")) {
-      store.db.run("ALTER TABLE client_command_receipts ADD COLUMN detail_request_hash TEXT");
-    }
     this.inFlight = new Set();
     this.approvalsInFlight = new Set();
     this.userInputInFlight = new Set();
     this.collaborationConfirmationsInFlight = new Set();
+  }
+
+  get schemaReady() {
+    if (!this._schemaReady) {
+      const pending = ensureReliableMessageSchema(this.messageStore);
+      this._schemaReady = pending;
+      // A later request may retry this idempotent schema preparation. Never
+      // replay the failed request's business command or Provider effect.
+      pending.catch(() => { if (this._schemaReady === pending) this._schemaReady = null; });
+    }
+    return this._schemaReady;
   }
 
   session(id) {
@@ -243,11 +246,13 @@ export class ClientSessionAPI {
     return this.deleteUserMessage(sessionId, messageId);
   }
 
-  createTask(identity, sourceSessionId, input, revalidateIdentity = null) {
+  async createTask(identity, sourceSessionId, input, revalidateIdentity = null) {
+    await this.schemaReady;
     return createClientTask(this, identity, sourceSessionId, input, revalidateIdentity);
   }
   discussionOptions(identity, workId) { return clientDiscussionOptions(this, identity, workId); }
-  openDiscussion(identity, workId, input, revalidateIdentity = null) {
+  async openDiscussion(identity, workId, input, revalidateIdentity = null) {
+    await this.schemaReady;
     return openClientDiscussion(this, identity, workId, input, revalidateIdentity);
   }
   taskManagement(identity, taskId) { return clientTaskManagement(this, identity, taskId); }
@@ -261,17 +266,21 @@ export class ClientSessionAPI {
   workManagement(identity, workId) { return clientWorkManagement(this, identity, workId); }
   workLocalState(identity, workId) { return clientWorkLocalState(this, identity, workId); }
   chatCreationOptions() { return clientChatCreationOptions(this); }
-  createChat(identity, input, revalidateIdentity = null) {
+  async createChat(identity, input, revalidateIdentity = null) {
+    await this.schemaReady;
     return createClientChat(this, identity, input, revalidateIdentity);
   }
   workCreationOptions() { return clientWorkCreationOptions(this); }
-  createWork(identity, input, revalidateIdentity = null) {
+  async createWork(identity, input, revalidateIdentity = null) {
+    await this.schemaReady;
     return createClientWork(this, identity, input, revalidateIdentity);
   }
-  taskCommand(identity, taskId, command, input, revalidateIdentity = null) {
+  async taskCommand(identity, taskId, command, input, revalidateIdentity = null) {
+    await this.schemaReady;
     return clientTaskCommand(this, identity, taskId, command, input, revalidateIdentity);
   }
-  workCommand(identity, workId, command, input, revalidateIdentity = null) {
+  async workCommand(identity, workId, command, input, revalidateIdentity = null) {
+    await this.schemaReady;
     return clientWorkCommand(this, identity, workId, command, input, revalidateIdentity);
   }
   taskCreationOptions(identity, sourceSessionId, query) {
@@ -726,9 +735,10 @@ export class ClientSessionAPI {
       switchReasoning: actions.switchReasoning ?? { available: false } };
   }
 
-  receipt(identity, requestId) {
+  async receipt(identity, requestId) {
+    await this.schemaReady;
     const principalKey = clientCommandPrincipalKey(identity);
-    const reliable = identity.kind === "local_user" ? null : reliableReceipt(this.store, identity, requestId);
+    const reliable = identity.kind === "local_user" ? null : await reliableReceipt(this.messageStore, identity, requestId);
     if (reliable) return reliable;
     const row = this.store.selectOne("SELECT * FROM client_command_receipts WHERE device_id = ? AND request_id = ?", [principalKey, requestId]);
     if (!row) throw deviceError("COMMAND_NOT_FOUND", 404);
@@ -761,6 +771,7 @@ export class ClientSessionAPI {
   }
 
   async conversationCommand(identity, id, input, revalidateIdentity = null) {
+    await this.schemaReady;
     if (!input || typeof input !== "object" || Array.isArray(input)
         || Object.keys(input).some(key => !["requestId", "name", "arguments", "confirmed"].includes(key))
         || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")
@@ -815,11 +826,13 @@ export class ClientSessionAPI {
     return this.receipt(identity, input.requestId);
   }
 
-  reliableMessage(identity, sessionId, input, authenticate) {
+  async reliableMessage(identity, sessionId, input, authenticate) {
+    await this.schemaReady;
     return acceptReliableMessage(this, identity, sessionId, input, authenticate);
   }
 
   async command(identity, sessionId, kind, input) {
+    await this.schemaReady;
     if (!input || typeof input !== "object" || Array.isArray(input)
         || Object.keys(input).some(k => !["requestId", ...(kind === "send" ? ["text", "images", "mentions", "schedule"] : [])].includes(k))
         || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")) throw deviceError("INVALID_COMMAND", 400);
@@ -898,6 +911,6 @@ export class ClientSessionAPI {
   update(deviceId, requestId, status, errorCode, result = null) {
     this.store.db.run("UPDATE client_command_receipts SET status = ?, error_code = ?, updated_at = ?, result_json = ? WHERE device_id = ? AND request_id = ?",
       [status, errorCode, new Date().toISOString(), result ? JSON.stringify(result) : null, deviceId, requestId]);
-    try { this.onReceiptChanged?.(deviceId, this.receipt({ deviceId }, requestId)); } catch {}
+    if (this.onReceiptChanged) void this.receipt({ deviceId }, requestId).then(receipt => this.onReceiptChanged?.(deviceId, receipt)).catch(() => {});
   }
 }

@@ -1,3 +1,4 @@
+import { ChildArtifactReadPool } from "./childArtifactReadPool.mjs";
 import { DatabaseWorkerPool } from "./databaseWorkerPool.mjs";
 import { AgentClaimPool } from "./agentClaimPool.mjs";
 import { SessionWritePool } from "./sessionWritePool.mjs";
@@ -191,6 +192,7 @@ export class CorptieStore {
 
   reconcileInterruptedSessionExecutionAtStartup(timestamp = new Date().toISOString(), retainedQueuedIds = []) {
     return reconcileInterruptedSessionExecutionAtStartup({
+      selectAll: (...args) => this.selectAll(...args),
       selectOne: (...args) => this.selectOne(...args),
       runInTransaction: (...args) => this.runInTransaction(...args),
       db: this.db,
@@ -558,6 +560,7 @@ export class CorptieStore {
   notifyTimelineDirty(sessionId, options) { return this.transactions.notifyTimelineDirty(sessionId, options); }
   afterCommit(callback) { return this.transactions.afterCommit(callback); }
   runInTransaction(operation) { return this.transactions.runInTransaction(operation); }
+  setWritesBlocked(blocked) { this.db.setWriteBlocked(blocked); }
   flushCommittedDirtyNotifications() { return this.transactions.flushCommittedDirtyNotifications(); }
 
   async claimAgentTaskAsync(item) {
@@ -652,8 +655,17 @@ export class CorptieStore {
     return this.backgroundReadPool ??= new BackgroundReadPool({ dbPath: this.dbPath });
   }
 
+  getChildArtifactReadPool() {
+    if (!this.db || this.closing) throw new Error("Store is closed.");
+    return this.childArtifactReadPool ??= new ChildArtifactReadPool({
+      dbPath: this.dbPath, configPath: this.configPath, dataRoot: this.dataRoot
+    });
+  }
+
   async close(options = {}) {
     this.closing = true;
+    await this.childArtifactReadPool?.close();
+    this.childArtifactReadPool = null;
     await this.closeArtifactIndex();
     await this.closeClaimWriter();
     const writer = this.sessionWritePool;

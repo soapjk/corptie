@@ -1,0 +1,125 @@
+import { productEventDomainOperations } from "./productEventDomainContract.mjs";
+import { clientImageUploadDomainOperations } from "./clientImageUploadDomainContract.mjs";
+import { messageDomainOperations } from "./messageDomainContract.mjs";
+import { sessionAbilityDomainOperations } from "./sessionAbilityDomainContract.mjs";
+import { providerSessionLifecycleDomainOperations } from "./providerSessionLifecycleDomainContract.mjs";
+import { storeRepositoryDelegateMap } from "./storeRepositoryDelegates.mjs";
+
+// This catalog is deliberately explicit. A newly added Store method is NOT
+// automatically callable across the boundary, even if its name starts with get.
+// A method must execute synchronously, inside one database Worker transaction,
+// and accept/return data only. Authorization is owned by the calling Session;
+// commands must also revalidate mutable database preconditions in that transaction.
+const reads = [
+  "getCoordinationRequestForUserOperation", "getSessionReferenceData", "getSession", "getTask", "getWork", "getAgent", "getWorkspace",
+  "listSessions", "listSessionsByTask", "listSessionsByWork", "listSessionsByAgent",
+  "getWorkChatSession", "listSessionPage", "listSessionTitleIdentities",
+  "listTasks", "listTasksByWork", "listTaskPage", "listWorks", "listWorkspaces",
+  "getItems", "getSessionItem", "getDetail", "getItemsForTurn", "getFileChangeItemsForTurn",
+  "getLatestTimelineItemWindow", "getTimelineItemWindow", "getSessionTimelineHistoryPage",
+  "sessionTimelineRevision", "sessionTimelineChangesAfter", "listSessionTimelineRevisions",
+  "getLogicalSession", "getLogicalSessionByLegacySessionId", "getProviderThreadBinding",
+  "getMessageDelivery", "getMessageDeliveryForMessage", "getMessageDeliveryForProviderTurn",
+  "getAgentTask", "getRunningAgentTaskForSession", "getSessionRuntimeBlocker",
+  "getGitRepository", "getGitRepositoryForWorkspace", "getGitWorktree", "listGitWorktrees",
+  "getTaskDeliveryBinding", "getTaskWorkspaceContext", "getArtifact", "getArtifactVersion",
+  "getRuntimeState", "getSessionContextReference", "listSessionContextReferences"
+];
+const writes = [
+  "createSession", "upsertSession", "closeSession", "archiveSession", "pinSession",
+  "reorderSessions", "renameSession", "setActiveChoicePrompt", "clearActiveChoicePrompt",
+  "createTask", "setTaskArchived", "createWork", "updateWork", "createWorkspace",
+  "bindSessionToTask", "bindSessionToWork", "setSessionKind", "createUserMessageDelivery",
+  "upsertTimelineItemProjection", "markSessionMessagesRead", "updateMessageDelivery",
+  "setRuntimeState", "createSessionContextReference", "updateSessionContextReference",
+  "deleteSessionContextReference"
+];
+
+export const storeDomainOperations = Object.freeze(Object.fromEntries([
+  ...reads.map(method => [method, Object.freeze({ method, kind: "read" })]),
+  ...writes.map(method => [method, Object.freeze({ method, kind: "write" })]),
+  ...Object.entries(productEventDomainOperations),
+  ...Object.entries(clientImageUploadDomainOperations),
+  ...Object.entries(messageDomainOperations),
+  ...Object.entries(sessionAbilityDomainOperations),
+  ...Object.entries(providerSessionLifecycleDomainOperations)
+]));
+
+export const storeDomainOperationInventory = Object.freeze({
+  reads: Object.freeze(Object.values(storeDomainOperations).filter(operation => operation.kind === "read").map(operation => operation.method)),
+  writes: Object.freeze(Object.values(storeDomainOperations).filter(operation => operation.kind === "write").map(operation => operation.method)),
+  deferredOperationReasons: Object.freeze({
+    // This method intentionally persists a rejection audit before throwing.
+    // A generic outer transaction would erase that audit on rollback; a named
+    // command must commit a structured refusal receipt before exposing it.
+    updateTask: "Preserve rejected task-completion audit through an explicit refusal command."
+  }),
+  // Explicit core-method backlog, separate from repository delegates. Lifecycle,
+  // configuration and subscription methods are local facade responsibilities;
+  // migrations/index maintenance require their own bounded Worker commands.
+  deferredCoreDomainMethods: Object.freeze([
+    "assertAssignableAgent", "assertSessionAssociation", "claimDispatchingMessageDeliveryForProviderTurn",
+    "clearSessionRuntimeReleaseReceipt", "deleteSession", "finalizeConflictResolutionLaunch",
+    "getLatestProjectCodeSnapshot", "getProjectCodeReceipt", "getProjectCodeReceiptById",
+    "listArchivedSessionsPendingRuntimeRelease", "listEmptyActiveProviderBindings",
+    "listUnusableReplacedTaskSessionIds", "markSessionRuntimeReleased", "oldestStateChangeRevision",
+    "putProjectCodeReceipt", "readContextConversationPage", "readContextMessageChunk",
+    "sessionAssociationIssues", "stateChangesAfter", "stateConsistencyIssues", "stateRevision",
+    "touchSessionProjectionDependency"
+  ]),
+  forbiddenEntries: Object.freeze(["db", "database", "selectAll", "selectOne", "iterate",
+    "runInTransaction", "afterCommit", "run", "all", "get", "exec", "prepare"]),
+  // These are NOT a fallback. Each requires an explicit contract review and
+  // any closure-based work must become a named database command before enabling.
+  deferredRepositoryMethods: Object.freeze([...new Set(Object.values(storeRepositoryDelegateMap).flat())]
+    .filter(method => !Object.hasOwn(storeDomainOperations, method)).sort())
+});
+
+export function requireStoreDomainOperation(method, expectedKind) {
+  const operation = Object.hasOwn(storeDomainOperations, method) ? storeDomainOperations[method] : null;
+  if (!operation || (expectedKind && operation.kind !== expectedKind)) {
+    throw storeDomainError("STORE_OPERATION_UNSUPPORTED", "This operation is not declared in the asynchronous Store contract.", 400);
+  }
+  return operation;
+}
+
+export function storeDomainError(code, message, statusCode = 503, details = {}) {
+  return Object.assign(new Error(message), { code, statusCode, ...details });
+}
+
+// Reject closures, class instances, accessors, shared memory and prototype tricks
+// before postMessage. RPC is a data protocol, never executable-code transport.
+export function validateStoreDomainArguments(args, maximumBytes = 1024 * 1024) {
+  if (!Array.isArray(args)) throw storeDomainError("STORE_ARGUMENTS_INVALID", "Store arguments must be an array.", 400);
+  let nodes = 0;
+  let bytes = 0;
+  const ancestors = new Set();
+  function visit(value, depth) {
+    if (++nodes > 50_000 || depth > 48) throw storeDomainError("STORE_ARGUMENTS_TOO_LARGE", "Store arguments exceed the structural limit.", 413);
+    if (value == null || typeof value === "boolean") { bytes += 5; return; }
+    if (typeof value === "number" && Number.isFinite(value)) { bytes += 24; return; }
+    if (typeof value === "string") {
+      bytes += Buffer.byteLength(value, "utf8");
+      if (bytes > maximumBytes) throw storeDomainError("STORE_ARGUMENTS_TOO_LARGE", "Store arguments exceed the byte limit.", 413);
+      return;
+    }
+    if (typeof value !== "object" || ancestors.has(value)) throw storeDomainError("STORE_ARGUMENTS_INVALID", "Store arguments must contain acyclic data only.", 400);
+    const prototype = Object.getPrototypeOf(value);
+    if (!(Array.isArray(value) || prototype === Object.prototype || prototype === null)) {
+      throw storeDomainError("STORE_ARGUMENTS_INVALID", "Store arguments cannot contain executable or shared objects.", 400);
+    }
+    ancestors.add(value);
+    for (const key of Reflect.ownKeys(value)) {
+      if (Array.isArray(value) && key === "length") continue;
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (typeof key !== "string" || ["__proto__", "constructor", "prototype"].includes(key) || !Object.hasOwn(descriptor, "value")) {
+        throw storeDomainError("STORE_ARGUMENTS_INVALID", "Store arguments cannot contain accessors or reserved keys.", 400);
+      }
+      bytes += Buffer.byteLength(key, "utf8");
+      visit(descriptor.value, depth + 1);
+    }
+    ancestors.delete(value);
+  }
+  visit(args, 0);
+  if (bytes > maximumBytes) throw storeDomainError("STORE_ARGUMENTS_TOO_LARGE", "Store arguments exceed the byte limit.", 413);
+}

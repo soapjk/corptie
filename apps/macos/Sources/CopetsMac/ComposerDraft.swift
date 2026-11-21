@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import CorptieConversation
+import CorptieClientCore
 import Observation
 
 typealias ComposerMentionQuery = CorptieConversation.ComposerMentionQuery
@@ -24,6 +25,20 @@ final class ComposerDraftRepository {
         if pendingFocusSessionID == sessionID { pendingFocusSessionID = nil }
     }
     private var draftsBySessionId: [String: ComposerDraftBuffer] = [:]
+    private let imageStore: ComposerDraftImageStore
+    private var persistence: [String: Task<Void, Never>] = [:]
+
+    init(imageStore: ComposerDraftImageStore = .shared) { self.imageStore = imageStore }
+
+    private func persist(_ draft: ComposerDraftBuffer, sessionID: String) {
+        let snapshot = PersistedComposerDraft(text: draft.text, images: draft.images)
+        let previous = persistence[sessionID]
+        persistence[sessionID] = Task {
+            await previous?.value
+            do { try await imageStore.save(snapshot, sessionID: sessionID) }
+            catch { ClientFailureDiagnostics.log(error, operation: "ComposerDraft.persist") }
+        }
+    }
 
     func requestFocus(for sessionId: String) {
         for draft in draftsBySessionId.values { draft.focusRequested = false }
@@ -38,7 +53,23 @@ final class ComposerDraftRepository {
             return draft
         }
         let draft = ComposerDraftBuffer()
+        draft.sessionId = sessionId
         draftsBySessionId[sessionId] = draft
+        draft.onChange = { [weak self, weak draft] in
+            guard let self, let draft else { return }
+            self.persist(draft, sessionID: sessionId)
+        }
+        let previousSave = persistence[sessionId]
+        Task {
+            await previousSave?.value
+            do {
+                let saved = try await imageStore.load(sessionID: sessionId)
+                guard draft.persistenceRevision == 0, let saved else { return }
+                draft.updateFromEditor(saved.text)
+                draft.images = saved.images
+                NotificationCenter.default.post(name: .composerDraftRestored, object: sessionId)
+            } catch { ClientFailureDiagnostics.log(error, operation: "ComposerDraft.restore") }
+        }
         return draft
     }
 
@@ -52,7 +83,10 @@ final class ComposerDraftBuffer {
     var focusRequested = false
     var focusEventNumber: Int?
     var sessionId: String?
-    var images: [ChatImageReference] = []
+    var images: [ComposerDraftImage] = [] { didSet { changed() } }
+    var onChange: (() -> Void)?
+    private(set) var persistenceRevision: UInt64 = 0
+    private func changed() { persistenceRevision &+= 1; onChange?() }
     var mentions: [ConversationMention] = []
     struct Submission: Equatable {
         let text: String
@@ -80,13 +114,14 @@ final class ComposerDraftBuffer {
         text = nextText
         if nextText.isEmpty { restoredWithdrawalIDs.removeAll() }
         revision &+= 1
+        changed()
         return true
     }
 
     @discardableResult
     func restoreWithdrawnMessage(id: String, message: WithdrawnUserMessage) -> Bool {
         if restoredWithdrawalIDs.contains(id) { return true }
-        let newImages = message.images.filter { image in !images.contains(where: { $0.managedPath == image.managedPath }) }
+        let newImages = message.images.filter { image in !images.contains(where: { $0.server?.managedPath == image.managedPath }) }.map { ComposerDraftImage(server: $0) }
         guard images.count + newImages.count <= 8 else { return false }
         restoredWithdrawalIDs.insert(id)
         let existing = text
@@ -110,6 +145,7 @@ final class ComposerDraftBuffer {
         text = ""
         restoredWithdrawalIDs.removeAll()
         revision &+= 1
+        changed()
         return true
     }
 
@@ -120,6 +156,7 @@ final class ComposerDraftBuffer {
         }
         text = submission.text
         revision &+= 1
+        changed()
         return true
     }
 }
@@ -282,3 +319,5 @@ final class ComposerEditorController {
 final class ComposerEditorPresentation {
     fileprivate(set) var resetRevision: UInt64 = 0
 }
+
+extension Notification.Name { static let composerDraftRestored = Notification.Name("Corptie.composerDraftRestored") }

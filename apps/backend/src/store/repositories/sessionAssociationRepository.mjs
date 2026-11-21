@@ -21,29 +21,28 @@ export class SessionAssociationRepository {
   get db() { return this.getDatabase(); }
 
   bindSessionToTask(sessionId, taskId, workId) {
-    const session = this.getSession(sessionId);
-    if (!session) {
-      const error = new Error(`Session not found: ${sessionId}`);
-      error.name = "SessionNotFoundError";
-      error.code = "SESSION_NOT_FOUND";
-      throw error;
-    }
-    const task = taskId ? this.getTask(taskId) : null;
-    if (taskId && !task) {
-      const error = new Error(`Task not found: ${taskId}`);
-      error.name = "TaskNotFoundError";
-      error.code = "TASK_NOT_FOUND";
-      throw error;
-    }
-    if (!taskId || !workId || task.work_id !== workId) {
-      const error = new Error(`Worker Session ${sessionId} must use the Work owned by Task ${taskId ?? "<missing>"}.`);
-      error.name = "SessionAssociationError";
-      error.code = "SESSION_TASK_WORK_MISMATCH";
-      throw error;
-    }
-    const timestamp = createdAtFromOrNow();
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+    return this.runInTransaction(() => {
+      const session = this.getSession(sessionId);
+      if (!session) {
+        const error = new Error(`Session not found: ${sessionId}`);
+        error.name = "SessionNotFoundError";
+        error.code = "SESSION_NOT_FOUND";
+        throw error;
+      }
+      const task = taskId ? this.getTask(taskId) : null;
+      if (taskId && !task) {
+        const error = new Error(`Task not found: ${taskId}`);
+        error.name = "TaskNotFoundError";
+        error.code = "TASK_NOT_FOUND";
+        throw error;
+      }
+      if (!taskId || !workId || task.work_id !== workId) {
+        const error = new Error(`Worker Session ${sessionId} must use the Work owned by Task ${taskId ?? "<missing>"}.`);
+        error.name = "SessionAssociationError";
+        error.code = "SESSION_TASK_WORK_MISMATCH";
+        throw error;
+      }
+      const timestamp = createdAtFromOrNow();
       this.db.run(
         `UPDATE sessions SET work_id = ?, task_id = ?, session_kind = 'worker', updated_at = ? WHERE id = ?`,
         [workId ?? null, taskId ?? null, timestamp, sessionId]
@@ -55,14 +54,10 @@ export class SessionAssociationRepository {
           [sessionId, timestamp, taskId]
         );
       }
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
-    this.scheduleSave();
-    this.notifyTimelineDirty(sessionId, { quickMessagesChanged: true, quickMessagesGlobalChanged: true });
-    return this.getSession(sessionId);
+      this.scheduleSave();
+      this.notifyTimelineDirty(sessionId, { quickMessagesChanged: true, quickMessagesGlobalChanged: true });
+      return this.getSession(sessionId);
+    });
   }
 
   assertSessionAssociation({ sessionId, sessionKind, workId, taskId }) {

@@ -14,15 +14,13 @@ function logical(overrides = {}) {
   };
 }
 
-function store(worktreeOverrides = {}) {
+function worktree(worktreeOverrides = {}) {
   return {
-    getGitWorktree: () => ({
       worktreeId: "worktree:one",
       availability: "available",
       canonicalPath: "/tmp/one",
       inventoryVersion: "inventory:one",
       ...worktreeOverrides
-    })
   };
 }
 
@@ -31,7 +29,7 @@ test("workspace route preparation cache reuses a valid versioned route", async (
   let calls = 0;
   const cache = new WorkspaceRoutePreparationCache({ ttlMs: 100, now: () => now });
   const input = {
-    store: store(),
+    worktree: worktree(),
     logicalSession: logical(),
     providerThreadId: "thread:one",
     resolve: async () => ({ cwd: "/tmp/one", call: ++calls })
@@ -54,15 +52,15 @@ test("workspace route preparation cache invalidates when route or inventory chan
   const cache = new WorkspaceRoutePreparationCache();
   const resolve = async () => ({ call: ++calls });
 
-  await cache.resolve({ store: store(), logicalSession: logical(), providerThreadId: "thread:one", resolve });
+  await cache.resolve({ worktree: worktree(), logicalSession: logical(), providerThreadId: "thread:one", resolve });
   const rerouted = await cache.resolve({
-    store: store(),
+    worktree: worktree(),
     logicalSession: logical({ routingVersion: 4 }),
     providerThreadId: "thread:one",
     resolve
   });
   const refreshedInventory = await cache.resolve({
-    store: store({ inventoryVersion: "inventory:two" }),
+    worktree: worktree({ inventoryVersion: "inventory:two" }),
     logicalSession: logical({ routingVersion: 4 }),
     providerThreadId: "thread:one",
     resolve
@@ -77,7 +75,7 @@ test("workspace route preparation cache ignores observation timestamps when iden
   let calls = 0;
   const cache = new WorkspaceRoutePreparationCache();
   const first = {
-    store: store({ observedAt: "2026-08-22T10:00:00.000Z" }),
+    worktree: worktree({ observedAt: "2026-08-22T10:00:00.000Z" }),
     logicalSession: logical(),
     providerThreadId: "thread:one",
     resolve: async () => ({ call: ++calls })
@@ -85,7 +83,7 @@ test("workspace route preparation cache ignores observation timestamps when iden
   await cache.resolve(first);
   const observedAgain = await cache.resolve({
     ...first,
-    store: store({ observedAt: "2026-08-22T10:00:05.000Z" })
+    worktree: worktree({ observedAt: "2026-08-22T10:00:05.000Z" })
   });
 
   assert.equal(observedAgain.cacheHit, true);
@@ -98,7 +96,7 @@ test("workspace route preparation cache coalesces concurrent validation", async 
   const gate = new Promise((resolve) => { release = resolve; });
   const cache = new WorkspaceRoutePreparationCache();
   const input = {
-    store: store(),
+    worktree: worktree(),
     logicalSession: logical(),
     providerThreadId: "thread:one",
     resolve: async () => {
@@ -115,4 +113,55 @@ test("workspace route preparation cache coalesces concurrent validation", async 
   assert.equal(calls, 1);
   assert.equal(coalesced.cacheHit, true);
   assert.equal(coalesced.coalesced, true);
+});
+
+for (const all of [false, true]) {
+  test(`invalidating ${all ? "all routes" : "one route"} rejects old in-flight results and preserves replacement`, async () => {
+    const cache = new WorkspaceRoutePreparationCache();
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const input = { logicalSession: logical(), providerThreadId: "thread:one", worktree: worktree(),
+      resolve: () => gate };
+    const old = assert.rejects(cache.resolve(input), { code: "STALE_WORKSPACE_ROUTE" });
+    const coalesced = assert.rejects(cache.resolve(input), { code: "STALE_WORKSPACE_ROUTE" });
+    cache.invalidate(all ? null : "logical:one");
+    const replacement = await cache.resolve({ ...input, resolve: async () => ({ cwd: "/tmp/replacement" }) });
+    release({ cwd: "/tmp/stale" });
+    await Promise.all([old, coalesced]);
+    assert.equal(replacement.cacheHit, false);
+    assert.equal((await cache.resolve(input)).route.cwd, "/tmp/replacement");
+    assert.equal(cache.inFlight.size, 0);
+  });
+}
+
+test("a newer inventory snapshot cannot be evicted by an older validation finishing late", async () => {
+  const cache = new WorkspaceRoutePreparationCache();
+  let release;
+  const old = assert.rejects(cache.resolve({ logicalSession: logical(), worktree: worktree(),
+    resolve: () => new Promise(resolve => { release = resolve; }) }), { code: "STALE_WORKSPACE_ROUTE" });
+  await Promise.resolve();
+  const next = { logicalSession: logical(), worktree: worktree({ inventoryVersion: "next" }),
+    resolve: async () => ({ version: "next" }) };
+  await cache.resolve(next);
+  release({ version: "old" });
+  await old;
+  assert.equal((await cache.resolve(next)).cacheHit, true);
+  assert.equal(cache.entries.size, 1);
+});
+
+test("cache rejects unresolved snapshots and never consults a Store", async () => {
+  const cache = new WorkspaceRoutePreparationCache();
+  const store = { getGitWorktree() { assert.fail("cache must not perform database reads"); } };
+  const input = { store, logicalSession: logical(), resolve: async () => ({}) };
+  await assert.rejects(cache.resolve(input), TypeError);
+  await assert.rejects(cache.resolve({ ...input, worktree: Promise.resolve(worktree()) }), TypeError);
+  await cache.resolve({ ...input, worktree: worktree() });
+});
+
+test("resolver failures clear in-flight state and allow later validation", async () => {
+  const cache = new WorkspaceRoutePreparationCache();
+  const input = { logicalSession: logical(), worktree: worktree(), resolve: async () => { throw new Error("inspection failed"); } };
+  await assert.rejects(cache.resolve(input), /inspection failed/);
+  assert.equal(cache.inFlight.size, 0);
+  assert.equal((await cache.resolve({ ...input, resolve: async () => ({}) })).cacheHit, false);
 });

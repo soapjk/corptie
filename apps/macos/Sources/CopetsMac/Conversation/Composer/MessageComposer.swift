@@ -119,7 +119,7 @@ struct SessionMessageComposerSurface: View {
     @State private var hasSendableText: Bool
     @State private var isShowingScheduleSheet = false
     @State private var scheduleSubmission: ComposerDraftBuffer.Submission?
-    @State private var attachedImages: [ChatImageReference] = []
+    @State private var attachedImages: [ComposerDraftImage] = []
     @State private var imageImportState = ComposerImageImportState()
     private var isImportingImages: Bool { imageImportState.busy }
     @State private var isShowingPhotoPicker = false
@@ -241,6 +241,12 @@ struct SessionMessageComposerSurface: View {
                 editorController.focusIfRequested()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .composerDraftRestored)) { notification in
+            guard notification.object as? String == sessionId, acceptsPresentationUpdates else { return }
+            attachedImages = editorController.draft.images
+            hasSendableText = editorController.draft.hasSendableText
+            editorController.synchronizeExternalDraft()
+        }
         .onChange(of: attachedImages) { _, images in
             if acceptsPresentationUpdates { editorController.draft.images = images }
         }
@@ -307,8 +313,7 @@ struct SessionMessageComposerSurface: View {
     private var editorRow: some View {
         VStack(alignment: .leading, spacing: 4) {
             if !attachedImages.isEmpty {
-                ComposerAttachmentsSurface(images: attachedImages, sessionId: sessionId,
-                    backendClient: backendClient, onRemove: removeAttachedImage)
+                ComposerAttachmentsSurface(images: attachedImages, onRemove: removeAttachedImage)
             }
             ComposerEditorSurface(sessionId: sessionId, editorController: editorController,
                 backendClient: backendClient, renderInputs: renderInputs,
@@ -365,8 +370,7 @@ struct SessionMessageComposerSurface: View {
     private var compactEditorRow: some View {
         VStack(spacing: 0) {
             if !attachedImages.isEmpty {
-                ComposerAttachmentsSurface(images: attachedImages, sessionId: sessionId,
-                    backendClient: backendClient, onRemove: removeAttachedImage)
+                ComposerAttachmentsSurface(images: attachedImages, onRemove: removeAttachedImage)
             }
             HStack(spacing: 2) {
                 ComposerEditorSurface(sessionId: sessionId, editorController: editorController,
@@ -432,6 +436,8 @@ struct SessionMessageComposerSurface: View {
                 Label(L10n("创建定时消息"), systemImage: ScheduledSessionAccessibilityID.composerSymbol)
             }
             .accessibilityIdentifier(ScheduledSessionAccessibilityID.composerEntry)
+            .disabled(!attachedImages.isEmpty)
+            .help(attachedImages.isEmpty ? L10n("创建定时消息") : L10n("定时消息目前仅支持文字，图片会保留在当前草稿中。"))
         } label: {
             ComposerActionGlyph(systemName: "plus", tint: ComposerPalette.secondaryText,
                                 weight: .semibold, showsSurface: false)
@@ -470,9 +476,26 @@ struct SessionMessageComposerSurface: View {
         let submittedImages = attachedImages
         let submittedMentions = selectedMentions.filter { submission.text.contains("@\($0.displayName)") }
         let didStartSending = backendClient.sendMessage(submission.text, to: session,
-            images: submittedImages,
+            draftImages: submittedImages,
             mentions: submittedMentions,
-            onSuccess: didSendMessage,
+            onPersisted: {
+                // Only release the visible draft after the encrypted outbox
+                // has durable ownership of all attachment bytes.
+                guard editorController.draft.images == submittedImages,
+                      editorController.clear(ifUnchangedSince: submission) else { return }
+                editorController.draft.images = []
+                editorController.draft.mentions = []
+                if acceptsPresentationUpdates {
+                    hasSendableText = false
+                    attachedImages = []
+                    selectedMentions = []
+                }
+            },
+            onSuccess: {
+                // The local timeline overlay retains previews until the
+                // authoritative message replaces it.
+                didSendMessage()
+            },
             onFailure: {
             guard renderInputs?.acceptsScopeResults ?? true,
                   editorController.draft.images.isEmpty, editorController.draft.mentions.isEmpty,
@@ -489,13 +512,7 @@ struct SessionMessageComposerSurface: View {
             return
         }
         onSubmissionStarted()
-        if editorController.clear(ifUnchangedSince: submission) {
-            hasSendableText = false
-        }
-        editorController.draft.images = []
-        editorController.draft.mentions = []
-        attachedImages = []
-        selectedMentions = []
+
     }
 
     private var isSendDisabled: Bool {
@@ -606,7 +623,7 @@ struct SessionMessageComposerSurface: View {
             imageImportState.showError(ComposerImagePasteboard.PasteError.full.message)
             return
         }
-        guard let session, let token = imageImportState.begin() else {
+        guard session != nil, let token = imageImportState.begin() else {
             imageImportState.showError(L10n("图片正在导入，请稍后再试。"))
             return
         }
@@ -630,11 +647,10 @@ struct SessionMessageComposerSurface: View {
                 for prepared in batch.images {
                     guard acceptsImport(), imageImportState.accepts(token), !Task.isCancelled else { return }
                     do {
-                        let image = try await backendClient.importChatImage(at: prepared.url, to: session,
-                            preserveOriginal: !prepared.temporary)
+                        let image = try await ComposerDraftImageStore.shared.importImage(at: prepared.url)
                         guard acceptsImport(), imageImportState.accepts(token), !Task.isCancelled,
                               editorController.draft === draft else {
-                            await backendClient.removeUnsentChatImage(image, from: session)
+                            try? await ComposerDraftImageStore.shared.remove(image)
                             return
                         }
                         if !attachedImages.contains(image) {
@@ -664,12 +680,11 @@ struct SessionMessageComposerSurface: View {
         }
     }
 
-    private func removeAttachedImage(_ image: ChatImageReference) {
+    private func removeAttachedImage(_ image: ComposerDraftImage) {
         guard allowsActions else { return }
         attachedImages.removeAll { $0.id == image.id }
         editorController.draft.images = attachedImages
-        guard let session else { return }
-        Task { await backendClient.removeUnsentChatImage(image, from: session) }
+        Task { try? await ComposerDraftImageStore.shared.remove(image) }
     }
 
     private var session: TaskSession? {

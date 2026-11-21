@@ -1,0 +1,211 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
+import { storeDomainOperationInventory, validateStoreDomainArguments } from "../src/store/storeDomainContract.mjs";
+import { migrateStoreOffMainThread } from "../src/store/storeMigrationRunner.mjs";
+import { PLATFORM_ASSISTANT_ID } from "../src/utils/platformAssistantIdentity.mjs";
+
+const faultWorker = new URL("./fixtures/domainStoreFaultWorker.mjs", import.meta.url);
+function fakeStore(options = {}) {
+  return new AsyncCorptieStore({ dbPath: join(tmpdir(), "unused-domain-store.sqlite"), readConcurrency: 1,
+    workerURL: faultWorker, startupTimeoutMs: 5000, queueTimeoutMs: 5000, ...options });
+}
+
+test("server composition cannot submit before path resolution, and suspension preserves one database identity", async () => {
+  const store = new AsyncCorptieStore({ workerURL: faultWorker, readConcurrency: 1 });
+  try {
+    await assert.rejects(store.getSession("early"), { code: "STORE_NOT_READY", outcome: "not_submitted" });
+    const dbPath = join(tmpdir(), "deferred-domain-store.sqlite");
+    await store.initialize({ dbPath, config: { value: "resolved" } });
+    assert.equal(store.config.value, "resolved");
+    assert.equal((await store.getSession({ id: "ready" })).id, "ready");
+    await store.suspend();
+    await assert.rejects(store.createSession({ id: "paused" }), { code: "STORE_NOT_READY", outcome: "not_submitted" });
+    await assert.rejects(store.initialize({ dbPath: `${dbPath}.other` }), { code: "STORE_REBIND_FORBIDDEN" });
+    await store.initialize();
+    assert.equal((await store.createSession({ id: "resumed" })).id, "resumed");
+  } finally { await store.close(); }
+  await assert.rejects(store.initialize(), { code: "STORE_CLOSED" });
+});
+
+test("suspending an initializing port cannot close the replacement queues during resume", async () => {
+  const store = fakeStore();
+  const first = assert.rejects(store.initialize());
+  await store.suspend();
+  await first;
+  assert.equal(store.closed, false);
+  try {
+    await store.initialize();
+    assert.equal((await store.getSession({ id: "resumed" })).id, "resumed");
+  } finally { await store.close(); }
+});
+
+test("domain RPC rejects raw SQL, undeclared methods, closures and mutable metadata", async () => {
+  const store = fakeStore({ config: { retained: { value: 1 } } });
+  try {
+    assert.equal(store.db, undefined);
+    assert.equal(store.selectAll, undefined);
+    assert.equal(store.runInTransaction, undefined);
+    await assert.rejects(store.query("selectAll", ["SELECT 1"]), { code: "STORE_OPERATION_UNSUPPORTED" });
+    await assert.rejects(store.query("createSession", [{}]), { code: "STORE_OPERATION_UNSUPPORTED" });
+    await assert.rejects(store.command("getSession", ["x"]), { code: "STORE_OPERATION_UNSUPPORTED" });
+    await assert.rejects(store.command("createSession", [{ hook: () => {} }]), { code: "STORE_ARGUMENTS_INVALID" });
+    assert.throws(() => { store.config.retained.value = 2; }, TypeError);
+    assert.throws(() => { store.metadata = {}; }, TypeError);
+    assert.ok(storeDomainOperationInventory.deferredRepositoryMethods.includes("createTaskCompletionIntent"));
+    assert.ok(storeDomainOperationInventory.deferredRepositoryMethods.includes("updateTask"));
+    await assert.rejects(store.command("updateTask", ["task:missing", {}]), { code: "STORE_OPERATION_UNSUPPORTED" });
+    const accessor = { get field() { throw new Error("must not execute"); } };
+    assert.throws(() => validateStoreDomainArguments([accessor]), { code: "STORE_ARGUMENTS_INVALID" });
+    assert.throws(() => validateStoreDomainArguments(["x".repeat(100)], 10), { code: "STORE_ARGUMENTS_TOO_LARGE" });
+  } finally { await store.close(); }
+});
+
+test("a blocked read does not block the event loop or independent writer, and its Worker is replaced", async () => {
+  const store = fakeStore({ readTimeoutMs: 120 });
+  await store.initialize();
+  let beats = 0;
+  const heartbeat = setInterval(() => beats++, 10);
+  try {
+    const blocked = assert.rejects(store.getSession({ delayMs: 2000 }), { code: "STORE_READ_TIMEOUT" });
+    const result = await store.createSession({ id: "independent-write" });
+    assert.equal(result.id, "independent-write");
+    await blocked;
+    assert.ok(beats >= 3, "database work must not execute on the parent event loop");
+    assert.equal((await store.getSession({ id: "after-replacement" })).id, "after-replacement");
+  } finally { clearInterval(heartbeat); await store.close(); }
+});
+
+test("read cancellation retires the reader and queued work has a bounded deadline", async () => {
+  const store = fakeStore({ readQueueCapacity: 1, readTimeoutMs: 3000 });
+  await store.initialize();
+  const controller = new AbortController();
+  try {
+    const blocked = assert.rejects(store.query("getTask", [{ delayMs: 2000 }], { signal: controller.signal }), { code: "STORE_CANCELLED" });
+    const queued = assert.rejects(store.query("getTask", [{}], { queueTimeoutMs: 30 }),
+      { code: "STORE_QUEUE_TIMEOUT", outcome: "not_submitted" });
+    await assert.rejects(store.getTask({}), { code: "STORE_QUEUE_FULL", outcome: "not_submitted" });
+    await queued;
+    controller.abort();
+    await blocked;
+    assert.equal((await store.getTask({ id: "recovered" })).id, "recovered");
+  } finally { await store.close(); }
+});
+
+test("write timeout is unknown and never replays; late commit still publishes notifications", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "corptie-domain-write-"));
+  const counterPath = join(directory, "count");
+  const store = fakeStore({ writeTimeoutMs: 40 });
+  let changes = 0, timelines = 0, invalidations = 0;
+  store.setStateDirtyListener(() => changes++);
+  store.setTimelineDirtyListener(() => timelines++);
+  store.setInvalidatedListener(() => invalidations++);
+  await store.initialize();
+  try {
+    await assert.rejects(store.createSession({ counterPath, afterCommitDelayMs: 200 }),
+      error => error.code === "STORE_WRITE_OUTCOME_UNKNOWN" && error.outcome === "unknown" && typeof error.requestId === "string");
+    assert.equal(changes, 0, "no notification before the Worker reports commit");
+    assert.equal(invalidations, 1);
+    // A later mutation cannot bypass a timed-out writer whose transaction may
+    // still be running. This queued deadline means it definitely did not run.
+    await assert.rejects(store.command("createSession", [{ counterPath }], { queueTimeoutMs: 30 }),
+      { code: "STORE_QUEUE_TIMEOUT", outcome: "not_submitted" });
+    assert.equal((await store.getSession({ id: "reads-still-work" })).id, "reads-still-work");
+    await delay(250);
+    assert.equal(await readFile(counterPath, "utf8"), "1");
+    assert.equal(changes, 1);
+    assert.equal(timelines, 1);
+    assert.equal((await store.createSession({ id: "next-command" })).id, "next-command");
+  } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("writer crash reports unknown and does not poison later reads or replay the command", async () => {
+  const store = fakeStore();
+  await store.initialize();
+  try {
+    await assert.rejects(store.createSession({ crash: true }), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+    assert.equal((await store.getTask({ id: "still-readable" })).id, "still-readable");
+    assert.equal((await store.createSession({ id: "new-command" })).id, "new-command");
+  } finally { await store.close(); }
+});
+
+test("close rejects queued work without submission and active write with unknown outcome", async () => {
+  const store = fakeStore({ writeTimeoutMs: 5000 });
+  await store.initialize();
+  const active = assert.rejects(store.createSession({ delayMs: 2000 }), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+  const queued = assert.rejects(store.createSession({}), { code: "STORE_CLOSED", outcome: "not_submitted" });
+  await store.close({ writeGraceMs: 5 });
+  await Promise.all([active, queued]);
+  await store.close();
+  await assert.rejects(store.getTask("after-close"), { code: "STORE_CLOSED" });
+});
+
+test("ready-then-crash does not reset the database Worker restart budget", async () => {
+  const store = fakeStore({ maxWorkerRestarts: 1 });
+  await store.initialize();
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(store.createSession({ crash: true }), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+    }
+    await assert.rejects(store.createSession({}), { code: "STORE_WORKER_UNAVAILABLE", outcome: "not_submitted" });
+    assert.equal((await store.getSession({ id: "reader-is-independent" })).id, "reader-is-independent");
+  } finally { await store.close(); }
+});
+
+test("failed startup rejects pending operations and close reaps all Workers", async () => {
+  const workerURL = new URL(`data:text/javascript,${encodeURIComponent(`
+    import { parentPort } from 'node:worker_threads';
+    parentPort.postMessage({type:'fatal',error:{code:'INJECTED_INIT_FAILURE',message:'fixture'}});
+    parentPort.on('message',()=>{});`)}`);
+  const store = fakeStore({ workerURL });
+  try {
+    await assert.rejects(store.initialize(), { code: "INJECTED_INIT_FAILURE" });
+    await assert.rejects(store.getSession("x"), { code: "STORE_CLOSED" });
+  } finally { await store.close(); }
+});
+
+test("real domain Worker performs SQLite reads and transactions without a parent connection", { timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "corptie-domain-real-"));
+  const paths = { dbPath: join(directory, "corptie.sqlite"), configPath: join(directory, "config.json"), dataRoot: directory };
+  let store;
+  try {
+    await migrateStoreOffMainThread(paths);
+    store = new AsyncCorptieStore({ ...paths, readConcurrency: 1, startupTimeoutMs: 10000 });
+    await store.initialize();
+    let committed = 0;
+    store.setStateDirtyListener(() => committed++);
+    const created = await store.createSession({ id: "session:domain-rpc", status: "idle", provider: "mock", title: "Local fixture" });
+    assert.equal(created.id, "session:domain-rpc");
+    assert.ok(committed > 0);
+    assert.equal((await store.getSession(created.id)).title, "Local fixture");
+    assert.equal(await store.getTask("task:missing"), null);
+    assert.deepEqual(await store.getItems(created.id), []);
+    // A standalone successful rename also runs inside the RPC transaction;
+    // repository-level BEGIN must not bypass the shared nesting coordinator.
+    await store.renameSession(created.id, "Before refusal");
+    assert.equal((await store.getSession(created.id)).title, "Before refusal");
+    const beforeRefusal = committed;
+    await assert.rejects(store.createUserMessageDelivery({ sessionId: created.id, binding: { bindingId: "stale" } }),
+      { code: "STALE_WORKSPACE_ROUTE" });
+    assert.equal(committed, beforeRefusal, "a refused command cannot publish a commit");
+    assert.deepEqual(await store.getItems(created.id), []);
+    await store.renameSession(created.id, "Renamed");
+    assert.equal((await store.getSession(created.id)).title, "Renamed");
+    const work = await store.createWork({ name: "RPC_Work", contributorAgentIds: [PLATFORM_ASSISTANT_ID] });
+    const task = await store.createTask({ title: "RPC_Task", workId: work.id });
+    const beforeBindingRefusal = committed;
+    await assert.rejects(store.bindSessionToTask(created.id, task.id, "work:wrong"), { code: "SESSION_TASK_WORK_MISMATCH" });
+    assert.equal(committed, beforeBindingRefusal);
+    assert.equal((await store.getTask(task.id)).current_session_id, null);
+    assert.equal((await store.bindSessionToTask(created.id, task.id, work.id)).taskId, task.id);
+    assert.equal((await store.getTask(task.id)).current_session_id, created.id);
+    const beforeRenameRefusal = committed;
+    await assert.rejects(store.renameSession(created.id, "Forbidden"), { code: "SESSION_TITLE_DERIVED" });
+    assert.equal(committed, beforeRenameRefusal);
+    assert.equal((await store.pinSession(created.id, true)).pinned, true);
+  } finally { await store?.close(); await rm(directory, { recursive: true, force: true }); }
+});

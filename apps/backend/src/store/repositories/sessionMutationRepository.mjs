@@ -278,34 +278,33 @@ export class SessionMutationRepository {
   }
 
   renameSession(id, title) {
-    const sessionName = requiredText(title, "title");
-    const sessionNameKey = normalizeSessionTitle(sessionName);
-    const updatedAt = new Date().toISOString();
-    const logical = this.getLogicalSessionByLegacySessionId(id) ?? this.getLogicalSession(id);
-    const storageSessionId = logical?.legacySessionId ?? id;
-    const currentSession = this.getSession(storageSessionId);
-    if (currentSession && ["worker", "workChat"].includes(currentSession.sessionKind)) {
-      const error = new Error("Task and Work Chat Session names are derived from their owning resource.");
-      error.code = "SESSION_TITLE_DERIVED";
-      error.statusCode = 409;
-      throw error;
-    }
-    if (logical) {
-      const conflict = this.selectOne(
-        `SELECT logical_session_id FROM logical_sessions
-         WHERE session_name_key = ? AND logical_session_id <> ?`,
-        [sessionNameKey, logical.logicalSessionId]
-      );
-      if (conflict) {
-        const error = new Error(`A session named "${sessionName}" already exists.`);
-        error.code = "SESSION_TITLE_CONFLICT";
+    return this.runInTransaction(() => {
+      const sessionName = requiredText(title, "title");
+      const sessionNameKey = normalizeSessionTitle(sessionName);
+      const updatedAt = new Date().toISOString();
+      const logical = this.getLogicalSessionByLegacySessionId(id) ?? this.getLogicalSession(id);
+      const storageSessionId = logical?.legacySessionId ?? id;
+      const currentSession = this.getSession(storageSessionId);
+      if (currentSession && ["worker", "workChat"].includes(currentSession.sessionKind)) {
+        const error = new Error("Task and Work Chat Session names are derived from their owning resource.");
+        error.code = "SESSION_TITLE_DERIVED";
         error.statusCode = 409;
-        error.conflictingSessionId = conflict.logical_session_id;
         throw error;
       }
-    }
-    this.db.run("BEGIN IMMEDIATE");
-    try {
+      if (logical) {
+        const conflict = this.selectOne(
+          `SELECT logical_session_id FROM logical_sessions
+           WHERE session_name_key = ? AND logical_session_id <> ?`,
+          [sessionNameKey, logical.logicalSessionId]
+        );
+        if (conflict) {
+          const error = new Error(`A session named "${sessionName}" already exists.`);
+          error.code = "SESSION_TITLE_CONFLICT";
+          error.statusCode = 409;
+          error.conflictingSessionId = conflict.logical_session_id;
+          throw error;
+        }
+      }
       this.db.run("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?", [sessionName, updatedAt, storageSessionId]);
       if (logical) {
         // Renaming is replacement, not an alias operation. Stable IDs are the
@@ -318,13 +317,9 @@ export class SessionMutationRepository {
           [sessionName, sessionNameKey, sessionName, updatedAt, logical.logicalSessionId]
         );
       }
-      this.db.run("COMMIT");
-    } catch (error) {
-      this.db.run("ROLLBACK");
-      throw error;
-    }
-    this.scheduleSave();
-    return this.getSession(storageSessionId);
+      this.scheduleSave();
+      return this.getSession(storageSessionId);
+    });
   }
 
   setActiveChoicePrompt(sessionId, prompt = "", options = []) {

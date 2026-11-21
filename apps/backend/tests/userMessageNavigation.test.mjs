@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { TimelineReadPool } from "../src/store/timelineReadPool.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { handleSessionTimelineHttpRequest } from "../src/application/sessionTimelineHttpApi.mjs";
 
 async function fixture(run) {

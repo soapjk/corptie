@@ -184,3 +184,31 @@ test("reports descriptor exhaustion as retryable infrastructure failure instead 
     );
   }
 });
+
+test("awaits asynchronous database ports when no snapshot is supplied", async () => {
+  const result = await assertWorkspaceRouteUsable({
+    store: { async getGitWorktree() { await Promise.resolve(); return worktree; } },
+    logicalSession: route(), providerThreadId: "thread:active",
+    inspectWorkspace: async () => ({ repositoryId: "repository:one", worktreeId: "worktree:one", canonicalPath: "/repo/worktree" })
+  });
+  assert.equal(result.cwd, "/repo/worktree");
+});
+
+test("resolved snapshots avoid additional database reads, including historical bindings", async () => {
+  const store = new Proxy({}, { get() { assert.fail("snapshot route guard must not consult a Store"); } });
+  const result = await assertWorkspaceRouteUsable({ store,
+    logicalSession: route(), providerThreadId: "thread:old", allowHistorical: true,
+    historicalBinding: { providerThreadId: "thread:old", logicalSessionId: "logical:one", state: "superseded",
+      boundCwd: "/repo/old", worktreeId: "worktree:old", routingVersion: 2 },
+    worktree: { worktreeId: "worktree:old", repositoryId: "repository:one", availability: "available" },
+    inspectWorkspace: async () => ({ repositoryId: "repository:one", worktreeId: "worktree:old", canonicalPath: "/repo/old" })
+  });
+  assert.equal(result.historical, true);
+  assert.equal(result.cwd, "/repo/old");
+});
+
+test("explicit missing or unresolved snapshots cannot silently fall back to the Store", async () => {
+  const store = new Proxy({}, { get() { assert.fail("must not fall back to a different snapshot"); } });
+  await assert.rejects(assertWorkspaceRouteUsable({ store, logicalSession: route(), worktree: null }), { code: "WORKSPACE_UNAVAILABLE" });
+  await assert.rejects(assertWorkspaceRouteUsable({ store, logicalSession: route(), worktree: Promise.resolve(worktree) }), TypeError);
+});

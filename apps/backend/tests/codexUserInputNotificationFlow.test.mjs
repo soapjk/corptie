@@ -7,7 +7,7 @@ import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
 import { mapCodexProviderNotification } from "../src/application/providerEventEnvelope.mjs";
 import { ProviderEventIngestionService } from "../src/application/providerEventIngestionService.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 test("Codex native questions reach one shared timeline item and accept one secret-safe device reply", async () => {

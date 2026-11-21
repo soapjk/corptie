@@ -54,17 +54,20 @@ struct ComposerModelSelectionSurface: View {
 }
 
 struct ComposerAttachmentsSurface: View {
-    let images: [ChatImageReference]
-    let sessionId: String
-    let backendClient: BackendClient
-    let onRemove: (ChatImageReference) -> Void
+    let images: [ComposerDraftImage]
+    let onRemove: (ComposerDraftImage) -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: ComposerShellMetrics.attachmentSpacing) {
                 ForEach(images) { image in
                     ComposerImageChip(
-                        imageURL: backendClient.chatImageURL(sessionID: sessionId, managedPath: image.managedPath),
+                        imageURL: image.previewURL,
+                        onPreview: {
+                            guard let local = image.local else { return }
+                            ChatImageGalleryViewer.shared.show([ChatTimelineImage(managedPath: "local-draft:" + image.id,
+                                displayURL: local.fileURL, originalPath: nil)], selected: 0)
+                        },
                         onRemove: { onRemove(image) }
                     )
                 }
@@ -106,21 +109,20 @@ struct ComposerActionSurface<Model: View, Stop: View, Send: View>: View {
 
 private struct ComposerImageChip: View {
     let imageURL: URL?
+    let onPreview: () -> Void
     let onRemove: () -> Void
+    @State private var thumbnail: NSImage?
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            AsyncImage(url: imageURL) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    Image(systemName: phase.error == nil ? "photo" : "exclamationmark.triangle")
-                        .foregroundStyle(.secondary)
-                }
+            Group {
+                if let thumbnail { Image(nsImage: thumbnail).resizable().scaledToFill() }
+                else { Image(systemName: "photo").foregroundStyle(.secondary) }
             }
             .frame(width: 48, height: 48)
             .background(Color.black.opacity(0.04))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .onTapGesture(perform: onPreview)
 
             Button(action: onRemove) {
                 Image(systemName: "xmark.circle.fill")
@@ -132,6 +134,12 @@ private struct ComposerImageChip: View {
             .help(L10n("Remove image"))
         }
         .padding(.trailing, 3)
+        .task(id: imageURL) {
+            guard let imageURL, imageURL.isFileURL else { thumbnail = nil; return }
+            let data = await Task.detached { try? Data(contentsOf: imageURL) }.value
+            guard !Task.isCancelled else { return }
+            thumbnail = data.flatMap(NSImage.init(data:))
+        }
     }
 }
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { ClientInspectorAPI } from "../src/application/clientInspectorAPI.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 import { detailServiceFor } from "../src/application/detailDocumentService.mjs";

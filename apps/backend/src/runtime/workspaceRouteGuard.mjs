@@ -19,9 +19,9 @@ export async function assertWorkspaceRouteUsable(input) {
   }
 
   const binding = logical.activeBinding;
-  const worktree = logical.activeWorkspaceId
-    ? input.store.getGitWorktree(logical.activeWorkspaceId)
-    : null;
+  const worktree = Object.hasOwn(input, "worktree") ? input.worktree
+    : logical.activeWorkspaceId ? await input.store.getGitWorktree(logical.activeWorkspaceId) : null;
+  assertResolved(worktree);
   if (logical.activeWorkspaceId && (!worktree || worktree.availability !== "available")) {
     throw routeError(
       "WORKSPACE_UNAVAILABLE",
@@ -90,15 +90,17 @@ export async function assertWorkspaceRouteUsable(input) {
 }
 
 async function assertHistoricalWorkspaceUsable(input, logical) {
-  const binding = input.store.getProviderThreadBinding(input.providerThreadId);
+  const binding = Object.hasOwn(input, "historicalBinding") ? input.historicalBinding
+    : await input.store.getProviderThreadBinding(input.providerThreadId);
+  assertResolved(binding);
   if (!binding
     || binding.logicalSessionId !== logical.logicalSessionId
     || binding.state === "active") {
     throw routeError("STALE_WORKSPACE_ROUTE", `Thread ${input.providerThreadId} is not a historical route for this session.`);
   }
-  const worktree = binding.worktreeId
-    ? input.store.getGitWorktree(binding.worktreeId)
-    : null;
+  const worktree = Object.hasOwn(input, "worktree") ? input.worktree
+    : binding.worktreeId ? await input.store.getGitWorktree(binding.worktreeId) : null;
+  assertResolved(worktree);
   if (binding.worktreeId && (!worktree || worktree.availability !== "available")) {
     throw routeError("WORKSPACE_UNAVAILABLE", "The historical Git worktree is unavailable.");
   }
@@ -133,6 +135,10 @@ function routeMetadata(logical, binding, cwd) {
     routingVersion: binding.routingVersion,
     historical: binding.state !== "active"
   };
+}
+
+function assertResolved(value) {
+  if (typeof value?.then === "function") throw new TypeError("Workspace route snapshots must be resolved data.");
 }
 
 async function inspectWorkspaceWithRetry(inspect, cwd, input) {

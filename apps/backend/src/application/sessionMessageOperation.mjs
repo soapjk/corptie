@@ -26,8 +26,8 @@ export function createSessionMessageOperation({
 async function sendUnifiedSessionMessage(sessionId, input, source = { type: "desktop" }, options = {}) {
   const message = normalizeConversationMessage(input);
   const value = message.text;
-  let reference = requireSessionReference(sessionId);
-  assertSessionRecoveryMessageBoundary(reference);
+  let reference = await requireSessionReference(sessionId);
+  await assertSessionRecoveryMessageBoundary(reference);
   if (message.images.length > 0 && !agentProviderRegistry.supports(
     reference.providerId,
     AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_IMAGE
@@ -41,19 +41,19 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   const routedSessionId = reference.sessionId;
   const publicSessionId = reference.logicalSessionId ?? routedSessionId;
   let before = reference.metadata.session;
-  const queuedStop = options.agentTask && parentStopCommand(before, message, options.agentTask);
+  const queuedStop = options.agentTask && await parentStopCommand(before, message, options.agentTask);
   if (queuedStop) return finishParentStop(reference, options.agentTask, queuedStop);
   const latencyTrace = normalizeSessionMessageLatencyTrace(
     options.latencyTrace ?? source.latencyTrace ?? {},
     { sessionId: publicSessionId }
   );
-  if (options.fromAgentWorkQueue !== true && !options.agentTask && parentStopCommand(before, message, { kind: "user", source })) {
+  if (options.fromAgentWorkQueue !== true && !options.agentTask && await parentStopCommand(before, message, { kind: "user", source })) {
     return enqueueUserAgentWork(before, message, source, latencyTrace, reference);
   }
 
   const confirmationReply = message.images.length === 0 ? collaborationConfirmationReply(value) : null;
   const pendingChannelRequest = confirmationReply
-    ? sessionChannelService.pendingRequestForSession(publicSessionId)
+    ? await sessionChannelService.pendingRequestForSession(publicSessionId)
     : null;
   if (pendingChannelRequest) {
     const request = await resolveSessionChannelRequest(
@@ -64,7 +64,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     return { accepted: true, mode: "session-channel-authorization", sessionId: publicSessionId, channelRequest: request };
   }
   const pendingConfirmation = confirmationReply
-    ? collaborationCore.pendingTaskConfirmationForSession(routedSessionId)
+    ? await collaborationCore.pendingTaskConfirmationForSession(routedSessionId)
     : null;
   if (pendingConfirmation) {
     const confirmation = await resolveCollaborationConfirmation(
@@ -87,7 +87,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   logSessionMessageLatency(latencyTrace, "binding_verification_started");
   // Coordination executes through BackgroundAgent, not this Session's native
   // conversation thread. An empty historical thread has no resumable rollout.
-  const hostExecution = sessionApplicationService.coordinationTurns?.enabled(reference) === true;
+  const hostExecution = await sessionApplicationService.coordinationTurns?.enabled(reference) === true;
   if (hostExecution && !sessionApplicationService.coordinationTurns.supported(reference.providerId)) {
     throw Object.assign(new Error("Provider does not support background coordination execution."), {
       code: "PROVIDER_CAPABILITY_UNSUPPORTED", dispatchState: "not_sent"
@@ -104,19 +104,20 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     error.reason = bindingVerification.readiness?.reasonCode ?? "PROVIDER_SESSION_UNAVAILABLE";
     error.safeToRetry = true;
     const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId;
-    if (deliveryId && store.getMessageDelivery(deliveryId)) {
-      store.updateMessageDelivery(deliveryId, { status: "failed", lastError: error.message });
-      error.deliveryStatus = "failed";
+    if (deliveryId) {
+      const failed = await store.recordMessageDispatchFailure({ sessionId: routedSessionId, deliveryId,
+        status: "failed", message: error.message });
+      if (failed.delivery) error.deliveryStatus = failed.delivery.status;
     }
     throw error;
   }
 
   if (bindingVerification.recoveredBindingId) {
-    reference = requireSessionReference(sessionId);
+    reference = await requireSessionReference(sessionId);
     before = reference.metadata.session;
     if (options.agentTask) assertAgentWorkSessionReference(options.agentTask, reference);
     const recoveredDeliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId;
-    if (recoveredDeliveryId) store.rerouteUnsentMessageDelivery(recoveredDeliveryId, reference);
+    if (recoveredDeliveryId) await store.rerouteUnsentMessageDelivery(recoveredDeliveryId, databaseReference(reference));
   }
 
   const slashCommand = parseSlashCommand(value);
@@ -127,13 +128,13 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
         code: "INVALID_COMMAND_ARGUMENTS", statusCode: 400
       });
     }
-    if (workspaceTransitionBlocksWork(store.getLogicalSessionByLegacySessionId(routedSessionId))) {
+    if (workspaceTransitionBlocksWork(await store.getLogicalSessionByLegacySessionId(routedSessionId))) {
       throw Object.assign(new Error("会话正在切换工作目录，请完成后再执行命令。"), {
         code: "SESSION_BUSY", statusCode: 409
       });
     }
     if (["compact", "review", "model", "reasoning", "rename"].includes(slashCommand.name)
-        && (sessionHasActiveRun(before) || store.listUnsettledSessionTurns(routedSessionId).length > 0)) {
+        && (sessionHasActiveRun(before) || (await store.listUnsettledSessionTurns(routedSessionId)).length > 0)) {
       throw Object.assign(new Error(`/${slashCommand.name} 请在当前执行结束后使用。`), {
         code: "SESSION_BUSY", statusCode: 409
       });
@@ -151,7 +152,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   }
 
   if (options.fromAgentWorkQueue !== true) {
-    const presented = decorateSessionForClient(before);
+    const presented = await decorateSessionForClient(before);
     if (presented.readiness !== "ready") {
       const error = new Error(
         presented.notReadyReason?.message ?? "This Session is not ready to accept messages."
@@ -165,7 +166,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   if (message.images.length === 0 && isClearCommand(value)) {
     const result = await sessionApplicationService.clearConversation(sessionId, { before, source });
     if (result?.cleared === true) return result;
-    store.clearItems(routedSessionId);
+    await store.clearItems(routedSessionId);
     const session = {
       ...result,
       id: routedSessionId
@@ -188,161 +189,87 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   if (options.fromAgentWorkQueue !== true) {
     return enqueueUserAgentWork(before, message, source, latencyTrace, reference);
   }
-  if (options.agentTask && sessionApplicationService.coordinationRequests?.accepts(reference, source)) {
-    const request = sessionApplicationService.coordinationRequests.admit(reference, message, source,
-      store.getMessageDelivery(source.deliveryId ?? options.agentTask.source?.deliveryId), options.agentTask);
+  if (options.agentTask && await sessionApplicationService.coordinationRequests?.accepts(reference, source)) {
+    const request = await sessionApplicationService.coordinationRequests.admit(reference, message, source,
+      await store.getMessageDelivery(source.deliveryId ?? options.agentTask.source?.deliveryId), options.agentTask);
     return { accepted: true, queued: false, requestId: request.request_id, sessionId: routedSessionId };
   }
-  if (sessionHasActiveRun(before) || store.listUnsettledSessionTurns(routedSessionId).length > 0) {
-    const error = new Error("Target Session became busy before queued work started.");
-    error.code = "SESSION_BUSY";
+  const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null;
+  // Recheck the live route, execution and delivery under the writer's transaction.
+  // Only its committed dispatch claim permits the external Provider effect.
+  let claim;
+  try {
+    claim = await store.beginMessageDispatch({ sessionId: routedSessionId, deliveryId,
+      reference: databaseReference(reference), startedAt: now() });
+  } catch (error) {
+    if (error.outcome === "unknown" || error.code === "STORE_WRITE_OUTCOME_UNKNOWN") {
+      Object.assign(error, { stage: "message_dispatch_claim", dispatchState: "not_sent", deliveryId });
+    }
     throw error;
   }
-
-  const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null;
-  const delivery = deliveryId ? store.getMessageDelivery(deliveryId) : null;
-  if (delivery) {
-    store.updateMessageDelivery(deliveryId, {
-      status: "dispatching",
-      attemptCount: delivery.attemptCount + 1,
-      lastAttemptAt: now(),
-      lastError: null
-    });
-  }
-  logSessionMessageLatency(latencyTrace, "provider_dispatch_started", {
-    providerId: reference.providerId
+  if (!claim.allowed) throw Object.assign(new Error("Queued message cannot enter Provider dispatch."), {
+    code: claim.code, statusCode: 409,
+    ...(claim.code === "DELIVERY_UNKNOWN" ? { dispatchState: "unknown", deliveryStatus: claim.delivery?.status } : {})
   });
+  logSessionMessageLatency(latencyTrace, "provider_dispatch_started", { providerId: reference.providerId });
   let result;
+  let receipt;
   try {
     result = validateConversationSendReceipt(await sessionApplicationService.sendMessage(
       sessionId,
       await resolvedConversationMessage(reference, message, latencyTrace),
-      {
-      before,
-      latencyTrace,
-      options,
-      source,
-      submit: options.submit,
-      idempotencyKey: deliveryId
-      }
+      { before, latencyTrace, options, source, submit: options.submit, idempotencyKey: deliveryId }
     ));
-    const currentDelivery = delivery ? store.getMessageDelivery(deliveryId) ?? delivery : null;
-    if (currentDelivery && (["sessionId", "bindingId", "routingVersion", "providerId", "providerSessionId"]
-      .some(key => result[key] != null && result[key] !== currentDelivery[key])
-      || (currentDelivery.providerTurnId && currentDelivery.providerTurnId !== result.turnId))) {
-      throw Object.assign(new Error("The Provider send receipt conflicts with the Delivery correlation."), {
-        code: "PROVIDER_SEND_RECEIPT_CORRELATION_CONFLICT", dispatchState: "unknown", stage: "provider_dispatch"
-      });
-    }
+    receipt = await store.recordMessageDispatchReceipt({ sessionId: routedSessionId, deliveryId,
+      reference: databaseReference(reference), result: databaseSendReceipt(result), timestamp: now(),
+      operation: options.agentTask ? { taskId: options.agentTask.taskId, startedAt: options.agentTask.startedAt ?? null } : null });
   } catch (error) {
-    // A failed Provider dispatch makes the last-known-ready proof suspect. The
-    // next dispatch performs one real probe before retrying this Binding.
+    // A database acknowledgement can be lost after commit. Neither a retry nor
+    // a compensating failure write is justified without a new durable proof.
+    if (error.outcome === "unknown" || error.code === "STORE_WRITE_OUTCOME_UNKNOWN") {
+      Object.assign(error, { stage: "message_dispatch_receipt", dispatchState: "unknown", deliveryId,
+        providerTurnId: result?.turnId ?? null });
+      throw error;
+    }
+    if (error.code === "PROVIDER_SEND_RECEIPT_CORRELATION_CONFLICT") {
+      error.dispatchState = "unknown";
+      error.stage = "provider_dispatch";
+    }
     if (!["context_assembly", "context_delivery", "attachment_resolution"].includes(error.stage)) {
       sessionBindingReadinessProbe.invalidateBinding(reference);
     }
     if (!options.missingThreadRetry && error.dispatchState === "not_sent" && isMissingProviderSession(error)) {
-      const current = deliveryId ? store.getMessageDelivery(deliveryId) : null;
-      if (!current?.providerTurnId && !current?.providerAcknowledgedAt) {
-        if (current) store.updateMessageDelivery(deliveryId, { status: "queued", lastError: null });
-        return sendUnifiedSessionMessage(sessionId, input, source, { ...options, missingThreadRetry: true });
-      }
+      const unsent = await store.requeueProvenUnsentMessage({ sessionId: routedSessionId, deliveryId });
+      if (unsent.requeued) return sendUnifiedSessionMessage(sessionId, input, source, { ...options, missingThreadRetry: true });
     }
-    if (delivery) {
-      const status = providerDeliveryFailureStatus(error);
-      const currentDelivery = store.getMessageDelivery(deliveryId) ?? delivery;
-      const provenTurn = currentDelivery.providerTurnId && store.getSessionTurn?.(
-        routedSessionId, currentDelivery.bindingId, currentDelivery.providerTurnId);
-      // A malformed/late acknowledgement cannot invalidate a Turn already
-      // proven by Provider events. Preserve that correlation and execution fact.
-      if (["running", "blocked", "completed", "failed", "cancelled"].includes(provenTurn?.execution_status)) {
-        error.deliveryStatus = store.settleMessageDeliveryFromTurn(deliveryId)?.status ?? currentDelivery.status;
-      } else {
-        store.updateMessageDelivery(deliveryId, { status, lastError: error.message });
-        error.deliveryStatus = status;
-      }
+    if (claim.delivery) {
+      const failed = await store.recordMessageDispatchFailure({ sessionId: routedSessionId, deliveryId,
+        status: providerDeliveryFailureStatus(error), message: error.message });
+      if (failed.delivery) error.deliveryStatus = failed.delivery.status;
     }
     throw error;
   }
   const providerTurnId = result.turnId;
-  const dispatchAccepted = result.delivery === "accepted";
-  const routedDelivery = delivery ? store.getMessageDelivery(deliveryId) ?? delivery : null;
-  const dispatchBindingId = routedDelivery?.bindingId ?? reference.bindingId;
-  const dispatchBinding = dispatchBindingId ? store.getAgentSessionBinding(dispatchBindingId) : null;
-  // Command acceptance is a durable Provider-neutral execution fact. Persist a
-  // running Turn before returning so orphan reconciliation cannot cancel work
-  // merely because a Provider's first realtime lifecycle event is delayed.
-  // Native events may already have won the race; never overwrite a settled Turn.
-  // Recovery may have atomically rebound the durable Delivery while sendMessage
-  // was in flight, so prefer that post-CAS binding over the pre-dispatch reference.
-  if (dispatchAccepted && dispatchBindingId
-    && !store.getSessionTurn(routedSessionId, dispatchBindingId, providerTurnId)) {
-    const timestamp = now();
-    store.upsertSessionTurn({
-      sessionId: routedSessionId,
-      bindingId: dispatchBindingId,
-      routingVersion: dispatchBinding?.routingVersion ?? reference.routingVersion,
-      turnId: providerTurnId,
-      executionStatus: "running",
-      startedAt: timestamp,
-      updatedAt: timestamp
-    });
-  }
-  if (providerTurnId && dispatchBinding) {
-    const execution = {
-      sessionId: routedSessionId,
-      logicalSessionId: dispatchBinding.logicalSessionId ?? reference.logicalSessionId,
-      providerId: dispatchBinding.providerId ?? reference.providerId,
-      providerSessionId: dispatchBinding.providerSessionId ?? reference.providerSessionId,
-      bindingId: dispatchBinding.bindingId,
-      routingVersion: dispatchBinding.routingVersion ?? reference.routingVersion,
-      turnId: providerTurnId,
-      startedAt: now()
-    };
-    if (["running", "blocked"].includes(store.getSessionTurn(routedSessionId, dispatchBindingId, providerTurnId)?.execution_status)) {
-      providerTurnResponseWatchdog.watch(execution);
-      onTurnAccepted(execution);
-    }
-  }
-  if (delivery) {
-    const alreadySettledTurn = providerTurnId
-      ? store.getSessionTurn(routedSessionId, routedDelivery.bindingId, providerTurnId)
-      : null;
-    const acknowledgedStatus = ({ completed: "completed", failed: "failed", cancelled: "cancelled",
-      running: "processing", blocked: "processing" }[alreadySettledTurn?.execution_status])
-      ?? (dispatchAccepted ? "accepted" : "delivery_unknown");
-    store.updateMessageDelivery(deliveryId, {
-      status: acknowledgedStatus,
-      providerTurnId,
-      providerAcknowledgedAt: dispatchAccepted || alreadySettledTurn ? now() : null,
-      lastError: null
-    });
-    store.settleMessageDeliveryFromTurn(deliveryId);
+  const dispatchAccepted = receipt.accepted;
+  if (receipt.execution) {
+    providerTurnResponseWatchdog.watch(receipt.execution);
+    onTurnAccepted(receipt.execution);
   }
   logSessionMessageLatency(latencyTrace, "provider_dispatch_completed", {
-    providerId: reference.providerId,
-    turnId: providerTurnId
+    providerId: reference.providerId, turnId: providerTurnId
   });
-  if (!dispatchAccepted && !["running", "blocked", "completed", "failed", "cancelled"].includes(
-    dispatchBindingId ? store.getSessionTurn(routedSessionId, dispatchBindingId, providerTurnId)?.execution_status : null
-  )) {
-    // The queue must not announce running work based solely on a Turn ID that
-    // the Provider allocated before confirming admission.
+  if (!dispatchAccepted && !["running", "blocked", "completed", "failed", "cancelled"].includes(receipt.turnStatus)) {
     throw Object.assign(new Error("Provider message delivery is unknown; do not resend automatically."), {
       code: "DELIVERY_UNKNOWN", dispatchState: "unknown", deliveryStatus: "delivery_unknown"
     });
   }
   if (dispatchAccepted) logSessionMessageLatency(latencyTrace, "session_execution_started", {
-    providerId: reference.providerId,
-    turnId: providerTurnId
+    providerId: reference.providerId, turnId: providerTurnId
   });
-
-  if (dispatchAccepted && !["completed", "failed", "cancelled"].includes(
-    dispatchBindingId ? store.getSessionTurn(routedSessionId, dispatchBindingId, providerTurnId)?.execution_status : null
-  )) emitEvent("SessionRunStarted", {
-    sessionId: routedSessionId,
-    logicalSessionId: reference.logicalSessionId,
-    source
-  }, { sessionId: routedSessionId, source });
+  if (dispatchAccepted && !["completed", "failed", "cancelled"].includes(receipt.turnStatus)) {
+    emitEvent("SessionRunStarted", { sessionId: routedSessionId, logicalSessionId: reference.logicalSessionId, source },
+      { sessionId: routedSessionId, source });
+  }
   return {
     accepted: dispatchAccepted,
     cleared: false,
@@ -355,20 +282,20 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
 // Durable admission is independent of Provider startup. The existing queue
 // verifies runtime readiness when it dispatches. This entry point never treats
 // chat text as a command or an authorization response.
-function admitReliableMessage(sessionId, input, source) {
-  const reference = requireSessionReference(sessionId);
+async function admitReliableMessage(sessionId, input, source) {
+  const reference = await requireSessionReference(sessionId);
   const message = normalizeConversationMessage(input);
   if (parseSlashCommand(message.text)) throw Object.assign(new Error("Use the explicit command endpoint"), {
     code: "INVALID_MESSAGE", statusCode: 400
   });
-  const logical = store.getLogicalSessionByLegacySessionId(reference.sessionId);
+  const logical = await store.getLogicalSessionByLegacySessionId(reference.sessionId);
   if (logical?.archived || !logical?.activeBinding || logical.activeBinding.state !== "active") {
     throw Object.assign(new Error("Session is not available"), { code: "SESSION_NOT_AVAILABLE", statusCode: 409 });
   }
   if (logical?.transitionState !== "sessionRecovery" && workspaceTransitionBlocksWork(logical)) throw Object.assign(new Error("Session is transitioning"), {
     code: "SESSION_BUSY", statusCode: 503
   });
-  if (parentStopCommand(reference.metadata.session, message, { kind: "user", source })) {
+  if (await parentStopCommand(reference.metadata.session, message, { kind: "user", source })) {
     return enqueueUserAgentWork(reference.metadata.session, message, source, null, reference);
   }
   for (const capability of [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,
@@ -380,13 +307,13 @@ function admitReliableMessage(sessionId, input, source) {
   return enqueueUserAgentWork(reference.metadata.session, message, source, null, reference);
 }
 
-function assertSessionRecoveryMessageBoundary(reference) {
+async function assertSessionRecoveryMessageBoundary(reference) {
   const logicalSessionId = reference?.logicalSessionId ?? null;
   const legacySessionId = reference?.sessionId ?? null;
   const logical = logicalSessionId
-    ? store.getLogicalSession(logicalSessionId)
+    ? await store.getLogicalSession(logicalSessionId)
     : legacySessionId
-      ? store.getLogicalSessionByLegacySessionId(legacySessionId)
+      ? await store.getLogicalSessionByLegacySessionId(legacySessionId)
       : null;
   if (logical?.transitionState !== "sessionRecovery") return;
   const error = new Error("The Session is recovering. Sending messages is temporarily unavailable.");
@@ -432,17 +359,17 @@ async function resolvedConversationMessage(reference, input, latencyTrace) {
 
 async function enqueueUserAgentWork(session, input, source, latencyTrace = null, reference = null) {
   const message = normalizeConversationMessage(input);
-  const agent = collaborationCore.getAgentForSession(session.id) ?? ensureCollaborationAgentForSession(session);
+  const agent = await collaborationCore.getAgentForSession(session.id) ?? await ensureCollaborationAgentForSession(session);
   if (!agent) {
     const error = new Error("Session does not have an Agent identity.");
     error.code = "AGENT_NOT_FOUND";
     throw error;
   }
   const activeRun = sessionHasActiveRun(session);
-  const hasRunningTask = Boolean(store.getRunningAgentTaskForSession(session.id));
+  const hasRunningTask = Boolean(await store.getRunningAgentTaskForSession(session.id));
   const logical = reference?.logicalSessionId
-    ? store.getLogicalSession(reference.logicalSessionId)
-    : store.getLogicalSessionByLegacySessionId(session.id);
+    ? await store.getLogicalSession(reference.logicalSessionId)
+    : await store.getLogicalSessionByLegacySessionId(session.id);
   const binding = logical?.activeBinding;
   if (!binding) {
     const error = new Error("Session does not have an active Provider Binding.");
@@ -458,7 +385,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     messageContent: message,
     ...(latencyTrace ? { latencyTrace } : {})
   };
-  const created = await (store.createUserMessageDeliveryAsync ?? store.createUserMessageDelivery).call(store, {
+  const created = await store.admitUserMessage({
     deliveryId,
     messageId,
     sessionId: session.id,
@@ -476,17 +403,17 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   catch { console.warn("[memory-topic] optional scheduling unavailable"); }
   delete persistedSource.clientReceipt;
   const task = created.task;
-  const stop = parentStopCommand(session, message, task);
+  const stop = await parentStopCommand(session, message, task);
   if (stop && reference) {
     if (created.outbox) publishProviderEventOutbox([created.outbox]);
     return finishParentStop(reference, task, stop);
   }
-  if (reference && sessionApplicationService.coordinationRequests?.accepts(reference, source)) {
-    const request = sessionApplicationService.coordinationRequests.admit(reference, message, persistedSource,
-      store.getMessageDelivery(deliveryId), task);
+  if (reference && await sessionApplicationService.coordinationRequests?.accepts(reference, source)) {
+    const request = await sessionApplicationService.coordinationRequests.admit(reference, message, persistedSource,
+      await store.getMessageDelivery(deliveryId), task);
     if (created.outbox) publishProviderEventOutbox([created.outbox]);
     return { accepted: true, queued: false, queuePosition: 0, sessionId: session.id,
-      requestId: request.request_id, task: store.getAgentTask(task.taskId) };
+      requestId: request.request_id, task: await store.getAgentTask(task.taskId) };
   }
   registerRuntimeQueuedWork(session.id, task.taskId);
   const queuePosition = runtimeQueuePosition(session.id, task.taskId);
@@ -508,28 +435,36 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   };
 }
 
-function parentStopCommand(session, message, operation) {
+async function parentStopCommand(session, message, operation) {
   if (!stopChildren || !isDirectUserOperation(operation) || !session.taskId) return null;
   const command = parseParentChildStop(message);
-  return command && store.getTask(session.taskId)?.current_session_id === session.id ? command : null;
+  return command && (await store.getTask(session.taskId))?.current_session_id === session.id ? command : null;
 }
 
 async function finishParentStop(reference, operation, command) {
-  const receipt = await stopChildren(reference, store.getAgentTask(operation.taskId), command);
+  const receipt = await stopChildren(reference, await store.getAgentTask(operation.taskId), command);
   const id = `child-stop-receipt:${operation.taskId}`;
   const item = { id, turnId: id, type: "agentMessage", presentationRole: "final_answer", text: receipt.message,
     status: "completed", turnStatus: "completed", createdAt: now(),
     rawMetadataJSON: JSON.stringify({ coordinationEvent: { kind: "receipt" } }) };
-  const published = !store.getSessionItem(reference.sessionId, id);
-  store.runInTransaction(() => {
-    if (published) store.upsertTimelineItemProjection(reference.sessionId, item);
-    store.updateAgentTask(operation.taskId, { status: "completed", lastError: null });
-    if (operation.deliveryId) store.updateMessageDelivery(operation.deliveryId, { status: "completed", lastError: null });
-  });
+  const { published, delivery } = await store.completeParentStopMessage({ sessionId: reference.sessionId,
+    operationId: operation.taskId, deliveryId: operation.deliveryId ?? null, item });
   if (published) emitEvent("SessionCoordinationMilestone", { turnId: id, item, hasAgentMessage: false }, { sessionId: reference.sessionId });
-  if (operation.deliveryId) emitEvent("MessageDeliveryChanged", { delivery: store.getMessageDelivery(operation.deliveryId) }, { sessionId: reference.sessionId });
+  if (delivery) emitEvent("MessageDeliveryChanged", { delivery }, { sessionId: reference.sessionId });
   return { accepted: true, queued: false, mode: "session-command", sessionId: reference.sessionId, childStop: receipt };
 }
 
   return { sendUnifiedSessionMessage, admitReliableMessage, assertSessionRecoveryMessageBoundary };
+}
+
+// SessionReference.metadata may hold runtime services. The database protocol is
+// deliberately limited to immutable routing identity, never a closure or handle.
+function databaseReference(reference) {
+  return Object.fromEntries(["sessionId", "logicalSessionId", "providerId", "providerSessionId", "bindingId", "routingVersion"]
+    .filter(key => reference[key] != null).map(key => [key, reference[key]]));
+}
+
+function databaseSendReceipt(receipt) {
+  return Object.fromEntries(["turnId", "delivery", "sessionId", "logicalSessionId", "providerId", "providerSessionId", "bindingId", "routingVersion"]
+    .filter(key => receipt[key] != null).map(key => [key, receipt[key]]));
 }

@@ -6,7 +6,7 @@ export function createPersistentRuntimeLifecycle({
   store, dshLivePublisher, taskSessionProjection, codexChoiceProjection,
   turnObservability, runtimeActivity, stateSyncPublisher, scheduledSessionTaskService,
   getResetForecastMonitor, openClackyManager, feishuGateway, codexRuntime,
-  claudeManager, closeTimelineReadPool, activateStoredBackendLogging
+  claudeManager, closeTimelineReadPool, domainStore, activateStoredBackendLogging
 }) {
 function inspectDataRootMigrationBlockers() {
   const blockers = [];
@@ -35,17 +35,21 @@ async function quiescePersistentRuntime() {
   scheduledSessionTaskService.stop();
   await getResetForecastMonitor()?.stop();
   openClackyManager.stop();
-  await Promise.all([
+  const stopped = await Promise.allSettled([
     feishuGateway.close(),
     codexRuntime.close(),
     claudeManager.close()
   ]);
+  const failure = stopped.find(result => result.status === "rejected");
+  if (failure) throw failure.reason;
   await runtimeActivity.waitForMaintenance();
   await closeTimelineReadPool();
+  await domainStore?.suspend();
   await suspendBackendLogging();
 }
 
 async function resumePersistentRuntime() {
+  await domainStore?.initialize();
   activateStoredBackendLogging();
   runtimeActivity.startTimelinePublisher();
   scheduledSessionTaskService.start();

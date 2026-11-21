@@ -110,6 +110,13 @@ struct ConversationNativeRowBuilder {
                     geometry: MessageImageGeometry(pixelWidth: image.pixelWidth, pixelHeight: image.pixelHeight)
                 )
             }
+            if item.sourceType == "local_submission" || item.sourceType == "local_acknowledgement" {
+                images += (item.localDraftImages ?? []).compactMap { image in
+                    guard let local = image.local else { return nil }
+                    return ChatTimelineImage(managedPath: "local-draft:" + image.id,
+                        displayURL: local.fileURL, originalPath: nil, geometry: nil)
+                }
+            }
             let collaboration = nativeCollaborationCardPresentation(
                 for: item,
                 currentSessionTitle: sessionTitle
@@ -204,13 +211,20 @@ struct ConversationNativeRowBuilder {
             messageStatus = nil
             processPlan = items.compactMap(\.executionPlan).last(where: { $0.schemaVersion == 1 })
             images = items.filter { $0.type != "imageView" }.flatMap { item in
-                (item.images ?? []).map { image in
+                let managed = (item.images ?? []).map { image in
                     ChatTimelineImage(
                         managedPath: image.managedPath,
                         displayURL: imageURL(image.managedPath),
                         originalPath: image.originalPath
                     )
                 }
+                let local: [ChatTimelineImage] = (item.sourceType == "local_submission" || item.sourceType == "local_acknowledgement")
+                    ? (item.localDraftImages ?? []).compactMap { image in
+                        guard let local = image.local else { return nil }
+                        return ChatTimelineImage(managedPath: "local-draft:" + image.id,
+                            displayURL: local.fileURL, originalPath: nil)
+                    } : []
+                return managed + local
             }
             let expanded = expandedTurnIds.contains(entry.processDisclosureID)
             if expanded {
@@ -551,7 +565,7 @@ struct ConversationNativeRowBuilder {
     private func itemSignature(_ item: CodexThreadItem) -> String {
         let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let presentationText = item.presentationText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let imageSignature = (item.images ?? []).map(\.managedPath).joined(separator: ",")
+        let imageSignature = ((item.images ?? []).map(\.managedPath) + (item.localDraftImages ?? []).map(\.id)).joined(separator: ",")
         var collaborationParts: [String] = []
         collaborationParts.append(item.collaborationProcessingStatus ?? "")
         collaborationParts.append(item.collaborationSenderName ?? "")

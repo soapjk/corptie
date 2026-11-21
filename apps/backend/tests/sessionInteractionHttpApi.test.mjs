@@ -107,6 +107,20 @@ test("image operations preserve reference resolution, binary headers and managed
   assert.equal((await f.dispatch("/sessions/public/images", "GET").result).status, 404);
 });
 
+test("image import forwards the stable identifier and digest and preserves content conflicts", async () => {
+  const f = fixture();
+  const input = { sourcePath: "/private/draft.png", preserveOriginal: false,
+    importId: "message-0", sha256: "a".repeat(64) };
+  assert.equal((await f.dispatch("/sessions/public/images", "POST", input).result).status, 201);
+  assert.deepEqual(f.calls[1], ["import", f.reference, input]);
+  f.dependencies.chatResourceService.importImage = async () => {
+    throw Object.assign(new Error("Conflicting image content"), { code: "CHAT_IMAGE_IMPORT_CONFLICT", statusCode: 409 });
+  };
+  const conflict = await f.dispatch("/sessions/public/images", "POST", input).result;
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.code, "CHAT_IMAGE_IMPORT_CONFLICT");
+});
+
 test("interrupt tolerates malformed bodies while approvals preserve supplied source", async () => {
   const f = fixture();
   assert.equal((await f.dispatch("/sessions/public/interrupt", "POST", new SyntaxError("invalid")).result).status, 200);
@@ -138,14 +152,38 @@ test("withdrawal routes exact identities and preserves the claim-race refusal", 
   assert.equal(denied.body.code, "MESSAGE_MAY_HAVE_BEEN_RECEIVED");
 });
 
-test('message receipt confirms admission without dispatch and hides other Sessions',async()=>{
+test('message receipt awaits its Worker port and never resolves Session authority on the HTTP thread',async()=>{
   const f=fixture();
-  f.dependencies.store={getMessageDeliveryForMessage:()=>({messageId:'message',deliveryId:'delivery',sessionId:'session',status:'processing'})};
-  const receipt=await f.dispatch('/sessions/session/messages/message/receipt','GET').result;
-  assert.equal(receipt.body.accepted,true);
-  assert.equal(receipt.body.messageId,'message');
-  assert.equal(f.calls.some(([name])=>name==='message'),false);
-  const other=await f.dispatch('/sessions/other/messages/message/receipt','GET').result;
-  assert.equal(other.status,404);
-  assert.equal(other.body.code,'MESSAGE_NOT_RECEIVED');
+  f.dependencies.requireSessionReference = () => assert.fail("receipt resolved Session on the HTTP thread");
+  f.dependencies.store = new Proxy({}, { get: () => assert.fail("receipt read Store on the HTTP thread") });
+  f.dependencies.readSessionMessageReceipt = async (sessionId, messageId) => {
+    f.calls.push(["receipt", sessionId, messageId]);
+    if (sessionId === "other") throw Object.assign(new Error("absent"), { code: "MESSAGE_NOT_RECEIVED", statusCode: 404 });
+    return { accepted:true, queued:false, messageId, deliveryId:'delivery', sessionId, status:'processing' };
+  };
+  const receipt=await f.dispatch('/sessions/logical%3Asession/messages/message%3Aone/receipt','GET').result;
+  assert.deepEqual(receipt, { status:200, body:{ accepted:true, queued:false, messageId:'message:one',
+    deliveryId:'delivery', sessionId:'logical:session', status:'processing' } });
+  assert.deepEqual(f.calls, [["receipt", "logical:session", "message:one"]]);
+  const other=await f.dispatch('/sessions/other/messages/message%3Aone/receipt','GET').result;
+  assert.deepEqual(other, { status:404, body:{ code:'MESSAGE_NOT_RECEIVED' } });
+});
+
+test('receipt failures never authorize resend unless the snapshot proved no receipt exists', async () => {
+  const f = fixture();
+  for (const code of ['BACKGROUND_READ_TIMEOUT', 'TIMELINE_READ_QUEUE_TIMEOUT', 'TIMELINE_READ_WORKER_EXITED', 'SQLITE_BUSY', 'UNKNOWN_FAILURE']) {
+    f.dependencies.readSessionMessageReceipt = async () => { throw Object.assign(new Error("private details"), { code, statusCode:404 }); };
+    assert.deepEqual(await f.dispatch('/sessions/session/messages/message/receipt','GET').result,
+      { status:503, body:{code} });
+  }
+  f.dependencies.readSessionMessageReceipt = async () => { throw Object.assign(new Error("missing"), {code:'SESSION_NOT_FOUND'}); };
+  assert.deepEqual(await f.dispatch('/sessions/session/messages/message/receipt','GET').result,
+    { status:404, body:{code:'SESSION_NOT_FOUND'} });
+  for (const value of [null, {}, {accepted:true,sessionId:'another',messageId:'message',deliveryId:'d',status:'queued'}]) {
+    f.dependencies.readSessionMessageReceipt = async () => value;
+    assert.deepEqual(await f.dispatch('/sessions/session/messages/message/receipt','GET').result,
+      { status:503, body:{code:'MESSAGE_RECEIPT_UNAVAILABLE'} });
+  }
+  assert.deepEqual(await f.dispatch('/sessions/%ZZ/messages/message/receipt','GET').result,
+    { status:400, body:{code:'MESSAGE_RECEIPT_INPUT_INVALID'} });
 });

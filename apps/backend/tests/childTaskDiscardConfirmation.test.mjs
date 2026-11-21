@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
 import { ChildTaskDiscardConfirmationService } from "../src/application/childTaskDiscardConfirmationService.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-discard-approval-"));

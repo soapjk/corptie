@@ -110,6 +110,7 @@ export function createProjectToolsetProductionComposition(options = {}) {
 
   return Object.freeze({
     service, initializer, orchestrator, authorityResolver, runAuthorityResolver, toolsetStore,
+    async close(options = {}) { await toolsetStore.close?.(options); },
     resolveToolsetReceipt: (receiptId) => toolsetStore.getReceipt(receiptId),
     async runtimeAuthority(logicalSessionId) {
       const startup = startupReceipts.require(logicalSessionId);
@@ -158,7 +159,11 @@ export class ProjectToolsetProductionInitializer {
       return result;
     } catch (error) {
       this.errors.set(logicalSessionId, error.message);
-      this.onEvent("ProjectToolsetInitializationFailed", { logicalSessionId, workingDirectory, code: error.code ?? null, error: error.message });
+      const unknown = error?.outcome === "unknown" || error?.code === "STORE_WRITE_OUTCOME_UNKNOWN";
+      this.onEvent(unknown ? "ProjectToolsetInitializationUnconfirmed" : "ProjectToolsetInitializationFailed", {
+        logicalSessionId, workingDirectory, code: error.code ?? null, error: error.message,
+        ...(unknown ? { outcome: "unknown", requestId: error.requestId ?? null } : {})
+      });
       throw error;
     }
   }

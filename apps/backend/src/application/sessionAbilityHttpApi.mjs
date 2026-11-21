@@ -9,7 +9,7 @@ export async function handleSessionAbilityHttp({ request, response, url, service
     }
     const reference = decodeURIComponent(match[1]);
     if (request.method === "GET") {
-      sendJson(response, 200, { preferences: service.inspect(reference) }); return true;
+      sendJson(response, 200, { preferences: await service.inspect(reference) }); return true;
     }
     if (request.method !== "PATCH") {
       sendJson(response, 405, { code: "METHOD_NOT_ALLOWED" }); return true;
@@ -17,7 +17,7 @@ export async function handleSessionAbilityHttp({ request, response, url, service
     if (!writesAllowed) {
       sendJson(response, 403, { code: "SESSION_ABILITY_WRITES_DISABLED" }); return true;
     }
-    const result = service.update(reference, await readJson(request));
+    const result = await service.update(reference, await readJson(request));
     if (!result.idempotentReplay) onChanged?.(result.preferences.logicalSessionId, result);
     sendJson(response, 200, result);
   } catch (error) {

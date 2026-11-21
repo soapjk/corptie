@@ -137,14 +137,16 @@ import { handleBenchmarkHttpRequest } from "./benchmark/httpApi.mjs";
 import { handleArtifactHttpRequest } from "./application/artifactHttpApi.mjs";
 import { clientCapabilities } from "./application/clientCapabilities.mjs";
 import { startClientDeviceGateway } from "./application/clientDeviceGatewayComposition.mjs";
-import { scheduleBackendStartupMaintenance } from "./application/backendStartupMaintenance.mjs";
+import { reconcileStartupQueue, scheduleBackendStartupMaintenance } from "./application/backendStartupMaintenance.mjs";
+import { createSessionMessageReceiptReader } from "./application/sessionMessageReceiptReader.mjs";
 import { createSessionInteractionCommands } from "./application/sessionInteractionCommands.mjs";
 import { ToolHostService } from "./application/toolHostService.mjs";
 import { SkillMcpGateway } from "./application/skillMcpGateway.mjs";
 import { assignedCapabilitySummary } from "./application/skillMcpTurnContext.mjs";
 import { McpRegistryService } from "./application/mcpRegistryService.mjs";
 import { McpSessionAvailabilityService } from "./application/mcpSessionAvailabilityService.mjs";
-import { SessionAbilityPreferences } from "./application/sessionAbilityPreferences.mjs";
+import { AsyncSessionAbilityPreferences } from "./application/asyncSessionAbilityPreferences.mjs";
+import { AsyncCorptieStore } from "./store/asyncCorptieStore.mjs";
 import { handleMcpRegistryHttpRequest } from "./application/mcpRegistryHttpApi.mjs";
 import { handleSessionToolHttpRequest } from "./application/sessionToolHttpApi.mjs";
 import { requiredToolDomainsForSession as resolveSessionToolDomainRequirements } from "./application/sessionToolDomainRequirements.mjs";
@@ -173,7 +175,6 @@ import { CollaborationDeliveryDispatcher } from "./collaboration/collaborationDe
 import { CollaborationDeliveryRouteResolver } from "./collaboration/collaborationDeliveryRouteResolver.mjs";
 import { createSessionChannelDeliveryOperation } from "./application/sessionChannelDeliveryOperation.mjs";
 import { createCollaborationDeliveryQueue } from "./collaboration/collaborationDeliveryQueue.mjs";
-import { createCollaborationTimelinePresentation } from "./collaboration/collaborationTimelinePresentation.mjs";
 import { createCollaborationHttpRoutes } from "./application/collaborationHttpComposition.mjs";
 import { WorkApplicationService } from "./application/workApplicationService.mjs";
 import { createTaskAndSession } from "./application/taskCreationApplicationService.mjs";
@@ -402,6 +403,7 @@ const runtimeActivity = new BackendRuntimeActivity({
 const reportedUnclassifiedProviderSessionIds = new Set();
 const sessionCollaborationV2Enabled = process.env.CORPTIE_SESSION_COLLABORATION_V2 !== "0";
 const store = new CorptieStore();
+const domainStore = new AsyncCorptieStore();
 const detailMigration = detailMigrationConfiguration({ developmentPreview,
   webCardIDs: parseDetailWebCards(process.env.CORPTIE_DETAIL_WEB_CARDS) });
 const {
@@ -635,12 +637,7 @@ const {
   resumeSession: (sessionId, context) => sessionApplicationService.resumeSession(sessionId, context),
   sendMessage: sendUnifiedSessionMessage
 });
-const {
-  agentWorkTimelineItem,
-  collaborationConfirmationTimelineItem,
-  sessionChannelAuthorizationTimelineItem,
-  sessionChannelMessageTimelineItem
-} = createCollaborationTimelinePresentation({ store, collaborationCore, sessionChannelService });
+
 const hubService = new HubService({
   store,
   embedder: createOpenAiEmbedder(store.choiceParserSettings())
@@ -757,7 +754,7 @@ function mcpAssignmentRevisionForAgent(agentId) {
   const standalone = mcpRegistryService.installationRevision();
   return skill === "none" && standalone === "none" ? "none" : `${skill}:${standalone}`;
 }
-const sessionAbilityPreferences = new SessionAbilityPreferences({ store, registry: mcpRegistryService });
+const sessionAbilityPreferences = new AsyncSessionAbilityPreferences({ store: domainStore });
 skillRegistryService.sessionAbilityPreferences = sessionAbilityPreferences;
 const mcpInteractions = new McpInteractionBroker({ store, emitEvent });
 const computerUsePreset = async () => {
@@ -788,7 +785,7 @@ const skillMcpGateway = new SkillMcpGateway({
     const reference = context.logicalSessionId ?? context.sessionId;
     const servers = {
       ...await skillRegistryService.mcpServersForAgent(actorId, providerId, { isolateFailures: true, sessionReference: reference }),
-      ...mcpRegistryService.serversForSession(reference, sessionAbilityPreferences)
+      ...await mcpRegistryService.serversForSession(reference, sessionAbilityPreferences)
     };
     // Official JS hosts retain state: isolate their home by the actual Session binding.
     for (const config of Object.values(servers)) {
@@ -802,25 +799,13 @@ const skillMcpGateway = new SkillMcpGateway({
       config.cwd = home;
       config.isolatedEnv = true;
     }
-    return Object.fromEntries(Object.entries(servers).filter(([, config]) =>
-      !config.serverId || !sessionAbilityPreferences.isDisabled(reference, "mcp", config.serverId)));
+    const enabled = new Set((await sessionAbilityPreferences.preferences(reference)).enabledMcpServerIds);
+    return Object.fromEntries(Object.entries(servers).filter(([, config]) => !config.serverId || enabled.has(config.serverId)));
   },
-  assertSessionEnabled: (input, target) => {
-    const reference = input.metadata?.logicalSessionId ?? input.metadata?.sessionId;
-    if (target.serverId) sessionAbilityPreferences.assertEnabled(reference, "mcp", target.serverId);
-    if (target.skillIds?.length && target.skillIds.every(id => sessionAbilityPreferences.isDisabled(reference, "skill", id))) {
-      sessionAbilityPreferences.assertEnabled(reference, "skill", target.skillIds[0]);
-    }
-  },
-  assertSessionRequest: input => {
-    const reference = input.metadata?.logicalSessionId ?? input.metadata?.sessionId;
-    if (!reference) return;
-    for (const id of sessionAbilityPreferences.preferences(reference).disabledMcpServerIds) {
-      if (String(input.tool).startsWith(`standalone_${id.slice(4).replaceAll("-", "")}__`)) {
-        sessionAbilityPreferences.assertEnabled(reference, "mcp", id);
-      }
-    }
-  },
+  assertSessionEnabled: (input, target) => sessionAbilityPreferences.assertTargetEnabled(
+    input.metadata?.logicalSessionId ?? input.metadata?.sessionId, target),
+  assertSessionRequest: input => sessionAbilityPreferences.assertRequestEnabled(
+    input.metadata?.logicalSessionId ?? input.metadata?.sessionId, input.tool),
   resolveRevision: mcpAssignmentRevisionForAgent
 });
 settleMcpTurn = ({ event, logicalRoute, session }) => {
@@ -1079,7 +1064,8 @@ const workspaceTransitionManager = new ForkingWorkspaceTransitionManager({
 // supplies the few protocol-level calls through its adapter, so product code
 // never branches on a Provider id for these operations.
 const providerSessionLifecycle = new ProviderSessionLifecycle({
-  store,
+  store: domainStore,
+  settings: () => store.settings(),
   adapters: {
     "codex-app-server": codexLifecycleAdapter({
       runtime: codexRuntime,
@@ -1547,6 +1533,12 @@ const {
   getTimelineReadPool, closeTimelineReadPool, getStoredSessionSnapshot,
   readSessionHistory, readSessionTimelineWindow, readStoredSessionDetail
 } = createSessionTimelineReader({ store, requireSessionReference, decorateSessionForClient });
+const { readSessionMessageReceipt, closeMessageReceiptReadPool } = createSessionMessageReceiptReader({
+  getDatabasePath: () => store.dbPath
+});
+async function closeInteractiveReadPools() {
+  await Promise.all([closeTimelineReadPool(), closeMessageReceiptReadPool()]);
+}
 const legacySessionHistoryRepairService = new LegacySessionHistoryRepairService({
   store,
   resolveReference: (sessionId) => sessionBindingRepository.resolve(sessionId),
@@ -1567,7 +1559,7 @@ const sessionApplicationService = createSessionApplicationComposition({
   requireSessionReference, workChatContextService,
   resolveContextReferences: (sessionId, options) => sessionContextReferenceService.resolve(sessionId, options),
   artifactService, memoryRecallService, memoryTopicService, mcpAssignmentRevisionForAgent,
-  resolveAssignedCapabilities: (agentId, reference) => sessionAbilityPreferences.inspect(reference).abilities
+  resolveAssignedCapabilities: async (agentId, reference) => (await sessionAbilityPreferences.inspect(reference)).abilities
     .map(entry => ({ ...entry, enabled: entry.available && !entry.disabled })),
   ensureCollaborationAgentForSession, ensureLogicalRouteForProviderSession,
   sessionWithLogicalWorkspace, collaborationCore, emitEvent
@@ -2101,17 +2093,12 @@ const {
   isWorkspaceMutationActive: sessionId => automaticWorktreeMutationActive(store, { sessionId }),
   inspectWorkspaceDispatchBlocker: sessionId => conversationWorktreeBlocker(store, agentProviderRegistry, {sessionId})
 });
-function cancelQueuedUserMessage(sessionId, taskId) {
-  const request = store.selectOne("SELECT request_id,main_session_id FROM coordination_requests WHERE operation_id=?", [taskId]);
-  if (request) return coordinationRequestService.cancel(requireSessionReference(sessionId).logicalSessionId, request.request_id);
-  const routedSessionId = requireSessionReference(sessionId).sessionId;
-  const task = store.runInTransaction(() => {
-    const cancelled = store.cancelQueuedUserAgentTask(routedSessionId, taskId);
-    if (cancelled?.source?.deliveryId) {
-      store.updateMessageDelivery(cancelled.source.deliveryId, { status: "cancelled" });
-    }
-    return cancelled;
-  });
+async function cancelQueuedUserMessage(sessionId, taskId) {
+  const reference = await requireAsyncSessionReference(sessionId);
+  const request = await domainStore.getCoordinationRequestForUserOperation(taskId);
+  if (request) return coordinationRequestService.cancel(reference.logicalSessionId, request.request_id);
+  const routedSessionId = reference.sessionId;
+  const task = await domainStore.cancelQueuedUserMessage({ sessionId: routedSessionId, taskId });
   if (!task) {
     const error = new Error("This message is no longer queued.");
     error.code = "SESSION_BUSY";
@@ -2125,18 +2112,18 @@ function cancelQueuedUserMessage(sessionId, taskId) {
   return task;
 }
 
-function withdrawUserMessage(sessionId, messageId) {
-  const routedSessionId = requireSessionReference(sessionId).sessionId;
-  const result = withdrawUnreceivedUserMessage(store, routedSessionId, messageId);
+async function withdrawUserMessage(sessionId, messageId) {
+  const routedSessionId = (await requireAsyncSessionReference(sessionId)).sessionId;
+  const result = await withdrawUnreceivedUserMessage(domainStore, routedSessionId, messageId);
   forgetRuntimeQueuedWork(routedSessionId, messageId);
-  const task = store.getAgentTask(messageId);
+  const task = await domainStore.getAgentTask(messageId);
   if (task) emitEvent("AgentWorkCompleted", { sessionId: routedSessionId, task }, { sessionId: routedSessionId, source: task.source });
   scheduleAgentWorkDrain(routedSessionId);
   return result;
 }
 
-function deleteUserMessage(sessionId, messageId) {
-  return deleteUnreceivedUserMessage(store, requireSessionReference(sessionId).sessionId, messageId);
+async function deleteUserMessage(sessionId, messageId) {
+  return deleteUnreceivedUserMessage(domainStore, (await requireAsyncSessionReference(sessionId)).sessionId, messageId);
 }
 
 const codexSessionCreator = createCodexSessionCreator({
@@ -2192,14 +2179,18 @@ function sessionTitleErrorPayload(error, extra = {}) {
 }
 
 
-function emitEvent(type, payload, options = {}) {
-  const runtimePayload = options.sessionId ? { ...payload, sessionId: options.sessionId } : payload;
-  verificationBudgetService?.onRuntimeEvent(type,runtimePayload);
-  checklistContinuationService?.onRuntimeEvent(type,runtimePayload);
-  childTaskDeliveryService?.onRuntimeEvent(type,runtimePayload);
-  taskCoordinationService?.onRuntimeEvent(type,runtimePayload);
+function getProductEventPublisher() {
+
   productEventPublisher ??= createProductEventPublisher({
-    store, eventLog, sseClients, now,
+    getStore: () => domainStore, afterCommit: callback => store.afterCommit(callback),
+    eventLog, sseClients, now,
+    onCommittedEvent: (type, payload, options = {}) => {
+      const runtimePayload = options.sessionId ? { ...payload, sessionId: options.sessionId } : payload;
+      for (const service of [verificationBudgetService, checklistContinuationService, childTaskDeliveryService, taskCoordinationService]) {
+        try { Promise.resolve(service?.onRuntimeEvent(type, runtimePayload)).catch(error => logError("product-event.followup", error, { type })); }
+        catch (error) { logError("product-event.followup", error, { type }); }
+      }
+    },
     getClientDeviceGateway: () => clientDeviceGateway,
     invalidateDetail: (type, payload, sessionId) => detailServiceFor(store, detailMigration).invalidateProductEvent(type, payload, sessionId),
     scheduleStateSyncPublish: () => scheduleStateSyncPublish(),
@@ -2209,12 +2200,13 @@ function emitEvent(type, payload, options = {}) {
     handleScheduledWorkEvent: (type, task) => scheduledSessionTaskService.handleAgentWorkEvent(type, task),
     reconcileCompletedCollaborationWork: (task) => collaborationCore.reconcileCompletedAgentWork(task),
     reconcileConflictResolutionSession: (sessionId) => worktreeIntegrationJobService.reconcileConflictResolutionSession(sessionId),
-    agentWorkTimelineItem: (...args) => agentWorkTimelineItem(...args),
-    collaborationConfirmationTimelineItem: (...args) => collaborationConfirmationTimelineItem(...args),
-    sessionChannelAuthorizationTimelineItem: (...args) => sessionChannelAuthorizationTimelineItem(...args),
-    sessionChannelMessageTimelineItem: (...args) => sessionChannelMessageTimelineItem(...args)
+
   });
-  return productEventPublisher.emitEvent(type, payload, options);
+  return productEventPublisher;
+}
+
+function emitEvent(type, payload, options = {}) {
+  return getProductEventPublisher().emitEvent(type, payload, options);
 }
 
 function resolveProviderEventBinding(event) {
@@ -2366,13 +2358,16 @@ function prepareCodexProviderExecution(reference, context = {}) {
 }
 
 
-function resolvePreparedWorkspaceRoute(logicalRoute, threadId) {
+async function resolvePreparedWorkspaceRoute(logicalRoute, threadId) {
+  const snapshot = await domainStore.readSessionExecutionContext({ sessionId: logicalRoute.legacySessionId, logicalSessionId: logicalRoute.logicalSessionId });
+  const worktree = snapshot.worktree;
+  logicalRoute = snapshot.logicalSession;
   return workspaceRoutePreparationCache.resolve({
-    store,
+    worktree,
     logicalSession: logicalRoute,
     providerThreadId: threadId,
     resolve: () => assertWorkspaceRouteUsable({
-      store,
+      worktree,
       logicalSession: logicalRoute,
       providerThreadId: threadId
     })
@@ -2394,6 +2389,21 @@ function requireSessionReference(sessionId) {
   const error = new Error("Session not found.");
   error.code = "SESSION_NOT_FOUND";
   throw error;
+}
+
+
+async function requireAsyncSessionReference(sessionId) {
+  const data = await domainStore.getSessionReferenceData(sessionId);
+  if (!data) throw Object.assign(new Error("Session not found."), { code: "SESSION_NOT_FOUND", statusCode: 404 });
+  const { session, logical } = data;
+  const binding = logical?.activeBinding;
+  const providerId = binding?.providerId ?? agentProviderRegistry.resolveId(session.external?.provider, { useDefault: true });
+  const providerSessionId = binding?.providerSessionId ?? session.external?.threadId ?? session.external?.sessionId ?? data.sessionId;
+  if (!providerId || !providerSessionId) throw Object.assign(new Error("Session not found."), { code: "SESSION_NOT_FOUND", statusCode: 404 });
+  return { sessionId: data.sessionId, logicalSessionId: logical?.logicalSessionId ?? null,
+    requestedSessionId: data.requestedSessionId, bindingId: binding?.bindingId ?? null,
+    providerId, providerSessionId, routingVersion: logical?.routingVersion ?? null,
+    metadata: { session, providerMetadata: binding?.providerMetadata ?? {}, legacySessionId: data.sessionId } };
 }
 
 
@@ -2429,7 +2439,7 @@ function projectSessionChannelMessageForSender(result) {
 
 
 const sessionMessageOperation = createSessionMessageOperation({
-  store, requireSessionReference, agentProviderRegistry, sessionChannelService,
+  store: domainStore, requireSessionReference: requireAsyncSessionReference, agentProviderRegistry, sessionChannelService,
   resolveSessionChannelRequest, collaborationCore, resolveCollaborationConfirmation,
   sessionBindingReadinessProbe, sessionApplicationService, emitEvent, now,
   decorateSessionForClient, chatResourceService, providerTurnResponseWatchdog,
@@ -2448,7 +2458,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     if (options.agentTask || !["desktop", "remote-client"].includes(source.type)) {
       throw Object.assign(new Error("Only user messages can activate installed abilities."), { code: "CAPABILITY_ACTIVATION_FORBIDDEN", statusCode: 403 });
     }
-    const receipt = sessionAbilityPreferences.activateMentions(sessionId, message.mentions);
+    const receipt = await sessionAbilityPreferences.activateMentions(sessionId, message.mentions);
     if (receipt) {
       const logicalSessionId = receipt.preferences.logicalSessionId;
       emitEvent("SessionAbilitiesChanged", { sessionId: logicalSessionId, receipt }, { sessionId: logicalSessionId });
@@ -2584,7 +2594,7 @@ const persistentRuntimeLifecycle = createPersistentRuntimeLifecycle({
   getResetForecastMonitor: () => codexResetForecastMonitor,
   openClackyManager, feishuGateway, codexRuntime,
   claudeManager: claudeProviderRuntime.manager,
-  closeTimelineReadPool, activateStoredBackendLogging
+  closeTimelineReadPool: closeInteractiveReadPools, domainStore, activateStoredBackendLogging
 });
 
 function inspectDataRootMigrationBlockers() {
@@ -2627,6 +2637,7 @@ const handleEntityRoutes = createEntityHttpRoutes({
 });
 
 const backendHttpPorts = Object.freeze({
+  get readSessionMessageReceipt() { return readSessionMessageReceipt; },
   get detailWritesAllowed() { return detailMigration.detailWritesAllowed; },
   get detailActionService() { return detailActionService; },
   get clientDeviceGateway() { return clientDeviceGateway; },
@@ -2866,6 +2877,10 @@ await migrateStoreOffMainThread({
   dataRoot: store.dataRoot
 });
 await store.initialize({ resolveDataPath: false, performMigrations: false });
+await domainStore.initialize({ dbPath: store.dbPath, configPath: store.configPath, dataRoot: store.dataRoot, config: store.config });
+await domainStore.initializeReliableMessageSchema();
+domainStore.setStateDirtyListener(scheduleStateSyncPublish);
+domainStore.setTimelineDirtyListener(scheduleTimelineChangePublish);
 if (!developmentPreview) await repairDuplicateCoordinationSummaries(store);
 // Resource registration is independent of desktop dependencies and never starts
 // an input service. Read-only Development snapshots retain their existing data.
@@ -2907,7 +2922,7 @@ detailServiceFor(store, detailMigration).configureBusinessPorts(createDetailBusi
   providerRegistry: agentProviderRegistry, verificationBudgetService,
   readWorktree: id => projectWorktreeStatusReader.worktreeDetail(id)
 }));
-detailActionService = createLocalDetailBusinessActionService({ commandAPI: new ClientSessionAPI({ store }), workService, store,
+detailActionService = createLocalDetailBusinessActionService({ commandAPI: new ClientSessionAPI({ store, messageStore: domainStore }), workService, store,
   documentService: detailServiceFor(store, detailMigration),
   resolveSession: requireSessionReference, references: sessionContextReferenceService,
   artifacts: artifactService, schedules: scheduledSessionTaskService, observability: turnObservability, verificationBudgetService });
@@ -2935,6 +2950,15 @@ await activateStartupSessions({
   enableMockSessions: process.env.CORPTIE_ENABLE_MOCK_SESSIONS === "1"
 });
 
+async function replayPendingProductEvents() {
+  // Replay bounded committed pages. Never issue the original business command.
+  for (;;) {
+    const result = await getProductEventPublisher().replayPending({ limit: 100 });
+    if (!result.hasMore) break;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
 function startBackendRuntime() {
   console.log(`Corptie backend (${environmentName}) Store ready on http://127.0.0.1:${port}`);
   if (developmentPreview) {
@@ -2952,6 +2976,7 @@ function startBackendRuntime() {
     const main = store.getLogicalSessionByLegacySessionId(task.current_session_id);
     if (main) coordinationRequestService.migrateQueued(main.logicalSessionId);
   }
+  trackStartupMaintenance(replayPendingProductEvents());
   restoreTurnExecutionProbes();
   memoryExtractionScheduler.start();
   taskSummaryService.start();
@@ -2962,7 +2987,7 @@ function startBackendRuntime() {
     workInitializationService,
     detailActionService, detailWritesAllowed: detailMigration.detailWritesAllowed,
     sessionPreparations: sessionBindingReadinessProbe.preparations,
-    store, environmentName, developmentPreview, worktreeIntegrationJobService, projectApplicationService,
+    store, messageStore: domainStore, environmentName, developmentPreview, worktreeIntegrationJobService, projectApplicationService,
     emitEvent, readSessionTimelineWindow, getTimelineReadPool, requireSessionReference,
     sessionContextReferenceService, artifactService, scheduledSessionTaskService,
     turnObservability, agentProviderRegistry, switchSessionProvider, workService,
@@ -2980,7 +3005,6 @@ function startBackendRuntime() {
     onReady: gateway => { clientDeviceGateway = gateway; }
   });
   scheduleBackendStartupMaintenance({
-    coordinationTurns: sessionApplicationService.coordinationTurns, registerQueuedWork: registerRuntimeQueuedWork,
     store, taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
     knownActiveWorktrees, worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
     reconcileWorkChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
@@ -3009,9 +3033,29 @@ const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
   recoverPendingWorkspaceTransitions, reconcileMovedWorkspaceRoutes, sessionRuntimeReleaseService
 });
 
-backendStoreReady = true;
-emitEvent("BackendStoreReady", { ready: true, time: now() }, { recordSessionEvent: false });
-startBackendRuntime();
+// Keep message admission closed until the single recovery transaction commits.
+// Otherwise the startup sweep could fail a new message accepted while the
+// Worker was reconciling old work. The transport/health loop remains live.
+let startupExecutionRecovered = developmentPreview;
+if (!developmentPreview) {
+  try {
+    const reconciled = await reconcileStartupQueue(store, registerRuntimeQueuedWork);
+    startupExecutionRecovered = true;
+    if (Object.values(reconciled).some(count => count > 0)) {
+      console.warn(`[startup-interruption-reconcile] ${JSON.stringify(reconciled)}`);
+    }
+  } catch (error) {
+    console.error(`[startup-interruption-reconcile] readiness blocked code=${error?.code ?? "STARTUP_RECOVERY_FAILED"} error=${error?.message ?? error}`);
+    emitEvent("BackendStartupRecoveryFailed", {
+      code: error?.code ?? "STARTUP_RECOVERY_FAILED", error: error?.message ?? String(error)
+    }, { recordSessionEvent: false });
+  }
+}
+if (startupExecutionRecovered) {
+  backendStoreReady = true;
+  emitEvent("BackendStoreReady", { ready: true, time: now() }, { recordSessionEvent: false });
+  startBackendRuntime();
+}
 
 
 
@@ -3022,7 +3066,8 @@ const shutdownBackend = createBackendShutdown({
   getResetForecastMonitor: () => codexResetForecastMonitor,
   openClackyManager, feishuGateway, codexRuntime, skillMcpGateway,
   runIsolationCoordinator, projectCodeFreshnessMonitor,
-  closeTimelineReadPool, store, dataRootMigrationCoordinator,
+  closeProjectDatabaseWorkers: () => projectCodeProduction.closeDatabaseWorkers(),
+  closeTimelineReadPool: closeInteractiveReadPools, store, domainStore, dataRootMigrationCoordinator,
   backendDataRootOwnership
 });
 

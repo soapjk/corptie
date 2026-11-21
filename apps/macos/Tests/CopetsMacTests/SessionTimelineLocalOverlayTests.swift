@@ -1,8 +1,24 @@
 import XCTest
+import CryptoKit
+import CorptieClientSecurity
 @testable import CorptieMac
 
 @MainActor
 final class SessionTimelineLocalOverlayTests: XCTestCase {
+    func testImageOnlyLocalSubmissionKeepsItsPreviewWithoutServerReferences() throws {
+        let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
+        let overlay = SessionTimelineLocalOverlay()
+        let image = ComposerDraftImage(local: .init(id: UUID(), fileURL: URL(fileURLWithPath: "/tmp/local-draft.png"),
+            thumbnailURL: URL(fileURLWithPath: "/tmp/local-preview.png"), sha256: "test", byteLength: 10))
+        let detail = overlay.acknowledge("", localImages: [image], messageID: "local-image", deliveryID: "local-delivery",
+            to: fixture.session, residentDetail: fixture.detail, now: fixture.detail.updatedAt, submitting: true)
+        let item = try XCTUnwrap(detail.items.first { $0.id == "local-image" })
+        XCTAssertTrue(item.timelineHasImages)
+        XCTAssertTrue(item.images?.isEmpty == true)
+        XCTAssertEqual(item.localDraftImages, [image])
+        XCTAssertEqual(overlay.reconcile(fixture.detail, for: fixture.session.id).items.last?.localDraftImages, [image])
+    }
+
     func testBusyOrUnacknowledgedSessionKeepsSubmissionCardThroughAcknowledgement() {
         let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
         for busy in [false, true] {
@@ -50,25 +66,48 @@ final class SessionTimelineLocalOverlayTests: XCTestCase {
         XCTAssertEqual(retained, reconciled)
     }
 
-    func testSendPublishesProcessingSynchronouslyAndFailureRemovesOnlyTheLocalRow() async throws {
+    func testSendPublishesProcessingSynchronouslyAndRejectionRemovesOnlyTheLocalRow() async throws {
+        try await assertSubmissionOutcome(rejected: true)
+    }
+
+    func testUnknownDeliveryKeepsLocalSubmissionAndOutboxOwnership() async throws {
+        try await assertSubmissionOutcome(rejected: false)
+    }
+
+    private func assertSubmissionOutcome(rejected: Bool) async throws {
         for reloadDetail in [true, false] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let outbox = ReliableMessageOutbox(directory: directory, key: SymmetricKey(size: .bits256))
+            let sender = LoopbackMessageSender(outbox: outbox, transport: { request in
+                guard rejected else { throw URLError(.cannotConnectToHost) }
+                let status = request.httpMethod == "POST" ? 403 : 404
+                let object = status == 403 ? ["error": "Submission rejected"] : ["code": "MESSAGE_NOT_RECEIVED"]
+                return (try JSONSerialization.data(withJSONObject: object), HTTPURLResponse(url: request.url!,
+                    statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!)
+            })
             let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 1, rawItemCount: 3, longMessageCharacters: 32))
             let commands = SessionCommandController()
             var current = fixture.detail
-            var failed = false
-            let controller = SessionMessageController(baseURL: URL(string: "http://127.0.0.1:1")!, commands: commands,
+            var callbacks: [String] = []
+            let controller = SessionMessageController(baseURL: URL(string: "http://fixture.local")!, commands: commands,
                 timelineLocalOverlay: SessionTimelineLocalOverlay(), currentSession: { reloadDetail ? fixture.session : nil },
                 currentDetail: { current }, activeSessions: { [fixture.session] }, cachedDetail: { _ in current },
                 storeDetail: { value, _ in current = value }, publishReplacement: { _ in }, selectSession: { _ in },
-                loadWorkspaceRecoveryStatus: { _ in }, currentError: { nil }, reportError: { _ in })
-            XCTAssertTrue(controller.sendText("instant request", images: [], to: fixture.session, reloadDetail: reloadDetail,
-                isChoiceSelection: false, onSuccess: {}, onFailure: { failed = true }))
+                loadWorkspaceRecoveryStatus: { _ in }, currentError: { nil }, reportError: { _ in }, messageSender: sender)
+            XCTAssertTrue(controller.sendText("instant request", images: [],
+                onPersisted: { callbacks.append("persisted") }, to: fixture.session, reloadDetail: reloadDetail,
+                isChoiceSelection: false, onSuccess: { callbacks.append("retained") }, onFailure: { callbacks.append("rejected") }))
             XCTAssertEqual(current.items.last?.text, "instant request", "Publication must happen before sendText returns")
             XCTAssertEqual(current.items.last?.sourceType, "local_submission")
-            for _ in 0..<200 where !failed { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertTrue(failed)
-            XCTAssertFalse(current.items.contains { $0.sourceType == "local_submission" })
-            XCTAssertNotNil(commands.sendFailures[fixture.session.id])
+            for _ in 0..<500 where callbacks.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+            await sender.stopRecovery()
+            XCTAssertEqual(callbacks, ["persisted", rejected ? "rejected" : "retained"])
+            XCTAssertEqual(current.items.contains { $0.sourceType == "local_submission" }, !rejected)
+            XCTAssertEqual(commands.sendFailures[fixture.session.id] != nil, rejected)
+            let records = try await outbox.all()
+            XCTAssertEqual(records.count, 1)
+            XCTAssertEqual(records.first?.state, rejected ? .rejected : .waiting)
         }
     }
 

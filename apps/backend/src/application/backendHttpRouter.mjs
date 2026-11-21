@@ -23,7 +23,7 @@ export function routeBackendHttpRequest(request, response, ports) {
     projectCodeFreshnessMonitor, handleSettingsReadHttpRequest, handleProviderModelsHttpRequest, unifiedErrorStatus, handleSettingsUpdateHttpRequest,
     configureChoiceParserRuntime, codexRuntime, handleFeishuHttpRequest, feishuGateway, handleSessionTimelineHttpRequest,
     getStoredSessionSnapshot, getTimelineReadPool, readSessionUsage, readSessionHistory, readSessionTimelineWindow,
-    publishStateChangesIfNeeded, handleSessionInteractionHttpRequest, userMessageCommandSource, chatResourceService, requireSessionReference,
+    publishStateChangesIfNeeded, handleSessionInteractionHttpRequest, userMessageCommandSource, chatResourceService, requireSessionReference, readSessionMessageReceipt,
     interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, withdrawUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput, handleSessionConfigurationHttpRequest, normalizeCodexSandbox,
     normalizeCodexApprovalPolicy, handleChoiceParserTestHttpRequest, parseChoiceStageWithConfiguredParser, handleProviderSetupHttpRequest, firstRunSetup,
     handleProjectWorkspaceHttpRequest, projectApplicationService, projectWorktreeIntegrationService, worktreeIntegrationJobService, handleSessionCollectionHttpRequest,
@@ -235,7 +235,7 @@ export function routeBackendHttpRequest(request, response, ports) {
   })) return;
 
   if (handleSessionInteractionHttpRequest({
-    request, response, url, store, sendUnifiedSessionMessage, userMessageCommandSource,
+    request, response, url, readSessionMessageReceipt, sendUnifiedSessionMessage, userMessageCommandSource,
     chatResourceService, requireSessionReference, interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, withdrawUserMessage,
     respondUnifiedSessionApproval, respondUnifiedSessionUserInput,
     readJson, sendJson, unifiedErrorStatus

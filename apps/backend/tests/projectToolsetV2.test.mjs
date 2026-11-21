@@ -81,6 +81,30 @@ test("unknown and unconfigured projects fail closed without discovery execution"
   assert.equal(detectProject({ packageJson: true }, null).outcome, "needs_configuration");
 });
 
+test("a committed database timeout does not issue a compensating failure transition or launch validation", async () => {
+  await mkdir(externalTestRoot, { recursive: true }); const directory = await mkdtemp(join(externalTestRoot, "toolset-unknown-write-"));
+  try {
+    const fixture = makePorts();
+    const unknown = Object.assign(new Error("Response unavailable after commit"), {
+      code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown", requestId: "request:plan"
+    });
+    let mutations = 0;
+    class UnconfirmedStore extends InMemoryToolsetOperationStore {
+      async compareAndSwap(...args) {
+        mutations++;
+        await super.compareAndSwap(...args);
+        throw unknown;
+      }
+    }
+    fixture.operationStore = new UnconfirmedStore();
+    const orchestrator = new ProjectToolsetOrchestrator({ ...fixture });
+    await assert.rejects(orchestrator.run(makeInput(directory, makeDeclaration(["build"]))), error => error === unknown);
+    assert.equal(mutations, 1, "unknown commit must not trigger a second compensating mutation");
+    assert.equal([...fixture.operationStore.values.values()][0].state, "plan");
+    assert.equal(fixture.runIsolationPort.executeCount, 0);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test("orchestrator single-flights 100 callers, covers five actions, Run/Cleanup, cache and idempotency", async () => {
   await mkdir(externalTestRoot, { recursive: true }); const directory = await mkdtemp(join(externalTestRoot, "toolset-orchestrator-"));
   try {
@@ -212,15 +236,16 @@ test("declaration action allowlist rejects installers, downloads, scripts and un
 test("SQLite Store persists CAS state, cancellation, recovery and immutable authoritative receipts", async () => {
   await mkdir(externalTestRoot, { recursive: true }); const directory = await mkdtemp(join(externalTestRoot, "toolset-sqlite-"));
   const databasePath = join(directory, "toolset.sqlite");
+  let store;
   try {
-    let store = new SqliteProjectToolsetStore({ databasePath });
+    store = new SqliteProjectToolsetStore({ databasePath });
     const input = makeInput(directory, makeDeclaration(["build"]));
     const operation = { id: "project_toolset_operation:one", requestHash: "a".repeat(64), input, state: "detect", resourceVersion: 1, cancelRequested: false };
     await store.create(operation);
     const planned = await store.compareAndSwap(operation.id, 1, { state: "plan", resourceVersion: 2 });
     assert.equal(planned.state, "plan");
     await assert.rejects(() => store.compareAndSwap(operation.id, 1, { state: "failed", resourceVersion: 2 }), { code: "TOOLSET_CAS_CONFLICT" });
-    await store.requestCancel(operation.id); store.close();
+    await store.requestCancel(operation.id); await store.close();
     store = new SqliteProjectToolsetStore({ databasePath });
     assert.equal((await store.get(operation.id)).cancelRequested, true);
     assert.deepEqual((await store.listRecoverable()).map((item) => item.id), [operation.id]);
@@ -233,8 +258,8 @@ test("SQLite Store persists CAS state, cancellation, recovery and immutable auth
     assert.equal((await plans.register(planValue)).testPlanId, `project_toolset_plan:${"a".repeat(64)}`);
     assert.deepEqual(await store.getValidationPlan(planIdentity), { plan: planValue.plan, identity: planValue.identity });
     await assert.rejects(() => plans.register({ ...planValue, plan: { schemaVersion: 2 } }), { code: "TOOLSET_CAS_CONFLICT" });
-    store.close();
-  } finally { await rm(directory, { recursive: true, force: true }); }
+    await store.close();
+  } finally { await store?.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test("production Ports keep descriptors single-use, consume coordinator receipts authoritatively and reject client capabilities", async () => {

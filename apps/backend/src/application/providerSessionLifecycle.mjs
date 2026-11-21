@@ -13,6 +13,8 @@
  * by Provider id, and keeps all orchestration itself.
  */
 
+import { workspaceRoutePreparationKey } from "../runtime/workspaceRoutePreparationCache.mjs";
+
 const DEFAULT_RECOVERY_STABILIZE_TIMEOUT_MS = 90_000;
 
 /**
@@ -50,6 +52,8 @@ export class ProviderSessionLifecycle {
     this.turnDiffFor = options.turnDiffFor;
     this.workspaceTransitionBlocksWork = options.workspaceTransitionBlocksWork;
     this.sessionHasActiveRun = options.sessionHasActiveRun;
+    // Settings are a main-thread configuration snapshot, not a database RPC.
+    this.settings = options.settings ?? (() => this.store.settings());
     this.emitEvent = options.emitEvent ?? (() => {});
     this.now = options.now ?? (() => new Date().toISOString());
 
@@ -79,12 +83,14 @@ export class ProviderSessionLifecycle {
     const adapter = resolveAdapter(this.adapters, providerId, "ensureResumed");
     const startedAt = Date.now();
     const sessionId = reference.sessionId;
-    const before = reference.metadata?.session ?? this.store.getSession(sessionId);
+    const snapshot = await this.store.readSessionExecutionContext(this.#contextInput(reference));
+    const before = snapshot.session;
     if (!before) throw new Error("Session not found.");
+    this.#assertReferenceRoute(reference, snapshot.logicalSession);
     if (this.sessionHasActiveRun(before) && context.bindingReadinessProbe !== true) {
       return { prepared: true, alreadyActive: true, durationMs: Date.now() - startedAt };
     }
-    const logicalRoute = this.store.getLogicalSessionByLegacySessionId(sessionId);
+    const logicalRoute = snapshot.logicalSession;
     if (this.workspaceTransitionBlocksWork(logicalRoute)) {
       const error = new Error("The Session is switching workspaces; execution preparation is deferred.");
       error.code = "SESSION_BUSY";
@@ -93,23 +99,28 @@ export class ProviderSessionLifecycle {
     const threadId = logicalRoute?.activeThreadId ?? reference.providerSessionId;
     const routeStartedAt = Date.now();
     const routeResolution = logicalRoute
-      ? await this.#resolvePreparedWorkspaceRoute(logicalRoute, threadId)
+      ? await this.#resolvePreparedWorkspaceRoute(snapshot, threadId)
       : null;
     const routeDurationMs = Date.now() - routeStartedAt;
     const managed = await adapter.normalizePermissions(
-      this.#sessionWithLogicalWorkspace(this.store.getSession(sessionId) ?? before, logicalRoute)
+      this.#sessionWithLogicalWorkspace(before, logicalRoute, snapshot.worktree)
     );
     const activeCwd = routeResolution?.route?.cwd
       ?? logicalRoute?.activeBinding?.boundCwd
       ?? managed.external?.cwd;
     const threadOptions = await adapter.threadOptions(reference, context);
+    // Permission/tool preparation and filesystem checks may await external
+    // work. Re-read the route before addressing a Provider thread.
+    const current = await this.store.readSessionExecutionContext(this.#contextInput(reference));
+    this.#assertUnchangedRoute(reference, snapshot, current);
     const resumeStartedAt = Date.now();
     // A freshly started thread may have no persisted rollout until its first
     // Turn. The adapter owns that protocol distinction: `ensureResumed` treats
     // a live fresh thread as ready while still issuing a real resume for
     // persisted bindings after a process restart. A readiness probe must not
     // bypass it.
-    const resumeResult = await adapter.ensureResumed(threadId, {
+    const providerSessionId = logicalRoute?.activeBinding?.providerSessionId ?? reference.providerSessionId;
+    const resumeResult = await adapter.ensureResumed(providerSessionId, {
       cwd: activeCwd,
       runtimeWorkspaceRoots: activeCwd ? [activeCwd] : undefined,
       ...threadOptions
@@ -117,7 +128,7 @@ export class ProviderSessionLifecycle {
     const result = {
       prepared: true,
       sessionId: reference.logicalSessionId ?? sessionId,
-      providerSessionId: threadId,
+      providerSessionId,
       routeCacheHit: routeResolution?.cacheHit === true,
       threadAlreadyLoaded: resumeResult?.alreadyLoaded === true,
       coalesced: resumeResult?.coalesced === true,
@@ -159,32 +170,37 @@ export class ProviderSessionLifecycle {
    */
   async restartSession(reference, context = {}) {
     const sessionId = reference.sessionId;
-    const session = reference.metadata?.session ?? this.store.getSession(sessionId);
+    let snapshot = await this.store.readSessionTransitionContext(this.#contextInput(reference));
+    const session = snapshot.session;
     if (!session) throw new Error("Session not found.");
-    const logical = (reference.logicalSessionId
-      ? this.store.getLogicalSession(reference.logicalSessionId)
-      : null) ?? await this.#ensureLogicalRoute(reference, session);
+    if (!snapshot.logicalSession) {
+      const adapter = resolveAdapter(this.adapters, reference.providerId, "ensureLogicalRoute");
+      await adapter.ensureLogicalRoute(session, reference.providerId);
+      snapshot = await this.store.readSessionTransitionContext(this.#contextInput(reference));
+    }
+    const logical = snapshot.logicalSession;
     if (!logical) {
       const error = new Error("The Session has no workspace route to restart.");
       error.code = "SESSION_ROUTE_UNAVAILABLE";
       throw error;
     }
-    const checkpoint = this.#sessionTransitionCheckpoint(
-      sessionId,
-      logical.activeBinding?.bindingId
-    );
+    this.#assertReferenceRoute(reference, logical);
     const preservingRecovery = context.preserveContext === true
       && context.replacementReason === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED";
+    const threadOptions = await this.collaborationThreadOptionsForSession(sessionId, preservingRecovery
+      ? { prospectiveBinding: true, purpose: "session-recovery" }
+      : {});
+    const current = await this.store.readSessionTransitionContext(this.#contextInput(reference));
+    this.#assertUnchangedRoute(reference, snapshot, current);
+    const checkpoint = current.checkpoint;
     const result = await this.workspaceTransitionManager.restartSession({
       transitionId: context.transitionId ?? `session-restart:${this.#randomUUID()}`,
       logicalSessionId: logical.logicalSessionId,
       activeTurnId: checkpoint.activeTurnId,
       lastCompletedTurnId: checkpoint.lastCompletedTurnId,
-      ...await this.collaborationThreadOptionsForSession(sessionId, preservingRecovery
-        ? { prospectiveBinding: true, purpose: "session-recovery" }
-        : {})
+      ...threadOptions
     });
-    this.emitEvent(
+    await this.emitEvent(
       result.status === "waitingForTurn" ? "SessionRestartWaiting" : "SessionRestartCompleted",
       { sessionId, logicalSessionId: logical.logicalSessionId, transition: result.transition },
       { sessionId }
@@ -203,28 +219,33 @@ export class ProviderSessionLifecycle {
     if (action !== "review" && action !== "undo") {
       throw new Error(`Unsupported turn changes action: ${action}`);
     }
-    const threadId = reference.providerSessionId;
-    const logicalRoute = this.store.getLogicalSessionByProviderThreadId(threadId);
+    const readInput = { sessionId: reference.sessionId, providerThreadId: reference.providerSessionId,
+      bindingId: reference.bindingId ?? null, turnId, providerId: reference.providerId };
+    const snapshot = await this.store.readSessionTurnChangesContext(readInput);
+    if (!snapshot.session) throw new Error("Session not found.");
+    const threadId = snapshot.binding?.providerThreadId ?? reference.providerSessionId;
+    const logicalRoute = snapshot.logicalSession;
+    if (action === "undo") this.#assertReferenceRoute(reference, logicalRoute);
     const activeRoute = logicalRoute
       ? await this.assertWorkspaceRouteUsable({
-          store: this.store,
           logicalSession: logicalRoute,
           providerThreadId: threadId,
+          worktree: snapshot.routeWorktree,
+          historicalBinding: snapshot.binding,
           allowHistorical: action === "review"
         })
       : null;
     const cwd = activeRoute?.cwd
-      || reference.metadata?.session?.external?.cwd
-      || this.store.getSession(reference.sessionId)?.external?.cwd;
+      || snapshot.session.external?.cwd;
     if (!cwd) throw new Error("The task working directory is unavailable.");
 
-    const items = this.store.getFileChangeItemsForTurn(reference.sessionId, turnId, reference.providerId);
+    const items = snapshot.items;
     const changes = this.safeTurnFileChanges(items, cwd);
     const diff = this.turnDiffFor(items, changes);
     if (action === "review") {
       const review = await this.prepareExternalDiff(cwd, threadId, turnId, changes, diff);
-      const tool = await this.launchDiffTool(this.store.settings().codeDiff?.tool, review, changes);
-      this.emitEvent("SessionTurnChangesReviewOpened", {
+      const tool = await this.launchDiffTool(this.settings().codeDiff?.tool, review, changes);
+      await this.emitEvent("SessionTurnChangesReviewOpened", {
         sessionId: reference.sessionId,
         providerSessionId: threadId,
         turnId,
@@ -245,8 +266,10 @@ export class ProviderSessionLifecycle {
     }
 
     const { patchPath } = await this.writeTurnPatch(threadId, turnId, diff);
+    const current = await this.store.readSessionExecutionContext(this.#contextInput(reference));
+    this.#assertUnchangedRoute(reference, snapshot, current);
     await this.#reverseApplyPatch(patchPath, cwd);
-    this.emitEvent("SessionTurnChangesUndone", {
+    await this.emitEvent("SessionTurnChangesUndone", {
       sessionId: reference.sessionId,
       providerSessionId: threadId,
       turnId,
@@ -266,45 +289,52 @@ export class ProviderSessionLifecycle {
     await execFileAsync("git", ["apply", "--reverse", "--whitespace=nowarn", patchPath], { cwd });
   }
 
-  async #resolvePreparedWorkspaceRoute(logicalRoute, threadId) {
+  async #resolvePreparedWorkspaceRoute(snapshot, threadId) {
+    const logicalRoute = snapshot.logicalSession;
     return this.workspaceRoutePreparationCache.resolve({
-      store: this.store,
       logicalSession: logicalRoute,
       providerThreadId: threadId,
+      worktree: snapshot.worktree,
       resolve: () => this.assertWorkspaceRouteUsable({
-        store: this.store,
         logicalSession: logicalRoute,
-        providerThreadId: threadId
+        providerThreadId: threadId,
+        worktree: snapshot.worktree
       })
     });
   }
 
-  #sessionTransitionCheckpoint(sessionId, bindingId = null) {
-    const unsettled = this.store.listUnsettledSessionTurns(sessionId);
-    const active = [...unsettled].reverse().find((turn) => !bindingId || turn.binding_id === bindingId)
-      ?? unsettled.at(-1)
-      ?? null;
-    const completed = this.store.latestCompletedSessionTurn(sessionId, bindingId)
-      ?? this.store.latestCompletedSessionTurn(sessionId);
-    return {
-      activeTurnId: active?.turn_id ?? null,
-      lastCompletedTurnId: completed?.turn_id ?? null
-    };
+  #contextInput(reference) {
+    return { sessionId: reference.sessionId, logicalSessionId: reference.logicalSessionId ?? null };
   }
 
-  async #ensureLogicalRoute(reference, session) {
-    const providerId = reference.providerId;
-    const existing = this.store.getLogicalSessionByLegacySessionId(session.id);
-    if (existing) return existing;
-    const adapter = resolveAdapter(this.adapters, providerId, "ensureLogicalRoute");
-    return adapter.ensureLogicalRoute(session, providerId);
+  #assertReferenceRoute(reference, logical) {
+    if (!logical) {
+      if (reference.bindingId || reference.logicalSessionId) throw staleRoute();
+      return;
+    }
+    const binding = logical.activeBinding;
+    if ((binding?.providerSessionId ?? logical.activeThreadId) !== reference.providerSessionId
+      || (binding?.state && binding.state !== "active")
+      || (binding?.providerId && binding.providerId !== reference.providerId)
+      || (reference.bindingId && binding?.bindingId !== reference.bindingId)
+      || (reference.routingVersion != null && logical.routingVersion !== reference.routingVersion)) {
+      throw staleRoute();
+    }
   }
 
-  #sessionWithLogicalWorkspace(session, logical) {
+  #assertUnchangedRoute(reference, before, after) {
+    const key = snapshot => snapshot.logicalSession
+      ? workspaceRoutePreparationKey(snapshot.logicalSession, reference.providerSessionId, snapshot.worktree)
+      : JSON.stringify({ sessionId: snapshot.session?.id, cwd: snapshot.session?.external?.cwd ?? null });
+    if (!after.session || key(before) !== key(after)) throw staleRoute();
+    this.#assertReferenceRoute(reference, after.logicalSession);
+    if (this.workspaceTransitionBlocksWork(after.logicalSession)) {
+      throw Object.assign(new Error("The Session is switching workspaces."), { code: "SESSION_BUSY", statusCode: 409 });
+    }
+  }
+
+  #sessionWithLogicalWorkspace(session, logical, worktree) {
     if (!session || !logical) return session;
-    const worktree = logical.activeWorkspaceId
-      ? this.store.getGitWorktree(logical.activeWorkspaceId)
-      : null;
     const cwd = worktree?.canonicalPath
       || worktree?.path
       || logical.activeBinding?.boundCwd
@@ -315,6 +345,12 @@ export class ProviderSessionLifecycle {
   #randomUUID() {
     return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
+}
+
+function staleRoute() {
+  return Object.assign(new Error("The Session workspace route changed during the operation."), {
+    code: "STALE_WORKSPACE_ROUTE", statusCode: 409
+  });
 }
 
 /**

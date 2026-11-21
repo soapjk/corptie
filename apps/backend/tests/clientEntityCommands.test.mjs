@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 const tasks = { deviceId: "device:test" };
 const works = tasks;
@@ -190,7 +190,7 @@ test("commands dispatch through shared services once, replay receipts and classi
     assert.deepEqual(await f.make().taskCommand(tasks, f.task.id, "update", { requestId: "req_update_1", title: "Renamed", priority: "high", autoTitleEnabled: false }), update);
     await assert.rejects(async () => api.taskCommand(tasks, f.task.id, "update", { requestId: "req_update_1", title: "Other" }), { code: "IDEMPOTENCY_CONFLICT", status: 409 });
     assert.equal(f.calls.length, 0);
-    assert.deepEqual(api.receipt(tasks, "req_update_1"), update);
+    assert.deepEqual(await api.receipt(tasks, "req_update_1"), update);
 
     const archive = await api.taskCommand(tasks, f.task.id, "archive", { requestId: "req_archive_1", archived: true });
     assert.deepEqual(archive.entityResult, { taskId: f.task.id, archived: true });
@@ -219,7 +219,7 @@ test("commands dispatch through shared services once, replay receipts and classi
     assert.match(input.idempotencyKey, new RegExp(`^task-delete:${f.task.id}:device:[a-f0-9]{64}$`));
 
     // Validation errors thrown by the shared services (no HTTP status) are still definite rejections.
-    assert.throws(() => api.taskCommand(tasks, f.task.id, "update", { requestId: "req_update_2", mainAgentId: "agent:test", acceptanceCriteria: "x" }), { code: "INVALID_TASK_COMMAND" });
+    await assert.rejects(api.taskCommand(tasks, f.task.id, "update", { requestId: "req_update_2", mainAgentId: "agent:test", acceptanceCriteria: "x" }), { code: "INVALID_TASK_COMMAND" });
     const lost = f.make({ entityCommands: { updateTask: async () => { throw new Error("socket hang up"); } } });
     const uncertain = await lost.taskCommand(tasks, f.task.id, "update", { requestId: "req_update_3", title: "Lost" });
     assert.equal(uncertain.status, "unknown");
@@ -259,7 +259,7 @@ test("revalidation catches a changed device identity before dispatch and concurr
     ]);
     assert.ok(results.every(result => ["completed", "dispatching"].includes(result.status)));
     assert.equal(f.calls.filter(([name]) => name === "updateTask").length, 1);
-    assert.deepEqual(api.receipt(tasks, "req_race_1").entityResult, { taskId: f.task.id, title: "Raced" });
+    assert.deepEqual((await api.receipt(tasks, "req_race_1")).entityResult, { taskId: f.task.id, title: "Raced" });
   } finally { await f.close(); }
 });
 

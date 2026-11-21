@@ -1721,6 +1721,8 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     let status: String?
     let createdAt: String?
     var images: [ChatImageReference]? = nil
+    /// Local presentation only, never submitted as backend attachment references.
+    var localDraftImages: [ComposerDraftImage]? = nil
     var rawMetadataJSON: String? = nil
     var coordinationEvent: ConversationCoordinationEvent? { ConversationCoordinationEvent(rawMetadataJSON: rawMetadataJSON) }
     var coordinationProgress: ClientCoordinationProgress? = nil
@@ -1814,7 +1816,7 @@ extension CodexThreadItem: CorptieClientCore.ConversationExecutionItem {
     var timelineLegacyMessageStatus: String? { status }
     var timelineIsLocalSubmission: Bool { sourceType == "local_submission" }
     var timelineIsWithdrawn: Bool { withdrawnMessage != nil }
-    var timelineHasImages: Bool { !(images ?? []).isEmpty }
+    var timelineHasImages: Bool { !(images ?? []).isEmpty || !(localDraftImages ?? []).isEmpty }
     var timelineMessageOrigin: String? { messageOrigin }
     var executionTitle: String { title }
     var timelineTurnID: String { turnId }

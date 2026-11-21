@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { QUICK_MESSAGE_DEFAULTS, eligibleQuickMessage, rankQuickMessages } from "../src/application/quickMessageRecommendations.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { TimelineReadPool } from "../src/store/timelineReadPool.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 test("defaults are cold-start fallback and all eight slots can be learned", () => {
   assert.deepEqual(QUICK_MESSAGE_DEFAULTS, ["继续", "开始开发", "给我一个完整方案"]);

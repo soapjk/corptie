@@ -194,7 +194,7 @@ export class ClientInspectorAPI {
     switch (action) {
       case "abilities.update": {
         if (!this.abilities) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-        const receipt = this.abilities.update(scope.logicalSessionId ?? sessionId, { ...fields, requestId: fingerprint });
+        const receipt = await this.abilities.update(scope.logicalSessionId ?? sessionId, { ...fields, requestId: fingerprint });
         this.onAbilitiesChanged?.(scope, receipt);
         return receipt;
       }

@@ -11,6 +11,7 @@ import { conversationWorktreeBlocker } from "../src/application/workChatReadOnly
 import { SessionChannelService } from "../src/collaboration/sessionChannelService.mjs";
 import test from "node:test";
 import { CoordinationDecisionService } from "../src/application/coordinationDecisionService.mjs";
+import { RESTART_INTERRUPTION } from "../src/store/startupExecutionRepair.mjs";
 import { reconcileStartupQueue } from "../src/application/backendStartupMaintenance.mjs";
 import { ExecutionChecklistContinuationService } from "../src/application/executionChecklistContinuationService.mjs";
 import { ExecutionChecklistService } from "../src/application/executionChecklistService.mjs";
@@ -36,7 +37,7 @@ import { createDetailBusinessActionPorts } from "../src/application/detailBusine
 import { createDetailActionRegistry } from "../src/application/detailActionService.mjs";
 import { projectNativeBusinessDocument } from "../src/application/detailNativeBusinessProjection.mjs";
 import { createLocalDetailBusinessActionService } from "../src/application/detailBusinessActionComposition.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { ClientInspectorAPI } from "../src/application/clientInspectorAPI.mjs";
 import { ClientDeviceAuthority } from "../src/application/clientDeviceAuthority.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
@@ -46,7 +47,7 @@ import { SessionApplicationService } from "../src/agent-provider/sessionApplicat
 import { ToolHostService } from "../src/application/toolHostService.mjs";
 import { eventHasAgentMessage } from "../src/store/sessionEventSemantics.mjs";
 import { createProductEventPublisher } from "../src/application/productEventPublisher.mjs";
-import { createCollaborationTimelinePresentation } from "../src/collaboration/collaborationTimelinePresentation.mjs";
+import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { CoordinationReadService } from "../src/application/coordinationReadService.mjs";
 import { repairDuplicateCoordinationSummaries } from "../src/application/coordinationSummaryRepair.mjs";
 
@@ -902,27 +903,32 @@ test("restricted coordination bypasses all native tools and sends on both no-too
 
 test("queued coordination publishes processing before the planner finishes on every supported Provider", async t => {
   for (const provider of ["codex-app-server", "claude-sdk"]) await t.test(provider, async t => {
-    const f = await restrictedFixture(t, provider);
-    const presentation = createCollaborationTimelinePresentation({ store: f.store, collaborationCore: f.core });
+    const f = await restrictedFixture(t, provider, true, { durableStore: true });
+    const eventStore = new AsyncCorptieStore({ dbPath: f.store.dbPath, configPath: f.store.configPath,
+      dataRoot: f.store.dataRoot, readConcurrency: 1 });
+    await eventStore.initialize();
+    t.after(() => eventStore.close());
+    const publications = [];
     const noop = () => {};
     const publisher = createProductEventPublisher({
-      store: f.store, eventLog: { append: event => ({ id: 1, ...event }) }, sseClients: new Set(),
+      store: eventStore, afterCommit: callback => f.store.afterCommit(callback), eventLog: { append: event => ({ id: 1, ...event }) }, sseClients: new Set(),
       now: () => new Date().toISOString(), getClientDeviceGateway: () => null,
       scheduleStateSyncPublish: noop, requestTaskSummary: noop, notifySessionEventListeners: noop,
       publishDshSessionEvent: noop, handleScheduledWorkEvent: noop,
-      reconcileCompletedCollaborationWork: noop, reconcileConflictResolutionSession: noop,
-      ...presentation
+      reconcileCompletedCollaborationWork: noop, reconcileConflictResolutionSession: noop
     });
     const record = f.turns.emitEvent;
     f.turns.emitEvent = (type, payload, options) => {
       record(type, payload);
-      return publisher.emitEvent(type, payload, options);
+      const publication = publisher.emitEvent(type, payload, options);
+      if (publication) publications.push(publication);
+      return publication;
     };
     const taskId = "message:coordination-progress", messageId = "user:coordination-progress";
     f.store.enqueueAgentTask({ taskId, agentId: f.role.agentId, sessionId: f.source.sessionId,
       kind: "user", priority: 10, text: "先讨论方案", source: { type: "desktop", messageId } });
     const task = f.store.claimAgentTask(taskId);
-    publisher.emitEvent("AgentWorkPreparing", { task }, { sessionId: f.source.sessionId });
+    await publisher.emitEvent("AgentWorkPreparing", { task }, { sessionId: f.source.sessionId });
     const messageState = () => JSON.parse(f.store.getSessionItem(f.source.sessionId, messageId).rawMetadataJSON).userMessageStatus;
     assert.equal(messageState(), "preparing");
     let release, entered;
@@ -934,6 +940,7 @@ test("queued coordination publishes processing before the planner finishes on ev
     });
     await started;
     try {
+      await Promise.all(publications);
       assert.equal(messageState(), "processing");
       const event = f.events.find(event => event.type === "AgentWorkStarted");
       assert.equal(event.payload.task.targetTurnId, "coordination:progress");
@@ -947,6 +954,8 @@ test("queued coordination publishes processing before the planner finishes on ev
     assert.equal(f.terminals[0].status, "completed");
     await f.application.sendMessage(f.source.sessionId, "retry", { idempotencyKey: "progress" });
     assert.equal(f.events.filter(event => event.type === "AgentWorkStarted").length, 1);
+    await Promise.all(publications);
+    await eventStore.close();
   });
 });
 
@@ -1611,7 +1620,7 @@ test('repeated unchanged reads do not generate an endless chain of continuation 
 });
 
 async function shadowReviewTimeoutFixture(t, provider = "codex-app-server") {
-  const f = await recoveryFixture(t, provider);
+  const f = await recoveryFixture(t, provider, true);
   const id = await f.finish("review_timeout");
   f.coordinator.flushReports();
   const dispatch = f.coordinator.get(id);
@@ -1707,6 +1716,9 @@ test("restart restores the original unsent conflict notice once, including one c
   f.store.updateAgentTask(id,{lastError:"Git conflict",source:{...work.source,dispatchBlock:{kind:"waiting",code:"WORKTREE_CONFLICT_OR_RECOVERY"}}});
   f.store.reconcileInterruptedSessionExecutionAtStartup();
   assert.equal(f.store.getAgentTask(id).status,"failed");
+  const interruption = f.store.getAgentTask(id).lastError;
+  assert.equal(interruption, `Git conflict; ${RESTART_INTERRUPTION}`);
+  assert.equal(f.store.getAgentTask(id).executionEvidence.restartRecovery.state,"not_sent");
   const wakes=[];f.mailbox.wake=(...ids)=>wakes.push(ids);
   await Promise.all([f.shadow.deliveryBlocked(op,f.mailbox),f.shadow.deliveryBlocked(op,f.mailbox)]);
   assert.deepEqual(wakes,[[f.reference.sessionId,id]]);
@@ -1717,7 +1729,15 @@ test("restart restores the original unsent conflict notice once, including one c
   f.store.updateAgentTask(id,{source:{...work.source,mailboxDispatchAttempted:true}});
   f.store.reconcileInterruptedSessionExecutionAtStartup();
   await f.shadow.deliveryBlocked(op,f.mailbox);
+  assert.equal(f.store.getAgentTask(id).status,"queued");
+  assert.equal(f.store.getAgentTask(id).executionEvidence.restartRecovery.state,"outcome_unknown");
+  assert.equal(wakes.length,1);
+  // A legacy writer's failed status and old restart suffix cannot override the
+  // durable uncertainty, even if its stale source omits the dispatch flag.
+  f.store.updateAgentTask(id,{status:"failed",source:work.source,lastError:interruption});
+  await f.shadow.deliveryBlocked(op,f.mailbox);
   assert.equal(f.store.getAgentTask(id).status,"failed");
+  assert.equal(wakes.length,1);
   f.store.updateAgentTask(id,{status:"cancelled",source:work.source,cancellation:{actor:"user",reason:"user stop"}});
   await f.shadow.deliveryBlocked(op,f.mailbox);
   assert.equal(f.store.getAgentTask(id).status,"cancelled");
@@ -1737,12 +1757,14 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     const ordinary = f.store.enqueueAgentTask({taskId:"ordinary-message", sessionId:f.source.sessionId,
       agentId:f.root.agentId, kind:"user", priority:100, text:"普通消息", source:{type:"desktop"}});
     const registrations = [];
-    reconcileStartupQueue(f.store, f.turns, (sessionId, id) => {
-      assert.equal(f.store.getAgentTask(ordinary.taskId).status, "failed");
+    await reconcileStartupQueue(f.store, (sessionId, id) => {
+      assert.equal(f.store.getAgentTask(ordinary.taskId).status, "queued");
       assert.equal(f.store.getAgentTask(id).status, "queued");
       registrations.push([sessionId, id]);
     });
-    assert.deepEqual(registrations, [[f.reference.sessionId, resume.taskId]]);
+    assert.deepEqual(registrations, [[f.reference.sessionId, resume.taskId], [f.source.sessionId, ordinary.taskId]]);
+    assert.equal(new Set(registrations.map(([, id]) => id)).size, 2, "each original operation registers once");
+    const ordinaryBeforeResume = f.store.getAgentTask(ordinary.taskId);
     await f.start(resume, input => {
       assert.equal(input.timeoutMs, 300_000);
       f.advance(140_000);
@@ -1752,6 +1774,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     await nextTick();
     assert.deepEqual(f.delivered, [f.dispatch.target_task_id]);
     assert.equal(f.coordinator.listForParent(f.parent.id).length, 1);
+    assert.deepEqual(f.store.getAgentTask(ordinary.taskId), ordinaryBeforeResume, "shadow continuation does not claim or rewrite the user's queued message");
     assert.deepEqual(f.store.listAgentTasksForSession(f.source.sessionId).map(task => task.taskId), [ordinary.taskId]);
   });
 }
@@ -1770,7 +1793,7 @@ test("startup restores both review operations failed by an older restart sweep u
   assert.equal(f.turns.recoverPendingShadowReviews(() => assert.fail("wrong parent"), "logical:other"), 0);
   for (let restart = 0; restart < 2; restart++) {
     const queued = [];
-    reconcileStartupQueue(f.store, f.turns, (sessionId, id) => {
+    await reconcileStartupQueue(f.store, (sessionId, id) => {
       assert.equal(sessionId, f.reference.sessionId);
       assert.equal(f.store.getAgentTask(id).status, "queued");
       queued.push(id);
@@ -1795,7 +1818,7 @@ test("a second restart preserves a review handed off from an interrupted host re
       message:f.root.text,readResults:[],pendingQueries:[],successfulReads:0}}});
   for (let restart = 0; restart < 2; restart++) {
     const queued = [];
-    reconcileStartupQueue(f.store, f.turns, (_session, id) => queued.push(id));
+    await reconcileStartupQueue(f.store, (_session, id) => queued.push(id));
     assert.deepEqual(queued, [turnId+":continue:1"]);
     assert.equal(f.store.getAgentTask(queued[0]).status, "queued");
   }
@@ -1819,7 +1842,7 @@ for (const reason of ["dispatch attempted", "user cancelled", "ignored notice", 
     if (reason === "ignored notice") f.store.db.run("UPDATE session_mailbox_messages SET disposition='ignored' WHERE operation_id=?", [op.taskId]);
     if (reason === "retired result") f.coordinator.update(f.dispatch.dispatch_id, {status:"failed",error_code:"OUTCOME_CHANGED"});
     if (reason === "different failure") f.store.updateAgentTask(op.taskId, {lastError:"unrelated failure"});
-    reconcileStartupQueue(f.store, f.turns, () => assert.fail("this review must not be registered"));
+    await reconcileStartupQueue(f.store, () => assert.fail("this review must not be registered"));
     assert.equal(f.store.getAgentTask(op.taskId).status, reason === "user cancelled" ? "cancelled" : "failed");
   });
 }
@@ -1866,7 +1889,7 @@ for (const scenario of ["before admission", "uncertain admission", "cancelled", 
   }
   const registrations = [];
   const register = (_session, op) => registrations.push(op);
-  reconcileStartupQueue(f.store, f.turns, register);
+  await reconcileStartupQueue(f.store, register);
   assert.deepEqual(registrations, scenario === "before admission" ? [turnId+":continue:1"] : []);
   if (registrations.length) assert.equal(f.store.getAgentTask(registrations[0]).status, "queued");
   assert.equal(f.store.getAgentTask(f.root.taskId).status, "failed");
@@ -2468,8 +2491,8 @@ test("live Codex independent requests use restricted startup and return to the m
   } finally { release(); await Promise.all([...f.requests.running.values()]); await Promise.all([...f.requests.reclaiming.values()]); }
 });
 
-async function recoveryFixture(t, provider = "codex-app-server") {
-  const f = await fixture(t, provider);
+async function recoveryFixture(t, provider = "codex-app-server", durable = false) {
+  const f = await fixture(t, provider, durable);
   f.store.db.run("UPDATE tasks SET current_session_id=?,coordination_enabled=1 WHERE id=?", [f.source.sessionId, f.parent.id]);
   f.store.db.run("UPDATE sessions SET status='idle' WHERE id=?", [f.source.sessionId]);
   let created = 0;

@@ -3,160 +3,136 @@ import test from "node:test";
 import { createProductEventPublisher } from "../src/application/productEventPublisher.mjs";
 
 function fixture() {
-  const calls = [], deferred = [], seen = new Set();
+  const calls = [], deferred = [], pending = new Map(), seen = new Set();
+  const f = { calls, deferred, pending };
   const store = {
-    db: {},
-    getSession: (id) => id === "session:1" ? { id } : null,
-    hasSessionEvent: (id) => seen.has(id),
-    runInTransaction: (operation) => {
-      calls.push(["begin"]);
-      operation();
-      calls.push(["commit"]);
+    get db() { assert.fail("publisher must never access a database connection"); },
+    async command(method, args) {
+      calls.push([method, ...args]);
+      if (method === "markProductEventPublished") {
+        if (f.ackFailure) throw f.ackFailure;
+        pending.delete(args[0]);
+        return { published: true };
+      }
+      assert.equal(method, "recordProductEvent");
+      if (f.recordFailure) throw f.recordFailure;
+      if (f.beforeCommit) await f.beforeCommit;
+      const input = args[0];
+      if (seen.has(input.eventId)) return { duplicate: true };
+      seen.add(input.eventId);
+      const sessionId = input.options.detachedSession ? null : "session:1";
+      const record = { ...input, duplicate: false, sessionId, requestedSessionId: input.options.sessionId,
+        sessionEvent: sessionId ? { eventId: input.eventId, type: input.type, sessionId } : null,
+        outboxId: `product-event:${input.eventId}` };
+      pending.set(record.outboxId, record);
+      if (f.afterCommitFailure) throw f.afterCommitFailure;
+      return record;
     },
-    appendSessionEvent: (event) => {
-      calls.push(["event", event]);
-      seen.add(event.eventId);
-      return event;
-    },
-    upsertTimelineItemProjection: (...args) => calls.push(["timeline", ...args]),
-    enqueueEventOutbox: (event) => {
-      calls.push(["outbox", event]);
-      return { outbox_id: event.outboxId };
-    },
-    markEventOutboxPublished: (...args) => calls.push(["published", ...args])
+    async query(method, [limit]) {
+      assert.equal(method, "readPendingProductEventOutbox");
+      calls.push([method]);
+      return [...pending.values()].slice(0, limit);
+    }
   };
-  const sseClients = new Set([{ write: (frame) => calls.push(["sse", frame]) }]);
-  const options = {
+  const sseClients = new Set([{ write: frame => calls.push(["sse", frame]) }]);
+  f.options = {
     store, sseClients, now: () => "2026-09-27T00:00:00Z",
-    eventLog: { append: (event) => { calls.push(["replay", event]); return { id: 1, ...event }; } },
+    eventLog: { append: event => { calls.push(["replay", event]); return { id: 1, ...event }; } },
     getClientDeviceGateway: () => null,
-    scheduleStateSyncPublish: () => calls.push(["sync"]),
-    requestTaskSummary: (id) => calls.push(["summary", id]),
-    notifySessionEventListeners: (event) => calls.push(["listener", event]),
-    publishDshSessionEvent: (event) => calls.push(["dsh", event]),
+    scheduleStateSyncPublish: () => calls.push(["sync"]), requestTaskSummary: id => calls.push(["summary", id]),
+    notifySessionEventListeners: event => calls.push(["listener", event]),
+    publishDshSessionEvent: event => calls.push(["dsh", event]),
     handleScheduledWorkEvent: () => calls.push(["scheduled"]),
     reconcileCompletedCollaborationWork: () => calls.push(["collaboration"]),
-    reconcileConflictResolutionSession: (id) => calls.push(["conflict", id]),
-    agentWorkTimelineItem: () => null,
-    collaborationConfirmationTimelineItem: () => null,
-    sessionChannelAuthorizationTimelineItem: () => null,
-    sessionChannelMessageTimelineItem: () => null,
-    logger: {
-      warn: (message) => calls.push(["warning", message]),
-      error: (message) => calls.push(["error", message])
-    },
-    defer: (operation) => deferred.push(operation)
+    reconcileConflictResolutionSession: id => calls.push(["conflict", id]),
+    logger: { warn: message => calls.push(["warning", message]), error: message => calls.push(["error", message]) },
+    defer: operation => deferred.push(operation)
   };
-  return { store, options, calls, deferred, sseClients };
+  f.sseClients = sseClients;
+  return f;
 }
 
-test("product events commit timeline and outbox before SSE and downstream listeners", () => {
+test("product events wait for a committed command before SSE and acknowledge only after publication", async () => {
   const f = fixture();
+  let commit;
+  f.beforeCommit = new Promise(resolve => { commit = resolve; });
   const publisher = createProductEventPublisher(f.options);
-  const item = { id: "item:1", type: "agentMessage", text: "done" };
-  publisher.emitEvent("SessionCommandCompleted", { item }, {
-    sessionId: "session:1", eventId: "event:1"
-  });
-  assert.deepEqual(f.calls.map(([kind]) => kind), [
-    "begin", "event", "timeline", "outbox", "commit",
-    "replay", "sse", "published", "sync", "listener", "dsh"
-  ]);
-  assert.equal(f.calls[2][1], "session:1");
-  assert.equal(f.calls[2][2].rawMetadataJSON, JSON.stringify(item));
-  const count = f.calls.length;
-  assert.equal(publisher.emitEvent("SessionCommandCompleted", { item }, {
-    sessionId: "session:1", eventId: "event:1"
-  }), null);
-  assert.equal(f.calls.length, count);
-});
-
-test("host coordination results use the durable product timeline and outbox", () => {
-  const f = fixture();
-  const item = { id: "coordination:one:result", type: "agentMessage", text: "已受理" };
-  createProductEventPublisher(f.options).emitEvent("SessionCoordinationCompleted", { item, hasAgentMessage: true }, { sessionId: "session:1" });
-  assert.equal(f.calls.find(([kind]) => kind === "timeline")[2].id, item.id);
-  assert.ok(f.calls.find(([kind]) => kind === "outbox"));
-});
-
-test("tool preparation warnings use the ordinary system timeline without failing a Turn", () => {
-  const f = fixture();
-  const item = { id: "warning:binding:turn", type: "system", text: "部分工具暂不可用", status: "completed" };
-  createProductEventPublisher(f.options).emitEvent("SessionToolPreparationWarning", { item }, { sessionId: "session:1" });
-  assert.equal(f.calls.find(([kind]) => kind === "timeline")[2].type, "system");
-  assert.ok(f.calls.find(([kind]) => kind === "outbox"));
-});
-
-test("a failed persistence transaction never enters replay or client publication", () => {
-  const f = fixture();
-  f.store.enqueueEventOutbox = () => { throw new Error("storage unavailable"); };
-  const publisher = createProductEventPublisher(f.options);
-  assert.throws(() => publisher.emitEvent("SessionCommandCompleted", {}, {
-    sessionId: "session:1", eventId: "event:1"
-  }), /storage unavailable/);
-  assert.equal(f.calls.some(([kind]) => ["replay", "sse", "sync", "listener"].includes(kind)), false);
-});
-
-test("detached deletion broadcasts without attaching a deleted Session foreign key", () => {
-  const f = fixture();
-  createProductEventPublisher(f.options).emitEvent("SessionDeleted", { sessionId: "gone" }, {
-    detachedSession: true, eventId: "deletion:1"
-  });
-  assert.equal(f.calls.some(([kind]) => kind === "event"), false);
-  assert.equal(f.calls.find(([kind]) => kind === "outbox")[1].sessionId, null);
+  const result = publisher.emitEvent("SessionCommandCompleted", { item: { id: "one" } }, { sessionId: "logical:1", eventId: "event:1" });
+  assert.deepEqual(f.calls.map(([kind]) => kind), ["recordProductEvent"]);
+  commit();
+  const event = await result;
+  assert.equal(event.eventId, "event:1");
+  assert.deepEqual(f.calls.map(([kind]) => kind), ["recordProductEvent", "replay", "sse", "sync", "listener", "dsh", "markProductEventPublished"]);
+  assert.equal(await publisher.emitEvent("SessionCommandCompleted", {}, { eventId: "event:1" }), null);
   assert.equal(f.calls.filter(([kind]) => kind === "sse").length, 1);
 });
 
-test("client and work reconciliation failures do not suppress other subscribers or deferred completion", () => {
+test("persistence failure cannot publish replay, SSE or state notifications", async () => {
+  const f = fixture();
+  f.recordFailure = new Error("storage unavailable");
+  await assert.rejects(createProductEventPublisher(f.options).emitEvent("TaskChanged", {}), /storage unavailable/);
+  assert.equal(f.calls.some(([kind]) => ["replay", "sse", "sync", "listener"].includes(kind)), false);
+});
+
+test("legacy transaction rollback drops publication and commit captures the original payload", async () => {
+  const f = fixture(), callbacks = [];
+  f.options.afterCommit = callback => callbacks.push(callback);
+  const publisher = createProductEventPublisher(f.options);
+  assert.equal(publisher.emitEvent("TaskChanged", { changed: "rollback" }), null);
+  callbacks.length = 0;
+  assert.deepEqual(f.calls, []);
+  const payload = { changed: "committed" };
+  assert.equal(publisher.emitEvent("TaskChanged", payload), null);
+  payload.changed = "later mutation";
+  callbacks.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.calls.find(([kind]) => kind === "replay")[1].payload.changed, "committed");
+});
+
+test("subscriber asynchronous rejection cannot suppress other subscribers or deferred work", async () => {
   const f = fixture();
   f.sseClients.add({ write: () => { throw new Error("disconnected"); } });
-  f.options.handleScheduledWorkEvent = () => { throw new Error("scheduled failure"); };
-  f.options.reconcileCompletedCollaborationWork = () => { throw new Error("collaboration failure"); };
-  createProductEventPublisher(f.options).emitEvent("AgentWorkCompleted", {
-    task: { kind: "collaboration", taskId: "work:1" }
-  }, { sessionId: "session:1", eventId: "event:1" });
+  f.options.handleScheduledWorkEvent = async () => { throw new Error("scheduled failure"); };
+  f.options.reconcileCompletedCollaborationWork = async () => { throw new Error("collaboration failure"); };
+  await createProductEventPublisher(f.options).emitEvent("AgentWorkCompleted", { task: { kind: "collaboration", taskId: "task:1" } });
   assert.equal(f.calls.filter(([kind]) => kind === "warning").length, 1);
   assert.equal(f.calls.filter(([kind]) => kind === "error").length, 2);
   assert.equal(f.calls.filter(([kind]) => kind === "listener").length, 1);
-  assert.equal(f.deferred.length, 1);
-  f.deferred[0]();
+  f.deferred.shift()();
   assert.deepEqual(f.calls.at(-1), ["conflict", "session:1"]);
 });
 
-test('preparation publishes the ordinary timeline projection without claiming Provider execution', () => {
+test("commit followed by a lost reply is recovered from durable outbox without repeating record", async () => {
   const f = fixture();
-  f.options.agentWorkTimelineItem = task => ({ id: task.taskId, type: 'userMessage', userMessageStatus: 'preparing' });
+  f.afterCommitFailure = Object.assign(new Error("reply lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
   const publisher = createProductEventPublisher(f.options);
-  publisher.emitEvent('AgentWorkPreparing', { task: { taskId: 'preparing-task', status: 'running', targetTurnId: null } }, { sessionId: 'session:1' });
-  assert.ok(f.calls.some(call => call[0] === 'timeline' && call[2].userMessageStatus === 'preparing'));
-  assert.ok(!f.calls.some(call => call[0] === 'scheduled'));
+  await assert.rejects(publisher.emitEvent("TaskChanged", { value: 1 }, { eventId: "stable:one" }), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  assert.equal(f.calls.some(([kind]) => kind === "sse"), false);
+  assert.deepEqual(await publisher.replayPending(), { published: 1, hasMore: false });
+  assert.equal(f.calls.filter(([kind]) => kind === "recordProductEvent").length, 1);
+  assert.equal(f.calls.filter(([kind]) => kind === "sse").length, 1);
+  assert.equal(f.calls.find(([kind]) => kind === "replay")[1].eventId, "stable:one");
 });
 
-test('coordination summary and failure projection preserve canonical metadata instead of wrapping it',()=>{
- for(const type of ['SessionCoordinationCompleted','SessionCoordinationMilestone'])for(const kind of ['summary','failure','receipt','delivery','decision']){
-  const f=fixture();const rawMetadataJSON=JSON.stringify({coordinationEvent:{kind,batchId:'batch:one'},requestId:'request:one'});
-  const item={id:`${type}:${kind}`,type:'agentMessage',text:'产品生成的消息',rawMetadataJSON};
-  createProductEventPublisher(f.options).emitEvent(type,{item},{sessionId:'session:1'});
-  const stored=f.calls.find(([kind])=>kind==='timeline')[2];
-  assert.equal(stored.rawMetadataJSON,rawMetadataJSON);
-  assert.equal(JSON.parse(stored.rawMetadataJSON).coordinationEvent.kind,kind);
-  assert.equal(JSON.parse(stored.rawMetadataJSON).rawMetadataJSON,undefined);
- }
-});
-
-
-test("dispatch blocked and ready events update the durable original user-message projection",()=>{
-  for(const type of ['AgentWorkDispatchBlocked','AgentWorkDispatchReady']) {
-    const f=fixture();const item={id:'m',type:'userMessage',userMessageStatus:type.endsWith('Blocked')?'paused':'queued'};
-    f.options.agentWorkTimelineItem=()=>item;
-    createProductEventPublisher(f.options).emitEvent(type,{task:{taskId:'m'}},{sessionId:'session:1'});
-    assert.ok(f.calls.some(call=>call[0]==='timeline' && call[2].id==='m'));
-  }
-});
-
-test("recovery commit projects a visible notice without invoking a model", () => {
+test("an unknown ACK is reconciled without duplicating in-process SSE or listeners", async () => {
   const f = fixture();
-  createProductEventPublisher(f.options).emitEvent("SessionRecoveryCommitted", { attempt: { attemptId: "a", sessionId: "session:1" } }, { sessionId: "session:1" });
-  const row = f.calls.find(call => call[0] === "timeline");
-  assert.ok(row);
-  assert.match(JSON.stringify(row), /历史上下文/);
+  f.ackFailure = Object.assign(new Error("ack lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  const publisher = createProductEventPublisher(f.options);
+  await assert.rejects(publisher.emitEvent("TaskChanged", {}, { eventId: "ack:one" }), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  f.ackFailure = null;
+  await Promise.all([publisher.replayPending(), publisher.replayPending()]);
+  assert.equal(f.calls.filter(([kind]) => kind === "sse").length, 1);
+  assert.equal(f.calls.filter(([kind]) => kind === "listener").length, 1);
+  assert.equal(f.pending.size, 0);
+});
+
+test("detached deletion publishes without a Session listener and ignored publication failures are observed", async () => {
+  const f = fixture();
+  const publisher = createProductEventPublisher(f.options);
+  await publisher.emitEvent("SessionDeleted", { sessionId: "gone" }, { detachedSession: true });
+  assert.equal(f.calls.filter(([kind]) => kind === "listener").length, 0);
+  f.recordFailure = new Error("ignored rejection");
+  publisher.emitEvent("TaskChanged", {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.calls.filter(([kind]) => kind === "error").length, 1);
 });

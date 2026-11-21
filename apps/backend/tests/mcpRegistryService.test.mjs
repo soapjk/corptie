@@ -70,19 +70,19 @@ test("desktop protocol profile persists across Session activation, legacy assign
       args: ["fixture.mjs"], cwd: directory, runtimeProfile: profile });
     assert.equal(installed.runtimeProfile, profile);
     assert.equal(service.list()[0].runtimeProfile, profile);
-    const preferences = { isDisabled: reference => reference !== "logical:desktop" };
-    assert.deepEqual(service.serversForSession("logical:disabled", preferences), {});
-    const sessionConfig = () => Object.values(service.serversForSession("logical:desktop", preferences))[0];
-    assert.equal(sessionConfig().runtimeProfile, profile);
+    const preferences = { preferences: async reference => ({ enabledMcpServerIds: reference === "logical:desktop" ? [installed.serverId] : [] }) };
+    assert.deepEqual(await service.serversForSession("logical:disabled", preferences), {});
+    const sessionConfig = async () => Object.values(await service.serversForSession("logical:desktop", preferences))[0];
+    assert.equal((await sessionConfig()).runtimeProfile, profile);
     await service.setAssignment(role.agentId, installed.serverId, true);
     assert.equal(Object.values(service.serversForAgent(role.agentId))[0].runtimeProfile, profile);
     const updated = await service.updateConfig(installed.serverId, { expectedConfigRevision: installed.configRevision, name: "Renamed" });
     assert.equal(updated.runtimeProfile, profile);
-    assert.equal(sessionConfig().runtimeProfile, profile);
+    assert.equal((await sessionConfig()).runtimeProfile, profile);
     const remote = await service.updateConfig(installed.serverId, { expectedConfigRevision: updated.configRevision,
       transport: "http", url: "https://example.test/mcp" });
     assert.equal(remote.runtimeProfile, null);
-    assert.equal(sessionConfig().runtimeProfile, null);
+    assert.equal((await sessionConfig()).runtimeProfile, null);
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -640,7 +640,7 @@ test("builtin catalog observations update displayed tools without invalidating t
   const installed = service.ensureBuiltinComputerUse(builtinComputerUseConfig(directory));
   let opens = 0;
   const gateway = new SkillMcpGateway({
-    resolveServers: async () => service.serversForSession("logical:catalog", { isDisabled: () => false }),
+    resolveServers: async () => service.serversForSession("logical:catalog", { preferences: async () => ({ enabledMcpServerIds: [installed.serverId] }) }),
     resolveRevision: () => service.installationRevision(),
     onRuntimeEvent: event => service.recordRuntimeEvent(event),
     connectServer: async () => { opens++; return {
@@ -1378,23 +1378,26 @@ test("installed MCPs require explicit Session activation before credentials are 
     const installed = await service.register({ name: "Global MCP", transport: "http",
       url: "https://example.test/mcp", headers: { Authorization: "Bearer installation" } });
     const enabled = new Map();
-    const preferences = { isDisabled: (reference, kind, id) =>
-      !enabled.get(reference)?.has(`${kind}:${id}`) };
-    assert.deepEqual(service.serversForSession(null, preferences), {});
-    assert.deepEqual(service.serversForSession("logical:first", null), {});
-    assert.deepEqual(service.serversForSession("logical:first", preferences), {});
+    const preferences = { preferences: async reference => ({ enabledMcpServerIds: enabled.get(reference)?.has(`mcp:${installed.serverId}`) ? [installed.serverId] : [] }) };
+    assert.deepEqual(await service.serversForSession(null, preferences), {});
+    assert.deepEqual(await service.serversForSession("logical:first", null), {});
+    assert.deepEqual(await service.serversForSession("logical:first", preferences), {});
     assert.deepEqual(reads, []);
+    await assert.rejects(service.serversForSession("logical:first", { preferences: async () => {
+      throw Object.assign(new Error("permission snapshot unavailable"), { code: "STORE_READ_TIMEOUT" });
+    } }), { code: "STORE_READ_TIMEOUT" });
+    assert.deepEqual(reads, [], "credentials must not be opened before an asynchronous permission snapshot succeeds");
     assert.equal(store.selectOne("SELECT COUNT(*) AS count FROM agent_mcp_assignments").count, 0);
 
     enabled.set("logical:first", new Set([`mcp:${installed.serverId}`]));
-    const servers = service.serversForSession("logical:first", preferences);
+    const servers = await service.serversForSession("logical:first", preferences);
     assert.equal(Object.values(servers)[0].headers.Authorization, "Bearer installation");
     assert.equal(Object.values(servers)[0].toolAllowlist, null);
     assert.equal(reads.length, 1);
-    assert.deepEqual(service.serversForSession("logical:second", preferences), {});
+    assert.deepEqual(await service.serversForSession("logical:second", preferences), {});
     assert.equal(reads.length, 1);
     enabled.delete("logical:first");
-    assert.deepEqual(service.serversForSession("logical:first", preferences), {});
+    assert.deepEqual(await service.serversForSession("logical:first", preferences), {});
     assert.equal(reads.length, 1);
   } finally {
     await store.close();
@@ -1418,13 +1421,13 @@ test("Session MCP routing uses global credentials and ignores historical Role ov
     await service.setAssignment(role.agentId, installed.serverId, true,
       { headers: { Authorization: "Bearer historical-role" }, toolAllowlist: [] });
     assert.equal(service.installationRevision(), before);
-    const preferences = { isDisabled: () => false };
-    const config = Object.values(service.serversForSession("logical:explicit", preferences))[0];
+    const preferences = { preferences: async () => ({ enabledMcpServerIds: [installed.serverId] }) };
+    const config = Object.values(await service.serversForSession("logical:explicit", preferences))[0];
     assert.equal(config.headers.Authorization, "Bearer installation");
     assert.equal(config.toolAllowlist, null);
     service.setEnabled(installed.serverId, false);
     assert.notEqual(service.installationRevision(), before);
-    assert.deepEqual(service.serversForSession("logical:explicit", preferences), {});
+    assert.deepEqual(await service.serversForSession("logical:explicit", preferences), {});
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

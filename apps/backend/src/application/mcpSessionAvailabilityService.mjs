@@ -34,13 +34,14 @@ export class McpSessionAvailabilityService {
     if (!agentId || !this.store.getAgent(agentId)) {
       return { ...base, status: "agent_unavailable", errorCode: "MCP_SESSION_AGENT_UNAVAILABLE", servers: [] };
     }
-    const enabled = (kind, id) => Boolean(this.preferences)
-      && !this.preferences.isDisabled(logical.logicalSessionId, kind, id);
+    const preferences = this.preferences ? await this.preferences.preferences(logical.logicalSessionId) : null;
+    const enabledSkills = new Set(preferences?.enabledSkillIds ?? []);
+    const enabledMcps = new Set(preferences?.enabledMcpServerIds ?? []);
     const declaredSkills = (this.store.listRegistrySkills?.() ?? [])
-      .filter((skill) => skill.mcpDescriptorSubpath && enabled("skill", skill.skillId))
+      .filter((skill) => skill.mcpDescriptorSubpath && enabledSkills.has(skill.skillId))
       .map((skill) => ({ skillId: skill.skillId, name: skill.name }));
     const standaloneAssignments = (this.registry?.list() ?? [])
-      .filter(server => server.enabled && enabled("mcp", server.serverId))
+      .filter(server => server.enabled && enabledMcps.has(server.serverId))
       .map((server) => ({ serverId: server.serverId, name: server.name,
         enabled: server.enabled, lastCheckStatus: server.lastCheckStatus,
         lastErrorCode: server.lastErrorCode,

@@ -163,7 +163,9 @@ test("startup settles durable nonterminal work before runtime queue draining", a
   const listenIndex = source.indexOf('server.listen(port, "127.0.0.1"');
   const scheduleIndex = source.indexOf("scheduleBackendStartupMaintenance({", listenIndex);
   const startup = await readFile(new URL("../src/application/backendStartupMaintenance.mjs", import.meta.url), "utf8");
-  const reconcileIndex = startup.indexOf("const reconciled = reconcileStartupQueue(");
+  const reconcileIndex = source.indexOf("const reconciled = await reconcileStartupQueue(", listenIndex);
+  const readyIndex = source.indexOf("backendStoreReady = true", reconcileIndex);
+  const runtimeStartIndex = source.indexOf("startBackendRuntime();", readyIndex);
   const providerMaintenanceIndex = startup.indexOf("trackStartupMaintenance(runProviderStartupMaintenance");
   const firstQueueTickIndex = startup.indexOf("tickAgentWorkQueue().catch");
   const queueSource = await readFile(new URL("../src/runtime/runtimeAgentWorkQueue.mjs", import.meta.url), "utf8");
@@ -173,8 +175,15 @@ test("startup settles durable nonterminal work before runtime queue draining", a
   const tickDefinition = queueSource.slice(tickDefinitionIndex);
 
   assert.ok(scheduleIndex > listenIndex && reconcileIndex >= 0, "restart reconciliation must not delay the listener");
-  assert.ok(providerMaintenanceIndex > reconcileIndex, "reconciliation must settle old work before Provider recovery starts");
-  assert.ok(firstQueueTickIndex > reconcileIndex, "the runtime queue must not drain before restart reconciliation");
+  assert.ok(readyIndex > reconcileIndex && runtimeStartIndex > readyIndex,
+    "recovery must commit before message admission and runtime queue draining");
+  assert.ok(providerMaintenanceIndex >= 0 && firstQueueTickIndex > providerMaintenanceIndex);
+  assert.match(source.slice(reconcileIndex - 60, reconcileIndex), /if \(!developmentPreview\)/,
+    "preview must never run the recovery writer");
+  assert.match(source.slice(reconcileIndex, runtimeStartIndex), /catch \(error\)[\s\S]*BackendStartupRecoveryFailed[\s\S]*if \(startupExecutionRecovered\)/,
+    "a failed recovery must keep admission closed");
+  assert.match(startup, /await recoverStartupExecutionOffMainThread\(/);
+  assert.doesNotMatch(startup, /store\.runInTransaction|coordinationTurns\.recover/);
   assert.ok(tickDefinition.includes("runtimeQueuedTasksBySession.keys()"));
   assert.equal(
     tickDefinition.includes("listSessionIdsWithUnsettledAgentWork"),

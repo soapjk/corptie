@@ -442,7 +442,9 @@ export class ShadowSessionService {
       || source?.type !== "mailbox_event" || source.coordinationPurpose !== "shadow_delivery_blocked"
       || source.sourceId !== row.source_id || source.mailboxMessageId !== row.message_id
       || source.mailboxDispatchAttempted || source.coordinationContinuation || source.deleted || source.withdrawnMessage
-      || work.executionEvidence?.cancellation || !work.lastError?.endsWith(RESTART_INTERRUPTION)
+      || work.executionEvidence?.cancellation
+      || work.executionEvidence?.restartRecovery && work.executionEvidence.restartRecovery.state !== "not_sent"
+      || !work.lastError?.endsWith(RESTART_INTERRUPTION)
       || this.store.getMessageDelivery(source.deliveryId ?? row.message_id)) return;
     const { dispatchBlock, ...restoredSource } = source;
     this.store.updateAgentTask(work.taskId, { status: "queued", source: restoredSource, completedAt: null, lastError: null });

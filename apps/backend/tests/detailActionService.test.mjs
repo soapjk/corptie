@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { DetailActionService, createDetailActionRegistry } from "../src/application/detailActionService.mjs";
 import { DETAIL_ACTION_OPERATIONS } from "../src/application/detailActionRegistry.mjs";
 import { handleDetailActionHttp } from "../src/application/detailActionHttpAdapter.mjs";
@@ -14,6 +14,12 @@ import { validateDetailContract } from "../src/application/detailDocumentContrac
 import { detailV2Hash, detailV2StateHash } from "../src/application/detailSyncV2.mjs";
 
 const identity = { kind: "local_user", principalId: "authenticated-desktop-owner" };
+const expectedOperationTokens = [
+  "artifact.content", "detail.collection.page", "detail.refresh", "editor.open",
+  "memory.delete", "memory.update", "reference.add", "reference.remove", "resource.open",
+  "schedule.cancel", "task.coordination.update", "task.request.control", "task.shadow.recover",
+  "verification.control"
+];
 async function fixture({ legacyJournal = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-detail-actions-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
@@ -77,7 +83,8 @@ test("same device with changed account authority cannot dispatch", async () => {
 test("shared native action fixture matches closed operation schemas and target mappings", async () => {
   const fixture = JSON.parse(await readFile(new URL("../../../packages/CorptieClientCore/Tests/CorptieClientCoreTests/Fixtures/detail-actions-v1.json", import.meta.url), "utf8"));
   const registry = createDetailActionRegistry();
-  assert.deepEqual(fixture.operations.map(item => item.action.operation).sort(), Object.keys(DETAIL_ACTION_OPERATIONS).sort());
+  assert.deepEqual(fixture.operations.map(item => item.action.operation).sort(), expectedOperationTokens);
+  assert.deepEqual(Object.keys(DETAIL_ACTION_OPERATIONS).sort(), expectedOperationTokens);
   for (const { action, fields } of fixture.operations) {
     const definition = registry.operation(action.operation, action.kind);
     assert.ok(definition.targetTypes.includes(action.target.resourceType));
@@ -104,7 +111,7 @@ test("existing journal nullable-column migration is repeatable and legacy receip
       VALUES('legacy-device','legacy-request-001','','task_update','legacy-hash','completed','now','now')`);
     const restarted = new ClientSessionAPI({ store: f.store });
     assert.equal(f.store.selectAll("PRAGMA table_info(client_command_receipts)").length, columns.length);
-    assert.equal(restarted.receipt({ deviceId: "legacy-device" }, "legacy-request-001").status, "completed");
+    assert.equal((await restarted.receipt({ deviceId: "legacy-device" }, "legacy-request-001")).status, "completed");
     assert.equal(f.store.selectOne("SELECT detail_request_hash FROM client_command_receipts WHERE request_id='legacy-request-001'").detail_request_hash, null);
     await assert.rejects(f.service.receipt({ deviceId: "legacy-device" }, "logical:ours", "legacy-request-001", async () => ({ deviceId: "legacy-device" })), { code: "COMMAND_NOT_FOUND" });
   } finally { await f.close(); }
@@ -181,7 +188,7 @@ test("exception after dispatch is unknown even for 4xx, and never dispatches twi
     assert.equal((await command(f)).status, "unknown");
     assert.equal(f.calls(), 1);
     const api = new ClientSessionAPI({ store: f.store });
-    assert.equal(api.receipt(identity, f.input.requestId).status, "unknown");
+    assert.equal((await api.receipt(identity, f.input.requestId)).status, "unknown");
   } finally { await f.close(); }
 });
 
@@ -208,7 +215,7 @@ test("read/navigation/command kinds and tokens cannot cross the write boundary",
     await assert.rejects(command(f, input), { code: "DETAIL_ACTION_NOT_FOUND" });
     assert.throws(() => f.registry.operation("resource.open", "command"), { code: "DETAIL_OPERATION_UNSUPPORTED" });
     assert.throws(() => f.registry.operation("arbitrary.script", "read"), { code: "DETAIL_OPERATION_UNSUPPORTED" });
-    assert.equal(Object.keys(DETAIL_ACTION_OPERATIONS).length, 9);
+    assert.deepEqual(Object.keys(DETAIL_ACTION_OPERATIONS).sort(), expectedOperationTokens);
   } finally { await f.close(); }
 });
 

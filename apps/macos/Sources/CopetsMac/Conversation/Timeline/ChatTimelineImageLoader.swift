@@ -26,6 +26,7 @@ final class ChatTimelineImageLoader {
     }
 
     func data(for url: URL, progress: @escaping @MainActor (ClientImageProgress) -> Void = { _ in }) async throws -> Data {
+        if url.isFileURL { return try await ComposerDraftImageStore.shared.previewData(at: url) }
         let resource: ClientMessageImageResource
         let baseURL = transport.endpoint.baseURL
         if url.scheme == baseURL.scheme, url.host == baseURL.host, url.port == baseURL.port {

@@ -72,7 +72,8 @@ export class CollaborationCore {
       stableSessionIdentity: (...args) => this.#stableSessionIdentity(...args),
       invalidateChannelsForSession: (...args) => this.#invalidateChannelsForSession(...args),
     });
-    this.initialize();
+    // Database Workers use the schema already prepared by the migration Worker.
+    if (options.initialize !== false) this.initialize();
   }
 
   initialize() {

@@ -52,10 +52,10 @@ export class RunIsolationExecutionCoordinator {
     if (!descriptor?.executable || !descriptor?.cwd) throw new TypeError("A server-owned executable and cwd are required.");
     const prepared = await this.prepareRun(prepare, session, { toolsetReceiptResolver });
     const runReceipt = await this.execute({ runContext: prepared.context, descriptor, idempotencyKey: `${prepare.idempotencyKey}:execute`, toolsetReceiptResolver }, session);
-    const commandOutput = descriptor.captureOutput === true ? this.service.takeCommandOutput(prepared.context.runId) : null;
-    const run = this.service.inspect(prepared.context.runId, session);
-    const cleanupReceipt = this.service.store.latestCleanupReceipt?.(prepared.context.runId)
-      ?? this.service.store.latestCleanup?.(prepared.context.runId)?.receipt
+    const commandOutput = descriptor.captureOutput === true ? await this.service.takeCommandOutput(prepared.context.runId) : null;
+    const run = await this.service.inspect(prepared.context.runId, session);
+    const cleanupReceipt = (await this.service.store.latestCleanupReceipt?.(prepared.context.runId))
+      ?? (await this.service.store.latestCleanup?.(prepared.context.runId))?.receipt
       ?? null;
     return Object.freeze({ runContext: prepared.context, runReceipt, cleanupReceipt, finalState: run.state, commandOutput });
   }

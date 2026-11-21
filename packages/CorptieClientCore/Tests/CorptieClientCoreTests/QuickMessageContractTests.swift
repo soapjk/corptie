@@ -151,17 +151,31 @@ struct QuickMessageContractTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let cache = ClientQuickMessageCache(defaults: defaults)
         let expected = try result(8)
-        @MainActor final class Counter { var calls = 0 }
+        @MainActor final class Counter {
+            var calls = 0
+            var release: CheckedContinuation<Void, Never>?
+            var secondEntered = false
+        }
         let counter = Counter()
         let load: @MainActor @Sendable () async throws -> ClientQuickMessageRecommendations = {
             counter.calls += 1
-            try await Task.sleep(for: .milliseconds(100))
+            await withCheckedContinuation { counter.release = $0 }
             return expected
         }
         let first = Task { @MainActor in try await cache.readRefreshing(scope: "a", load: load) }
-        let second = Task { @MainActor in try await cache.readRefreshing(scope: "a", load: load) }
-        for _ in 0..<50 { await Task.yield() }
+        // Keep the shared request pending regardless of machine load. A fixed
+        // sleep could finish before the test's cancellation was scheduled.
+        while counter.release == nil { await Task.yield() }
+        let second = Task { @MainActor in
+            counter.secondEntered = true
+            return try await cache.readRefreshing(scope: "a", load: load)
+        }
+        // Both readers register on this actor before suspending on the held
+        // request, so observing this flag means the second waiter has joined.
+        while !counter.secondEntered { await Task.yield() }
         first.cancel()
+        counter.release?.resume()
+        counter.release = nil
         #expect(try await second.value == expected)
         await #expect(throws: CancellationError.self) { try await first.value }
         #expect(counter.calls == 1)

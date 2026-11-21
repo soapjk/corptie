@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-chat-create-"));
@@ -47,7 +47,7 @@ test("Chat creation exposes resources and is Provider-neutral, receipt-backed an
       await assert.rejects(() => f.api.createChat(identity, { ...body, title: "Different" }), { code: "IDEMPOTENCY_CONFLICT" });
     }
     assert.equal(f.calls.length, 2);
-    assert.equal(JSON.stringify(f.api.receipt(identity, "chat-create-a")).includes("PRIVATE"), false);
+    assert.equal(JSON.stringify(await f.api.receipt(identity, "chat-create-a")).includes("PRIVATE"), false);
   } finally { await f.close(); }
 });
 

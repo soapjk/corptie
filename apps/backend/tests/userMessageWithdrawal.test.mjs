@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { messageDomainTestAdapter } from "./helpers/messageDomainTestAdapter.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,8 +26,8 @@ for (const provider of ["codex-app-server", "claude-code", "dsh", "provider:test
     try {
       const original = s.getSessionItem(f.input.sessionId, f.input.messageId);
       const revision = s.sessionTimelineRevision(f.input.sessionId);
-      assert.equal(userMessageWithdrawalEligibility(s, f.input.sessionId, f.input.messageId).available, true);
-      const result = withdrawUnreceivedUserMessage(s, f.input.sessionId, f.input.messageId);
+      assert.equal((await userMessageWithdrawalEligibility(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId)).available, true);
+      const result = await withdrawUnreceivedUserMessage(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId);
       assert.equal(result.status, "withdrawn");
       const marker = s.getSessionItem(f.input.sessionId, f.input.messageId);
       assert.equal(marker.id, original.id);
@@ -44,7 +45,7 @@ for (const provider of ["codex-app-server", "claude-code", "dsh", "provider:test
       s.upsertTimelineItemProjection(f.input.sessionId, { ...original, text: "stale echo" });
       assert.equal(s.getSessionItem(f.input.sessionId, f.input.messageId).text, "已撤回");
       const markerRevision = s.sessionTimelineRevision(f.input.sessionId);
-      assert.deepEqual(withdrawUnreceivedUserMessage(s, f.input.sessionId, f.input.messageId), result);
+      assert.deepEqual(await withdrawUnreceivedUserMessage(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId), result);
       assert.equal(s.sessionTimelineRevision(f.input.sessionId), markerRevision);
     } finally { await f.close(); }
   });
@@ -56,7 +57,7 @@ test("failed/cancelled undispatched messages share the same withdrawal action", 
     try {
       f.store.updateAgentTask(f.input.messageId, { status });
       f.store.updateMessageDelivery(f.input.deliveryId, { status });
-      assert.equal(withdrawUnreceivedUserMessage(f.store, f.input.sessionId, f.input.messageId).status, "withdrawn");
+      assert.equal((await withdrawUnreceivedUserMessage(messageDomainTestAdapter(f.store), f.input.sessionId, f.input.messageId)).status, "withdrawn");
     } finally { await f.close(); }
   }
 });
@@ -64,12 +65,12 @@ test("failed/cancelled undispatched messages share the same withdrawal action", 
 test("a claimed, previously attempted, or foreign message cannot be withdrawn", async () => {
   const f = await fixture(), s = f.store;
   try {
-    assert.throws(() => withdrawUnreceivedUserMessage(s, "session:other", f.input.messageId));
+    await assert.rejects(() => withdrawUnreceivedUserMessage(messageDomainTestAdapter(s), "session:other", f.input.messageId));
     assert.ok(s.claimAgentTask(f.input.messageId));
-    assert.throws(() => withdrawUnreceivedUserMessage(s, f.input.sessionId, f.input.messageId), { code: "MESSAGE_MAY_HAVE_BEEN_RECEIVED" });
+    await assert.rejects(() => withdrawUnreceivedUserMessage(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId), { code: "MESSAGE_MAY_HAVE_BEEN_RECEIVED" });
     s.updateAgentTask(f.input.messageId, { status: "failed" });
     s.updateMessageDelivery(f.input.deliveryId, { status: "failed", attemptCount: 1 });
-    assert.throws(() => withdrawUnreceivedUserMessage(s, f.input.sessionId, f.input.messageId), { code: "MESSAGE_MAY_HAVE_BEEN_RECEIVED" });
+    await assert.rejects(() => withdrawUnreceivedUserMessage(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId), { code: "MESSAGE_MAY_HAVE_BEEN_RECEIVED" });
     assert.equal(s.getSessionItem(f.input.sessionId, f.input.messageId).text, f.input.text);
   } finally { await f.close(); }
 });
@@ -79,7 +80,7 @@ test("a failed withdrawal transaction leaves the original message and queue inta
   try {
     const original = s.upsertTimelineItemProjection;
     s.upsertTimelineItemProjection = () => { throw new Error("injected failure"); };
-    assert.throws(() => withdrawUnreceivedUserMessage(s, f.input.sessionId, f.input.messageId), /injected failure/);
+    await assert.rejects(() => withdrawUnreceivedUserMessage(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId), /injected failure/);
     s.upsertTimelineItemProjection = original;
     assert.equal(s.getAgentTask(f.input.messageId).status, "queued");
     assert.equal(s.getSessionItem(f.input.sessionId, f.input.messageId).text, f.input.text);

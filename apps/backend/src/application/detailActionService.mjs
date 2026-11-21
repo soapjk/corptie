@@ -49,7 +49,7 @@ export class DetailActionService {
     const scope = await this.scope(identity, sessionId, authenticate);
     const row = this.row(scope.identity, requestId);
     if (!row || row.session_id !== scope.sessionId || !row.detail_request_hash) throw deviceError("COMMAND_NOT_FOUND", 404);
-    return Object.freeze({ value: this.commandAPI.receipt(scope.identity, requestId), revalidate: scope.revalidateSync });
+    return Object.freeze({ value: await this.commandAPI.receipt(scope.identity, requestId), revalidate: scope.revalidateSync });
   }
   async resolve(scope, input, kind) {
     const document = await this.documentFor(scope);

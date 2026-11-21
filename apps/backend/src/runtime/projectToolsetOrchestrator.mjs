@@ -139,6 +139,13 @@ export class ProjectToolsetOrchestrator {
       return this.#activate(operation, input, receipt);
     } catch (error) {
       if (error?.fatalProcessCrash === true) throw error;
+      // A database timeout can arrive after its transaction committed. Do not
+      // issue a compensating "failed" transition using the old version or
+      // relaunch an action; the caller must inspect the durable command receipt.
+      if (error?.outcome === "unknown" || error?.code === "STORE_WRITE_OUTCOME_UNKNOWN") {
+        this.#event(operation, operation.state, { outcome: "unknown", requestId: error.requestId ?? null, errorCode: error.code });
+        throw error;
+      }
       const outcome = error.code === "TOOLSET_CANCELLED" ? "cancelled" : error.code === "TOOLSET_UNSUPPORTED" ? "unsupported" : error.code === "TOOLSET_NEEDS_CONFIGURATION" ? "needs_configuration" : "failed";
       return this.#finish(operation, outcome, null, error.code ?? "TOOLSET_OUTCOME_UNKNOWN");
     }

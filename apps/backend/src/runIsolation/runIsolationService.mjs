@@ -27,10 +27,10 @@ export class RunIsolationService {
   async initialize(){
     this.binding=await this.verifier.verify(this.dataRoot,{reserveBytes:this.reserveBytes,softQuotaBytes:Number.isFinite(this.softQuotaBytes)?this.softQuotaBytes:null,hardQuotaBytes:Number.isFinite(this.hardQuotaBytes)?this.hardQuotaBytes:null});
     this.store=new RunIsolationStore(`${this.binding.canonicalPath}/control/isolation.sqlite`,{clock:this.clock});await this.store.initialize();
-    this.store.upsertDataRootBinding(this.binding);
+    (await this.store.upsertDataRootBinding(this.binding));
     this.safeDeletion=new SafeDeletionExecutor({dataRootBinding:this.binding,store:this.store,portBroker:this.portBroker,processSupervisor:this.processSupervisor});this.janitor=new RunIsolationJanitor({service:this,softQuotaBytes:this.softQuotaBytes,hardQuotaBytes:this.hardQuotaBytes,clock:this.clock});return this;
   }
-  async close(){for(const execution of this.executions.values())if(execution.process)await this.processSupervisor.terminate(execution.process).catch(()=>{});await Promise.allSettled([...this.executions.values()].map((execution)=>execution.final));await this.portBroker.close();this.runtimeSecrets.clear();this.commandOutputs.clear();this.store?.close()}
+  async close(){for(const execution of this.executions.values())if(execution.process)await this.processSupervisor.terminate(execution.process).catch(()=>{});await Promise.allSettled([...this.executions.values()].map((execution)=>execution.final));await this.portBroker.close();this.runtimeSecrets.clear();this.commandOutputs.clear();(await this.store?.close())}
 
   async prepareRun(request,session){
     validatePrepareInput(request,session);
@@ -53,20 +53,20 @@ export class RunIsolationService {
     if(sourceAware&&(!repositoryId||!worktreeId))throw contractError("SOURCE_SNAPSHOT_IDENTITY_MISMATCH","Source-aware Run requires authoritative repository and worktree binding.");
     const authoritativeSnapshotRef=sourceAware?snapshotRef:null;
     const provisional=deriveRunPaths(this.binding,{repositoryId,worktreeId,runId,mode:request.mode});
-    const created=this.store.createRun({runId,mode:request.mode,logicalSessionId:session.logicalSessionId,taskId:session.taskId,
+    const created=(await this.store.createRun({runId,mode:request.mode,logicalSessionId:session.logicalSessionId,taskId:session.taskId,
       repositoryId,worktreeId,generation:1,rootRelativePath:relative(this.binding.canonicalPath,provisional.runRoot),ownerNonce,
       quotaBytes:this.quotaBytes,retentionPolicyVersion:"run-retention-v1",startupBindingReceiptRef:request.startupBindingReceiptRef,
-      repositorySourceSnapshotReceiptRef:authoritativeSnapshotRef,toolsetValidationReceiptPointer,sourceFingerprint,idempotencyKey:request.idempotencyKey,requestHash,now});
-    if(created.replay){const runToken=this.runtimeSecrets.get(created.run.runId);if(!runToken)throw contractError("RUN_CREDENTIAL_UNAVAILABLE","Run credential was not retained across process recovery.");return {context:{...created.run.runContext,runToken},receipt:this.store.latestRunReceipt(created.run.runId),replay:true};}
-    let run=this.store.updateRun(runId,{expectedVersion:1,fencingToken:1,fromStates:["allocated"],state:"preparing"});let reservation=null;
+      repositorySourceSnapshotReceiptRef:authoritativeSnapshotRef,toolsetValidationReceiptPointer,sourceFingerprint,idempotencyKey:request.idempotencyKey,requestHash,now}));
+    if(created.replay){const runToken=this.runtimeSecrets.get(created.run.runId);if(!runToken)throw contractError("RUN_CREDENTIAL_UNAVAILABLE","Run credential was not retained across process recovery.");return {context:{...created.run.runContext,runToken},receipt:(await this.store.latestRunReceipt(created.run.runId)),replay:true};}
+    let run=(await this.store.updateRun(runId,{expectedVersion:1,fencingToken:1,fromStates:["allocated"],state:"preparing"}));let reservation=null;
     try{
       await createRunDirectories(provisional,{layoutVersion:3,runId,mode:request.mode,repositoryId,worktreeId,ownerNonce,
         dataRootBindingId:this.binding.bindingId,deviceId:this.binding.deviceId,rootInode:this.binding.rootInode,createdAt:now});
       reservation=await this.portBroker.reserve({runId});const expiresAt=new Date(this.clock().getTime()+30_000).toISOString();
-      const runLease=this.store.createLease({leaseId:`lease:${this.uuid()}`,runId,kind:"run",resourceKey:runId,ownerNonce,fence:1,expiresAt});
-      const dataLease=this.store.createLease({leaseId:`lease:${this.uuid()}`,runId,kind:"data",resourceKey:provisional.runRoot,ownerNonce,fence:1,expiresAt});
-      const portLease=this.store.createPortLease({leaseId:`lease:${this.uuid()}`,runId,kind:"port",resourceKey:`tcp:${reservation.host}:${reservation.port}`,ownerNonce,fence:1,expiresAt,metadata:{protocol:"tcp",address:reservation.host,port:reservation.port,handleId:reservation.handleId,socketNonce:reservation.socketNonce,listenFDRole:"backend"}});
-      const credentialLease=this.store.createLease({leaseId:`lease:${this.uuid()}`,runId,kind:"credential",resourceKey:`run-token:${runId}`,ownerNonce,fence:1,expiresAt});
+      const runLease=(await this.store.createLease({leaseId:`lease:${this.uuid()}`,runId,kind:"run",resourceKey:runId,ownerNonce,fence:1,expiresAt}));
+      const dataLease=(await this.store.createLease({leaseId:`lease:${this.uuid()}`,runId,kind:"data",resourceKey:provisional.runRoot,ownerNonce,fence:1,expiresAt}));
+      const portLease=(await this.store.createPortLease({leaseId:`lease:${this.uuid()}`,runId,kind:"port",resourceKey:`tcp:${reservation.host}:${reservation.port}`,ownerNonce,fence:1,expiresAt,metadata:{protocol:"tcp",address:reservation.host,port:reservation.port,handleId:reservation.handleId,socketNonce:reservation.socketNonce,listenFDRole:"backend"}}));
+      const credentialLease=(await this.store.createLease({leaseId:`lease:${this.uuid()}`,runId,kind:"credential",resourceKey:`run-token:${runId}`,ownerNonce,fence:1,expiresAt}));
       const runToken=randomBytes(32).toString("base64url");this.runtimeSecrets.set(runId,runToken);
       const context=Object.freeze({schemaVersion:3,runId,mode:request.mode,generation:1,logicalSessionId:session.logicalSessionId,taskId:session.taskId,
         repositoryId,worktreeId,startupBindingReceiptRef:request.startupBindingReceiptRef,repositorySourceSnapshotReceiptRef:authoritativeSnapshotRef,
@@ -76,19 +76,20 @@ export class RunIsolationService {
         userDefaultsSuite:`com.corptie.run.${provisional.runSlug}`,backendHost:reservation.host,backendPort:reservation.port,backendListenFD:reservation.listenFD,
         socketNonce:reservation.socketNonce,serverHandleId:reservation.handleId,runLeaseRef:leaseRef(runLease),processLeaseRefs:[],portLeaseRefs:[leaseRef(portLease)],
         dataLeaseRef:leaseRef(dataLease),credentialLeaseRefs:[leaseRef(credentialLease)],fencingToken:1,resourceVersion:run.resourceVersion+1,runToken,createdAt:now,quotaBytes:this.quotaBytes});
-      const readyAt=this.clock().toISOString();run=this.store.updateRun(runId,{expectedVersion:run.resourceVersion,fencingToken:1,fromStates:["preparing"],state:"ready",patch:{runContext:redactedContext(context),phaseTimestamps:{readyAt,startedAt:null,stoppedAt:null,completedAt:null}}});
-      this.store.appendEvent(runId,"RunPrepared",{resourceVersion:run.resourceVersion});const receipt=this.#runReceipt(run,"ready",null);this.store.saveRunReceipt(runId,receipt);
+      const readyAt=this.clock().toISOString();run=(await this.store.updateRun(runId,{expectedVersion:run.resourceVersion,fencingToken:1,fromStates:["preparing"],state:"ready",patch:{runContext:redactedContext(context),phaseTimestamps:{readyAt,startedAt:null,stoppedAt:null,completedAt:null}}}));
+      (await this.store.appendEvent(runId,"RunPrepared",{resourceVersion:run.resourceVersion}));const receipt=(await this.#runReceipt(run,"ready",null));(await this.store.saveRunReceipt(runId,receipt));
       return {context:Object.freeze({...context,resourceVersion:run.resourceVersion}),receipt,replay:false};
     }catch(error){
       if(reservation?.handleId)await this.portBroker.release(reservation.handleId).catch(()=>{});this.runtimeSecrets.delete(runId);
-      const current=this.store.getRun(runId);if(current&&["preparing","allocated"].includes(current.state)){this.store.releaseRunResourceLeases(runId,current.fencingToken);this.store.updateRun(runId,{expectedVersion:current.resourceVersion,fencingToken:current.fencingToken,fromStates:[current.state],state:"recoverable",patch:{outcome:"unknown",error:businessError(error)}})}throw error;
+      if(error?.outcome === "unknown") throw error;
+      const current=(await this.store.getRun(runId));if(current&&["preparing","allocated"].includes(current.state)){(await this.store.releaseRunResourceLeases(runId,current.fencingToken));(await this.store.updateRun(runId,{expectedVersion:current.resourceVersion,fencingToken:current.fencingToken,fromStates:[current.state],state:"recoverable",patch:{outcome:"unknown",error:businessError(error)}}))}throw error;
     }
   }
 
   async execute(request,session){
-    const run=this.#authorize(request.runId,session);
+    const run=(await this.#authorize(request.runId,session));
     if(run.state==="running"){const active=this.executions.get(run.runId);if(active)return active.final;throw contractError("RUN_PROCESS_IDENTITY_INDETERMINATE","A running Run has no authoritative local process completion handle.");}
-    if(["completed","failed","cancelled"].includes(run.state))return this.store.latestRunReceipt(run.runId);
+    if(["completed","failed","cancelled"].includes(run.state))return (await this.store.latestRunReceipt(run.runId));
     assertFence(request,run);
     if(run.state!=="ready")throw contractError("RUN_STATE_CONFLICT","Only ready Run can execute.");
     if(run.toolsetValidationReceiptPointer)await resolveToolsetValidationReceiptPointer({pointer:run.toolsetValidationReceiptPointer,resolver:this.toolsetReceiptResolver,sourceFingerprint:run.sourceFingerprint,authority:session,manifest:this.dependencyManifest,now:this.clock()});
@@ -108,66 +109,90 @@ export class RunIsolationService {
     // exact child handle still provides terminal evidence; wait for it before
     // publishing the ready/running transition when no live identity exists.
     if(!identity)await childCompletion;
-    const processLease=identity?this.store.createLease({leaseId:`lease:${this.uuid()}`,runId:run.runId,kind:"process",resourceKey:`pid:${child.pid}:${identity.kernelStartTime}`,ownerNonce:run.ownerNonce,fence:run.fencingToken,expiresAt:new Date(this.clock().getTime()+30_000).toISOString()}):null;
-    if(identity){this.store.recordProcess({runId:run.runId,role:descriptor.role??"worker",generation:run.generation,pid:child.pid,kernelStartTime:identity.kernelStartTime,pgid:child.pid,
-      executableHash:identity.executableRealpathHash,runTokenHash:identity.runTokenHash,serverHandleId:run.runContext.serverHandleId,observedAt:this.clock().toISOString()});
-      for(const portLease of this.store.activeLeases(run.runId,"port"))this.store.bindPortLease(portLease.leaseId,{pid:child.pid,kernelStartTime:identity.kernelStartTime,fence:run.fencingToken});}
-    const startedAt=this.clock().toISOString();const next=this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["ready"],state:"running",patch:{phaseTimestamps:{...run.phaseTimestamps,startedAt},runContext:{...run.runContext,processLeaseRefs:processLease?[leaseRef(processLease)]:[]}}});
-    this.store.appendEvent(run.runId,"RunStarted",{pid:child.pid});const receipt=this.#runReceipt(next,"running",null);this.store.saveRunReceipt(run.runId,receipt);
-    const execution={child,process:this.store.processes(run.runId).find((item)=>item.pid===child.pid)??null,requestedOutcome:null,timer:null,final:null,captureOutput:descriptor.captureOutput===true,logPath:`${run.runContext.logDir}/${descriptor.role??"worker"}.log`};
-    if(Number.isFinite(descriptor.timeoutMilliseconds)&&descriptor.timeoutMilliseconds>0){execution.timer=setTimeout(()=>{execution.requestedOutcome="infrastructure_failed";if(execution.process)this.processSupervisor.terminate(execution.process).catch(()=>{});},descriptor.timeoutMilliseconds);execution.timer.unref?.();}
-    execution.final=childCompletion.then(async(completion)=>{if(execution.timer)clearTimeout(execution.timer);try{return await this.#completeExecution(run.runId,{...completion,requestedOutcome:execution.requestedOutcome},session)}catch(error){return this.#markCompletionRecoverable(run.runId,error)}}).finally(()=>this.executions.delete(run.runId));
+    const processLease=identity?(await this.store.createLease({leaseId:`lease:${this.uuid()}`,runId:run.runId,kind:"process",resourceKey:`pid:${child.pid}:${identity.kernelStartTime}`,ownerNonce:run.ownerNonce,fence:run.fencingToken,expiresAt:new Date(this.clock().getTime()+30_000).toISOString()})):null;
+    if(identity){(await this.store.recordProcess({runId:run.runId,role:descriptor.role??"worker",generation:run.generation,pid:child.pid,kernelStartTime:identity.kernelStartTime,pgid:child.pid,
+      executableHash:identity.executableRealpathHash,runTokenHash:identity.runTokenHash,serverHandleId:run.runContext.serverHandleId,observedAt:this.clock().toISOString()}));
+      for(const portLease of (await this.store.activeLeases(run.runId,"port")))(await this.store.bindPortLease(portLease.leaseId,{pid:child.pid,kernelStartTime:identity.kernelStartTime,fence:run.fencingToken}));}
+    const execution={child,process:(await this.store.processes(run.runId)).find((item)=>item.pid===child.pid)??null,
+      requestedOutcome:null,timer:null,final:null,captureOutput:descriptor.captureOutput===true,
+      logPath:`${run.runContext.logDir}/${descriptor.role??"worker"}.log`};
+    // Install the exact completion handle before publishing running. Every
+    // database await now yields; cancellation must never observe a running Run
+    // without the handle that owns its child and eventual terminal receipt.
+    execution.final=(async()=>{
+      try {
+        const startedAt=this.clock().toISOString();
+        const next=await this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,
+          fromStates:["ready"],state:"running",patch:{phaseTimestamps:{...run.phaseTimestamps,startedAt},
+            runContext:{...run.runContext,processLeaseRefs:processLease?[leaseRef(processLease)]:[]}}});
+        await this.store.appendEvent(run.runId,"RunStarted",{pid:child.pid});
+        const receipt=await this.#runReceipt(next,"running",null);
+        await this.store.saveRunReceipt(run.runId,receipt);
+        if(Number.isFinite(descriptor.timeoutMilliseconds)&&descriptor.timeoutMilliseconds>0){
+          execution.timer=setTimeout(()=>{execution.requestedOutcome="infrastructure_failed";
+            if(execution.process)this.processSupervisor.terminate(execution.process).catch(()=>{});
+          },descriptor.timeoutMilliseconds);execution.timer.unref?.();
+        }
+        const completion=await childCompletion;
+        if(execution.timer)clearTimeout(execution.timer);
+        return await this.#completeExecution(run.runId,{...completion,requestedOutcome:execution.requestedOutcome},session);
+      } catch(error) { return await this.#markCompletionRecoverable(run.runId,error); }
+      finally {
+        if(execution.timer)clearTimeout(execution.timer);
+        this.executions.delete(run.runId);
+      }
+    })();
     this.executions.set(run.runId,execution);
     return execution.final;
   }
 
-  heartbeat({runId,fencingToken},session){const run=this.#authorize(runId,session);if(run.fencingToken!==fencingToken)throw contractError("RUN_STALE_FENCE","Heartbeat fence is stale.");return this.store.heartbeat(runId,fencingToken,new Date(this.clock().getTime()+30_000).toISOString())}
+  async heartbeat({runId,fencingToken},session){const run=(await this.#authorize(runId,session));if(run.fencingToken!==fencingToken)throw contractError("RUN_STALE_FENCE","Heartbeat fence is stale.");return (await this.store.heartbeat(runId,fencingToken,new Date(this.clock().getTime()+30_000).toISOString()))}
 
   async cancel(request,session){
-    let run=this.#authorize(request.runId,session);if(run.state==="cleaning"&&run.outcome==="cancelled")return this.store.latestRunReceipt(run.runId);assertFence(request,run);if(run.state==="cleaned")throw contractError("RUN_CLEANED","Run is cleaned.");
+    let run=(await this.#authorize(request.runId,session));if(run.state==="cleaning"&&run.outcome==="cancelled")return (await this.store.latestRunReceipt(run.runId));assertFence(request,run);if(run.state==="cleaned")throw contractError("RUN_CLEANED","Run is cleaned.");
     const active=this.executions.get(run.runId);if(active){active.requestedOutcome="cancelled";if(!active.process)return active.final;const result=await this.processSupervisor.terminate(active.process);if(!["matchedExited","esrch"].includes(result.status))throw contractError("RUN_PROCESS_IDENTITY_INDETERMINATE","Cancellation could not prove the child process exited.");return active.final;}
     if(!["ready","running","stopping"].includes(run.state))throw contractError("RUN_STATE_CONFLICT","Run cannot be cancelled now.");
-    if(run.state!=="stopping")run=this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:"stopping",patch:{outcome:"cancelled"}});
-    const reconciliation=await this.#stopProcesses(run);const completedAt=this.clock().toISOString();run=this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["stopping"],state:"cleaning",patch:{outcome:"cancelled",phaseTimestamps:{...run.phaseTimestamps,stoppedAt:completedAt,completedAt}}});
-    const receipt=this.#runReceipt(run,"cancelled",null);this.store.saveRunReceipt(run.runId,receipt);this.store.appendEvent(run.runId,"RunCancelled",{reconciliation});return receipt;
+    if(run.state!=="stopping")run=(await this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:"stopping",patch:{outcome:"cancelled"}}));
+    const reconciliation=await this.#stopProcesses(run);const completedAt=this.clock().toISOString();run=(await this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["stopping"],state:"cleaning",patch:{outcome:"cancelled",phaseTimestamps:{...run.phaseTimestamps,stoppedAt:completedAt,completedAt}}}));
+    const receipt=(await this.#runReceipt(run,"cancelled",null));(await this.store.saveRunReceipt(run.runId,receipt));(await this.store.appendEvent(run.runId,"RunCancelled",{reconciliation}));return receipt;
   }
 
   async cleanup(request,session){
-    let run=this.#authorize(request.runId,session);const requestHash=evidenceHash({runId:run.runId,policy:request.policy,expectedResourceVersion:request.expectedResourceVersion,fencingToken:request.fencingToken});
-    const keyed=this.store.findCleanup(run.runId,request.idempotencyKey);if(!request.cleanupOperationId&&keyed){if(keyed.requestHash!==requestHash)throw contractError("IDEMPOTENCY_CONFLICT","Cleanup payload differs.");if(keyed.receipt)return keyed.receipt;throw contractError("RUN_CLEANUP_BLOCKED","The idempotent cleanup claim is still active.")}
-    const operationId=request.cleanupOperationId??`cleanup:${this.uuid()}`;const existing=this.store.getCleanup(operationId);if(existing?.receipt){if(existing.requestHash!==requestHash)throw contractError("IDEMPOTENCY_CONFLICT","Cleanup payload differs.");return existing.receipt;}
+    let run=(await this.#authorize(request.runId,session));const requestHash=evidenceHash({runId:run.runId,policy:request.policy,expectedResourceVersion:request.expectedResourceVersion,fencingToken:request.fencingToken});
+    const keyed=(await this.store.findCleanup(run.runId,request.idempotencyKey));if(!request.cleanupOperationId&&keyed){if(keyed.requestHash!==requestHash)throw contractError("IDEMPOTENCY_CONFLICT","Cleanup payload differs.");if(keyed.receipt)return keyed.receipt;throw contractError("RUN_CLEANUP_BLOCKED","The idempotent cleanup claim is still active.")}
+    const operationId=request.cleanupOperationId??`cleanup:${this.uuid()}`;const existing=(await this.store.getCleanup(operationId));if(existing?.receipt){if(existing.requestHash!==requestHash)throw contractError("IDEMPOTENCY_CONFLICT","Cleanup payload differs.");return existing.receipt;}
     assertFence(request,run);
-    const startedAt=this.clock().toISOString();try{this.store.createCleanup({cleanupOperationId:operationId,runId:run.runId,idempotencyKey:request.idempotencyKey,requestHash,ownerNonce:run.ownerNonce,fence:run.fencingToken,expectedRunVersion:run.resourceVersion,startedAt})}catch(error){if(/CONSTRAINT|UNIQUE constraint/i.test(`${error?.code??""} ${error?.message??""}`))throw contractError("RUN_CLEANUP_BLOCKED","Another cleanup claim owns this Run.");throw error}
-    if(request.policy!=="success_default"&&request.policy!=="janitor_expiry")return this.#retain(run,operationId,request.policy,startedAt,request.reason);
+    const startedAt=this.clock().toISOString();try{(await this.store.createCleanup({cleanupOperationId:operationId,runId:run.runId,idempotencyKey:request.idempotencyKey,requestHash,ownerNonce:run.ownerNonce,fence:run.fencingToken,expectedRunVersion:run.resourceVersion,startedAt}))}catch(error){if(/CONSTRAINT|UNIQUE constraint/i.test(`${error?.code??""} ${error?.message??""}`))throw contractError("RUN_CLEANUP_BLOCKED","Another cleanup claim owns this Run.");throw error}
+    if(request.policy!=="success_default"&&request.policy!=="janitor_expiry")return (await this.#retain(run,operationId,request.policy,startedAt,request.reason));
     if(!["cleaning","stopping","ready","recoverable","orphaned"].includes(run.state))throw contractError("RUN_STATE_CONFLICT","Run is not eligible for cleanup.");
-    if(run.state!=="cleaning")run=this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:"cleaning"});
+    if(run.state!=="cleaning")run=(await this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:"cleaning"}));
     const reconciliation=await this.#stopProcesses(run);await this.portBroker.release(run.runContext.serverHandleId);
-    this.store.releaseRunResourceLeases(run.runId,run.fencingToken);this.runtimeSecrets.delete(run.runId);
+    (await this.store.releaseRunResourceLeases(run.runId,run.fencingToken));this.runtimeSecrets.delete(run.runId);
     const paths=deriveRunPaths(this.binding,{repositoryId:run.repositoryId,worktreeId:run.worktreeId,runId:run.runId,mode:run.mode});const proof=await this.safeDeletion.prove({run,paths,ownerNonce:run.ownerNonce,fence:run.fencingToken,cleanupOperationId:operationId});proof.processReconciliation=reconciliation==="matchedRunning"?"indeterminate":reconciliation;
     const result=await this.safeDeletion.execute({cleanupOperationId:operationId,run,paths,proof});
-    this.#releaseCleanupLease(run);
-    if(result.bytesReclaimed!==undefined&&result.bytesReclaimed!==run.observedBytes)run=this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["cleaning"],state:"cleaning",patch:{observedBytes:result.bytesReclaimed}});
+    (await this.#releaseCleanupLease(run));
+    if(result.bytesReclaimed!==undefined&&result.bytesReclaimed!==run.observedBytes)run=(await this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["cleaning"],state:"cleaning",patch:{observedBytes:result.bytesReclaimed}}));
     const finishedAt=this.clock().toISOString();
     const error=result.outcome==="cleaned"?null:businessError(contractError("RUN_CLEANUP_QUARANTINED","Cleanup safety proof is incomplete."));
-    const cleanupReceipt=signReceipt(this.#cleanupReceipt({run,operationId,policy:request.policy,outcome:result.outcome,proof,result,startedAt,finishedAt,error}),"cleanup");
-    this.store.updateCleanup(operationId,{state:result.outcome,outcome:result.outcome,sourceIdentityHash:result.sourceIdentityHash??null,trashIdentityHash:result.trashIdentityHash??null,finishedAt,error,receipt:cleanupReceipt});
-    if(result.outcome==="cleaned")run=this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["cleaning"],state:"cleaned",patch:{phaseTimestamps:{...run.phaseTimestamps,completedAt:run.phaseTimestamps.completedAt??finishedAt}}});
-    else run=this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["cleaning"],state:"recoverable",patch:{outcome:"unknown",error}});
+    const cleanupReceipt=signReceipt((await this.#cleanupReceipt({run,operationId,policy:request.policy,outcome:result.outcome,proof,result,startedAt,finishedAt,error})),"cleanup");
+    (await this.store.updateCleanup(operationId,{state:result.outcome,outcome:result.outcome,sourceIdentityHash:result.sourceIdentityHash??null,trashIdentityHash:result.trashIdentityHash??null,finishedAt,error,receipt:cleanupReceipt}));
+    if(result.outcome==="cleaned")run=(await this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["cleaning"],state:"cleaned",patch:{phaseTimestamps:{...run.phaseTimestamps,completedAt:run.phaseTimestamps.completedAt??finishedAt}}}));
+    else run=(await this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["cleaning"],state:"recoverable",patch:{outcome:"unknown",error}}));
     return cleanupReceipt;
   }
 
-  pin({runId,expectedResourceVersion,fencingToken,reason,retainUntil},session){let run=this.#authorize(runId,session);assertFence({expectedResourceVersion,fencingToken},run);const until=Date.parse(retainUntil);if(!reason||!Number.isFinite(until)||until<=this.clock().getTime()||until>this.clock().getTime()+14*24*60*60*1000)throw contractError("RECEIPT_RETENTION_INVALID","Pin requires a reason and retainUntil within 14 days.");run=this.store.updateRun(runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:run.state,patch:{pinned:true,retainUntil}});this.store.appendEvent(runId,"RunPinned",{reasonHash:evidenceHash(reason),retainUntil});return {runId,retainUntil,reason,resourceVersion:run.resourceVersion}}
-  inspect(runId,session){const run=this.#authorize(runId,session);return {...run,executionEvidence:this.store.executionEvidence(runId,run.generation)}}
-  takeCommandOutput(runId){const run=this.store?.getRun(runId);const stored=run?this.store.takeExecutionOutput(runId,run.generation):null;const output=this.commandOutputs.get(runId)??stored??null;this.commandOutputs.delete(runId);return output}
-  recoverExpiredRuns({heartbeatTimeoutMilliseconds=30_000}={}){const cutoff=this.clock().getTime()-heartbeatTimeoutMilliseconds;const recovered=[];for(let run of this.store.listRuns()){if(!["preparing","ready","running","stopping"].includes(run.state)||Date.parse(run.heartbeatAt)>cutoff)continue;const error=businessError(contractError("RUN_HEARTBEAT_EXPIRED","Run heartbeat expired during recovery."));run=this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:"orphaned",patch:{outcome:"unknown",error}});this.store.appendEvent(run.runId,"HeartbeatMissed",{heartbeatAt:run.heartbeatAt});recovered.push(run)}return recovered}
-  async reconcile(cleanupOperationId,session){const operation=this.store.getCleanup(cleanupOperationId);if(!operation)throw contractError("RUN_CLEANUP_OUTCOME_UNKNOWN","Cleanup operation not found.");if(operation.receipt&&operation.receipt.outcome!=="unknown")return operation.receipt;let run=this.#authorize(operation.runId,session);run=this.store.claimFence(run.runId,run.resourceVersion);this.store.resetCleanupForReconcile(cleanupOperationId,run.fencingToken);return this.cleanup({runId:run.runId,policy:"janitor_expiry",expectedResourceVersion:run.resourceVersion,fencingToken:run.fencingToken,idempotencyKey:operation.idempotencyKey,cleanupOperationId},session)}
+  async pin({runId,expectedResourceVersion,fencingToken,reason,retainUntil},session){let run=(await this.#authorize(runId,session));assertFence({expectedResourceVersion,fencingToken},run);const until=Date.parse(retainUntil);if(!reason||!Number.isFinite(until)||until<=this.clock().getTime()||until>this.clock().getTime()+14*24*60*60*1000)throw contractError("RECEIPT_RETENTION_INVALID","Pin requires a reason and retainUntil within 14 days.");run=(await this.store.updateRun(runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:run.state,patch:{pinned:true,retainUntil}}));(await this.store.appendEvent(runId,"RunPinned",{reasonHash:evidenceHash(reason),retainUntil}));return {runId,retainUntil,reason,resourceVersion:run.resourceVersion}}
+  async inspect(runId,session){const run=(await this.#authorize(runId,session));return {...run,executionEvidence:(await this.store.executionEvidence(runId,run.generation))}}
+  async takeCommandOutput(runId){const run=(await this.store?.getRun(runId));const stored=run?(await this.store.takeExecutionOutput(runId,run.generation)):null;const output=this.commandOutputs.get(runId)??stored??null;this.commandOutputs.delete(runId);return output}
+  async recoverExpiredRuns({heartbeatTimeoutMilliseconds=30_000}={}){const cutoff=this.clock().getTime()-heartbeatTimeoutMilliseconds;const recovered=[];for(let run of (await this.store.listRuns())){if(!["preparing","ready","running","stopping"].includes(run.state)||Date.parse(run.heartbeatAt)>cutoff)continue;const error=businessError(contractError("RUN_HEARTBEAT_EXPIRED","Run heartbeat expired during recovery."));run=(await this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:"orphaned",patch:{outcome:"unknown",error}}));(await this.store.appendEvent(run.runId,"HeartbeatMissed",{heartbeatAt:run.heartbeatAt}));recovered.push(run)}return recovered}
+  async reconcile(cleanupOperationId,session){const operation=(await this.store.getCleanup(cleanupOperationId));if(!operation)throw contractError("RUN_CLEANUP_OUTCOME_UNKNOWN","Cleanup operation not found.");if(operation.receipt&&operation.receipt.outcome!=="unknown")return operation.receipt;let run=(await this.#authorize(operation.runId,session));run=(await this.store.claimFence(run.runId,run.resourceVersion));(await this.store.resetCleanupForReconcile(cleanupOperationId,run.fencingToken));return this.cleanup({runId:run.runId,policy:"janitor_expiry",expectedResourceVersion:run.resourceVersion,fencingToken:run.fencingToken,idempotencyKey:operation.idempotencyKey,cleanupOperationId},session)}
 
   async #completeExecution(runId,completion,session){
-    let run=this.#authorize(runId,session);if(run.state!=="running")return this.store.latestRunReceipt(runId);
+    let run=(await this.#authorize(runId,session));if(run.state!=="running")return (await this.store.latestRunReceipt(runId));
     // A close event from the exact child handle is authoritative evidence that
     // this process generation exited. Do not reclassify an in-place exec (for
     // example swift -> swift-driver) as a foreign PID during terminal cleanup.
-    const execution=this.executions.get(runId);if(completion.kind==="exit"&&execution?.process)this.store.exitProcess(execution.process.runId,execution.process.role,execution.process.generation,this.clock().toISOString());
+    const execution=this.executions.get(runId);if(completion.kind==="exit"&&execution?.process)(await this.store.exitProcess(execution.process.runId,execution.process.role,execution.process.generation,this.clock().toISOString()));
     // Commit the child-handle evidence before cleanup can remove logs/resources.
     // Missing terminal evidence after a crash remains unknown; never replay it.
     let capturedOutput=null,outputTruncated=false,outputError=null;
@@ -179,39 +204,40 @@ export class RunIsolationService {
         } finally { await file.close(); }
       } catch(error){outputError=error.code??"OUTPUT_READ_FAILED";}
     }
-    this.store.saveExecutionEvidence(runId,run.generation,{
+    (await this.store.saveExecutionEvidence(runId,run.generation,{
       runId,generation:run.generation,logicalSessionId:run.logicalSessionId,taskId:run.taskId,
       observedAt:this.clock().toISOString(),kind:completion.kind,exitCode:completion.code??null,signal:completion.signal??null,
       error:completion.error?businessError(completion.error):null,
-      processes:this.store.processes(runId),resourceLeases:this.store.activeLeases(runId),
+      processes:(await this.store.processes(runId)),resourceLeases:(await this.store.activeLeases(runId)),
       capturedOutput,outputTruncated,outputError,logPath:execution?.logPath??null
-    });
+    }));
     if(capturedOutput!==null)this.commandOutputs.set(runId,capturedOutput);
     const requested=completion.requestedOutcome??this.executions.get(runId)?.requestedOutcome;
     const outcome=requested??(completion.kind==="error"||completion.signal?"infrastructure_failed":completion.code===0?"passed":"failed");
     const terminalState=outcome==="passed"?"completed":outcome==="cancelled"?"cancelled":"failed";
     const terminalError=terminalState==="failed"?businessError(completion.error??contractError(outcome==="infrastructure_failed"?"RUN_PROCESS_CRASHED":"RUN_PROCESS_FAILED",`Run process ended code=${completion.code??"unknown"} signal=${completion.signal??"none"}.`)):null;
-    run=this.store.updateRun(runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["running"],state:"stopping",patch:{outcome}});
-    this.store.appendEvent(runId,"RunStopping",{outcome,code:completion.code??null,signal:completion.signal??null});
+    run=(await this.store.updateRun(runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["running"],state:"stopping",patch:{outcome}}));
+    (await this.store.appendEvent(runId,"RunStopping",{outcome,code:completion.code??null,signal:completion.signal??null}));
     const reconciliation=await this.#stopProcesses(run);if(!["matchedExited","esrch"].includes(reconciliation))throw contractError("RUN_PROCESS_IDENTITY_INDETERMINATE","Process completion could not be reconciled safely.");
-    await this.portBroker.release(run.runContext.serverHandleId);this.runtimeSecrets.delete(runId);this.store.releaseRunResourceLeases(runId,run.fencingToken);
-    const completedAt=this.clock().toISOString();run=this.store.updateRun(runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["stopping"],state:"cleaning",patch:{outcome,phaseTimestamps:{...run.phaseTimestamps,stoppedAt:completedAt,completedAt},error:terminalError}});
-    const receipt=this.#runReceipt(run,terminalState,terminalError);this.store.saveRunReceipt(runId,receipt);this.store.appendEvent(runId,"RunCompleted",{state:terminalState,outcome,reconciliation});
+    await this.portBroker.release(run.runContext.serverHandleId);this.runtimeSecrets.delete(runId);(await this.store.releaseRunResourceLeases(runId,run.fencingToken));
+    const completedAt=this.clock().toISOString();run=(await this.store.updateRun(runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:["stopping"],state:"cleaning",patch:{outcome,phaseTimestamps:{...run.phaseTimestamps,stoppedAt:completedAt,completedAt},error:terminalError}}));
+    const receipt=(await this.#runReceipt(run,terminalState,terminalError));(await this.store.saveRunReceipt(runId,receipt));(await this.store.appendEvent(runId,"RunCompleted",{state:terminalState,outcome,reconciliation}));
     const policy=outcome==="passed"?"success_default":outcome==="cancelled"?"cancelled_ttl":outcome==="infrastructure_failed"?"infrastructure_ttl":"failure_ttl";
     await this.cleanup({runId,policy,expectedResourceVersion:run.resourceVersion,fencingToken:run.fencingToken,idempotencyKey:`process-completion:${runId}:${run.generation}`,reason:terminalError?.message},session);
     return receipt;
   }
 
-  #markCompletionRecoverable(runId,error){
-    let run=this.store.getRun(runId);if(run&&["running","stopping","cleaning"].includes(run.state)){const failure=businessError(error);run=this.store.updateRun(runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:"recoverable",patch:{outcome:"unknown",error:failure}});const receipt=this.#runReceipt(run,"recoverable",failure);this.store.saveRunReceipt(runId,receipt);return receipt;}throw error;
+  async #markCompletionRecoverable(runId,error){
+    if(error?.outcome === "unknown") throw error;
+    let run=(await this.store.getRun(runId));if(run&&["running","stopping","cleaning"].includes(run.state)){const failure=businessError(error);run=(await this.store.updateRun(runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:"recoverable",patch:{outcome:"unknown",error:failure}}));const receipt=(await this.#runReceipt(run,"recoverable",failure));(await this.store.saveRunReceipt(runId,receipt));return receipt;}throw error;
   }
 
-  #authorize(runId,session){const run=this.store.getRun(runId);if(!run)throw contractError("RUN_NOT_FOUND","Run not found.");if(run.logicalSessionId!==session?.logicalSessionId||run.taskId!==session?.taskId)throw contractError("RUN_UNAUTHORIZED","Authenticated Session does not own the Run.");return run}
-  async #stopProcesses(run){let status="matchedExited";for(const p of this.store.processes(run.runId).filter(x=>x.state!=="exited")){const result=await this.processSupervisor.terminate(p);status=result.status;if(["matchedExited","esrch"].includes(status))this.store.exitProcess(p.runId,p.role,p.generation,this.clock().toISOString());else break;}return status}
-  #releaseCleanupLease(run){const leases=this.store.activeLeases(run.runId,"cleanup");if(leases.length!==1)throw contractError("RUN_CLEANUP_BLOCKED","Cleanup lease ownership is indeterminate.");this.store.releaseLease(leases[0].leaseId,run.fencingToken)}
-  #runReceipt(run,state,error){const ctx=run.runContext;const times=run.phaseTimestamps;const outcome=state==="completed"?"passed":state==="failed"?(run.outcome??"failed"):state==="cancelled"?"cancelled":["recoverable","orphaned"].includes(state)?"unknown":null;return signReceipt({schemaVersion:6,receiptId:`run_receipt:${this.uuid()}`,receiptHash:"0".repeat(64),runId:run.runId,mode:run.mode,logicalSessionId:run.logicalSessionId,taskId:run.taskId,repositoryId:run.repositoryId,worktreeId:run.worktreeId,sourceFingerprint:run.sourceFingerprint,startupBindingReceiptRef:run.repositoryId?run.startupBindingReceiptRef:null,repositorySourceSnapshotReceiptRef:run.repositorySourceSnapshotReceiptRef,toolsetValidationReceiptPointer:run.toolsetValidationReceiptPointer,state,outcome,runContextHash:evidenceHash(redactedContext(ctx)),dataRootBindingId:this.binding.bindingId,processLeaseRefs:ctx?.processLeaseRefs??[],portLeaseRefs:ctx?.portLeaseRefs??[],dataLeaseRef:ctx?.dataLeaseRef,credentialLeaseRefs:ctx?.credentialLeaseRefs??[],fencingToken:run.fencingToken,resourceVersion:run.resourceVersion,eventRefs:this.store.eventRefs(run.runId),metricsRef:null,readyAt:times?.readyAt??null,startedAt:times?.startedAt??null,stoppedAt:times?.stoppedAt??null,completedAt:times?.completedAt??null,error},"run")}
-  #cleanupReceipt({run,operationId,policy,outcome,proof,result,startedAt,finishedAt,error}){const previous=this.store.latestRunReceipt(run.runId);return {schemaVersion:4,receiptId:`cleanup_receipt:${this.uuid()}`,receiptHash:"0".repeat(64),cleanupOperationId:operationId,runId:run.runId,runReceiptRef:resolvedRunRef(previous),logicalSessionId:run.logicalSessionId,taskId:run.taskId,repositoryId:run.repositoryId,worktreeId:run.worktreeId,sourceFingerprint:run.sourceFingerprint,outcome,policy,ownerSessionId:run.logicalSessionId,retentionReason:null,retentionPolicyVersion:"run-retention-v1",retainUntil:null,quotaBytes:run.quotaBytes,observedBytes:run.observedBytes,fencingToken:run.fencingToken,resourceVersion:run.resourceVersion,dataRootBindingId:this.binding.bindingId,sourceIdentityHash:result.sourceIdentityHash??evidenceHash({runId:run.runId,ownerNonce:run.ownerNonce}),trashIdentityHash:result.trashIdentityHash??null,safetyChecks:proof.safetyChecks,processReconciliation:proof.processReconciliation,bytesReclaimed:result.bytesReclaimed??0,filesRemoved:result.filesRemoved??0,eventRefs:this.store.eventRefs(run.runId),startedAt,finishedAt,error}}
-  #retain(run,operationId,policy,startedAt,reason){const finishedAt=this.clock().toISOString();const ttl=policy==="explicit_pin"?14*24*60*60*1000:policy==="failure_ttl"?TTL.failed:policy==="cancelled_ttl"?TTL.cancelled:TTL.infrastructure_failed;const retainUntil=new Date(this.clock().getTime()+ttl).toISOString();const safetyChecks=Object.fromEntries(SAFETY_CHECKS.map(name=>[name,{status:"not_applicable",errorCode:null,evidenceHash:null}]));const receipt=signReceipt({...this.#cleanupReceipt({run,operationId,policy,outcome:"retained",proof:{safetyChecks,processReconciliation:"matchedExited"},result:{},startedAt,finishedAt,error:null}),retentionReason:reason??policy,retentionPolicyVersion:"run-retention-v1",retainUntil},"cleanup");this.#releaseCleanupLease(run);this.store.updateCleanup(operationId,{state:"retained",outcome:"retained",finishedAt,receipt});this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:run.state,patch:{retainUntil,pinned:policy==="explicit_pin"}});return receipt}
+  async #authorize(runId,session){const run=(await this.store.getRun(runId));if(!run)throw contractError("RUN_NOT_FOUND","Run not found.");if(run.logicalSessionId!==session?.logicalSessionId||run.taskId!==session?.taskId)throw contractError("RUN_UNAUTHORIZED","Authenticated Session does not own the Run.");return run}
+  async #stopProcesses(run){let status="matchedExited";for(const p of (await this.store.processes(run.runId)).filter(x=>x.state!=="exited")){const result=await this.processSupervisor.terminate(p);status=result.status;if(["matchedExited","esrch"].includes(status))(await this.store.exitProcess(p.runId,p.role,p.generation,this.clock().toISOString()));else break;}return status}
+  async #releaseCleanupLease(run){const leases=(await this.store.activeLeases(run.runId,"cleanup"));if(leases.length!==1)throw contractError("RUN_CLEANUP_BLOCKED","Cleanup lease ownership is indeterminate.");(await this.store.releaseLease(leases[0].leaseId,run.fencingToken))}
+  async #runReceipt(run,state,error){const ctx=run.runContext;const times=run.phaseTimestamps;const outcome=state==="completed"?"passed":state==="failed"?(run.outcome??"failed"):state==="cancelled"?"cancelled":["recoverable","orphaned"].includes(state)?"unknown":null;return signReceipt({schemaVersion:6,receiptId:`run_receipt:${this.uuid()}`,receiptHash:"0".repeat(64),runId:run.runId,mode:run.mode,logicalSessionId:run.logicalSessionId,taskId:run.taskId,repositoryId:run.repositoryId,worktreeId:run.worktreeId,sourceFingerprint:run.sourceFingerprint,startupBindingReceiptRef:run.repositoryId?run.startupBindingReceiptRef:null,repositorySourceSnapshotReceiptRef:run.repositorySourceSnapshotReceiptRef,toolsetValidationReceiptPointer:run.toolsetValidationReceiptPointer,state,outcome,runContextHash:evidenceHash(redactedContext(ctx)),dataRootBindingId:this.binding.bindingId,processLeaseRefs:ctx?.processLeaseRefs??[],portLeaseRefs:ctx?.portLeaseRefs??[],dataLeaseRef:ctx?.dataLeaseRef,credentialLeaseRefs:ctx?.credentialLeaseRefs??[],fencingToken:run.fencingToken,resourceVersion:run.resourceVersion,eventRefs:(await this.store.eventRefs(run.runId)),metricsRef:null,readyAt:times?.readyAt??null,startedAt:times?.startedAt??null,stoppedAt:times?.stoppedAt??null,completedAt:times?.completedAt??null,error},"run")}
+  async #cleanupReceipt({run,operationId,policy,outcome,proof,result,startedAt,finishedAt,error}){const previous=(await this.store.latestRunReceipt(run.runId));return {schemaVersion:4,receiptId:`cleanup_receipt:${this.uuid()}`,receiptHash:"0".repeat(64),cleanupOperationId:operationId,runId:run.runId,runReceiptRef:resolvedRunRef(previous),logicalSessionId:run.logicalSessionId,taskId:run.taskId,repositoryId:run.repositoryId,worktreeId:run.worktreeId,sourceFingerprint:run.sourceFingerprint,outcome,policy,ownerSessionId:run.logicalSessionId,retentionReason:null,retentionPolicyVersion:"run-retention-v1",retainUntil:null,quotaBytes:run.quotaBytes,observedBytes:run.observedBytes,fencingToken:run.fencingToken,resourceVersion:run.resourceVersion,dataRootBindingId:this.binding.bindingId,sourceIdentityHash:result.sourceIdentityHash??evidenceHash({runId:run.runId,ownerNonce:run.ownerNonce}),trashIdentityHash:result.trashIdentityHash??null,safetyChecks:proof.safetyChecks,processReconciliation:proof.processReconciliation,bytesReclaimed:result.bytesReclaimed??0,filesRemoved:result.filesRemoved??0,eventRefs:(await this.store.eventRefs(run.runId)),startedAt,finishedAt,error}}
+  async #retain(run,operationId,policy,startedAt,reason){const finishedAt=this.clock().toISOString();const ttl=policy==="explicit_pin"?14*24*60*60*1000:policy==="failure_ttl"?TTL.failed:policy==="cancelled_ttl"?TTL.cancelled:TTL.infrastructure_failed;const retainUntil=new Date(this.clock().getTime()+ttl).toISOString();const safetyChecks=Object.fromEntries(SAFETY_CHECKS.map(name=>[name,{status:"not_applicable",errorCode:null,evidenceHash:null}]));const receipt=signReceipt({...(await this.#cleanupReceipt({run,operationId,policy,outcome:"retained",proof:{safetyChecks,processReconciliation:"matchedExited"},result:{},startedAt,finishedAt,error:null})),retentionReason:reason??policy,retentionPolicyVersion:"run-retention-v1",retainUntil},"cleanup");(await this.#releaseCleanupLease(run));(await this.store.updateCleanup(operationId,{state:"retained",outcome:"retained",finishedAt,receipt}));(await this.store.updateRun(run.runId,{expectedVersion:run.resourceVersion,fencingToken:run.fencingToken,fromStates:[run.state],state:run.state,patch:{retainUntil,pinned:policy==="explicit_pin"}}));return receipt}
 }
 
 function validatePrepareInput(r,s){if(!r||!["test","development"].includes(r.mode)||!r.idempotencyKey||!s?.logicalSessionId||!s?.taskId)throw contractError("RUN_CONTEXT_REQUIRED","prepareRun requires mode, idempotencyKey and authenticated Session.");const allowed=new Set(["mode","sourceAware","startupBindingReceiptRef","repositorySourceSnapshotReceiptRef","toolsetValidationReceiptPointer","toolsetRequired","idempotencyKey","testPlanRef","fixtureRef","quotaClass"]);for(const k of Object.keys(r))if(!allowed.has(k))throw contractError("RUN_CONTEXT_SCHEMA_UNSUPPORTED",`${k} is unsupported or owned by RunIsolationService.`)}

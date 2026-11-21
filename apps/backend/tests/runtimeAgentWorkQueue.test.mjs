@@ -110,6 +110,41 @@ function fixture(overrides = {}) {
   return { queue, add, tasks, events, sends, syncs, settled, scheduled, reads, deps };
 }
 
+test("an unknown database commit is never marked failed or redispatched after an idle probe", async () => {
+  let attempts = 0;
+  const uncertain = Object.assign(new Error("acknowledgment lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+  const f = fixture({ sendUnifiedSessionMessage: async () => { attempts++; throw uncertain; } });
+  f.add("uncertain");
+  await assert.rejects(f.queue.drainAgentWork("session"), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  assert.equal(f.tasks.get("uncertain").status, "running");
+  assert.equal(f.events.some(([type]) => type === "AgentWorkFailed"), false);
+  f.add("following");
+  await f.queue.drainAgentWork("session");
+  await f.queue.drainAgentWork("session");
+  assert.equal(attempts, 1);
+  assert.equal(f.tasks.get("following").status, "queued");
+  // A durable completion, not an empty Provider probe, releases the hold.
+  f.deps.store.updateAgentTask("uncertain", { status: "completed", targetTurnId: "proven-turn" });
+  await assert.rejects(f.queue.drainAgentWork("session"), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  assert.equal(attempts, 2);
+});
+
+test("a durable unknown-send marker survives runtime reconstruction until a matching terminal fact", async () => {
+  let probes = 0;
+  const f = fixture({ inspectCollaborationSession: async () => { probes++; return "missing"; } });
+  f.add("retained", { status: "running", targetTurnId: "turn:retained",
+    executionEvidence: { restartRecovery: { state: "outcome_unknown" } } }, false);
+  f.add("following");
+  await f.queue.drainAgentWork("session");
+  assert.equal(probes, 0);
+  assert.equal(f.sends.length, 0);
+  assert.equal(f.tasks.get("retained").status, "running");
+  f.deps.store.terminalTurnForAgentWork = task => task.taskId === "retained" ? { status: "completed" } : null;
+  await f.queue.drainAgentWork("session");
+  assert.equal(f.tasks.get("retained").status, "completed");
+  assert.equal(f.sends.length, 0, "terminal reconciliation never replays the retained send");
+});
+
 test("an idle probe cannot cancel work already settled by its own turn", async () => {
   const f = fixture();
   f.add("old", {status:"running",targetTurnId:"turn:old"});

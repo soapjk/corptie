@@ -80,21 +80,21 @@ export class ProjectToolsetRunIsolationPort {
   }
 
   async cleanup(request, session) {
-    const existing = this.coordinator.service.store.latestCleanupReceipt?.(request.runId)
-      ?? this.coordinator.service.store.latestCleanup?.(request.runId)?.receipt ?? null;
+    const existing = await this.coordinator.service.store.latestCleanupReceipt?.(request.runId)
+      ?? (await this.coordinator.service.store.latestCleanup?.(request.runId))?.receipt ?? null;
     if (existing) { this.contexts.delete(request.runId); return existing; }
     try { return await this.coordinator.cleanup(request, authoritativeRunSession(session)); }
     finally { this.contexts.delete(request.runId); }
   }
 
   async getRunReceipt(reference) {
-    const receipt = this.coordinator.service.store.latestRunReceipt(reference.runId) ?? null;
+    const receipt = await this.coordinator.service.store.latestRunReceipt(reference.runId) ?? null;
     return receipt?.receiptHash === reference.receiptHash ? receipt : null;
   }
 
   async getCleanupReceipt(reference) {
-    const receipt = this.coordinator.service.store.latestCleanupReceipt?.(reference.runId)
-      ?? this.coordinator.service.store.latestCleanup?.(reference.runId)?.receipt ?? null;
+    const receipt = await this.coordinator.service.store.latestCleanupReceipt?.(reference.runId)
+      ?? (await this.coordinator.service.store.latestCleanup?.(reference.runId))?.receipt ?? null;
     return receipt?.receiptHash === reference.receiptHash ? receipt : null;
   }
 

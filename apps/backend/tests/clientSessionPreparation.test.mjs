@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ClientDeviceAuthority } from "../src/application/clientDeviceAuthority.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 test("paired preparation keeps canonical scope and rejects changed authority after await", async () => {
   let identity = { deviceId: "device", accountId: "account" };

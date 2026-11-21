@@ -2,6 +2,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { NativeDatabase } from './nativeDatabase.mjs';
 import { configureStoreDatabase } from './storeDatabaseConnection.mjs';
 import { readMailboxDispatchPage, readMemoryMessageWindow, readExtractionCandidates } from './dispatchReadQueries.mjs';
+import { readSessionMessageReceipt } from './sessionMessageReceiptRead.mjs';
 
 let database;
 try {
@@ -20,6 +21,7 @@ parentPort.on('message', message => {
       if (operation === 'mailboxDispatchPage') result = readMailboxDispatchPage(database, input);
       else if (operation === 'memoryMessageWindow') result = readMemoryMessageWindow(database, input);
       else if (operation === 'memoryCandidates') result = readExtractionCandidates(database, input);
+      else if (operation === 'sessionMessageReceipt') result = readSessionMessageReceipt(database, input);
       else throw Object.assign(new Error('Unsupported background read operation'), { code: 'BACKGROUND_READ_UNSUPPORTED' });
       database.run('COMMIT');
     } catch (error) { database.run('ROLLBACK'); throw error; }

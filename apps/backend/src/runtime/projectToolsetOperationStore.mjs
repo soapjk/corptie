@@ -1,136 +1,91 @@
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
+import { resolve } from "node:path";
+import { NamedDatabaseQueue } from "../store/namedDatabaseWorkerPort.mjs";
+import { storeDomainError, validateStoreDomainArguments } from "../store/storeDomainContract.mjs";
 import { contractError } from "./projectToolsetCanonical.mjs";
+import { requireToolsetStoreOperation } from "./projectToolsetOperationContract.mjs";
 
+// This facade owns data-only RPC queues. Opening, migrating, querying and closing
+// SQLite all happen in projectToolsetOperationWorker; there is no sync fallback.
 export class SqliteProjectToolsetStore {
+  #reads;
+  #writes;
+  #initialization = null;
+  #writersReady = false;
+  #startingReads = 0;
+  #readCapacity;
+  #closed = false;
+
   constructor(options = {}) {
-    if (typeof options.databasePath !== "string" || !options.databasePath) throw contractError("TOOLSET_DATA_ROOT_UNAVAILABLE", "Project Toolset requires an external dataRoot database path.");
-    mkdirSync(dirname(options.databasePath), { recursive: true, mode: 0o700 });
-    this.database = options.database ?? new DatabaseSync(options.databasePath);
-    this.ownsDatabase = !options.database;
-    this.database.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;");
-    this.migrate();
-  }
-
-  migrate() {
-    this.database.exec(`
-      CREATE TABLE IF NOT EXISTS project_toolset_operations (
-        operation_id TEXT PRIMARY KEY,
-        repository_id TEXT NOT NULL,
-        worktree_id TEXT NOT NULL,
-        idempotency_key TEXT NOT NULL,
-        request_hash TEXT NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ('detect','plan','generate','update','validate','ready','failed')),
-        resource_version INTEGER NOT NULL CHECK (resource_version >= 1),
-        cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0,1)),
-        operation_json TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        UNIQUE(repository_id, worktree_id, idempotency_key)
-      );
-      CREATE INDEX IF NOT EXISTS project_toolset_operations_recovery
-        ON project_toolset_operations(state, updated_at);
-      CREATE TABLE IF NOT EXISTS project_toolset_validation_receipts (
-        receipt_id TEXT PRIMARY KEY,
-        receipt_hash TEXT NOT NULL UNIQUE,
-        receipt_json TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS project_toolset_validation_plans (
-        validation_plan_identity TEXT PRIMARY KEY,
-        plan_json TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-    `);
-  }
-
-  async get(id) {
-    return parse(this.database.prepare("SELECT operation_json FROM project_toolset_operations WHERE operation_id=?").get(id)?.operation_json);
-  }
-
-  async findByIdempotency(repositoryId, worktreeId, idempotencyKey) {
-    return parse(this.database.prepare("SELECT operation_json FROM project_toolset_operations WHERE repository_id=? AND worktree_id=? AND idempotency_key=?").get(repositoryId, worktreeId, idempotencyKey)?.operation_json);
-  }
-
-  async create(value) {
-    const input = value.input;
-    try {
-      this.database.prepare(`INSERT INTO project_toolset_operations
-        (operation_id,repository_id,worktree_id,idempotency_key,request_hash,state,resource_version,cancel_requested,operation_json,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?)`).run(value.id, input.repositoryId, input.worktreeId, input.idempotencyKey, value.requestHash, value.state, value.resourceVersion, 0, JSON.stringify(value), new Date().toISOString());
-    } catch (error) {
-      if (/constraint/i.test(`${error.code ?? ""} ${error.message ?? ""}`)) throw contractError("TOOLSET_CAS_CONFLICT", "Project Toolset operation already exists.");
-      throw error;
+    if (typeof options.databasePath !== "string" || !options.databasePath || options.databasePath === ":memory:") {
+      throw contractError("TOOLSET_DATA_ROOT_UNAVAILABLE", "Project Toolset requires an external dataRoot database path.");
     }
-    return structuredClone(value);
+    if (options.database != null) throw new TypeError("Toolset SQLite connections cannot be supplied from the main thread.");
+    const metadata = Object.freeze({ databasePath: resolve(options.databasePath) });
+    Object.defineProperty(this, "databasePath", { value: metadata.databasePath, enumerable: true });
+    this.#readCapacity = limit(options.readQueueCapacity, 128, 4096);
+    const common = { ...options, metadata, size: 1,
+      createWorker: workerData => new Worker(new URL("./projectToolsetOperationWorker.mjs", import.meta.url), { workerData }) };
+    this.#writes = new NamedDatabaseQueue({ ...common, kind: "write", capacity: limit(options.writeQueueCapacity, 64, 4096) });
+    this.#reads = new NamedDatabaseQueue({ ...common, kind: "read", capacity: this.#readCapacity });
   }
 
-  async compareAndSwap(id, version, patch) {
-    this.database.exec("BEGIN IMMEDIATE");
-    try {
-      const row = this.database.prepare("SELECT operation_json,resource_version,cancel_requested FROM project_toolset_operations WHERE operation_id=?").get(id);
-      if (!row || row.resource_version !== version) throw contractError("TOOLSET_CAS_CONFLICT", "Project Toolset operation changed concurrently.");
-      const current = JSON.parse(row.operation_json); const next = { ...current, ...structuredClone(patch), cancelRequested: Boolean(row.cancel_requested) || patch.cancelRequested === true };
-      if (next.resourceVersion !== version + 1 || !allowedTransition(current.state, next.state)) throw contractError("TOOLSET_CAS_CONFLICT", "Project Toolset state transition is invalid.");
-      const result = this.database.prepare(`UPDATE project_toolset_operations SET state=?,resource_version=?,cancel_requested=?,operation_json=?,updated_at=?
-        WHERE operation_id=? AND resource_version=?`).run(next.state, next.resourceVersion, next.cancelRequested ? 1 : 0, JSON.stringify(next), new Date().toISOString(), id, version);
-      if (result.changes !== 1) throw contractError("TOOLSET_CAS_CONFLICT", "Project Toolset operation changed concurrently.");
-      this.database.exec("COMMIT"); return structuredClone(next);
-    } catch (error) { this.database.exec("ROLLBACK"); throw error; }
+  initialize() {
+    if (this.#closed) return Promise.reject(storeDomainError("STORE_CLOSED", "The Toolset Store is closed."));
+    return this.#initialization ??= this.#writes.initialize().then(() => { this.#writersReady = true; return this; });
   }
 
-  async requestCancel(id) {
-    this.database.exec("BEGIN IMMEDIATE");
-    try {
-      const row = this.database.prepare("SELECT operation_json FROM project_toolset_operations WHERE operation_id=?").get(id);
-      if (!row) { this.database.exec("COMMIT"); return null; }
-      const next = { ...JSON.parse(row.operation_json), cancelRequested: true };
-      this.database.prepare("UPDATE project_toolset_operations SET cancel_requested=1,operation_json=?,updated_at=? WHERE operation_id=?").run(JSON.stringify(next), new Date().toISOString(), id);
-      this.database.exec("COMMIT"); return structuredClone(next);
-    } catch (error) { this.database.exec("ROLLBACK"); throw error; }
-  }
-
-  async listRecoverable() {
-    return this.database.prepare("SELECT operation_json FROM project_toolset_operations WHERE state NOT IN ('ready','failed') ORDER BY updated_at").all().map((row) => JSON.parse(row.operation_json));
-  }
-
-  async latestForRepository(repositoryId) {
-    return parse(this.database.prepare("SELECT operation_json FROM project_toolset_operations WHERE repository_id=? ORDER BY updated_at DESC LIMIT 1").get(repositoryId)?.operation_json);
-  }
-
-  async put(receipt) {
-    this.database.exec("BEGIN IMMEDIATE");
-    try {
-      const existing = this.database.prepare("SELECT receipt_hash,receipt_json FROM project_toolset_validation_receipts WHERE receipt_id=?").get(receipt.receiptId);
-      if (existing) {
-        if (existing.receipt_hash !== receipt.receiptHash) throw contractError("TOOLSET_CAS_CONFLICT", "Toolset receipt identity cannot be overwritten.");
-        this.database.exec("COMMIT"); return JSON.parse(existing.receipt_json);
-      }
-      this.database.prepare(`INSERT INTO project_toolset_validation_receipts(receipt_id,receipt_hash,receipt_json,created_at)
-        VALUES(?,?,?,?)`).run(receipt.receiptId, receipt.receiptHash, JSON.stringify(receipt), new Date().toISOString());
-      this.database.exec("COMMIT"); return structuredClone(receipt);
-    } catch (error) { this.database.exec("ROLLBACK"); throw error; }
-  }
-
-  async getReceipt(receiptId) { return parse(this.database.prepare("SELECT receipt_json FROM project_toolset_validation_receipts WHERE receipt_id=?").get(receiptId)?.receipt_json); }
-  async getValidationPlan(identity) { return parse(this.database.prepare("SELECT plan_json FROM project_toolset_validation_plans WHERE validation_plan_identity=?").get(identity)?.plan_json); }
-  async putValidationPlan(identity, value) {
-    const json = JSON.stringify(value);
-    try {
-      this.database.prepare("INSERT INTO project_toolset_validation_plans(validation_plan_identity,plan_json,created_at) VALUES(?,?,?)")
-        .run(identity, json, new Date().toISOString());
-    } catch (error) {
-      if (!/constraint/i.test(`${error.code ?? ""} ${error.message ?? ""}`)) throw error;
-      const existing = await this.getValidationPlan(identity);
-      if (JSON.stringify(existing) !== json) throw contractError("TOOLSET_CAS_CONFLICT", "ValidationPlan identity cannot be overwritten.");
+  async #request(method, args, options = {}) {
+    const kind = requireToolsetStoreOperation(method);
+    validateStoreDomainArguments(args);
+    if (this.#closed) throw storeDomainError("STORE_CLOSED", "The Toolset Store is closed.", 503, { outcome: "not_submitted" });
+    if (kind === "write") return this.#writes.request(method, args, options);
+    // Readers open read-only after the writer's schema transaction has finished.
+    // Count these startup waiters as well as the transport queue: lazy startup
+    // must not introduce an unbounded queue outside NamedDatabaseQueue.
+    if (!this.#writersReady) {
+      if (this.#startingReads >= this.#readCapacity) throw storeDomainError("STORE_QUEUE_FULL", "The Toolset read startup queue is full.", 503, { outcome: "not_submitted" });
+      this.#startingReads++;
+      try { await this.#waitForWriter(options); }
+      finally { this.#startingReads--; }
     }
-    return structuredClone(value);
+    return this.#reads.request(method, args, options);
   }
-  close() { if (this.ownsDatabase) this.database.close(); }
+
+  #waitForWriter(options) {
+    if (options.signal?.aborted) return Promise.reject(storeDomainError("STORE_CANCELLED", "The Toolset read was cancelled before startup.", 503, { outcome: "not_submitted" }));
+    return new Promise((resolve, reject) => {
+      let timer;
+      const finish = (error) => {
+        clearTimeout(timer);
+        options.signal?.removeEventListener("abort", cancel);
+        if (error) reject(error); else resolve();
+      };
+      const cancel = () => finish(storeDomainError("STORE_CANCELLED", "The Toolset read was cancelled before startup.", 503, { outcome: "not_submitted" }));
+      options.signal?.addEventListener("abort", cancel, { once: true });
+      timer = setTimeout(() => finish(storeDomainError("STORE_QUEUE_TIMEOUT", "The Toolset read expired before the database became ready.", 503, { outcome: "not_submitted" })), limit(options.queueTimeoutMs, 10000, 120000));
+      timer.unref?.();
+      this.initialize().then(() => finish(), finish);
+    });
+  }
+
+  get(id, options) { return this.#request("get", [id], options); }
+  findByIdempotency(repositoryId, worktreeId, idempotencyKey, options) { return this.#request("findByIdempotency", [repositoryId, worktreeId, idempotencyKey], options); }
+  create(value, options) { return this.#request("create", [value], options); }
+  compareAndSwap(id, version, patch, options) { return this.#request("compareAndSwap", [id, version, patch], options); }
+  requestCancel(id, options) { return this.#request("requestCancel", [id], options); }
+  listRecoverable(options) { return this.#request("listRecoverable", [], options); }
+  latestForRepository(repositoryId, options) { return this.#request("latestForRepository", [repositoryId], options); }
+  put(receipt, options) { return this.#request("put", [receipt], options); }
+  getReceipt(receiptId, options) { return this.#request("getReceipt", [receiptId], options); }
+  getValidationPlan(identity, options) { return this.#request("getValidationPlan", [identity], options); }
+  putValidationPlan(identity, value, options) { return this.#request("putValidationPlan", [identity, value], options); }
+  getCommandReceipt(requestId, options) { return this.#request("getCommandReceipt", [requestId], options); }
+
+  async close(options = {}) {
+    this.#closed = true;
+    await Promise.all([this.#reads.close(options), this.#writes.close(options)]);
+  }
 }
 
-function parse(value) { return value ? JSON.parse(value) : null; }
-function allowedTransition(from, to) {
-  if (from === to) return from === "validate";
-  return ({ detect: ["plan", "failed"], plan: ["generate", "update", "failed"], generate: ["validate", "failed"], update: ["validate", "failed"], validate: ["ready", "failed"] }[from] ?? []).includes(to);
-}
+function limit(value, fallback, maximum) { return Number.isFinite(value) ? Math.max(1, Math.min(maximum, Math.trunc(value))) : fallback; }

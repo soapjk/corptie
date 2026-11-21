@@ -15,7 +15,7 @@ export async function handleChildTaskDeliveryHttp({request,response,url,prefix="
     if(!task) throw error("TASK_NOT_FOUND","Task not found.",404);
     if (url.searchParams.get("preview") === "artifacts") {
       if (!task.parent_task_id) throw error("CHILD_DELIVERY_SCOPE_INVALID","只有子任务可以预览交付。",409);
-      sendJson(response,200,service.previewArtifacts(task));
+      sendJson(response,200,await service.previewArtifacts(task));
       return true;
     }
     const latest=service.store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE child_task_id=? ORDER BY rowid DESC LIMIT 1",[task.id]);

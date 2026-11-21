@@ -62,7 +62,7 @@ test("Session MCP availability distinguishes an enabled Skill whose MCP descript
   const service = new McpSessionAvailabilityService({ store: fakeStore({
     listRegistrySkills: () => [{ skillId: "skill:investrace", name: "investrace",
       mcpDescriptorSubpath: ".mcp.json" }]
-  }), preferences: { isDisabled: () => false }, gateway: {
+  }), preferences: { preferences: async () => ({ enabledSkillIds: ["skill:investrace"], enabledMcpServerIds: [] }) }, gateway: {
     availability: async () => ({ catalogVersion: "v1", servers: [] })
   } });
   const result = await service.inspect("投资大师_Session");
@@ -131,9 +131,10 @@ test("Session diagnostics ignore Role assignments and report only activated inst
   }), registry: {
     list: () => [{ serverId: "mcp:global", name: "Global MCP", enabled: true }],
     listForAgent: () => { throw new Error("must not inspect Role assignments"); }
-  }, preferences: { isDisabled: (reference, kind, id) => {
+  }, preferences: { preferences: async reference => {
     assert.equal(reference, logical.logicalSessionId);
-    return !enabled.has(`${kind}:${id}`);
+    return { enabledSkillIds: enabled.has("skill:skill:global") ? ["skill:global"] : [],
+      enabledMcpServerIds: enabled.has("mcp:mcp:global") ? ["mcp:global"] : [] };
   } }, gateway: { availability: async () => ({ catalogVersion: "v1", servers: [] }) } });
   const disabled = await service.inspect("投资大师_Session");
   assert.equal(disabled.status, "no_mcp_assigned");

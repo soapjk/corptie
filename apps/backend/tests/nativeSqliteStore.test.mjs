@@ -877,7 +877,7 @@ test("Session execution projection is derived from durable Turns instead of a st
   }
 });
 
-test("startup reconciliation fails orphaned messages and cancels interrupted Turns without rebuilding a queue", async () => {
+test("startup reconciliation preserves unknown execution evidence and never-attempted queued messages", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-startup-interruption-"));
   const store = new CorptieStore({ dbPath: join(directory, "corptie.sqlite"), configPath: join(directory, "config.json") });
   await store.initialize();
@@ -939,21 +939,21 @@ test("startup reconciliation fails orphaned messages and cancels interrupted Tur
 
     const result = store.reconcileInterruptedSessionExecutionAtStartup("2026-08-31T01:00:00.000Z");
     assert.deepEqual(result, {
-      tasks: 2,
-      deliveries: 2,
+      tasks: 1,
+      deliveries: 0,
       collaborationDeliveries: 0,
       sessionCollaborationDeliveries: 0,
-      turns: 1
+      turns: 0
     });
-    assert.equal(store.getAgentTask(first.task.taskId).status, "failed");
-    assert.equal(store.getAgentTask(second.task.taskId).status, "failed");
-    assert.equal(store.getMessageDelivery(first.delivery.deliveryId).status, "failed");
-    assert.equal(store.getMessageDelivery(second.delivery.deliveryId).status, "failed");
+    assert.equal(store.getAgentTask(first.task.taskId).status, "running");
+    assert.equal(store.getAgentTask(second.task.taskId).status, "queued");
+    assert.equal(store.getMessageDelivery(first.delivery.deliveryId).status, "processing");
+    assert.equal(store.getMessageDelivery(second.delivery.deliveryId).status, "queued");
     assert.equal(
       store.getSessionTurn("provider-session:restart", logical.activeBinding.bindingId, "turn:restart").execution_status,
-      "cancelled"
+      "running"
     );
-    assert.equal(store.listQueuedAgentTasksForSession("provider-session:restart").length, 0);
+    assert.equal(store.listQueuedAgentTasksForSession("provider-session:restart").length, 1);
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

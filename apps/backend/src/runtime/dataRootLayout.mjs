@@ -14,7 +14,8 @@ import {
 } from "node:fs/promises";
 import os from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { backup, DatabaseSync } from "node:sqlite";
+import { dataRootDatabaseOperation } from "./dataRootDatabasePort.mjs";
+import { safeDescendant, migrationError } from "./dataRootMigrationPaths.mjs";
 
 export const DATA_ROOT_FIELD = "dataRoot";
 
@@ -67,7 +68,7 @@ export async function ensureDataRootLayout(layout) {
 export async function migrateDataRoot({
   sourceLayout,
   targetLayout,
-  sourceDatabase,
+  sourceDatabasePath = sourceLayout.databasePath,
   keyTables = ["works", "tasks", "sessions", "artifact_versions"],
   beforeCommit,
   afterCommit,
@@ -96,7 +97,7 @@ export async function migrateDataRoot({
     });
     await ensureDataRootLayout(stagingLayout);
     await mkdir(dirname(stagingLayout.databasePath), { recursive: true, mode: 0o700 });
-    await backup(sourceDatabase, stagingLayout.databasePath);
+    await dataRootDatabaseOperation("backup", { sourcePath: sourceDatabasePath, targetPath: stagingLayout.databasePath });
     await syncFile(stagingLayout.databasePath);
 
     await onPhase?.("verifying");
@@ -121,14 +122,14 @@ export async function migrateDataRoot({
   }
 }
 
-export async function preflightDataRootMigration({ sourceLayout, targetLayout, sourceDatabase }) {
+export async function preflightDataRootMigration({ sourceLayout, targetLayout, sourceDatabasePath }) {
   assertDistinctRoots(sourceLayout.dataRoot, targetLayout.dataRoot);
   await assertTargetEmpty(targetLayout.dataRoot);
   await mkdir(dirname(targetLayout.dataRoot), { recursive: true, mode: 0o700 });
   const [space, sourceArtifacts] = await Promise.all([
     assertAvailableSpace(sourceLayout.dataRoot, dirname(targetLayout.dataRoot)),
-    sourceDatabase
-      ? verifySourceArtifacts(sourceDatabase, sourceLayout.artifactsDirectory)
+    sourceDatabasePath
+      ? dataRootDatabaseOperation("preflight", { sourcePath: sourceDatabasePath, artifactsDirectory: sourceLayout.artifactsDirectory })
       : Promise.resolve({ count: 0, bytes: 0 })
   ]);
   return {
@@ -140,34 +141,12 @@ export async function preflightDataRootMigration({ sourceLayout, targetLayout, s
 }
 
 export async function verifyMigratedDataRoot({ sourceLayout, targetLayout, keyTables = [], sourceFileManifest = null }) {
-  const sourceDb = new DatabaseSync(sourceLayout.databasePath, { readOnly: true });
-  const targetDb = new DatabaseSync(targetLayout.databasePath, { readOnly: true });
-  try {
-    assertDatabaseIntegrity(sourceDb, "source");
-    assertDatabaseIntegrity(targetDb, "target");
-    const keyRecordCounts = {};
-    for (const table of keyTables) {
-      const sourceCount = tableCount(sourceDb, table);
-      const targetCount = tableCount(targetDb, table);
-      if (sourceCount !== targetCount) {
-        throw migrationError("DATA_ROOT_DATABASE_MISMATCH", `Database record count differs for ${table}: ${sourceCount} != ${targetCount}.`);
-      }
-      keyRecordCounts[table] = targetCount;
-    }
-    const artifactResult = await verifyArtifacts(targetDb, targetLayout.artifactsDirectory);
-    const fileResult = await verifyCopiedFiles(targetLayout, sourceFileManifest ?? await createMigrationFileManifest(sourceLayout));
-    return {
-      databaseIntegrity: "ok",
-      keyRecordCounts,
-      artifactCount: artifactResult.count,
-      artifactBytes: artifactResult.bytes,
-      verifiedFileCount: fileResult.count,
-      verifiedFileBytes: fileResult.bytes
-    };
-  } finally {
-    sourceDb.close();
-    targetDb.close();
-  }
+  const database = await dataRootDatabaseOperation("verify", {
+    sourcePath: sourceLayout.databasePath, targetPath: targetLayout.databasePath,
+    artifactsDirectory: targetLayout.artifactsDirectory, keyTables
+  });
+  const files = await verifyCopiedFiles(targetLayout, sourceFileManifest ?? await createMigrationFileManifest(sourceLayout));
+  return { ...database, verifiedFileCount: files.count, verifiedFileBytes: files.bytes };
 }
 
 export async function atomicWriteJson(path, value) {
@@ -235,70 +214,6 @@ function isSQLiteTransientPath(path, databasePath) {
   return resolved === resolve(databasePath)
     || resolved === `${resolve(databasePath)}-wal`
     || resolved === `${resolve(databasePath)}-shm`;
-}
-
-function assertDatabaseIntegrity(database, label) {
-  const result = database.prepare("PRAGMA quick_check").get();
-  if (result?.quick_check !== "ok") {
-    throw migrationError("DATA_ROOT_DATABASE_INTEGRITY_FAILED", `${label} database failed SQLite quick_check.`);
-  }
-}
-
-function tableCount(database, table) {
-  if (!/^[a-z][a-z0-9_]*$/i.test(table)) throw new TypeError(`Unsafe table name: ${table}`);
-  const exists = database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
-  return exists ? Number(database.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get()?.count ?? 0) : 0;
-}
-
-async function verifyArtifacts(database, artifactsDirectory) {
-  const exists = database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifact_versions'").get();
-  if (!exists) return { count: 0, bytes: 0 };
-  const versions = database.prepare(
-    "SELECT artifact_id, version, storage_key, content_hash, byte_length FROM artifact_versions WHERE storage_key IS NOT NULL"
-  ).all();
-  let bytes = 0;
-  for (const version of versions) {
-    const path = safeDescendant(artifactsDirectory, String(version.storage_key));
-    let content;
-    try {
-      content = await readFile(path);
-    } catch (cause) {
-      const code = cause?.code === "ENOENT"
-        ? "DATA_ROOT_ARTIFACT_MISSING"
-        : "DATA_ROOT_ARTIFACT_UNREADABLE";
-      const message = cause?.code === "ENOENT"
-        ? "Artifact content referenced by the active database is missing."
-        : "Artifact content referenced by the active database could not be read.";
-      const error = migrationError(code, message);
-      error.details = artifactFailureDetails(version);
-      error.cause = cause;
-      throw error;
-    }
-    const hash = createHash("sha256").update(content).digest("hex");
-    if (hash !== version.content_hash || content.byteLength !== Number(version.byte_length)) {
-      const error = migrationError(
-        "DATA_ROOT_ARTIFACT_INTEGRITY_FAILED",
-        "Artifact content referenced by the active database failed hash or length verification."
-      );
-      error.details = artifactFailureDetails(version);
-      throw error;
-    }
-    bytes += content.byteLength;
-  }
-  return { count: versions.length, bytes };
-}
-
-async function verifySourceArtifacts(database, artifactsDirectory) {
-  assertDatabaseIntegrity(database, "source");
-  return verifyArtifacts(database, artifactsDirectory);
-}
-
-function artifactFailureDetails(version) {
-  return {
-    artifactId: String(version.artifact_id),
-    version: Number(version.version),
-    storageKey: String(version.storage_key)
-  };
 }
 
 export async function createMigrationFileManifest(sourceLayout) {
@@ -373,15 +288,6 @@ async function fileHash(path) {
   return { hash: createHash("sha256").update(content).digest("hex"), bytes: content.byteLength };
 }
 
-function safeDescendant(root, child) {
-  const base = resolve(root);
-  const path = resolve(base, child);
-  if (path !== base && !path.startsWith(`${base}${sep}`)) {
-    throw migrationError("DATA_ROOT_PATH_ESCAPE", `Persistent path escapes the data root: ${child}`);
-  }
-  return path;
-}
-
 async function syncFile(path) {
   const handle = await open(path, "r+");
   try { await handle.sync(); } finally { await handle.close(); }
@@ -389,13 +295,6 @@ async function syncFile(path) {
 
 async function pathExists(path) {
   try { await access(path); return true; } catch { return false; }
-}
-
-function migrationError(code, message) {
-  const error = new Error(message);
-  error.code = code;
-  error.statusCode = 409;
-  return error;
 }
 
 function normalizeEnvironment(value = "") {

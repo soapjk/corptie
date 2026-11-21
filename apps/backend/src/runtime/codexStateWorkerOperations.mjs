@@ -1,0 +1,145 @@
+import { isMainThread } from "node:worker_threads";
+import { backup, DatabaseSync } from "node:sqlite";
+import { access, rm, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { isAbsolute, normalize, relative, resolve, sep } from "node:path";
+
+const SESSION_PATH_MARKER = `${sep}sessions${sep}`;
+
+export async function repairRelocatedRollouts({statePath,runtimeHome}) {
+  requireWorker();
+  if (!await exists(statePath)) return emptyResult(statePath,"state_database_missing");
+  let database;
+  try {
+    database = open(statePath,true);
+    const missing = missingSchema(database);
+    if (missing) return emptyResult(statePath,missing);
+    // Finish the SQLite statement before asynchronous filesystem checks. No
+    // transaction or statement iterator spans an await.
+    const rows = database.prepare("SELECT id, rollout_path FROM threads").all();
+    const repairs = [];
+    for (const row of rows) {
+      const candidate = await relocatedCandidate(runtimeHome,row);
+      if (candidate) repairs.push({id:row.id,from:row.rollout_path,to:candidate});
+    }
+    database.close(); database = null;
+    if (!repairs.length) return {...emptyResult(statePath,null),checked:true};
+    assertBoundedResult(repairs);
+    database = open(statePath,false);
+    commitRepairs(database,repairs);
+    return {statePath,checked:true,repairedCount:repairs.length,repairs};
+  } catch (cause) {
+    if (cause?.code?.startsWith("CODEX_")) throw cause;
+    throw repairError("CODEX_ROLLOUT_PATH_REPAIR_FAILED",
+      `Codex rollout path recovery failed for ${statePath}: ${cause?.message ?? cause}`);
+  } finally { database?.close(); }
+}
+
+export async function repairMigratedRollouts({statePath,runtimeHome}) {
+  requireWorker();
+  let database;
+  let backupPath;
+  try {
+    database = open(statePath,true);
+    if (database.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") {
+      throw repairError("CODEX_STATE_INTEGRITY_FAILED",`Codex state database failed integrity verification: ${statePath}`);
+    }
+    if (missingSchema(database)) return {repairedCount:0,backups:[]};
+    const repairs = [];
+    const rows = database.prepare("SELECT id, rollout_path FROM threads").all();
+    for (const row of rows) {
+      const target = migratedCandidate(row.rollout_path,runtimeHome);
+      // This startup compatibility repair has always skipped inaccessible
+      // targets. The explicit relocation repair below reports access errors.
+      if (target && await isFile(target).catch(() => false)) repairs.push({id:row.id,from:row.rollout_path,to:target});
+    }
+    if (!repairs.length) return {repairedCount:0,backups:[]};
+    backupPath = `${statePath}.corptie-pre-path-rebase-${Date.now()}-${randomUUID()}.bak`;
+    try { await backup(database,backupPath); }
+    catch (error) { await rm(backupPath,{force:true}).catch(() => {}); throw error; }
+    database.close(); database = null;
+    database = open(statePath,false);
+    // The backup may yield. Revalidate every expected path only after acquiring
+    // the write lock; a concurrent Provider edit aborts the whole command.
+    commitRepairs(database,repairs);
+    return {repairedCount:repairs.length,backups:[backupPath]};
+  } catch (cause) {
+    const error = cause?.code?.startsWith("CODEX_") ? cause
+      : repairError("CODEX_STATE_REPAIR_FAILED",`Codex state database repair failed for ${statePath}: ${cause?.message ?? cause}`);
+    if (backupPath) error.backupPath = backupPath;
+    throw error;
+  } finally { database?.close(); }
+}
+
+function open(path,readOnly) {
+  const database = new DatabaseSync(path,{readOnly});
+  database.exec("PRAGMA busy_timeout=5000");
+  return database;
+}
+function missingSchema(database) {
+  if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='threads'").get()) return "threads_table_missing";
+  const columns = new Set(database.prepare("PRAGMA table_info(threads)").all().map(row => row.name));
+  return columns.has("id") && columns.has("rollout_path") ? null : "rollout_columns_missing";
+}
+function commitRepairs(database,repairs) {
+  let began = false;
+  try {
+    database.exec("BEGIN IMMEDIATE"); began = true;
+    if (missingSchema(database)) throw repairError("CODEX_ROLLOUT_PATH_REPAIR_CONFLICT","Codex rollout schema changed before repair.");
+    const update = database.prepare("UPDATE threads SET rollout_path=? WHERE id=? AND rollout_path=?");
+    for (const repair of repairs) {
+      if (Number(update.run(repair.to,repair.id,repair.from).changes) !== 1) {
+        throw repairError("CODEX_ROLLOUT_PATH_REPAIR_CONFLICT",`Codex rollout path changed while repairing thread ${repair.id}.`);
+      }
+    }
+    database.exec("COMMIT"); began = false;
+  } catch (error) {
+    if (began) {
+      try { database.exec("ROLLBACK"); }
+      catch { throw Object.assign(error,{code:"CODEX_STATE_OPERATION_OUTCOME_UNKNOWN",outcome:"unknown"}); }
+    }
+    error.outcome = "not_committed";
+    throw error;
+  }
+}
+async function relocatedCandidate(runtimeHome,row) {
+  if (typeof row?.id !== "string" || !row.id.trim() || typeof row?.rollout_path !== "string" || !row.rollout_path.trim()) return null;
+  const previous = resolve(row.rollout_path);
+  if (await exists(previous)) return null;
+  const normalized = normalize(previous), markerIndex = normalized.lastIndexOf(SESSION_PATH_MARKER);
+  if (markerIndex < 0) return null;
+  const suffix = normalized.slice(markerIndex+SESSION_PATH_MARKER.length);
+  if (!suffix || suffix.split(sep).includes("..")) return null;
+  const sessionsRoot = resolve(runtimeHome,"sessions"), candidate = resolve(sessionsRoot,suffix);
+  if (!descendant(sessionsRoot,candidate) || !candidate.includes(row.id)) return null;
+  return await isFile(candidate) ? candidate : null;
+}
+function migratedCandidate(value,runtimeHome) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const current = resolve(value);
+  if (descendant(runtimeHome,current)) return null;
+  const normalized = current.split(sep).join("/");
+  const match = /\/runtimes\/(?:codex|codex-accounts)\/.*?(sessions|archived_sessions)\//.exec(normalized);
+  if (!match) return null;
+  const suffix = normalized.slice(match.index+match[0].length-match[1].length-1);
+  const target = resolve(runtimeHome,suffix);
+  return descendant(runtimeHome,target) ? target : null;
+}
+function descendant(root,path) {
+  const child = relative(resolve(root),resolve(path));
+  return child !== "" && child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+}
+async function exists(path) {
+  try { await access(path); return true; } catch (error) { if (error.code === "ENOENT") return false; throw error; }
+}
+async function isFile(path) {
+  try { return (await stat(path)).isFile(); } catch (error) { if (error.code === "ENOENT") return false; throw error; }
+}
+function emptyResult(statePath,skippedReason) { return {statePath,checked:false,repairedCount:0,repairs:[],skippedReason}; }
+function repairError(code,message) { return Object.assign(new Error(message),{code,outcome:"not_committed"}); }
+function requireWorker() { if (isMainThread) throw repairError("DATABASE_WORKER_REQUIRED","Codex state maintenance requires its database Worker."); }
+function assertBoundedResult(repairs) {
+  if (Buffer.byteLength(JSON.stringify(repairs)) > 8*1024*1024) {
+    throw repairError("CODEX_STATE_RESULT_TOO_LARGE","Codex rollout repair exceeds its bounded response size.");
+  }
+}

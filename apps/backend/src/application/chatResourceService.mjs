@@ -1,9 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { messageImageGeometry, IMAGE_GEOMETRY_HEADER_LIMIT } from "./messageImageGeometry.mjs";
 import { readDeliveredMessageImage } from "./messageImageDelivery.mjs";
 import { readMessageResource } from "./messageResources.mjs";
-import { constants } from "node:fs";
-import { access, copyFile, mkdir, open, readFile, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { access, link, mkdir, open, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, resolve, sep } from "node:path";
 
 export const CHAT_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
@@ -78,38 +77,98 @@ export class ChatResourceService {
   }
 
   async #importImage(reference, input) {
+    const importId = optionalImportId(input.importId);
+    const expectedDigest = optionalImageDigest(input.sha256);
+    const relativeDirectory = this.#relativeDirectory(reference);
+    // A receipt and its image are published together with a directory rename.
+    // Retrying after a lost HTTP response does not need the original draft file.
+    const importDirectory = importId == null ? null
+      : `${relativeDirectory}/import-${imageDigest(Buffer.from(importId))}`;
+    if (importDirectory && expectedDigest) {
+      const existing = await this.#importReceipt(importDirectory, expectedDigest);
+      if (existing) return existing;
+    }
     const sourcePath = requiredAbsolutePath(input.sourcePath, "sourcePath");
     const source = await realpath(sourcePath);
-    const info = await stat(source);
-    if (!info.isFile()) throw resourceError("CHAT_IMAGE_NOT_FILE", "The selected image is not a regular file.");
-    if (info.size <= 0 || info.size > CHAT_IMAGE_MAX_BYTES) {
-      throw resourceError("CHAT_IMAGE_SIZE_INVALID", "Images must be between 1 byte and 20 MB.");
+    const data = await readImportSource(source);
+    const digest = imageDigest(data);
+    if (expectedDigest && digest !== expectedDigest) {
+      throw resourceError("CHAT_IMAGE_DIGEST_MISMATCH", "The image changed before it could be imported.", 409);
     }
-    const handle = await open(source, "r");
-    const header = Buffer.alloc(Math.min(info.size, IMAGE_GEOMETRY_HEADER_LIMIT));
-    let bytesRead = 0;
-    try {
-      ({ bytesRead } = await handle.read(header, 0, header.length, 0));
-    } finally {
-      await handle.close();
+    if (importDirectory) {
+      const existing = await this.#importReceipt(importDirectory, digest);
+      if (existing) return existing;
     }
-    const imageType = detectedImageType(header.subarray(0, bytesRead), extname(source));
+    const header = data.subarray(0, IMAGE_GEOMETRY_HEADER_LIMIT);
+    const imageType = detectedImageType(header, extname(source));
     if (!imageType) throw resourceError("CHAT_IMAGE_FORMAT_UNSUPPORTED", "Supported image formats are PNG, JPEG, GIF, WebP, and HEIC.");
-    const relativeDirectory = this.#relativeDirectory(reference);
-    const fileName = `${this.idFactory()}.${imageType.extension}`;
-    const managedPath = `${relativeDirectory}/${fileName}`;
-    const destination = this.#safePath(managedPath);
-    await mkdir(join(this.environmentRoot, relativeDirectory), { recursive: true, mode: 0o700 });
-    await copyFile(source, destination, constants.COPYFILE_EXCL);
+    const fileName = importDirectory ? `image.${imageType.extension}` : `${this.idFactory()}.${imageType.extension}`;
+    const managedPath = `${importDirectory ?? relativeDirectory}/${fileName}`;
     const preservesOriginal = input.preserveOriginal !== false;
-    return Object.freeze({
+    const image = Object.freeze({
       managedPath,
       originalPath: preservesOriginal ? source : null,
       fileName: basename(source),
       mimeType: imageType.mimeType,
-      byteLength: info.size,
-      ...messageImageGeometry(header.subarray(0, bytesRead))
+      byteLength: data.length,
+      ...messageImageGeometry(header)
     });
+    const directory = this.#safePath(relativeDirectory);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    if (!importDirectory) {
+      await publishImageFile(this.#safePath(managedPath), data);
+      return image;
+    }
+    const staging = join(directory, `.import-${randomUUID()}.pending`);
+    await mkdir(staging, { mode: 0o700 });
+    try {
+      await durableWrite(join(staging, fileName), data);
+      await durableWrite(join(staging, "receipt.json"), JSON.stringify({ version: 1, sha256: digest, image }));
+      await syncDirectory(staging);
+      try {
+        await rename(staging, this.#safePath(importDirectory));
+      } catch (error) {
+        if (!["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
+        // Another request/process committed first. It owns both files; never
+        // replace or remove its result, even when the contents conflict.
+        const existing = await this.#importReceipt(importDirectory, digest);
+        if (!existing) throw error;
+        return existing;
+      }
+      await syncDirectory(directory);
+      return image;
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
+  }
+
+  async #importReceipt(directory, digest) {
+    const path = this.#safePath(directory);
+    let receipt;
+    try { receipt = JSON.parse(await readFile(join(path, "receipt.json"), "utf8")); }
+    catch (error) {
+      if (error.code === "ENOENT") return null;
+      if (error instanceof SyntaxError) throw resourceError("CHAT_IMAGE_IMPORT_RECEIPT_INVALID", "The stored image receipt is invalid.", 409);
+      throw error;
+    }
+    if (receipt?.version !== 1 || !/^[a-f0-9]{64}$/.test(receipt.sha256)
+        || !receipt.image || typeof receipt.image.managedPath !== "string"
+        || !/^image\.(png|jpg|gif|webp|heic|heif)$/.test(basename(receipt.image.managedPath))
+        || receipt.image.managedPath !== `${directory}/${basename(receipt.image.managedPath)}`) {
+      throw resourceError("CHAT_IMAGE_IMPORT_RECEIPT_INVALID", "The stored image receipt is invalid.", 409);
+    }
+    if (receipt.sha256 !== digest) {
+      throw resourceError("CHAT_IMAGE_IMPORT_CONFLICT", "This image import identifier already belongs to different content.", 409);
+    }
+    const imagePath = this.#safePath(receipt.image.managedPath);
+    const info = await stat(imagePath).catch(error => {
+      if (error.code === "ENOENT") throw resourceError("CHAT_IMAGE_MISSING", "The imported image file is missing.", 409);
+      throw error;
+    });
+    if (!info.isFile() || info.size !== receipt.image.byteLength) {
+      throw resourceError("CHAT_IMAGE_IMPORT_RECEIPT_INVALID", "The stored image does not match its receipt.", 409);
+    }
+    return Object.freeze(receipt.image);
   }
 
   async readImage(reference, managedPath) {
@@ -270,6 +329,71 @@ function requiredAbsolutePath(value, field) {
   const path = typeof value === "string" ? value.trim() : "";
   if (!path || !isAbsolute(path)) throw resourceError("CHAT_IMAGE_PATH_INVALID", `${field} must be an absolute path.`);
   return path;
+}
+
+function optionalImportId(value) {
+  if (value == null) return null;
+  if (typeof value !== "string" || !value.trim() || Buffer.byteLength(value) > 512) {
+    throw resourceError("CHAT_IMAGE_IMPORT_ID_INVALID", "An image import identifier must contain between 1 and 512 bytes.");
+  }
+  return value;
+}
+
+function optionalImageDigest(value) {
+  if (value == null) return null;
+  if (typeof value !== "string" || !/^[a-fA-F0-9]{64}$/.test(value)) {
+    throw resourceError("CHAT_IMAGE_DIGEST_INVALID", "An image digest must be a SHA-256 hexadecimal value.");
+  }
+  return value.toLowerCase();
+}
+
+function imageDigest(data) {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+async function readImportSource(path) {
+  const handle = await open(path, "r");
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw resourceError("CHAT_IMAGE_NOT_FILE", "The selected image is not a regular file.");
+    if (info.size <= 0 || info.size > CHAT_IMAGE_MAX_BYTES) {
+      throw resourceError("CHAT_IMAGE_SIZE_INVALID", "Images must be between 1 byte and 20 MB.");
+    }
+    // One additional byte detects a source growing during import without an
+    // unbounded readFile allocation. The digest describes exactly what is saved.
+    const data = Buffer.alloc(info.size + 1);
+    let offset = 0;
+    while (offset < data.length) {
+      const { bytesRead } = await handle.read(data, offset, data.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset !== info.size) {
+      throw resourceError("CHAT_IMAGE_SOURCE_CHANGED", "The image changed while it was being imported.", 409);
+    }
+    return data.subarray(0, offset);
+  } finally { await handle.close(); }
+}
+
+async function durableWrite(path, data) {
+  const handle = await open(path, "wx", 0o600);
+  try { await handle.writeFile(data); await handle.sync(); }
+  finally { await handle.close(); }
+}
+
+async function syncDirectory(path) {
+  const handle = await open(path, "r");
+  try { await handle.sync(); }
+  finally { await handle.close(); }
+}
+
+async function publishImageFile(path, data) {
+  const temporary = `${path}.${randomUUID()}.pending`;
+  try {
+    await durableWrite(temporary, data);
+    // link is exclusive and exposes the complete file in one operation.
+    await link(temporary, path);
+  } finally { await rm(temporary, { force: true }); }
 }
 
 function safeSegment(value, fallback) {

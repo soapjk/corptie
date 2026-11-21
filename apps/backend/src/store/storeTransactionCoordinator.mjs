@@ -12,6 +12,8 @@ export class StoreTransactionCoordinator {
     this.pendingTimelineDirty = new Set();
     this.pendingQuickMessagesDirty = new Set();
     this.pendingQuickMessagesGlobalDirty = new Set();
+    this.invalidDatabase = null;
+    this.invalidDatabaseError = null;
   }
 
   scheduleSave() {
@@ -56,6 +58,11 @@ export class StoreTransactionCoordinator {
 
   runInTransaction(operation) {
     if (operation?.constructor?.name === "AsyncFunction") throw new TypeError("Store transactions require synchronous operations.");
+    if (this.invalidDatabase) {
+      if (this.readDatabase() === this.invalidDatabase) throw this.invalidDatabaseError;
+      this.invalidDatabase = null;
+      this.invalidDatabaseError = null;
+    }
     if (this.transactionDepth > 0) {
       this.transactionDepth += 1;
       try {
@@ -80,13 +87,27 @@ export class StoreTransactionCoordinator {
       }
       this.readDatabase().run("COMMIT");
     } catch (error) {
-      this.readDatabase().run("ROLLBACK");
-      this.transactionDepth = 0;
-      this.commitCallbacks = [];
-      this.pendingStateDirty = false;
-      this.pendingTimelineDirty.clear();
-      this.pendingQuickMessagesDirty.clear();
-      this.pendingQuickMessagesGlobalDirty.clear();
+      try { this.readDatabase().run("ROLLBACK"); }
+      catch {
+        // SQLite may already have rolled back, or this connection may still own
+        // an unknown transaction. Preserve the original failure and fail closed
+        // until the caller replaces this connection; clearing JS depth alone
+        // would let later commands execute against an unverified transaction.
+        const failure = error instanceof Error && Object.isExtensible(error) ? error
+          : Object.assign(new Error(error?.message ?? "The database transaction failed.", { cause: error }),
+            { code: error?.code, statusCode: error?.statusCode });
+        failure.databaseConnectionInvalid = true;
+        this.invalidDatabase = this.readDatabase();
+        this.invalidDatabaseError = failure;
+        error = failure;
+      } finally {
+        this.transactionDepth = 0;
+        this.commitCallbacks = [];
+        this.pendingStateDirty = false;
+        this.pendingTimelineDirty.clear();
+        this.pendingQuickMessagesDirty.clear();
+        this.pendingQuickMessagesGlobalDirty.clear();
+      }
       throw error;
     }
     this.transactionDepth = 0;
@@ -109,11 +130,16 @@ export class StoreTransactionCoordinator {
     this.pendingQuickMessagesGlobalDirty.clear();
     if (stateDirty) notifyCommittedListener(this.stateDirtyListener);
     for (const sessionId of timelineSessionIds) {
-      notifyCommittedListener(this.timelineDirtyListener, {
-        sessionId,
-        revision: this.sessionTimelineRevision(sessionId),
-        ...(quickMessagesSessionIds.has(sessionId) ? { quickMessagesChanged: true } : {}),
-        ...(globalQuickMessageIds.has(sessionId) ? { quickMessagesGlobalChanged: true } : {})
+      notifyCommittedListener(() => {
+        // Revision lookup itself can fail after COMMIT. It is part of the
+        // notification effect, never part of the committed business outcome.
+        const change = {
+          sessionId,
+          revision: this.sessionTimelineRevision(sessionId),
+          ...(quickMessagesSessionIds.has(sessionId) ? { quickMessagesChanged: true } : {}),
+          ...(globalQuickMessageIds.has(sessionId) ? { quickMessagesGlobalChanged: true } : {})
+        };
+        this.timelineDirtyListener?.(change);
       });
     }
   }

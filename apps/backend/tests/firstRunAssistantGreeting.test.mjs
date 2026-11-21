@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { TimelineReadPool } from "../src/store/timelineReadPool.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { ensureFirstRunAssistantGreeting } from "../src/application/firstRunAssistantGreeting.mjs";
 
 test("introduction persists once and reaches the shared desktop/mobile timeline for every Provider", async () => {

@@ -6,7 +6,7 @@ import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { ClientDeviceAuthority, deviceError } from "../src/application/clientDeviceAuthority.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 
@@ -27,26 +27,26 @@ test("image chunks resume after restart, reject cross-device access and commit o
     const uploadId = "image_upload_test";
     const metadata = { schemaVersion: 1, uploadId, fileName: "test.png", byteLength: data.length, sha256: digest(data) };
     assert.equal(api.capabilities(identity, "session:reliable").imageUploads.chunkBytes, 512 * 1024);
-    assert.equal(api.imageUploads.begin(identity, "session:reliable", metadata).offset, 0);
+    assert.equal((await api.imageUploads.begin(identity, "session:reliable", metadata)).offset, 0);
     const first = data.subarray(0, 512 * 1024);
     const chunk = { schemaVersion: 1, offset: 0, dataBase64: first.toString("base64"), sha256: digest(first) };
-    api.imageUploads.append(identity, "session:reliable", uploadId, chunk);
-    assert.equal(api.imageUploads.append(identity, "session:reliable", uploadId, chunk).offset, first.length);
-    assert.throws(() => api.imageUploads.status({ deviceId: "other" }, "session:reliable", uploadId), { code: "IMAGE_UPLOAD_NOT_FOUND" });
-    assert.throws(() => api.imageUploads.status(identity, "other-session", uploadId), { code: "IMAGE_UPLOAD_NOT_FOUND" });
-    assert.throws(() => api.imageUploads.resolve(identity, "session:reliable", uploadId), { code: "IMAGE_UPLOAD_INCOMPLETE" });
+    await api.imageUploads.append(identity, "session:reliable", uploadId, chunk);
+    assert.equal((await api.imageUploads.append(identity, "session:reliable", uploadId, chunk)).offset, first.length);
+    await assert.rejects(() => api.imageUploads.status({ deviceId: "other" }, "session:reliable", uploadId), { code: "IMAGE_UPLOAD_NOT_FOUND" });
+    await assert.rejects(() => api.imageUploads.status(identity, "other-session", uploadId), { code: "IMAGE_UPLOAD_NOT_FOUND" });
+    await assert.rejects(() => api.imageUploads.resolve(identity, "session:reliable", uploadId), { code: "IMAGE_UPLOAD_INCOMPLETE" });
     await f.store.close(); await f.store.initialize();
     api = makeAPI(f.store, { images });
-    assert.equal(api.imageUploads.begin(identity, "session:reliable", metadata).offset, first.length);
+    assert.equal((await api.imageUploads.begin(identity, "session:reliable", metadata)).offset, first.length);
     const last = data.subarray(first.length);
-    api.imageUploads.append(identity, "session:reliable", uploadId, { schemaVersion: 1,
+    await api.imageUploads.append(identity, "session:reliable", uploadId, { schemaVersion: 1,
       offset: first.length, dataBase64: last.toString("base64"), sha256: digest(last) });
     const body = { ...input(), text: "", imageUploadIds: [uploadId] };
     const receipt = await api.reliableMessage(identity, "session:reliable", body);
     assert.equal(receipt.status, "accepted");
     assert.equal(imports.length, 1);
     assert.deepEqual(Buffer.from(imports[0].dataBase64, "base64"), data);
-    assert.throws(() => api.imageUploads.status(identity, "session:reliable", uploadId), { code: "IMAGE_UPLOAD_NOT_FOUND" });
+    await assert.rejects(() => api.imageUploads.status(identity, "session:reliable", uploadId), { code: "IMAGE_UPLOAD_NOT_FOUND" });
     assert.deepEqual(await api.reliableMessage(identity, "session:reliable", body), receipt);
     await assert.rejects(api.reliableMessage(identity, "session:reliable", { ...body, text: "changed" }), { code: "IDEMPOTENCY_CONFLICT" });
     assert.equal(f.store.listQueuedAgentTasksForSession("session:reliable").length, 1);
@@ -58,17 +58,17 @@ test("image upload rejects corrupt chunks, oversized inputs and altered immutabl
   try {
     const uploads = f.api.imageUploads, data = Buffer.from("image");
     const metadata = { schemaVersion: 1, uploadId: "image_test_2", fileName: "x.png", byteLength: data.length, sha256: digest(data) };
-    uploads.begin(identity, "session:reliable", metadata);
-    assert.throws(() => uploads.begin(identity, "session:reliable", { ...metadata, sha256: "0".repeat(64) }), { code: "IDEMPOTENCY_CONFLICT" });
-    assert.throws(() => uploads.begin(identity, "session:reliable", { ...metadata, uploadId: "image_test_3", byteLength: 20 * 1024 * 1024 + 1 }), { code: "INVALID_IMAGE_UPLOAD" });
+    await uploads.begin(identity, "session:reliable", metadata);
+    await assert.rejects(() => uploads.begin(identity, "session:reliable", { ...metadata, sha256: "0".repeat(64) }), { code: "IDEMPOTENCY_CONFLICT" });
+    await assert.rejects(() => uploads.begin(identity, "session:reliable", { ...metadata, uploadId: "image_test_3", byteLength: 20 * 1024 * 1024 + 1 }), { code: "INVALID_IMAGE_UPLOAD" });
     const chunk = { schemaVersion: 1, offset: 0, dataBase64: data.toString("base64"), sha256: "0".repeat(64) };
-    assert.throws(() => uploads.append(identity, "session:reliable", metadata.uploadId, chunk), { code: "INVALID_IMAGE_CHUNK" });
-    uploads.append(identity, "session:reliable", metadata.uploadId, { ...chunk, sha256: digest(data) });
-    assert.throws(() => uploads.append(identity, "session:reliable", metadata.uploadId,
+    await assert.rejects(() => uploads.append(identity, "session:reliable", metadata.uploadId, chunk), { code: "INVALID_IMAGE_CHUNK" });
+    await uploads.append(identity, "session:reliable", metadata.uploadId, { ...chunk, sha256: digest(data) });
+    await assert.rejects(() => uploads.append(identity, "session:reliable", metadata.uploadId,
       { ...chunk, dataBase64: Buffer.from("other").toString("base64"), sha256: digest(Buffer.from("other")) }), { code: "IDEMPOTENCY_CONFLICT" });
     f.store.db.run("UPDATE client_image_uploads SET expires_at=0");
-    assert.throws(() => uploads.resolve(identity, "session:reliable", metadata.uploadId), { code: "IMAGE_UPLOAD_EXPIRED" });
-    uploads.cleanup();
+    await assert.rejects(() => uploads.resolve(identity, "session:reliable", metadata.uploadId), { code: "IMAGE_UPLOAD_EXPIRED" });
+    await uploads.cleanup();
     assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM client_image_chunks").n, 0);
   } finally { await f.close(); }
 });
@@ -126,7 +126,7 @@ test("durable receipt, user message and queued work commit once; lost ACK and pr
     assert.equal(first.status, "accepted");
     assert.equal(first.messageId, `client:${createHash("sha256").update(`${identity.deviceId}:${body.requestId}`).digest("hex")}`);
     assert.equal(f.store.getSessionItem("session:reliable", first.messageId).id, first.messageId);
-    assert.equal(f.api.receipt(identity, body.requestId).status, "accepted");
+    assert.equal((await f.api.receipt(identity, body.requestId)).status, "accepted");
     assert.deepEqual(await f.api.reliableMessage(identity, "session:reliable", body), first);
     const restarted = makeAPI(f.store);
     assert.deepEqual(await restarted.reliableMessage(identity, "session:reliable", body), first);
@@ -153,7 +153,7 @@ test("receipt identities isolate devices and Sessions; identical text is not ded
     assert.notEqual(first.messageId, third.messageId);
     assert.equal(f.store.listQueuedAgentTasksForSession("session:reliable").length, 3);
     await assert.rejects(f.api.reliableMessage(identity, "session:other", body), { code: "IDEMPOTENCY_CONFLICT" });
-    assert.throws(() => f.api.receipt({ deviceId: "device:stranger" }, body.requestId), { code: "COMMAND_NOT_FOUND" });
+    await assert.rejects(() => f.api.receipt({ deviceId: "device:stranger" }, body.requestId), { code: "COMMAND_NOT_FOUND" });
   } finally { await f.close(); }
 });
 
@@ -177,7 +177,7 @@ test("relay-to-LAN retry after a lost receipt retains one durable message and on
     const retried = await f.api.reliableMessage(lanIdentity, "session:reliable", body);
     assert.equal(accepted.messageId, retried.messageId);
     assert.equal(retried.messageId, `client:${createHash("sha256").update(`${grant.deviceId}:${body.requestId}`).digest("hex")}`);
-    assert.deepEqual(f.api.receipt(lanIdentity, body.requestId), accepted);
+    assert.deepEqual(await f.api.receipt(lanIdentity, body.requestId), accepted);
     assert.equal(f.store.listQueuedAgentTasksForSession("session:reliable").length, 1);
     assert.equal(f.store.listSessionEvents("session:reliable").filter(event => event.type === "SessionUserMessageCreated").length, 1);
   } finally { await f.close(); }
@@ -241,7 +241,7 @@ test("image import singleflight, conflict checks and revocation occur before dur
     const revoked = { ...input(), requestId: "revoked_request_1" };
     await assert.rejects(f.api.reliableMessage(identity, "session:reliable", revoked,
       () => { throw Object.assign(new Error("revoked"), { code: "DEVICE_REVOKED" }); }), { code: "DEVICE_REVOKED" });
-    assert.throws(() => f.api.receipt(identity, revoked.requestId), { code: "COMMAND_NOT_FOUND" });
+    await assert.rejects(() => f.api.receipt(identity, revoked.requestId), { code: "COMMAND_NOT_FOUND" });
   } finally { await f.close(); }
 });
 

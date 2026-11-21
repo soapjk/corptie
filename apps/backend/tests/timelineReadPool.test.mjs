@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { TimelineReadPool } from "../src/store/timelineReadPool.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 test("persisted approval options and submission status reach the mobile window", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-approval-read-pool-"));

@@ -30,11 +30,26 @@ struct ClientDetailActionTests {
             let operations: [Item]
         }
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
-        #expect(fixture.operations.count == 9)
+        let expectedOperations: Set<String> = [
+            "artifact.content", "detail.collection.page", "detail.refresh", "editor.open",
+            "memory.delete", "memory.update", "reference.add", "reference.remove", "resource.open",
+            "schedule.cancel", "task.coordination.update", "task.request.control", "task.shadow.recover",
+            "verification.control"
+        ]
+        #expect(fixture.operations.count == expectedOperations.count)
+        #expect(Set(fixture.operations.map { $0.action.operation }) == expectedOperations)
         for item in fixture.operations {
             try ClientDetailActionRequest(requestId: "fixture-request-001", documentId: "doc", cardId: "card", actionId: item.action.id,
                 expectedResourceRevision: item.action.expectedResourceRevision, fields: item.fields).validate()
-            if item.action.kind == "navigation" { _ = try ClientDetailActionRouting.target(for: item.action) }
+            if item.action.kind == "navigation" {
+                _ = try ClientDetailActionRouting.target(for: item.action)
+            } else if item.action.operation == "artifact.content" {
+                // The shared server contract includes this read, but the native
+                // action coordinator does not currently dispatch it.
+                #expect(!ClientDetailActionCoordinator.supports(item.action))
+            } else {
+                #expect(ClientDetailActionCoordinator.supports(item.action))
+            }
         }
     }
     static let scope = ClientDetailActionScope(serverID: "server", principalID: "user", sessionID: "logical:ours",

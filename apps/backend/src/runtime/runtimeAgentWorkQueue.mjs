@@ -20,6 +20,7 @@ export function createRuntimeAgentWorkQueue({
   const drainingAgentWorkSessionIds = new Set();
   const runtimeQueuedTasksBySession = new Map();
   const preDeliveryRetryCounts = new Map();
+  const uncertainDispatches = new Map();
   const mailboxTimers = new Map();
   const MAX_PRE_DELIVERY_RETRIES = 3;
 
@@ -120,6 +121,7 @@ export function createRuntimeAgentWorkQueue({
     if (!queued?.size) return null;
     for (const item of store.listQueuedAgentTasksForSession(sessionId, Math.max(queued.size, 1))) {
       if (!queued.has(item.taskId)) continue;
+      if (item.executionEvidence?.restartRecovery?.state === "outcome_unknown") return null;
       const decision=mailboxDecision(item);
       if(decision.allowed) return item;
       recordBlocked(item,decision);
@@ -152,6 +154,15 @@ export function createRuntimeAgentWorkQueue({
   }
 
   async function drainAgentWorkSession(sessionId) {
+    const uncertainTaskId = uncertainDispatches.get(sessionId);
+    if (uncertainTaskId) {
+      const current = store.getAgentTask(uncertainTaskId);
+      // A missing acknowledgment is not evidence that a Provider did not run.
+      // Only durable terminal facts release this Session for another dispatch.
+      if (!current || !["completed", "failed", "cancelled"].includes(current.status)
+          && !store.terminalTurnForAgentWork(current)) return;
+      uncertainDispatches.delete(sessionId);
+    }
     // Do not claim a queued message or spend its dispatch retry budget while
     // project-level Git is mutating this Session's Worktree.
     if (holdForWorkspace(sessionId)) return;
@@ -160,7 +171,10 @@ export function createRuntimeAgentWorkQueue({
 
     const runningWork = store.getRunningAgentTaskForSession(sessionId);
     if (runningWork) {
-      const liveState = await inspectRunState(sessionId);
+      const heldAfterRestart = runningWork.executionEvidence?.restartRecovery?.state === "outcome_unknown";
+      const provenTerminal = heldAfterRestart ? store.terminalTurnForAgentWork(runningWork) : null;
+      if (heldAfterRestart && !provenTerminal) return;
+      const liveState = provenTerminal ? "idle" : await inspectRunState(sessionId);
       // The terminal handler can run while the Provider probe is pending.
       const current = store.getAgentTask(runningWork.taskId);
       if (current?.status !== "running" || current.sessionId !== sessionId || current.targetTurnId !== runningWork.targetTurnId) return;
@@ -423,6 +437,13 @@ export function createRuntimeAgentWorkQueue({
       preDeliveryRetryCounts.delete(claimed.taskId);
     } catch (error) {
       logError("agent-work.dispatch", error, { sessionId, taskId: claimed.taskId, stage: "dispatch" });
+      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN" || error.outcome === "unknown") {
+        uncertainDispatches.set(sessionId, claimed.taskId);
+        preDeliveryRetryCounts.delete(claimed.taskId);
+        // Do not overwrite a still-running commit with failed/queued, and do
+        // not let idle-provider recovery turn this uncertainty into a replay.
+        throw error;
+      }
       if (error.code === "PROVIDER_DISABLED" && error.dispatchState === "not_dispatched") {
         const paused = store.updateAgentTask(claimed.taskId, { status: "queued", startedAt: null });
         registerRuntimeQueuedWork(paused.sessionId, paused.taskId);

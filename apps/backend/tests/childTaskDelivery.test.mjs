@@ -49,6 +49,21 @@ async function settled(f,id) {
   return f.service.repository.getOperation(id);
 }
 
+for (const policyVersion of [1, 2]) {
+  test(`artifact inspection rejects a task changed after the Worker snapshot (policy ${policyVersion})`, async t => {
+    const f = await fixture(t);
+    const pool = f.store.getChildArtifactReadPool();
+    const read = pool.readChildArtifacts.bind(pool);
+    pool.readChildArtifacts = async input => {
+      const result = await read(input);
+      f.store.db.run("UPDATE tasks SET resource_version=resource_version+1 WHERE id=?", [f.child.id]);
+      return result;
+    };
+    await assert.rejects(f.service.captureVersion(f.child.id, policyVersion), { code: "CHILD_DELIVERY_CHANGED" });
+    assert.equal(f.service.listParentDeliveries(f.parent.id).items.length, 0);
+  });
+}
+
 async function workingFile(f, title, content = title, extra = {}) {
   return f.artifacts.create({actorId:f.agent.agentId, sessionId:"session:child"},
     {title,content,idempotencyKey:`working:${title}`, ...extra});
@@ -75,7 +90,7 @@ test("read-only preview selects the fixed version from the result and leaves int
   });
   message("old", `[scratch](${draft.artifactId})`, "2026-01-01T01:00:00Z");
   message("result", `[report](${report.artifactId}?version=1&hash=${first.contentHash})`, "2026-01-01T02:00:00Z");
-  const preview = f.service.previewArtifacts(f.store.getTask(f.child.id));
+  const preview = await f.service.previewArtifacts(f.store.getTask(f.child.id));
   assert.deepEqual(preview.deliverables, [{ artifactId: report.artifactId, title: "Report", version: 1, contentHash: first.contentHash }]);
   assert.equal(f.store.getArtifact(draft.artifactId).boundTaskId, f.child.id);
   assert.equal(f.service.listParentDeliveries(f.parent.id).items.length, 0);
@@ -505,7 +520,7 @@ test("thirty child files deliver one fixed report, protect a screenshot and phys
   reply(f, fileLink(f, files[1]), "original-link", parentSession);
   reply(f, fileLink(f, files[2]), "interim");
   reply(f, fileLink(f, files[0]));
-  assert.deepEqual(f.service.previewArtifacts(f.store.getTask(f.child.id)).counts, {deliver:1,retain:1,purge:28,legacy:0});
+  assert.deepEqual((await f.service.previewArtifacts(f.store.getTask(f.child.id))).counts, {deliver:1,retain:1,purge:28,legacy:0});
   const historyReads = [], readVersions = f.store.listArtifactVersionsByArtifactIds.bind(f.store);
   f.store.listArtifactVersionsByArtifactIds = ids => { historyReads.push(...ids); return readVersions(ids); };
   await f.service.captureVersion(f.child.id, 1);
@@ -688,4 +703,23 @@ test("grandparent message survives two levels of reclamation without inheriting 
   const version=f.store.getArtifactVersion(saved.artifactId,1);
   assert.equal(await readFile(join(f.artifacts.contentRoot,version.storageKey),"utf8"),"Saved");
   assert.deepEqual(f.service.read(final.operationId).artifacts,[]);
+});
+
+
+test("accepted child messages use the compound key and cannot scan the message payload table", async t => {
+  const f = await fixture(t);
+  const { reviewedChildMessageSql } = await import('../src/application/childArtifactSelection.mjs');
+  const plan = f.store.selectAll('EXPLAIN QUERY PLAN ' + reviewedChildMessageSql,
+    [JSON.stringify(['result']), 'session:child']).map(row => row.detail).join('\n');
+  assert.match(plan, /SEARCH i .*session_id=\? AND id=\?/);
+  assert.doesNotMatch(plan, /SCAN i(?:\s|$)/);
+});
+
+test("child artifact inspection rejects direct main-thread database access", async () => {
+  const { childResultArtifactPins, ownedChildArtifacts, selectChildArtifacts } =
+    await import('../src/application/childArtifactSelection.mjs');
+  const store = new Proxy({}, { get() { assert.fail('must reject before touching a Store'); } });
+  for (const query of [childResultArtifactPins, ownedChildArtifacts, selectChildArtifacts]) {
+    assert.throws(() => query(store, {}), { code: 'DATABASE_THREAD_BOUNDARY' });
+  }
 });

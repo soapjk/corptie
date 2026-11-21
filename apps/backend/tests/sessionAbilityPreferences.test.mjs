@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { SessionAbilityPreferences } from "../src/application/sessionAbilityPreferences.mjs";
+import { AsyncSessionAbilityPreferences } from "../src/application/asyncSessionAbilityPreferences.mjs";
 import { handleSessionAbilityHttp } from "../src/application/sessionAbilityHttpApi.mjs";
 import { SkillMcpGateway } from "../src/application/skillMcpGateway.mjs";
 import { callSkillDynamicTool } from "../src/application/skillDynamicTools.mjs";
@@ -72,6 +73,18 @@ test("transaction failure rolls back preferences and receipts", () => fixture(as
   assert.equal(store.selectOne("SELECT count(*) n FROM session_ability_preference_receipts").n, 0);
 }));
 
+test("ability update resolves the Session inside its transaction before choosing receipt ownership", () => fixture(async (service, store) => {
+  let owner = "before";
+  store.getLogicalSession = () => ({ logicalSessionId: `logical:${owner}`, legacySessionId: owner });
+  const transaction = store.runInTransaction.bind(store);
+  store.runInTransaction = body => { owner = "after"; return transaction(body); };
+  const receipt = service.update("logical:alias", toggle);
+  assert.equal(receipt.preferences.logicalSessionId, "logical:after");
+  assert.equal(receipt.preferences.resourceVersion, 1);
+  assert.equal(store.selectOne("SELECT logical_session_id FROM session_ability_preference_receipts").logical_session_id, "logical:after");
+  assert.equal(store.selectOne("SELECT logical_session_id FROM session_ability_activations").logical_session_id, "logical:after");
+}));
+
 test("native ability writes reject browser and preview requests", async () => {
   for (const [headers, writesAllowed, expected] of [[{ origin: "http://evil" }, true, 403], [{}, false, 403]]) {
     let status;
@@ -80,6 +93,37 @@ test("native ability writes reject browser and preview requests", async () => {
       sendJson: (_, value) => { status = value; }, service: { update: () => { throw Error("must not run"); } } });
     assert.equal(status, expected);
   }
+});
+
+test("native ability HTTP awaits worker reads and emits a change only after a committed receipt", async () => {
+  const calls = [];
+  const preferences = { logicalSessionId: "logical:one", resourceVersion: 1 };
+  const receipt = { preferences, idempotentReplay: false };
+  const service = new AsyncSessionAbilityPreferences({ store: {
+    query: async (method, args) => { calls.push([method, args]); return preferences; },
+    command: async (method, args) => { calls.push([method, args]); return receipt; }
+  } });
+  const invoke = async method => {
+    let sent;
+    await handleSessionAbilityHttp({ request: { method, headers: {} }, response: {}, service,
+      url: new URL("http://local/sessions/session%3Aone/abilities"), writesAllowed: true,
+      readJson: async () => toggle, sendJson: (_res, status, body) => { sent = { status, body }; },
+      onChanged: (id, value) => calls.push(["changed", id, value]) });
+    return sent;
+  };
+  assert.deepEqual(await invoke("GET"), { status: 200, body: { preferences } });
+  assert.deepEqual(await invoke("PATCH"), { status: 200, body: receipt });
+  assert.deepEqual(calls, [
+    ["getSessionAbilities", ["session:one"]],
+    ["updateSessionAbilities", ["session:one", toggle]],
+    ["changed", "logical:one", receipt]
+  ]);
+  const uncertain = Object.assign(new Error("write response unavailable"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", statusCode: 503 });
+  service.getStore = () => ({ command: async () => { throw uncertain; } });
+  assert.equal((await invoke("PATCH")).status, 503);
+  assert.equal(calls.length, 3, "an unknown write must not publish a guessed receipt");
+  service.getStore = () => null;
+  assert.equal((await invoke("GET")).status, 503);
 });
 
 test("MCP cache is Session scoped and final guard blocks a disable during connection", async () => {

@@ -1,3 +1,4 @@
+import { dataRootDatabaseOperation } from "./dataRootDatabasePort.mjs";
 import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { readFile, readdir, stat } from "node:fs/promises";
@@ -54,7 +55,7 @@ export class DataRootMigrationCoordinator {
   }
 
   status() { return this.operation ? structuredClone(this.operation) : null; }
-  isMaintaining() { return Boolean(this.operation && !terminal(this.operation.phase)); }
+  isMaintaining() { return Boolean(this.operation && (this.operation.restartRequired || !terminal(this.operation.phase))); }
 
   async migrate(targetDataRoot) {
     if (this.isMaintaining()) throw operationError("DATA_ROOT_MIGRATION_IN_PROGRESS", "A Data Root migration is already in progress.");
@@ -99,25 +100,26 @@ export class DataRootMigrationCoordinator {
       const preflight = await preflightDataRootMigration({
         sourceLayout,
         targetLayout,
-        sourceDatabase: this.store.db.database
+        sourceDatabasePath: this.store.dbPath
       });
       this.operation.preflight = preflight;
 
       await this.transition("quiescing");
+      // Even a partially completed pause needs rollback on the old root.
+      quiesced = true;
       await this.quiesce();
       await this.store.closeClaimWriter?.();
       await this.store.closeArtifactIndex?.();
-      quiesced = true;
       await waitForStableDataRoot(sourceLayout);
-      this.store.db.setWriteBlocked(true);
+      this.store.setWritesBlocked(true);
       await new Promise((settle) => setImmediate(settle));
 
       await this.transition("checkpointing");
-      this.store.db.database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      await dataRootDatabaseOperation("checkpoint", { sourcePath: this.store.dbPath });
       const receipt = await this.migrateRoot({
         sourceLayout,
         targetLayout,
-        sourceDatabase: this.store.db.database,
+        sourceDatabasePath: this.store.dbPath,
         onPhase: (phase) => this.transition(phase)
       });
 
@@ -135,18 +137,35 @@ export class DataRootMigrationCoordinator {
     } catch (cause) {
       console.error(`[data-root-migration] operation=${operationId} phase=${this.operation?.phase ?? "unknown"} code=${cause?.code ?? "unknown"} error=${cause?.message ?? cause}`);
       const error = stableMigrationError(cause);
-      await this.transition("failed", {
+      try { await this.transition("failed", {
         restartRequired: false,
         failedAt: this.clock(),
         error: { code: error.code, message: error.message, details: error.details ?? null }
-      });
-      this.store.db.setWriteBlocked(false);
-      this.store.migrationInProgress = false;
-      if (quiesced) {
-        await this.resume().catch((resumeError) => {
-          console.error(`[data-root-migration] failed to resume old-root services error=${resumeError?.message ?? resumeError}`);
-        });
+      }); } catch (recordError) {
+        console.error(`[data-root-migration] failed to persist failure receipt code=${recordError?.code ?? "unknown"}`);
       }
+      this.store.setWritesBlocked(false);
+      if (quiesced) {
+        try {
+          await this.resume();
+        } catch (resumeError) {
+          console.error(`[data-root-migration] failed to resume old-root services error=${resumeError?.message ?? resumeError}`);
+          this.store.setWritesBlocked(true);
+          const recoveryError = operationError("DATA_ROOT_RESUME_FAILED", "The original Data Root remains active, but its services could not resume. Restart is required.");
+          recoveryError.cause = resumeError;
+          try {
+            await this.transition("failed", {
+              restartRequired: true,
+              error: { code: recoveryError.code, message: recoveryError.message },
+              migrationError: { code: error.code, message: error.message }
+            });
+          } catch (recordError) {
+            console.error(`[data-root-migration] failed to persist resume failure code=${recordError?.code ?? "unknown"}`);
+          }
+          throw recoveryError;
+        }
+      }
+      this.store.migrationInProgress = false;
       throw error;
     }
   }

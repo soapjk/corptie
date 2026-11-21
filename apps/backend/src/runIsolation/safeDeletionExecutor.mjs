@@ -18,7 +18,7 @@ export class SafeDeletionExecutor {
     try{marker=JSON.parse(await readFile(join(targetPath,".run-owner.json"),"utf8")); if(marker.layoutVersion!==3||marker.runId!==run.runId||marker.repositoryId!==run.repositoryId||marker.worktreeId!==run.worktreeId||marker.ownerNonce!==ownerNonce||marker.dataRootBindingId!==this.binding.bindingId||marker.deviceId!==this.binding.deviceId||marker.rootInode!==this.binding.rootInode)throw new Error("marker");}catch(error){fail("runMarker","failed",{code:error.code??"marker"});}
     const derived=deriveRunPaths(this.binding,{repositoryId:run.repositoryId,worktreeId:run.worktreeId,runId:run.runId,mode:run.mode});
     if(derived.runRoot===paths.runRoot)pass("identity",{runRootHash:evidenceHash(paths.runRoot)});else fail("identity","failed",{derived:derived.runRoot,actual:paths.runRoot});
-    const cleanup=this.store.getCleanup(cleanupOperationId);const cleanupLeases=this.store.activeLeases(run.runId,"cleanup");
+    const cleanup=(await this.store.getCleanup(cleanupOperationId));const cleanupLeases=(await this.store.activeLeases(run.runId,"cleanup"));
     if(cleanup&&cleanupLeases.length===1&&cleanupLeases[0].ownerNonce===ownerNonce&&cleanupLeases[0].resourceKey===cleanupOperationId)pass("leaseOwner",{ownerNonce,cleanupOperationId,leaseId:cleanupLeases[0].leaseId});else fail("leaseOwner","failed",{ownerNonce,cleanupOperationId,active:cleanupLeases.length});
     if(run.fencingToken===fence&&cleanup?.fence===fence&&cleanupLeases[0]?.fencingToken===fence)pass("fence",{fence,cleanupResourceVersion:cleanup.resourceVersion});else fail("fence","failed",{expected:run.fencingToken,actual:fence,cleanupFence:cleanup?.fence??null});
     let nativeTreeIdentity=null;
@@ -38,10 +38,10 @@ export class SafeDeletionExecutor {
       fail("noHardlinkEscape",code==="RUN_HARDLINK_FORBIDDEN"?"failed":"indeterminate",{code});
       fail("noMountCrossing",code==="RUN_MOUNT_CROSSING"?"failed":"indeterminate",{code});
     }
-    const processes=this.store.processes(run.runId).filter(x=>x.state!=="exited"); let processReconciliation="matchedExited";
+    const processes=(await this.store.processes(run.runId)).filter(x=>x.state!=="exited"); let processReconciliation="matchedExited";
     for(const process of processes){const result=await this.processSupervisor.reconcile(process);if(result.status!=="esrch"&&result.status!=="matchedExited"){processReconciliation=result.status;break;}}
     if(["matchedExited","esrch"].includes(processReconciliation))pass("noActiveProcess",{processReconciliation});else fail("noActiveProcess","indeterminate",{processReconciliation});
-    for(const [name,kind] of [["noActivePort","port"],["noActiveDataLease","data"],["noActiveCredentialLease","credential"]]){const active=this.store.activeLeases(run.runId,kind);if(active.length===0)pass(name,{active:0});else fail(name,"failed",{active:active.length});}
+    for(const [name,kind] of [["noActivePort","port"],["noActiveDataLease","data"],["noActiveCredentialLease","credential"]]){const active=(await this.store.activeLeases(run.runId,kind));if(active.length===0)pass(name,{active:0});else fail(name,"failed",{active:active.length});}
     const open=processes.some(x=>x.serverHandleId&&this.portBroker.isOpen(x.serverHandleId));if(!open)pass("serverHandleClosed",{open:false});else fail("serverHandleClosed","failed",{open:true});
     const forbidden=[this.binding.canonicalPath,join(this.binding.canonicalPath,"control"),join(this.binding.canonicalPath,"shared"),join(this.binding.canonicalPath,"trash")];
     const rel=relative(this.binding.canonicalPath,targetPath);const allowedTrash=reconcileFromTrash&&trashRelative===rel;if(isSameOrDescendant(targetPath,this.binding.canonicalPath)&&rel&& !rel.startsWith(`..${sep}`)&&!forbidden.includes(resolve(targetPath))&&(derived.runRoot===paths.runRoot||allowedTrash))pass("targetBoundary",{relativeHash:evidenceHash(rel),reconcileFromTrash});else fail("targetBoundary","failed",{relativeHash:evidenceHash(rel)});

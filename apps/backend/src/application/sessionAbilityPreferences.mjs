@@ -99,11 +99,14 @@ export class SessionAbilityPreferences {
           || typeof input.id !== "string" || typeof input.disabled !== "boolean"))) {
       throw failure("INVALID_INPUT", "Expected a versioned ability toggle or reset request.", 400);
     }
-    const { logical } = this.resolve(reference);
-    const sessionId = logical.logicalSessionId;
     const normalized = JSON.stringify([input.expectedResourceVersion, input.reset === true,
       input.kind ?? null, input.id ?? null, input.disabled ?? null]);
     return this.store.runInTransaction(() => {
+      // Resolve mutable Session ownership inside the same transaction as the
+      // version check and receipt. No pre-transaction Session snapshot authorizes
+      // a command queued behind another write.
+      const { logical } = this.resolve(reference);
+      const sessionId = logical.logicalSessionId;
       const replay = this.store.selectOne(
         "SELECT input_json, receipt_json FROM session_ability_preference_receipts WHERE logical_session_id = ? AND request_id = ?",
         [sessionId, input.requestId]);

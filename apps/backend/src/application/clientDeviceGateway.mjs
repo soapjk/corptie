@@ -379,17 +379,17 @@ export class ClientDeviceGateway {
         if (!this.sessionAPI.capabilities(identity, sessionId).imageUploads) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
         if (request.method === "POST" && !imageUpload[2]) {
           const input = await body(request, 4096);
-          return reply(response, 200, this.sessionAPI.imageUploads.begin(this.authenticateRequest(request), resolved.sessionId, input));
+          return reply(response, 200, await this.sessionAPI.imageUploads.begin(this.authenticateRequest(request), resolved.sessionId, input));
         }
         if (request.method === "PUT" && imageUpload[2]) {
           const input = await body(request, 720 * 1024);
-          return reply(response, 200, this.sessionAPI.imageUploads.append(this.authenticateRequest(request), resolved.sessionId, imageUpload[2], input));
+          return reply(response, 200, await this.sessionAPI.imageUploads.append(this.authenticateRequest(request), resolved.sessionId, imageUpload[2], input));
         }
         if (request.method === "DELETE" && imageUpload[2]) {
-          this.sessionAPI.imageUploads.remove(identity, resolved.sessionId, imageUpload[2]);
+          await this.sessionAPI.imageUploads.remove(identity, resolved.sessionId, imageUpload[2]);
           return reply(response, 200, { schemaVersion: 1 });
         }
-        if (request.method === "GET" && imageUpload[2]) return reply(response, 200, this.sessionAPI.imageUploads.status(identity, resolved.sessionId, imageUpload[2]));
+        if (request.method === "GET" && imageUpload[2]) return reply(response, 200, await this.sessionAPI.imageUploads.status(identity, resolved.sessionId, imageUpload[2]));
         throw deviceError("ROUTE_NOT_AVAILABLE", 404);
       }
       const inspector = /^\/client\/v1\/sessions\/([^/]+)\/inspector(?:\/(events|read|commands))?$/.exec(path);
@@ -709,7 +709,7 @@ export class ClientDeviceGateway {
         }
       }
       if (commandReceipt && request.method === "GET" && this.sessionAPI) {
-        return reply(response, 200, this.sessionAPI.receipt(identity, commandReceipt[1]));
+        return reply(response, 200, await this.sessionAPI.receipt(identity, commandReceipt[1]));
       }
       if (request.method === "GET" && inventory && this.readAPI) {
         return reply(response, 200, this.readAPI.list(inventory[1], url.searchParams));

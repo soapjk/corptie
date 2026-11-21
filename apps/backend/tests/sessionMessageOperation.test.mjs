@@ -1,4 +1,5 @@
 import test from "node:test";
+import { messageDomainTestAdapter } from "./helpers/messageDomainTestAdapter.mjs";
 import assert from "node:assert/strict";
 import { createSessionMessageOperation } from "../src/application/sessionMessageOperation.mjs";
 import { CODEX_APP_SERVER_PROVIDER_ID } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
@@ -10,7 +11,7 @@ function fixture(overrides = {}) {
   const session = { id: "session", status: "complete" };
   const reference = { sessionId: "session", logicalSessionId: "logical",
     providerId: "provider", metadata: { session } };
-  const operation = createSessionMessageOperation({
+  const options = {
     store: {
       getLogicalSession: () => ({ activeBinding: { bindingId: "binding" } }),
       getLogicalSessionByLegacySessionId: () => ({ activeBinding: { bindingId: "binding", state: "active" } }),
@@ -34,8 +35,31 @@ function fixture(overrides = {}) {
     scheduleAgentWorkDrain: (...args) => calls.push(["drain", ...args]),
     now: () => "2026-09-27T00:00:00Z",
     ...overrides
+  };
+  const getReference = options.requireSessionReference;
+  const fake = options.store;
+  const readDelivery = fake.getMessageDelivery;
+  const updateDelivery = fake.updateMessageDelivery;
+  const completeDelivery = value => value ? {
+    sessionId: getReference().sessionId, bindingId: getReference().bindingId,
+    routingVersion: getReference().routingVersion, ...value
+  } : null;
+  options.store = messageDomainTestAdapter({
+    getSession: () => getReference().metadata.session,
+    getLogicalSessionByLegacySessionId: () => ({ activeBinding: { bindingId: getReference().bindingId ?? "binding", routingVersion: getReference().routingVersion, state: "active" } }),
+    listUnsettledSessionTurns: () => [], getSessionTurn: () => null,
+    getAgentSessionBinding: () => null, selectOne: () => null,
+    ...fake,
+    getMessageDelivery: id => completeDelivery(readDelivery?.(id)),
+    updateMessageDelivery: (id, patch) => {
+      const previous = completeDelivery(readDelivery?.(id));
+      const updated = updateDelivery?.(id, patch);
+      return updated && typeof updated === "object" ? completeDelivery(updated) : { ...previous, ...patch };
+    }
   });
+  const operation = createSessionMessageOperation(options);
   return { operation, calls };
+
 }
 
 test("local context failures settle unsent deliveries without invalidating healthy Provider bindings", async () => {
@@ -126,7 +150,7 @@ test("reliable admission is Provider-neutral and never waits for startup or inte
     });
     assert.equal((await operation.admitReliableMessage("session", { text: "确认" }, { type: "remote-client" })).accepted, true);
     assert.deepEqual(calls.map(([name]) => name), ["persist", "register", "outbox", "event", "drain"]);
-    assert.throws(() => operation.admitReliableMessage("session", { text: "/clear" }, { type: "remote-client" }), { code: "INVALID_MESSAGE" });
+    await assert.rejects(() => operation.admitReliableMessage("session", { text: "/clear" }, { type: "remote-client" }), { code: "INVALID_MESSAGE" });
   }
 });
 
@@ -396,10 +420,11 @@ test("reliable admission persists during recovery without probing or dispatching
   const { operation } = fixture({ store: {
     getLogicalSession: () => ({ transitionState: "sessionRecovery", activeBinding: { bindingId: "b", state: "active" } }),
     getLogicalSessionByLegacySessionId: () => ({ transitionState: "sessionRecovery", activeBinding: { bindingId: "b", state: "active" } }),
+    selectOne: () => null,
     getRunningAgentTaskForSession: () => null,
     createUserMessageDelivery: input => { calls.push(input); return { task: { taskId: "task" }, outbox: {} }; }
   }, agentProviderRegistry: { supports: () => true } });
-  const result = await operation.admitReliableMessage("session", { text: "next" }, { type: "remote-client" });
+  const result = await operation.admitReliableMessage("session", { text: "next" }, { type: "remote-client", clientReceipt: { deviceId: "device", requestId: "request", payloadHash: "hash" } });
   assert.equal(result.accepted, true);
   assert.equal(calls.length, 1);
 });

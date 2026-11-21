@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { ClientSessionAPI } from "../src/application/clientSessionAPI.mjs";
+import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 import { executeClientCommand } from "../src/application/clientEntityCommands.mjs";
 import { clientCommandPrincipalKey } from "../src/application/clientCommandPrincipal.mjs";
 
@@ -24,7 +24,7 @@ test("existing receipt journal isolates local users and devices and survives res
     assert.equal(first.status, "completed");
     assert.equal(first.sessionId, "logical:a");
     assert.deepEqual(first.inspectorResult, { done: true });
-    assert.throws(() => api.receipt(device, input.requestId), { code: "COMMAND_NOT_FOUND" });
+    await assert.rejects(() => api.receipt(device, input.requestId), { code: "COMMAND_NOT_FOUND" });
     api = new ClientSessionAPI({ store });
     assert.deepEqual(await executeClientCommand(api, local, () => local, input), first);
     assert.equal(calls, 1);
@@ -56,7 +56,7 @@ test("concurrent revalidation merges a request and restarted dispatching is unkn
     const first = executeClientCommand(api, identity, async () => identity, input);
     const duplicate = await executeClientCommand(api, identity, async () => identity, input);
     assert.equal(duplicate.status, "dispatching");
-    assert.equal(new ClientSessionAPI({ store }).receipt(identity, input.requestId).status, "unknown");
+    assert.equal((await new ClientSessionAPI({ store }).receipt(identity, input.requestId)).status, "unknown");
     finish();
     assert.equal((await first).status, "completed");
     assert.equal(calls, 1);

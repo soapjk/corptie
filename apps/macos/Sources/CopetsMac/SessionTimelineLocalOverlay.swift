@@ -12,6 +12,7 @@ final class SessionTimelineLocalOverlay {
     func acknowledge(
         _ text: String,
         images: [ChatImageReference] = [],
+        localImages: [ComposerDraftImage] = [],
         messageID: String,
         deliveryID: String,
         to session: TaskSession,
@@ -31,6 +32,7 @@ final class SessionTimelineLocalOverlay {
             status: "queued",
             createdAt: now,
             images: images,
+            localDraftImages: localImages,
             sourceType: submitting ? "local_submission" : "local_acknowledgement"
         )
         pendingUserMessagesBySessionID[session.id]?.removeAll { $0.id == messageID }
@@ -234,6 +236,8 @@ final class SessionTimelineLocalOverlay {
         return pendingItems.filter { pendingItem in
             if let index = firstMatchingServerUserIndex(for: pendingItem, in: serverItems, excluding: matchedServerIndexes) {
                 matchedServerIndexes.insert(index)
+                let local = pendingItem.localDraftImages ?? []
+                Task { for image in local { try? await ComposerDraftImageStore.shared.remove(image) } }
                 return false
             }
             return true

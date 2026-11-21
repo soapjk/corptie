@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { messageDomainTestAdapter } from "./helpers/messageDomainTestAdapter.mjs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,9 +26,9 @@ for (const provider of ["codex", "claude", "provider:test"]) {
     try {
       s.cancelQueuedUserAgentTask(f.input.sessionId, f.input.messageId);
       s.updateMessageDelivery(f.input.deliveryId, { status: "cancelled" });
-      assert.equal(userMessageDeletionEligibility(s, f.input.sessionId, f.input.messageId).available, true);
+      assert.equal((await userMessageDeletionEligibility(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId)).available, true);
       const revision = s.sessionTimelineRevision(f.input.sessionId);
-      const result = deleteUnreceivedUserMessage(s, f.input.sessionId, f.input.messageId);
+      const result = await deleteUnreceivedUserMessage(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId);
       assert.equal(result.status, "deleted");
       assert.equal(s.getSessionItem(f.input.sessionId, f.input.messageId), null);
       assert.ok(s.sessionTimelineRevision(f.input.sessionId) > revision);
@@ -36,7 +37,7 @@ for (const provider of ["codex", "claude", "provider:test"]) {
       assert.equal(s.getAgentTask(f.input.messageId).text, "");
       assert.equal(s.getAgentTask(f.input.messageId).source.messageContent, undefined);
       assert.equal(JSON.stringify(s.listSessionEvents(f.input.sessionId)).includes("private message body"), false);
-      assert.deepEqual(deleteUnreceivedUserMessage(s, f.input.sessionId, f.input.messageId), result);
+      assert.deepEqual(await deleteUnreceivedUserMessage(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId), result);
       assert.throws(() => s.createUserMessageDelivery(f.input), { code: "MESSAGE_DELETED" });
       s.upsertTimelineItemProjection(f.input.sessionId, { id: f.input.messageId, type: "userMessage",
         turnId: "old", turnStatus: "cancelled", title: "User", text: "stale replay" });
@@ -50,12 +51,12 @@ for (const provider of ["codex", "claude", "provider:test"]) {
 test("queued, running, ambiguous and foreign-session messages are never deleted", async () => {
   const f = await fixture("provider:test"), s = f.store;
   try {
-    assert.throws(() => deleteUnreceivedUserMessage(s, "session:other", f.input.messageId));
-    assert.throws(() => deleteUnreceivedUserMessage(s, f.input.sessionId, f.input.messageId));
+    await assert.rejects(() => deleteUnreceivedUserMessage(messageDomainTestAdapter(s), "session:other", f.input.messageId));
+    await assert.rejects(() => deleteUnreceivedUserMessage(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId));
     s.claimAgentTask(f.input.messageId);
     s.updateAgentTask(f.input.messageId, { status: "failed" });
     s.updateMessageDelivery(f.input.deliveryId, { status: "failed", attemptCount: 1 });
-    assert.throws(() => deleteUnreceivedUserMessage(s, f.input.sessionId, f.input.messageId),
+    await assert.rejects(() => deleteUnreceivedUserMessage(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId),
       { code: "MESSAGE_MAY_HAVE_BEEN_RECEIVED" });
     assert.equal(s.getSessionItem(f.input.sessionId, f.input.messageId).text, f.input.text);
   } finally { await f.close(); }
@@ -68,7 +69,7 @@ test("deletion failure rolls back tombstone and scrubbed content", async () => {
     s.updateMessageDelivery(f.input.deliveryId, { status: "cancelled" });
     const original = s.removeItem;
     s.removeItem = () => { throw new Error("injected failure"); };
-    assert.throws(() => deleteUnreceivedUserMessage(s, f.input.sessionId, f.input.messageId), /injected failure/);
+    await assert.rejects(() => deleteUnreceivedUserMessage(messageDomainTestAdapter(s), f.input.sessionId, f.input.messageId), /injected failure/);
     s.removeItem = original;
     assert.equal(s.getAgentTask(f.input.messageId).text, f.input.text);
     assert.equal(s.selectOne("SELECT COUNT(*) AS n FROM deleted_user_messages").n, 0);

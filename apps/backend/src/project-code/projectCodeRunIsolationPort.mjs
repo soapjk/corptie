@@ -121,7 +121,7 @@ export class ProjectCodeRunIsolationPort {
     const session = authenticatedSession(input, input.snapshot);
     let cancellation = null;
     const cancel = async () => {
-      const current = this.coordinator.service.inspect(context.runId, session);
+      const current = await this.coordinator.service.inspect(context.runId, session);
       cancellation ??= this.coordinator.cancel({
         runId: current.runId,
         expectedResourceVersion: current.resourceVersion,
@@ -164,7 +164,7 @@ export class ProjectCodeRunIsolationPort {
       context.runId,
       input.prepared.toolsetValidationReceiptPointer
     );
-    const output = this.coordinator.service.takeCommandOutput(context.runId);
+    const output = await this.coordinator.service.takeCommandOutput(context.runId);
     const results = receipt.state === "completed" && receipt.outcome === "passed"
       ? parseSemanticOutput(output, input.snapshot.receipt.sourceFingerprint)
       : [];
@@ -174,8 +174,8 @@ export class ProjectCodeRunIsolationPort {
   async cleanup(input) {
     const context = input.prepared.runContext;
     const session = authenticatedSession(input, input.snapshot);
-    const receipt = this.coordinator.service.store?.latestCleanupReceipt?.(context.runId)
-      ?? this.coordinator.service.store?.latestCleanup?.(context.runId)?.receipt
+    const receipt = await this.coordinator.service.store?.latestCleanupReceipt?.(context.runId)
+      ?? (await this.coordinator.service.store?.latestCleanup?.(context.runId))?.receipt
       ?? await cleanupCurrentRun(this.coordinator, context.runId, input.policy, input.idempotencyKey, session);
     await validateCleanupReceipt(receipt, input.snapshot, input.sessionContext, context.runId);
     if (!['cleaned', 'retained'].includes(receipt.outcome)) {
@@ -190,7 +190,7 @@ export class ProjectCodeRunIsolationPort {
 }
 
 async function cleanupCurrentRun(coordinator, runId, policy, idempotencyKey, session) {
-  const current = coordinator.service.inspect(runId, session);
+  const current = await coordinator.service.inspect(runId, session);
   return coordinator.cleanup({
     runId: current.runId,
     policy: policy ?? "success_default",

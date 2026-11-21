@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { ProjectCodeSearchApplicationService } from "../project-code/projectCodeApplicationService.mjs";
-import { ProjectCodeIndexStore } from "../project-code/projectCodeIndexStore.mjs";
+import { ProjectCodeIndexStore, closeProjectCodeQueryConnections } from "../project-code/projectCodeIndexStore.mjs";
 import { ProjectCodeSearchService } from "../project-code/projectCodeSearchService.mjs";
 import { ProjectCodeSourceRevisionMonitor } from "../project-code/projectCodeSourceRevisionMonitor.mjs";
 import { ProjectCodeRunIsolationPort } from "../project-code/projectCodeRunIsolationPort.mjs";
@@ -71,6 +71,9 @@ export function createProjectCodeProductionComposition({
     projectToolsetInitializer = disabledProjectToolsetInitializer();
   }
   return {
+    async closeDatabaseWorkers() {
+      await Promise.all([closeProjectCodeQueryConnections(), projectToolsetProduction?.close()]);
+    },
     projectCodeStartupReceipts, projectCodeIndexStore,
     projectCodeFreshnessMonitor, projectCodeRunIsolationPort,
     projectCodeApplicationService, projectToolsetProduction,

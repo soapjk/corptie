@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { logSessionMessageLatency, logSessionMessageFailure, sessionMessageLatencyTraceFromHeaders } from "../utils/sessionMessageLatency.mjs";
 
 export function handleSessionInteractionHttpRequest({
-  request, response, url, store, sendUnifiedSessionMessage, userMessageCommandSource,
+  request, response, url, readSessionMessageReceipt, sendUnifiedSessionMessage, userMessageCommandSource,
   chatResourceService, requireSessionReference, interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, withdrawUserMessage,
   respondUnifiedSessionApproval, respondUnifiedSessionUserInput,
   readJson, sendJson, unifiedErrorStatus
@@ -11,15 +11,24 @@ export function handleSessionInteractionHttpRequest({
   const sessionMessagesMatch = url.pathname.match(/^\/sessions\/([^/]+)\/messages$/);
   const receiptMatch=url.pathname.match(/^\/sessions\/([^/]+)\/messages\/([^/]+)\/receipt$/);
   if(request.method === "GET" && receiptMatch) {
-    try {
-      const sessionId=decodeURIComponent(receiptMatch[1]);
-      requireSessionReference(sessionId);
-      const messageId=decodeURIComponent(receiptMatch[2]);
-      const delivery=store.getMessageDeliveryForMessage(messageId);
-      if(!delivery || delivery.sessionId!==sessionId) sendJson(response,404,{code:"MESSAGE_NOT_RECEIVED"});
-      else sendJson(response,200,{accepted:true,queued:delivery.status==="queued",sessionId,
-        messageId,deliveryId:delivery.deliveryId,status:delivery.status});
-    } catch(error) { sendJson(response,unifiedErrorStatus(error),{code:error.code ?? "MESSAGE_RECEIPT_UNAVAILABLE"}); }
+    Promise.resolve().then(async () => {
+      const sessionId = decodeURIComponent(receiptMatch[1]);
+      const messageId = decodeURIComponent(receiptMatch[2]);
+      const receipt = await readSessionMessageReceipt(sessionId, messageId);
+      if (receipt?.accepted !== true || receipt.sessionId !== sessionId || receipt.messageId !== messageId
+        || typeof receipt.deliveryId !== "string" || typeof receipt.status !== "string") {
+        throw Object.assign(new Error("Invalid message receipt response."), { code: "MESSAGE_RECEIPT_UNAVAILABLE" });
+      }
+      sendJson(response, 200, receipt);
+    }).catch(error => {
+      // Only a successful snapshot proving absence permits the reliable sender
+      // to POST again. Worker timeout/failure must never become that 404.
+      const code = error instanceof URIError ? "MESSAGE_RECEIPT_INPUT_INVALID"
+        : error?.code ?? "MESSAGE_RECEIPT_UNAVAILABLE";
+      const status = ["MESSAGE_NOT_RECEIVED", "SESSION_NOT_FOUND"].includes(code) ? 404
+        : code === "MESSAGE_RECEIPT_INPUT_INVALID" ? 400 : 503;
+      sendJson(response, status, { code });
+    });
     return true;
   }
   const resourceMatch = url.pathname.match(/^\/sessions\/([^/]+)\/resources$/);
@@ -192,6 +201,12 @@ function sendChatImageFailure(response, sendJson, error) {
     CHAT_IMAGE_FORMAT_UNSUPPORTED: [415, "The image format is not supported."],
     CHAT_IMAGE_PATH_INVALID: [400, "The image path is invalid."],
     CHAT_IMAGE_NOT_FILE: [400, "The source is not an image file."],
+    CHAT_IMAGE_IMPORT_ID_INVALID: [400, "The image import identifier is invalid."],
+    CHAT_IMAGE_DIGEST_INVALID: [400, "The image digest is invalid."],
+    CHAT_IMAGE_DIGEST_MISMATCH: [409, "The image changed before it could be imported."],
+    CHAT_IMAGE_SOURCE_CHANGED: [409, "The image changed while it was being imported."],
+    CHAT_IMAGE_IMPORT_CONFLICT: [409, "This image import identifier already belongs to different content."],
+    CHAT_IMAGE_IMPORT_RECEIPT_INVALID: [409, "The stored image does not match its import receipt."],
     CHAT_IMAGE_IMPORT_FAILED: [500, "The image could not be imported."],
     SESSION_NOT_FOUND: [404, "The session is not available."]
   };

@@ -127,7 +127,7 @@ export class SkillMcpGateway {
   }
 
   async execute(input = {}, options = {}) {
-    this.assertSessionRequest(input);
+    await this.assertSessionRequest(input);
     const entry = await this.#entry(input);
     if (options.expectedCatalogVersion && options.expectedCatalogVersion !== entry.catalogVersion) {
       const error = gatewayError("TOOL_CATALOG_STALE", "The assigned Skill MCP catalog changed; search again before calling the gateway.", 409);
@@ -138,7 +138,7 @@ export class SkillMcpGateway {
     const target = entry.tools.get(requiredText(input.tool, "tool"));
     if (!target) throw gatewayError("HOST_TOOL_UNSUPPORTED", `Unsupported assigned Skill MCP tool: ${input.tool}`, 404);
     // Recheck after asynchronous connection/catalog work, immediately before dispatch.
-    this.assertSessionEnabled(input, target);
+    await this.assertSessionEnabled(input, target);
     // #entry re-resolves the current assignment fingerprint before every call,
     // so removing a Skill revokes access even if a Provider retained an old list.
     const event = { serverId: target.serverId, agentId: input.actorId,
@@ -155,7 +155,7 @@ export class SkillMcpGateway {
       await this.#recoverDesktopCleanup();
       // Cleanup is asynchronous: the user may have disabled or replaced the
       // Session while it ran. Never dispatch using the pre-cleanup authority.
-      this.assertSessionEnabled(input, target);
+      await this.assertSessionEnabled(input, target);
       const current = this.executionContext(input);
       if (["logicalSessionId", "providerBindingId", "turnId"].some(key => current[key] !== context[key])) {
         throw gatewayError("MCP_INTERACTION_STALE", "The Session changed while desktop cleanup was pending.", 409);
@@ -166,6 +166,12 @@ export class SkillMcpGateway {
     }
     if (desktop && (!context.logicalSessionId || !context.turnId || !context.providerBindingId)) {
       throw gatewayError("MCP_TURN_REQUIRED", "Computer Use requires a current Session binding and active turn.", 409);
+    }
+    // Permission checks now cross the database Worker boundary. Another request
+    // may retire this host while that check is pending; never dispatch a stale
+    // client after the permission result arrives.
+    if (lease.retired || lease.closePromise || lease.requiresReconnect) {
+      throw gatewayError("TOOL_CATALOG_STALE", "The MCP host changed during authorization. Reload its tools before retrying.", 409);
     }
     if (this.clientCalls.has(target.client) || (desktop && this.desktopCall)) {
       throw gatewayError("MCP_SERVER_BUSY", "The MCP runtime is already executing a Session request. Retry after it finishes.", 409);
@@ -228,7 +234,8 @@ export class SkillMcpGateway {
   async elicit(client, request, extra = {}) {
     const call = this.clientCalls.get(client);
     if (!call || call.controller.signal.aborted || !this.onElicitation) return { action: "cancel" };
-    this.assertSessionEnabled(call.input, call.target);
+    await this.assertSessionEnabled(call.input, call.target);
+    call.controller.signal.throwIfAborted();
     // Re-resolve authoritative binding at the approval boundary.
     const current = this.executionContext(call.input);
     if (call.context.turnId !== current.turnId) return { action: "cancel" };
@@ -236,7 +243,8 @@ export class SkillMcpGateway {
       mcpServerKey: call.target.serverId ?? call.target.serverName }, request: request.params,
       signal: extra.signal ? AbortSignal.any([call.controller.signal, extra.signal]) : call.controller.signal });
     call.controller.signal.throwIfAborted();
-    this.assertSessionEnabled(call.input, call.target);
+    await this.assertSessionEnabled(call.input, call.target);
+    call.controller.signal.throwIfAborted();
     if (this.executionContext(call.input).turnId !== call.context.turnId) return { action: "cancel" };
     return result;
   }
@@ -293,6 +301,7 @@ export class SkillMcpGateway {
   async close() {
     const entries = [...this.entries.values()];
     this.entries.clear();
+    for (const entry of entries) this.leases.get(entry).retired = true;
     for (const call of this.activeCalls.values()) call.controller.abort();
     await Promise.all(entries.flatMap((entry) => entry.clients.map((client) =>
       (entry.computerUseClients.includes(client) ? this.#closeDesktop(client) : client.close()).catch(() => {}))));

@@ -1056,7 +1056,10 @@ test("installed Skills require explicit Session activation regardless of Role as
     value.store.getLogicalSession = id => ({ logicalSessionId: id, legacySessionId: id });
     value.store.getSession = id => ({ id, agentId: id === "logical:first" ? role.agentId : other.agentId });
     const preferences = new SessionAbilityPreferences({ store: value.store, registry: { list: () => [] } });
-    value.service.sessionAbilityPreferences = preferences;
+    value.service.sessionAbilityPreferences = {
+      preferences: async reference => preferences.preferences(reference),
+      assertEnabled: async (...args) => preferences.assertEnabled(...args)
+    };
     const search = reference => callSkillDynamicTool(value.service, {
       actorId: other.agentId, tool: "corptie_skill_search", arguments: { intent: "investrace" },
       metadata: { logicalSessionId: reference }
@@ -1083,6 +1086,25 @@ test("installed Skills require explicit Session activation regardless of Role as
   }
 });
 
+test("Skill content is withheld when the asynchronous final Session guard rejects", async () => {
+  const value = await fixture();
+  try {
+    const skill = await value.service.register({ sourceType: "local", source: value.source,
+      sourceSubpath: "skills/investrace" });
+    const role = value.store.createAgent({ name: "Reader" });
+    let checks = 0;
+    value.service.sessionAbilityPreferences = { assertEnabled: async () => {
+      if (++checks === 2) throw Object.assign(new Error("revoked during file read"), { code: "SESSION_CAPABILITY_DISABLED" });
+    } };
+    await assert.rejects(value.service.loadForAgent(role.agentId, skill.skillId, "logical:reader"),
+      { code: "SESSION_CAPABILITY_DISABLED" });
+    assert.equal(checks, 2);
+  } finally {
+    await value.store.close();
+    await rm(value.directory, { recursive: true, force: true });
+  }
+});
+
 test("unassigned compound Skill MCP configuration follows explicit Session activation", async () => {
   const value = await fixture();
   try {
@@ -1097,7 +1119,10 @@ test("unassigned compound Skill MCP configuration follows explicit Session activ
     value.store.getLogicalSession = id => ({ logicalSessionId: id, legacySessionId: id });
     value.store.getSession = id => ({ id, agentId: role.agentId });
     const preferences = new SessionAbilityPreferences({ store: value.store, registry: { list: () => [] } });
-    value.service.sessionAbilityPreferences = preferences;
+    value.service.sessionAbilityPreferences = {
+      preferences: async reference => preferences.preferences(reference),
+      assertEnabled: async (...args) => preferences.assertEnabled(...args)
+    };
     const configs = reference => value.service.mcpServersForAgent(role.agentId, "second",
       { sessionReference: reference });
     assert.deepEqual(await configs("logical:first"), {});

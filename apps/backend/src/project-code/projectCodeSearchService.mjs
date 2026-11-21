@@ -374,11 +374,11 @@ export class ProjectCodeSearchService {
     }, this.maxCachedWorktrees);
     const allowed = new Set(input.scope.map((candidate) => candidate.path));
     return {
-      results: queryTextSymbolIndex(built.index, input.query, {
+      results: (await queryTextSymbolIndex(built.index, input.query, {
         signal: input.signal,
         limit: 50,
         includeText: input.mode === "semantic" || (input.mode === "auto" && planAutoQuery(input.query) === "lexical")
-      }).filter((result) => allowed.has(result.path)).slice(0, limit),
+      })).filter((result) => allowed.has(result.path)).slice(0, limit),
       candidateCount: built.index.documents.length,
       indexHit: built.indexHit,
       isolationRequired: false

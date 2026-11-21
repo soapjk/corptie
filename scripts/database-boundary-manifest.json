@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "sourceRoots": [
+    "apps/backend/src"
+  ],
+  "excludedRoots": [
+    "apps/backend/src/dsh-adapter/web-dist"
+  ],
+  "mainEntrypoints": [
+    "apps/backend/src/server.mjs"
+  ],
+  "databaseModules": [
+    "apps/backend/src/store/nativeDatabase.mjs",
+    "apps/backend/src/store/corptieStore.mjs"
+  ],
+  "workerEntrypoints": [
+    {
+      "path": "apps/backend/src/store/storeMigrationWorker.mjs",
+      "launchers": [
+        "apps/backend/src/store/storeMigrationRunner.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/store/startupExecutionRecoveryWorker.mjs",
+      "launchers": [
+        "apps/backend/src/store/startupExecutionRecoveryRunner.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/store/timelineReadWorker.mjs",
+      "launchers": [
+        "apps/backend/src/store/databaseWorkerPool.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/store/dispatchReadWorker.mjs",
+      "launchers": [
+        "apps/backend/src/store/backgroundReadPool.mjs",
+        "apps/backend/src/store/messageReceiptReadPool.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/store/agentClaimWorker.mjs",
+      "launchers": [
+        "apps/backend/src/store/agentClaimPool.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/store/sessionWriteWorker.mjs",
+      "launchers": [
+        "apps/backend/src/store/sessionWritePool.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/store/coordinationCleanupWorker.mjs",
+      "launchers": [
+        "apps/backend/src/store/coordinationCleanupPool.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/store/artifactIndexWorker.mjs",
+      "launchers": [
+        "apps/backend/src/store/corptieStore.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/store/childArtifactReadWorker.mjs",
+      "launchers": [
+        "apps/backend/src/store/childArtifactReadPool.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/store/storeDomainWorker.mjs",
+      "launchers": [
+        "apps/backend/src/store/asyncCorptieStore.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/runtime/codexStateWorker.mjs",
+      "launchers": [
+        "apps/backend/src/runtime/codexStateWorkerRunner.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/runtime/dataRootDatabaseWorker.mjs",
+      "launchers": [
+        "apps/backend/src/runtime/dataRootDatabasePort.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/runtime/projectToolsetOperationWorker.mjs",
+      "launchers": [
+        "apps/backend/src/runtime/projectToolsetOperationStore.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/runIsolation/runIsolationStoreWorker.mjs",
+      "launchers": [
+        "apps/backend/src/runIsolation/runIsolationStore.mjs"
+      ]
+    },
+    {
+      "path": "apps/backend/src/project-code/projectCodeLexicalWorker.mjs",
+      "launchers": [
+        "apps/backend/src/project-code/projectCodeLexicalPort.mjs"
+      ]
+    }
+  ]
+}

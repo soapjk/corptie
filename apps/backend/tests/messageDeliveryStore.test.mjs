@@ -365,11 +365,14 @@ test('real HTTP lost acknowledgement reconciles once during concurrent Artifact 
   const {createServer}=await import('node:http');
   const {once}=await import('node:events');
   const {handleSessionInteractionHttpRequest}=await import('../src/application/sessionInteractionHttpApi.mjs');
+  const {createSessionMessageReceiptReader}=await import('../src/application/sessionMessageReceiptReader.mjs');
   const {directory,store}=await fixture();
+  const receipts=createSessionMessageReceiptReader({getDatabasePath:()=>store.dbPath});
   let dropped=false;
   const server=createServer((request,response)=>{
     if(request.url==='/health') {response.end('ok');return;}
-    handleSessionInteractionHttpRequest({request,response,url:new URL(request.url,'http://localhost'),store,
+    handleSessionInteractionHttpRequest({request,response,url:new URL(request.url,'http://localhost'),
+      readSessionMessageReceipt:receipts.readSessionMessageReceipt,
       requireSessionReference:id=>({sessionId:id}),userMessageCommandSource:()=>({type:'desktop'}),
       readJson:async req=>{let body='';for await(const chunk of req)body+=chunk;return JSON.parse(body);},
       sendUnifiedSessionMessage:async(sessionId,input)=>{
@@ -405,5 +408,5 @@ test('real HTTP lost acknowledgement reconciles once during concurrent Artifact 
     assert.equal(store.selectOne('SELECT count(*) n FROM artifact_index_jobs').n,0);
     t.diagnostic(`100 Artifact documents, HTTP health+admission max=${Math.max(...times).toFixed(2)}ms`);
     assert.ok(Math.max(...times)<2000);
-  } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await store.close();await rm(directory,{recursive:true,force:true});}
+  } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await receipts.closeMessageReceiptReadPool();await store.close();await rm(directory,{recursive:true,force:true});}
 });

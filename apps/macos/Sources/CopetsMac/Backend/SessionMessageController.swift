@@ -7,6 +7,7 @@ import Foundation
 final class SessionMessageController {
     private static let iso8601Formatter = ISO8601DateFormatter()
     private let baseURL: URL
+    private let messageSender: LoopbackMessageSender
     private let commands: SessionCommandController
     private let timelineLocalOverlay: SessionTimelineLocalOverlay
     private let currentSession: () -> TaskSession?
@@ -47,8 +48,10 @@ final class SessionMessageController {
          selectSession: @escaping (TaskSession) -> Void,
          loadWorkspaceRecoveryStatus: @escaping (TaskSession) async -> Void,
          currentError: @escaping () -> String?,
-         reportError: @escaping (String?) -> Void) {
+         reportError: @escaping (String?) -> Void,
+         messageSender: LoopbackMessageSender = MacCredentialServices.loopbackMessageSender) {
         self.baseURL = baseURL
+        self.messageSender = messageSender
         self.commands = commands
         self.timelineLocalOverlay = timelineLocalOverlay
         self.currentSession = currentSession
@@ -61,13 +64,15 @@ final class SessionMessageController {
         self.loadWorkspaceRecoveryStatus = loadWorkspaceRecoveryStatus
         self.currentError = currentError
         self.reportError = reportError
-        Task { await MacCredentialServices.loopbackMessageSender.resume(baseURL: baseURL) }
+        Task { await messageSender.resume(baseURL: baseURL) }
     }
 
     @discardableResult
     func sendText(
         _ text: String,
         images: [ChatImageReference],
+        localImages: [ComposerDraftImage] = [],
+        onPersisted: @escaping @MainActor () -> Void = {},
         mentions: [ConversationMention] = [],
         to session: TaskSession,
         reloadDetail: Bool,
@@ -76,7 +81,7 @@ final class SessionMessageController {
         onFailure: @escaping () -> Void = {}
     ) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !images.isEmpty else {
+        guard !trimmed.isEmpty || !images.isEmpty || !localImages.isEmpty else {
             return false
         }
         let latencyTrace = SessionMessageLatencyTrace(sessionId: session.id)
@@ -98,7 +103,7 @@ final class SessionMessageController {
         // acknowledgement changes the row set. A later user scroll wins.
         if presentsAcknowledgedUserMessage {
             NotificationCenter.default.post(name: .sessionTimelineSubmissionAccepted, object: session.id)
-            let detail = timelineLocalOverlay.acknowledge(trimmed, images: images, messageID: messageID,
+            let detail = timelineLocalOverlay.acknowledge(trimmed, images: images, localImages: localImages, messageID: messageID,
                 deliveryID: deliveryID, to: session, residentDetail: cachedDetail(session.id),
                 now: Self.iso8601Formatter.string(from: Date()), submitting: true)
             storeDetail(detail, session.id)
@@ -116,6 +121,7 @@ final class SessionMessageController {
             }
 
             do {
+                let outgoingImages = try await ComposerDraftImageStore.shared.outgoingImages(localImages)
                 let requestStartedAtMs = SessionMessageLatencyTrace.nowMs
                 var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/messages"))
                 request.httpMethod = "POST"
@@ -145,10 +151,12 @@ final class SessionMessageController {
 
                 latencyTrace.log(stage: "request_sent", requestStartedAtMs: requestStartedAtMs)
                 let result: (Data, URLResponse)
-                if presentsAcknowledgedUserMessage && !trimmed.hasPrefix("/") {
-                    result = try await MacCredentialServices.loopbackMessageSender.send(request, baseURL: baseURL,
-                        sessionID: session.id, messageID: messageID)
+                if (presentsAcknowledgedUserMessage && !trimmed.hasPrefix("/")) || !outgoingImages.isEmpty {
+                    result = try await messageSender.send(request, baseURL: baseURL,
+                        sessionID: session.id, messageID: messageID, images: outgoingImages,
+                        onPersisted: { await onPersisted() })
                 } else {
+                    onPersisted()
                     result = try await URLSession.shared.data(for: request)
                 }
                 let (data, response) = result
@@ -171,6 +179,7 @@ final class SessionMessageController {
                     appendAcknowledgedUserMessage(
                         trimmed,
                         images: images,
+                        localImages: localImages,
                         messageID: messageID,
                         deliveryID: deliveryID,
                         to: session
@@ -241,12 +250,13 @@ final class SessionMessageController {
     private func appendAcknowledgedUserMessage(
         _ text: String,
         images: [ChatImageReference] = [],
+        localImages: [ComposerDraftImage] = [],
         messageID: String,
         deliveryID: String,
         to session: TaskSession
     ) {
         let detail = timelineLocalOverlay.acknowledge(
-            text, images: images, messageID: messageID, deliveryID: deliveryID,
+            text, images: images, localImages: localImages, messageID: messageID, deliveryID: deliveryID,
             to: session, residentDetail: cachedDetail(session.id),
             now: Self.iso8601Formatter.string(from: Date())
         )

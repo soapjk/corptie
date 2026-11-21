@@ -4,8 +4,6 @@ import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { assertChildAutomationAllowed, manualChildHold, MANUAL_CHILD_STOP } from "./manualChildStop.mjs";
 import { unresolvedMergeTarget } from "./worktreeExecutionBarrier.mjs";
-import { hasSurvivingConsumer } from "./artifactRetention.mjs";
-import { childArtifactDisposition, childResultArtifactPins, fixedDeliveryVersions } from "./childArtifactSelection.mjs";
 
 const COMMIT_WAIT = "REPOSITORY_COMMIT_IN_PROGRESS";
 const deliveryWaits = new Set([COMMIT_WAIT, "REPOSITORY_BUSY", "TASK_HIERARCHY_BUSY", MANUAL_CHILD_STOP]);
@@ -72,10 +70,10 @@ export class ChildTaskDeliveryService {
         path, branchName: (await this.gitWorkspaces.gitOutput(path,["symbolic-ref","--short","HEAD"])).trim(),
         headOid: (await this.gitWorkspaces.gitOutput(path,["rev-parse","--verify","HEAD"])).trim() };
     } else if (workspace?.repository) throw failure("TASK_DELIVERY_BINDING_CHANGED","仓库任务缺少可证明的交付绑定。");
-    const selection = policyVersion === 1 ? null : this.selectArtifacts(task, sessionIds);
+    const selection = policyVersion === 1 ? null : await this.selectArtifacts(task, sessionIds);
     if (selection) this.checkRequiredOutputs(task.id, selection);
     const owned = selection ? selection.filter(item => ["deliver","legacy"].includes(item.disposition))
-      : this.ownedArtifacts(taskId,sessionIds).filter(artifact => artifact.status === "active");
+      : (await this.ownedArtifacts(task)).filter(artifact => artifact.status === "active");
     const artifacts = [];
     for (let offset = 0; offset < owned.length; offset += 400) {
       const batch = owned.slice(offset, offset + 400);
@@ -92,37 +90,24 @@ export class ChildTaskDeliveryService {
     return { version:policyVersion,taskId,parentTaskId:parent.id,workId:task.work_id,title:task.title,taskRevision:task.revision,
       git,artifacts,sessionIds };
   }
-  ownedArtifacts(taskId,sessionIds, outputIds = null) {
-    return this.store.selectAll(`SELECT a.artifact_id AS artifactId,a.title,a.status,a.resource_version AS resourceVersion,
-      a.current_version AS currentVersion,a.approved_version AS approvedVersion,a.bound_task_id AS boundTaskId,
-      a.bound_session_id AS boundSessionId,l.source_class AS sourceClass FROM artifacts a
-      LEFT JOIN child_artifact_lifecycle l ON l.artifact_id=a.artifact_id
-      WHERE (a.bound_task_id=? OR a.bound_session_id IN (SELECT value FROM json_each(?)))
-        ${outputIds ? "AND (l.artifact_id IS NULL OR a.artifact_id IN (SELECT value FROM json_each(?)))" : ""}
-      ORDER BY a.artifact_id`, [taskId, JSON.stringify(sessionIds), ...(outputIds ? [JSON.stringify(outputIds)] : [])]);
+  async ownedArtifacts(task) {
+    return this.readArtifacts(task, { legacy: true });
   }
-
-  selectArtifacts(task, sessionIds, { preview = false } = {}) {
-    const outputs = childResultArtifactPins(this.store, task);
-    const candidates = this.ownedArtifacts(task.id, sessionIds, preview ? null : [...outputs.keys()]).filter(item => item.status === "active");
-    const owned = new Set(candidates.map(item => item.artifactId));
-    for (const id of outputs.keys()) {
-      if (owned.has(id)) continue;
-      const existing = this.store.getArtifact(id);
-      if (!existing || existing.workId !== task.work_id || existing.status !== "active") {
-        throw failure("CHILD_ARTIFACT_VERSION_UNAVAILABLE", `成果链接 ${id} 无法在本 Work 读取，请在最终回复中补齐有效的固定链接。`);
-      }
-      candidates.push({ ...existing, referenceOnly: true });
+  async selectArtifacts(task, sessionIds, { preview = false } = {}) {
+    return this.readArtifacts(task, { preview });
+  }
+  async readArtifacts(task, options) {
+    const expected = { workId: task.work_id, parentTaskId: task.parent_task_id,
+      resourceVersion: task.resource_version };
+    const selected = await this.store.getChildArtifactReadPool().readChildArtifacts({ taskId: task.id, ...options, expected });
+    const current = this.store.getTask(task.id);
+    const parent = current?.parent_task_id && this.store.getTask(current.parent_task_id);
+    if (!current || current.work_id !== expected.workId || current.parent_task_id !== expected.parentTaskId
+      || current.resource_version !== expected.resourceVersion || current.archived || current.deletion_status
+      || !parent || parent.work_id !== expected.workId || parent.archived || parent.deletion_status) {
+      throw failure("CHILD_DELIVERY_CHANGED", "读取成果期间任务已变化，请重新检查交付。");
     }
-    return candidates.map(item => {
-      const deliveryVersions = fixedDeliveryVersions(this.store, item, outputs.get(item.artifactId)?.values() ?? []);
-      const original = item.sourceClass === "original";
-      const disposition = childArtifactDisposition({ outputs: deliveryVersions, userKept: original,
-        externallyReferenced: preview && hasSurvivingConsumer(this.store, item.artifactId, task.id),
-        managedWorkingFile: item.sourceClass === "worker" });
-      return { ...item, disposition, referenceOnly: item.referenceOnly || original,
-        ...(deliveryVersions.length ? { deliveryVersions } : {}) };
-    }).sort((left, right) => left.artifactId < right.artifactId ? -1 : left.artifactId > right.artifactId ? 1 : 0);
+    return selected;
   }
 
   checkRequiredOutputs(taskId, selected) {
@@ -140,12 +125,12 @@ export class ChildTaskDeliveryService {
     }
   }
 
-  previewArtifacts(task) {
+  async previewArtifacts(task) {
     const sessionIds = this.store.listSessionsByTask(task.id).flatMap(session =>
       [session.id, this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId].filter(Boolean));
     const counts = { deliver: 0, retain: 0, purge: 0, legacy: 0 };
     const deliverables = [];
-    for (const item of this.selectArtifacts(task, sessionIds, { preview: true })) {
+    for (const item of await this.selectArtifacts(task, sessionIds, { preview: true })) {
       counts[item.disposition]++;
       for (const version of item.deliveryVersions ?? []) deliverables.push({ artifactId: item.artifactId, title: item.title, ...version });
     }

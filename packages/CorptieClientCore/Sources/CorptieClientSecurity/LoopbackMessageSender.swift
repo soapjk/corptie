@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import CorptieClientCore
 
 public enum LoopbackSubmissionError: Error { case awaitingConfirmation }
 
@@ -31,18 +32,44 @@ public actor LoopbackMessageSender {
     private var active: Set<String> = []
     private var recovery: Task<Void, Never>?
 
-    public func send(_ request: URLRequest, baseURL: URL, sessionID: String, messageID: String) async throws -> (Data, URLResponse) {
+    public func send(_ request: URLRequest, baseURL: URL, sessionID: String, messageID: String,
+                     images: [ClientDraftImage] = [],
+                     onPersisted: @escaping @Sendable () async -> Void = {}) async throws -> (Data, URLResponse) {
         guard let body = request.httpBody, let text = String(data: body, encoding: .utf8),
               let id = messageID.split(separator: ":").last, UUID(uuidString: String(id)) != nil else { throw ReliableOutboxError.invalidIdentity }
-        let record = ReliableOutgoingMessage(serverID: baseURL.absoluteString, deviceID: identity,
-            sessionID: sessionID, displaySessionID: sessionID, text: text, id: String(id))
+        let candidate = ReliableOutgoingMessage(serverID: baseURL.absoluteString, deviceID: identity,
+            sessionID: sessionID, displaySessionID: sessionID, text: text, images: images, id: String(id))
         let outbox = try await resolveOutbox()
-        try await outbox.save(record)
+        let record: ReliableOutgoingMessage
+        if let previous = try await outbox.all().first(where: { $0.id == candidate.id }) {
+            guard previous.serverID == candidate.serverID, previous.deviceID == candidate.deviceID,
+                  previous.sessionID == candidate.sessionID, Self.samePayload(previous.text, candidate.text),
+                  previous.images.count == images.count,
+                  zip(previous.images, images).allSatisfy({ pair in pair.0.fileName == pair.1.fileName && pair.0.data == pair.1.data }) else {
+                throw ReliableOutboxError.invalidIdentity
+            }
+            record = previous
+        } else { record = candidate; try await outbox.save(record) }
+        await onPersisted()
         defer { scheduleRecovery(baseURL) }
-        return try await deliver(record, request: request, baseURL: baseURL, outbox: outbox)
+        do { return try await deliver(record, request: request, baseURL: baseURL, outbox: outbox) }
+        catch {
+            // Cancellation or a lost response after persistence cannot return
+            // ownership to an editable draft while recovery may still deliver.
+            if let current = try? await outbox.all().first(where: { $0.id == record.id }), current.state == .rejected {
+                throw error
+            }
+            throw LoopbackSubmissionError.awaitingConfirmation
+        }
     }
 
     public func resume(baseURL: URL) { scheduleRecovery(baseURL) }
+
+    public func stopRecovery() async {
+        let task = recovery
+        task?.cancel()
+        await task?.value
+    }
 
     private func resolveOutbox() async throws -> ReliableMessageOutbox {
         if let loadedOutbox { return loadedOutbox }
@@ -51,6 +78,12 @@ public actor LoopbackMessageSender {
         if let loadedOutbox { return loadedOutbox }
         loadedOutbox = candidate
         return candidate
+    }
+
+    private static func samePayload(_ first: String, _ second: String) -> Bool {
+        guard let left = try? JSONSerialization.jsonObject(with: Data(first.utf8)) as? NSDictionary,
+              let right = try? JSONSerialization.jsonObject(with: Data(second.utf8)) as? NSDictionary else { return false }
+        return left == right
     }
 
     private var identity: String {
@@ -92,18 +125,32 @@ public actor LoopbackMessageSender {
                    receiptBody?["messageId"] as? String == messageID,
                    receiptBody?["sessionId"] as? String == record.sessionID {
                     try await outbox.remove(record.id)
+                    removeStagedImages(record)
                     return (data, response)
                 }
                 guard http.statusCode == 404, receiptBody?["code"] as? String == "MESSAGE_NOT_RECEIVED" else { throw LoopbackSubmissionError.awaitingConfirmation }
-                let result = try await transport(request)
-                if let received = result.1 as? HTTPURLResponse {
-                    if (200..<300).contains(received.statusCode) { try await outbox.remove(record.id) }
+                let outgoing = try await importingImages(record, request: request, baseURL: baseURL)
+                let result = try await transport(outgoing)
+                guard let received = result.1 as? HTTPURLResponse else { throw LoopbackSubmissionError.awaitingConfirmation }
+                do {
+                    if (200..<300).contains(received.statusCode) {
+                        try await outbox.remove(record.id)
+                        removeStagedImages(record)
+                    }
                     else if (400..<500).contains(received.statusCode), ![408,429].contains(received.statusCode) {
                         var rejected = record; rejected.state = .rejected
                         try await outbox.save(rejected)
                     } else { throw LoopbackSubmissionError.awaitingConfirmation }
                 }
                 return result
+            } catch let failure as LoopbackImageImportFailure {
+                if failure.permanent {
+                    var rejected = record; rejected.state = .rejected
+                    try await outbox.save(rejected)
+                    throw failure
+                }
+                if attempt == 2 { throw LoopbackSubmissionError.awaitingConfirmation }
+                try await Task.sleep(for: .milliseconds(250 * (attempt + 1)))
             } catch {
                 if attempt == 2 { throw LoopbackSubmissionError.awaitingConfirmation }
                 try await Task.sleep(for: .milliseconds(250 * (attempt + 1)))
@@ -111,4 +158,54 @@ public actor LoopbackMessageSender {
         }
         throw LoopbackSubmissionError.awaitingConfirmation
     }
+    /// Attachments stay in the encrypted outbox until an authoritative receipt.
+    /// A stable import identity makes a lost import reply safe to repeat.
+    private func importingImages(_ record: ReliableOutgoingMessage, request: URLRequest, baseURL: URL) async throws -> URLRequest {
+        guard !record.images.isEmpty else { return request }
+        var payload = try JSONSerialization.jsonObject(with: Data(record.text.utf8)) as? [String: Any] ?? [:]
+        var references = payload["images"] as? [[String: Any]] ?? []
+        let staging = stagingDirectory(record)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for (index, image) in record.images.enumerated() {
+            let importID = record.id + "-" + String(index)
+            let ext = URL(fileURLWithPath: image.fileName).pathExtension
+            let source = staging.appendingPathComponent(String(index) + "." + (ext.isEmpty ? "png" : ext))
+            try image.data.write(to: source, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: source.path)
+            var upload = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/images"))
+            upload.httpMethod = "POST"; upload.timeoutInterval = 15
+            upload.setValue("application/json", forHTTPHeaderField: "content-type")
+            upload.httpBody = try JSONSerialization.data(withJSONObject: [
+                "sourcePath": source.path, "preserveOriginal": false, "importId": importID,
+                "sha256": SHA256.hash(data: image.data).map { String(format: "%02x", $0) }.joined()
+            ])
+            let (data, response) = try await transport(upload)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            guard (200..<300).contains(http.statusCode) else {
+                throw LoopbackImageImportFailure(status: http.statusCode)
+            }
+            let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let reference = body?["image"] as? [String: Any] ?? body
+            guard let reference, reference["managedPath"] is String else { throw URLError(.cannotParseResponse) }
+            references.append(reference)
+        }
+        payload["images"] = references
+        var outgoing = request
+        outgoing.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        return outgoing
+    }
+    private func stagingDirectory(_ record: ReliableOutgoingMessage) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("CorptieMessageImages", isDirectory: true)
+            .appendingPathComponent(record.id, isDirectory: true)
+    }
+    private func removeStagedImages(_ record: ReliableOutgoingMessage) {
+        try? FileManager.default.removeItem(at: stagingDirectory(record))
+    }
+
+}
+
+private struct LoopbackImageImportFailure: LocalizedError {
+    let status: Int
+    var permanent: Bool { (400..<500).contains(status) && ![408, 429].contains(status) }
+    var errorDescription: String? { "Image import failed (HTTP \(status)). The local attachment is retained." }
 }

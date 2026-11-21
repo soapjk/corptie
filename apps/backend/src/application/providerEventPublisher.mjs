@@ -9,6 +9,10 @@ export function createProviderEventPublisher({
 
   function publishProviderEventOutbox(rows = []) {
     for (const row of rows) {
+      // Each publisher acknowledges only the topics it actually delivers.
+      // Product events have their own durable replay path and cannot be lost
+      // merely because startup returned a mixed outbox page.
+      if (!["timeline", "state", "provider-commands", "provider-events"].includes(row.topic)) continue;
       try {
         const envelope = JSON.parse(row.payload_json);
         if (row.topic === "timeline") {

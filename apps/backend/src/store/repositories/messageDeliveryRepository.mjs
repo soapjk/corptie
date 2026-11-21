@@ -50,7 +50,12 @@ export class MessageDeliveryRepository {
     const candidates = this.selectAll(
       `SELECT * FROM message_deliveries
        WHERE session_id = ? AND binding_id = ?
-         AND provider_turn_id IS NULL AND status = 'dispatching'
+         AND provider_turn_id IS NULL AND (
+           status = 'dispatching' OR status = 'delivery_unknown' AND attempt_count > 0 AND EXISTS (
+             SELECT 1 FROM agent_operations op WHERE op.session_id=message_deliveries.session_id
+               AND (op.task_id=message_deliveries.message_id OR json_extract(op.source_json,'$.deliveryId')=message_deliveries.delivery_id)
+               AND json_extract(op.execution_evidence_json,'$.restartRecovery.state')='outcome_unknown'
+           ))
        ORDER BY last_attempt_at ASC, created_at ASC, delivery_id ASC
        LIMIT 2`,
       [sessionId, bindingId]
@@ -117,7 +122,10 @@ export class MessageDeliveryRepository {
       const value = (key, fallback) => Object.hasOwn(patch, key) ? patch[key] : fallback;
       const status = value("status", current.status);
       if (["status", "attemptCount", "providerTurnId", "lastAttemptAt", "providerAcknowledgedAt", "lastError"]
-        .every(key => value(key, current[key]) === current[key])) return current;
+        .every(key => value(key, current[key]) === current[key]) && !this.selectOne(`SELECT 1 FROM session_items
+          WHERE session_id=? AND id=? AND json_valid(raw_metadata_json)
+            AND json_extract(raw_metadata_json,'$.executionBlock.code')='PROCESS_RESTART_DELIVERY_UNKNOWN'`,
+          [current.sessionId, current.messageId])) return current;
       const updatedAt = value("updatedAt", createdAtFromOrNow());
       this.db.run(
         `UPDATE message_deliveries SET
@@ -152,7 +160,19 @@ export class MessageDeliveryRepository {
           value("providerTurnId", current.providerTurnId)
         ]
       );
-      if (this.db.getRowsModified() > 0) this.notifyTimelineDirty(current.sessionId, {
+      const itemChanged = this.db.getRowsModified() > 0;
+      // A late Provider fact resolves the restart-only waiting projection. Do
+      // not retain its unknown label after the authoritative delivery advances.
+      let recoveryProjectionChanged = false;
+      if (status !== "delivery_unknown") {
+        this.db.run(`UPDATE session_items SET raw_metadata_json=json_set(raw_metadata_json,
+            '$.userMessageStatus', ?, '$.processingError', ?, '$.executionBlock', NULL), turn_status=?
+          WHERE session_id=? AND id=? AND json_valid(raw_metadata_json)
+            AND json_extract(raw_metadata_json,'$.executionBlock.code')='PROCESS_RESTART_DELIVERY_UNKNOWN'`,
+        [messageStatus, value("lastError", current.lastError), messageStatus, current.sessionId, current.messageId]);
+        recoveryProjectionChanged = this.db.getRowsModified() > 0;
+      }
+      if (itemChanged || recoveryProjectionChanged) this.notifyTimelineDirty(current.sessionId, {
         quickMessagesChanged: ["failed", "cancelled"].includes(current.status) !== ["failed", "cancelled"].includes(status)
       });
       return this.getMessageDelivery(deliveryId);

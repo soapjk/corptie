@@ -317,7 +317,7 @@ test("clearing or deleting a Session cancels every unsettled queued message", as
   }
 });
 
-test("a running work item is failed by post-listen restart reconciliation", async () => {
+test("a running work item without dispatch proof stays quarantined after restart", async () => {
   const { directory, dbPath, store } = await fixture();
   let reopened = null;
   try {
@@ -334,8 +334,8 @@ test("a running work item is failed by post-listen restart reconciliation", asyn
     assert.equal(reopened.getAgentTask("user-1").status, "running");
     reopened.reconcileInterruptedSessionExecutionAtStartup("2026-07-18T06:00:00.000Z");
     const recovered = reopened.getAgentTask("user-1");
-    assert.equal(recovered.status, "failed");
-    assert.match(recovered.lastError, /restart.*not resent/i);
+    assert.equal(recovered.status, "running");
+    assert.equal(recovered.executionEvidence.restartRecovery.state, "outcome_unknown");
   } finally {
     if (store.saveTimer) clearTimeout(store.saveTimer);
     if (reopened?.saveTimer) clearTimeout(reopened.saveTimer);
@@ -343,7 +343,7 @@ test("a running work item is failed by post-listen restart reconciliation", asyn
   }
 });
 
-test("restart reconciliation fails dispatched collaboration work without requeueing it", async () => {
+test("restart reconciliation quarantines dispatched collaboration work without requeueing it", async () => {
   const { directory, dbPath, store } = await fixture();
   let reopened = null;
   try {
@@ -365,8 +365,8 @@ test("restart reconciliation fails dispatched collaboration work without requeue
     reopened.reconcileInterruptedSessionExecutionAtStartup("2026-07-18T06:00:00.000Z");
 
     const recovered = reopened.getAgentTask("collaboration-dispatched");
-    assert.equal(recovered.status, "failed");
-    assert.match(recovered.lastError, /not resent/);
+    assert.equal(recovered.status, "running");
+    assert.equal(recovered.executionEvidence.restartRecovery.state, "outcome_unknown");
   } finally {
     if (store.saveTimer) clearTimeout(store.saveTimer);
     if (reopened?.saveTimer) clearTimeout(reopened.saveTimer);
@@ -408,10 +408,10 @@ test("restart reconciliation does not resend user work that reached a Provider t
 
     const recoveredWork = reopened.getAgentTask("install-browser");
     const staleSession = reopened.getSession("codex:thread-b");
-    assert.equal(recoveredWork.status, "failed");
-    assert.match(recoveredWork.lastError, /not resent/);
-    assert.equal(sessionHasActiveRun(staleSession), false);
-    assert.equal(staleSession.status, "cancelled");
+    assert.equal(recoveredWork.status, "running");
+    assert.equal(recoveredWork.executionEvidence.restartRecovery.state, "outcome_unknown");
+    assert.equal(sessionHasActiveRun(staleSession), true);
+    assert.equal(staleSession.status, "running");
 
     const reconciledSession = reconcileAuthoritativeRunState(
       { ...staleSession, status: "complete" },

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { messageDomainTestAdapter } from "./helpers/messageDomainTestAdapter.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClaudeAgentManager } from "../src/adapters/claudeAgentManager.mjs";
 import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
@@ -21,8 +22,11 @@ for (const ordering of ["events-first", "receipt-first", "terminal-before-receip
       store.createAgent({ id: "agent", name: "Agent" });
       store.upsertSession({ id: "session", title: "Receipt", agentId: "agent", agent: "Agent",
         provider: "claude-sdk", status: "complete" });
+      store.createLogicalSessionRoute({ logicalSessionId: "logical", legacySessionId: "session", bindingId: "binding",
+        providerThreadId: "native", providerId: "claude-sdk", providerSessionId: "native", boundCwd: directory });
+      const route = store.getLogicalSession("logical");
       const binding = { sessionId: "session", logicalSessionId: "logical", bindingId: "binding",
-        providerId: "claude-sdk", providerSessionId: "native", routingVersion: 2, isCurrentRoute: true };
+        providerId: "claude-sdk", providerSessionId: "native", routingVersion: route.activeBinding.routingVersion, isCurrentRoute: true };
       const reference = { ...binding, metadata: { session: store.getSession("session") } };
       const admitted = store.createUserMessageDelivery({ deliveryId: "delivery", messageId: "message", sessionId: "session",
         binding, agentId: "agent", text: "sent once" });
@@ -53,7 +57,7 @@ for (const ordering of ["events-first", "receipt-first", "terminal-before-receip
       const provider = createClaudeAgentSdkProvider(manager);
       const registry = new AgentProviderRegistry([provider]);
       const service = new SessionApplicationService({ registry, resolveSessionReference: () => reference });
-      const operation = createSessionMessageOperation({ store, requireSessionReference: () => reference,
+      const operation = createSessionMessageOperation({ store: messageDomainTestAdapter(store), requireSessionReference: () => reference,
         sessionApplicationService: service, agentProviderRegistry: registry,
         sessionBindingReadinessProbe: { verify: async () => ({ ready: true }), invalidateBinding: () => {} },
         now: () => new Date().toISOString(), emitEvent: () => {}, providerTurnResponseWatchdog: { watch: () => {} } });
@@ -61,7 +65,7 @@ for (const ordering of ["events-first", "receipt-first", "terminal-before-receip
         { fromAgentWorkQueue: true });
       assert.equal(result.result.turnId, "delivery");
       assert.equal(result.result.bindingId, "binding");
-      assert.equal(result.result.routingVersion, 2);
+      assert.equal(result.result.routingVersion, route.activeBinding.routingVersion);
       assert.equal(queued, 1);
       assert.equal(store.getMessageDelivery("delivery").providerTurnId, "delivery");
       for (const event of events.splice(0)) project(event);

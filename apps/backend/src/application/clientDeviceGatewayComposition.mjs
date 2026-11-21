@@ -13,7 +13,7 @@ import { TaskCreationSettingsService } from "./taskCreationSettingsService.mjs";
 import { readAutomationNotifications } from "../store/automationNotificationFeed.mjs";
 
 export function startClientDeviceGateway({
-  store, verificationBudgetService, executionChecklistService, environmentName, developmentPreview, worktreeIntegrationJobService, projectApplicationService, emitEvent,
+  store, messageStore, verificationBudgetService, executionChecklistService, environmentName, developmentPreview, worktreeIntegrationJobService, projectApplicationService, emitEvent,
   readSessionTimelineWindow, getTimelineReadPool, requireSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
   switchSessionProvider, workService, workInitializationService, inspectTaskWorktree, reclaimTaskWorktree, readSessionWorktree, setWorktreeAutoFollow,
@@ -44,7 +44,7 @@ export function startClientDeviceGateway({
       projects: projectApplicationService,
       emit: emitEvent
     }),
-    sessionAPIFactory: () => new ClientSessionAPI({ store,
+    sessionAPIFactory: () => new ClientSessionAPI({ store, messageStore,
       preparations: sessionPreparations,
       providerSettings: new TaskCreationSettingsService({ store, registry: agentProviderRegistry,
         sessions: sessionApplicationService, readOnly: developmentPreview }),

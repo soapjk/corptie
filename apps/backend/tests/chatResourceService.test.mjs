@@ -1,11 +1,111 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ChatResourceService } from "../src/application/chatResourceService.mjs";
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+const sha256 = data => createHash("sha256").update(data).digest("hex");
+
+async function importFixture(t) {
+  const root = await mkdtemp(join(os.tmpdir(), "corptie-idempotent-image-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sourcePath = join(root, "draft.png");
+  await writeFile(sourcePath, PNG);
+  const service = new ChatResourceService({ environmentRoot: root });
+  await service.initialize();
+  const reference = { sessionId: "session:one", logicalSessionId: "logical:one" };
+  const input = { sourcePath, preserveOriginal: false, importId: "message-one-0", sha256: sha256(PNG) };
+  return { root, sourcePath, service, reference, input };
+}
+
+test("lost image import responses recover the same receipt after restart without the source file", async t => {
+  const f = await importFixture(t);
+  const original = await f.service.importImage(f.reference, f.input);
+  await rm(f.sourcePath);
+  const restarted = new ChatResourceService({ environmentRoot: f.root });
+  await restarted.initialize();
+  const retried = await restarted.importImage(f.reference, f.input);
+  assert.deepEqual(retried, original);
+  assert.deepEqual((await restarted.readImage(f.reference, retried.managedPath)).data, PNG);
+  const directory = join(f.root, "chat-resources/sessions/logical_one/images");
+  const entries = await readdir(directory);
+  assert.equal(entries.length, 1);
+  assert.deepEqual((await readdir(join(directory, entries[0]))).sort(), ["image.png", "receipt.json"]);
+});
+
+test("concurrent imports across service instances publish one complete image and receipt", async t => {
+  const f = await importFixture(t);
+  const second = new ChatResourceService({ environmentRoot: f.root });
+  const results = await Promise.all(Array.from({ length: 12 }, (_, i) =>
+    (i % 2 ? f.service : second).importImage(f.reference, f.input)));
+  for (const result of results) assert.deepEqual(result, results[0]);
+  const directory = join(f.root, "chat-resources/sessions/logical_one/images");
+  const entries = await readdir(directory);
+  assert.equal(entries.length, 1, "no duplicate image or unfinished staging directory remains");
+  assert.deepEqual((await f.service.readImage(f.reference, results[0].managedPath)).data, PNG);
+});
+
+test("an import identifier rejects different content and remains scoped to its Session", async t => {
+  const f = await importFixture(t);
+  const original = await f.service.importImage(f.reference, f.input);
+  const changed = Buffer.concat([PNG, Buffer.from([1, 2])]);
+  await writeFile(f.sourcePath, changed);
+  await assert.rejects(f.service.importImage(f.reference, { ...f.input, sha256: sha256(changed) }),
+    { code: "CHAT_IMAGE_IMPORT_CONFLICT", statusCode: 409 });
+  // Callers omitting the optional digest still compare the actual contents.
+  await assert.rejects(f.service.importImage(f.reference, { ...f.input, sha256: undefined }),
+    { code: "CHAT_IMAGE_IMPORT_CONFLICT", statusCode: 409 });
+  const other = { sessionId: "session:two", logicalSessionId: "logical:two" };
+  const separate = await f.service.importImage(other, { ...f.input, sha256: sha256(changed) });
+  assert.notEqual(separate.managedPath, original.managedPath);
+  assert.deepEqual((await f.service.readImage(f.reference, original.managedPath)).data, PNG);
+});
+
+test("conflicting concurrent imports preserve the winning receipt without partial files", async t => {
+  const f = await importFixture(t);
+  const secondSource = join(f.root, "different.png");
+  const changed = Buffer.concat([PNG, Buffer.from([3])]);
+  await writeFile(secondSource, changed);
+  const attempts = [f.input, { ...f.input, sourcePath: secondSource, sha256: sha256(changed) }];
+  const results = await Promise.allSettled(attempts.map(input => f.service.importImage(f.reference, input)));
+  assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+  assert.equal(results.find(result => result.status === "rejected").reason.code, "CHAT_IMAGE_IMPORT_CONFLICT");
+  const winner = results.findIndex(result => result.status === "fulfilled");
+  assert.deepEqual(await f.service.importImage(f.reference, attempts[winner]), results[winner].value);
+  assert.equal((await readdir(join(f.root, "chat-resources/sessions/logical_one/images"))).length, 1);
+});
+
+test("digest mismatch and malformed import metadata create no managed image", async t => {
+  const f = await importFixture(t);
+  await assert.rejects(f.service.importImage(f.reference, { ...f.input, sha256: "0".repeat(64) }),
+    { code: "CHAT_IMAGE_DIGEST_MISMATCH", statusCode: 409 });
+  for (const importId of ["", 42, "x".repeat(513)]) {
+    await assert.rejects(f.service.importImage(f.reference, { ...f.input, importId }), { code: "CHAT_IMAGE_IMPORT_ID_INVALID" });
+  }
+  await assert.rejects(f.service.importImage(f.reference, { ...f.input, sha256: "wrong" }), { code: "CHAT_IMAGE_DIGEST_INVALID" });
+  assert.deepEqual(await readdir(join(f.root, "chat-resources")), []);
+});
+
+test("failed publication cleans its staging files and preserves an existing destination", async t => {
+  const f = await importFixture(t);
+  const directory = join(f.root, "chat-resources/sessions/logical_one/images");
+  const importDirectory = join(directory, `import-${sha256(Buffer.from(f.input.importId))}`);
+  await mkdir(importDirectory, { recursive: true });
+  await writeFile(join(importDirectory, "existing"), "preserve");
+  await assert.rejects(f.service.importImage(f.reference, f.input), { code: "CHAT_IMAGE_IMPORT_FAILED" });
+  assert.equal((await readdir(directory)).length, 1);
+  assert.equal(await readFile(join(importDirectory, "existing"), "utf8"), "preserve");
+});
+
+test("retries never return a dangling image reference after the committed image is removed", async t => {
+  const f = await importFixture(t);
+  const image = await f.service.importImage(f.reference, f.input);
+  await f.service.removeUnsentImage(f.reference, image.managedPath);
+  await assert.rejects(f.service.importImage(f.reference, f.input), { code: "CHAT_IMAGE_MISSING", statusCode: 409 });
+});
 
 test("forked history copies images into the new Session without broadening resource access", async () => {
   const root = await mkdtemp(join(os.tmpdir(), "corptie-fork-image-"));
