@@ -261,9 +261,9 @@ export class CoordinationTurnService {
         && /^第 1 轮模型规划超时[（。].*已成功完成 0 次只读查询。本轮尚未受理新的派发或清理操作。$/u.test(failure.message);
       const revised = failure.code === "SHADOW_REQUIREMENT_CHANGED";
       if (revised) {
-        if (saved.segment !== 0 || saved.phase !== "failed" || saved.originalSource.coordinationPurpose !== "shadow_report") continue;
+        if (saved.segment !== 0 || saved.phase !== "failed") continue;
       } else if (saved.phase !== "review_timeout" && !legacy) continue;
-      if (!this.dispatch.pendingShadowReview(saved.logicalSessionId, saved.originalSource.mailboxMessageId)) continue;
+      if (!this.dispatch.pendingShadowReview(saved.logicalSessionId, saved.originalSource.mailboxMessageId, { requirementChanged: revised })) continue;
       const reference = this.resolveReference(saved.logicalSessionId);
       const task = this.taskFor(reference);
       if (reference.sessionId !== operation.sessionId || reference.bindingId !== row.binding_id || reference.bindingId !== saved.rootBindingId
@@ -400,6 +400,8 @@ export class CoordinationTurnService {
       && ["shadow_report","shadow_delivery_blocked"].includes(originalSource.coordinationPurpose) && originalSource.mailboxMessageId);
     const rootFailure = resultReview && saved && this.store.getSessionTurn(reference.sessionId, saved.rootBindingId, rootTurnId)?.failure_json;
     const revisedReview = rootFailure && JSON.parse(rootFailure).code === "SHADOW_REQUIREMENT_CHANGED";
+    const currentReviewTargets = () => this.dispatch.pendingShadowReviewTargets(reference.logicalSessionId,
+      originalSource.mailboxMessageId, { requirementChanged: Boolean(revisedReview) });
     const reportBatchId = this.dispatch.progress?.reportBatch(originalSource, ownerId);
     const isProgressReport = Boolean(reportBatchId);
     let progressBatchId = reportBatchId;
@@ -465,7 +467,8 @@ export class CoordinationTurnService {
         }, { sessionId: reference.sessionId, source: context.source });
       }
       this.emitEvent("SessionCoordinationStarted", { turnId }, { sessionId: reference.sessionId });
-      if (saved && resultReview && !this.dispatch.pendingShadowReview(reference.logicalSessionId, originalSource.mailboxMessageId)) {
+      const resumedTargets = saved && resultReview ? currentReviewTargets() : null;
+      if (resumedTargets && !resumedTargets.length) {
         this.store.runInTransaction(() => { saveCheckpoint("settled"); saveTurn("completed"); });
         this.emitEvent("SessionCoordinationCompleted", { turnId, hasAgentMessage: false }, { sessionId: reference.sessionId });
         return receipt;
@@ -515,7 +518,7 @@ export class CoordinationTurnService {
         if(!result.errorCode){const query={tool:"read_execution",taskId:result.taskId};readCache.set(queryKey(query),{revision:this.readOnly.revisionFor(reference,task.id,query),result});}
       }
       console.info("[coordination-performance]",JSON.stringify({turnId,phase:"initial-diagnostics",elapsedMs:this.now()-diagnosticStarted,targetCount:payload.executionDiagnostics.items.length}));
-      if (revisedReview) payload.reviewTaskIds = this.dispatch.pendingShadowReviewTargets(reference.logicalSessionId, originalSource.mailboxMessageId);
+      if (revisedReview) payload.reviewTaskIds = resumedTargets;
       payload.decisionProtocol={pendingMeans:'already_presented_waiting_user',repeatQuestion:false,
         waitAction:{action:'wait',resourceKind:'decision'},newQuestionRule:'Only a genuinely new choice or material amendment; state changes alone do not renew an approval.'};
       let plan, legacyDecisionText="";
@@ -617,7 +620,7 @@ export class CoordinationTurnService {
         }
       } catch { throw failure("COORDINATION_PLAN_INVALID", "协调决策格式错误，未派发。"); }
       if (revisedReview && plan?.kind !== "read") {
-        const targets = this.dispatch.pendingShadowReviewTargets(reference.logicalSessionId, originalSource.mailboxMessageId);
+        const targets = currentReviewTargets();
         if (!targets.length) {
           saveCheckpoint("settled"); saveTurn("completed");
           this.emitEvent("SessionCoordinationCompleted",{turnId,hasAgentMessage:false},{sessionId:reference.sessionId});
@@ -771,7 +774,7 @@ export class CoordinationTurnService {
       const timedOut = planningTimeouts.has(error.code);
       const reviewTimeout = timedOut && resultReview && phase === "planning" && planningRound === 1 && !admissionStarted
         && !controller.signal.aborted && !controller.policyChanged
-        && this.dispatch.pendingShadowReview(reference.logicalSessionId, originalSource.mailboxMessageId);
+        && currentReviewTargets().length > 0;
       if (timedOut && !request && !admissionStarted && phase !== "admitting"
         && (usefulReads > 0 || processedQueries > 0 && pendingQueries.length > 0 || reviewTimeout && !saved?.segment)
         && !controller.signal.aborted && !controller.policyChanged) {

@@ -321,10 +321,10 @@ export class TaskCoordinationService {
     const recipient = this.store.getLogicalSession(row.recipient_session_id);
     if (!recipient || this.store.getSession(recipient.legacySessionId)?.taskId !== child.id || terminal.has(dispatch.status)) fail("COORDINATION_INSTRUCTION_STALE");
   }
-  pendingShadowReview(shadowId, messageId) {
-    return this.pendingShadowReviewTargets(shadowId, messageId).length > 0;
+  pendingShadowReview(shadowId, messageId, options) {
+    return this.pendingShadowReviewTargets(shadowId, messageId, options).length > 0;
   }
-  pendingShadowReviewTargets(shadowId, messageId) {
+  pendingShadowReviewTargets(shadowId, messageId, { requirementChanged = false } = {}) {
     const shadow = this.shadow?.forShadow(shadowId);
     if (!shadow || !messageId) return [];
     const mail = this.store.selectOne(`SELECT * FROM session_mailbox_messages WHERE message_id=? AND recipient_session_id=?
@@ -335,7 +335,8 @@ export class TaskCoordinationService {
     try {
       if (auth.purpose === "shadow_delivery_blocked") {
         const context = this.shadow.deliveryBlockContext(mail, auth);
-        return context ? [context.taskId] : [];
+        if (!context || (requirementChanged && !this.deliveryNeedsRevisionReview(mail, context))) return [];
+        return [context.taskId];
       }
       if (auth.purpose !== "shadow_report") return [];
       this.validateMailbox(mail, auth);
@@ -359,6 +360,31 @@ export class TaskCoordinationService {
     return targets.filter(({id}) => !manualChildHold(this.store, id) && !this.store.selectOne(
       "SELECT 1 FROM child_task_delivery_operations WHERE child_task_id=? AND state<>'superseded' AND created_at>=? LIMIT 1",
       [id,mail.created_at])).map(target => target.id);
+  }
+  deliveryNeedsRevisionReview(mail, block) {
+    if (block.errorCode !== "SHADOW_REVIEW_CHANGED") return false;
+    const owner = this.store.selectOne(`SELECT d.report_message_id FROM child_task_delivery_operations o
+      JOIN tasks child ON child.id=o.child_task_id AND child.parent_task_id=o.parent_task_id
+      JOIN coordination_shadow_reclamation r ON r.task_id=child.id AND o.approval_operation_id=r.report_id||':'||child.id
+      LEFT JOIN task_coordination_dispatches d ON d.dispatch_id=(SELECT dispatch_id FROM task_coordination_dispatches
+        WHERE target_task_id=child.id ORDER BY created_at DESC,dispatch_id DESC LIMIT 1)
+      WHERE o.operation_id=? AND child.archived=0 AND child.deletion_status IS NULL
+        AND r.updated_at<=? AND (d.created_at IS NULL OR d.created_at<=?)`,
+    [block.operationId,mail.created_at,mail.created_at]);
+    if (!owner) return false;
+    // The latest dispatch may already own a pending review of this same result.
+    // Give that route priority when its own mailbox and delivery checks still pass.
+    const result = owner.report_message_id && this.store.selectOne(`SELECT m.message_id FROM session_mailbox_messages m
+      JOIN agent_operations a ON a.task_id=m.operation_id
+      LEFT JOIN session_turns t ON t.session_id=a.session_id AND t.turn_id=a.target_turn_id
+      WHERE m.message_id=? AND m.recipient_session_id=? AND json_extract(m.authorization_json,'$.purpose')='shadow_report'
+        AND (a.status IN ('queued','running') OR (a.status='failed' AND t.execution_status='failed'
+          AND json_extract(a.execution_evidence_json,'$.cancellation') IS NULL
+          AND json_extract(a.source_json,'$.coordinationContinuation.segment')=0
+          AND (json_extract(t.failure_json,'$.code')='SHADOW_REQUIREMENT_CHANGED'
+            OR json_extract(a.source_json,'$.coordinationContinuation.phase')='review_timeout')))`,
+    [owner.report_message_id,mail.recipient_session_id]);
+    return !result || !this.pendingShadowReviewTargets(mail.recipient_session_id, result.message_id).includes(block.taskId);
   }
   adoptedExecution(operation) {
     if (!operation?.taskId) return operation;

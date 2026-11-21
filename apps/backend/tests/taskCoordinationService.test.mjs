@@ -3370,6 +3370,93 @@ test("an unconsumed revision failure rechecks current results once, without redi
   assert.deepEqual(f.delivered,[]);
 });
 
+async function failDeliveryRevisionReview(f, { errorCode = "SHADOW_REVIEW_CHANGED" } = {}) {
+  const operation = { ...f.operation, errorCode };
+  f.store.db.run("UPDATE child_task_delivery_operations SET error_code=? WHERE operation_id=?", [errorCode,operation.operationId]);
+  f.shadow.revise("logical:parent");
+  const note = await f.shadow.deliveryBlocked(operation, f.mailbox);
+  const mail = f.mailbox.raw(f.reference.logicalSessionId, note.messageId);
+  const changed = () => { throw Object.assign(new Error("review revision changed"), { code:"SHADOW_REQUIREMENT_CHANGED" }); };
+  await f.start(f.store.getAgentTask(mail.operation_id), changed);
+  assert.equal(f.store.getAgentTask(mail.operation_id).status, "failed");
+  return { mail, changed };
+}
+
+for (const provider of ["codex-app-server","claude-sdk","openclacky"]) {
+  test(`a failed delivery revision review resumes its own blocked child exactly once (${provider})`, async t => {
+    const f = await blockedMergeFixture(t, provider);
+    const { mail } = await failDeliveryRevisionReview(f);
+    const resumed = [];
+    assert.equal(f.turns.recoverPendingShadowReviews((_session,id) => resumed.push(id)), 1);
+    assert.equal(f.turns.recoverPendingShadowReviews(() => assert.fail("duplicate review")), 0);
+    const operation = f.store.getAgentTask(resumed[0]);
+    assert.equal(operation.source.coordinationContinuation.originalSource.mailboxMessageId, mail.message_id);
+    await f.start(operation, input => {
+      const payload = JSON.parse(input.prompt);
+      assert.deepEqual(payload.reviewTaskIds, [f.operation.taskId]);
+      assert.deepEqual(payload.readResults, []);
+      assert.equal(payload.deliveryBlock.operationId, f.operation.operationId);
+      return { text:JSON.stringify({kind:"discussion",reply:"已按当前需求核对原交付",items:[],
+        progressUpdates:[{taskId:f.operation.taskId,summary:"复核完成",outcome:"ready"}]}) };
+    });
+    await nextTick();
+    assert.deepEqual(f.delivered, [f.operation.taskId]);
+    assert.equal(f.coordinator.listForParent(f.parent.id).length, 1);
+    assert.equal(f.store.selectOne(`SELECT report.requirement_revision FROM coordination_shadow_reclamation r
+      JOIN coordination_shadow_reports report USING(report_id) WHERE r.task_id=?`, [f.operation.taskId]).requirement_revision, 1);
+  });
+}
+
+test("delivery revision recovery defers to an outstanding review of the same child result", async t => {
+  const f = await blockedMergeFixture(t);
+  const { changed } = await failDeliveryRevisionReview(f);
+  const original = f.mailbox.raw(f.reference.logicalSessionId, f.root.source.mailboxMessageId);
+  const older = new Date(Date.parse(original.created_at) - 1).toISOString();
+  f.store.db.run("UPDATE child_task_delivery_operations SET created_at=? WHERE operation_id=?", [older,f.operation.operationId]);
+  f.store.db.run("UPDATE coordination_shadow_reclamation SET recovery_json=json_remove(recovery_json,'$.latestDispatchId') WHERE task_id=?", [f.operation.taskId]);
+  await f.start(f.root, changed);
+  const resumed = [];
+  assert.equal(f.turns.recoverPendingShadowReviews((_session,id) => resumed.push(id)), 1);
+  assert.equal(f.store.getAgentTask(resumed[0]).source.coordinationContinuation.originalSource.mailboxMessageId, original.message_id);
+  assert.equal(f.turns.recoverPendingShadowReviews(() => assert.fail("duplicate alternate route")), 0);
+});
+
+test("delivery revision recovery respects manual stop during planning and leaves the child untouched", async t => {
+  const { recordManualChildStop } = await import("../src/application/manualChildStop.mjs");
+  const f = await blockedMergeFixture(t);
+  await failDeliveryRevisionReview(f);
+  const resumed = [];
+  assert.equal(f.turns.recoverPendingShadowReviews((_session,id) => resumed.push(id)), 1);
+  await f.start(f.store.getAgentTask(resumed[0]), () => {
+    const work = f.store.getAgentTask(f.dispatch.operation_id);
+    assert.equal(recordManualChildStop(f.store, work.sessionId, work.targetTurnId, {type:"remote-client"}), true);
+    return {text:JSON.stringify({kind:"discussion",reply:"已核对",items:[],
+      progressUpdates:[{taskId:f.operation.taskId,summary:"可交付",outcome:"ready"}]})};
+  });
+  await nextTick();
+  assert.deepEqual(f.delivered, []);
+  assert.equal(f.coordinator.listForParent(f.parent.id).length, 1);
+});
+
+test("delivery revision recovery does not replay paused Git work or superseded deliveries", async t => {
+  const f = await blockedMergeFixture(t);
+  await failDeliveryRevisionReview(f, { errorCode:"CHILD_DELIVERY_GIT_PAUSED" });
+  assert.equal(f.turns.recoverPendingShadowReviews(() => assert.fail("original Git work must stay paused")), 0);
+  await failDeliveryRevisionReview(f);
+  f.store.db.run("UPDATE child_task_delivery_operations SET state='superseded' WHERE operation_id=?", [f.operation.operationId]);
+  assert.equal(f.turns.recoverPendingShadowReviews(() => assert.fail("retired delivery")), 0);
+});
+
+test("delivery revision recovery leaves a newer child instruction in control", async t => {
+  const f = await blockedMergeFixture(t);
+  await failDeliveryRevisionReview(f);
+  const next = f.coordinator.acceptDispatch(f.source, f.role.agentId, {items:[{action:"send",
+    taskId:f.operation.taskId,text:"按新要求更新",idempotencyKey:"newer-than-delivery"}]});
+  assert.ok(next.accepted);
+  assert.equal(f.turns.recoverPendingShadowReviews(() => assert.fail("old review")), 0);
+  assert.deepEqual(f.delivered, []);
+});
+
 test('summary recovery moves the exact unstarted checklist operation and updates its responsible Session',async t=>{
   const f=await recoveryFixture(t),checklists=new ExecutionChecklistService({store:f.store});
   const continuation=new ExecutionChecklistContinuationService({store:f.store,checklists,mailbox:f.mailbox,coordinator:f.coordinator});
