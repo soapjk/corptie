@@ -2336,3 +2336,17 @@
 "验证预算耗尽" = "Verification budget exhausted";
 
 "停止后台进程并删除" = "Stop Background Processes and Delete";
+
+"分支合并" = "Branch integration";
+
+"%d / %d 个子分支已合入当前分支" = "%d of %d child branches merged into this branch";
+
+"合入子分支改动" = "Merge child changes here";
+
+"合入 %@" = "Merge into %@";
+
+"从 %@ 同步到当前分支" = "Sync from %@ into this branch";
+
+"将当前分支同步到所有子分支" = "Sync this branch into all children";
+
+"同步" = "Sync";
