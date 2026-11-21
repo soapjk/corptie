@@ -88,7 +88,8 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         const ordinaryMessage = isDirectUserMessageSource(source.type)
           || source.type == null && !source.coordinationContinuation && !source.mailboxMessageId;
         const provenUnsent = operation.kind === "user" && ordinaryMessage && !externallyAttempted
-          && (delivery?.status === "queued" || operation.status === "queued" && !operation.started_at);
+          && (operation.status === "queued" && !operation.started_at && (!delivery || delivery.status === "queued")
+            || operation.status === "running" && operation.started_at && delivery?.status === "queued");
         if (provenUnsent || operation.status === "queued" && retained.has(operation.task_id) && !externallyAttempted) {
           // Keep the original message and operation identity. A claim which
           // never reached the durable dispatch boundary can be released safely.

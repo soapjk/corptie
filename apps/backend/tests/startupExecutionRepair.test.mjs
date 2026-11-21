@@ -1,6 +1,45 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { recoverStartupExecutionOffMainThread } from "../src/store/startupExecutionRecoveryRunner.mjs";
+
+test("restart retains the original undelivered chat and never replays cancelled, attempted, ambiguous or autonomous work", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "corptie-chat-restart-"));
+  const dbPath = join(directory, "fixture.sqlite");
+  const configPath = join(directory, "config.json");
+  const store = new CorptieStore({ dbPath, configPath, dataRoot: directory, manageProcessEnvironment:false });
+  await store.initialize({resolveDataPath:false});
+  t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
+  store.createAgent({id:"agent:test",name:"Test"});
+  const sessionId="session:worker";
+  store.upsertSession({id:sessionId,title:"Worker",agentId:"agent:test",provider:"test",status:"complete"});
+  const add=(id,type="desktop")=>store.createUserMessageDelivery({deliveryId:`d:${id}`,messageId:id,sessionId,
+    agentId:"agent:test",binding:{bindingId:"b",providerId:"test",providerSessionId:"p",routingVersion:1},
+    text:"继续",source:{type,dispatchBlock:{kind:"waiting",code:"WORKTREE_CONFLICT_OR_RECOVERY"}}});
+  add("current");add("mobile","remote-client");add("auto","scheduled_session_task");
+  add("withdrawn");store.updateAgentTask("withdrawn",{status:"cancelled"});store.updateMessageDelivery("d:withdrawn",{status:"cancelled"});
+  add("attempted");store.updateMessageDelivery("d:attempted",{attemptCount:1,lastAttemptAt:new Date().toISOString()});
+  add("unknown");store.updateMessageDelivery("d:unknown",{status:"delivery_unknown",providerTurnId:"turn:unknown"});
+  add("running");store.updateAgentTask("running",{status:"running"});
+  for (let boot=0;boot<2;boot++) {
+    const { queued } = await recoverStartupExecutionOffMainThread({ dbPath, configPath, dataRoot: directory });
+    const registrations = queued.map(([id, session]) => { assert.equal(session, sessionId); return id; });
+    assert.deepEqual(registrations.sort(),["current","mobile"]);
+    for (const id of registrations) {
+      assert.equal(store.getAgentTask(id).status,"queued");
+      assert.equal(store.getMessageDelivery(`d:${id}`).status,"queued");
+      assert.notEqual(store.getSessionItem(sessionId,id).status,"failed");
+    }
+  }
+  assert.equal(store.getAgentTask("auto").status, "failed");
+  for (const id of ["attempted", "unknown", "running"]) {
+    assert.equal(store.getAgentTask(id).executionEvidence.restartRecovery.state, "outcome_unknown");
+  }
+  assert.equal(store.getAgentTask("withdrawn").status,"cancelled");
+});
 
 test("startup repair rolls back partial failure and a successful retry is idempotent", async () => {
   const store = new CorptieStore({

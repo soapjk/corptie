@@ -54,6 +54,18 @@ test("automatic Worktree mutation holds messages without claiming or exhausting 
   assert.equal(f.sends.length, 1);
 });
 
+test("a held execution ahead of a direct message does not block that user's turn", async () => {
+  const f = fixture({ inspectWorkspaceDispatchBlocker: (_id, operation) => operation.source.type === "desktop"
+    ? null : { reason: "WORKTREE_CONFLICT_OR_RECOVERY", message: "冲突待处理" } });
+  const task = f.add("autonomous", {source:{type:"mailbox_event"}});
+  f.add("user", {source:{type:"desktop",dispatchBlock:{code:"WORKTREE_CONFLICT_OR_RECOVERY",kind:"waiting"}}});
+  await f.queue.drainAgentWork("session");
+  assert.equal(f.tasks.get(task.taskId).status,"queued");
+  assert.equal(f.tasks.get(task.taskId).source.dispatchBlock.code,"WORKTREE_CONFLICT_OR_RECOVERY");
+  assert.equal(f.sends.length,1);assert.equal(f.sends[0][1],"user");
+  assert.equal(f.tasks.get("user").source.dispatchBlock,undefined);
+});
+
 function fixture(overrides = {}) {
   // This is a host orchestration contract fixture. Transactional authorization
   // and compare-and-set races are exercised separately with the real Worker.
