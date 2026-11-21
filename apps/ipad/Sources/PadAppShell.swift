@@ -876,7 +876,7 @@ private struct PadDeviceSettingsView: View {
             Button("取消", role: .cancel) { cloudRevocation = nil }
             Button("移除设备", role: .destructive) {
                 cloudRevocation = nil
-                Task { await connection.revokeCloudDevice(device) }
+                Task { await connection.revokeCloudDevice(device, verifyAccount: CloudSignInSession.verifyDeviceManagement) }
             }
         } message: { device in
             CloudDeviceRemovalMessage(device: device,
