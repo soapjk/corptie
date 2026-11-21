@@ -63,6 +63,7 @@ function fixture(overrides = {}) {
     },
     getAgentTask: id => tasks.get(id),
     getRunningAgentTaskForSession: id => [...tasks.values()].find(row => row.sessionId === id && row.status === "running"),
+    terminalTurnForAgentWork: () => null,
     getSession: id => ({ id, status: "idle" }),
     getLogicalSessionByLegacySessionId: () => null,
     updateAgentTask(id, patch) {
@@ -108,6 +109,32 @@ function fixture(overrides = {}) {
   }
   return { queue, add, tasks, events, sends, syncs, settled, scheduled, reads, deps };
 }
+
+test("an idle probe cannot cancel work already settled by its own turn", async () => {
+  const f = fixture();
+  f.add("old", {status:"running",targetTurnId:"turn:old"});
+  const queue = createRuntimeAgentWorkQueue({...f.deps,inspectCollaborationSession:async () => {
+    f.deps.store.updateAgentTask("old",{status:"completed"});
+    return "idle";
+  }});
+  await queue.drainAgentWork("session");
+  assert.equal(f.tasks.get("old").status,"completed");
+  assert.equal(f.events.length,0);
+  assert.equal(f.sends.length,0);
+});
+
+test("orphan recovery settles the matching terminal turn before consuming the next message", async () => {
+  const f = fixture();
+  f.add("old", {status:"running",targetTurnId:"turn:old"});
+  f.deps.store.terminalTurnForAgentWork = task => {
+    assert.equal(task.targetTurnId,"turn:old"); return {status:"failed",failure:{message:"actual turn failure"}};
+  };
+  await f.queue.drainAgentWork("session");
+  assert.equal(f.tasks.get("old").status,"failed");
+  assert.equal(f.tasks.get("old").lastError,"actual turn failure");
+  assert.equal(f.settled.length,1);
+  assert.equal(f.sends.length,0);
+});
 
 test("durable rows do not reconstruct runtime membership and queue reads remain bounded", async () => {
   const f = fixture();

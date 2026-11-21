@@ -144,12 +144,15 @@ export class TimelineMutationRepository {
 
   removeItem(sessionId, itemId) {
     const previous = this.selectOne("SELECT type, text, status, presentation_role, raw_metadata_json FROM session_items WHERE session_id=? AND id=?", [sessionId, itemId]);
+    if (!previous) return false;
     this.db.run("DELETE FROM session_items WHERE session_id = ? AND id = ?", [sessionId, itemId]);
     if (this.db.getRowsModified() > 0) {
       this.scheduleSave();
       notifyArtifactRetention(this.db);
       this.notifyTimelineDirty(sessionId, { quickMessagesChanged: quickMessageContribution(previous) != null });
+      return true;
     }
+    return false;
   }
 
   clearItems(sessionId) {

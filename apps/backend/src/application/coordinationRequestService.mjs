@@ -1,6 +1,7 @@
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 import { randomUUID } from "node:crypto";
 import { BackgroundOperationQueue } from "./backgroundOperationQueue.mjs";
+import { dispatchResponse } from "./coordinationDispatchResponse.mjs";
 
 const terminal = new Set(["completed", "failed", "cancelled"]);
 const fault = (code, message = code) => Object.assign(new Error(message), { code, statusCode: 409 });
@@ -157,10 +158,14 @@ export class CoordinationRequestService {
   dependency(id) {
     const row = this.get(id);
     if (!row) return null;
-    const result = row.response_item_id && this.store.selectOne("SELECT text FROM session_items WHERE id=?", [row.response_item_id]);
+    const sessionId = this.store.getLogicalSession(row.main_session_id)?.legacySessionId;
+    const result = sessionId && row.response_item_id && this.store.selectOne("SELECT text FROM session_items WHERE session_id=? AND id=?", [sessionId, row.response_item_id]);
     return { requestId: id, status: row.status, responseItemId: row.response_item_id, result: result?.text ?? null, errorCode: row.error_code, dispatches: this.dispatches(row) };
   }
   dispatches(row) {
+    if (row?.dispatch_json) return this.store.selectAll(`SELECT d.dispatch_id AS dispatchId,d.target_task_id AS taskId,d.status
+      FROM json_each(?) item JOIN task_coordination_dispatches d ON d.dispatch_id=json_extract(item.value,'$.dispatchId')
+      WHERE d.parent_task_id=? AND d.source_session_id=? ORDER BY item.key`, [row.dispatch_json,row.parent_task_id,row.main_session_id]);
     return row?.shadow_session_id ? this.store.selectAll("SELECT dispatch_id AS dispatchId,target_task_id AS taskId,status FROM task_coordination_dispatches WHERE executor_session_id=?", [row.shadow_session_id]) : [];
   }
   supplementPending(target) {
@@ -256,11 +261,19 @@ export class CoordinationRequestService {
     this.store.upsertTimelineItemProjection(main.sessionId, item);
     this.emitEvent("SessionCoordinationMilestone", { item, turnId: id }, { sessionId: main.sessionId });
   }
-  publishDispatch(id, batchId) {
+  publishDispatch(id, admitted) {
     const row=this.get(id); if(!row || terminal.has(row.status))return;
-    this.turns.dispatch.progress?.refresh(batchId);
-    this.update(id,{response_item_id:batchId ? `coordination-progress:${batchId}` : null,
-      dispatch_json:JSON.stringify(this.dispatches(row))});
+    const main = this.owner(row);
+    this.turns.dispatch.progress?.refresh(admitted.batchId);
+    const dispatches = admitted.dispatches.map(receipt => ({dispatchId:receipt.dispatchId,taskId:receipt.targetTaskId,
+      status:receipt.status,...(receipt.reused ? {reused:true} : {})}));
+    const response = dispatchResponse(this.store, main.sessionId, row, admitted.batchId, dispatches, now());
+    this.store.runInTransaction(() => {
+      if (response.item) this.store.upsertTimelineItemProjection(main.sessionId, {...response.item,bindingId:main.bindingId});
+      this.update(id,{response_item_id:response.id,dispatch_json:JSON.stringify(dispatches)});
+    });
+    this.emitEvent("SessionCoordinationCompleted", {turnId:id,hasAgentMessage:Boolean(response.item),item:response.item,
+      progressBatchId:admitted.batchId}, {sessionId:main.sessionId});
     this.finish(id,"completed");
   }
   publish(id, item, dispatches = null) {

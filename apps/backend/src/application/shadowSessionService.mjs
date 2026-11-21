@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { assertChildAutomationAllowed, manualChildHold } from "./manualChildStop.mjs";
 import { RESTART_INTERRUPTION } from "../store/startupExecutionRepair.mjs";
 
-const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 409 }); };
+const fail = (code, message = code) => { throw Object.assign(new Error(message), { code, statusCode: 409 }); };
 export const SHADOW_SCOPE = Object.freeze(["read_children", "dispatch_children", "review_results", "deliver_children", "reclaim_children", "publish_reports"]);
 
 // This service owns the delegation, not execution. Provider lifecycle, mailbox
@@ -340,7 +340,8 @@ export class ShadowSessionService {
     if (!child || child.parent_task_id !== delegation.parent_task_id) fail("SHADOW_CHILD_OUTSIDE_SCOPE");
     assertChildAutomationAllowed(this.store, taskId);
     const report = this.store.selectOne("SELECT * FROM coordination_shadow_reports WHERE report_id=? AND shadow_session_id=?", [reportId, shadowId]);
-    if (!report || report.requirement_revision !== delegation.requirement_revision) fail("SHADOW_REQUIREMENT_CHANGED");
+    if (!report || report.requirement_revision !== delegation.requirement_revision)
+      fail("SHADOW_REQUIREMENT_CHANGED", "交付依据来自较早的需求或其他影子会话，需要按当前需求重新核对。");
     if (!Array.isArray(evidence) || !evidence.length || evidence.length > 20) fail("SHADOW_REVIEW_EVIDENCE_REQUIRED");
     for (const id of evidence) {
       const found = this.store.selectOne(`SELECT i.id FROM session_items i JOIN sessions s ON s.id=i.session_id
@@ -485,24 +486,33 @@ export class ShadowSessionService {
     if (batchId && !this.store.selectOne("SELECT 1 FROM coordination_progress_batches WHERE batch_id=? AND parent_task_id=?", [batchId, row.parent_task_id])) fail("SHADOW_REPORT_BATCH_INVALID");
     if(planId&&!this.checklists?.read(row.parent_task_id,{planId}))fail('SHADOW_REPORT_BATCH_INVALID');
     const reportKey = planId?`summary-plan:${planId}`:batchId && !decision ? `summary-batch:${batchId}:${revision}` : turnId;
+    if (revision !== row.requirement_revision)
+      fail("SHADOW_REQUIREMENT_CHANGED", "核对期间需求已更新，需要按最新需求重新核对。");
     const old = this.store.selectOne("SELECT * FROM coordination_shadow_reports WHERE main_session_id=? AND source_turn_id=?", [row.main_session_id, reportKey]);
-    if (old && ((!batchId && !planId) || old.body === body)) return old;
-    // A report derived from an older requirement must never replace current
-    // user intent or claim the newer request has been completed.
-    if (revision !== row.requirement_revision) fail("SHADOW_REQUIREMENT_CHANGED");
+    const sameReview = old?.requirement_revision === revision && old.shadow_session_id === shadowId;
+    if (old && ((!planId && reportKey === turnId) || (sameReview && old.body === body))) return old;
     if (typeof body !== "string" || !body.trim() || Buffer.byteLength(body) > 32 * 1024) fail("SHADOW_REPORT_INVALID");
-    const reportId = old?.report_id ?? `shadow-report:${randomUUID()}`, createdAt = old?.created_at ?? new Date().toISOString();
+    const timestamp = new Date().toISOString();
+    const reportId = sameReview ? old.report_id : `shadow-report:${randomUUID()}`;
+    const createdAt = sameReview ? old.created_at : timestamp;
     const { logical: main } = this.owner(row.main_session_id);
     const item = { id: reportId, turnId: reportId, bindingId: main.activeBinding.bindingId,
       type: "agentMessage", presentationRole: "final_answer", text: body, status: "completed", turnStatus: "completed", createdAt,
       rawMetadataJSON: JSON.stringify({ executionMode: "shadow_report", sourceSessionId: shadowId, sourceTurnId: turnId, progressBatchId: batchId || null, coordinationEvent:{kind:decision ? "decision" : "summary",batchId}, decision }) };
     this.store.runInTransaction(() => {
-      if (old) this.store.db.run("UPDATE coordination_shadow_reports SET body=? WHERE report_id=?", [body, reportId]);
+      // A plan has one visible summary. Existing approvals still identify the
+      // review that authorized them, including its author and requirement.
+      if (old && !sameReview) {
+        this.store.db.run("UPDATE coordination_shadow_reports SET source_turn_id=? WHERE report_id=?",
+          [`${reportKey}:previous:${old.report_id}`, old.report_id]);
+        if (!planId) this.store.removeItem(main.legacySessionId, old.report_id);
+      }
+      if (sameReview) this.store.db.run("UPDATE coordination_shadow_reports SET body=? WHERE report_id=?", [body, reportId]);
       else this.store.db.run(`INSERT INTO coordination_shadow_reports
         (report_id,main_session_id,shadow_session_id,source_turn_id,requirement_revision,body,decision_json,created_at) VALUES(?,?,?,?,?,?,?,?)`,
         [reportId, row.main_session_id, shadowId, reportKey, revision, body, decision ? JSON.stringify(decision) : null, createdAt]);
       if(!planId)this.store.upsertTimelineItemProjection(main.legacySessionId, item);
-      this.store.db.run("UPDATE coordination_shadow_sessions SET processed_revision=?,updated_at=? WHERE main_session_id=?", [revision, createdAt, row.main_session_id]);
+      this.store.db.run("UPDATE coordination_shadow_sessions SET processed_revision=?,updated_at=? WHERE main_session_id=?", [revision, timestamp, row.main_session_id]);
     });
     this.store.scheduleSave();
     // Projection only: no mailbox event, Provider send, main turn or main status.

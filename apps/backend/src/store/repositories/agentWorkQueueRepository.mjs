@@ -109,6 +109,16 @@ export class AgentWorkQueueRepository {
     return row ? agentTaskFromRow(row) : null;
   }
 
+  terminalTurnForAgentWork(task) {
+    if (!task?.targetTurnId) return null;
+    // Provider turn IDs can repeat across bindings. An ambiguous turn cannot
+    // settle an operation from an older workspace or Provider binding.
+    const rows = this.selectAll(`SELECT execution_status,failure_json FROM session_turns
+      WHERE session_id=? AND turn_id=? LIMIT 2`, [task.sessionId, task.targetTurnId]);
+    if (rows.length !== 1 || !["completed","cancelled","failed"].includes(rows[0].execution_status)) return null;
+    return {status:rows[0].execution_status, failure:parseJson(rows[0].failure_json, null)};
+  }
+
   getRunningAgentTask(agentId) {
     const row = this.selectOne(
       "SELECT * FROM agent_operations WHERE agent_id = ? AND status = 'running' ORDER BY started_at ASC LIMIT 1",
