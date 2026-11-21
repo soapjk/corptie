@@ -11,6 +11,7 @@ import { conversationWorktreeBlocker } from "../src/application/workChatReadOnly
 import { SessionChannelService } from "../src/collaboration/sessionChannelService.mjs";
 import test from "node:test";
 import { CoordinationDecisionService } from "../src/application/coordinationDecisionService.mjs";
+import { reconcileStartupQueue } from "../src/application/backendStartupMaintenance.mjs";
 import { ExecutionChecklistContinuationService } from "../src/application/executionChecklistContinuationService.mjs";
 import { ExecutionChecklistService } from "../src/application/executionChecklistService.mjs";
 import assert from "node:assert/strict";
@@ -1733,6 +1734,15 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     const resume = f.store.getAgentTask(first.continuation.operationId);
     assert.equal(resume.source.coordinationContinuation.successfulReads, 0);
     assert.equal(resume.source.coordinationContinuation.originalSource.mailboxMessageId, f.root.source.mailboxMessageId);
+    const ordinary = f.store.enqueueAgentTask({taskId:"ordinary-message", sessionId:f.source.sessionId,
+      agentId:f.root.agentId, kind:"user", priority:100, text:"普通消息", source:{type:"desktop"}});
+    const registrations = [];
+    reconcileStartupQueue(f.store, f.turns, (sessionId, id) => {
+      assert.equal(f.store.getAgentTask(ordinary.taskId).status, "failed");
+      assert.equal(f.store.getAgentTask(id).status, "queued");
+      registrations.push([sessionId, id]);
+    });
+    assert.deepEqual(registrations, [[f.reference.sessionId, resume.taskId]]);
     await f.start(resume, input => {
       assert.equal(input.timeoutMs, 300_000);
       f.advance(140_000);
@@ -1742,7 +1752,75 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     await nextTick();
     assert.deepEqual(f.delivered, [f.dispatch.target_task_id]);
     assert.equal(f.coordinator.listForParent(f.parent.id).length, 1);
-    assert.equal(f.store.listAgentTasksForSession(f.source.sessionId).length, 0);
+    assert.deepEqual(f.store.listAgentTasksForSession(f.source.sessionId).map(task => task.taskId), [ordinary.taskId]);
+  });
+}
+
+test("startup restores both review operations failed by an older restart sweep under their original mailbox IDs", async t => {
+  const f = await shadowReviewTimeoutFixture(t);
+  const second = await f.finish("second_review");
+  f.coordinator.flushReports();
+  const secondMail = f.mailbox.raw(f.reference.logicalSessionId, f.coordinator.get(second).report_message_id);
+  const roots = [f.root, f.store.getAgentTask(secondMail.operation_id)];
+  const ids = [];
+  for (const root of roots) ids.push((await f.start(root, f.timeout)).continuation.operationId);
+  const notices = ids.map(id => f.store.getAgentTask(id).source.mailboxMessageId);
+  f.store.reconcileInterruptedSessionExecutionAtStartup();
+  for (const id of ids) assert.equal(f.store.getAgentTask(id).status, "failed");
+  assert.equal(f.turns.recoverShadowReviews(() => assert.fail("wrong parent"), "logical:other"), 0);
+  for (let restart = 0; restart < 2; restart++) {
+    const queued = [];
+    reconcileStartupQueue(f.store, f.turns, (sessionId, id) => {
+      assert.equal(sessionId, f.reference.sessionId);
+      assert.equal(f.store.getAgentTask(id).status, "queued");
+      queued.push(id);
+    });
+    assert.deepEqual(queued.sort(), [...ids].sort());
+    assert.deepEqual(ids.map(id => f.store.getAgentTask(id).source.mailboxMessageId), notices);
+  }
+  assert.equal(f.turns.recoverShadowReviews(() => assert.fail("already queued"), "logical:parent"), 0);
+  assert.equal(f.coordinator.listForParent(f.parent.id).length, 2);
+  for (const root of roots) assert.equal(f.store.getAgentTask(root.taskId).status, "completed");
+  assert.deepEqual(f.delivered, []);
+});
+
+test("a second restart preserves a review handed off from an interrupted host read", async t => {
+  const f = await shadowReviewTimeoutFixture(t);
+  const ref = f.reference, turnId = `coordination:${f.root.source.mailboxMessageId}`;
+  f.store.upsertSessionTurn({sessionId:ref.sessionId,bindingId:ref.bindingId,
+    routingVersion:ref.routingVersion,turnId,executionStatus:"running"});
+  f.store.updateAgentTask(f.root.taskId, {status:"running",targetTurnId:turnId,source:{...f.root.source,
+    coordinationContinuation:{version:1,rootTurnId:turnId,rootBindingId:ref.bindingId,segment:0,phase:"reading",
+      logicalSessionId:ref.logicalSessionId,taskId:f.parent.id,workId:f.work.id,originalSource:f.root.source,
+      message:f.root.text,readResults:[],pendingQueries:[],successfulReads:0}}});
+  for (let restart = 0; restart < 2; restart++) {
+    const queued = [];
+    reconcileStartupQueue(f.store, f.turns, (_session, id) => queued.push(id));
+    assert.deepEqual(queued, [turnId+":continue:1"]);
+    assert.equal(f.store.getAgentTask(queued[0]).status, "queued");
+  }
+  assert.equal(f.mailbox.raw(ref.logicalSessionId, f.root.source.mailboxMessageId).disposition, "pending");
+  await f.start(f.store.getAgentTask(turnId+":continue:1"), () => ({
+    text:JSON.stringify({kind:"discussion",items:[],reply:"已核对",progressUpdates:[
+      {taskId:f.dispatch.target_task_id,summary:"已核对",outcome:"ready"}]})
+  }));
+  await nextTick();
+  assert.deepEqual(f.delivered, [f.dispatch.target_task_id]);
+});
+
+for (const reason of ["dispatch attempted", "user cancelled", "ignored notice", "retired result", "different failure"]) {
+  test(`startup keeps an interrupted review retired for ${reason}`, async t => {
+    const f = await shadowReviewTimeoutFixture(t);
+    const first = await f.start(f.root, f.timeout);
+    const op = f.store.getAgentTask(first.continuation.operationId);
+    f.store.reconcileInterruptedSessionExecutionAtStartup();
+    if (reason === "dispatch attempted") f.store.updateAgentTask(op.taskId, {source:{...op.source,mailboxDispatchAttempted:true}});
+    if (reason === "user cancelled") f.store.updateAgentTask(op.taskId, {status:"cancelled",cancellation:{actor:"user",reason:"stop"}});
+    if (reason === "ignored notice") f.store.db.run("UPDATE session_mailbox_messages SET disposition='ignored' WHERE operation_id=?", [op.taskId]);
+    if (reason === "retired result") f.coordinator.update(f.dispatch.dispatch_id, {status:"failed",error_code:"OUTCOME_CHANGED"});
+    if (reason === "different failure") f.store.updateAgentTask(op.taskId, {lastError:"unrelated failure"});
+    reconcileStartupQueue(f.store, f.turns, () => assert.fail("this review must not be registered"));
+    assert.equal(f.store.getAgentTask(op.taskId).status, reason === "user cancelled" ? "cancelled" : "failed");
   });
 }
 
@@ -1753,15 +1831,15 @@ test("a second stalled inspection exposes the real reason and a scoped manual re
   const failed = await f.start(resumed, f.timeout);
   assert.equal(failed.continuation, undefined);
   assert.equal(f.shadow.summary("logical:parent").recoveryReason, "COORDINATION_MODEL_TIMEOUT");
-  f.coordinator.unresolvedReviewError = mainId => f.turns.timedOutShadowReviews(mainId).next().value?.code;
+  f.coordinator.unresolvedReviewError = mainId => f.turns.recoverableShadowReviews(mainId).next().value?.code;
   f.coordinator.onRuntimeEvent("AgentWorkCompleted", {task:f.store.getAgentTask(f.root.taskId)});
   assert.equal(f.shadow.summary("logical:parent").canRecover, true);
   const registrations = [];
   const register = (_session, op) => registrations.push(op);
-  assert.equal(f.turns.recoverShadowReviewTimeouts(register), 0);
-  assert.equal(f.turns.recoverShadowReviewTimeouts(register, "logical:other"), 0);
-  assert.equal(f.turns.recoverShadowReviewTimeouts(register, "logical:parent"), 1);
-  assert.equal(f.turns.recoverShadowReviewTimeouts(register, "logical:parent"), 0);
+  assert.equal(f.turns.recoverShadowReviews(register), 0);
+  assert.equal(f.turns.recoverShadowReviews(register, "logical:other"), 0);
+  assert.equal(f.turns.recoverShadowReviews(register, "logical:parent"), 1);
+  assert.equal(f.turns.recoverShadowReviews(register, "logical:parent"), 0);
   f.coordinator.update(f.dispatch.dispatch_id, {status:"failed",error_code:"OUTCOME_CHANGED"});
   await f.start(f.store.getAgentTask(registrations[0]), () => assert.fail("an outdated inspection cannot call the planner"));
   assert.equal(f.store.getAgentTask(registrations[0]).status, "completed");
@@ -1788,10 +1866,11 @@ for (const scenario of ["before admission", "uncertain admission", "cancelled", 
   }
   const registrations = [];
   const register = (_session, op) => registrations.push(op);
-  f.turns.recover(register);
+  reconcileStartupQueue(f.store, f.turns, register);
   assert.deepEqual(registrations, scenario === "before admission" ? [turnId+":continue:1"] : []);
+  if (registrations.length) assert.equal(f.store.getAgentTask(registrations[0]).status, "queued");
   assert.equal(f.store.getAgentTask(f.root.taskId).status, "failed");
-  assert.equal(f.turns.recoverShadowReviewTimeouts(register), 0);
+  assert.equal(f.turns.recoverShadowReviews(register), 0);
   assert.deepEqual(f.delivered, []);
  });
 }

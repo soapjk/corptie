@@ -1,5 +1,17 @@
+export function reconcileStartupQueue(store, coordinationTurns, registerQueuedWork) {
+  // The coordinator owns its read checkpoints. Settle everything else before
+  // handing the exact recovered operations to the process-local queue.
+  const queued = new Map();
+  const counts = store.runInTransaction(() => {
+    coordinationTurns.recover((sessionId, operationId) => queued.set(operationId, sessionId));
+    return store.reconcileInterruptedSessionExecutionAtStartup(undefined, [...queued.keys()]);
+  });
+  for (const [operationId, sessionId] of queued) registerQueuedWork(sessionId, operationId);
+  return counts;
+}
+
 export function scheduleBackendStartupMaintenance({
-  store, taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
+  store, coordinationTurns, registerQueuedWork, taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
   knownActiveWorktrees, worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
   reconcileWorkChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
   tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
@@ -10,7 +22,7 @@ export function scheduleBackendStartupMaintenance({
   // capabilities: start them only after the frontend can connect, and contain
   // every failure inside the affected background capability.
   setImmediate(() => {
-    const reconciled = store.reconcileInterruptedSessionExecutionAtStartup();
+    const reconciled = reconcileStartupQueue(store, coordinationTurns, registerQueuedWork);
     if (Object.values(reconciled).some((count) => count > 0)) {
       console.warn(`[startup-interruption-reconcile] ${JSON.stringify(reconciled)}`);
     }
