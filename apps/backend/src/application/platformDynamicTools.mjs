@@ -87,7 +87,7 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_tasks_manage",
-    "List, inspect, edit, delete, or manage dependencies for Tasks. Creation is allowed only when the current direct user message explicitly requests a new Task and authoritative turn evidence is supplied; assistant initiative, complexity, and decomposition are not authorization.",
+    "List, inspect, edit, delete, or manage dependencies for Tasks. For creation supply authoritative current direct-user turn evidence.",
     {
       action: {
         type: "string",
@@ -201,7 +201,7 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_collaboration_manage",
-    "Discover exact Session actors, create an explicitly user-requested target Task with its Worker Session, and stage formal Session-to-Session collaboration for real user confirmation. create_task requires authoritative evidence that the current direct user explicitly requested a new Task; assistant or peer judgment is not authorization.",
+    "Discover exact Session actors, create a target Task with its Worker Session, and stage formal Session-to-Session collaboration for real user confirmation. create_task requires authoritative current direct-user turn evidence.",
     {
       action: { type: "string", enum: ["discover_sessions", "get_session", "create_task", "start_worker", "request"] },
       session_id: id("Exact logical or Provider Session id."), work_id: id("Explicit target Work id."),

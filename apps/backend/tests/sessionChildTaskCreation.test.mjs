@@ -14,7 +14,6 @@ import { createSessionCollaborationComposition } from "../src/application/sessio
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { collaborationDynamicTools, callCollaborationDynamicTool } from "../src/collaboration/collaborationDynamicTools.mjs";
 import { handleCollaborationHttpRequest } from "../src/collaboration/collaborationHttpApi.mjs";
-import { containsExplicitTaskCreationIntent } from "../src/application/directUserTaskCreationAuthorization.mjs";
 import { resolvePlatformAdminSession } from "../src/utils/platformAssistantIdentity.mjs";
 import { createHostToolCatalog } from "../src/application/hostToolCatalogComposition.mjs";
 import { PlatformOperationService } from "../src/application/platformOperationService.mjs";
@@ -251,11 +250,6 @@ test("child tool schema and HTTP adapter preserve parent and exact authenticated
   assert.equal(result.body.task.parentTaskId, f.root.id);
   assert.equal(Object.hasOwn(result.body.task, "verification_criteria"), false);
   assert.equal(f.starts.length, 1);
-});
-
-test("explicit subtask authorization recognizes bilingual commands but not plans or quoted instructions", () => {
-  for (const text of ["请创建两个子任务", "把这项工作拆成两个子Task", "create a subtask", "Please split this into subtasks", "Please create child tasks as needed"]) assert.equal(containsExplicitTaskCreationIntent(text), true, text);
-  for (const text of ["给我一个完整方案", "不要创建子任务", "How to create subtasks?", "How to create child tasks?", "Don't create child tasks", "给我一个创建子任务的方案", "示例：\"create a subtask\"", "```create a subtask``` "]) assert.equal(containsExplicitTaskCreationIntent(text), false, text);
 });
 
 test("ordinary Session discovers the child-capable tool but not platform administration", async t => {

@@ -41,7 +41,7 @@ test("dynamic collaboration tools are top-level, eagerly loaded, unique, and pro
   assert.equal(Object.hasOwn(createTask.inputSchema.properties, "source_task_id"), false);
   assert.equal(createTask.inputSchema.properties.artifact_reference.required[0], "artifact_id");
   assert.equal(createTask.inputSchema.properties.file_reference.required[0], "path");
-  assert.match(createTask.description, /explicit current direct-user request/);
+  assert.match(createTask.description, /authoritative current direct-user turn evidence/);
   assert.match(createTask.description, /Child creation is autonomous/);
   assert.deepEqual(createTask.inputSchema.required, [
     "title", "agent_id", "idempotency_key"

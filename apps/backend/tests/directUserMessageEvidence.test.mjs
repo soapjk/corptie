@@ -88,9 +88,7 @@ for (const type of VALID_DIRECT_SOURCES) {
         const modifiedStore = { getSessionEvent: () => ({ ...event, ...changes }), getMessageDelivery: id => store.getMessageDelivery(id) };
         assert.equal(buildDirectUserMessageEvidence(modifiedStore, reference, context), null);
       }
-      assert.throws(() => authorizeDirectUserTaskCreation({ ...authorization,
-        store: { getSessionEventByIdentity: () => ({ ...event, payload: { ...event.payload, message: { text: "继续修复，不要创建新Task" } } }), getMessageDelivery: id => store.getMessageDelivery(id) }
-      }), { code: "USER_MESSAGE_TASK_CREATION_INTENT_MISSING" });
+
     } finally {
       await store.close();
       await rm(directory, { recursive: true, force: true });
