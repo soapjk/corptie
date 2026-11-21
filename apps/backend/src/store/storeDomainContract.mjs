@@ -23,6 +23,16 @@ import { storeRepositoryDelegateMap } from "./storeRepositoryDelegates.mjs";
 // and accept/return data only. Authorization is owned by the calling Session;
 // commands must also revalidate mutable database preconditions in that transaction.
 const reads = [
+  "readMcpInstallationForUpdate",
+  "getSessionRecoveryAttempt", "getSessionRecoveryAttemptByIdempotency", "listSessionRecoveryEventSample",
+  "readWorkspaceTransitionProviderSession", "readFailedStartupAllocation", "readTaskStartupWorktree", "readTaskWorktreeOccupancy",
+  "listFeishuAssignments", "listFeishuBots", "listFeishuBindings", "getFeishuAssignmentForBot", "getFeishuBot", "getFeishuBinding", "readFeishuBotInventory", "readFeishuEnabledAssignmentBots",
+  "readClaudeStoredSession", "hasSessionTurnForBinding",
+  "rankCollaborationResources", "listActiveProviderSessionIds",
+  "readMcpInteractionRoute",
+  "getLogicalSessionByName",
+  "mcpCredentialMigrationReferences", "mcpList", "mcpDefaultEnabledServerIds", "mcpGet", "mcpInstalledForRequest", "mcpListPackageVersions", "mcpListForAgent", "mcpAssignmentDetailsForAgent", "mcpDeletionImpact", "mcpRuntimeEvents", "mcpLatestRuntimeEvent", "mcpCleanupRows", "mcpPackageReferenced", "mcpCredentialReferenced", "mcpCleanupCount", "mcpRetainedVersion", "mcpAssignment", "mcpEnabledServerRows", "mcpInstallationRevisionRows", "mcpAgentServerRows", "mcpAgentRevisionRows",
+  "getRegistrySkill", "getInstallOperation", "registrySkillDeletionImpact", "listSkillRuntimeEvents",
   "countActiveScheduledSessionRuns", "countPendingScheduledSessionRunsForLogicalSession", "getScheduledSessionRun", "getScheduledSessionRunByKey", "getScheduledSessionRunForAgentTask", "getScheduledSessionTask", "listExpiredActiveScheduledSessionTasks", "listExpiredScheduledSessionRuns", "listScheduledSessionEvents", "listScheduledSessionRuns", "listAllGitWorktrees",
   "sshWorkspaceConnection", "sshWorkspaceListConnections", "sshWorkspaceLocation", "sshWorkspaceObservation",
   "readSessionToolMetadata", "readSessionToolBinding", "readProspectiveSessionToolBinding", "readSessionToolInvocation",
@@ -53,6 +63,18 @@ const reads = [
   "getRuntimeState", "getSessionContextReference", "listSessionContextReferences"
 ];
 const writes = [
+  "cancelSessionRecoveryAttempt", "claimSessionRecoveryBoundary", "commitSessionRecoveryBinding", "freezeSessionRecoveryAttempt", "recordSessionRecoveryReplacement", "replaceSessionRecoveryReplacement", "requestSessionRecoveryCancellation", "retryUnstartedSessionRecoveryAttempt", "saveSessionRecoveryManifest",
+  "retireLogicalSessionWorkspace",
+  "createFeishuBot", "updateFeishuBot", "deleteFeishuBot", "replaceFeishuPairingCode", "consumeFeishuPairingCode", "revokeFeishuBinding", "updateFeishuBindingChat", "claimFeishuInboundEvent", "assignFeishuSession", "releaseFeishuAssignment", "advanceFeishuDeliveryCursor", "feishuDeliveredItemIds", "markFeishuItemDelivered",
+  "persistClaudeSessionIdentity",
+  "recoverRelocatedRolloutDeliveries",
+  "createMcpInteractionItem", "settleMcpInteractionItem",
+  "mcpEnqueueCleanup", "mcpSaveVerified", "mcpSetEnabled", "mcpRecordRuntimeEvent", "mcpFinishCleanup", "mcpRetryCleanup", "mcpReplacePackage", "mcpReplaceConfig", "mcpUpdateAssignment", "mcpRecordCheckSuccess", "mcpRecordCheckFailure", "mcpRemove",
+  "createRegistrySkill", "updateRegistrySkill", "deleteRegistrySkill", "createSkillDeletionOperation",
+  "updateSkillDeletionOperation", "createInstallOperation", "advanceInstallOperation", "recordSkillRuntimeEvent",
+  "issuePlatformConfirmation", "resolvePlatformConfirmation", "consumePlatformConfirmation",
+  "initializeBenchmarkSchema", "ensureBuiltinComputerUse", "reconcileInterruptedSkillInstallations",
+  "setAgentRegistrySkills",
   "recordLegacyHistoryRepair", "importLegacyHistoryRepair", "failSessionRecoveryAttempt", "createAgent", "deleteAgent", "deleteSession", "invalidateProviderSessionProjections",
   "claimDueScheduledSessionTasks", "createScheduledSessionRun", "createScheduledSessionTask", "recordScheduledSessionEvent", "updateScheduledSessionRun", "updateScheduledSessionTask",
   "sshWorkspaceRegisterConnection", "sshWorkspaceRegisterWorkspace", "sshWorkspaceRecordObservation", "sshWorkspaceRecordConnectionState",

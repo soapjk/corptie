@@ -64,7 +64,7 @@ test("accepted automatic delivery removes the exact child Worktree and branch, w
         assert.equal((await gitOutput(["diff","--cached","--name-only"], childPath)).trim(), "");
         await rm(dependency, { recursive: true });
       }
-      const ops=createTaskWorktreeOperations({store:f.store,gitWorkspaces:manager,projectApplicationService:{requireProject:async()=>({mainPath:f.repository})},emitEvent(){}});
+      const ops=createTaskWorktreeOperations({store:workWorkspaceTestStore(f.store),gitWorkspaces:manager,projectApplicationService:{requireProject:async()=>({mainPath:f.repository})},emitEvent(){}});
       let delivery;
       const deletion=new TaskDeletionService({store:workWorkspaceTestStore(f.store),
         authorize:({actor,task})=>actor?.type==="child_delivery" && delivery.authorizesCleanup(task.id,actor.id),
@@ -127,7 +127,7 @@ test("child deletion uses parent delivery and safely retries partial Git cleanup
           VALUES (?,?,?,'test:startup',?,?,?,?)`, [task.id, f.repositoryId, tree.worktreeId, baseTree?.worktreeId ?? null,
           baseTree ? base : null, "now", "now"]);
       }
-      const ops = createTaskWorktreeOperations({ store: f.store, gitWorkspaces: manager,
+      const ops = createTaskWorktreeOperations({store:workWorkspaceTestStore(f.store), gitWorkspaces: manager,
         projectApplicationService: { requireProject: async () => ({ mainPath: f.repository }) }, emitEvent() {} });
       const deletion = new TaskDeletionService({ store: workWorkspaceTestStore(f.store), authorize: ({ actor }) => actor?.type === "user",
         inspectWorktree: ops.inspectTaskWorktree, removeWorktree: ops.removeTaskDeletionWorktree,

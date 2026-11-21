@@ -1,3 +1,4 @@
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -51,8 +52,8 @@ test("model registration uses real MCP and Skill installers, persists results an
     await writeFile(join(source, "SKILL.md"), "---\nname: test-registration\ndescription: Test registration workflow\n---\nTest instructions\n");
     const events = [];
     const catalog = createHostToolCatalog({
-      mcpRegistryService: new McpRegistryService({ store }),
-      skillRegistryService: new SkillRegistryService({ store, skillsDirs: { test: join(root, "runtime") }, cacheRoot: join(root, "cache") }),
+      mcpRegistryService: new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store }),
+      skillRegistryService: new SkillRegistryService({ store: workWorkspaceTestStore(store), skillsDirs: { test: join(root, "runtime") }, cacheRoot: join(root, "cache") }),
       onIntegrationChanged: (type, payload) => events.push({ type, payload })
     });
     const call = (tool, args) => catalog.execute({ ...scope, tool, arguments: args });

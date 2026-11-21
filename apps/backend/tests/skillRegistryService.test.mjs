@@ -1,3 +1,4 @@
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { access, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,7 +31,7 @@ async function fixture() {
     "---", "name: investrace", "description: Record investment decisions", "---", "Investrace instructions"
   ].join("\n"));
   const service = new SkillRegistryService({
-    store,
+    store: workWorkspaceTestStore(store),
     skillsDirs: { test: runtime, second: runtimeSecond },
     cacheRoot
   });
@@ -52,15 +53,15 @@ test("asynchronous installation returns a durable receipt before work and conver
     let completed;
     const finished = new Promise((resolve) => { completed = resolve; });
     const input = { sourceType: "local", source: join(value.source, "skills", "alpha"), assist: false, requestId: "async-request" };
-    const accepted = value.service.submitInstallation(input, { onCompleted: completed });
+    const accepted = await value.service.submitInstallation(input, { onCompleted: completed });
     assert.equal(accepted.status, "accepted");
-    assert.equal(value.service.get(accepted.skillId), null);
-    const replay = value.service.submitInstallation(input);
+    assert.equal(await value.service.get(accepted.skillId), null);
+    const replay = await value.service.submitInstallation(input);
     assert.equal(replay.operationId, accepted.operationId);
     assert.equal(replay.replay, true);
     const skill = await finished;
-    assert.equal(value.service.installationOperation(accepted.operationId).status, "succeeded");
-    assert.equal(value.service.list().length, 1);
+    assert.equal((await value.service.installationOperation(accepted.operationId)).status, "succeeded");
+    assert.equal((await value.service.list()).length, 1);
     assert.equal(skill.installationMode, "managed");
   } finally {
     await value.store.close();
@@ -76,12 +77,12 @@ test("startup reconciliation terminates interrupted work without replaying activ
     value.store.advanceInstallOperation(activating.operationId, "preparing");
     value.store.advanceInstallOperation(activating.operationId, "prepared");
     value.store.advanceInstallOperation(activating.operationId, "activating");
-    value.service.reconcileInterruptedInstallations();
-    assert.equal(value.service.installationOperation(accepted.operationId).status, "failed");
-    assert.equal(value.service.installationOperation(activating.operationId).status, "repair_required");
-    assert.equal(value.service.installationOperation(activating.operationId).errorCode, "SKILL_INSTALL_INTERRUPTED");
-    assert.deepEqual(value.service.reconcileInterruptedInstallations(), []);
-    assert.equal(value.service.list().length, 0);
+    await value.service.reconcileInterruptedInstallations();
+    assert.equal((await value.service.installationOperation(accepted.operationId)).status, "failed");
+    assert.equal((await value.service.installationOperation(activating.operationId)).status, "repair_required");
+    assert.equal((await value.service.installationOperation(activating.operationId)).errorCode, "SKILL_INSTALL_INTERRUPTED");
+    assert.deepEqual(await value.service.reconcileInterruptedInstallations(), []);
+    assert.equal((await value.service.list()).length, 0);
   } finally {
     await value.store.close();
     await rm(value.directory, { recursive: true, force: true });
@@ -102,7 +103,7 @@ test("explicit recovery restores committed snapshots and preserves identity afte
     value.store.advanceInstallOperation(operation.operationId, "activating");
     await writeFile(join(value.runtime, skill.skillId, "SKILL.md"), "uncommitted content");
     await rm(join(value.runtimeSecond, skill.skillId), { recursive: true });
-    value.service.reconcileInterruptedInstallations();
+    await value.service.reconcileInterruptedInstallations();
     const recovered = await value.service.recoverInstallation(operation.operationId);
     assert.equal(recovered.status, "failed");
     assert.equal(recovered.errorCode, "SKILL_INSTALL_ROLLED_BACK");
@@ -110,7 +111,7 @@ test("explicit recovery restores committed snapshots and preserves identity afte
       assert.match(await readFile(join(runtime, skill.skillId, "SKILL.md"), "utf8"), /Alpha instructions/);
     }
     assert.deepEqual(value.store.listRegistrySkillIdsForAgent(agent.agentId), [skill.skillId]);
-    assert.equal(value.service.get(skill.skillId).packageRevision, skill.packageRevision);
+    assert.equal((await value.service.get(skill.skillId)).packageRevision, skill.packageRevision);
     assert.deepEqual(await value.service.recoverInstallation(operation.operationId), recovered);
   } finally {
     await value.store.close();
@@ -176,24 +177,24 @@ test("same-source registration is serialized and aliases cannot create duplicate
   try {
     const input = { sourceType: "local", source: value.source, sourceSubpath: "skills/alpha", assist: false };
     assert.equal((await value.service.previewInstall(input)).status, "new_install");
-    assert.equal(value.service.list().length, 0);
-    const second = new SkillRegistryService({ store: value.store, skillsDirs: { test: value.runtime }, cacheRoot: value.cacheRoot });
+    assert.equal((await value.service.list()).length, 0);
+    const second = new SkillRegistryService({ store: workWorkspaceTestStore(value.store), skillsDirs: { test: value.runtime }, cacheRoot: value.cacheRoot });
     const results = await Promise.allSettled([value.service.register(input), second.register(input)]);
     assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
     assert.equal(results.find((result) => result.status === "rejected").reason.code, "SKILL_ALREADY_REGISTERED");
-    assert.equal(value.service.list().length, 1);
+    assert.equal((await value.service.list()).length, 1);
     const alias = join(value.directory, "alias");
     await symlink(join(value.source, "skills", "alpha"), alias);
     await assert.rejects(value.service.register({ source: alias, assist: false }), { code: "SKILL_ALREADY_REGISTERED" });
-    const first = value.service.list()[0];
+    const first = (await value.service.list())[0];
     assert.equal((await value.service.previewInstall(input)).versionComparison, "unknown");
     const other = await value.service.register({ ...input, sourceSubpath: "skills/investrace", name: first.name });
     assert.notEqual(other.skillId, first.skillId);
     await assert.rejects(value.service.update(other.skillId, { sourceSubpath: "skills/alpha", assist: false }), { code: "SKILL_ALREADY_REGISTERED" });
-    assert.equal(value.service.get(other.skillId).sourceSubpath, "skills/investrace");
+    assert.equal((await value.service.get(other.skillId)).sourceSubpath, "skills/investrace");
     const updated = await value.service.update(first.skillId, { name: "renamed", assist: false });
     assert.equal(updated.skillId, first.skillId);
-    assert.equal(value.service.list().length, 2);
+    assert.equal((await value.service.list()).length, 2);
   } finally {
     await value.store.close();
     await rm(value.directory, { recursive: true, force: true });
@@ -214,7 +215,7 @@ test("legacy duplicate groups are reported and preserved without picking a survi
     assert.equal(report.groups.length, 1);
     assert.equal(report.automaticMerge, false);
     await assert.rejects(value.service.register(input), { code: "SKILL_DUPLICATE_GROUP" });
-    assert.equal(value.service.list().length, 2);
+    assert.equal((await value.service.list()).length, 2);
   } finally {
     await value.store.close();
     await rm(value.directory, { recursive: true, force: true });
@@ -235,11 +236,11 @@ test("managed installation survives source removal, store reopen and idempotent 
     await value.store.close();
     value.store = new CorptieStore({ dbPath: join(value.directory, "corptie.sqlite"), configPath: join(value.directory, "config.json") });
     await value.store.initialize();
-    const service = new SkillRegistryService({ store: value.store, skillsDirs: { test: value.runtime }, cacheRoot: value.cacheRoot });
+    const service = new SkillRegistryService({ store: workWorkspaceTestStore(value.store), skillsDirs: { test: value.runtime }, cacheRoot: value.cacheRoot });
     const replay = await service.register(input);
     assert.equal(replay.skillId, installed.skillId);
     assert.equal(replay.idempotentReplay, true);
-    assert.equal(service.installationOperation(installed.operationId).status, "succeeded");
+    assert.equal((await service.installationOperation(installed.operationId)).status, "succeeded");
     await assert.rejects(service.register({ ...input, name: "different" }), { code: "IDEMPOTENCY_CONFLICT" });
     await rm(join(value.runtime, installed.skillId), { recursive: true });
     await service.rematerialize(installed.skillId);
@@ -264,7 +265,7 @@ test("interrupted durable operation is not blindly replayed after restart", asyn
     value.store.advanceInstallOperation(operation.operationId, "preparing");
     await assert.rejects(value.service.register(input), (error) => error.code === "INSTALL_OPERATION_INCOMPLETE"
       && error.operation.operationId === operation.operationId);
-    assert.equal(value.service.list().length, 0);
+    assert.equal((await value.service.list()).length, 0);
   } finally {
     await value.store.close();
     await rm(value.directory, { recursive: true, force: true });
@@ -288,7 +289,7 @@ test("failed managed update restores previous runtime copies without changing re
     };
     await assert.rejects(value.service.update(first.skillId, { assist: false }), (error) => error.code === "INJECTED"
       && error.operation.status === "repair_required");
-    assert.equal(value.service.get(first.skillId).packageRevision, first.packageRevision);
+    assert.equal((await value.service.get(first.skillId)).packageRevision, first.packageRevision);
     assert.deepEqual(value.store.listRegistrySkillIdsForAgent(agent.agentId), [first.skillId]);
     for (const root of [value.runtime, value.runtimeSecond]) {
       assert.match(await readFile(join(root, first.skillId, "SKILL.md"), "utf8"), /Alpha instructions/);
@@ -304,7 +305,7 @@ test("explicit Git update checks out fresh content while preserving ID and assig
   try {
     let version = "one";
     let clones = 0;
-    const service = new SkillRegistryService({ store: value.store, cacheRoot: value.cacheRoot,
+    const service = new SkillRegistryService({ store: workWorkspaceTestStore(value.store), cacheRoot: value.cacheRoot,
       skillsDirs: { test: value.runtime }, exec: async (command, args) => {
         assert.equal(command, "git");
         const target = args.at(-1);
@@ -435,7 +436,7 @@ test("Skill update keeps identity and assignments while replacing validated runt
       value.service.update(skill.skillId, { sourceSubpath: "missing" }),
       (error) => error.code === "INVALID_SKILL_SUBPATH"
     );
-    assert.equal(value.service.get(skill.skillId).contentHash, updated.contentHash);
+    assert.equal((await value.service.get(skill.skillId)).contentHash, updated.contentHash);
     assert.match(await readFile(join(value.runtime, skill.skillId, "SKILL.md"), "utf8"), /Updated instructions/);
   } finally {
     await value.store.close();
@@ -604,7 +605,7 @@ test("plugin manifest binds nested Skills to a package-level MCP descriptor and 
     } finally {
       await client.close();
     }
-    const events = value.service.runtimeEvents({ skillId: skill.skillId, limit: 50 });
+    const events = await value.service.runtimeEvents({ skillId: skill.skillId, limit: 50 });
     assert.ok(events.some((event) => event.stage === "assignment" && event.status === "success"));
     assert.ok(events.some((event) => event.stage === "mcp-loading" && event.status === "success"));
     assert.ok(events.some((event) => event.stage === "materialization"
@@ -1178,7 +1179,7 @@ test("global deletion cascades independent assignments, every runtime copy, and 
     value.store.setAgentRegistrySkills(first.agentId, [skill.skillId]);
     value.store.setAgentRegistrySkills(second.agentId, [skill.skillId]);
 
-    const impact = value.service.deletionImpact(skill.skillId);
+    const impact = await value.service.deletionImpact(skill.skillId);
     assert.equal(impact.affectedAgentCount, 2);
     assert.deepEqual(impact.affectedAgents.map((agent) => agent.name), ["First", "Second"]);
 
@@ -1216,7 +1217,7 @@ test("partial runtime cleanup failure is audited, returns failure, and restores 
     const agent = value.store.createAgent({ name: "Assigned" });
     value.store.setAgentRegistrySkills(agent.agentId, [skill.skillId]);
     const failing = new SkillRegistryService({
-      store: value.store,
+      store: workWorkspaceTestStore(value.store),
       skillsDirs: { test: value.runtime, second: value.runtimeSecond },
       cacheRoot: value.cacheRoot,
       removePath: async (path, options) => {
@@ -1264,12 +1265,12 @@ test("active enabled Sessions block deletion while inactive legacy Role links do
     value.store.createLogicalSessionRoute({ logicalSessionId: "logical:active-skill", legacySessionId: session.id,
       providerThreadId: "active-skill", providerSessionId: session.id, providerId: "codex-app-server",
       boundCwd: value.directory, sessionName: "Active_skill" });
-    assert.equal(value.service.deletionImpact(skill.skillId).canDelete, true);
+    assert.equal((await value.service.deletionImpact(skill.skillId)).canDelete, true);
     const logical = value.store.getLogicalSessionByLegacySessionId(session.id);
     value.store.db.run(`INSERT INTO session_ability_activations
       (logical_session_id, enabled_skills_json, enabled_mcps_json) VALUES (?, ?, '[]')`,
       [logical.logicalSessionId, JSON.stringify([skill.skillId])]);
-    const impact = value.service.deletionImpact(skill.skillId);
+    const impact = await value.service.deletionImpact(skill.skillId);
     assert.equal(impact.canDelete, false);
     assert.equal(impact.activeSessions[0].sessionId, session.id);
     await assert.rejects(

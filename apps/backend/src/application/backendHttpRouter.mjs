@@ -221,7 +221,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
     }
   })) return;
 
-  if (handleFeishuHttpRequest({
+  if (await handleFeishuHttpRequest({
     request, response, url, feishuGateway, store,
     readJson, sendJson, emitEvent, unifiedErrorStatus
   })) return;

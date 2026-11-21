@@ -509,7 +509,7 @@ export function handleEntityHttpRequest({
           throw apiError("INTERNAL", "skillRegistryService is not configured.", 500);
         }
         if (request.method === "GET" && path === "/skills") {
-          return sendJson(response, 200, { skills: skillRegistryService.list() });
+          return sendJson(response, 200, { skills: await skillRegistryService.list() });
         }
         if (request.method === "GET" && path === "/skills/duplicates") {
           return sendJson(response, 200, await skillRegistryService.duplicates());
@@ -527,7 +527,7 @@ export function handleEntityHttpRequest({
         const installOperationMatch = path.match(/^\/skills\/install-operations\/([^/]+)$/);
         if (request.method === "GET" && installOperationMatch) {
           try {
-            return sendJson(response, 200, { operation: skillRegistryService.installationOperation(decodeURIComponent(installOperationMatch[1])) });
+            return sendJson(response, 200, { operation: await skillRegistryService.installationOperation(decodeURIComponent(installOperationMatch[1])) });
           } catch (error) {
             throw apiError(error.code ?? "SKILL_OPERATION_FAILED", error.message, error.code === "NOT_FOUND" ? 404 : 400);
           }
@@ -562,7 +562,7 @@ export function handleEntityHttpRequest({
           if (!source) throw apiError("INVALID_INPUT", "source is required.", 400);
           try {
             if (input.async === true) {
-              const operation = skillRegistryService.submitInstallation({ ...input, sourceType, source }, {
+              const operation = await skillRegistryService.submitInstallation({ ...input, sourceType, source }, {
                 onCompleted: (skill) => onEntityChanged?.("SkillChanged", { action: "created", entity: skill })
               });
               return sendJson(response, 202, { operation });
@@ -590,7 +590,7 @@ export function handleEntityHttpRequest({
         if (skillImpactMatch && request.method === "GET") {
           const id = decodeURIComponent(skillImpactMatch[1]);
           try {
-            return sendJson(response, 200, { impact: skillRegistryService.deletionImpact(id) });
+            return sendJson(response, 200, { impact: await skillRegistryService.deletionImpact(id) });
           } catch (error) {
             throw apiError(
               error?.code === "NOT_FOUND" ? "SKILL_NOT_FOUND" : (error?.code ?? "SKILL_IMPACT_FAILED"),
@@ -602,7 +602,7 @@ export function handleEntityHttpRequest({
 
         if (request.method === "GET" && path === "/skills/runtime-events") {
           return sendJson(response, 200, {
-            events: skillRegistryService.runtimeEvents({
+            events: await skillRegistryService.runtimeEvents({
               skillId: url.searchParams.get("skillId"),
               agentId: url.searchParams.get("agentId"),
               sessionId: url.searchParams.get("sessionId"),
@@ -617,7 +617,7 @@ export function handleEntityHttpRequest({
         if (skillMatch) {
           const id = decodeURIComponent(skillMatch[1]);
           if (request.method === "GET") {
-            const skill = skillRegistryService.get(id);
+            const skill = await skillRegistryService.get(id);
             if (!skill) throw apiError("SKILL_NOT_FOUND", "Skill not found.", 404);
             return sendJson(response, 200, { skill });
           }
@@ -625,7 +625,7 @@ export function handleEntityHttpRequest({
             const input = await readJson(request);
             try {
               if (input.async === true) {
-                const operation = skillRegistryService.submitInstallation(input, { skillId: id,
+                const operation = await skillRegistryService.submitInstallation(input, { skillId: id,
                   onCompleted: (skill) => onEntityChanged?.("SkillChanged", { action: "updated", entity: skill }) });
                 return sendJson(response, 202, { operation });
               }

@@ -8,7 +8,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
   }
 
   async function inspectTaskWorktree(taskId, deletionOperation = null) {
-    const task = store.getTask(taskId);
+    const task = await store.getTask(taskId);
     if (!task) {
       const error = new Error(`Task not found: ${taskId}`);
       error.code = "TASK_NOT_FOUND";
@@ -23,8 +23,8 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
         return { status: "unavailable", worktree: null, blocker: error.code ?? "WORKTREE_UNAVAILABLE", detail: error.message };
       }
     }
-    const sessions = store.listSessionsByTask(taskId);
-    const delivery = store.getTaskDeliveryBinding?.(taskId);
+    const sessions = await store.listSessionsByTask(taskId);
+    const delivery = await store.getTaskDeliveryBinding?.(taskId);
     if (delivery) {
       let project;
       try { project = await gitWorkspaces.taskDeletionStatusForWorktree(delivery.repository_id, delivery.worktree_id); }
@@ -32,15 +32,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
       const worktree = project.worktrees[0];
       if (!worktree || worktree.availability !== "available") return { status: "unavailable", worktree, blocker: "WORKTREE_UNAVAILABLE" };
       if (task.parent_task_id) worktree.deliveryComparison = await gitWorkspaces.taskDeletionDeliveryComparison(taskId, worktree);
-      const routes = store.listLogicalSessionsByWorkspaceId(worktree.worktreeId);
-      const foreign = routes.some(route => route.taskId !== taskId
-        && store.getSession(route.legacySessionId)?.taskId !== taskId);
-      const busy = routes.some(route => sessionHasActiveRun(store.getSession(route.legacySessionId) ?? {})
-        || ["running", "waiting_approval"].includes(route.executionStatus)
-        || store.getSessionRuntimeBlocker?.(route.legacySessionId, { includeQueued: true }));
-      const job = store.listWorktreeIntegrationJobsForWorktree?.(delivery.repository_id,worktree.worktreeId)
-        .find(job=>["queued","running","paused","cancellation_requested","replanning"].includes(job.status))
-        ?? store.getLatestWorktreeIntegrationJob?.(delivery.repository_id);
+      const {foreign, busy, job} = await store.readTaskWorktreeOccupancy(taskId, delivery.repository_id, worktree.worktreeId);
       const reserved = job?.details?.plan?.reservedWorktreeIds ?? job?.details?.plan?.items?.map(item => item.worktreeId) ?? [];
       const integrationBusy = job && ["queued", "running", "paused", "cancellation_requested", "replanning"].includes(job.status)
         && reserved.includes(worktree.worktreeId);
@@ -59,24 +51,13 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
       ?? sessions.at(-1)
       ?? null;
     if (!session) {
-      const repositoryId = store.getTaskWorkspaceContext(task)?.repository?.id;
+      const repositoryId = (await store.getTaskWorkspaceContext(task))?.repository?.id;
       if (!repositoryId) {
         return { status: "none", sessionId: null, worktree: null, canReclaim: false, blocker: null };
       }
       try {
         const project = await projectApplicationService.requireProject(repositoryId);
-        const startup = store.selectOne(
-          `SELECT worktree_id FROM work_session_startup_operations
-           WHERE task_id=? AND worktree_id IS NOT NULL
-           ORDER BY allocated_at DESC LIMIT 1`,
-          [task.id]
-        );
-        const expectedBranch = `task/${String(task.id).includes(":") ? String(task.id).split(":").at(-1) : task.id}`;
-        const knownWorktree = (startup?.worktree_id ? store.getGitWorktree(startup.worktree_id) : null)
-          ?? store.listGitWorktrees(project.id).find((candidate) =>
-            candidate.isMain !== true && candidate.branchName === expectedBranch
-          )
-          ?? null;
+        const knownWorktree = await store.readTaskStartupWorktree(task.id, project.id);
         if (!knownWorktree) return { status: "none", sessionId: null, repositoryId: project.id, worktree: null, canReclaim: false, blocker: null };
         const status = await gitWorkspaces.taskDeletionStatusForWorktree(project.id, knownWorktree.worktreeId);
         const worktree = status.worktrees[0] ?? null;
@@ -95,7 +76,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
         return { status: "unavailable", sessionId: null, worktree: null, canReclaim: false, blocker: "WORKTREE_UNAVAILABLE", detail: error.message };
       }
     }
-    const logical = store.getLogicalSessionByLegacySessionId(session.id);
+    const logical = await store.getLogicalSessionByLegacySessionId(session.id);
     if (!logical?.activeBinding) {
       return inspectFailedStartupDeletion({ task, session, store, gitWorkspaces, isBusy: sessionHasActiveRun });
     }
@@ -126,9 +107,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
     if (!worktree || worktree.availability !== "available") {
       return { status: "unavailable", sessionId: session.id, worktree, canReclaim: false, blocker: "WORKTREE_UNAVAILABLE" };
     }
-    const boundSessions = worktree.sessions
-      .map((binding) => binding.sessionId ? store.getSession(binding.sessionId) : null)
-      .filter(Boolean);
+    const boundSessions = (await Promise.all(worktree.sessions.map(binding => binding.sessionId ? store.getSession(binding.sessionId) : null))).filter(Boolean);
     const hasBusySession = boundSessions.some((candidate) => sessionHasActiveRun(candidate));
     let blocker = null;
     if (worktree.isMain) blocker = "MAIN_WORKTREE";
@@ -152,8 +131,10 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
     const worktree = inspection?.worktree ?? { worktreeId: target.worktreeId, sessions: [] };
     const repositoryId = inspection?.repositoryId ?? target.repositoryId;
     const project = await projectApplicationService.requireProject(repositoryId);
-    const logicalSessionIds = (worktree.sessions ?? []).filter(item => !taskId
-      || store.getSession(item.sessionId)?.taskId === taskId).map((item) => item.logicalSessionId);
+    const logicalSessionIds = [];
+    for (const item of worktree.sessions ?? []) {
+      if (!taskId || (await store.getSession(item.sessionId))?.taskId === taskId) logicalSessionIds.push(item.logicalSessionId);
+    }
     const cleanup = await gitWorkspaces.removeWorktreeForProject({
       repositoryId,
       workingDirectory: project.mainPath,
@@ -165,9 +146,9 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
       ...(operationId ? { taskDeletionOperationId: operationId } : {})
     });
     for (const logicalSessionId of logicalSessionIds) {
-      const route = store.getLogicalSession(logicalSessionId);
+      const route = await store.getLogicalSession(logicalSessionId);
       if (route?.activeWorkspaceId === worktree.worktreeId) {
-        store.retireLogicalSessionWorkspace(logicalSessionId, worktree.worktreeId);
+        await store.retireLogicalSessionWorkspace(logicalSessionId, worktree.worktreeId);
       }
     }
     return cleanup;
@@ -181,7 +162,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
       error.statusCode = 409;
       throw error;
     }
-    const logical = store.getLogicalSessionByLegacySessionId(inspection.sessionId);
+    const logical = await store.getLogicalSessionByLegacySessionId(inspection.sessionId);
     const logicalSessionIds = inspection.worktree.sessions.map((item) => item.logicalSessionId);
     const cleanup = await gitWorkspaces.removeMergedWorktree({
       logicalSessionId: logical.logicalSessionId,
@@ -190,7 +171,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
       deleteBranch: true
     });
     for (const logicalSessionId of logicalSessionIds) {
-      store.retireLogicalSessionWorkspace(logicalSessionId, inspection.worktree.worktreeId);
+      await store.retireLogicalSessionWorkspace(logicalSessionId, inspection.worktree.worktreeId);
     }
     emitEvent("TaskWorktreeReclaimed", {
       taskId,

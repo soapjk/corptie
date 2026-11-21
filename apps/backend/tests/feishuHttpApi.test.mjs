@@ -16,7 +16,7 @@ function fixture() {
     createPairingCode: async (...args) => { calls.push(["pair", ...args]); return { code: "pairing" }; },
     getBot: () => bot,
     assignSession: async (...args) => { calls.push(["assign", ...args]); return { sessionId: "session" }; },
-    releaseSession: (id) => calls.push(["release", id])
+    releaseSession: (id) => { calls.push(["release", id]); return store.getFeishuAssignmentForBot(id); }
   };
   const store = {
     getFeishuAssignmentForBot: () => ({ sessionId: "session" }),
@@ -106,6 +106,6 @@ test("binding revocation rejects missing bindings and unrelated routes fall thro
   assert.equal((await f.dispatch("/feishu/bindings/binding", "DELETE").result).status, 200);
   assert.deepEqual(f.calls, [["revoke", "binding"]]);
   assert.deepEqual(f.events, [["FeishuBindingRevoked", { bindingId: "binding", botId: "bot/one" }]]);
-  assert.equal(f.dispatch("/other").handled, false);
-  assert.equal(f.dispatch("/feishu/bots", "PUT").handled, false);
+  assert.equal(await f.dispatch("/other").handled, false);
+  assert.equal(await f.dispatch("/feishu/bots", "PUT").handled, false);
 });

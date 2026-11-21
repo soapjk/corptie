@@ -7,14 +7,14 @@ export async function seedDevelopmentFixtures({
 }) {
   if (!enabled) return;
 
-  const designAgent = store.getAgent("agent:development-design") ?? store.createAgent({
+  const designAgent = await store.getAgent("agent:development-design") ?? await store.createAgent({
     id: "agent:development-design",
     name: "产品设计",
     description: "用于验证 Agent Profile、长文本与 Memory 的开发样例。",
     systemPrompt: "梳理用户目标，输出清晰、可验证的产品方案。",
     capabilities: ["product", "ux", "research"]
   });
-  const engineeringAgent = store.getAgent("agent:development-engineering") ?? store.createAgent({
+  const engineeringAgent = await store.getAgent("agent:development-engineering") ?? await store.createAgent({
     id: "agent:development-engineering",
     name: "开发验证",
     description: "用于验证聊天 Session 与 Task Worker 共用同一 Agent 的开发样例。",
@@ -22,7 +22,7 @@ export async function seedDevelopmentFixtures({
     capabilities: ["swiftui", "backend", "testing"]
   });
   const bundledSkillSource = dirname(bundledCollaborationSkillPath);
-  const bundledSkill = store.listRegistrySkills().find((skill) => (
+  const bundledSkill = (await store.listRegistrySkills()).find((skill) => (
     skill.sourceType === "local" && resolve(skill.source) === resolve(bundledSkillSource)
   )) ?? await skillRegistryService.register({
     name: "Corptie Collaboration",
@@ -31,8 +31,8 @@ export async function seedDevelopmentFixtures({
     source: bundledSkillSource,
     assist: false
   });
-  store.setAgentRegistrySkills(designAgent.agentId, [bundledSkill.skillId]);
-  store.setAgentRegistrySkills(engineeringAgent.agentId, []);
+  await store.setAgentRegistrySkills(designAgent.agentId, [bundledSkill.skillId]);
+  await store.setAgentRegistrySkills(engineeringAgent.agentId, []);
   await writeFile(marker, `${JSON.stringify({ schemaVersion: 1, seededAt: now() })}\n`, {
     encoding: "utf8",
     mode: 0o600

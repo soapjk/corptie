@@ -6,13 +6,13 @@ export class FeishuInboundInbox {
     this.processedEventIds = new Set();
   }
 
-  acceptMessage(botId, line) {
+  async acceptMessage(botId, line) {
     let raw;
     try { raw = JSON.parse(line); } catch { return null; }
     const event = normalizeInboundEvent(raw);
     if (!event || event.chatType !== "p2p" || event.messageType !== "text") return null;
     if (event.eventId && (this.processedEventIds.has(event.eventId)
-        || !this.store.claimFeishuInboundEvent(botId, event.eventId))) return null;
+        || !await this.store.claimFeishuInboundEvent(botId, event.eventId))) return null;
     if (event.eventId) {
       this.processedEventIds.add(event.eventId);
       if (this.processedEventIds.size > 5000) {
@@ -22,12 +22,12 @@ export class FeishuInboundInbox {
     return event;
   }
 
-  acceptCardAction(botId, line) {
+  async acceptCardAction(botId, line) {
     let raw;
     try { raw = JSON.parse(line); } catch { return null; }
     const event = normalizeCardActionEvent(raw);
     if (!event?.operatorId || !event.chatId) return null;
-    if (event.eventId && !this.store.claimFeishuInboundEvent(botId, `card:${event.eventId}`)) return null;
+    if (event.eventId && !await this.store.claimFeishuInboundEvent(botId, `card:${event.eventId}`)) return null;
     return event;
   }
 }

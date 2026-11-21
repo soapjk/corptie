@@ -13,6 +13,12 @@
     "apps/backend/src/store/nativeDatabase.mjs",
     "apps/backend/src/store/corptieStore.mjs"
   ],
+  "isolatedExternalLoaders": [{
+    "entry": "apps/backend/src/mcp/officialComputerUseMcpServer.mjs",
+    "launcher": "apps/backend/src/application/computerUseBridge.mjs",
+    "loader": "apps/backend/src/mcp/officialComputerUseRuntime.mjs",
+    "sha256": "c895144749b87786af085b41fa708d60378ac53c2c5d4b16bc25330f8c997871"
+  }],
   "workerEntrypoints": [
     {
       "path": "apps/backend/src/observability/observationWorker.mjs",

@@ -1,3 +1,12 @@
+import { readFailedStartupAllocation, readTaskStartupWorktree, readTaskWorktreeOccupancy } from "./taskWorktreeInspectionDomain.mjs";
+import { readClaudeStoredSession, persistClaudeSessionIdentity } from "./claudeSessionIdentityDomain.mjs";
+import { CollaborationRouter } from "../application/collaborationRouter.mjs";
+import { recoverCollaborationDeliveriesAfterCodexRolloutRepair } from "../application/collaborationDeliveryInfrastructureRecovery.mjs";
+import { readMcpInteractionRoute, createMcpInteractionItem, settleMcpInteractionItem } from "./mcpInteractionDomain.mjs";
+import { McpRegistryDatabase } from "./mcpRegistryDatabase.mjs";
+import { PlatformConfirmationService } from "../application/platformConfirmationService.mjs";
+import { BenchmarkControlStore } from "../benchmark/controlStore.mjs";
+import { ensureBuiltinComputerUse, reconcileInterruptedSkillInstallations } from "./startupCatalogDomain.mjs";
 import { readBootstrapCandidates } from "./toolBootstrapCandidates.mjs";
 import { codexAppliedToolProofIsCurrent } from "../application/codexToolPlanConfirmation.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
@@ -79,7 +88,51 @@ const startupReceipts = new ProjectCodeStartupReceiptRepository({ store });
 const toolBinding = createSessionToolBindingProjection({ store });
 const resolveToolInvocation = createSessionToolContextResolver({ store, collaborationCore: coordination.services.core,
   resolveToolHostBinding: toolBinding.resolveToolHostBinding });
+const mcpRegistry = new McpRegistryDatabase(store);
 handlers = {
+  mcpCredentialMigrationReferences: (...args) => mcpRegistry.credentialMigrationReferences(...args),
+  readClaudeStoredSession: id => readClaudeStoredSession(store, id),
+  persistClaudeSessionIdentity: (id, agentSessionId) => persistClaudeSessionIdentity(store, id, agentSessionId),
+  readMcpInteractionRoute: metadata => readMcpInteractionRoute(store, metadata),
+  createMcpInteractionItem: (metadata, item) => createMcpInteractionItem(store, metadata, item),
+  settleMcpInteractionItem: input => settleMcpInteractionItem(store, input),
+  mcpList: (...args) => mcpRegistry.list(...args),
+  mcpDefaultEnabledServerIds: (...args) => mcpRegistry.defaultEnabledServerIds(...args),
+  readMcpInstallationForUpdate(id) {
+    const server = mcpRegistry.get(id);
+    return server && {...server, credentialRef:server.credentialRef};
+  },
+  mcpGet: (...args) => mcpRegistry.get(...args),
+  mcpInstalledForRequest: (...args) => mcpRegistry.installedForRequest(...args),
+  mcpListPackageVersions: (...args) => mcpRegistry.listPackageVersions(...args),
+  mcpListForAgent: (...args) => mcpRegistry.listForAgent(...args),
+  mcpAssignmentDetailsForAgent: (...args) => mcpRegistry.assignmentDetailsForAgent(...args),
+  mcpDeletionImpact: (...args) => mcpRegistry.deletionImpact(...args),
+  mcpRuntimeEvents: (...args) => mcpRegistry.runtimeEvents(...args),
+  mcpLatestRuntimeEvent: (...args) => mcpRegistry.latestRuntimeEvent(...args),
+  mcpCleanupRows: (...args) => mcpRegistry.cleanupRows(...args),
+  mcpPackageReferenced: (...args) => mcpRegistry.packageReferenced(...args),
+  mcpCredentialReferenced: (...args) => mcpRegistry.credentialReferenced(...args),
+  mcpCleanupCount: (...args) => mcpRegistry.cleanupCount(...args),
+  mcpRetainedVersion: (...args) => mcpRegistry.retainedVersion(...args),
+  mcpAssignment: (...args) => mcpRegistry.assignment(...args),
+  mcpEnabledServerRows: (...args) => mcpRegistry.enabledServerRows(...args),
+  mcpInstallationRevisionRows: (...args) => mcpRegistry.installationRevisionRows(...args),
+  mcpAgentServerRows: (...args) => mcpRegistry.agentServerRows(...args),
+  mcpAgentRevisionRows: (...args) => mcpRegistry.agentRevisionRows(...args),
+  mcpEnqueueCleanup: (...args) => mcpRegistry.enqueueCleanup(...args),
+  mcpSaveVerified: (...args) => mcpRegistry.saveVerified(...args),
+  mcpSetEnabled: (...args) => mcpRegistry.setEnabled(...args),
+  mcpRecordRuntimeEvent: (...args) => mcpRegistry.recordRuntimeEvent(...args),
+  mcpFinishCleanup: (...args) => mcpRegistry.finishCleanup(...args),
+  mcpRetryCleanup: (...args) => mcpRegistry.retryCleanup(...args),
+  mcpReplacePackage: (...args) => mcpRegistry.replacePackage(...args),
+  mcpReplaceConfig: (...args) => mcpRegistry.replaceConfig(...args),
+  mcpUpdateAssignment: (...args) => mcpRegistry.updateAssignment(...args),
+  mcpRecordCheckSuccess: (...args) => mcpRegistry.recordCheckSuccess(...args),
+  mcpRecordCheckFailure: (...args) => mcpRegistry.recordCheckFailure(...args),
+  mcpRemove: (...args) => mcpRegistry.remove(...args),
+
   ...Object.fromEntries(Object.entries(messageDomainHandlers).map(([method, handler]) => [method, (...args) => handler(store, ...args)])),
   ...Object.fromEntries(Object.entries(providerSessionLifecycleDomainHandlers).map(([method, handler]) => [method, (...args) => handler(store, ...args)])),
   ...abilityHandlers,
@@ -122,6 +175,42 @@ handlers = {
   readDataRootMigrationBlockers: () => readDataRootMigrationBlockers(store),
   readDshTimelineRevisions: ids => [...store.listSessionTimelineRevisions(ids)],
   readProviderWorkspaceProof: input => persistedProviderWorkspaceProof(store, input),
+  readFeishuBotInventory() {
+    const assignments = new Map(store.listFeishuAssignments().map(row => [row.botId, row]));
+    return store.listFeishuBots().map(bot => ({...bot, assignment:assignments.get(bot.id) ?? null, bindings:store.listFeishuBindings(bot.id)}));
+  },
+  readFeishuEnabledAssignmentBots: () => store.listFeishuAssignments().filter(a => store.getFeishuBot(a.botId)?.enabled).map(a => a.botId),
+  advanceFeishuDeliveryCursor(sessionId, sequence) {
+    const assignment = store.getFeishuAssignmentForSession(sessionId);
+    if (!assignment || !store.getFeishuBot(assignment.botId)?.enabled) return null;
+    store.updateFeishuAssignmentCursor(assignment.botId, sequence);
+    return assignment;
+  },
+  releaseFeishuAssignment(botId) {
+    const previous = store.getFeishuAssignmentForBot(botId);
+    store.releaseFeishuSession(botId);
+    return previous;
+  },
+  feishuDeliveredItemIds: (id, seeds) => [...store.initializeFeishuDelivery(id, seeds)],
+  readFailedStartupAllocation: (...args) => readFailedStartupAllocation(store, ...args),
+  readTaskStartupWorktree: (...args) => readTaskStartupWorktree(store, ...args),
+  readTaskWorktreeOccupancy: (...args) => readTaskWorktreeOccupancy(store, ...args),
+  readWorkspaceTransitionProviderSession(routeId) {
+    const binding = store.getProviderThreadBinding(routeId);
+    if (binding?.providerSessionId) return binding.providerSessionId;
+    const previous = store.selectOne("SELECT source_thread_id FROM workspace_transitions WHERE new_thread_id=? ORDER BY updated_at DESC LIMIT 1", [routeId]);
+    return previous ? store.getProviderThreadBinding(previous.source_thread_id)?.providerSessionId ?? null : null;
+  },
+  rankCollaborationResources: input => new CollaborationRouter({store}).route(input),
+  recoverRelocatedRolloutDeliveries: id => recoverCollaborationDeliveriesAfterCodexRolloutRepair({
+    store, core: coordination.services.core, rolloutPathRepair: {repairs:[{id}]}
+  }),
+  initializeBenchmarkSchema() { new BenchmarkControlStore({store}).initialize(); return true; },
+  ensureBuiltinComputerUse: config => ensureBuiltinComputerUse(store, config),
+  reconcileInterruptedSkillInstallations: () => reconcileInterruptedSkillInstallations(store),
+  issuePlatformConfirmation: input => new PlatformConfirmationService({store}).issue(input),
+  resolvePlatformConfirmation: (id, approved) => new PlatformConfirmationService({store}).resolve(id, approved),
+  consumePlatformConfirmation: input => new PlatformConfirmationService({store}).consume(input),
   readStartupBootstrapCandidates(limit, capabilityRevision) {
     return readBootstrapCandidates(store, {maxCandidates:limit, isSessionBusy:sessionHasActiveRun,
       isAppliedProofCurrent:({binding, record}) => codexAppliedToolProofIsCurrent(binding, record, capabilityRevision)});

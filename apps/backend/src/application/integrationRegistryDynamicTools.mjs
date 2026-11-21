@@ -48,7 +48,7 @@ export async function callIntegrationRegistryDynamicTool({ mcpRegistryService, s
   }
   switch (input.tool) {
     case "corptie_integration_list":
-      return { servers: mcpRegistryService.list(), skills: skillRegistryService.list() };
+      return { servers: await mcpRegistryService.list(), skills: await skillRegistryService.list() };
     case "corptie_mcp_register": {
       const server = await mcpRegistryService.register({ ...args,
         transport: args.transport === "streamable-http" ? "http" : args.transport });
@@ -62,7 +62,7 @@ export async function callIntegrationRegistryDynamicTool({ mcpRegistryService, s
     case "corptie_skill_duplicates_list":
       return skillRegistryService.duplicates();
     case "corptie_skill_install_operation_get":
-      return skillRegistryService.installationOperation(args.operationId);
+      return await skillRegistryService.installationOperation(args.operationId);
     case "corptie_skill_install_operation_recover": {
       const operation = await skillRegistryService.recoverInstallation(args.operationId);
       onChanged?.("SkillChanged", { action: "recovered", entity: { skillId: operation.skillId } });
@@ -70,7 +70,7 @@ export async function callIntegrationRegistryDynamicTool({ mcpRegistryService, s
     }
     case "corptie_skill_update": {
       const { skillId, ...changes } = args;
-      if (args.async === true) return { operation: skillRegistryService.submitInstallation({ ...changes, assist: false }, {
+      if (args.async === true) return { operation: await skillRegistryService.submitInstallation({ ...changes, assist: false }, {
         skillId, onCompleted: (skill) => onChanged?.("SkillChanged", { action: "updated", entity: skill })
       }), assignmentsPreserved: true };
       const skill = await skillRegistryService.update(skillId, { ...changes, assist: false });
@@ -78,7 +78,7 @@ export async function callIntegrationRegistryDynamicTool({ mcpRegistryService, s
       return { skill, assignmentsPreserved: true };
     }
     case "corptie_skill_register": {
-      if (args.async === true) return { operation: skillRegistryService.submitInstallation({ ...args, assist: false }, {
+      if (args.async === true) return { operation: await skillRegistryService.submitInstallation({ ...args, assist: false }, {
         onCompleted: (skill) => onChanged?.("SkillChanged", { action: "created", entity: skill })
       }), assigned: false };
       const skill = await skillRegistryService.register({ ...args, assist: false });

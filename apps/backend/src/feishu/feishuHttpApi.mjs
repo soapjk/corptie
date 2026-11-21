@@ -1,7 +1,7 @@
 import { formatFeishuFailureForLog } from "./feishuGatewayManager.mjs";
 
 // The server applies readiness, maintenance and preview gates before dispatch.
-export function handleFeishuHttpRequest({
+export async function handleFeishuHttpRequest({
   request, response, url, feishuGateway, store,
   readJson, sendJson, emitEvent, unifiedErrorStatus
 }) {
@@ -18,7 +18,7 @@ export function handleFeishuHttpRequest({
   }
 
   if (request.method === "GET" && url.pathname === "/feishu/bots") {
-    sendJson(response, 200, { bots: feishuGateway.listBots() });
+    sendJson(response, 200, { bots: await feishuGateway.listBots() });
     return true;
   }
 
@@ -99,8 +99,8 @@ export function handleFeishuHttpRequest({
     readJson(request)
       .then(async (input) => {
         const binding = input.bindingId
-          ? feishuGateway.getBot(botId)?.bindings.find((item) => item.id === input.bindingId)
-          : feishuGateway.getBot(botId)?.bindings[0];
+          ? (await feishuGateway.getBot(botId))?.bindings.find((item) => item.id === input.bindingId)
+          : (await feishuGateway.getBot(botId))?.bindings[0];
         if (!binding) {
           const error = new Error("This bot does not have a verified Feishu user.");
           error.code = "FEISHU_NOT_BOUND";
@@ -122,8 +122,7 @@ export function handleFeishuHttpRequest({
 
   if (request.method === "DELETE" && feishuAssignmentMatch) {
     const botId = decodeURIComponent(feishuAssignmentMatch[1]);
-    const previous = store.getFeishuAssignmentForBot(botId);
-    feishuGateway.releaseSession(botId);
+    const previous = await feishuGateway.releaseSession(botId);
     if (previous) {
       emitEvent("FeishuSessionReleased", { botId, sessionId: previous.sessionId }, { sessionId: previous.sessionId });
     }
@@ -134,14 +133,14 @@ export function handleFeishuHttpRequest({
   const feishuBindingMatch = url.pathname.match(/^\/feishu\/bindings\/([^/]+)$/);
   if (request.method === "DELETE" && feishuBindingMatch) {
     const bindingId = decodeURIComponent(feishuBindingMatch[1]);
-    const binding = feishuGateway.listBots()
+    const binding = (await feishuGateway.listBots())
       .flatMap((bot) => bot.bindings)
       .find((item) => item.id === bindingId);
     if (!binding) {
       sendJson(response, 404, { error: "Feishu binding not found." });
       return true;
     }
-    store.revokeFeishuBinding(bindingId);
+    await store.revokeFeishuBinding(bindingId);
     emitEvent("FeishuBindingRevoked", { bindingId, botId: binding.botId });
     sendJson(response, 200, { revoked: true });
     return true;

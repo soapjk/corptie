@@ -14,7 +14,7 @@ export async function handleMcpRegistryHttpRequest({ request, response, url, ser
         error: "MCP management is available only to the native local client." });
     }
     if (path === "/mcp-servers/credential-migration") {
-      if (!await authorizeCredentialMigration(request, service.store.dataDir)) {
+      if (!await authorizeCredentialMigration(request, service.dataLocation?.dataDir ?? service.store?.dataDir)) {
         return send(response, 403, { code: "LOCAL_ADMIN_REQUIRED", error: "Local authorization is required." });
       }
       if (request.method === "GET") {
@@ -48,7 +48,7 @@ export async function handleMcpRegistryHttpRequest({ request, response, url, ser
       return send(response, 200, await computerUsePreset());
     }
     if (path === "/mcp-servers" && request.method === "GET") {
-      return send(response, 200, { servers: service.list() });
+      return send(response, 200, { servers: await service.list() });
     }
     if (path === "/mcp-servers/verify" && request.method === "POST") {
       return send(response, 200, { verification: await service.verify(await readBody(request)) });
@@ -74,7 +74,7 @@ export async function handleMcpRegistryHttpRequest({ request, response, url, ser
     }
     const packageVersionsMatch = /^\/mcp-servers\/([^/]+)\/versions$/.exec(path);
     if (packageVersionsMatch && request.method === "GET") {
-      return send(response, 200, { versions: service.listPackageVersions(decodeURIComponent(packageVersionsMatch[1])) });
+      return send(response, 200, { versions: await service.listPackageVersions(decodeURIComponent(packageVersionsMatch[1])) });
     }
     const packageUpdateMatch = /^\/mcp-servers\/([^/]+)\/package$/.exec(path);
     if (packageUpdateMatch && request.method === "POST") {
@@ -91,13 +91,13 @@ export async function handleMcpRegistryHttpRequest({ request, response, url, ser
     const deletionImpactMatch = /^\/mcp-servers\/([^/]+)\/deletion-impact$/.exec(path);
     if (deletionImpactMatch && request.method === "GET") {
       return send(response, 200, {
-        impact: service.deletionImpact(decodeURIComponent(deletionImpactMatch[1]))
+        impact: await service.deletionImpact(decodeURIComponent(deletionImpactMatch[1]))
       });
     }
     const runtimeEventsMatch = /^\/mcp-servers\/([^/]+)\/runtime-events$/.exec(path);
     if (runtimeEventsMatch && request.method === "GET") {
       return send(response, 200, {
-        events: service.runtimeEvents(decodeURIComponent(runtimeEventsMatch[1]),
+        events: await service.runtimeEvents(decodeURIComponent(runtimeEventsMatch[1]),
           Number(url.searchParams.get("limit") ?? 50))
       });
     }
@@ -105,8 +105,8 @@ export async function handleMcpRegistryHttpRequest({ request, response, url, ser
     if (agentMatch) {
       const agentId = decodeURIComponent(agentMatch[1]);
       if (!agentMatch[2] && request.method === "GET") {
-        return send(response, 200, { serverIds: service.listForAgent(agentId),
-          assignments: service.assignmentDetailsForAgent(agentId) });
+        return send(response, 200, { serverIds: await service.listForAgent(agentId),
+          assignments: await service.assignmentDetailsForAgent(agentId) });
       }
       if (agentMatch[2] && ["PUT", "DELETE"].includes(request.method)) {
         const assignment = await service.setAssignment(agentId, decodeURIComponent(agentMatch[2]),
@@ -121,7 +121,7 @@ export async function handleMcpRegistryHttpRequest({ request, response, url, ser
     if (serverMatch) {
       const serverId = decodeURIComponent(serverMatch[1]);
       if (request.method === "GET") {
-        const server = service.get(serverId);
+        const server = await service.get(serverId);
         return server ? send(response, 200, { server })
           : send(response, 404, { code: "MCP_SERVER_NOT_FOUND", error: "MCP Server not found." });
       }
@@ -130,7 +130,7 @@ export async function handleMcpRegistryHttpRequest({ request, response, url, ser
         const enableOnly = body && typeof body === "object" && !Array.isArray(body)
           && Object.keys(body).length === 1 && Object.hasOwn(body, "enabled");
         const server = enableOnly
-          ? service.setEnabled(serverId, body.enabled)
+          ? await service.setEnabled(serverId, body.enabled)
           : await service.updateConfig(serverId, body);
         if (!server.idempotentReplay) onChanged?.("McpServerChanged", {
           action: enableOnly ? (server.enabled ? "enabled" : "disabled") : "updated", entity: server

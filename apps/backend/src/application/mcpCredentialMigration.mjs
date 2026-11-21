@@ -25,13 +25,13 @@ export function createMcpCredentialMigration(service, { createWorker = data => n
     async start() {
       if (operation.state === 'importing') return status();
       await service.initializeCredentials();
-      const accounts = service.credentialMigrationReferences().filter(ref => !service.secretStore.get(ref));
+      const accounts = (await service.credentialMigrationReferences()).filter(ref => !service.secretStore.get(ref));
       if (accounts.length > 256) throw Object.assign(new Error('Too many legacy credentials.'),{code:'MCP_MIGRATION_LIMIT',statusCode:409});
       operation = {state:accounts.length?'importing':'completed',operationId:randomUUID(),migrated:0,missing:0,failed:0};
       if (!accounts.length) return status();
       const attempt = operation;
       let queue=Promise.resolve();
-      worker = createWorker({accounts,sourceDataRoot:service.secretStore.legacySourceDataRoot?.() ?? service.store.dataDir});
+      worker = createWorker({accounts,sourceDataRoot:service.secretStore.legacySourceDataRoot?.() ?? service.dataLocation?.dataDir ?? service.store?.dataDir});
       const active = worker;
       const timer=setTimeout(()=>{ if(operation===attempt && operation.state==='importing') {
         operation.state='interrupted'; void active.terminate();

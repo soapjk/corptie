@@ -11,7 +11,7 @@ export class ClaudeWorkspaceTransitionPort {
   }
 
   async forkThread(sourceRouteId, options = {}) {
-    const providerSessionId = this.providerSessionIdForRoute(sourceRouteId);
+    const providerSessionId = await this.providerSessionIdForRoute(sourceRouteId);
     const session = await this.manager.switchWorkspace(providerSessionId, options.cwd);
     return this.response(`claude-route:${randomUUID()}`, providerSessionId, session, options.cwd);
   }
@@ -23,7 +23,7 @@ export class ClaudeWorkspaceTransitionPort {
   }
 
   async resumeThread(routeId, options = {}) {
-    const providerSessionId = this.providerSessionIdForRoute(routeId);
+    const providerSessionId = await this.providerSessionIdForRoute(routeId);
     let session = await this.manager.reconnect(providerSessionId, { startQuery: false });
     if (session?.external?.cwd !== options.cwd) {
       session = await this.manager.switchWorkspace(providerSessionId, options.cwd);
@@ -32,7 +32,7 @@ export class ClaudeWorkspaceTransitionPort {
   }
 
   async startTurn(routeId, prompt) {
-    const providerSessionId = this.providerSessionIdForRoute(routeId);
+    const providerSessionId = await this.providerSessionIdForRoute(routeId);
     await this.manager.send(providerSessionId, prompt, { localVisibility: "status_only" });
     return { turn: { id: this.manager.get(providerSessionId)?.currentTurnId ?? null } };
   }
@@ -45,16 +45,9 @@ export class ClaudeWorkspaceTransitionPort {
     return { deleted: false };
   }
 
-  providerSessionIdForRoute(routeId) {
-    const binding = this.store.getProviderThreadBinding(routeId);
-    if (binding?.providerSessionId) return binding.providerSessionId;
-    const row = this.store.selectOne(
-      `SELECT source_thread_id FROM workspace_transitions
-       WHERE new_thread_id = ? ORDER BY updated_at DESC LIMIT 1`,
-      [routeId]
-    );
-    const source = row ? this.store.getProviderThreadBinding(row.source_thread_id) : null;
-    if (source?.providerSessionId) return source.providerSessionId;
+  async providerSessionIdForRoute(routeId) {
+    const id = await this.store.readWorkspaceTransitionProviderSession(routeId);
+    if (id) return id;
     throw new Error(`Claude route ${routeId} has no Provider session binding.`);
   }
 

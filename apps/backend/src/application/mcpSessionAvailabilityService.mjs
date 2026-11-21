@@ -12,11 +12,11 @@ export class McpSessionAvailabilityService {
 
   async inspect(sessionReference) {
     const logical = sessionReference.startsWith("logical:")
-      ? this.store.getLogicalSession(sessionReference)
-      : this.store.getLogicalSessionByName(sessionReference);
+      ? await this.store.getLogicalSession(sessionReference)
+      : await this.store.getLogicalSessionByName(sessionReference);
     if (!logical) throw availabilityError("SESSION_NOT_FOUND", "Session not found.", 404);
     const binding = logical.activeBinding;
-    const session = logical.legacySessionId ? this.store.getSession(logical.legacySessionId) : null;
+    const session = logical.legacySessionId ? await this.store.getSession(logical.legacySessionId) : null;
     const agentId = session?.agentId ?? null;
     const base = {
       logicalSessionId: logical.logicalSessionId,
@@ -25,29 +25,29 @@ export class McpSessionAvailabilityService {
       providerId: binding?.providerId ?? null,
       agentId,
       toolHostStatus: binding?.bindingId
-        ? this.store.getSessionToolCatalogMaterialization(logical.logicalSessionId, binding.bindingId)?.status ?? "unknown"
+        ? (await this.store.getSessionToolCatalogMaterialization(logical.logicalSessionId, binding.bindingId))?.status ?? "unknown"
         : "unknown"
     };
     if (!binding || binding.state !== "active") {
       return { ...base, status: "no_active_binding", errorCode: "MCP_SESSION_BINDING_INACTIVE", servers: [] };
     }
-    if (!agentId || !this.store.getAgent(agentId)) {
+    if (!agentId || !await this.store.getAgent(agentId)) {
       return { ...base, status: "agent_unavailable", errorCode: "MCP_SESSION_AGENT_UNAVAILABLE", servers: [] };
     }
     const preferences = this.preferences ? await this.preferences.preferences(logical.logicalSessionId) : null;
     const enabledSkills = new Set(preferences?.enabledSkillIds ?? []);
     const enabledMcps = new Set(preferences?.enabledMcpServerIds ?? []);
-    const declaredSkills = (this.store.listRegistrySkills?.() ?? [])
+    const declaredSkills = (await this.store.listRegistrySkills?.() ?? [])
       .filter((skill) => skill.mcpDescriptorSubpath && enabledSkills.has(skill.skillId))
       .map((skill) => ({ skillId: skill.skillId, name: skill.name }));
-    const standaloneAssignments = (this.registry?.list() ?? [])
+    const standaloneAssignments = await Promise.all((await this.registry?.list() ?? [])
       .filter(server => server.enabled && enabledMcps.has(server.serverId))
-      .map((server) => ({ serverId: server.serverId, name: server.name,
+      .map(async (server) => ({ serverId: server.serverId, name: server.name,
         enabled: server.enabled, lastCheckStatus: server.lastCheckStatus,
         lastErrorCode: server.lastErrorCode,
-        lastToolsList: this.registry?.latestRuntimeEvent?.(server.serverId, "tools-list") ?? null,
-        lastSessionCall: this.registry?.latestRuntimeEvent?.(
-          server.serverId, "tool-call", logical.logicalSessionId) ?? null }));
+        lastToolsList: await this.registry?.latestRuntimeEvent?.(server.serverId, "tools-list") ?? null,
+        lastSessionCall: await this.registry?.latestRuntimeEvent?.(
+          server.serverId, "tool-call", logical.logicalSessionId) ?? null })));
     try {
       const result = await this.gateway.availability({
         actorId: agentId,

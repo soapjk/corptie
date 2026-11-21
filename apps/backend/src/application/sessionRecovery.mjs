@@ -440,6 +440,7 @@ export class SessionRecoveryCoordinator {
     try {
       return await this.#recover(input);
     } catch (cause) {
+      if (cause?.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw cause;
       logError("session-recovery.prepare", cause, { logicalSessionId: input?.logicalSessionId, stage: "prepare" });
       const error = mapSessionRecoveryError(cause);
       // Message-triggered recovery starts only after the Provider operation
@@ -450,11 +451,11 @@ export class SessionRecoveryCoordinator {
         const logicalSessionId = typeof input?.logicalSessionId === "string" ? input.logicalSessionId.trim() : "";
         const idempotencyKey = typeof input?.idempotencyKey === "string" ? input.idempotencyKey.trim() : "";
         const attempt = logicalSessionId && idempotencyKey
-          ? this.store.getSessionRecoveryAttemptByIdempotency(logicalSessionId, idempotencyKey)
+          ? await this.store.getSessionRecoveryAttemptByIdempotency(logicalSessionId, idempotencyKey)
           : null;
         if (attempt && !["committed", "cancelled", "failed", "manual_required"].includes(attempt.state)) {
           const persisted = recoveryPersistence(error);
-          this.store.failSessionRecoveryAttempt(attempt.attemptId, persisted.code, persisted.message);
+          await this.store.failSessionRecoveryAttempt(attempt.attemptId, persisted.code, persisted.message);
         }
       } catch (reportError) {
         logError("session-recovery.failure-persistence", reportError, { logicalSessionId: input?.logicalSessionId, stage: "failure-persistence" });
@@ -467,14 +468,14 @@ export class SessionRecoveryCoordinator {
 
   async #recover(input) {
     const idempotencyKey = requiredString(input.idempotencyKey, "idempotencyKey");
-    let existing = this.store.getSessionRecoveryAttemptByIdempotency(input.logicalSessionId, idempotencyKey);
+    let existing = await this.store.getSessionRecoveryAttemptByIdempotency(input.logicalSessionId, idempotencyKey);
     if (existing?.state === "failed") {
-      existing = this.store.retryUnstartedSessionRecoveryAttempt(existing.attemptId) ?? existing;
+      existing = await this.store.retryUnstartedSessionRecoveryAttempt(existing.attemptId) ?? existing;
     }
     if (existing?.state === "committed") return existing;
     const descriptor = this.resolveProviderDescriptor(input.providerId);
     const capabilities = recoveryCapabilitySnapshot(descriptor);
-    let attempt = existing ?? this.store.freezeSessionRecoveryAttempt({
+    let attempt = existing ?? await this.store.freezeSessionRecoveryAttempt({
       attemptId: input.attemptId ?? `session_recovery_attempt:${randomUUID()}`,
       idempotencyKey,
       logicalSessionId: input.logicalSessionId,
@@ -491,11 +492,11 @@ export class SessionRecoveryCoordinator {
       throw recoveryError("RECOVERY_CAPABILITY_STALE", "Provider recovery capabilities changed after the boundary was frozen.");
     }
     attempt = normalizeSessionRecoveryAttempt(
-      this.store.claimSessionRecoveryBoundary(attempt.attemptId)
+      await this.store.claimSessionRecoveryBoundary(attempt.attemptId)
     );
     const recoveryHistory = typeof this.store.listSessionRecoveryEventSample === "function"
-      ? this.store.listSessionRecoveryEventSample(attempt.sessionId, attempt.boundarySequence)
-      : { events: this.store.listSessionEventsThrough(attempt.sessionId, attempt.boundarySequence), truncated: false };
+      ? await this.store.listSessionRecoveryEventSample(attempt.sessionId, attempt.boundarySequence)
+      : { events: await this.store.listSessionEventsThrough(attempt.sessionId, attempt.boundarySequence), truncated: false };
     const timelineEvents = recoveryHistory.events;
     const planStarted = performance.now();
     // A sampled history must never be mistaken for a complete short history.
@@ -522,10 +523,10 @@ export class SessionRecoveryCoordinator {
       }
     }
     if (plan.strategy === "manual_required") {
-      return this.store.failSessionRecoveryAttempt(attempt.attemptId, "RECOVERY_MANUAL_REQUIRED", "Provider capabilities or local history are insufficient for safe automatic recovery.");
+      return await this.store.failSessionRecoveryAttempt(attempt.attemptId, "RECOVERY_MANUAL_REQUIRED", "Provider capabilities or local history are insufficient for safe automatic recovery.");
     }
-    this.store.saveSessionRecoveryManifest(attempt.attemptId, plan.manifest, plan.manifestHash);
-    this.#assertNotCancelled(attempt.attemptId);
+    await this.store.saveSessionRecoveryManifest(attempt.attemptId, plan.manifest, plan.manifestHash);
+    await this.#assertNotCancelled(attempt.attemptId);
     let replacement = attempt.replacement?.providerSessionId ? attempt.replacement : null;
     let committed = null;
     const started = performance.now();
@@ -541,7 +542,7 @@ export class SessionRecoveryCoordinator {
         if (replacement?.providerThreadId !== previousReplacement.providerThreadId
           || replacement?.providerSessionId !== previousReplacement.providerSessionId
           || replacement?.bindingId !== previousReplacement.bindingId) {
-          this.store.replaceSessionRecoveryReplacement(
+          await this.store.replaceSessionRecoveryReplacement(
             attempt.attemptId,
             previousReplacement,
             replacement
@@ -561,9 +562,9 @@ export class SessionRecoveryCoordinator {
           manifest: plan.manifest,
           manifestHash: plan.manifestHash
         });
-        this.store.recordSessionRecoveryReplacement(attempt.attemptId, replacement);
+        await this.store.recordSessionRecoveryReplacement(attempt.attemptId, replacement);
       }
-      this.#assertNotCancelled(attempt.attemptId);
+      await this.#assertNotCancelled(attempt.attemptId);
       const toolReceipt = await this.providerPort.attachToolHost({ attempt, replacement });
       const instructionReceipt = await this.providerPort.applyInstructions({ attempt, replacement });
       const replayReceipt = await this.providerPort.replayContext({
@@ -582,8 +583,8 @@ export class SessionRecoveryCoordinator {
         attempt, replacement, capabilities, plan, toolReceipt, instructionReceipt,
         replayReceipt, stabilizationReceipt, validation
       });
-      this.#assertNotCancelled(attempt.attemptId);
-      committed = this.store.commitSessionRecoveryBinding({
+      await this.#assertNotCancelled(attempt.attemptId);
+      committed = await this.store.commitSessionRecoveryBinding({
         attemptId: attempt.attemptId,
         replacement,
         toolMaterialization: toolReceipt.materialization,
@@ -608,6 +609,7 @@ export class SessionRecoveryCoordinator {
       }
       return committed;
     } catch (cause) {
+      if (cause?.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw cause;
       logError("session-recovery.execute", cause, { attemptId: attempt.attemptId, stage: "recover" });
       if (!committed && replacement) {
         await this.providerPort.cancelReplacement({ attempt, replacement, cause }).catch((error) => {
@@ -616,7 +618,7 @@ export class SessionRecoveryCoordinator {
       }
       const error = mapSessionRecoveryError(cause);
       const persisted = recoveryPersistence(error);
-      this.store.failSessionRecoveryAttempt(attempt.attemptId, persisted.code, persisted.message);
+      await this.store.failSessionRecoveryAttempt(attempt.attemptId, persisted.code, persisted.message);
       this.observe({
         type: "SessionRecoveryFailed",
         attemptId: attempt.attemptId,
@@ -627,15 +629,15 @@ export class SessionRecoveryCoordinator {
   }
 
   async cancel(attemptId) {
-    const attempt = this.store.requestSessionRecoveryCancellation(attemptId);
+    const attempt = await this.store.requestSessionRecoveryCancellation(attemptId);
     if (attempt?.replacement) await this.providerPort.cancelReplacement({ attempt, replacement: attempt.replacement }).catch((error) => {
       logError("session-recovery.cancel", error, { attemptId, stage: "cancel-replacement" });
     });
-    return this.store.cancelSessionRecoveryAttempt(attemptId);
+    return await this.store.cancelSessionRecoveryAttempt(attemptId);
   }
 
-  #assertNotCancelled(attemptId) {
-    if (this.store.getSessionRecoveryAttempt(attemptId)?.cancelRequested) {
+  async #assertNotCancelled(attemptId) {
+    if ((await this.store.getSessionRecoveryAttempt(attemptId))?.cancelRequested) {
       throw recoveryError("SESSION_RECOVERY_CANCELLED", "Session recovery was cancelled.");
     }
   }

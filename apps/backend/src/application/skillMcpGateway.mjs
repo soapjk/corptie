@@ -50,8 +50,8 @@ export class SkillMcpGateway {
     this.leases = new WeakMap();
   }
 
-  revision(actorId) {
-    return String(this.resolveRevision(actorId) ?? "none");
+  async revision(actorId) {
+    return String(await this.resolveRevision(actorId) ?? "none");
   }
 
   async definitions(input = {}) {
@@ -147,7 +147,7 @@ export class SkillMcpGateway {
       bindingId: input.metadata?.bindingId,
       stage: "tool-call", toolName: target.remoteName };
     const lease = this.leases.get(entry);
-    const context = this.executionContext(input);
+    const context = await this.executionContext(input);
     const desktop = target.computerUse;
 
     if (desktop && this.desktopCleanupPending.size) {
@@ -156,7 +156,7 @@ export class SkillMcpGateway {
       // Cleanup is asynchronous: the user may have disabled or replaced the
       // Session while it ran. Never dispatch using the pre-cleanup authority.
       await this.assertSessionEnabled(input, target);
-      const current = this.executionContext(input);
+      const current = await this.executionContext(input);
       if (["logicalSessionId", "providerBindingId", "turnId"].some(key => current[key] !== context[key])) {
         throw gatewayError("MCP_INTERACTION_STALE", "The Session changed while desktop cleanup was pending.", 409);
       }
@@ -202,11 +202,11 @@ export class SkillMcpGateway {
             ?? gatewayError("MCP_CALL_CANCELLED", "MCP request cancelled.", 409)), { once: true });
         })
       ]);
-      this.#emitRuntimeEvent({ ...event, status: result?.isError ? "failed" : "success",
+      await this.#emitRuntimeEvent({ ...event, status: result?.isError ? "failed" : "success",
         errorCode: result?.isError ? "MCP_TOOL_RESULT_ERROR" : null });
       return result;
     } catch (error) {
-      this.#emitRuntimeEvent({ ...event, status: "failed", errorCode: error?.code });
+      await this.#emitRuntimeEvent({ ...event, status: "failed", errorCode: error?.code });
       throw error;
     } finally {
       clearTimeout(timer);
@@ -237,7 +237,7 @@ export class SkillMcpGateway {
     await this.assertSessionEnabled(call.input, call.target);
     call.controller.signal.throwIfAborted();
     // Re-resolve authoritative binding at the approval boundary.
-    const current = this.executionContext(call.input);
+    const current = await this.executionContext(call.input);
     if (call.context.turnId !== current.turnId) return { action: "cancel" };
     const result = await this.onElicitation({ metadata: { ...call.context,
       mcpServerKey: call.target.serverId ?? call.target.serverName }, request: request.params,
@@ -245,7 +245,7 @@ export class SkillMcpGateway {
     call.controller.signal.throwIfAborted();
     await this.assertSessionEnabled(call.input, call.target);
     call.controller.signal.throwIfAborted();
-    if (this.executionContext(call.input).turnId !== call.context.turnId) return { action: "cancel" };
+    if ((await this.executionContext(call.input)).turnId !== call.context.turnId) return { action: "cancel" };
     return result;
   }
 
@@ -331,9 +331,9 @@ export class SkillMcpGateway {
     try { await recovery; } finally { if (this.desktopCleanupRecovery === recovery) this.desktopCleanupRecovery = null; }
   }
 
-  #emitRuntimeEvent(event) {
+  async #emitRuntimeEvent(event) {
     if (!event.serverId || !this.onRuntimeEvent) return;
-    try { this.onRuntimeEvent(event); } catch { /* diagnostics never change tool authorization */ }
+    try { await this.onRuntimeEvent(event); } catch { /* diagnostics never change tool authorization */ }
   }
 
   async #closeEntry(entry) {
@@ -482,7 +482,7 @@ export class SkillMcpGateway {
           definitions = candidateDefinitions;
           tools = candidateTools;
           ambiguousToolNames = candidateAmbiguousNames;
-          this.#emitRuntimeEvent({ ...context, serverId: config.serverId,
+          await this.#emitRuntimeEvent({ ...context, serverId: config.serverId,
             stage: "tools-list", status: "success", toolCount: listed.tools.length,
             toolNames: listed.tools.map(tool => tool.name) });
         } catch (error) {
@@ -493,7 +493,7 @@ export class SkillMcpGateway {
             serverLabel: config.displayName ?? serverName,
             code: typeof error?.code === "string" ? error.code : "MCP_CONNECTION_FAILED"
           }));
-          this.#emitRuntimeEvent({ ...context, serverId: config.serverId,
+          await this.#emitRuntimeEvent({ ...context, serverId: config.serverId,
             stage: "tools-list", status: "failed", errorCode: error?.code });
           continue;
         }

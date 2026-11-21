@@ -1,3 +1,4 @@
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -19,19 +20,19 @@ test("shipped Computer Use registers once without launching tools and preserves 
   service.verify = () => { throw Error("startup must not launch or request permission"); };
   try {
     const config = builtinComputerUseConfig(directory);
-    const installed = service.ensureBuiltinComputerUse(config);
+    const installed = await service.ensureBuiltinComputerUse(config);
     assert.equal(installed.builtin, true);
     assert.equal(installed.defaultEnabled, true);
     assert.equal(installed.lastCheckStatus, "not_checked");
     assert.equal(installed.verifiedAt, "");
     assert.equal(installed.toolCount, 0);
-    assert.deepEqual(service.defaultEnabledServerIds(), [installed.serverId]);
-    service.setEnabled(installed.serverId, false);
-    const restarted = service.ensureBuiltinComputerUse(config);
+    assert.deepEqual(await service.defaultEnabledServerIds(), [installed.serverId]);
+    await service.setEnabled(installed.serverId, false);
+    const restarted = await service.ensureBuiltinComputerUse(config);
     assert.equal(restarted.serverId, installed.serverId);
     assert.equal(restarted.enabled, false);
-    assert.equal(service.list().length, 1);
-    assert.deepEqual(service.defaultEnabledServerIds(), []);
+    assert.equal((await service.list()).length, 1);
+    assert.deepEqual(await service.defaultEnabledServerIds(), []);
     await assert.rejects(service.remove(installed.serverId), { code: "MCP_BUILTIN_REQUIRED" });
     await assert.rejects(service.updateConfig(installed.serverId, { name: "override", expectedConfigRevision: 1 }),
       { code: "MCP_BUILTIN_CONFIG_MANAGED" });
@@ -45,12 +46,12 @@ test("existing official Computer Use installation is adopted without duplicate r
     const installed = await service.register({ name: "Computer Use", transport: "stdio", command: process.execPath,
       args: ["/bundle/node_modules/codex-computer-use-mcp/dist/mcp-server.js"], cwd: directory,
       runtimeProfile: "official-computer-use-mcp/v1" });
-    service.setEnabled(installed.serverId, false);
-    const adopted = service.ensureBuiltinComputerUse(builtinComputerUseConfig(directory));
+    await service.setEnabled(installed.serverId, false);
+    const adopted = await service.ensureBuiltinComputerUse(builtinComputerUseConfig(directory));
     assert.equal(adopted.serverId, installed.serverId);
     assert.equal(adopted.builtin, true);
     assert.equal(adopted.enabled, false);
-    assert.equal(service.list().length, 1);
+    assert.equal((await service.list()).length, 1);
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -69,13 +70,13 @@ test("desktop protocol profile persists across Session activation, legacy assign
     const installed = await service.register({ name: "Desktop", transport: "stdio", command: process.execPath,
       args: ["fixture.mjs"], cwd: directory, runtimeProfile: profile });
     assert.equal(installed.runtimeProfile, profile);
-    assert.equal(service.list()[0].runtimeProfile, profile);
+    assert.equal((await service.list())[0].runtimeProfile, profile);
     const preferences = { preferences: async reference => ({ enabledMcpServerIds: reference === "logical:desktop" ? [installed.serverId] : [] }) };
     assert.deepEqual(await service.serversForSession("logical:disabled", preferences), {});
     const sessionConfig = async () => Object.values(await service.serversForSession("logical:desktop", preferences))[0];
     assert.equal((await sessionConfig()).runtimeProfile, profile);
     await service.setAssignment(role.agentId, installed.serverId, true);
-    assert.equal(Object.values(service.serversForAgent(role.agentId))[0].runtimeProfile, profile);
+    assert.equal(Object.values(await service.serversForAgent(role.agentId))[0].runtimeProfile, profile);
     const updated = await service.updateConfig(installed.serverId, { expectedConfigRevision: installed.configRevision, name: "Renamed" });
     assert.equal(updated.runtimeProfile, profile);
     assert.equal((await sessionConfig()).runtimeProfile, profile);
@@ -320,7 +321,7 @@ async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-mcp-registry-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
   await store.initialize();
-  const service = new McpRegistryService({ store });
+  const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
   service.verify = async (input) => ({ name: input.name, url: input.url, transport: input.transport,
     toolCount: 1, toolNames: ["lookup"] });
   return { directory, store, service };
@@ -334,7 +335,7 @@ test("direct MCP install retries and concurrent requests retain one Server", asy
     const [first, second] = await Promise.all([service.register(input), service.register(input)]);
     assert.equal(first.serverId, second.serverId);
     assert.equal(Number(Boolean(first.idempotentReplay)) + Number(Boolean(second.idempotentReplay)), 1);
-    assert.equal(service.list().length, 1);
+    assert.equal((await service.list()).length, 1);
     service.verify = async () => { throw new Error("A retry must not reconnect."); };
     const replay = await service.register(input);
     assert.equal(replay.serverId, first.serverId);
@@ -378,7 +379,7 @@ test("direct MCP credentials stay out of SQLite and rotate without changing Serv
     assert.deepEqual(installed.credentialNames, ["Authorization"]);
     assert.doesNotMatch(JSON.stringify(installed), /original-secret|credentialRef/);
     (await service.setAssignment(agent.agentId, installed.serverId, true));
-    assert.equal(Object.values(service.serversForAgent(agent.agentId))[0].headers.Authorization,
+    assert.equal(Object.values(await service.serversForAgent(agent.agentId))[0].headers.Authorization,
       "Bearer original-secret");
     const changed = await service.updateConfig(installed.serverId, {
       expectedConfigRevision: installed.configRevision, name: "Secured v2",
@@ -388,7 +389,7 @@ test("direct MCP credentials stay out of SQLite and rotate without changing Serv
     assert.equal(changed.configRevision, 2);
     assert.equal(secrets.size, 1);
     assert.equal(store.selectOne("SELECT COUNT(*) AS count FROM mcp_cleanup_queue").count, 0);
-    assert.equal(Object.values(service.serversForAgent(agent.agentId))[0].headers.Authorization,
+    assert.equal(Object.values(await service.serversForAgent(agent.agentId))[0].headers.Authorization,
       "Bearer rotated-secret");
     assert.doesNotMatch(await readFile(join(directory, "db.sqlite"), "utf8"), /original-secret|rotated-secret/);
     (await service.setAssignment(agent.agentId, installed.serverId, false));
@@ -417,7 +418,7 @@ test("a missing MCP credential isolates only its assigned Server", async () => {
     (await service.setAssignment(agent.agentId, secured.serverId, true));
     (await service.setAssignment(agent.agentId, publicServer.serverId, true));
     secrets.clear();
-    const servers = service.serversForAgent(agent.agentId);
+    const servers = await service.serversForAgent(agent.agentId);
     assert.equal(Object.values(servers).filter((server) => server.unavailableCode).length, 1);
     const gateway = new SkillMcpGateway({
       resolveServers: async () => servers,
@@ -454,27 +455,27 @@ test("two Agents may use separate Keychain-backed MCP credentials without sharin
     (await service.setAssignment(first.agentId, server.serverId, true,
       { headers: { Authorization: "Bearer first-agent" } }));
     (await service.setAssignment(second.agentId, server.serverId, true));
-    const firstRevision = service.assignmentRevisionForAgent(first.agentId);
-    assert.equal(Object.values(service.serversForAgent(first.agentId))[0].headers.Authorization,
+    const firstRevision = await service.assignmentRevisionForAgent(first.agentId);
+    assert.equal(Object.values(await service.serversForAgent(first.agentId))[0].headers.Authorization,
       "Bearer first-agent");
-    assert.equal(Object.values(service.serversForAgent(second.agentId))[0].headers.Authorization,
+    assert.equal(Object.values(await service.serversForAgent(second.agentId))[0].headers.Authorization,
       "Bearer install-level");
-    assert.deepEqual(service.assignmentDetailsForAgent(first.agentId)[0].credentialNames,
+    assert.deepEqual((await service.assignmentDetailsForAgent(first.agentId))[0].credentialNames,
       ["Authorization"]);
-    assert.doesNotMatch(JSON.stringify(service.assignmentDetailsForAgent(first.agentId)), /first-agent|credential_ref/);
+    assert.doesNotMatch(JSON.stringify(await service.assignmentDetailsForAgent(first.agentId)), /first-agent|credential_ref/);
     const firstCredentialRef = store.selectOne(`SELECT credential_ref FROM agent_mcp_assignments
       WHERE agent_id = ? AND server_id = ?`, [first.agentId, server.serverId]).credential_ref;
     secrets.delete(firstCredentialRef);
-    assert.equal(Object.values(service.serversForAgent(first.agentId))[0].unavailableCode,
+    assert.equal(Object.values(await service.serversForAgent(first.agentId))[0].unavailableCode,
       "MCP_CREDENTIAL_MISSING");
-    assert.equal(Object.values(service.serversForAgent(second.agentId))[0].unavailableCode, null);
+    assert.equal(Object.values(await service.serversForAgent(second.agentId))[0].unavailableCode, null);
     (await service.setAssignment(first.agentId, server.serverId, true,
       { headers: { Authorization: "Bearer rotated-agent" } }));
-    assert.notEqual(service.assignmentRevisionForAgent(first.agentId), firstRevision);
+    assert.notEqual(await service.assignmentRevisionForAgent(first.agentId), firstRevision);
     await service.drainCleanup({ serverId: server.serverId });
-    assert.equal(Object.values(service.serversForAgent(first.agentId))[0].headers.Authorization,
+    assert.equal(Object.values(await service.serversForAgent(first.agentId))[0].headers.Authorization,
       "Bearer rotated-agent");
-    assert.equal(Object.values(service.serversForAgent(second.agentId))[0].headers.Authorization,
+    assert.equal(Object.values(await service.serversForAgent(second.agentId))[0].headers.Authorization,
       "Bearer install-level");
     (await service.setAssignment(first.agentId, server.serverId, false));
     await service.drainCleanup({ serverId: server.serverId });
@@ -506,7 +507,7 @@ test("Agent deletion queues its MCP credential for safe Keychain cleanup", async
     assert.equal(store.selectOne("SELECT COUNT(*) AS count FROM mcp_cleanup_queue").count, 1);
     assert.equal(await service.drainCleanup({ serverId: server.serverId }), 0);
     assert.equal(secrets.size, 0);
-    assert.equal(service.get(server.serverId)?.name, "Remote");
+    assert.equal((await service.get(server.serverId))?.name, "Remote");
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -569,7 +570,7 @@ test("concurrent credential rotations cannot delete the winning Keychain value",
     assert.equal(attempts.filter((result) => result.status === "fulfilled").length, 1);
     assert.equal(attempts.filter((result) => result.status === "rejected")[0].reason.code, "MCP_CONFIG_STALE");
     assert.equal(secrets.size, 1);
-    const winner = service.get(installed.serverId);
+    const winner = await service.get(installed.serverId);
     assert.equal([...secrets.values()][0].headers.Authorization, `Bearer ${winner.name}`);
   } finally {
     await store.close();
@@ -582,26 +583,26 @@ test("standalone MCP registration, assignment and revocation change existing Age
   try {
     const agent = store.createAgent({ name: "MCP Test Agent", provider: "codex-app-server" });
     const server = await service.register({ name: "Calendar", url: "https://example.test/mcp", transport: "http" });
-    assert.equal(service.list().length, 1);
-    assert.deepEqual(service.serversForAgent(agent.agentId), {});
-    const before = service.assignmentRevisionForAgent(agent.agentId);
+    assert.equal((await service.list()).length, 1);
+    assert.deepEqual(await service.serversForAgent(agent.agentId), {});
+    const before = await service.assignmentRevisionForAgent(agent.agentId);
     assert.equal((await service.setAssignment(agent.agentId, server.serverId, true)).changed, true);
-    assert.deepEqual(service.deletionImpact(server.serverId).assignedAgents,
+    assert.deepEqual((await service.deletionImpact(server.serverId)).assignedAgents,
       [{ agentId: agent.agentId, name: "MCP Test Agent" }]);
-    assert.equal(service.deletionImpact(server.serverId).canRemove, true);
-    const unchangedAssignmentRevision = service.assignmentRevisionForAgent(agent.agentId);
+    assert.equal((await service.deletionImpact(server.serverId)).canRemove, true);
+    const unchangedAssignmentRevision = await service.assignmentRevisionForAgent(agent.agentId);
     assert.equal((await service.setAssignment(agent.agentId, server.serverId, true)).changed, false);
-    assert.equal(service.assignmentRevisionForAgent(agent.agentId), unchangedAssignmentRevision);
-    assert.notEqual(service.assignmentRevisionForAgent(agent.agentId), before);
-    const [key] = Object.keys(service.serversForAgent(agent.agentId));
+    assert.equal(await service.assignmentRevisionForAgent(agent.agentId), unchangedAssignmentRevision);
+    assert.notEqual(await service.assignmentRevisionForAgent(agent.agentId), before);
+    const [key] = Object.keys(await service.serversForAgent(agent.agentId));
     assert.match(key, /^standalone_[a-f0-9]{32}$/);
-    assert.equal(service.serversForAgent(agent.agentId)[key].displayName, "Calendar");
-    assert.equal(service.setEnabled(server.serverId, false).idempotentReplay, undefined);
-    const disabledAt = service.get(server.serverId).updatedAt;
-    assert.equal(service.setEnabled(server.serverId, false).idempotentReplay, true);
-    assert.equal(service.get(server.serverId).updatedAt, disabledAt);
-    assert.deepEqual(service.serversForAgent(agent.agentId), {});
-    service.setEnabled(server.serverId, true);
+    assert.equal((await service.serversForAgent(agent.agentId))[key].displayName, "Calendar");
+    assert.equal((await service.setEnabled(server.serverId, false)).idempotentReplay, undefined);
+    const disabledAt = (await service.get(server.serverId)).updatedAt;
+    assert.equal((await service.setEnabled(server.serverId, false)).idempotentReplay, true);
+    assert.equal((await service.get(server.serverId)).updatedAt, disabledAt);
+    assert.deepEqual(await service.serversForAgent(agent.agentId), {});
+    await service.setEnabled(server.serverId, true);
 
     const gateway = new SkillMcpGateway({
       resolveServers: async () => service.serversForAgent(agent.agentId),
@@ -619,7 +620,7 @@ test("standalone MCP registration, assignment and revocation change existing Age
       assert.equal(canonical, `${key}__lookup`);
       assert.equal((await gateway.execute({ ...input, tool: canonical, arguments: {} })).content[0].text, "ok");
       (await service.setAssignment(agent.agentId, server.serverId, false));
-      assert.equal(service.deletionImpact(server.serverId).canRemove, true);
+      assert.equal((await service.deletionImpact(server.serverId)).canRemove, true);
       await assert.rejects(() => gateway.execute({ ...input, tool: canonical, arguments: {} }),
         { code: "HOST_TOOL_UNSUPPORTED" });
     } finally {
@@ -637,7 +638,7 @@ test("standalone MCP registration, assignment and revocation change existing Age
 
 test("builtin catalog observations update displayed tools without invalidating the connection cache", async () => {
   const { directory, store, service } = await fixture();
-  const installed = service.ensureBuiltinComputerUse(builtinComputerUseConfig(directory));
+  const installed = await service.ensureBuiltinComputerUse(builtinComputerUseConfig(directory));
   let opens = 0;
   const gateway = new SkillMcpGateway({
     resolveServers: async () => service.serversForSession("logical:catalog", { preferences: async () => ({ enabledMcpServerIds: [installed.serverId] }) }),
@@ -649,21 +650,21 @@ test("builtin catalog observations update displayed tools without invalidating t
     }; }
   });
   try {
-    const revision = service.installationRevision();
+    const revision = await service.installationRevision();
     const input = { actorId: "agent:catalog", providerId: "provider:test", metadata: { logicalSessionId: "logical:catalog" } };
     await gateway.search(input);
-    const observed = service.get(installed.serverId);
+    const observed = await service.get(installed.serverId);
     assert.equal(observed.toolCount, 2);
     assert.deepEqual(observed.observedToolNames, ["read", "click"]);
     assert.equal(observed.lastCheckStatus, "available");
     assert.ok(observed.lastCheckedAt);
     assert.equal(observed.verifiedAt, "");
-    assert.equal(service.installationRevision(), revision);
+    assert.equal(await service.installationRevision(), revision);
     await gateway.search(input);
     assert.equal(opens, 1);
-    service.recordRuntimeEvent({ serverId: installed.serverId, stage: "tools-list", status: "failed", errorCode: "MCP_RUNTIME_TIMEOUT" });
-    assert.equal(service.get(installed.serverId).lastCheckStatus, "unavailable");
-    assert.equal(service.get(installed.serverId).toolCount, 2);
+    await service.recordRuntimeEvent({ serverId: installed.serverId, stage: "tools-list", status: "failed", errorCode: "MCP_RUNTIME_TIMEOUT" });
+    assert.equal((await service.get(installed.serverId)).lastCheckStatus, "unavailable");
+    assert.equal((await service.get(installed.serverId)).toolCount, 2);
   } finally { await gateway.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -691,15 +692,15 @@ test("standalone MCP runtime receipts correlate tools/list and calls without rec
       assert.equal(discovered.domains.length, 1);
       await gateway.execute({ ...input, tool: discovered.domains[0].tools[0].canonicalName,
         arguments: { token: "never-store-this" } });
-      const events = service.runtimeEvents(server.serverId);
+      const events = await service.runtimeEvents(server.serverId);
       assert.deepEqual(events.map((event) => event.stage).sort(), ["tool-call", "tools-list", "tools-list"]);
       assert.ok(events.filter((event) => event.logicalSessionId).every((event) => event.logicalSessionId === "logical:receipt"
         && event.bindingId === "binding:receipt" && event.agentId === agent.agentId));
       assert.equal(events.at(-1).logicalSessionId, null);
-      assert.equal(service.latestRuntimeEvent(server.serverId, "tools-list")?.status, "success");
-      assert.equal(service.latestRuntimeEvent(server.serverId, "tool-call", "logical:receipt")?.toolName,
+      assert.equal((await service.latestRuntimeEvent(server.serverId, "tools-list"))?.status, "success");
+      assert.equal((await service.latestRuntimeEvent(server.serverId, "tool-call", "logical:receipt"))?.toolName,
         "lookup");
-      assert.equal(service.latestRuntimeEvent(server.serverId, "tool-call", "logical:other"), null);
+      assert.equal(await service.latestRuntimeEvent(server.serverId, "tool-call", "logical:other"), null);
       assert.doesNotMatch(JSON.stringify(events), /never-store-this/);
       assert.doesNotMatch(await readFile(join(directory, "db.sqlite"), "utf8"), /never-store-this/);
     } finally {
@@ -724,7 +725,7 @@ test("installed MCP checks record safe failure and recovery without disabling as
     assert.equal(failed.lastCheckStatus, "unavailable");
     assert.equal(failed.lastErrorCode, "MCP_CONNECTION_FAILED");
     assert.equal(failed.enabled, true);
-    assert.deepEqual(service.listForAgent(agent.agentId), [installed.serverId]);
+    assert.deepEqual(await service.listForAgent(agent.agentId), [installed.serverId]);
     assert.doesNotMatch(JSON.stringify(failed), /secret endpoint details/);
     service.verify = async (input) => ({ ...input, toolCount: 2, toolNames: ["lookup", "search"] });
     const recovered = await service.checkInstallation(installed.serverId);
@@ -732,7 +733,7 @@ test("installed MCP checks record safe failure and recovery without disabling as
     assert.equal(recovered.lastErrorCode, null);
     assert.equal(recovered.toolCount, 2);
     assert.deepEqual(recovered.observedToolNames, ["lookup", "search"]);
-    assert.equal(service.list()[0].lastCheckStatus, "available");
+    assert.equal((await service.list())[0].lastCheckStatus, "available");
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -745,13 +746,13 @@ test("direct MCP configuration update verifies before CAS switch and preserves t
     const agent = store.createAgent({ name: "Update Agent", provider: "codex-app-server" });
     const installed = await service.register({ name: "Before", transport: "http", url: "https://old.example.test/mcp" });
     (await service.setAssignment(agent.agentId, installed.serverId, true));
-    const beforeRevision = service.assignmentRevisionForAgent(agent.agentId);
+    const beforeRevision = await service.assignmentRevisionForAgent(agent.agentId);
     service.verify = async () => { throw Object.assign(new Error("offline"), { code: "MCP_CONNECTION_FAILED" }); };
     await assert.rejects(() => service.updateConfig(installed.serverId, {
       expectedConfigRevision: installed.configRevision, name: "After", url: "https://new.example.test/mcp"
     }), { code: "MCP_CONNECTION_FAILED" });
-    assert.equal(service.get(installed.serverId).url, installed.url);
-    assert.equal(service.get(installed.serverId).configRevision, 1);
+    assert.equal((await service.get(installed.serverId)).url, installed.url);
+    assert.equal((await service.get(installed.serverId)).configRevision, 1);
     service.verify = async (input) => ({ ...input, toolCount: 2, toolNames: ["search", "read"] });
     const updated = await service.updateConfig(installed.serverId, {
       expectedConfigRevision: 1, name: "After", url: "https://new.example.test/mcp"
@@ -759,13 +760,13 @@ test("direct MCP configuration update verifies before CAS switch and preserves t
     assert.equal(updated.serverId, installed.serverId);
     assert.equal(updated.name, "After");
     assert.equal(updated.configRevision, 2);
-    assert.equal(service.serversForAgent(agent.agentId)[Object.keys(service.serversForAgent(agent.agentId))[0]].url,
+    assert.equal((await service.serversForAgent(agent.agentId))[Object.keys(await service.serversForAgent(agent.agentId))[0]].url,
       "https://new.example.test/mcp");
-    assert.notEqual(service.assignmentRevisionForAgent(agent.agentId), beforeRevision);
+    assert.notEqual(await service.assignmentRevisionForAgent(agent.agentId), beforeRevision);
     await assert.rejects(() => service.updateConfig(installed.serverId, {
       expectedConfigRevision: 1, name: "Stale"
     }), { code: "MCP_CONFIG_STALE" });
-    assert.equal(service.get(installed.serverId).name, "After");
+    assert.equal((await service.get(installed.serverId)).name, "After");
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -775,7 +776,7 @@ test("direct MCP configuration update verifies before CAS switch and preserves t
 test("standalone MCP URL validation rejects credentials and non-loopback HTTP", async () => {
   const { directory, store } = await fixture();
   try {
-    const service = new McpRegistryService({ store });
+    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
     await assert.rejects(() => service.verify({ name: "Bad", transport: "http", url: "http://example.test/mcp" }),
       { code: "MCP_URL_INVALID" });
     await assert.rejects(() => service.verify({ name: "Bad", transport: "http", url: "https://token@example.test/mcp" }),
@@ -858,7 +859,7 @@ test("Agent tool allowlist revokes an old canonical MCP tool without changing it
       const nextCatalog = await gateway.search(scope);
       assert.notEqual(nextCatalog.catalogVersion, firstCatalog.catalogVersion);
       assert.match(nextCatalog.domains[0].tools[0].canonicalName, /__write$/);
-      assert.deepEqual(service.assignmentDetailsForAgent(agent.agentId)[0].toolAllowlist, ["write"]);
+      assert.deepEqual((await service.assignmentDetailsForAgent(agent.agentId))[0].toolAllowlist, ["write"]);
       (await service.setAssignment(agent.agentId, server.serverId, true, { toolAllowlist: [] }));
       assert.deepEqual((await gateway.search(scope)).domains, []);
       (await service.setAssignment(agent.agentId, server.serverId, true, { toolAllowlist: null }));
@@ -906,7 +907,7 @@ test("real loopback MCP Server verifies, installs and calls through the existing
   }
   const { directory, store } = await fixture();
   try {
-    const service = new McpRegistryService({ store });
+    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
     const agent = store.createAgent({ name: "Loopback", provider: "codex-app-server" });
     const address = listener.address();
     const config = { name: "Local fixture", transport: "http", url: `http://127.0.0.1:${address.port}/mcp` };
@@ -940,7 +941,7 @@ test("real loopback MCP Server verifies, installs and calls through the existing
 test("pure stdio MCP without SKILL.md installs and runs with an isolated environment", async () => {
   const { directory, store } = await fixture();
   try {
-    const service = new McpRegistryService({ store });
+    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
     const agent = store.createAgent({ name: "Local MCP", provider: "claude-sdk" });
     const config = { name: "Local tool", transport: "stdio", command: process.execPath,
       args: [fileURLToPath(new URL("./fixtures/standaloneMcpServer.mjs", import.meta.url))],
@@ -968,12 +969,12 @@ test("pure stdio MCP without SKILL.md installs and runs with an isolated environ
 test("MCP installation rejects a Server exposing more than 256 tools", async () => {
   const { directory, store } = await fixture();
   try {
-    const service = new McpRegistryService({ store });
+    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
     const config = { name: "Too many tools", transport: "stdio", command: process.execPath,
       args: [fileURLToPath(new URL("./fixtures/standaloneMcpServer.mjs", import.meta.url)), "many-tools"],
       cwd: fileURLToPath(new URL("..", import.meta.url)) };
     await assert.rejects(() => service.verify(config), { code: "MCP_TOOLS_TOO_MANY" });
-    assert.deepEqual(service.list(), []);
+    assert.deepEqual(await service.list(), []);
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -995,7 +996,7 @@ test("pure MCP package installs a selected stdio Server into managed storage and
     await writeFile(join(source, ".mcp.json"), JSON.stringify({ mcpServers: {
       ping: { command: "node", args: ["${PLUGIN_ROOT}/server.mjs"] }
     } }));
-    const service = new McpRegistryService({ store, packageRoot: join(directory, "managed") });
+    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed") });
     const discovery = await service.discoverPackage({ sourceType: "local", source });
     assert.deepEqual(discovery.candidates.map((candidate) => candidate.serverName), ["ping"]);
     assert.match(discovery.contentHash, /^[a-f0-9]{64}$/);
@@ -1050,7 +1051,7 @@ test("pure MCP package receives Keychain-backed environment credentials after so
       secured: { command: "node", args: ["${PLUGIN_ROOT}/server.mjs"],
         env: { MCP_TEST_SECRET: "${MCP_TEST_SECRET}" } }
     } }));
-    const service = new McpRegistryService({ store, packageRoot: join(directory, "managed"),
+    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"),
       secretStore: {
         put(account, value) { secrets.set(account, structuredClone(value)); },
         get(account) { return secrets.get(account) ?? null; },
@@ -1096,7 +1097,7 @@ test("remote MCP package binds supplied Header credentials without persisting th
       remote: { type: "http", url: "https://example.test/mcp",
         headers: { Authorization: "Bearer ${TOKEN}" } }
     } }));
-    const service = new McpRegistryService({ store, packageRoot: join(directory, "managed"),
+    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"),
       secretStore: {
         put(account, value) { secrets.set(account, value); },
         get(account) { return secrets.get(account) ?? null; },
@@ -1117,7 +1118,7 @@ test("remote MCP package binds supplied Header credentials without persisting th
     assert.doesNotMatch(JSON.stringify(installed), /private-token/);
     const agent = store.createAgent({ name: "Remote MCP", provider: "codex-app-server" });
     (await service.setAssignment(agent.agentId, installed.serverId, true));
-    assert.equal(Object.values(service.serversForAgent(agent.agentId))[0].headers.Authorization,
+    assert.equal(Object.values(await service.serversForAgent(agent.agentId))[0].headers.Authorization,
       "Bearer private-token");
     assert.doesNotMatch(await readFile(join(directory, "db.sqlite"), "utf8"), /private-token/);
     await writeFile(join(source, ".mcp.json"), JSON.stringify({ mcpServers: {
@@ -1132,12 +1133,12 @@ test("remote MCP package binds supplied Header credentials without persisting th
       headers: { Authorization: expectedAuthorization }
     });
     assert.equal(secrets.size, 1);
-    assert.equal(service.listPackageVersions(installed.serverId)[1].credentialsAvailable, false);
+    assert.equal((await service.listPackageVersions(installed.serverId))[1].credentialsAvailable, false);
     const rolledBack = await service.rollbackPackage(installed.serverId, {
       expectedConfigRevision: updated.configRevision, targetRevision: installed.configRevision
     });
     assert.equal(rolledBack.url, "https://example.test/mcp");
-    assert.equal(Object.values(service.serversForAgent(agent.agentId))[0].headers.Authorization,
+    assert.equal(Object.values(await service.serversForAgent(agent.agentId))[0].headers.Authorization,
       "Bearer rotated-token");
     assert.equal(secrets.size, 1);
     (await service.setAssignment(agent.agentId, installed.serverId, false));
@@ -1158,7 +1159,7 @@ test("package update keeps Server identity, assignment, and a versioned rollback
       remote: { type: "http", url: `https://example.test/${version}` }
     } });
     await writeFile(join(source, ".mcp.json"), descriptor("v1"));
-    const service = new McpRegistryService({ store, packageRoot: join(directory, "managed") });
+    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed") });
     service.verify = async (config) => ({ name: config.name, url: config.url,
       transport: config.transport, toolCount: 1, toolNames: ["lookup"] });
     const firstDiscovery = await service.discoverPackage({ sourceType: "local", source });
@@ -1166,7 +1167,7 @@ test("package update keeps Server identity, assignment, and a versioned rollback
       serverName: "remote", expectedContentHash: firstDiscovery.contentHash });
     const agent = store.createAgent({ name: "Versioned MCP", provider: "codex-app-server" });
     (await service.setAssignment(agent.agentId, installed.serverId, true));
-    const oldRevision = service.assignmentRevisionForAgent(agent.agentId);
+    const oldRevision = await service.assignmentRevisionForAgent(agent.agentId);
     await writeFile(join(source, ".mcp.json"), descriptor("v2"));
     const nextDiscovery = await service.discoverPackage({ sourceType: "local", source });
     const updated = await service.updatePackage(installed.serverId, { sourceType: "local", source,
@@ -1176,9 +1177,9 @@ test("package update keeps Server identity, assignment, and a versioned rollback
     assert.equal(updated.url, "https://example.test/v2");
     assert.equal(updated.configRevision, installed.configRevision + 1);
     assert.notEqual(updated.packageRoot, installed.packageRoot);
-    assert.notEqual(service.assignmentRevisionForAgent(agent.agentId), oldRevision);
-    assert.deepEqual(service.listForAgent(agent.agentId), [installed.serverId]);
-    assert.deepEqual(service.listPackageVersions(installed.serverId).map((version) => version.revision), [2, 1]);
+    assert.notEqual(await service.assignmentRevisionForAgent(agent.agentId), oldRevision);
+    assert.deepEqual(await service.listForAgent(agent.agentId), [installed.serverId]);
+    assert.deepEqual((await service.listPackageVersions(installed.serverId)).map((version) => version.revision), [2, 1]);
     assert.equal((await stat(installed.packageRoot)).isDirectory(), true);
     assert.equal((await stat(updated.packageRoot)).isDirectory(), true);
     await assert.rejects(() => service.updatePackage(installed.serverId, { sourceType: "local", source,
@@ -1195,8 +1196,8 @@ test("package update keeps Server identity, assignment, and a versioned rollback
     assert.equal(rolledBack.url, "https://example.test/v1");
     assert.equal(rolledBack.packageRoot, installed.packageRoot);
     assert.equal(rolledBack.configRevision, 3);
-    assert.deepEqual(service.listPackageVersions(installed.serverId).map((version) => version.revision), [3, 2, 1]);
-    assert.deepEqual(service.listForAgent(agent.agentId), [installed.serverId]);
+    assert.deepEqual((await service.listPackageVersions(installed.serverId)).map((version) => version.revision), [3, 2, 1]);
+    assert.deepEqual(await service.listForAgent(agent.agentId), [installed.serverId]);
     (await service.setAssignment(agent.agentId, installed.serverId, false));
     await service.remove(installed.serverId);
     await assert.rejects(() => stat(installed.packageRoot), { code: "ENOENT" });
@@ -1212,7 +1213,7 @@ test("package history retains only five versions and removes unreferenced manage
   const source = join(directory, "bounded-source");
   try {
     await mkdir(source);
-    const service = new McpRegistryService({ store, packageRoot: join(directory, "managed") });
+    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed") });
     service.verify = async (config) => ({ name: config.name, url: config.url,
       transport: config.transport, toolCount: 1, toolNames: ["lookup"] });
     let current;
@@ -1231,7 +1232,7 @@ test("package history retains only five versions and removes unreferenced manage
       if (version === 1) firstRoot = current.packageRoot;
       assert.equal(current.cleanupPending ?? false, false);
     }
-    assert.deepEqual(service.listPackageVersions(current.serverId).map((item) => item.revision),
+    assert.deepEqual((await service.listPackageVersions(current.serverId)).map((item) => item.revision),
       [9, 8, 7, 6, 5, 4]);
     await assert.rejects(() => stat(firstRoot), { code: "ENOENT" });
     await assert.rejects(() => service.rollbackPackage(current.serverId, {
@@ -1260,7 +1261,7 @@ test("failed credential cleanup stays queued and succeeds after service recreati
   };
   try {
     await mkdir(source);
-    const service = new McpRegistryService({ store, packageRoot: join(directory, "managed"), secretStore });
+    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"), secretStore });
     service.verify = async (config) => ({ name: config.name, url: config.url,
       transport: config.transport, toolCount: 1, toolNames: ["lookup"] });
     const descriptor = (version) => JSON.stringify({ mcpServers: {
@@ -1282,7 +1283,7 @@ test("failed credential cleanup stays queued and succeeds after service recreati
     assert.equal(secrets.size, 2);
     assert.equal(store.selectOne("SELECT COUNT(*) AS count FROM mcp_cleanup_queue").count, 1);
     failDelete = false;
-    const restarted = new McpRegistryService({ store, packageRoot: join(directory, "managed"), secretStore });
+    const restarted = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"), secretStore });
     assert.equal(await restarted.drainCleanup(), 0);
     assert.equal(secrets.size, 1);
     assert.equal([...secrets.values()][0].headers.Authorization, "Bearer rotated");
@@ -1318,9 +1319,9 @@ test("stdio schema migration preserves an existing remote MCP and Agent assignme
       ('mcp:legacy', 'Legacy', 'https://example.test/mcp', 'http', 1, 1, 'now', 'now', 'now')`);
     store.db.run("INSERT INTO agent_mcp_assignments VALUES (?, 'mcp:legacy', 'now')", [agent.agentId]);
     store.ensureSkillTables();
-    const service = new McpRegistryService({ store });
-    assert.equal(service.get("mcp:legacy").name, "Legacy");
-    assert.deepEqual(service.listForAgent(agent.agentId), ["mcp:legacy"]);
+    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
+    assert.equal((await service.get("mcp:legacy")).name, "Legacy");
+    assert.deepEqual(await service.listForAgent(agent.agentId), ["mcp:legacy"]);
     assert.deepEqual(store.selectAll("PRAGMA foreign_key_check"), []);
     assert.match(store.selectOne(
       "SELECT sql FROM sqlite_master WHERE type='table' AND name='mcp_server_registry'"
@@ -1343,9 +1344,9 @@ test("async secret persistence precedes Agent assignment publication", async () 
     service.secretStore={get:ref=>secrets.get(ref),put:async(ref,value)=>{await gate;secrets.set(ref,value);},delete:async ref=>secrets.delete(ref)};
     const pending=service.setAssignment(agent.agentId,installed.serverId,true,{headers:{Authorization:"synthetic"}});
     await new Promise(resolve=>setImmediate(resolve));
-    assert.deepEqual(service.listForAgent(agent.agentId),[]);
+    assert.deepEqual(await service.listForAgent(agent.agentId),[]);
     release();await pending;
-    assert.deepEqual(service.listForAgent(agent.agentId),[installed.serverId]);
+    assert.deepEqual(await service.listForAgent(agent.agentId),[installed.serverId]);
     assert.equal(secrets.size,1);
   } finally {await store.close();await rm(directory,{recursive:true,force:true});}
 });
@@ -1359,9 +1360,9 @@ test("restoring a referenced credential invalidates the Agent materialization re
     const installed=await service.register({name:"test",transport:"http",url:"https://example.test/mcp"});
     await service.setAssignment(agent.agentId,installed.serverId,true);
     service.secretStore={...service.secretStore, revision:()=>revision};
-    const before=service.assignmentRevisionForAgent(agent.agentId);
+    const before=await service.assignmentRevisionForAgent(agent.agentId);
     revision++;
-    assert.notEqual(service.assignmentRevisionForAgent(agent.agentId),before);
+    assert.notEqual(await service.assignmentRevisionForAgent(agent.agentId),before);
   } finally {await store.close();await rm(directory,{recursive:true,force:true});}
 });
 
@@ -1417,16 +1418,16 @@ test("Session MCP routing uses global credentials and ignores historical Role ov
     const role = store.createAgent({ name: "Historical Role", provider: "claude-sdk" });
     const installed = await service.register({ name: "Global MCP", transport: "http",
       url: "https://example.test/mcp", headers: { Authorization: "Bearer installation" } });
-    const before = service.installationRevision();
+    const before = await service.installationRevision();
     await service.setAssignment(role.agentId, installed.serverId, true,
       { headers: { Authorization: "Bearer historical-role" }, toolAllowlist: [] });
-    assert.equal(service.installationRevision(), before);
+    assert.equal(await service.installationRevision(), before);
     const preferences = { preferences: async () => ({ enabledMcpServerIds: [installed.serverId] }) };
     const config = Object.values(await service.serversForSession("logical:explicit", preferences))[0];
     assert.equal(config.headers.Authorization, "Bearer installation");
     assert.equal(config.toolAllowlist, null);
-    service.setEnabled(installed.serverId, false);
-    assert.notEqual(service.installationRevision(), before);
+    await service.setEnabled(installed.serverId, false);
+    assert.notEqual(await service.installationRevision(), before);
     assert.deepEqual(await service.serversForSession("logical:explicit", preferences), {});
   } finally {
     await store.close();
@@ -1457,12 +1458,12 @@ test("deleting installed MCP removes historical Role links and only unreferenced
     // reference even when it originated as an old Role override.
     store.db.run("UPDATE mcp_server_registry SET credential_ref = ? WHERE server_id = ?",
       [privateReference, retained.serverId]);
-    assert.equal(service.deletionImpact(first.serverId).canRemove, true);
+    assert.equal((await service.deletionImpact(first.serverId)).canRemove, true);
     assert.equal((await service.remove(first.serverId)).removed, true);
-    assert.deepEqual(service.listForAgent(role.agentId), []);
+    assert.deepEqual(await service.listForAgent(role.agentId), []);
     assert.deepEqual(store.selectAll("PRAGMA foreign_key_check"), []);
     assert.ok(secrets.has(privateReference));
-    assert.ok(service.get(retained.serverId));
+    assert.ok(await service.get(retained.serverId));
     await service.remove(retained.serverId);
     assert.equal(secrets.has(privateReference), false);
   } finally {

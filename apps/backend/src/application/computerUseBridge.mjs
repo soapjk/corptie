@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createRequire } from "node:module";
 import { readFile, mkdir, writeFile, stat, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,7 +9,8 @@ import { homedir } from "node:os";
 import { discoverComputerUseRuntime } from "./computerUseRuntime.mjs";
 import { discoverBrowserSurface, computerUseSurfaces } from "./computerUseBrowserCapabilities.mjs";
 
-export const COMPUTER_USE_BRIDGE_PROFILE = "official-computer-use-mcp/v1";
+import { COMPUTER_USE_BRIDGE_PROFILE } from "./computerUseProfiles.mjs";
+export { COMPUTER_USE_BRIDGE_PROFILE };
 export const COMPUTER_USE_BRIDGE_VERSION = "0.7.1";
 const require = createRequire(import.meta.url);
 
@@ -61,9 +64,13 @@ export async function prepareComputerUseBridge(config, { runtime, discover = dis
   const modules = runtime.paths.nodeModuleDirs;
   const browser = await discoverBrowser(modules);
   const surfaces = browser.configured ? "browser,computer" : "computer";
-  const builder = buildEnvironment ?? (await import(pathToFileURL(join(modules, "@oai", "cua-repl",
-    "dist/lib/js/oai_js_cua_repl/src/environment.js")).href)).create_launch_environment;
-  const env = builder({ env: {
+  const builder = buildEnvironment ?? (async options => {
+    const entry = fileURLToPath(new URL("../mcp/officialComputerUseMcpServer.mjs", import.meta.url));
+    const {stdout} = await promisify(execFile)(process.execPath, [entry, "--build-environment", JSON.stringify(options)],
+      {timeout:15000, maxBuffer:1024 * 1024, env:Object.fromEntries(["PATH","TMPDIR","LANG","HOME"].filter(key => process.env[key]).map(key => [key,process.env[key]]))});
+    return JSON.parse(stdout);
+  });
+  const env = await builder({ env: {
     CUA_REPL_ENABLED_SURFACES: surfaces, NODE_REPL_NODE_PATH: runtime.paths.nodePath,
     NODE_REPL_NODE_MODULE_DIRS: modules, NODE_REPL_TRUSTED_CODE_PATHS: modules,
     SKY_CUA_SERVICE_PATH: runtime.paths.serviceAppPath, NODE_REPL_DISABLE_ANALYTICS: "1"

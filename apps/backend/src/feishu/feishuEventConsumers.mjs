@@ -23,10 +23,10 @@ export class FeishuEventConsumers {
   get cliPath() { return this.readCliPath(); }
   get identityCliPath() { return this.readIdentityCliPath(); }
 
-  startBot(bot) {
+  async startBot(bot) {
     this.stoppingBots.delete(bot.id);
     this.cardActionErrors.delete(bot.id);
-    this.store.updateFeishuBot(bot.id, { connectionStatus: "connecting", lastError: null });
+    await this.store.updateFeishuBot(bot.id, { connectionStatus: "connecting", lastError: null });
     const messageChild = this.spawnEventConsumer(
       bot,
       "im.message.receive_v1",
@@ -79,11 +79,12 @@ export class FeishuEventConsumers {
     child.once("error", (error) => {
       logError("feishu.spawn", error, { stage: "spawn" });
       if (processMap.get(bot.id) === child) processMap.delete(bot.id);
-      this.store.updateFeishuBot(bot.id, { connectionStatus: "error", lastError: error.message });
+      Promise.resolve(this.store.updateFeishuBot(bot.id, { connectionStatus: "error", lastError: error.message })).catch(failure => logError("feishu.spawn-state", failure));
     });
     child.once("exit", (code, signal) => {
+      void (async () => {
       if (processMap.get(bot.id) === child) processMap.delete(bot.id);
-      const current = this.store.getFeishuBot(bot.id);
+      const current = await this.store.getFeishuBot(bot.id);
       if (!current || this.stoppingBots.has(bot.id) || !current.enabled) return;
       if (label === "card action") {
         if (!this.cardActionErrors.has(bot.id)) {
@@ -91,10 +92,11 @@ export class FeishuEventConsumers {
         }
         return;
       }
-      this.store.updateFeishuBot(bot.id, {
+      await this.store.updateFeishuBot(bot.id, {
         connectionStatus: "error",
         lastError: `lark-cli ${label} consumer exited (${signal || code || "unknown"}). It will only restart after the bot is explicitly toggled or the backend restarts.`
       });
+      })().catch(error => logError("feishu.exit", error));
     });
     return child;
   }
@@ -105,7 +107,7 @@ export class FeishuEventConsumers {
       if (this.processes.get(botId) !== child || child.exitCode != null) {
         return;
       }
-      const bot = this.store.getFeishuBot(botId);
+      const bot = await this.store.getFeishuBot(botId);
       if (!bot) return;
       try {
         const { stdout } = await this.execFileAsync(this.cliPath, ["--profile", bot.profile, "event", "status"], {
@@ -114,13 +116,13 @@ export class FeishuEventConsumers {
           env: this.environment(this.cliPath)
         });
         if (/Bus:\s+running/i.test(stdout)) {
-          this.store.updateFeishuBot(botId, { connectionStatus: "connected", lastError: null });
+          await this.store.updateFeishuBot(botId, { connectionStatus: "connected", lastError: null });
           return;
         }
       } catch {}
     }
     if (this.processes.get(botId) === child) {
-      this.store.updateFeishuBot(botId, {
+      await this.store.updateFeishuBot(botId, {
         connectionStatus: "error",
         lastError: "The Feishu event consumer started, but the event bus did not become ready."
       });
@@ -139,7 +141,7 @@ export class FeishuEventConsumers {
       await Promise.race([exited, this.delay(1500)]);
     }));
     if (options.stopDaemon && this.cliPath) {
-      const bot = this.store.getFeishuBot(botId);
+      const bot = await this.store.getFeishuBot(botId);
       if (bot?.profile) {
         await this.execFileAsync(this.cliPath, ["--profile", bot.profile, "event", "stop", "--force"], {
           timeout: 5000,

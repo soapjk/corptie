@@ -968,7 +968,7 @@ test("a future final reply failed before delivery remains eligible after gateway
   const store = {
     getFeishuAssignmentForBot: () => assignment,
     listFeishuBindings: () => [{ id: "binding-a", chatId: "chat-a" }],
-    initializeFeishuDelivery(_assignmentId, seedIds) {
+    feishuDeliveredItemIds(_assignmentId, seedIds) {
       if (!initialized) {
         seedIds.forEach((id) => delivered.add(id));
         initialized = true;

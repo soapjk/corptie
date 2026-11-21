@@ -90,7 +90,7 @@ export class CorptieStore {
   set config(value) { this.dataLocation.config = value; }
 
   constructor(options = {}) {
-    this.dataLocation = new StoreDataLocation(options);
+    this.dataLocation = options.dataLocation ?? new StoreDataLocation(options);
     this.db = null;
     Object.assign(this, createStoreRepositories({
       getDatabase: () => this.db,
@@ -151,8 +151,7 @@ export class CorptieStore {
         runInTransaction: this.runInTransaction.bind(this)
       }
     }));
-    this.config = {};
-    this.storeSettings = new StoreSettings({
+    this.storeSettings = options.storeSettings ?? new StoreSettings({
       getConfiguration: () => this.config,
       getDataRoot: () => this.dataRoot,
       writeConfig: () => this.writeConfig(),

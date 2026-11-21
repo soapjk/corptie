@@ -21,7 +21,7 @@ test("concurrent sync requests coalesce into one follow-up pass", async () => {
   assert.equal(scheduler.syncRuns.size, 0);
 });
 
-test("event debounce updates the cursor and close cancels pending timers", () => {
+test("event debounce updates the cursor and close cancels pending timers", async () => {
   const timers = new Set();
   const intervals = new Set();
   const cursors = [];
@@ -29,7 +29,7 @@ test("event debounce updates the cursor and close cancels pending timers", () =>
     store: {
       getFeishuAssignmentForSession: () => ({ botId: "bot" }),
       getFeishuBot: () => ({ enabled: true }),
-      updateFeishuAssignmentCursor: (...args) => cursors.push(args)
+      advanceFeishuDeliveryCursor: async (_id, seq) => { cursors.push(["bot", seq]); return {botId:"bot"}; }
     },
     syncBotOnce: async () => {}, requestSync: async () => {},
     scheduleTimeout: (callback, delay) => { const timer = { callback, delay }; timers.add(timer); return timer; },
@@ -38,8 +38,8 @@ test("event debounce updates the cursor and close cancels pending timers", () =>
     cancelInterval: (timer) => intervals.delete(timer)
   });
   scheduler.start();
-  scheduler.handleSessionEvent({ sessionId: "session", sequence: 1 });
-  scheduler.handleSessionEvent({ sessionId: "session", sequence: 2 });
+  await scheduler.handleSessionEvent({ sessionId: "session", sequence: 1 });
+  await scheduler.handleSessionEvent({ sessionId: "session", sequence: 2 });
   assert.equal(timers.size, 1);
   assert.equal([...timers][0].delay, 500);
   assert.equal([...intervals][0].delay, 2000);

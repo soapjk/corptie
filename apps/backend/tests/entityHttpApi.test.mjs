@@ -1,3 +1,4 @@
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -97,7 +98,7 @@ async function createServices() {
     router: new CollaborationRouter({ store }),
     memoryExtractor: new MemoryExtractor({ store }),
     assistantService: new AssistantService({ store, workService, onEntityChanged }),
-    skillRegistryService: new SkillRegistryService({ store, skillsDirs: {}, cacheRoot: join(directory, "skill-cache") })
+    skillRegistryService: new SkillRegistryService({ store: workWorkspaceTestStore(store), skillsDirs: {}, cacheRoot: join(directory, "skill-cache") })
   };
 }
 

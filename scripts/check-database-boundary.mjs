@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 import { readFile, readdir, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { verifyNativeDatabaseDependencies } from "./check-native-database-dependencies.mjs";
 
 const DRIVER_MODULES = new Set(["node:sqlite", "sqlite", "sqlite3", "better-sqlite3", "sql.js"]);
 const SOURCE_EXTENSIONS = new Set([".mjs", ".js", ".cjs"]);
@@ -37,6 +40,7 @@ export async function auditDatabaseBoundary({ root, manifest }) {
     }
   }
   for (const path of manifest.sourceRoots) await collect(pathWithinRoot(path));
+  let nativeReview;
   async function localTarget(importer, specifier) {
     if (!specifier.startsWith(".") && !isAbsolute(specifier) && !specifier.startsWith("file:")) return null;
     const target = specifier.startsWith("file:") ? fileURLToPath(specifier) : resolve(dirname(importer), specifier);
@@ -45,6 +49,12 @@ export async function auditDatabaseBoundary({ root, manifest }) {
       return null;
     }
     if (extname(target) === ".json") return null;
+    if (display(target) === "apps/backend/native/corptie_native.node") {
+      nativeReview ??= verifyNativeDatabaseDependencies(dirname(target), {requireBinary:false})
+        .catch(error => issues.push({code:"NATIVE_DEPENDENCY_REVIEW_FAILED",file:display(target),target:error.message}));
+      await nativeReview;
+      return null;
+    }
     for (const candidate of [target, `${target}.mjs`, `${target}.js`, resolve(target, "index.mjs"), resolve(target, "index.js")]) {
       if (SOURCE_EXTENSIONS.has(extname(candidate)) && await stat(candidate).then(value => value.isFile(), () => false)) {
         if (!modules.has(candidate)) modules.set(candidate, null);
@@ -86,6 +96,22 @@ export async function auditDatabaseBoundary({ root, manifest }) {
   // Unreferenced application modules are not silently trusted as Workers.
   for (const path of modules.keys()) if (!imported.has(path) && !declaredWorkers.has(path)) mainRoots.add(path);
   const mainPaths = reachability(mainRoots, modules);
+  const reviewedProcessLoads = new Set();
+  for (const review of manifest.isolatedExternalLoaders ?? []) {
+    const entry = pathWithinRoot(review.entry), loader = pathWithinRoot(review.loader);
+    const launcher = pathWithinRoot(review.launcher);
+    const sources = new Set([...mainRoots].filter(path => path !== entry));
+    const launchedSeparately = modules.get(launcher)?.workerURLs.some(url => url.target === entry)
+      && reachesBuiltin(launcher, "node:child_process", modules);
+    const entryIsMain = manifest.mainEntrypoints.some(path => pathWithinRoot(path) === entry);
+    if (!entryIsMain && launchedSeparately && reachability([entry], modules).has(loader)
+      && !reachability(sources, modules).has(loader)
+      && createHash("sha256").update(await readFile(loader)).digest("hex") === review.sha256) {
+      reviewedProcessLoads.add(loader);
+    } else {
+      issues.push({code:"ISOLATED_LOADER_REVIEW_FAILED",file:display(loader),line:1});
+    }
+  }
   const workerPaths = reachability(declaredWorkers, modules);
   const sensitive = new Set((manifest.databaseModules ?? []).map(pathWithinRoot));
 
@@ -99,8 +125,10 @@ export async function auditDatabaseBoundary({ root, manifest }) {
       else if (!workerPaths.has(path)) issues.push({ code: "UNCLASSIFIED_DATABASE_DEPENDENCY", file: display(path),
         line: item.line, target: local ? display(local) : item.specifier });
     }
-    for (const issue of module.unresolved) issues.push({ ...issue, file: display(path),
-      ...(chain ? { chain: chain.map(display) } : {}) });
+    for (const issue of module.unresolved) {
+      if (issue.code === "COMPUTED_MODULE_LOAD_REQUIRES_REVIEW" && reviewedProcessLoads.has(path)) continue;
+      issues.push({ ...issue, file: display(path), ...(chain ? { chain: chain.map(display) } : {}) });
+    }
     for (const item of module.workers) {
       const target = item.specifier?.startsWith(".") ? resolve(dirname(path), item.specifier) : null;
       if (target && !declaredWorkers.has(target)) issues.push({ code: "UNDECLARED_WORKER_ENTRY", file: display(path), line: item.line, target: display(target) });

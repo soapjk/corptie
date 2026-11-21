@@ -4,35 +4,8 @@ export async function inspectFailedStartupDeletion({ task, session, store, gitWo
   const blocked = (blocker = "NO_WORKSPACE_ROUTE", detail = null) => ({
     status: "unavailable", sessionId: session.id, worktree: null, canReclaim: false, blocker, detail
   });
-  const operations = store.selectAll(
-    "SELECT * FROM work_session_startup_operations WHERE task_id=? AND worktree_id IS NOT NULL",
-    [task.id]
-  );
-  if (!operations.length || new Set(operations.map(row => row.worktree_id)).size !== 1) return blocked();
-  if (operations.some(row => !["failed_manual_cleanup", "failed_compensated"].includes(row.state))) return blocked();
-  const repositoryId = store.getTaskWorkspaceContext(task)?.repository?.id;
-  const target = store.getGitWorktree(operations[0].worktree_id);
-  if (!target || target.repositoryId !== repositoryId) return blocked();
-  if (target.isMain) return blocked("MAIN_WORKTREE");
-  let allocation;
-  const owner = operations.find(row => {
-    try {
-      const value = JSON.parse(row.allocation_json ?? "null");
-      if (value?.reused !== false || value.createdByStartupOperationId !== row.startup_operation_id
-        || value.worktreeId !== target.worktreeId || value.repositoryId !== repositoryId
-        || row.repository_id !== repositoryId || !value.canonicalWorktreePath
-        || !value.headIdentity?.branch) return false;
-      allocation = value;
-      return true;
-    } catch { return false; }
-  });
-  if (!owner || (target.createdByStartupOperationId && target.createdByStartupOperationId !== owner.startup_operation_id)) return blocked();
-  const otherOwner = store.selectOne(
-    "SELECT task_id FROM work_session_startup_operations WHERE worktree_id=? AND task_id<>? LIMIT 1",
-    [target.worktreeId, task.id]
-  );
-  if (otherOwner) return blocked("SHARED_WITH_ACTIVE_TASK");
-  if (store.listSessionsByTask(task.id).some(isBusy)) return blocked("SESSION_BUSY");
+  const {repositoryId, target, owner, allocation, blocker} = await store.readFailedStartupAllocation(task, session);
+  if (blocker) return blocked(blocker);
   try {
     const inventory = await gitWorkspaces.taskDeletionStatusForWorktree(repositoryId, target.worktreeId);
     const worktree = inventory.worktrees.find(row => row.worktreeId === target.worktreeId);
@@ -41,7 +14,7 @@ export async function inspectFailedStartupDeletion({ task, session, store, gitWo
     if (worktree.canonicalPath !== allocation.canonicalWorktreePath
       || worktree.branchName !== allocation.headIdentity.branch) return blocked();
     for (const binding of worktree.sessions ?? []) {
-      const bound = binding.sessionId ? store.getSession(binding.sessionId) : null;
+      const bound = binding.sessionId ? await store.getSession(binding.sessionId) : null;
       if (!bound || bound.taskId !== task.id) return blocked("SHARED_WITH_ACTIVE_TASK");
       if (isBusy(bound)) return blocked("SESSION_BUSY");
     }

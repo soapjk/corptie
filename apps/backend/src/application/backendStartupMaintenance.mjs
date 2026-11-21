@@ -1,16 +1,16 @@
 import { recoverStartupExecutionOffMainThread } from "../store/startupExecutionRecoveryRunner.mjs";
 
-export async function reconcileStartupQueue(store, registerQueuedWork) {
+export async function reconcileStartupQueue(location, registerQueuedWork, onCommitted = () => {}) {
   const { counts, queued } = await recoverStartupExecutionOffMainThread({
-    dbPath: store.dbPath, configPath: store.configPath, dataRoot: store.dataRoot
+    dbPath: location.dbPath, configPath: location.configPath, dataRoot: location.dataRoot
   });
   for (const [operationId, sessionId] of queued) registerQueuedWork(sessionId, operationId);
-  store.scheduleSave();
+  onCommitted();
   return counts;
 }
 
 export function scheduleBackendStartupMaintenance({
-  store, taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
+  taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
   knownActiveWorktrees, worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
   reconcileWorkChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
   tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
@@ -21,13 +21,12 @@ export function scheduleBackendStartupMaintenance({
   // capabilities: start them only after the frontend can connect, and contain
   // every failure inside the affected background capability.
   setImmediate(() => {
-    const recoveredTaskDeletions = taskDeletionService.recoverInterruptedDeletions();
-    taskCoordinationService?.recover();
-    if (recoveredTaskDeletions > 0) {
-      console.warn(`[task-deletion-recovery] ${JSON.stringify({ recoveredTaskDeletions })}`);
-    }
+    trackStartupMaintenance(taskDeletionService.recoverInterruptedDeletions().then(recoveredTaskDeletions => {
+      if (recoveredTaskDeletions > 0) console.warn(`[task-deletion-recovery] ${JSON.stringify({recoveredTaskDeletions})}`);
+    }));
+    if (taskCoordinationService) trackStartupMaintenance(taskCoordinationService.recover());
     trackStartupMaintenance(runProviderStartupMaintenance([...knownActiveWorktrees.values()]));
-    reconcileEntityTasksAtStartup();
+    trackStartupMaintenance(reconcileEntityTasksAtStartup());
     trackStartupMaintenance(reconcileWorkChatsAtStartup());
     scheduledSessionTaskService.start();
     runtimeActivity.startQueueTimer();

@@ -35,7 +35,7 @@ export function createSessionRecoveryComposition({
     },
     providerPort: new ProviderSessionRecoveryPort({
       createReplacement: async ({ attempt, manifest }) => {
-        const storedSession = store.getSession(attempt.sessionId);
+        const storedSession = await store.getSession(attempt.sessionId);
         const recoveryToolContext = {
           purpose: "session-recovery",
           actorId: storedSession?.agentId ?? null,
@@ -105,7 +105,7 @@ export function createSessionRecoveryComposition({
       },
       resumeReplacement: async ({ attempt, replacement, manifest, manifestHash }) => {
         if (attempt.providerId !== "codex-app-server") return replacement;
-        const storedSession = store.getSession(attempt.sessionId);
+        const storedSession = await store.getSession(attempt.sessionId);
         const recoveryToolContext = {
           purpose: "session-recovery-resume-empty-target",
           actorId: storedSession?.agentId ?? null,
@@ -152,7 +152,7 @@ export function createSessionRecoveryComposition({
         }
       },
       attachToolHost: async ({ attempt, replacement }) => {
-        const storedSession = store.getSession(attempt.sessionId);
+        const storedSession = await store.getSession(attempt.sessionId);
         const prepared = await toolHostService.prepareSession(attempt.providerId, {
           purpose: "session-recovery-validation",
           actorId: storedSession?.agentId ?? null,
@@ -245,7 +245,7 @@ export function createSessionRecoveryComposition({
           error.code = "CAPABILITY_UNSUPPORTED";
           throw error;
         }
-        const storedSession = store.getSession(attempt.sessionId);
+        const storedSession = await store.getSession(attempt.sessionId);
         const recoveryToolContext = {
           purpose: "session-recovery-stabilization",
           actorId: storedSession?.agentId ?? null,
@@ -291,7 +291,7 @@ export function createSessionRecoveryComposition({
         );
       },
       validateReplacement: async ({ attempt, replacement }) => {
-        const storedSession = store.getSession(attempt.sessionId);
+        const storedSession = await store.getSession(attempt.sessionId);
         const recoveryToolContext = {
           purpose: "session-recovery-validation",
           actorId: storedSession?.agentId ?? null,

@@ -25,7 +25,7 @@ export function createProviderRuntimeRegistryComposition({
     attachTools: async (attachment) => openClackyToolHostAttachment(attachment),
     applyToolPlanAtTurnBoundary: applyOpenClackyToolPlanAtTurnBoundary,
     prepareWorkspaceTransition: (reference, input = {}) => switchOpenClackyProviderWorkspace(reference, input),
-    readSessionUsage: async (reference) => store.getSessionContextUsage(reference.sessionId)?.context ?? null,
+    readSessionUsage: async (reference) => (await store.getSessionContextUsage(reference.sessionId))?.context ?? null,
     bindWorkspace: (input) => readProviderWorkspaceProof(input),
     inspectWorkspaceBinding: (input) => readProviderWorkspaceProof(input)
   });

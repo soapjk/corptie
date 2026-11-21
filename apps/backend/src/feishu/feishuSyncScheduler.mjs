@@ -17,11 +17,11 @@ export class FeishuSyncScheduler {
 
   start() {
     this.syncInterval = this.scheduleInterval(() => {
-      for (const assignment of this.store.listFeishuAssignments()) {
-        if (this.store.getFeishuBot(assignment.botId)?.enabled) {
-          this.runPeriodicSync(assignment.botId);
-        }
-      }
+      if (this.periodicInventory) return;
+      this.periodicInventory = this.store.readFeishuEnabledAssignmentBots()
+        .then(ids => { if (this.syncInterval) for (const id of ids) this.runPeriodicSync(id); })
+        .catch(error => console.error("[feishu] periodic inventory failed", error.code ?? error.message))
+        .finally(() => { this.periodicInventory = null; });
     }, 2000);
     this.syncInterval.unref?.();
   }
@@ -63,12 +63,9 @@ export class FeishuSyncScheduler {
     }
   }
 
-  handleSessionEvent(event) {
-    const assignment = this.store.getFeishuAssignmentForSession(event.sessionId);
-    if (!assignment || !this.store.getFeishuBot(assignment.botId)?.enabled) {
-      return;
-    }
-    this.store.updateFeishuAssignmentCursor(assignment.botId, event.sequence);
+  async handleSessionEvent(event) {
+    const assignment = await this.store.advanceFeishuDeliveryCursor(event.sessionId, event.sequence);
+    if (!assignment) return;
     this.cancelTimeout(this.syncTimers.get(assignment.botId));
     const timer = this.scheduleTimeout(() => {
       this.syncTimers.delete(assignment.botId);

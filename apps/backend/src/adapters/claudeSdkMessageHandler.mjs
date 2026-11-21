@@ -13,7 +13,7 @@ export function createClaudeSdkMessageHandler({
   structuredPlanEvents, appendPlanToolFallback, expireInteractions, environment,
   upsertTaskProgressItem, notifyTurnSettled
 }) {
-  function handleSdkMessage(session, message) {
+  async function handleSdkMessage(session, message) {
     session.updatedAt = new Date().toISOString();
     if (message?.type === "tool_progress") {
       const id = session.pendingToolCalls?.get(message.tool_use_id);
@@ -46,12 +46,14 @@ export function createClaudeSdkMessageHandler({
     console.log(`[claude-sdk] message id=${session.id} type=${message?.type ?? "unknown"} subtype=${message?.subtype ?? ""}`);
     if (message?.session_id && !session.agentSessionId) {
       session.agentSessionId = message.session_id;
-      persistSessionIdentity(session);
+      await persistSessionIdentity(session);
     }
 
     if (message?.type === "system" && message?.subtype === "init") {
-      session.agentSessionId = message.session_id ?? session.agentSessionId;
-      persistSessionIdentity(session);
+      if (message.session_id && session.agentSessionId !== message.session_id) {
+        session.agentSessionId = message.session_id;
+        await persistSessionIdentity(session);
+      }
       session.currentModel = message.model ?? session.currentModel;
       session.phase = "ready";
       return;

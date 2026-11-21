@@ -259,7 +259,7 @@ export class PlatformOperationService {
     const action = required(args.action, "action");
     if (CONFIRMED_ARTIFACT_ACTIONS.has(action) || (action === "create" && args.visibility === "repository_tracked")) {
       if (!this.confirmationService) throw coded("PLATFORM_CONFIRMATION_UNAVAILABLE", "Server confirmation service is unavailable.");
-      this.confirmationService.consume({ confirmationId: args.confirmation_id, actorSessionId: binding.actorSessionId, tool, arguments: args });
+      await this.confirmationService.consume({ confirmationId: args.confirmation_id, actorSessionId: binding.actorSessionId, tool, arguments: args });
     }
     switch (action) {
       case "list": return { artifacts: await this.artifactService.list(context, { includeRevoked: args.include_revoked }) };

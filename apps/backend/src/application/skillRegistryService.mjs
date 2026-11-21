@@ -165,8 +165,8 @@ export class SkillRegistryService {
       (operationId) => this.#register({ ...input, operationId })));
   }
 
-  installationOperation(operationId) {
-    const operation = this.store.getInstallOperation(operationId);
+  async installationOperation(operationId) {
+    const operation = await this.store.getInstallOperation(operationId);
     if (!operation) throw skillError("NOT_FOUND", "Skill installation operation not found.");
     return operation;
   }
@@ -174,38 +174,35 @@ export class SkillRegistryService {
   // Called once by the composition root before requests can be accepted. Never
   // silently repeat downloads or activation after an interrupted process.
   reconcileInterruptedInstallations() {
-    return this.store.listPendingInstallOperations().map((operation) =>
-      this.store.advanceInstallOperation(operation.operationId,
-        operation.status === "activating" ? "repair_required" : "failed",
-        { errorCode: "SKILL_INSTALL_INTERRUPTED" }));
+    return this.store.reconcileInterruptedSkillInstallations();
   }
 
   async recoverInstallation(operationId) {
     return withSkillRegistryMutation(this.store, async () => {
-      const operation = this.installationOperation(operationId);
+      const operation = await this.installationOperation(operationId);
       if (["succeeded", "failed"].includes(operation.status)) return operation;
       if (operation.status !== "repair_required" || !operation.skillId) {
         throw skillError("INSTALL_STATE_CONFLICT", "Only an interrupted activation with a recorded Skill ID can be repaired.");
       }
       const skillId = validateSkillId(operation.skillId);
-      const current = this.store.getRegistrySkill(skillId);
+      const current = await this.store.getRegistrySkill(skillId);
       if (current) {
-        if (this.deletionImpact(skillId).activeSessionCount > 0) throw skillError("SKILL_HAS_ACTIVE_SESSIONS", "Installation recovery waits for idle Sessions.");
+        if ((await this.deletionImpact(skillId)).activeSessionCount > 0) throw skillError("SKILL_HAS_ACTIVE_SESSIONS", "Installation recovery waits for idle Sessions.");
         if (!current.managedPackagePath) throw skillError("LEGACY_RECOVERY_REQUIRES_SOURCE", "Legacy installation has no verified managed rollback snapshot.");
         // SQLite's committed version is authoritative. Never redownload or
         // activate a merely prepared candidate during recovery.
         await this.materialize(current);
         const committed = current.packageRevision === operation.snapshot?.packageRevision;
-        return this.store.advanceInstallOperation(operationId, committed ? "succeeded" : "failed",
+        return await this.store.advanceInstallOperation(operationId, committed ? "succeeded" : "failed",
           { errorCode: committed ? null : "SKILL_INSTALL_ROLLED_BACK" });
       }
       await this.unmaterialize({ skillId });
-      return this.store.advanceInstallOperation(operationId, "failed", { errorCode: "SKILL_INSTALL_ROLLED_BACK" });
+      return await this.store.advanceInstallOperation(operationId, "failed", { errorCode: "SKILL_INSTALL_ROLLED_BACK" });
     });
   }
 
-  submitInstallation(input, { skillId = null, onCompleted = null } = {}) {
-    const operation = this.#prepareInstallOperation(skillId ? "update" : "register", skillId, input);
+  async submitInstallation(input, { skillId = null, onCompleted = null } = {}) {
+    const operation = await this.#prepareInstallOperation(skillId ? "update" : "register", skillId, input);
     if (!operation.replay) {
       // The queue is service-owned, not request-owned. Disconnecting a client
       // cannot cancel a partially activated package.
@@ -217,21 +214,21 @@ export class SkillRegistryService {
     return operation;
   }
 
-  #prepareInstallOperation(action, skillId, input) {
-    const sourceType = normalizeSourceType(input.sourceType ?? (skillId && this.store.getRegistrySkill(skillId)?.sourceType) ?? "local");
-    if (sourceType === "url") validateSkillArchiveURL(input.source ?? this.store.getRegistrySkill(skillId)?.source);
+  async #prepareInstallOperation(action, skillId, input) {
+    const sourceType = normalizeSourceType(input.sourceType ?? (skillId && (await this.store.getRegistrySkill(skillId))?.sourceType) ?? "local");
+    if (sourceType === "url") validateSkillArchiveURL(input.source ?? (await this.store.getRegistrySkill(skillId))?.source);
     const requestId = input.requestId ?? randomUUID();
     if (typeof requestId !== "string" || !requestId.trim() || requestId.length > 200) throw skillError("INVALID_INPUT", "Invalid installation request ID.");
     const request = { action, skillId, name: input.name ?? null, description: input.description ?? null,
       sourceType: input.sourceType ?? null, source: input.source ?? null, sourceSubpath: input.sourceSubpath ?? null,
       assist: input.assist !== false, refreshSource: input.refreshSource !== false };
-    return this.store.createInstallOperation(requestId, request);
+    return await this.store.createInstallOperation(requestId, request);
   }
 
   async #runInstallOperation(action, skillId, input, run) {
-    const operation = this.#prepareInstallOperation(action, skillId, input);
+    const operation = await this.#prepareInstallOperation(action, skillId, input);
     if (operation.replay) {
-      const skill = operation.skillId && this.store.getRegistrySkill(operation.skillId);
+      const skill = operation.skillId && await this.store.getRegistrySkill(operation.skillId);
       if (operation.status === "succeeded" && skill) return { ...skill, operationId: operation.operationId, idempotentReplay: true };
       const error = skillError("INSTALL_OPERATION_INCOMPLETE", "已有安装操作未成功完成；不会重放安装或覆盖当前版本，请检查该操作。");
       error.operation = operation;
@@ -241,19 +238,20 @@ export class SkillRegistryService {
   }
 
   async #executeInstallOperation(operation, skillId, run) {
-    this.store.advanceInstallOperation(operation.operationId, "preparing", { skillId });
+    await this.store.advanceInstallOperation(operation.operationId, "preparing", { skillId });
     try {
       const skill = await run(operation.operationId);
-      this.store.advanceInstallOperation(operation.operationId, "succeeded", { skillId: skill.skillId });
+      await this.store.advanceInstallOperation(operation.operationId, "succeeded", { skillId: skill.skillId });
       return { ...skill, operationId: operation.operationId };
     } catch (error) {
-      const current = this.store.getInstallOperation(operation.operationId);
+      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      const current = await this.store.getInstallOperation(operation.operationId);
       if (["preparing", "prepared", "activating"].includes(current.status)) {
-        this.store.advanceInstallOperation(operation.operationId,
+        await this.store.advanceInstallOperation(operation.operationId,
           current.status === "activating" ? "repair_required" : "failed",
           { errorCode: error.code ?? "SKILL_INSTALL_FAILED" });
       }
-      error.operation = this.store.getInstallOperation(operation.operationId);
+      error.operation = await this.store.getInstallOperation(operation.operationId);
       throw error;
     }
   }
@@ -261,7 +259,7 @@ export class SkillRegistryService {
   async #matchingInstallations(coordinates, excludedId = null) {
     const identity = await skillInstallationIdentity(coordinates);
     const matches = [];
-    for (const skill of this.store.listRegistrySkills()) {
+    for (const skill of await this.store.listRegistrySkills()) {
       if (skill.skillId !== excludedId && await skillInstallationIdentity(skill) === identity) matches.push(skill);
     }
     return matches;
@@ -269,7 +267,7 @@ export class SkillRegistryService {
 
   async duplicates() {
     const groups = new Map();
-    for (const skill of this.store.listRegistrySkills()) {
+    for (const skill of await this.store.listRegistrySkills()) {
       const identity = await skillInstallationIdentity(skill);
       const group = groups.get(identity) ?? [];
       group.push(skill);
@@ -322,13 +320,13 @@ export class SkillRegistryService {
       const coordinates = this.#registrationCoordinates(type, rawSource, sourceRoot, candidate);
       await this.#assertNotRegistered({ sourceType: type, ...coordinates });
       const snapshot = await this.packageStorage.stagePackage(candidate[CANDIDATE_INTERNAL]);
-      this.store.advanceInstallOperation(operationId, "prepared", { snapshot });
+      await this.store.advanceInstallOperation(operationId, "prepared", { snapshot });
       const resolvedName = String(name ?? "").trim() || candidate.manifestName;
       const resolvedDescription = String(description ?? "").trim() || candidate.manifestDescription;
 
       const skillId = `skill:${randomUUID()}`;
-      this.store.advanceInstallOperation(operationId, "activating", { skillId });
-      const skill = this.store.createRegistrySkill({
+      await this.store.advanceInstallOperation(operationId, "activating", { skillId });
+      const skill = await this.store.createRegistrySkill({
         id: skillId,
         name: resolvedName,
         description: resolvedDescription,
@@ -348,7 +346,7 @@ export class SkillRegistryService {
       try {
         await this.materialize(skill);
       } catch (error) {
-        this.#recordRuntimeEvent({
+        await this.#recordRuntimeEvent({
           stage: "registration",
           status: "failed",
           skillId: skill.skillId,
@@ -356,11 +354,11 @@ export class SkillRegistryService {
           reason: error?.message ?? String(error),
           details: { sourceType: type }
         });
-        this.store.deleteRegistrySkill(skill.skillId);
+        await this.store.deleteRegistrySkill(skill.skillId);
         throw error;
       }
 
-      this.#recordRuntimeEvent({
+      await this.#recordRuntimeEvent({
         stage: "registration",
         status: "success",
         skillId: skill.skillId,
@@ -373,10 +371,11 @@ export class SkillRegistryService {
         }
       });
 
-      return { ...this.store.getRegistrySkill(skill.skillId), composition: candidate.composition };
+      return { ...await this.store.getRegistrySkill(skill.skillId), composition: candidate.composition };
     } catch (error) {
+      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
       error.stage ??= "registration";
-      if (cachePath && !this.store.listRegistrySkills().some((skill) => skill.cachePath === cachePath)) {
+      if (cachePath && !(await this.store.listRegistrySkills()).some((skill) => skill.cachePath === cachePath)) {
         await rm(cachePath, { recursive: true, force: true });
       }
       throw error;
@@ -392,9 +391,9 @@ export class SkillRegistryService {
   }
 
   async #update(skillId, input = {}) {
-    const existing = this.store.getRegistrySkill(skillId);
+    const existing = await this.store.getRegistrySkill(skillId);
     if (!existing) throw skillError("NOT_FOUND", `Skill not found: ${skillId}`);
-    if (this.deletionImpact(skillId).activeSessionCount > 0) {
+    if ((await this.deletionImpact(skillId)).activeSessionCount > 0) {
       throw skillError("SKILL_HAS_ACTIVE_SESSIONS", "Skill 存在活跃 Session，当前版本不能安全替换；请在会话空闲后更新。");
     }
     const type = normalizeSourceType(input.sourceType ?? existing.sourceType);
@@ -414,7 +413,7 @@ export class SkillRegistryService {
       const coordinates = this.#registrationCoordinates(type, source, sourceRoot, candidate);
       await this.#assertNotRegistered({ sourceType: type, ...coordinates }, skillId);
       const snapshot = await this.packageStorage.stagePackage(candidate[CANDIDATE_INTERNAL]);
-      this.store.advanceInstallOperation(input.operationId, "prepared", { snapshot });
+      await this.store.advanceInstallOperation(input.operationId, "prepared", { snapshot });
       const next = {
         ...existing,
         name: String(input.name ?? existing.name).trim() || candidate.manifestName,
@@ -431,8 +430,8 @@ export class SkillRegistryService {
         contentHash: candidate.contentHash,
         ...snapshot
       };
-      this.store.advanceInstallOperation(input.operationId, "activating", { skillId });
-      if (this.deletionImpact(skillId).activeSessionCount > 0) {
+      await this.store.advanceInstallOperation(input.operationId, "activating", { skillId });
+      if ((await this.deletionImpact(skillId)).activeSessionCount > 0) {
         throw skillError("SKILL_HAS_ACTIVE_SESSIONS", "准备期间出现活跃 Session，取消本次版本替换。");
       }
       try {
@@ -446,8 +445,8 @@ export class SkillRegistryService {
         }
         throw error;
       }
-      const updated = this.store.updateRegistrySkill(skillId, next);
-      this.#recordRuntimeEvent({
+      const updated = await this.store.updateRegistrySkill(skillId, next);
+      await this.#recordRuntimeEvent({
         stage: "registration",
         status: "success",
         skillId,
@@ -461,8 +460,9 @@ export class SkillRegistryService {
       }
       return { ...updated, composition: candidate.composition };
     } catch (error) {
+      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
       error.stage ??= "registration";
-      this.#recordRuntimeEvent({
+      await this.#recordRuntimeEvent({
         stage: "registration",
         status: "failed",
         skillId,
@@ -482,8 +482,8 @@ export class SkillRegistryService {
   async repairLegacyRegistrations() {
     const repaired = [];
     const skipped = [];
-    const skills = this.store.listRegistrySkills();
-    const repairState = legacyRepairState(this.store);
+    const skills = await this.store.listRegistrySkills();
+    const repairState = await legacyRepairState(this.store);
     const currentSkillIds = new Set(skills.map((skill) => skill.skillId));
     let repairStateChanged = false;
     for (const skillId of Object.keys(repairState.failures)) {
@@ -493,9 +493,9 @@ export class SkillRegistryService {
       }
     }
 
-    const persistRepairState = () => {
+    const persistRepairState = async () => {
       if (!repairStateChanged || typeof this.store.setRuntimeState !== "function") return;
-      this.store.setRuntimeState(LEGACY_REPAIR_STATE_KEY, repairState);
+      await this.store.setRuntimeState(LEGACY_REPAIR_STATE_KEY, repairState);
       repairStateChanged = false;
     };
 
@@ -529,7 +529,7 @@ export class SkillRegistryService {
             "AMBIGUOUS_SKILL_SOURCE"
           );
           repairStateChanged = true;
-          persistRepairState();
+          await persistRepairState();
           skipped.push({
             skillId: skill.skillId,
             reason: "ambiguous",
@@ -542,16 +542,16 @@ export class SkillRegistryService {
         // source reference into a managed installation without an explicit
         // install/update request, nor refresh its upstream repository.
         const updated = await withSkillRegistryMutation(this.store, async () => {
-          const current = this.store.getRegistrySkill(skill.skillId);
+          const current = await this.store.getRegistrySkill(skill.skillId);
           if (!current || current.managedPackagePath) return current;
-          if (this.deletionImpact(skill.skillId).activeSessionCount > 0) {
+          if ((await this.deletionImpact(skill.skillId)).activeSessionCount > 0) {
             throw skillError("SKILL_HAS_ACTIVE_SESSIONS", "Legacy metadata repair waits for idle Sessions.");
           }
           const coordinates = this.#registrationCoordinates(current.sourceType, current.source, sourceRoot, selected);
           const next = { ...current, ...coordinates, manifestName: selected.manifestName,
             manifestDescription: selected.manifestDescription, contentHash: selected.contentHash };
           await this.materialize(next);
-          return this.store.updateRegistrySkill(skill.skillId, next);
+          return await this.store.updateRegistrySkill(skill.skillId, next);
         });
         if (previousFailure) {
           delete repairState.failures[skill.skillId];
@@ -563,7 +563,7 @@ export class SkillRegistryService {
         if (DETERMINISTIC_LEGACY_REPAIR_ERRORS.has(errorCode)) {
           repairState.failures[skill.skillId] = legacyRepairFailure(fingerprint, errorCode);
           repairStateChanged = true;
-          persistRepairState();
+          await persistRepairState();
         } else if (previousFailure) {
           delete repairState.failures[skill.skillId];
           repairStateChanged = true;
@@ -571,7 +571,7 @@ export class SkillRegistryService {
         skipped.push({ skillId: skill.skillId, reason: errorCode, errorCode });
       }
     }
-    persistRepairState();
+    await persistRepairState();
     return { repaired, skipped };
   }
 
@@ -598,7 +598,7 @@ export class SkillRegistryService {
           assistance: installation.assistance
         });
         results.push({ providerId, installedAt: targetDir, composition });
-        this.#recordRuntimeEvent({
+        await this.#recordRuntimeEvent({
           stage: "materialization",
           status: "success",
           skillId: skill.skillId,
@@ -615,7 +615,7 @@ export class SkillRegistryService {
       return results;
     } catch (error) {
       error.stage ??= "materialization";
-      this.#recordRuntimeEvent({
+      await this.#recordRuntimeEvent({
         stage: "materialization",
         status: "failed",
         skillId: skill.skillId,
@@ -679,13 +679,13 @@ export class SkillRegistryService {
   // 返回某个 Agent 在指定 Provider 运行时中需要启用的 MCP server 配置。
   // 配置从已物化目录读取并解析，因此 command/args/cwd 指向安装结果，而不是易失的来源目录。
   async mcpServersForAgent(agentId, providerId, options = {}) {
-    if (!agentId || !this.store.getAgent(agentId)) {
+    if (!agentId || !await this.store.getAgent(agentId)) {
       throw skillError("AGENT_NOT_FOUND", `Agent not found: ${agentId}`);
     }
     const enabled = this.sessionAbilityPreferences
       ? new Set(options.sessionReference
         ? (await this.sessionAbilityPreferences.preferences(options.sessionReference)).enabledSkillIds : []) : null;
-    const assigned = this.store.listRegistrySkills().filter(skill => !enabled || enabled.has(skill.skillId));
+    const assigned = (await this.store.listRegistrySkills()).filter(skill => !enabled || enabled.has(skill.skillId));
     if (assigned.length === 0) return {};
     const result = new Map();
     const configuredPackages = new Set();
@@ -741,7 +741,7 @@ export class SkillRegistryService {
           ? { ...server, ...owners, displayName: serverName } : { ...server, ...owners });
       }
       configuredPackages.add(packageKey);
-      this.#recordRuntimeEvent({
+      await this.#recordRuntimeEvent({
         stage: "mcp-loading",
         status: "success",
         skillId: skill.skillId,
@@ -752,7 +752,7 @@ export class SkillRegistryService {
       });
       } catch (error) {
         error.stage ??= "mcp-loading";
-        this.#recordRuntimeEvent({
+        await this.#recordRuntimeEvent({
           stage: "mcp-loading",
           status: error?.code === "SKILL_NOT_INSTALLED" ? "denied" : "failed",
           skillId: skill.skillId,
@@ -775,9 +775,9 @@ export class SkillRegistryService {
     return Object.fromEntries(result);
   }
 
-  mcpAssignmentRevisionForAgent(agentId) {
-    if (!agentId || !this.store.getAgent(agentId)) return "none";
-    const assigned = this.store.listRegistrySkills().map((skill) => ({
+  async mcpAssignmentRevisionForAgent(agentId) {
+    if (!agentId || !await this.store.getAgent(agentId)) return "none";
+    const assigned = (await this.store.listRegistrySkills()).map((skill) => ({
       skillId: skill.skillId,
       contentHash: skill.contentHash ?? "",
       packageRevision: skill.packageRevision ?? "",
@@ -791,9 +791,9 @@ export class SkillRegistryService {
       : createHash("sha256").update(JSON.stringify(assigned)).digest("hex");
   }
 
-  #recordRuntimeEvent(input) {
+  async #recordRuntimeEvent(input) {
     if (typeof this.store.recordSkillRuntimeEvent !== "function") return null;
-    const event = this.store.recordSkillRuntimeEvent(input);
+    const event = await this.store.recordSkillRuntimeEvent(input);
     const suffix = input.errorCode ? ` code=${input.errorCode}` : "";
     const skill = input.skillId ? ` skill=${input.skillId}` : "";
     const agent = input.agentId ? ` agent=${input.agentId}` : "";
@@ -813,9 +813,9 @@ export class SkillRegistryService {
       this.mcpRuntimeRoot, "MCP runtime materialization");
   }
 
-  deletionImpact(skillId) {
+  async deletionImpact(skillId) {
     const id = validateSkillId(skillId);
-    const impact = this.store.registrySkillDeletionImpact(id);
+    const impact = await this.store.registrySkillDeletionImpact(id);
     if (!impact) throw skillError("NOT_FOUND", `Skill not found: ${id}`);
     return impact;
   }
@@ -829,9 +829,9 @@ export class SkillRegistryService {
 
   async #remove(skillId) {
     const id = validateSkillId(skillId);
-    const skill = this.store.getRegistrySkill(id);
+    const skill = await this.store.getRegistrySkill(id);
     if (!skill) throw skillError("NOT_FOUND", `Skill not found: ${id}`);
-    const impact = this.deletionImpact(id);
+    const impact = await this.deletionImpact(id);
     if (!impact.canDelete) {
       const error = skillError(
         "SKILL_HAS_ACTIVE_SESSIONS",
@@ -859,7 +859,7 @@ export class SkillRegistryService {
         status: "pending"
       }] : [])
     ];
-    let operation = this.store.createSkillDeletionOperation({ skill, impact, cleanup });
+    let operation = await this.store.createSkillDeletionOperation({ skill, impact, cleanup });
     const results = cleanup.map((target) => ({ ...target }));
 
     try {
@@ -874,7 +874,7 @@ export class SkillRegistryService {
         target.error = error?.message ?? String(error);
       }
       const recovery = await this.#recoverMaterialization(skill, results);
-      operation = this.store.updateSkillDeletionOperation(operation.operationId, {
+      operation = await this.store.updateSkillDeletionOperation(operation.operationId, {
         status: "cleanup_failed",
         cleanup: results,
         recovery,
@@ -888,12 +888,13 @@ export class SkillRegistryService {
     }
 
     try {
-      if (!this.store.deleteRegistrySkill(id)) {
+      if (!await this.store.deleteRegistrySkill(id)) {
         throw skillError("NOT_FOUND", `Skill not found: ${id}`);
       }
     } catch (error) {
+      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
       const recovery = await this.#recoverMaterialization(skill, results);
-      operation = this.store.updateSkillDeletionOperation(operation.operationId, {
+      operation = await this.store.updateSkillDeletionOperation(operation.operationId, {
         status: "database_failed",
         cleanup: results,
         recovery,
@@ -906,7 +907,7 @@ export class SkillRegistryService {
           "删除提交前检测到新的活跃 Session；已取消数据库删除并尝试恢复运行时物化。请先结束或中断该 Session 后重试。"
         );
         wrapped.operation = operation;
-        wrapped.impact = error.impact ?? this.deletionImpact(id);
+        wrapped.impact = error.impact ?? await this.deletionImpact(id);
         throw wrapped;
       }
       const wrapped = skillError("SKILL_DATABASE_DELETE_FAILED", "Skill 文件已清理，但数据库级联删除失败；已尝试恢复运行时物化，可按操作记录重试。");
@@ -915,7 +916,7 @@ export class SkillRegistryService {
       throw wrapped;
     }
 
-    operation = this.store.updateSkillDeletionOperation(operation.operationId, {
+    operation = await this.store.updateSkillDeletionOperation(operation.operationId, {
       status: "completed",
       cleanup: results,
       recovery: []
@@ -953,7 +954,7 @@ export class SkillRegistryService {
 
   // 重新物化某个 Skill（例如缓存被清空后）。
   async rematerialize(skillId) {
-    const skill = this.store.getRegistrySkill(skillId);
+    const skill = await this.store.getRegistrySkill(skillId);
     if (!skill) throw skillError("NOT_FOUND", `Skill not found: ${skillId}`);
     await this.materialize(skill);
     return skill;
@@ -965,7 +966,7 @@ export class SkillRegistryService {
     const enabled = this.sessionAbilityPreferences
       ? new Set(sessionReference
         ? (await this.sessionAbilityPreferences.preferences(sessionReference)).enabledSkillIds : []) : null;
-    return this.store.listRegistrySkills().filter(skill => !enabled || enabled.has(skill.skillId)).map((skill) => ({
+    return (await this.store.listRegistrySkills()).filter(skill => !enabled || enabled.has(skill.skillId)).map((skill) => ({
       skillId: skill.skillId,
       name: skill.manifestName || skill.name,
       displayName: skill.name,
@@ -975,13 +976,13 @@ export class SkillRegistryService {
   }
 
   async searchForAgent(agentId, intent = "", sessionReference) {
-    if (!agentId || !this.store.getAgent(agentId)) throw skillError("AGENT_NOT_FOUND", `Agent not found: ${agentId}`);
+    if (!agentId || !await this.store.getAgent(agentId)) throw skillError("AGENT_NOT_FOUND", `Agent not found: ${agentId}`);
     const terms = tokenize(intent);
     const candidates = (await this.skillsForAgent(agentId, sessionReference))
       .map((skill) => ({ ...skill, score: skillSearchScore(skill, terms) }))
       .filter((skill) => terms.length === 0 || skill.score > 0)
       .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
-    this.#recordRuntimeEvent({
+    await this.#recordRuntimeEvent({
       stage: "skill-discovery",
       status: candidates.length > 0 ? "success" : "denied",
       skillId: candidates[0]?.skillId ?? null,
@@ -996,27 +997,27 @@ export class SkillRegistryService {
 
   async loadForAgent(agentId, skillId, sessionReference) {
     await this.sessionAbilityPreferences?.assertEnabled(sessionReference, "skill", skillId);
-    if (!agentId || !this.store.getAgent(agentId)) throw skillError("AGENT_NOT_FOUND", `Agent not found: ${agentId}`);
-    const allowed = this.store.listRegistrySkills().map(skill => skill.skillId);
+    if (!agentId || !await this.store.getAgent(agentId)) throw skillError("AGENT_NOT_FOUND", `Agent not found: ${agentId}`);
+    const allowed = (await this.store.listRegistrySkills()).map(skill => skill.skillId);
     if (!allowed.includes(skillId)) {
-      this.#recordRuntimeEvent({
+      await this.#recordRuntimeEvent({
         stage: "skill-load",
         status: "denied",
-        skillId: this.store.getRegistrySkill(skillId) ? skillId : null,
+        skillId: await this.store.getRegistrySkill(skillId) ? skillId : null,
         agentId,
         errorCode: "SKILL_NOT_INSTALLED",
         reason: `Skill is not installed for Session ${sessionReference}: ${skillId}`
       });
       throw skillError("SKILL_NOT_INSTALLED", `Skill is not installed for Session ${sessionReference}: ${skillId}`);
     }
-    const skill = this.store.getRegistrySkill(skillId);
+    const skill = await this.store.getRegistrySkill(skillId);
     if (!skill) throw skillError("NOT_FOUND", `Skill not found: ${skillId}`);
     const { markerPath } = await this.#resolveSkillRoot(skill);
     if (!markerPath) throw skillError("INVALID_SKILL", `Skill marker is missing: ${skill.name}`);
     const content = await readFile(markerPath, "utf8");
     await this.sessionAbilityPreferences?.assertEnabled(sessionReference, "skill", skillId);
     const contentHash = hashContent(content);
-    this.#recordRuntimeEvent({
+    await this.#recordRuntimeEvent({
       stage: "skill-load",
       status: "success",
       skillId,
@@ -1591,9 +1592,9 @@ export class SkillRegistryService {
   }
 }
 
-function legacyRepairState(store) {
+async function legacyRepairState(store) {
   const stored = typeof store.getRuntimeState === "function"
-    ? store.getRuntimeState(LEGACY_REPAIR_STATE_KEY)
+    ? await store.getRuntimeState(LEGACY_REPAIR_STATE_KEY)
     : null;
   if (stored?.repairVersion !== LEGACY_REPAIR_VERSION || !stored.failures || typeof stored.failures !== "object") {
     return { repairVersion: LEGACY_REPAIR_VERSION, failures: {} };

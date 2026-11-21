@@ -120,7 +120,7 @@ export class FeishuRepository {
       return null;
     }
     const verifiedAt = new Date().toISOString();
-    this.db.run("BEGIN TRANSACTION");
+    this.db.run("SAVEPOINT feishu_change");
     try {
       this.db.run(
         `INSERT INTO feishu_bindings (id, bot_id, open_id, chat_id, tenant_key, verified_at, revoked_at)
@@ -133,9 +133,10 @@ export class FeishuRepository {
         [binding.id, binding.botId, binding.openId, binding.chatId || null, binding.tenantKey || null, verifiedAt]
       );
       this.db.run("UPDATE feishu_pairing_codes SET consumed_at = ? WHERE id = ?", [verifiedAt, code.id]);
-      this.db.run("COMMIT");
+      this.db.run("RELEASE feishu_change");
     } catch (error) {
-      this.db.run("ROLLBACK");
+      this.db.run("ROLLBACK TO feishu_change");
+      this.db.run("RELEASE feishu_change");
       throw error;
     }
     this.scheduleSave();
@@ -210,7 +211,7 @@ export class FeishuRepository {
     );
     if (!assignment) return new Set();
     if (!assignment.delivery_initialized) {
-      this.db.run("BEGIN TRANSACTION");
+      this.db.run("SAVEPOINT feishu_change");
       try {
         const now = new Date().toISOString();
         for (const itemId of visibleIds) {
@@ -220,9 +221,10 @@ export class FeishuRepository {
           );
         }
         this.db.run("UPDATE feishu_session_assignments SET delivery_initialized = 1 WHERE id = ?", [assignmentId]);
-        this.db.run("COMMIT");
+        this.db.run("RELEASE feishu_change");
       } catch (error) {
-        this.db.run("ROLLBACK");
+        this.db.run("ROLLBACK TO feishu_change");
+        this.db.run("RELEASE feishu_change");
         throw error;
       }
       this.scheduleSave();
@@ -250,7 +252,7 @@ export class FeishuRepository {
       error.assignment = occupied;
       throw error;
     }
-    this.db.run("BEGIN TRANSACTION");
+    this.db.run("SAVEPOINT feishu_change");
     try {
       this.db.run("DELETE FROM feishu_session_assignments WHERE bot_id = ?", [assignment.botId]);
       this.db.run(
@@ -259,9 +261,10 @@ export class FeishuRepository {
         ) VALUES (?, ?, ?, ?, ?, ?)`,
         [assignment.id, assignment.botId, assignment.bindingId, assignment.sessionId, assignment.assignedAt, Number(assignment.lastEventSequence) || 0]
       );
-      this.db.run("COMMIT");
+      this.db.run("RELEASE feishu_change");
     } catch (error) {
-      this.db.run("ROLLBACK");
+      this.db.run("ROLLBACK TO feishu_change");
+      this.db.run("RELEASE feishu_change");
       if (/UNIQUE constraint failed: feishu_session_assignments\.session_id/.test(error.message)) {
         error.code = "FEISHU_SESSION_OCCUPIED";
       }

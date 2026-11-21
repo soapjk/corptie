@@ -19,7 +19,7 @@ export function createOpenClackyRuntimeManager({
     ensureRuntime: managedOpenClackyRuntime ? () => managedOpenClackyRuntime.ensureRunning() : null,
     stopRuntime: managedOpenClackyRuntime ? () => managedOpenClackyRuntime.stop() : null,
     runtimeDirectory: corptieOpenClackyRuntimePaths.runtimeRoot,
-    resolveOwnedSessionIds: () => store.listActiveProviderSessionIds("openclacky"),
+    resolveOwnedSessionIds: () => eventStore.listActiveProviderSessionIds("openclacky"),
     featureFlags: {
       toolHostBridge: store.settings().openclackyBridge?.toolHostBridge !== false,
       workspaceTransition: store.settings().openclackyBridge?.workspaceTransition !== false

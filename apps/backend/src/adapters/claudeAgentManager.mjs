@@ -160,32 +160,29 @@ export class ClaudeAgentManager {
     return this.start({ ...input, prompt: "", agentSessionId: result.sessionId });
   }
 
-  storedSession(id) {
-    const direct = this.store?.getSession(`pty:${id}`) ?? this.store?.getSession(id) ?? null;
+  async storedSession(id) {
+    if (this.store?.readClaudeStoredSession) return this.store.readClaudeStoredSession(id);
+    const direct = await this.store?.getSession(`pty:${id}`) ?? await this.store?.getSession(id);
     if (direct) return direct;
-    // A Provider switch preserves the public Corptie Session id while giving
-    // Claude a new Provider Session id. After a backend restart, reconnect is
-    // addressed by that Claude id, so resolve it through the durable active
-    // binding before loading the shared Session projection.
-    const logical = this.store?.getLogicalSessionByProviderSessionId?.("claude-sdk", id);
-    return logical?.legacySessionId
-      ? this.store?.getSession(logical.legacySessionId) ?? null
-      : null;
+    const logical = await this.store?.getLogicalSessionByProviderSessionId?.("claude-sdk", id);
+    return logical?.legacySessionId ? this.store?.getSession(logical.legacySessionId) : null;
   }
 
-  persistSessionIdentity(session) {
-    const stored = this.storedSession(session.id);
-    if (!stored || !session.agentSessionId || !this.store?.upsertSession) return;
-    if (stored.external?.agentSessionId === session.agentSessionId) return;
-    this.store.upsertSession({ ...stored, agentSessionId: session.agentSessionId,
-      external: { ...stored.external, agentSessionId: session.agentSessionId } });
+  async persistSessionIdentity(session) {
+    if (!session.agentSessionId) return;
+    if (this.store?.persistClaudeSessionIdentity) return this.store.persistClaudeSessionIdentity(session.id, session.agentSessionId);
+    const stored = await this.storedSession(session.id);
+    if (stored && stored.external?.agentSessionId !== session.agentSessionId) {
+      await this.store?.upsertSession?.({...stored, agentSessionId:session.agentSessionId,
+        external:{...stored.external, agentSessionId:session.agentSessionId}});
+    }
   }
 
   has(id) {
     return Boolean(this.get(id));
   }
 
-  rename(id, title) {
+  async rename(id, title) {
     const nextTitle = shortTitle(title);
     const session = this.get(id);
     if (session) {
@@ -193,7 +190,7 @@ export class ClaudeAgentManager {
       session.updatedAt = new Date().toISOString();
       return this.toSessionSummary(session);
     }
-    const stored = this.store?.getSession(id) ?? null;
+    const stored = await this.store?.getSession(id) ?? null;
     return stored ? { ...stored, title: nextTitle, updatedAt: new Date().toISOString() } : null;
   }
 
@@ -685,18 +682,18 @@ export class ClaudeAgentManager {
       }
       return this.toSessionSummary(session);
     }
-    const stored = this.storedSession(id);
+    const stored = await this.storedSession(id);
     if (!stored || stored.external?.provider !== "claude-sdk") {
       return null;
     }
     const raw = stored.rawStatus ?? {};
-    const storedItems = this.store?.getItems(stored.id, this.maxItems, "claude-sdk") ?? [];
+    const storedItems = await this.store?.getItems(stored.id, this.maxItems, "claude-sdk") ?? [];
     let agentSessionId = stored.external?.agentSessionId ?? raw.agentSessionId ?? null;
-    const logical = this.store?.getLogicalSessionByLegacySessionId?.(stored.id);
+    const logical = await this.store?.getLogicalSessionByLegacySessionId?.(stored.id);
     const activeBindingId = logical?.activeBinding?.bindingId ?? null;
     const currentBindingHasConversation = activeBindingId
       ? typeof this.store?.hasSessionTurnForBinding === "function"
-        ? this.store.hasSessionTurnForBinding(stored.id, activeBindingId)
+        ? await this.store.hasSessionTurnForBinding(stored.id, activeBindingId)
         : storedItems.some((item) => item.bindingId === activeBindingId
           && ["agentMessage", "userMessage"].includes(item.type))
       : storedItems.some((item) => ["agentMessage", "userMessage"].includes(item.type));
@@ -767,7 +764,7 @@ export class ClaudeAgentManager {
     session.nextItemSeq = Math.max(session.nextItemSeq, nextSeqFromItems(session.items));
     session.nextTurnSeq = Math.max(session.nextTurnSeq, nextTurnSeqFromItems(session.id, session.items));
     this.sessions.set(id, session);
-    this.persistSessionIdentity(session);
+    await this.persistSessionIdentity(session);
     const startQuery = options.startQuery !== false;
     console.log(`[claude-sdk] reconnecting id=${id} resume=${agentSessionId ?? "fresh"} startQuery=${startQuery}`);
     if (startQuery && options.runtimeOptions) {
@@ -898,7 +895,7 @@ export class ClaudeAgentManager {
     const query = session.query;
     try {
       for await (const message of query) {
-        this.handleSdkMessage(session, message);
+        await this.handleSdkMessage(session, message);
       }
       console.log(`[claude-sdk] query ended id=${session.id} status=${session.status} turnState=${session.turnState}`);
       if (!session.queryClosed && session.query === query) {
@@ -1080,7 +1077,7 @@ export class ClaudeAgentManager {
   }
 
   toSessionSummary(session) {
-    return claudeSessionSummary(session, this.store?.getSession(session.id), this.toDetail(session));
+    return claudeSessionSummary(session, session, this.toDetail(session));
   }
 
   appendItem(session, item) {

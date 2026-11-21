@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -107,4 +108,23 @@ test("the default production gate fails while --report remains a read-only inven
     error => error.code === 1 && error.stdout.includes("MAIN_THREAD_DATABASE_DEPENDENCY"));
   const { stdout } = await run(process.execPath, [script, "--root", root, "--manifest", path, "--report", "--json"]);
   assert.equal(JSON.parse(stdout).passed, false);
+});
+
+test("reviewed computed imports stay confined to their approved standalone process", async t => {
+  const loader = "export const load = path => import(path);";
+  const files = {
+    "src/main.mjs": "import './launch.mjs';",
+    "src/launch.mjs": "import {execFile} from 'node:child_process'; execFile(process.execPath, [new URL('./entry.mjs', import.meta.url).pathname]);",
+    "src/entry.mjs": "import './loader.mjs';",
+    "src/loader.mjs": loader
+  };
+  const review = {entry:"src/entry.mjs", launcher:"src/launch.mjs", loader:"src/loader.mjs",
+    sha256:createHash("sha256").update(loader).digest("hex")};
+  const input = await fixture(t, files, {isolatedExternalLoaders:[review]});
+  assert.equal((await auditDatabaseBoundary(input)).passed, true);
+  await writeFile(join(input.root, "src/loader.mjs"), loader + " ");
+  assert.ok((await auditDatabaseBoundary(input)).issues.some(issue => issue.code === "ISOLATED_LOADER_REVIEW_FAILED"));
+  await writeFile(join(input.root, "src/loader.mjs"), loader);
+  await writeFile(join(input.root, "src/main.mjs"), files["src/main.mjs"] + "import './loader.mjs';");
+  assert.ok((await auditDatabaseBoundary(input)).issues.some(issue => issue.code === "ISOLATED_LOADER_REVIEW_FAILED"));
 });

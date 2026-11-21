@@ -3,7 +3,7 @@ import { suspendBackendLogging } from "../utils/backendLogging.mjs";
 // Data-root migration lifecycle. The caller owns service construction; stop and
 // reopen ordering is defined here, with maintenance drained before closing reads.
 export function createPersistentRuntimeLifecycle({
-  store, dshLivePublisher, taskSessionProjection, codexChoiceProjection,
+  dshLivePublisher, taskSessionProjection, codexChoiceProjection,
   turnObservability, runtimeActivity, stateSyncPublisher, scheduledSessionTaskService,
   getResetForecastMonitor, openClackyManager, feishuGateway, codexRuntime,
   claudeManager, closeTimelineReadPool, domainStore, activateStoredBackendLogging, pauseDomainEffects, resumeDomainEffects,

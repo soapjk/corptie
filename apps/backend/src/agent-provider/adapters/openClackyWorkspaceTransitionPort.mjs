@@ -44,13 +44,13 @@ export class OpenClackyWorkspaceTransitionPort {
   }
 
   async resumeThread(routeId, options = {}) {
-    const providerSessionId = this.providerSessionIdForRoute(routeId);
+    const providerSessionId = await this.providerSessionIdForRoute(routeId);
     const session = await this.manager.resume(providerSessionId);
     return this.response(routeId, providerSessionId, session, options.cwd);
   }
 
   async startTurn(routeId, prompt) {
-    const providerSessionId = this.providerSessionIdForRoute(routeId);
+    const providerSessionId = await this.providerSessionIdForRoute(routeId);
     await this.manager.send(providerSessionId, prompt, { localVisibility: "status_only" });
     return { turn: { id: `openclacky:turn:${randomUUID()}` } };
   }
@@ -58,21 +58,14 @@ export class OpenClackyWorkspaceTransitionPort {
   async updateThreadSettings() {}
 
   async deleteThread(routeId) {
-    const providerSessionId = this.providerSessionIdForRoute(routeId);
+    const providerSessionId = await this.providerSessionIdForRoute(routeId);
     await this.manager.delete(providerSessionId);
     return { deleted: true };
   }
 
-  providerSessionIdForRoute(routeId) {
-    const binding = this.store.getProviderThreadBinding(routeId);
-    if (binding?.providerSessionId) return binding.providerSessionId;
-    const row = this.store.selectOne(
-      `SELECT source_thread_id FROM workspace_transitions
-       WHERE new_thread_id = ? ORDER BY updated_at DESC LIMIT 1`,
-      [routeId]
-    );
-    const source = row ? this.store.getProviderThreadBinding(row.source_thread_id) : null;
-    if (source?.providerSessionId) return source.providerSessionId;
+  async providerSessionIdForRoute(routeId) {
+    const id = await this.store.readWorkspaceTransitionProviderSession(routeId);
+    if (id) return id;
     throw new Error(`OpenClacky route ${routeId} has no Provider session binding.`);
   }
 

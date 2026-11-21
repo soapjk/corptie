@@ -1,0 +1,63 @@
+import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
+export function readTaskWorktreeOccupancy(store, taskId, repositoryId, worktreeId) {
+      const routes = store.listLogicalSessionsByWorkspaceId(worktreeId);
+      const foreign = routes.some(route => route.taskId !== taskId
+        && store.getSession(route.legacySessionId)?.taskId !== taskId);
+      const busy = routes.some(route => sessionHasActiveRun(store.getSession(route.legacySessionId) ?? {})
+        || ["running", "waiting_approval"].includes(route.executionStatus)
+        || store.getSessionRuntimeBlocker?.(route.legacySessionId, { includeQueued: true }));
+      const job = store.listWorktreeIntegrationJobsForWorktree?.(repositoryId,worktreeId)
+        .find(job=>["queued","running","paused","cancellation_requested","replanning"].includes(job.status))
+        ?? store.getLatestWorktreeIntegrationJob?.(repositoryId);
+  return {foreign,busy,job};
+}
+
+export function readTaskStartupWorktree(store, taskId, repositoryId) {
+        const startup = store.selectOne(
+          `SELECT worktree_id FROM work_session_startup_operations
+           WHERE task_id=? AND worktree_id IS NOT NULL
+           ORDER BY allocated_at DESC LIMIT 1`,
+          [taskId]
+        );
+        const expectedBranch = `task/${String(taskId).includes(":") ? String(taskId).split(":").at(-1) : taskId}`;
+        const knownWorktree = (startup?.worktree_id ? store.getGitWorktree(startup.worktree_id) : null)
+          ?? store.listGitWorktrees(repositoryId).find((candidate) =>
+            candidate.isMain !== true && candidate.branchName === expectedBranch
+          )
+          ?? null;
+  return knownWorktree;
+}
+
+export function readFailedStartupAllocation(store, task, session) {
+  const blocked = (blocker = "NO_WORKSPACE_ROUTE") => ({blocker});
+  const operations = store.selectAll(
+    "SELECT * FROM work_session_startup_operations WHERE task_id=? AND worktree_id IS NOT NULL",
+    [task.id]
+  );
+  if (!operations.length || new Set(operations.map(row => row.worktree_id)).size !== 1) return blocked();
+  if (operations.some(row => !["failed_manual_cleanup", "failed_compensated"].includes(row.state))) return blocked();
+  const repositoryId = store.getTaskWorkspaceContext(task)?.repository?.id;
+  const target = store.getGitWorktree(operations[0].worktree_id);
+  if (!target || target.repositoryId !== repositoryId) return blocked();
+  if (target.isMain) return blocked("MAIN_WORKTREE");
+  let allocation;
+  const owner = operations.find(row => {
+    try {
+      const value = JSON.parse(row.allocation_json ?? "null");
+      if (value?.reused !== false || value.createdByStartupOperationId !== row.startup_operation_id
+        || value.worktreeId !== target.worktreeId || value.repositoryId !== repositoryId
+        || row.repository_id !== repositoryId || !value.canonicalWorktreePath
+        || !value.headIdentity?.branch) return false;
+      allocation = value;
+      return true;
+    } catch { return false; }
+  });
+  if (!owner || (target.createdByStartupOperationId && target.createdByStartupOperationId !== owner.startup_operation_id)) return blocked();
+  const otherOwner = store.selectOne(
+    "SELECT task_id FROM work_session_startup_operations WHERE worktree_id=? AND task_id<>? LIMIT 1",
+    [target.worktreeId, task.id]
+  );
+  if (otherOwner) return blocked("SHARED_WITH_ACTIVE_TASK");
+  if (store.listSessionsByTask(task.id).some(sessionHasActiveRun)) return blocked("SESSION_BUSY");
+  return {repositoryId, target, owner, allocation};
+}

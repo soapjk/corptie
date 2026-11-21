@@ -14,7 +14,7 @@ test("Claude workspace transition forks SDK context while retaining the stable P
     get: () => runtime
   };
   const port = new ClaudeWorkspaceTransitionPort({
-    store: { getProviderThreadBinding: () => binding },
+    store: { readWorkspaceTransitionProviderSession: () => binding.providerSessionId },
     manager,
     instructionSources: async (cwd) => [`${cwd}/AGENTS.md`]
   });
@@ -37,7 +37,7 @@ test("Claude continuation handoff is hidden from the visible transcript", async 
     get: () => ({ currentTurnId: "turn:continuation" })
   };
   const port = new ClaudeWorkspaceTransitionPort({
-    store: { getProviderThreadBinding: () => ({ providerSessionId: "claude-session" }) },
+    store: { readWorkspaceTransitionProviderSession: () => "claude-session" },
     manager
   });
 

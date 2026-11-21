@@ -144,10 +144,10 @@ export class ToolHostService {
         context
       );
     } catch (error) {
-      this.#recordFailure(context, actorId, providerId, error, "PROVIDER_TOOL_MATERIALIZATION_FAILED");
+      await this.#recordFailure(context, actorId, providerId, error, "PROVIDER_TOOL_MATERIALIZATION_FAILED");
       throw error;
     }
-    this.#record({
+    await this.#record({
       stage: context.purpose === "session-resume" ? "session-recovery" : "provider-materialization",
       status: materialization?.status === "applying" ? "info" : "success",
       details: { materializationStatus: materialization?.status ?? null },
@@ -175,10 +175,10 @@ export class ToolHostService {
       input = await this.resolveInvocation(input);
       input.signal?.throwIfAborted();
       const result = await this.#execute(input);
-      this.#recordToolCall(input, "success", performance.now() - started, null, result);
+      await this.#recordToolCall(input, "success", performance.now() - started, null, result);
       return result;
     } catch (error) {
-      this.#recordToolCall(input, "failed", performance.now() - started, error);
+      await this.#recordToolCall(input, "failed", performance.now() - started, error);
       throw error;
     }
   }
@@ -336,7 +336,7 @@ export class ToolHostService {
     return this.catalog.execute(input);
   }
 
-  #recordToolCall(input, status, durationMs, error = null, result = null) {
+  async #recordToolCall(input, status, durationMs, error = null, result = null) {
     const gatewayTool = input.tool === TOOL_RESTRICTED_GATEWAY ? input.tool : null;
     const canonicalTool = gatewayTool
       ? normalizedText(input.arguments?.tool) ?? input.tool
@@ -351,7 +351,7 @@ export class ToolHostService {
           fallbackReasons: [error.code ?? "PROJECT_CODE_SEARCH_FAILED"]
         }
       : null;
-    this.#record({
+    await this.#record({
       stage: "tool-call",
       status,
       agentId: input.actorId ?? null,
@@ -405,23 +405,23 @@ export class ToolHostService {
   }
 
   async observeGeneratedMcpToolsList(input = {}) {
-    this.#recordMcpObservation(input, "received");
+    await this.#recordMcpObservation(input, "received");
     try {
       input = await this.resolveInvocation(input);
       const result = await this.#observeGeneratedMcpToolsList(input);
-      this.#recordMcpObservation(input, "accepted", null, result);
+      await this.#recordMcpObservation(input, "accepted", null, result);
       return result;
     } catch (error) {
-      this.#recordMcpObservation(input, "rejected", error);
+      await this.#recordMcpObservation(input, "rejected", error);
       throw error;
     }
   }
 
-  #recordMcpObservation(input, outcome, error = null, result = null) {
+  async #recordMcpObservation(input, outcome, error = null, result = null) {
     // Only explicit identity/version fields cross this diagnostic boundary.
     // Never spread input, Provider errors, metadata, or returned Tool definitions.
     try {
-      this.#record({
+      await this.#record({
         stage: "provider-materialization",
         status: outcome === "received" ? "info" : outcome === "accepted" ? "success" : "failed",
         sessionId: normalizedText(input.metadata?.sessionId),
@@ -483,7 +483,7 @@ export class ToolHostService {
     const record = await this.coordinator?.store.getSessionToolCatalogMaterialization(
       scope.logicalSessionId, scope.providerBindingId
     );
-    const skillRevision = this.skillMcpGateway?.revision(input.actorId) ?? "none";
+    const skillRevision = await this.skillMcpGateway?.revision(input.actorId) ?? "none";
     return `${record?.desiredVersion ?? record?.appliedVersion ?? "none"}:${skillRevision}`;
   }
 
@@ -522,8 +522,8 @@ export class ToolHostService {
     throw toolError("PROVIDER_TOOL_APPLICATION_UNCONFIRMED", "Provider did not confirm the requested Tool materialization.", 503);
   }
 
-  #recordFailure(context, actorId, providerId, error, fallbackCode, serverNames = []) {
-    this.#record({
+  async #recordFailure(context, actorId, providerId, error, fallbackCode, serverNames = []) {
+    await this.#record({
       stage: context.purpose === "session-resume" ? "session-recovery" : "provider-materialization",
       status: "failed",
       agentId: actorId,

@@ -31,7 +31,7 @@ function fixture() {
 
 test("consumer owner starts both streams and confirms connection with current CLI path", async () => {
   const { consumers, bot, children, updates, commands } = fixture();
-  consumers.startBot(bot);
+  await consumers.startBot(bot);
   assert.equal(consumers.processes.get(bot.id), children[0]);
   assert.equal(consumers.cardProcesses.get(bot.id), children[1]);
   assert.equal(commands[0].args[4], "im.message.receive_v1");
@@ -43,7 +43,7 @@ test("consumer owner starts both streams and confirms connection with current CL
 
 test("card consumer failure is isolated and explicit stop clears both processes", async () => {
   const { consumers, bot, children, updates, commands } = fixture();
-  consumers.startBot(bot);
+  await consumers.startBot(bot);
   children[1].stderr.emit("data", JSON.stringify({ error: { message: "denied", hint: "enable permission" } }));
   children[1].emit("exit", 1, null);
   assert.equal(consumers.cardActionErrors.get(bot.id), "denied enable permission");

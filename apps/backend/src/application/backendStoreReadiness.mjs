@@ -6,7 +6,7 @@ import { StateSyncService } from "./stateSyncService.mjs";
 import { CodexResetForecastMonitor } from "../runtime/codexResetForecastMonitor.mjs";
 
 export async function initializeBackendStoreReadiness({
-  store, databaseStore, benchmarkControlPlane, runIsolationCoordinator, runIsolationDataRoot,
+  store, databaseStore, runIsolationCoordinator, runIsolationDataRoot,
   developmentPreview, dataRootMigrationCoordinator, turnObservability,
   artifactService, cleanupArtifactCommitHook, chatResourceService,
   collaborationCore, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, stateRevision,
@@ -14,7 +14,7 @@ export async function initializeBackendStoreReadiness({
   activateStoredBackendLogging, onStateSyncReady,
   onResetForecastMonitorReady
 }) {
-  benchmarkControlPlane.initialize();
+  await databaseStore.initializeBenchmarkSchema();
   if (runIsolationCoordinator) {
     await mkdir(runIsolationDataRoot, { recursive: true, mode: 0o700 });
     await runIsolationCoordinator.initialize();

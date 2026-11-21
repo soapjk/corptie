@@ -22,7 +22,7 @@ export function createProviderStartupMaintenance({
   recoverCollaborationDeliveriesAfterCodexRolloutRepair = recoverRolloutDeliveries
 }) {
   async function runProviderStartupMaintenance(knownWorktrees) {
-    const recoveredInterruptedTaskStarts = workSessionStartupCoordinator.recoverInterruptedStarts();
+    const recoveredInterruptedTaskStarts = await workSessionStartupCoordinator.recoverInterruptedStarts();
     if (recoveredInterruptedTaskStarts > 0) {
       console.warn(`[task-start-recovery] ${JSON.stringify({ recoveredInterruptedTaskStarts })}`);
     }
@@ -76,7 +76,7 @@ export function createProviderStartupMaintenance({
       }, "openclacky")
     ]);
     if (corptieCodexRuntime) {
-      const recovered = recoverCollaborationDeliveriesAfterCodexRolloutRepair({
+      const recovered = await recoverCollaborationDeliveriesAfterCodexRolloutRepair({
         core: collaborationCore,
         store,
         rolloutPathRepair: corptieCodexRuntime.rolloutPathRepair

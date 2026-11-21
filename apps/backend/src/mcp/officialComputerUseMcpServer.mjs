@@ -3,10 +3,10 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createRequire } from "node:module";
 import { readFile, writeFile } from "node:fs/promises";
-import { join, dirname } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createBrowserAccessHost, BROWSER_CONTEXT_META } from "../application/browserAccessHost.mjs";
-import { prepareOfficialBrokerAdapter } from "../application/officialComputerUseAdapter.mjs";
+import { buildOfficialEnvironment, createOfficialBroker } from "./officialComputerUseRuntime.mjs";
 
 const require = createRequire(import.meta.url);
 export async function createOfficialComputerUseServer({ root = process.env.CODEX_COMPUTER_USE_HOME,
@@ -17,9 +17,9 @@ export async function createOfficialComputerUseServer({ root = process.env.CODEX
   const native = JSON.parse(await readFile(config.cuaReplConfigPath, "utf8"));
   const env = native.mcpServers.cua_repl.env;
   const browserEnabled = env.CUA_REPL_ENABLED_SURFACES.split(",").includes("browser");
-  const { cuaReplToolDefinitions } = await import(pathToFileURL(join(dirname(packagePath), "dist/tools.js")).href);
+  const { cuaReplToolDefinitions } = await import("codex-computer-use-mcp/dist/tools.js");
   const definitions = cuaReplToolDefinitions(env);
-  const { forwardOfficialElicitationToMcpClient } = await import(pathToFileURL(join(dirname(packagePath), "dist/mcp-elicitation.js")).href);
+  const { forwardOfficialElicitationToMcpClient } = await import("codex-computer-use-mcp/dist/mcp-elicitation.js");
   let broker, active = false, closed = false, closing, granted;
   let browserState = { configured: browserEnabled, connected: null, permissionStatus: "unknown", status: "not_checked" };
   const server = new Server({ name: "corptie-official-computer-use", version: "1.0.0" }, {
@@ -63,7 +63,7 @@ export async function createOfficialComputerUseServer({ root = process.env.CODEX
       }
       extra.signal.throwIfAborted();
       if (!broker) {
-        const createBroker = brokerFactory ?? (await import(pathToFileURL(await prepareOfficialBrokerAdapter(packagePath, root)).href)).createOfficialCuaReplSession;
+        const createBroker = brokerFactory ?? (options => createOfficialBroker(packagePath, root, options));
         broker = await createBroker({ configPath, supportsOpenAiFormElicitation: true,
           onNativeDispatch: identity => host?.bindNative(identity) });
       }
@@ -100,7 +100,12 @@ export async function createOfficialComputerUseServer({ root = process.env.CODEX
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { server, close } = await createOfficialComputerUseServer();
-  for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => { void close().finally(() => process.exit()); });
-  await server.connect(new StdioServerTransport());
+  if (process.argv[2] === "--build-environment") {
+    const options = JSON.parse(process.argv[3]);
+    process.stdout.write(JSON.stringify(await buildOfficialEnvironment(options)));
+  } else {
+    const { server, close } = await createOfficialComputerUseServer();
+    for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => { void close().finally(() => process.exit()); });
+    await server.connect(new StdioServerTransport());
+  }
 }

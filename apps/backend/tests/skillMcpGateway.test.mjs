@@ -113,7 +113,7 @@ test("Skill MCP gateway hot-swaps assigned servers without changing a Provider b
     assert.deepEqual(await gateway.definitions({ actorId: "agent:1", providerId: "provider:1" }), []);
     servers = { investrace: { type: "stdio", command: "ignored" } };
     revision = "assigned";
-    assert.equal(gateway.revision("agent:1"), "assigned");
+    assert.equal(await gateway.revision("agent:1"), "assigned");
     assert.deepEqual(
       (await gateway.definitions({ actorId: "agent:1", providerId: "provider:1" })).map((tool) => tool.name),
       ["investrace_lookup"]
