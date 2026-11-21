@@ -1,3 +1,4 @@
+import {drainChildEffects} from "./helpers/drainChildEffects.mjs";
 import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -176,7 +177,7 @@ async function addStandalone(f, name) {
 async function waitForTerminal(jobs, id) {
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
-    const job = jobs.get(id);
+    const job = await jobs.get(id);
     if (["completed", "paused", "canceled"].includes(job.status)
       && !jobs.activeJobs.has(id) && !jobs.dispatchSafetyChecks.has(id)) return job;
     await new Promise(resolve => setTimeout(resolve, 10));
@@ -190,7 +191,7 @@ test("accepted child delivery uses a real scoped Git Job, never main or a siblin
   await f.commit(f.children[1],"sibling.js","export const pending = true;\n");
   const siblingHead=await git(f.trees.get(f.children[1].id).path,["rev-parse","HEAD"]);
   const jobs=integrationJobs(f);let cleanupCount=0;
-  const service=new ChildTaskDeliveryService({store:f.store,gitWorkspaces:manager,jobs,artifactService:{},deletionService:{
+  const service=new ChildTaskDeliveryService({store:workWorkspaceTestStore(f.store),readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),gitWorkspaces:manager,jobs,artifactService:{childCleanup:{drain:async()=>{}}},deletionService:{
     requestAfterChildDelivery:async()=>{cleanupCount++;return {operation:{operationId:"delete:fixture"}};},
     resumeChildDeliveryDeletion:async()=>{},getOperation:()=>({state:"succeeded"})
   }});
@@ -201,13 +202,14 @@ test("accepted child delivery uses a real scoped Git Job, never main or a siblin
   const result=await completion.completeFromMacOS(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"real:accept"});
   const id=result.childDelivery.operationId;
   for(let attempt=0;attempt<100;attempt++) {
+    await drainChildEffects(service);
     await service.inFlight.get(id);
     const op=(await service.repository.getOperation(id));
     if(["completed","blocked"].includes(op.state)) break;
     await new Promise(resolve=>setTimeout(resolve,20));
   }
   const op=(await service.repository.getOperation(id));
-  assert.equal(op.state,"completed",op.errorMessage);
+  assert.equal(op.state,"completed",op.errorMessage ?? JSON.stringify(op.progress));
   assert.equal(cleanupCount,1);
   await git(f.parentTree.path,["merge-base","--is-ancestor",childHead,"HEAD"]);
   assert.equal(await git(f.mainPath,["rev-parse","HEAD"]),f.baseHead);
@@ -218,7 +220,7 @@ test("accepted child delivery uses a real scoped Git Job, never main or a siblin
 test("native delivery preparation commits only child code, and refuses unapproved documents",{timeout:20000},async t=>{
   const f=await fixture(t),child=f.children[0],tree=f.trees.get(child.id),manager=new GitWorkspaceManager({store:workWorkspaceTestStore(f.store)});
   const parentHead=await git(f.parentTree.path,["rev-parse","HEAD"]);
-  const service=new ChildTaskDeliveryService({store:f.store,gitWorkspaces:manager,jobs:{},artifactService:{verifyRepositoryPromotion:async()=>false},deletionService:{},prepareProtection:async()=>{}});
+  const service=new ChildTaskDeliveryService({store:workWorkspaceTestStore(f.store),readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),gitWorkspaces:manager,jobs:{},artifactService:{verifyRepositoryPromotion:async()=>false},deletionService:{},prepareProtection:async()=>{}});
   await writeFile(join(tree.path,"uncommitted.js"),"export const prepared = true;\n");
   const snapshot=await service.prepareVersion(child.id);
   assert.notEqual(snapshot.git.headOid,f.baseHead);
@@ -499,7 +501,7 @@ test("child conflict stays actionable across a normal child commit and resumes a
   await writeFile(join(f.parentTree.path,"conflict.js"),"resolved\n");
   await git(f.parentTree.path,["add","conflict.js"]);await git(f.parentTree.path,["commit","--no-edit"]);
   await f.commit(child,"followup.js");
-  jobs.retry(job.id);
+  await jobs.retry(job.id);
   const completed=await waitForTerminal(jobs,job.id);assert.equal(completed.status,"completed",completed.error);
   assert.equal(await git(f.mainPath,["show","HEAD:conflict.js"]),"resolved");
   assert.ok((await git(f.mainPath,["ls-tree","--name-only","HEAD"])).includes("followup.js"));
@@ -559,20 +561,19 @@ for(const action of ["delete","ignore","artifact"]) test(`publication Markdown $
 test("new committed code after human approval is delivered under the same operation without rewriting original approval",async t=>{
   const f=await fixture(t),child=f.children[0],manager=new GitWorkspaceManager({store:workWorkspaceTestStore(f.store)}),jobs=integrationJobs(f);
   let cleaned=0;
-  const service=new ChildTaskDeliveryService({store:f.store,gitWorkspaces:manager,jobs,artifactService:{},deletionService:{
+  const service=new ChildTaskDeliveryService({store:workWorkspaceTestStore(f.store),readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),gitWorkspaces:manager,jobs,artifactService:{childCleanup:{drain:async()=>{}}},deletionService:{
     requestAfterChildDelivery:async()=>{cleaned++;return {operation:{operationId:"delete:late"}};},
     resumeChildDeliveryDeletion:async()=>{},getOperation:()=>({state:"succeeded"})}});
   jobs.onEvent=(type,payload)=>service.onRuntimeEvent(type,payload);
   const completion=new TaskCompletionService({store:workWorkspaceTestStore(f.store)});completion.childDelivery=service;
-  const wake=service.wake;service.wake=()=>{};
   const intent=await completion.issueMacOSIntent(child.id,{requestId:"approve-before-late",interactionId:"click-late",uiSurface:"task_completion_confirmation",displayedTaskId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
   const result=await completion.completeFromMacOS(child.id,{requestId:intent.requestId,intentToken:intent.intentToken,idempotencyKey:"approve-before-late"});
   const opId=result.childDelivery.operationId,approvalId=(await service.repository.getOperation(opId)).approvalOperationId;
   const original=JSON.stringify(f.store.getTaskCompletionOperation(approvalId));
   const latest=await f.commit(child,"after-approval.js");
-  service.wake=wake;await service.wake(opId);
-  for(let i=0;i<100;i++){await service.inFlight.get(opId);if(["completed","blocked"].includes((await service.repository.getOperation(opId)).state))break;await new Promise(resolve=>setTimeout(resolve,20));}
-  const final=(await service.repository.getOperation(opId));assert.equal(final.state,"completed",final.errorMessage);assert.equal(cleaned,1);
+  await service.wake(opId);
+  for(let i=0;i<100;i++){await drainChildEffects(service);await service.inFlight.get(opId);if(["completed","blocked"].includes((await service.repository.getOperation(opId)).state))break;await new Promise(resolve=>setTimeout(resolve,20));}
+  const final=(await service.repository.getOperation(opId));assert.equal(final.state,"completed",final.errorMessage ?? JSON.stringify(final.progress));assert.equal(cleaned,1);
   await git(f.parentTree.path,["merge-base","--is-ancestor",latest,"HEAD"]);
   assert.equal(JSON.stringify(f.store.getTaskCompletionOperation(approvalId)),original);
   assert.equal(final.snapshot.git.headOid,latest);
@@ -622,10 +623,10 @@ test("one-click graph commits dirty children to their branches before any merge"
   const { job } = await startGraph(f, jobs, sources.map(source => source.worktreeId));
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    if (["completed", "paused"].includes(jobs.get(job.id).status) && !jobs.activeJobs.has(job.id)) break;
+    if (["completed", "paused"].includes((await jobs.get(job.id)).status) && !jobs.activeJobs.has(job.id)) break;
     await new Promise(resolve => setTimeout(resolve, 20));
   }
-  const result = jobs.get(job.id);
+  const result = await jobs.get(job.id);
   assert.ok(["completed", "paused"].includes(result.status), JSON.stringify({status:result.status,phase:result.phase,error:result.error}));
 
   for (const [index, source] of sources.entries()) {

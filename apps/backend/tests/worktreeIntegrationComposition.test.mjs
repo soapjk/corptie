@@ -18,6 +18,11 @@ function fixture(overrides = {}) {
     getAgent: () => ({ agentId: "agent", name: "Agent" }),
     getWork: () => ({ id: "work" })
   };
+  store.readIntegrationWorkChatAuthority = async workId => {
+    assert.equal(workId, "work");
+    return "logical:work-chat";
+  };
+  store.canResumeUnstartedIntegrationTask = async () => false;
   store.readWorkspaceSnapshotBase=async()=>null;
   store.readTaskHierarchyDecoration=async()=>({rows:[],parents:[],byTaskId:[],byParentTaskId:[]});
   store.readRecoverableIntegrationStartup=async(...args)=>store.selectOne(...args);
@@ -196,7 +201,38 @@ test("a new conflict plan inherits the source Task Session Provider", async () =
 
   assert.equal(calls[1][0], "start");
   assert.equal(calls[1][1].providerId, "source-provider");
-  assert.equal(calls[1][1].sourceSessionId, "logical:source");
+  assert.equal(calls[1][1].sourceSessionId, "logical:work-chat");
+});
+
+test("retry recovers the original unstarted conflict Task and dedicated Worktree claim", async () => {
+  const { worktreeIntegrationJobService: jobs, store, calls } = fixture();
+  const helper = { id: "task:integration_conflicts:plan", work_id: "work", main_agent_id: "agent",
+    creation_state: "failed", creation_error_code: "TASK_OUTSIDE_WORK" };
+  const source = store.getTask();
+  store.listTasks = () => [helper];
+  store.getTask = id => id === helper.id ? helper : source;
+  store.canResumeUnstartedIntegrationTask = async id => id === helper.id;
+  const input = conflictInput();
+  input.job.conflictAutomation = { status: "blocked" };
+  input.item.associations = [{ taskId: source.id }];
+  await jobs.launchConflictResolution(input);
+  assert.deepEqual(calls.map(([kind]) => kind), ["start"]);
+  const command = calls[0][1];
+  assert.equal(command.taskId, helper.id);
+  assert.equal(command.sourceSessionId, "logical:work-chat");
+  assert.equal(command.idempotencyKey, "integration-plan:worktree_integration:plan:start");
+  assert.equal(command.workspace.path, "/integration");
+  assert.match(command.initialPrompt, /本轮目标分支：parent/);
+});
+
+test("missing Work Chat fails before creating the conflict Task", async () => {
+  const { worktreeIntegrationJobService: jobs, store, calls } = fixture();
+  store.readIntegrationWorkChatAuthority = async () => { throw Object.assign(new Error(), {code:"INTEGRATION_WORK_CHAT_REQUIRED"}); };
+  const input = conflictInput();
+  delete input.job.conflictAutomation;
+  input.item.associations = [{ taskId: "task" }];
+  await assert.rejects(jobs.launchConflictResolution(input), {code:"INTEGRATION_WORK_CHAT_REQUIRED"});
+  assert.deepEqual(calls, []);
 });
 
 test("a recorded plan with a missing Session never creates a duplicate Task", async () => {

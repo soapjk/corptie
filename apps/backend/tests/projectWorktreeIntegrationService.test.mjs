@@ -37,6 +37,7 @@ function fixture() {
   ]);
   const runs = new Map();
   const store = {
+    readIntegrationWorkChatAuthority: async id => { assert.equal(id, work.id); return "logical:work-chat"; },
     getWork: (id) => id === work.id ? work : null,
     getGitRepositoryForWorkspace: (id) => id === work.workspaceId ? { id: "repository:1" } : null,
     listTasksByWork: (id) => id === work.id ? tasks : [],

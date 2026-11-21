@@ -245,10 +245,16 @@ export function createWorktreeIntegrationServices({
       const hasRecordedPlanSession = !recordedPlanWasDeleted && Boolean(existingAutomation?.taskId
         || existingAutomation?.sessionId || legacyPlanTask);
       const hasExistingPlanSession = Boolean(existingTask && existingSession && existingAgent);
+      const startupKeyFor = task => {
+        const generation = planGeneration(task);
+        return `integration-plan:${job.id}:start${generation ? `:replacement-${generation}` : ""}`;
+      };
       const recoverableStartup = existingTask && !existingSession && existingAgent
-        ? await store.readRecoverableIntegrationStartup(existingTask.id, `integration-plan:${job.id}:start`)
+        ? await store.readRecoverableIntegrationStartup(existingTask.id, startupKeyFor(existingTask))
         : null;
-      if (hasRecordedPlanSession && !hasExistingPlanSession && !recoverableStartup) {
+      const resumeUnstarted = existingTask && existingAgent && !existingSessionId && !recoverableStartup
+        && planGeneration(existingTask) !== null && await store.canResumeUnstartedIntegrationTask(existingTask.id);
+      if (hasRecordedPlanSession && !hasExistingPlanSession && !recoverableStartup && !resumeUnstarted) {
         const error = new Error(
           "The integration plan's conflict Task or Session is no longer available. Restore that plan Session or generate a fresh plan; Corptie will not create a duplicate Task."
         );
@@ -265,7 +271,10 @@ export function createWorktreeIntegrationServices({
         error.code = "CONFLICT_AGENT_UNAVAILABLE";
         throw error;
       }
-      const sourceTask = existingTask ?? context.sourceTask;
+      if (resumeUnstarted && (existingTask.work_id !== context.work.id || existingTask.main_agent_id !== context.agent.agentId)) {
+        throw Object.assign(new Error("Conflict Task ownership has changed."), { code: "CONFLICT_PLAN_SESSION_UNAVAILABLE" });
+      }
+      const sourceTask = context?.sourceTask ?? existingTask;
       const work = hasExistingPlanSession || recoverableStartup
         ? (await store.getWork(existingTask.work_id))
         : context.work;
@@ -273,7 +282,7 @@ export function createWorktreeIntegrationServices({
       const nextPlanGeneration = planTasks.reduce((latest, candidate) => Math.max(latest, planGeneration(candidate)), 0) + 1;
       const replacementSuffix = recordedPlanWasDeleted ? `:replacement-${nextPlanGeneration}` : "";
       const planTaskId = `${basePlanTaskId}${replacementSuffix}`;
-      const startupIdempotencyKey = `integration-plan:${job.id}:start${replacementSuffix}`;
+      const startupIdempotencyKey = existingTask ? startupKeyFor(existingTask) : `integration-plan:${job.id}:start${replacementSuffix}`;
       const branchLabel = item.branchName ?? item.worktreeId;
       const title = generatedEntityTitle(`合并冲突处理-${planLabel}`);
       const conflictFiles = item.conflictFiles.length > 0 ? item.conflictFiles.join(", ") : "请通过 Git 状态确认";
@@ -283,9 +292,9 @@ export function createWorktreeIntegrationServices({
         `计划级专用 Integration Worktree：${workspace.path}`
       ].join("\n");
       const acceptanceCriteria = [
-        "- 本轮结果包含当前目标基线与当前来源提交；最终合入 main 由原集成任务继续执行并验证",
+        "- 本轮结果包含当前目标基线与当前来源提交；交由原集成任务验证并合入本轮目标分支",
         "- 计划内所有冲突均按双方语义逐个解决，且不存在未合并文件或冲突标记",
-        "- 相关测试通过，Development App 与后端重建及健康检查成功",
+        "- 按当前仓库的项目约定完成与冲突改动相关的构建和测试",
         "- 每轮解决结果均已提交，计划级 Integration Worktree 保持干净",
         "- 未直接修改 main，未推送远端，未删除任何来源分支或 Worktree"
       ].join("\n");
@@ -305,10 +314,10 @@ export function createWorktreeIntegrationServices({
         `1. 确认仍在本计划的专用 Integration Worktree，基线 HEAD 应为 ${expectedMainHead}。`,
         `2. 在当前 Integration 分支合并来源提交 ${sourceHead}，逐文件分析并解决冲突；不得简单全选 ours 或 theirs。`,
         "3. 确认没有冲突标记或未合并文件后创建清晰的本地提交。",
-        "4. 运行相关测试，并按 AGENTS.md 重建、启动 Development App 与后端并检查健康状态。",
+        "4. 按当前仓库的约定运行与冲突改动相关的测试和构建。",
         `5. 验证来源提交 ${sourceHead} 已成为当前 Integration HEAD 的祖先，并确认 Integration Worktree 干净。`,
-        "6. 不得切换、提交、清理或合并 main；不得推送远端，不得删除来源分支或 Worktree。",
-        "7. 完成本轮后正常结束当前执行，报告‘本轮冲突处理提交已生成，交回原集成任务继续验证并合入 main’。只有原任务验证目标代码进入 main 后，才能报告整个合并计划完成。"
+        "6. 只在专用 Integration Worktree 内操作，不得直接修改本轮目标分支或 main；不得推送远端，不得删除来源分支或 Worktree。",
+        "7. 完成本轮后正常结束当前执行，报告本轮解决提交。由原集成任务验证提交、更新本轮目标分支并推进后续步骤。"
       ].join("\n");
       if (recoverableStartup) {
         const recoveredSession = await startPreparedWorkSession({
@@ -381,7 +390,8 @@ export function createWorktreeIntegrationServices({
           reused: true
         };
       }
-      const task = await workService.createTask({
+      const sourceSessionId = await store.readIntegrationWorkChatAuthority(work.id);
+      const task = resumeUnstarted ? existingTask : await workService.createTask({
         id: planTaskId,
         workId: work.id,
         title,
@@ -391,11 +401,8 @@ export function createWorktreeIntegrationServices({
       }, { creationPending: true });
       let session;
       try {
-      const providerId = settings().newSessionDefaults?.taskCreation?.providerId
-        ?? await providerIdForSourceTask(store, agentProviderRegistry, sourceTask);
-        const sourceLogical = sourceTask.current_session_id
-          ? (await store.getLogicalSessionByLegacySessionId(sourceTask.current_session_id))
-          : null;
+        const providerId = settings().newSessionDefaults?.taskCreation?.providerId
+          ?? await providerIdForSourceTask(store, agentProviderRegistry, sourceTask);
         session = await startPreparedWorkSession({
           assigneeAgentId: agent.agentId,
           taskId: task.id,
@@ -403,7 +410,7 @@ export function createWorktreeIntegrationServices({
           title,
           workspace,
           idempotencyKey: startupIdempotencyKey,
-          sourceSessionId: sourceLogical?.logicalSessionId,
+          sourceSessionId,
           dispatchInitialTurn: !createOnly,
           ...(!createOnly && { initialPrompt: prompt })
         });
