@@ -1,4 +1,5 @@
 import AuthenticationServices
+import CorptieClientCore
 import UIKit
 import OSLog
 
@@ -9,7 +10,7 @@ final class CloudSignInSession: NSObject, ASWebAuthenticationPresentationContext
     private weak var window: UIWindow?
     private static let log = Logger(subsystem: "com.corptie.mobile", category: "CloudSignIn")
 
-    func start(url: URL, completion: @escaping @MainActor (Result<URL, Error>) -> Void) {
+    func start(url: URL, ephemeral: Bool = false, completion: @escaping @MainActor (Result<URL, Error>) -> Void) {
         session?.cancel()
         guard let anchor = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
@@ -35,12 +36,26 @@ final class CloudSignInSession: NSObject, ASWebAuthenticationPresentationContext
             url: url, callbackURLScheme: "corptie", completionHandler: bridge.makeCompletionHandler()
         )
         next.presentationContextProvider = self
-        next.prefersEphemeralWebBrowserSession = false
+        next.prefersEphemeralWebBrowserSession = ephemeral
         session = next
         Self.log.info("Cloud login presentation: result=starting")
         if !next.start() {
             bridge.complete(callback: nil, error: CloudSignInError.couldNotStart)
         }
+    }
+
+    static func verifyDeviceManagement(_ configuration: CloudOAuthConfiguration) async throws -> CloudDeviceClient {
+        let presenter = CloudSignInSession()
+        let authorization = try CloudOAuthAuthorization(configuration: configuration)
+        let callback: URL = try await withCheckedThrowingContinuation { continuation in
+            presenter.start(url: authorization.url, ephemeral: true) { [presenter] result in
+                withExtendedLifetime(presenter) { continuation.resume(with: result) }
+            }
+        }
+        let code = try authorization.code(from: callback, configuration: configuration)
+        let tokens = try await CloudOAuthTokenClient(configuration: configuration)
+            .exchange(code: code, verifier: authorization.verifier)
+        return try CloudDeviceClient(endpoint: configuration.endpoint, accessToken: tokens.accessToken)
     }
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {

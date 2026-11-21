@@ -597,8 +597,12 @@ final class PadConnection {
         }
     }
 
-    func revokeCloudDevice(_ device: CloudDevice) async {
-        guard !busy, device.revokedAt == nil,
+    @ObservationIgnored private var verifiedRemoval: (device: UUID, generation: UUID, expires: Date, client: CloudDeviceClient)?
+
+    func revokeCloudDevice(_ device: CloudDevice,
+        verifyAccount: (@MainActor (CloudOAuthConfiguration) async throws -> CloudDeviceClient)? = nil) async {
+        guard !busy else { cloudNotice = "连接操作正在进行，请稍后再次移除设备。"; return }
+        guard device.revokedAt == nil,
               device.id != cloudCurrentDeviceID else { return }
         let generation = cloudAuthGeneration
         busy = true
@@ -612,7 +616,29 @@ final class PadConnection {
                 endpoint: configuration.endpoint,
                 accessToken: credential.tokens.accessToken
             )
-            let receipt = try await client.revoke(device.id)
+            let verified = verifiedRemoval
+            verifiedRemoval = nil
+            let removalClient = verified.flatMap {
+                $0.device == device.id && $0.generation == generation && $0.expires > Date() ? $0.client : nil
+            } ?? client
+            let receipt: CloudDevice
+            do {
+                receipt = try await removalClient.revoke(device.id)
+            } catch let failure as ClientServiceFailure where failure.code == "RECENT_AUTHENTICATION_REQUIRED" {
+                guard generation == cloudAuthGeneration else { return }
+                guard let verifyAccount else { throw failure }
+                let fresh = try await verifyAccount(configuration)
+                let devices = try await fresh.list()
+                guard generation == cloudAuthGeneration else { return }
+                guard devices.contains(where: { $0.id == cloudCurrentDeviceID && $0.revokedAt == nil }),
+                      devices.contains(where: { $0.id == device.id && $0.revokedAt == nil }) else {
+                    cloudNotice = "验证账号与当前设备列表不匹配，请检查登录账号。"
+                    return
+                }
+                verifiedRemoval = (device.id, generation, Date().addingTimeInterval(240), fresh)
+                cloudNotice = "账号已验证。请再次确认移除「\(device.displayName)」。"
+                return
+            }
             guard generation == cloudAuthGeneration else { return }
             try CloudDeviceManagement.validateRevocation(receipt, requestedID: device.id)
             removedCloudDeviceIDs.insert(device.id)
