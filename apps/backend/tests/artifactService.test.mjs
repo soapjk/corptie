@@ -1,3 +1,4 @@
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
@@ -322,7 +323,7 @@ test("a graph tracking decision promotes exact receipts only along confirmed sam
     await assert.rejects(() => f.service.promoteExistingRepositoryFileFromUserDecision(localUserContext, artifact.artifactId,
       { ...target, decisionId: "forged" }), { code: "ARTIFACT_PROMOTION_AUTHORIZATION_REQUIRED" });
     git(source, "add", path); git(source, "commit", "-m", "approved graph doc");
-    const manager = new GitWorkspaceManager({ store: f.store });
+    const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store) });
     await manager.assertIntegrationTreePolicy(main, git(source, "rev-parse", "HEAD"), base);
     assert.equal(git(main, "ls-files", path), "");
     assert.equal(git(main, "rev-parse", "HEAD"), base);
