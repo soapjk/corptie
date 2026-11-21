@@ -16,7 +16,7 @@ export function handleDesktopChatCreation({ request, response, url, api, store, 
       if (!api) throw Object.assign(new Error('CAPABILITY_UNAVAILABLE'), { status: 503 });
       const receipt = await api.createChat(identity(), await readJson(request), identity);
       const id = receipt.entityResult?.sessionId;
-      sendJson(response, 200, { receipt, session: id ? store.getSession(id) : null });
+      sendJson(response, 200, { receipt, session: id ? await store.getSession(id) : null });
     } catch (error) {
       sendJson(response, error.status ?? error.statusCode ?? 500,
         { error: 'Could not create chat. Check creation status before retrying.', code: error.code ?? 'CHAT_CREATION_FAILED' });

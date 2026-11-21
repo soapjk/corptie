@@ -1,3 +1,4 @@
+import { refreshDetailScope, bindDetailRequest } from "./detailRequestScope.mjs";
 import { createHash } from "node:crypto";
 import { clientSafeJSONStringify } from "../utils/unicodeText.mjs";
 import { deviceError } from "./clientDeviceAuthority.mjs";
@@ -37,13 +38,21 @@ export class ClientInspectorStream {
     };
     response.once("close", client.close);
     request?.once("close", client.close);
-    client.heartbeat = setInterval(() => {
-      try { client.authenticate(); } catch { client.close(); return; }
-      if (!client.busy && !response.writableNeedDrain) this.write(client, "heartbeat", {});
-    }, this.heartbeatMs);
+    client.deliver = bindDetailRequest(() => this.deliver(client));
+    client.heartbeat = setInterval(bindDetailRequest(async () => {
+      if (client.checkingHeartbeat || client.closed) return;
+      client.checkingHeartbeat = true;
+      try {
+        const refresh = refreshDetailScope();
+        if (refresh) await refresh;
+        client.authenticate();
+        if (!client.busy && !response.writableNeedDrain) this.write(client, "heartbeat", {});
+      } catch { client.close(); }
+      finally { client.checkingHeartbeat = false; }
+    }), this.heartbeatMs);
     client.heartbeat.unref?.();
     this.clients.add(client);
-    void this.deliver(client);
+    void client.deliver();
   }
   write(client, event, value) {
     if (client.closed) return;
@@ -64,7 +73,7 @@ export class ClientInspectorStream {
       if (sessionIds && !sessionIds.includes(client.sessionId)) continue;
       client.dirty = true;
       if (client.busy || client.timer) continue;
-      client.timer = setTimeout(() => { client.timer = null; void this.deliver(client); }, this.coalesceMs);
+      client.timer = setTimeout(() => { client.timer = null; void client.deliver(); }, this.coalesceMs);
       client.timer.unref?.();
     }
   }
@@ -72,8 +81,13 @@ export class ClientInspectorStream {
     if (client.closed || client.busy) return;
     client.busy = true; client.dirty = false;
     try {
+      const initial = refreshDetailScope();
+      if (initial) await initial;
       const identity = client.authenticate();
       const value = await client.snapshot.call(this, identity, client.sessionId);
+      if (client.closed) return;
+      const latest = refreshDetailScope();
+      if (latest) await latest;
       if (client.closed) return;
       client.snapshotRetries = 0;
       // Projection may await I/O. Revalidate before event generation as well
@@ -105,7 +119,7 @@ export class ClientInspectorStream {
     } finally {
       client.busy = false;
       if (client.dirty && !client.closed && !client.timer) {
-        client.timer = setTimeout(() => { client.timer = null; void this.deliver(client); }, this.coalesceMs);
+        client.timer = setTimeout(() => { client.timer = null; void client.deliver(); }, this.coalesceMs);
         client.timer.unref?.();
       }
     }

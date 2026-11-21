@@ -1,3 +1,4 @@
+import { refreshDetailScope } from "./detailRequestScope.mjs";
 import Ajv from "ajv";
 import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
@@ -24,6 +25,7 @@ export class DetailActionService {
     Object.assign(this, { commandAPI, registry, authorizeScope, documentFor });
   }
   async scope(identity, sessionId, authenticate, documentId = undefined) {
+    await refreshDetailScope();
     const current = await authenticate();
     if (clientCommandPrincipalKey(current) !== clientCommandPrincipalKey(identity)
       || JSON.stringify(authority(current)) !== JSON.stringify(authority(identity))) throw deviceError("INVALID_CREDENTIAL", 401);
@@ -114,6 +116,10 @@ export class DetailActionService {
           prepared = await this.resolve(current, input, "command");
           if (fingerprint(prepared, current) !== payloadHash) throw deviceError("DETAIL_ACTION_CHANGED", 409);
         },
-        run: fingerprint => prepared.port.execute(dispatchScope, prepared.target, input.fields, { requestId: input.requestId, fingerprint, resource: prepared.resource }) });
+        run: async fingerprint => {
+          await this.scope(scope.identity, sessionId, authenticate, input.documentId);
+          dispatchScope.readGuard?.();
+          return prepared.port.execute(dispatchScope, prepared.target, input.fields, { requestId: input.requestId, fingerprint, resource: prepared.resource });
+        } });
   }
 }

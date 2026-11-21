@@ -11,11 +11,10 @@ import { ClientSessionAPI } from "./clientSessionAPI.mjs";
 import { withResolvedSessionActions } from "../agent-provider/sessionActions.mjs";
 import { pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { TaskCreationSettingsService } from "./taskCreationSettingsService.mjs";
-import { readAutomationNotifications } from "../store/automationNotificationFeed.mjs";
 
 export function startClientDeviceGateway({
-  store, messageStore, verificationBudgetService, executionChecklistService, environmentName, developmentPreview, worktreeIntegrationJobService, projectApplicationService, emitEvent,
-  readSessionTimelineWindow, getTimelineReadPool, requireSessionReference, requireAsyncSessionReference, sessionContextReferenceService,
+  store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, environmentName, developmentPreview, worktreeIntegrationJobService, projectApplicationService, emitEvent,
+  readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
   switchSessionProvider, workService, workInitializationService, inspectTaskWorktree, reclaimTaskWorktree, readSessionWorktree, setWorktreeAutoFollow,
   sendUnifiedSessionMessage, admitReliableMessage, interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, respondUnifiedSessionApproval,
@@ -31,7 +30,7 @@ export function startClientDeviceGateway({
   void startDeviceAccess({ directory: join(store.dataRoot, "client-devices"), preview: developmentPreview,
     verificationBudgetService, executionChecklistService,userDecisionNotices: () => workService.childTaskDiscardService?.pendingNotices() ?? [],
     resourceWritesAllowed: !developmentPreview,
-    automationNotifications: (_identity, cursor) => readAutomationNotifications(store, environmentName, cursor),
+    automationNotifications: (_identity, cursor) => messageStore.pollAutomationNotifications(environmentName, cursor),
     detailActionService, detailWritesAllowed: detailWritesAllowed === true && !developmentPreview,
     readAPI: new ClientReadAPI(messageStore, { environmentName }),
     controlAPI: new ClientControlReadAPI({ resourceRevision: () => messageStore.readClientArtifactRevision(), lists: {
@@ -47,14 +46,14 @@ export function startClientDeviceGateway({
     }),
     sessionAPIFactory: () => new ClientSessionAPI({ store: messageStore, messageStore,
       preparations: sessionPreparations,
-      providerSettings: new TaskCreationSettingsService({ store, registry: agentProviderRegistry,
+      providerSettings: new TaskCreationSettingsService({ store: storeSettings, registry: agentProviderRegistry,
         sessions: sessionApplicationService, readOnly: developmentPreview }),
       searchPage: query => getTimelineReadPool().readUnifiedSearch({ query: query.toString() }), readWindow: readSessionTimelineWindow,
       cancelQueuedMessage: cancelQueuedUserMessage,
       deleteUserMessage,
       userMessageNavigation: input => getTimelineReadPool().readUserMessageNavigation(input),
       quickMessages: sessionId => getTimelineReadPool().readQuickMessages({ sessionId }),
-      inspector: new ClientInspectorAPI({ store, databaseStore: messageStore, recoverCoordinationShadow: (...args) => workService.recoverCoordinationShadow?.(...args), controlCoordinationRequest: (...args) => workService.controlCoordinationRequest?.(...args), resolveSession: requireSessionReference,
+      inspector: new ClientInspectorAPI({ store, databaseStore: messageStore, recoverCoordinationShadow: (...args) => workService.recoverCoordinationShadow?.(...args), controlCoordinationRequest: (...args) => workService.controlCoordinationRequest?.(...args), resolveSession: requireAsyncSessionReference,
         abilities: sessionAbilityPreferences,
         onAbilitiesChanged: (scope, receipt) => emitEvent("SessionAbilitiesChanged", { sessionId: scope.sessionId, receipt }, { sessionId: scope.sessionId }),
         references: sessionContextReferenceService, artifacts: artifactService,
@@ -78,7 +77,7 @@ export function startClientDeviceGateway({
         return receipt;
       },
       chatCreation: {
-        options: () => ({ defaultProviderId: store.settings().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
+        options: () => ({ defaultProviderId: storeSettings.settings().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
           providers: agentProviderRegistry.descriptors().map(descriptor => ({ id: descriptor.id, name: descriptor.displayName,
             available: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
               AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]
@@ -86,7 +85,7 @@ export function startClientDeviceGateway({
         create: input => launchAgentSession(input)
       },
       workDiscussion: {
-        options: () => ({ defaultProviderId: store.settings().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
+        options: () => ({ defaultProviderId: storeSettings.settings().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
           providers: agentProviderRegistry.descriptors().map(descriptor => ({ id: descriptor.id, name: descriptor.displayName,
             available: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]
               .every(capability => agentProviderRegistry.supports(descriptor.id, capability)) })) }),
@@ -106,7 +105,7 @@ export function startClientDeviceGateway({
             available: required.every(capability => agentProviderRegistry.supports(descriptor.id, capability)),
             supportsModels: agentProviderRegistry.supports(descriptor.id, AGENT_PROVIDER_CAPABILITIES.MODEL_LIST)
           }));
-          const defaults = store.settings().newSessionDefaults ?? {};
+          const defaults = storeSettings.settings().newSessionDefaults ?? {};
           const defaultProviderId = defaults.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId;
           if (!selectedProviderId) return { providers, models: [], defaultProviderId,
             configuredDefaultProviderId: defaults.taskCreation?.providerId ?? null };
@@ -135,7 +134,7 @@ export function startClientDeviceGateway({
         },
         create: async (id, { taskInput, providerId, model, reasoningLevel, operationID }) => {
           const sourceSessionId = (await requireAsyncSessionReference(id)).logicalSessionId;
-          return createTaskAndSession({ workService, settings: () => store.settings(),
+          return createTaskAndSession({ workService, settings: () => storeSettings.settings(),
             startWorkSession: input => workSessionStartApplicationService.start(input),
             taskInput, sourceSessionId, providerId, model, reasoningLevel, idempotencyKey: operationID,
             creationOrigin: { originType: "session", creatorSessionId: sourceSessionId, operationId: operationID } });

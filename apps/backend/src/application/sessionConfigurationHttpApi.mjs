@@ -15,7 +15,7 @@ export function handleSessionConfigurationHttpRequest({
           sendJson(response, 400, { error: "Model is required" });
           return;
         }
-        const reference = requireSessionReference(sessionId);
+        const reference = await requireSessionReference(sessionId);
         const session = await sessionApplicationService.switchModel(sessionId, model);
         emitEvent("SessionModelChanged", {
           sessionId: reference.sessionId,
@@ -41,7 +41,7 @@ export function handleSessionConfigurationHttpRequest({
           return;
         }
 
-        const reference = requireSessionReference(sessionId);
+        const reference = await requireSessionReference(sessionId);
         const session = await sessionApplicationService.switchReasoning(sessionId, reasoningLevel);
         emitEvent("SessionReasoningChanged", {
           sessionId: reference.sessionId,

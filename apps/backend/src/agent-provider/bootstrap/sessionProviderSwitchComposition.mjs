@@ -16,11 +16,11 @@ export function createSessionProviderSwitchComposition({
     resolveSessionReference: (sessionId) => sessionBindingRepository.resolve(sessionId),
     hasActiveRun: (session) => sessionHasActiveRun(session),
     resolveTargetContext: async ({ reference, logical, providerId }) => {
-      const session = reference.metadata?.session ?? store.getSession(reference.sessionId);
+      const session = reference.metadata?.session ?? await store.getSession(reference.sessionId);
       const agent = await collaborationCore.getAgentForSession(reference.sessionId)
         ?? await ensureCollaborationAgentForSession(session);
       const sourceMaterialization = logical?.activeBinding?.bindingId
-        ? store.getSessionToolCatalogMaterialization(
+        ? await store.getSessionToolCatalogMaterialization(
             logical.logicalSessionId,
             logical.activeBinding.bindingId
           )
@@ -80,7 +80,7 @@ export function createSessionProviderSwitchComposition({
       };
     },
     resumeTargetSession: async (input) => {
-      const sourceSession = store.getSession(
+      const sourceSession = await store.getSession(
         input.sourceLogical?.legacySessionId ?? input.context?.toolHostContext?.sessionId
       );
       const targetProjection = {
@@ -179,9 +179,9 @@ export function createSessionProviderSwitchComposition({
       codexRuntime.confirmThreadToolPlan(providerThreadId, dynamicTools)
     ),
     prepareToolMaterialization: async (input) => {
-      const session = input.sessionId ? store.getSession(input.sessionId) : null;
+      const session = input.sessionId ? await store.getSession(input.sessionId) : null;
       const source = input.sourceBinding?.bindingId
-        ? store.getSessionToolCatalogMaterialization(input.logicalSessionId, input.sourceBinding.bindingId)
+        ? await store.getSessionToolCatalogMaterialization(input.logicalSessionId, input.sourceBinding.bindingId)
         : null;
       const replacement = {
         binding: await prospectiveToolHostBinding({

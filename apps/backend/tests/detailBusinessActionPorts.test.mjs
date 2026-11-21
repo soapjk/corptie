@@ -50,7 +50,7 @@ test("resource change or final synchronous credential revoke prevents actual mem
     if (mode === "revision") f.store.updateMemory(f.row.id, { content: "External", version: 2 });
     else if (mode === "revoke") f.revoke();
     else f.scope.readGuard = () => { throw Object.assign(new Error("retired"), { code: "DETAIL_READ_INVALIDATED" }); };
-    assert.throws(() => prepared.port.execute(f.scope, target, fields, { resource: prepared.resource }),
+    await assert.rejects(() => prepared.port.execute(f.scope, target, fields, { resource: prepared.resource }),
       { code: mode === "revision" ? "DETAIL_REVISION_CONFLICT" : mode === "revoke" ? "AUTH_REVOKED" : "DETAIL_READ_INVALIDATED" });
     assert.notEqual(f.store.getMemory(f.row.id).content, "Attempt");
   }

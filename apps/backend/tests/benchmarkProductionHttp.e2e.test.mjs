@@ -54,14 +54,14 @@ test("production HTTP composition runs bounded S1 and Search S6 through authorit
       indexStore: new ProjectCodeIndexStore({ dataRoot: join(dataRoot, "project-code-index"), requireExternal: false }) }) });
   const { service: runService } = await createRunFixture(t);
   const runIsolationCoordinator = new RunIsolationExecutionCoordinator({ service: runService });
-  const toolsets = createProjectToolsetProductionComposition({ store, startupReceipts,
+  const toolsets = createProjectToolsetProductionComposition({ store:workWorkspaceTestStore(store), startupReceipts,
     projectCodeApplicationService: projectCode, runIsolationCoordinator,
     backgroundAgentService: { async run() { throw new Error("The fixed Swift fixture must not require generation."); } },
     dataRoot: join(dataRoot, "project-toolset"), environment: "test" });
   t.after(() => toolsets.toolsetStore.close());
   assert.deepEqual({ ownership: store.assertLogicalWorkSessionBinding(startup.receipt.logicalSessionId),
     binding: store.getLogicalSession(startup.receipt.logicalSessionId).activeBinding,
-    startup: startupReceipts.require(startup.receipt.logicalSessionId) }, {
+    startup: startupReceipts.requireReady(startup.receipt.logicalSessionId) }, {
     ownership: store.assertLogicalWorkSessionBinding(startup.receipt.logicalSessionId),
     binding: store.getLogicalSession(startup.receipt.logicalSessionId).activeBinding,
     startup: startup.receipt
@@ -96,13 +96,13 @@ test("production HTTP composition runs bounded S1 and Search S6 through authorit
       const pin = OBSERVABILITY_DEPENDENCY_PINS.find((item) => item.artifactId === artifactId && item.version === version);
       return pin ? { ...pin, acceptanceState: "approved_fixed", approvalStatus: "approved" } : null;
     } });
-  observability.initialize();
+  await observability.initialize();
   const routeBindingId = store.getLogicalSession(startup.receipt.logicalSessionId).activeBinding.bindingId;
   const sourceToolHostReceipt = structuredClone(
     store.getSessionToolCatalogMaterialization(startup.receipt.logicalSessionId, routeBindingId).providerReceipt
   );
   const execution = createProviderExecutionEntry({ store, startup: startup.receipt, observability });
-  const ports = createBenchmarkProductionPorts({ store, artifactEvidencePort: { readPinned: async () => null },
+  const ports = createBenchmarkProductionPorts({ store:workWorkspaceTestStore(store), artifactEvidencePort: { readPinned: async () => null },
     startupReceipts, projectCodeApplicationService: projectCode, projectToolsetProduction: toolsets,
     runIsolationCoordinator, observabilityService: observability,
     codeTaskExecutionService: execution.codeTaskExecution });
@@ -153,7 +153,7 @@ test("production HTTP composition runs bounded S1 and Search S6 through authorit
   await assert.rejects(() => missing.runExperiment(startup.receipt.logicalSessionId, missingExperiment.recordId),
     { code: "BENCHMARK_PORT_UNAVAILABLE" });
 
-  const killedPorts = createBenchmarkProductionPorts({ store, artifactEvidencePort: { readPinned: async () => null },
+  const killedPorts = createBenchmarkProductionPorts({ store:workWorkspaceTestStore(store), artifactEvidencePort: { readPinned: async () => null },
     startupReceipts, projectCodeApplicationService: projectCode, projectToolsetProduction: toolsets,
     runIsolationCoordinator, observabilityService: observability,
     codeTaskExecutionService: execution.codeTaskExecution, readKillSwitch: () => true });
@@ -162,7 +162,7 @@ test("production HTTP composition runs bounded S1 and Search S6 through authorit
   assert.equal((await killed.runExperiment(startup.receipt.logicalSessionId, killedExperiment.recordId)).status, "held");
 
   const unknownToolsets = { ...toolsets, resolveToolsetReceipt: async () => null };
-  const unknown = controlWith(store, createBenchmarkProductionPorts({ store,
+  const unknown = controlWith(store, createBenchmarkProductionPorts({ store:workWorkspaceTestStore(store),
     artifactEvidencePort: { readPinned: async () => null }, startupReceipts,
     projectCodeApplicationService: projectCode, projectToolsetProduction: unknownToolsets,
     runIsolationCoordinator, observabilityService: observability,
@@ -269,7 +269,7 @@ function createProviderExecutionEntry({ store, startup, observability }) {
 }
 
 async function establishWorkSession({ store, source }) {
-  const workService = new WorkApplicationService({ store });
+  const workService = new WorkApplicationService({store: workWorkspaceTestStore(store)});
   const agent = store.createAgent({ id: AGENT_ID, name: "Benchmark", role: "independentContributor" });
   const now = new Date().toISOString();
   store.createWorkspace({ workspaceId: "workspace:benchmark", kind: "linkedLocal", ownership: "userManaged", rootPath: source.directory });
@@ -280,9 +280,9 @@ async function establishWorkSession({ store, source }) {
     VALUES (?,?,?,?,?,0,'available',?,'refs/heads/master','master',0,'inventory:benchmark',?,'{}')`,
   [source.identity.worktreeId, source.identity.repositoryId, source.directory, source.directory,
     join(source.directory, ".git"), source.commitOid, now]);
-  const work = workService.createWork({ id: WORK_ID, name: "Benchmark",
+  const work = await workService.createWork({ id: WORK_ID, name: "Benchmark",
     contributorAgentIds: [agent.agentId], workspaceId: "workspace:benchmark" });
-  const task = workService.createTask({ id: TASK_ID, workId: work.id,
+  const task = await workService.createTask({ id: TASK_ID, workId: work.id,
     title: "Benchmark-production", mainAgentId: agent.agentId });
   store.createSession({ id: "provider:benchmark-source", title: "Benchmark source",
     provider: "test-provider", agentId: agent.agentId, sessionKind: "workChat",
@@ -291,7 +291,7 @@ async function establishWorkSession({ store, source }) {
     legacySessionId: "provider:benchmark-source", providerThreadId: "thread:benchmark-source",
     providerSessionId: "provider:benchmark-source", providerId: "test-provider",
     boundCwd: source.directory, sessionName: "Benchmark source" });
-  const coordinator = new WorkSessionStartupCoordinator({ store, leaseOwner: "benchmark-test",
+  const coordinator = new WorkSessionStartupCoordinator({ store:workWorkspaceTestStore(store), leaseOwner: "benchmark-test",
     authorizeStart: async (command) => ({ ...command, workId: work.id,
       repositoryId: source.identity.repositoryId, taskTitle: task.title }),
     prepareWorktree: async ({ startupOperationId }) => ({ repositoryId: source.identity.repositoryId,

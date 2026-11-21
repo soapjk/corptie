@@ -1,3 +1,4 @@
+import { withDetailScope, refreshDetailScope } from "./detailRequestScope.mjs";
 import { messageImageResponse } from "./messageImageResponse.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { AsyncCoordinationProgressService } from './asyncCoordinationServices.mjs';
@@ -258,15 +259,12 @@ export class ClientDeviceGateway {
         }
         throw deviceError("RESOURCE_ROUTE_NOT_AVAILABLE", 405);
       }
-      const detailAction = /^\/client\/v1\/sessions\/([^/]+)\/detail\/(read|actions|receipts\/[A-Za-z0-9_-]{8,128})$/.exec(path);
-      if (detailAction && this.detailActions) {
-        const id = decode(detailAction[1], "INVALID_SESSION_ID"), scope = this.sessionAPI.inspector.scope(id, identity);
-        const authenticate = detailV2PinnedAuthenticate(() => this.authenticateRequest(request), current => {
-          const next = this.sessionAPI.inspector.scope(id, current); return next.logicalSessionId ?? next.sessionId;
-        }, identity, scope.logicalSessionId ?? scope.sessionId);
-        handleDetailActionHttp({ request, response, url, service: this.detailActions, authenticate, sendJson: reply,
-          route: "pairedDevice", writesAllowed: this.detailWritesAllowed });
-        return;
+      const detailRoute = /^\/client\/v1\/sessions\/([^/]+)\/detail(?:\/|$)/.exec(path);
+      if (detailRoute && this.sessionAPI?.inspector) {
+        const store = this.sessionAPI.inspector.store;
+        const id = decode(detailRoute[1], "INVALID_SESSION_ID");
+        return await withDetailScope(store, id, store && detailServiceFor(store).coordinationState,
+          () => this.handleSessionDetail(request, response, url, identity));
       }
       const checklist=/^\/client\/v1\/tasks\/([^/]+)\/execution-checklist$/.exec(path);
       if(checklist&&this.executionChecklists){
@@ -279,55 +277,9 @@ export class ClientDeviceGateway {
       }
       const progress=/^\/client\/v1\/sessions\/([^/]+)\/coordination-progress\/([^/]+)$/.exec(path);
       if(progress&&request.method==='GET'&&this.sessionAPI?.inspector){
-        const id=decode(progress[1],'INVALID_SESSION_ID');await this.sessionAPI.inspector.scope(id,identity);
+        const id=decode(progress[1],'INVALID_SESSION_ID');await this.sessionAPI.inspector.readScope(id,identity);
         const service=new AsyncCoordinationProgressService({store:this.sessionAPI.messageStore ?? this.sessionAPI.inspector.store}),batch=decode(progress[2],'INVALID_BATCH_ID'),offset=Number(url.searchParams.get('offset')??0);
         return reply(response,200,await (url.searchParams.has('assignment')?service.report(id,batch,url.searchParams.get('assignment'),offset):service.page(id,batch,offset)));
-      }
-      const detailSync = /^\/client\/v1\/sessions\/([^/]+)\/detail\/sync$/.exec(path);
-      if (detailSync && this.sessionAPI?.inspector) {
-        if (request.method !== "POST") throw deviceError("DETAIL_REQUEST_NOT_ALLOWED", 405);
-        if (request.headers.accept !== "text/event-stream; corptie-detail=native-v2") throw deviceError("DETAIL_CATALOG_UNSUPPORTED", 409);
-        const id = decode(detailSync[1], "INVALID_SESSION_ID");
-        const scope = this.sessionAPI.inspector.scope(id, identity);
-        const input = await readDetailV2Request(request);
-        const service = detailServiceFor(this.sessionAPI.inspector.store);
-        const canonical = scope.logicalSessionId ?? scope.sessionId;
-        const authenticate = detailV2PinnedAuthenticate(() => this.authenticateRequest(request), current => {
-          const next = this.sessionAPI.inspector.scope(id, current); return next.logicalSessionId ?? next.sessionId;
-        }, identity, canonical);
-        return service.attachV2(response, authenticate, canonical, request, input);
-      }
-      const detail = /^\/client\/v1\/sessions\/([^/]+)\/detail(?:\/(events|capabilities))?$/.exec(path);
-      if (detail && this.sessionAPI?.inspector) {
-        if (request.method !== "GET") throw deviceError("DETAIL_REQUEST_NOT_ALLOWED", 405);
-        if (detail[2] === "capabilities") {
-          const version = detailCapabilitiesVersion(request.headers.accept);
-          const id = decode(detail[1], "INVALID_SESSION_ID");
-          this.sessionAPI.inspector.scope(id, identity);
-          return reply(response, 200, detailServiceFor(this.sessionAPI.inspector.store).deliveryCapabilities(version));
-        }
-        const negotiation = !detail[2] ? detailV2GetNegotiation(request) : null;
-        const v2 = negotiation !== null;
-        if (!v2 && !acceptsNativeDetail(request)) throw deviceError("DETAIL_CATALOG_UNSUPPORTED", 409);
-        const id = decode(detail[1], "INVALID_SESSION_ID");
-        const scope = this.sessionAPI.inspector.scope(id, identity);
-        const authenticate = detailV2PinnedAuthenticate(() => this.authenticateRequest(request), current => {
-          const next = this.sessionAPI.inspector.scope(id, current); return next.logicalSessionId ?? next.sessionId;
-        }, identity, scope.logicalSessionId ?? scope.sessionId);
-        const service = detailServiceFor(this.sessionAPI.inspector.store);
-        if (v2 && !service.acceptsDeliveryCatalog(negotiation.catalog)) throw deviceError("DETAIL_CATALOG_UNSUPPORTED", 409);
-        if (requestsNativeBusiness(request)) {
-          const canonical = scope.logicalSessionId ?? scope.sessionId;
-          if (detail[2]) return service.attachNativeBusiness(response, authenticate, canonical, request);
-          return await sendNativeBusinessSnapshot(service, request, response, canonical, authenticate);
-        }
-        if (detail[2]) return service.events.attach(response, () => {
-          const identity = authenticate(); this.sessionAPI.inspector.scope(id, identity); return identity;
-        }, scope.logicalSessionId ?? scope.sessionId, request);
-        if (v2) return await sendNegotiatedDetailSnapshot(service, request, response,
-          scope.logicalSessionId ?? scope.sessionId, authenticate, negotiation);
-        const result = service.snapshot(scope.logicalSessionId ?? scope.sessionId, { identity });
-        authenticate(); return reply(response, 200, result);
       }
       this.sockets.set(request.socket, identity.deviceId);
       const preparationRoute = /^\/client\/v1\/sessions\/([^/]+)\/preparation(?:\/([^/]+)\/cancel)?$/.exec(path);
@@ -395,7 +347,7 @@ export class ClientDeviceGateway {
       if (inspector && this.sessionAPI?.inspector) {
         const id = decode(inspector[1], "INVALID_SESSION_ID");
         const authenticate = () => this.authenticateRequest(request);
-        this.sessionAPI.inspector.scope(id, identity);
+        await this.sessionAPI.inspector.readScope(id, identity);
         if (request.method === "GET" && inspector[2] === "events") {
           return this.inspectorEvents.attach(response, authenticate, id, request);
         }
@@ -788,6 +740,68 @@ export class ClientDeviceGateway {
     for (const socket of this.sockets.keys()) socket.destroy();
     this.server.closeAllConnections();
     await new Promise(resolve => this.server.close(resolve));
+  }
+
+  async handleSessionDetail(request, response, url, identity) {
+    const path = url.pathname;
+    const detailAction = /^\/client\/v1\/sessions\/([^/]+)\/detail\/(read|actions|receipts\/[A-Za-z0-9_-]{8,128})$/.exec(path);
+    if (detailAction && this.detailActions) {
+      const id = decode(detailAction[1], "INVALID_SESSION_ID"), scope = this.sessionAPI.inspector.scope(id, identity);
+      const authenticate = detailV2PinnedAuthenticate(() => this.authenticateRequest(request), current => {
+        const next = this.sessionAPI.inspector.scope(id, current); return next.logicalSessionId ?? next.sessionId;
+      }, identity, scope.logicalSessionId ?? scope.sessionId);
+      handleDetailActionHttp({ request, response, url, service: this.detailActions, authenticate, sendJson: reply,
+        route: "pairedDevice", writesAllowed: this.detailWritesAllowed });
+      return;
+    }
+    const detailSync = /^\/client\/v1\/sessions\/([^/]+)\/detail\/sync$/.exec(path);
+    if (detailSync && this.sessionAPI?.inspector) {
+      if (request.method !== "POST") throw deviceError("DETAIL_REQUEST_NOT_ALLOWED", 405);
+      if (request.headers.accept !== "text/event-stream; corptie-detail=native-v2") throw deviceError("DETAIL_CATALOG_UNSUPPORTED", 409);
+      const id = decode(detailSync[1], "INVALID_SESSION_ID");
+      const scope = this.sessionAPI.inspector.scope(id, identity);
+      const input = await readDetailV2Request(request);
+      await refreshDetailScope();
+      const service = detailServiceFor(this.sessionAPI.inspector.store);
+      const canonical = scope.logicalSessionId ?? scope.sessionId;
+      const authenticate = detailV2PinnedAuthenticate(() => this.authenticateRequest(request), current => {
+        const next = this.sessionAPI.inspector.scope(id, current); return next.logicalSessionId ?? next.sessionId;
+      }, identity, canonical);
+      return service.attachV2(response, authenticate, canonical, request, input);
+    }
+    const detail = /^\/client\/v1\/sessions\/([^/]+)\/detail(?:\/(events|capabilities))?$/.exec(path);
+    if (detail && this.sessionAPI?.inspector) {
+      if (request.method !== "GET") throw deviceError("DETAIL_REQUEST_NOT_ALLOWED", 405);
+      if (detail[2] === "capabilities") {
+        const version = detailCapabilitiesVersion(request.headers.accept);
+        const id = decode(detail[1], "INVALID_SESSION_ID");
+        this.sessionAPI.inspector.scope(id, identity);
+        return reply(response, 200, detailServiceFor(this.sessionAPI.inspector.store).deliveryCapabilities(version));
+      }
+      const negotiation = !detail[2] ? detailV2GetNegotiation(request) : null;
+      const v2 = negotiation !== null;
+      if (!v2 && !acceptsNativeDetail(request)) throw deviceError("DETAIL_CATALOG_UNSUPPORTED", 409);
+      const id = decode(detail[1], "INVALID_SESSION_ID");
+      const scope = this.sessionAPI.inspector.scope(id, identity);
+      const authenticate = detailV2PinnedAuthenticate(() => this.authenticateRequest(request), current => {
+        const next = this.sessionAPI.inspector.scope(id, current); return next.logicalSessionId ?? next.sessionId;
+      }, identity, scope.logicalSessionId ?? scope.sessionId);
+      const service = detailServiceFor(this.sessionAPI.inspector.store);
+      if (v2 && !service.acceptsDeliveryCatalog(negotiation.catalog)) throw deviceError("DETAIL_CATALOG_UNSUPPORTED", 409);
+      if (requestsNativeBusiness(request)) {
+        const canonical = scope.logicalSessionId ?? scope.sessionId;
+        if (detail[2]) return service.attachNativeBusiness(response, authenticate, canonical, request);
+        return await sendNativeBusinessSnapshot(service, request, response, canonical, authenticate);
+      }
+      if (detail[2]) return service.events.attach(response, () => {
+        const identity = authenticate(); this.sessionAPI.inspector.scope(id, identity); return identity;
+      }, scope.logicalSessionId ?? scope.sessionId, request);
+      if (v2) return await sendNegotiatedDetailSnapshot(service, request, response,
+        scope.logicalSessionId ?? scope.sessionId, authenticate, negotiation);
+      const result = service.snapshot(scope.logicalSessionId ?? scope.sessionId, { identity });
+      authenticate(); return reply(response, 200, result);
+    }
+    throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   }
 
   async handleAdmin(request, response) {

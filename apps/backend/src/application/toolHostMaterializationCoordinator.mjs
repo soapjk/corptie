@@ -1,3 +1,4 @@
+import { catalogPermission } from "./platformCatalogPermission.mjs";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { buildToolExposurePlan } from "./toolExposurePlan.mjs";
@@ -834,6 +835,7 @@ function catalogContext(binding) {
   return {
     actorId: binding.agentId ?? null,
     metadata: {
+      ...catalogPermission(binding),
       logicalSessionId: binding.logicalSessionId,
       sessionId: binding.sessionId ?? null,
       sessionKind: binding.sessionKind,

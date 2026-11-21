@@ -1,3 +1,4 @@
+import { refreshDetailScope } from "./detailRequestScope.mjs";
 import { createHash } from "node:crypto";
 import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 
@@ -19,16 +20,19 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
   const referenceOwner = async scope => ({ sessionId: bound(scope).sessionId,
     references: await inspector.references.list(bound(scope).sessionId) });
   const revision = resource => createHash("sha256").update(JSON.stringify(resource)).digest("hex");
-  const requireCurrent = (scope, target, previous, get) => {
+  const requireCurrent = async (scope, target, previous, get) => {
     scope.revalidateSync?.();
     scope.readGuard?.();
-    const current = get(scope, target);
+    const current = await get(scope, target);
+    await refreshDetailScope();
+    scope.revalidateSync?.(); scope.readGuard?.();
     if (revision(current) !== revision(previous)) deny("DETAIL_REVISION_CONFLICT");
     return current;
   };
   const requireCurrentReference = async (scope, target, previous, get) => {
     scope.revalidateSync?.(); scope.readGuard?.();
     const current = await get(scope, target);
+    await refreshDetailScope();
     scope.revalidateSync?.(); scope.readGuard?.();
     if (revision(current) !== revision(previous)) deny("DETAIL_REVISION_CONFLICT");
     return current;
@@ -36,13 +40,13 @@ export function createDetailBusinessActionPorts({ inspector, schedules }) {
   const memoryPort = operation => ({
     capability: () => typeof inspector.perform === "function",
     resource: memory, revision,
-    authorize: (scope, target) => Boolean(memory(scope, target)),
+    authorize: async (scope, target) => Boolean(await memory(scope, target)),
     validateFields: (_scope, _target, fields, row) => operation === "memory.update"
       ? !row.revoked_at && typeof fields.content === "string" && Boolean(fields.content.trim())
         && fields.content.length <= 16000 && (!fields.tags || fields.tags.every(tag => tag.trim().length > 0 && tag.length <= 256))
       : fields.confirmed === true,
-    execute: (scope, target, fields, { resource, fingerprint }) => {
-      const current = requireCurrent(scope, target, resource, memory);
+    execute: async (scope, target, fields, { resource, fingerprint }) => {
+      const current = await requireCurrent(scope, target, resource, memory);
       return inspector.perform(bound(scope), operation === "memory.delete" ? "memory.revoke" : operation,
         { ...fields, ...(operation === "memory.update" && !Object.hasOwn(fields, "tags") ? {
           tags: Array.isArray(current.tags) ? current.tags : JSON.parse(current.tags_json ?? "[]")

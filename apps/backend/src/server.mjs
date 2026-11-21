@@ -150,7 +150,6 @@ import {
   ToolHostMaterializationCoordinator
 } from "./application/toolHostMaterializationCoordinator.mjs";
 import { createProviderStartupPreflights } from "./agent-provider/bootstrap/providerStartupPreflightComposition.mjs";
-import { SessionBindingRepository } from "./agent-provider/sessionBindingRepository.mjs";
 import { createClaudeProviderRuntime } from "./agent-provider/bootstrap/claudeProviderBootstrap.mjs";
 import { createOpenClackyRuntimeManager } from "./agent-provider/bootstrap/openClackyRuntimeManagerComposition.mjs";
 import { createOpenClackyProvider } from "./agent-provider/providers/openClackyProvider.mjs";
@@ -222,7 +221,6 @@ import { LegacySessionHistoryRepairService } from "./application/legacySessionHi
 import { createSessionRecoveryComposition } from "./agent-provider/bootstrap/sessionRecoveryComposition.mjs";
 import { StoreDataLocation } from "./store/storeDataLocation.mjs";
 import { StoreSettings } from "./store/storeSettings.mjs";
-import { CorptieStore } from "./store/corptieStore.mjs";
 import { resolveCodexCommand, controlledCodexCommand, codexExecutableCandidates } from "./utils/codexCommand.mjs";
 import { ProviderExecutableDiscovery } from "./application/providerExecutableDiscovery.mjs";
 import { resolvePlatformAdminSession } from "./utils/platformAssistantIdentity.mjs";
@@ -364,7 +362,7 @@ const stateSyncPublisher = createStateSyncPublisher({
   recordSessionDiagnostic: (...args) => sessionStateDiagnostics.record(...args),
   invalidateDevices: () => {
     clientDeviceGateway?.inspectorEvents.invalidate();
-    detailServiceFor(store, detailMigration).invalidateStateChanges();
+    detailServiceFor(domainStore, detailMigration).invalidateStateChanges();
     clientDeviceGateway?.events.invalidate({ inventory: true, control: true });
     clientDeviceGateway?.events.publishState();
   }
@@ -405,7 +403,6 @@ const storeSettings = new StoreSettings({
   writeConfig: () => dataLocation.writeConfig(),
   environmentName
 });
-const store = new CorptieStore({ dataLocation, storeSettings });
 const domainStore = new AsyncCorptieStore({ maintainQuickMessageIndex: true });
 const detailMigration = { databaseStore:domainStore, ...detailMigrationConfiguration({ developmentPreview,
   webCardIDs: parseDetailWebCards(process.env.CORPTIE_DETAIL_WEB_CARDS) }) };
@@ -539,7 +536,7 @@ const chatResourceService = new ChatResourceService({ store: domainStore, artifa
 const sceneService = new AsyncSceneApplicationService({ store: domainStore });
 let benchmarkControlPlane = null;
 const dataRootMigrationCoordinator = new DataRootMigrationCoordinator({
-  store,
+  store: dataLocation,
   environment: environmentName,
   inspectBlockers: inspectDataRootMigrationBlockers,
   quiesce: quiescePersistentRuntime,
@@ -1409,11 +1406,6 @@ async function applyOpenClackyToolPlanAtTurnBoundary(binding, plan, request) {
   });
 }
 
-const sessionBindingRepository = new SessionBindingRepository({
-  store,
-  normalizeLegacySessionId: normalizeSessionId,
-  resolveProviderId: (providerId, options = {}) => agentProviderRegistry.resolveId(providerId, options)
-});
 const {
   getTimelineReadPool, closeTimelineReadPool, getStoredSessionSnapshot,
   readSessionHistory, readSessionTimelineWindow, readStoredSessionDetail
@@ -1486,7 +1478,7 @@ providerTurnResponseWatchdog = new ProviderTurnResponseWatchdog({
 });
 turnExecutionProbe = createTurnExecutionProbe({ store: domainStore, registry: agentProviderRegistry,
   enabled: !developmentPreview,
-  bindings: sessionBindingRepository, ingestion: providerEventIngestion,
+  ingestion: providerEventIngestion,
   onRunning: (entry) => providerTurnResponseWatchdog.confirmRunning(entry),
   onUncertain: (entry) => handleProviderResponseDelayed({ ...entry, warningKind: "execution_unknown" }),
   onTerminal: handleCommittedProviderTerminalLifecycle, now });
@@ -1550,7 +1542,7 @@ const workInitializationService = createWorkInitializationComposition({
   getDefaultProviderId: () => agentProviderRegistry.defaultProviderId
 });
 platformOperationService = createPlatformOperationComposition({
-  store, databaseStore: domainStore, settings: () => storeSettings.settings(), workService, sessionApplicationService, artifactService,
+  databaseStore: domainStore, settings: () => storeSettings.settings(), workService, sessionApplicationService, artifactService,
   workDiscussionService, agentProviderRegistry, workInitializationService,
   collaborationCore, platformConfirmationService, sessionRuntimeReleaseService,
   listSessions: (input) => listGatewaySessions(input),
@@ -1561,13 +1553,13 @@ platformOperationService = createPlatformOperationComposition({
 });
 const sessionContextReferenceService = new AsyncSessionContextReferenceService({
   store: domainStore,
-  onChanged: change => detailServiceFor(store, detailMigration).invalidate(change),
-  readSessionDetail: (sessionId) => readStoredSessionDetail(requireSessionReference(sessionId))
+  onChanged: change => detailServiceFor(domainStore, detailMigration).invalidate(change),
+  readSessionDetail: async sessionId => readStoredSessionDetail(await requireAsyncSessionReference(sessionId))
 });
 const knowledgeEffectDispatcher = new KnowledgeEffectDispatcher({
   store: domainStore,
   onMemorySourcesChanged: publishMemorySourceChanges,
-  onContextReferencesChanged: sessionId => detailServiceFor(store, detailMigration).invalidate({ resourceType: "reference", sessionId }),
+  onContextReferencesChanged: sessionId => detailServiceFor(domainStore, detailMigration).invalidate({ resourceType: "reference", sessionId }),
   onError: error => console.warn("[knowledge-effects]", error.code ?? error.message)
 });
 let knowledgeEffectsTimer = null;
@@ -1651,7 +1643,7 @@ const {
   store: domainStore
 });
 benchmarkControlPlane = createBenchmarkControlPlaneComposition({
-  store, artifactService, sessionApplicationService, turnObservability,
+  store: domainStore, artifactService, sessionApplicationService, turnObservability,
   runIsolationCoordinator, projectToolsetProduction,
   projectCodeStartupReceipts, projectCodeApplicationService
 });
@@ -1659,7 +1651,7 @@ const {
   sessionWorkspaceCoordinator, sessionProviderSwitchCoordinator,
   sessionWorktrees, sessionWorkspaceOperations: composedSessionWorkspaceOperations
 } = createSessionWorkspaceComposition({
-  store, databaseStore: domainStore, agentProviderRegistry, sessionBindingRepository, collaborationCore,
+  store: domainStore, databaseStore: domainStore, agentProviderRegistry, sessionBindingRepository: {resolve: requireAsyncSessionReference}, collaborationCore,
   ensureCollaborationAgentForSession, toolHostService, sessionApplicationService,
   codexRuntime, prospectiveToolHostBinding, toolHostMaterializationCoordinator,
   gitWorkspaces, workspaceInventory, emitEvent
@@ -2146,7 +2138,7 @@ function sessionTitleErrorPayload(error, extra = {}) {
 function getProductEventPublisher() {
 
   productEventPublisher ??= createProductEventPublisher({
-    getStore: () => domainStore, afterCommit: callback => store.afterCommit(callback),
+    getStore: () => domainStore,
     eventLog, sseClients, now,
     onCommittedEvent: (type, payload, options = {}) => {
       const runtimePayload = options.sessionId ? { ...payload, sessionId: options.sessionId } : payload;
@@ -2156,7 +2148,7 @@ function getProductEventPublisher() {
       }
     },
     getClientDeviceGateway: () => clientDeviceGateway,
-    invalidateDetail: (type, payload, sessionId) => detailServiceFor(store, detailMigration).invalidateProductEvent(type, payload, sessionId),
+    invalidateDetail: (type, payload, sessionId) => detailServiceFor(domainStore, detailMigration).invalidateProductEvent(type, payload, sessionId),
     scheduleStateSyncPublish: () => scheduleStateSyncPublish(),
     requestTaskSummary: (taskId) => taskSummaryService.request(taskId),
     notifySessionEventListeners: (event) => notifySessionEventListeners(event),
@@ -2344,15 +2336,6 @@ async function getUnifiedSessionSnapshot(sessionId) {
 }
 
 
-function requireSessionReference(sessionId) {
-  const reference = sessionBindingRepository.resolve(sessionId);
-  if (reference?.metadata?.session) return reference;
-  const error = new Error("Session not found.");
-  error.code = "SESSION_NOT_FOUND";
-  throw error;
-}
-
-
 async function requireAsyncSessionReference(sessionId) {
   const data = await domainStore.getSessionReferenceData(sessionId);
   if (!data) throw Object.assign(new Error("Session not found."), { code: "SESSION_NOT_FOUND", statusCode: 404 });
@@ -2446,13 +2429,13 @@ function assertSessionRecoveryMessageBoundary(reference) {
 
 function scheduleAgentWorkDrain(sessionId, latencyTrace = null, taskId = null) {
   if (taskId) registerRuntimeQueuedWork(sessionId, taskId);
-  store.afterCommit(() => queueMicrotask(() => {
+  queueMicrotask(() => {
     logSessionMessageLatency(latencyTrace, "queue_drain_dispatched");
     drainAgentWork(sessionId).catch((error) => {
       logError("agent-work.drain", error, { sessionId, stage: "drain" });
       console.error(`[agent-work] session=${sessionId} drain failed: ${error.message}`);
     });
-  }));
+  });
 }
 
 
@@ -2620,7 +2603,9 @@ const backendHttpPorts = Object.freeze({
   get developmentPreview() { return developmentPreview; },
   get clientCapabilities() { return clientCapabilities; },
   get backendStoreReady() { return backendStoreReady; },
-  get store() { return store; },
+  get store() { return domainStore; },
+  get storeSettings() { return storeSettings; },
+  get dataLocation() { return dataLocation; },
   get dshDatabase() { return domainStore; },
   get readTaskCollaborationEdges() { return () => domainStore.readTaskCollaborationEdges(); },
   get foundationModelSettings() { return foundationModelSettings; },
@@ -2699,7 +2684,7 @@ const backendHttpPorts = Object.freeze({
   get handleSessionInteractionHttpRequest() { return handleSessionInteractionHttpRequest; },
   get userMessageCommandSource() { return userMessageCommandSource; },
   get chatResourceService() { return chatResourceService; },
-  get requireSessionReference() { return requireSessionReference; },
+  get requireSessionReference() { return requireAsyncSessionReference; },
   get interruptUnifiedSession() { return interruptUnifiedSession; },
   get respondUnifiedSessionApproval() { return respondUnifiedSessionApproval; },
   get respondUnifiedSessionUserInput() { return respondUnifiedSessionUserInput; },
@@ -2725,7 +2710,7 @@ const backendHttpPorts = Object.freeze({
   get archiveStoredSession() { return archiveStoredSession; },
   get sessionRuntimeReleaseService() { return sessionRuntimeReleaseService; },
   get upsertManagedCodexSession() { return upsertManagedCodexSession; },
-  get handleSessionRecoveryHttpRequest() { return handleSessionRecoveryHttpRequest; },
+  get handleSessionRecoveryHttpRequest() { return input => handleSessionRecoveryHttpRequest({...input, store:domainStore}); },
   get sessionRecoveryCoordinator() { return sessionRecoveryCoordinator; },
   get handleSessionGitHttpRequest() { return handleSessionGitHttpRequest; },
   get prepareGitHubPush() { return prepareGitHubPush; },
@@ -2856,7 +2841,6 @@ await migrateStoreOffMainThread({
   configPath: dataLocation.configPath,
   dataRoot: dataLocation.dataRoot
 });
-await store.initialize({ resolveDataPath: false, performMigrations: false, initializeRuntimeIndexes: false });
 await domainStore.initialize({ dbPath: dataLocation.dbPath, configPath: dataLocation.configPath, dataRoot: dataLocation.dataRoot, config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId,
   readRuntimeConfiguration: () => ({ config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId }) });
 await domainStore.initializeReliableMessageSchema();
@@ -2890,7 +2874,7 @@ for (const skill of await domainStore.listRegistrySkills()) {
 }
 
 if (!developmentPreview) await domainStore.reconcileInterruptedSkillInstallations();
-detailServiceFor(store, detailMigration);
+detailServiceFor(domainStore, detailMigration);
 await providerRuntimeSettings.initialize();
 await firstRunSetup.initialize();
 await codexEnvironmentRegistry.initialize();
@@ -2906,25 +2890,27 @@ await seedDevelopmentFixtures({
   bundledCollaborationSkillPath, now, marker: developmentFixtureMarker,
   enabled: shouldSeedDevelopmentFixtures
 });
-detailServiceFor(store, detailMigration).coordinationState = id => sessionApplicationService.coordinationTurns.state(requireSessionReference(id));
-detailServiceFor(store, detailMigration).configureBusinessPorts(createDetailBusinessReadPorts({
+detailServiceFor(domainStore, detailMigration).coordinationState = (scope, state) =>
+  sessionApplicationService.coordinationTurns.describeState({ sessionId: scope.session.id,
+    providerId: agentProviderRegistry.resolveId(scope.providerId, { useDefault: true }) }, state);
+detailServiceFor(domainStore, detailMigration).configureBusinessPorts(createDetailBusinessReadPorts({
   databaseStore: domainStore, references: sessionContextReferenceService, artifacts: artifactService,
   schedules: scheduledSessionTaskService, observability: turnObservability,
   providerRegistry: agentProviderRegistry, verificationBudgetService,
   readWorktree: id => projectWorktreeStatusReader.worktreeDetail(id)
 }));
-detailActionService = createLocalDetailBusinessActionService({ commandAPI: new ClientSessionAPI({ store: domainStore, messageStore: domainStore }), workService, store, databaseStore: domainStore,
-  documentService: detailServiceFor(store, detailMigration),
-  resolveSession: requireSessionReference, references: sessionContextReferenceService,
+detailActionService = createLocalDetailBusinessActionService({ commandAPI: new ClientSessionAPI({ store: domainStore, messageStore: domainStore }), workService, store: domainStore, databaseStore: domainStore,
+  documentService: detailServiceFor(domainStore, detailMigration),
+  resolveSession: requireAsyncSessionReference, references: sessionContextReferenceService,
   artifacts: artifactService, schedules: scheduledSessionTaskService, observability: turnObservability, verificationBudgetService });
-detailServiceFor(store, detailMigration).configureBusinessActionRegistry(detailActionService.registry);
+detailServiceFor(domainStore, detailMigration).configureBusinessActionRegistry(detailActionService.registry);
 
 await initializeBackendStoreReadiness({
-  store, databaseStore: domainStore, benchmarkControlPlane, runIsolationCoordinator, runIsolationDataRoot,
+  storeSettings, databaseStore: domainStore, runIsolationCoordinator, runIsolationDataRoot,
   developmentPreview, dataRootMigrationCoordinator, turnObservability,
   artifactService, cleanupArtifactCommitHook: cleanupRepositoryArtifactCommitHook, chatResourceService,
   collaborationCore, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, stateRevision: () => domainStore.readClientStateRevision(),
-  runtimeActivity, scheduleStateSyncPublish, scheduleTimelineChangePublish,
+  runtimeActivity,
   activateStoredBackendLogging,
   onStateSyncReady: (service) => { stateSyncService = service; },
   onResetForecastMonitorReady: (monitor) => { codexResetForecastMonitor = monitor; }
@@ -2992,8 +2978,8 @@ function startBackendRuntime() {
     workInitializationService,
     detailActionService, detailWritesAllowed: detailMigration.detailWritesAllowed,
     sessionPreparations: sessionBindingReadinessProbe.preparations,
-    store, messageStore: domainStore, environmentName, developmentPreview, worktreeIntegrationJobService, projectApplicationService,
-    emitEvent, readSessionTimelineWindow, getTimelineReadPool, requireSessionReference, requireAsyncSessionReference,
+    store: domainStore, storeSettings, messageStore: domainStore, environmentName, developmentPreview, worktreeIntegrationJobService, projectApplicationService,
+    emitEvent, readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference,
     sessionContextReferenceService, artifactService, scheduledSessionTaskService,
     turnObservability, agentProviderRegistry, switchSessionProvider, workService,
     inspectTaskWorktree, reclaimTaskWorktree, sendUnifiedSessionMessage,
@@ -3005,7 +2991,7 @@ function startBackendRuntime() {
     publishStateChangesIfNeeded, workDiscussionService, sessionApplicationService,
     workSessionStartApplicationService, chatResourceService, launchAgentSession, decorateSessionForClient,
     readSessionUsage, setTaskArchivedForEntityRoutes, restartTaskForEntityRoutes,
-    taskDeletionService, clearWorkAvatarFile, sessionBindingRepository, createTaskAndSession,
+    taskDeletionService, clearWorkAvatarFile, createTaskAndSession,
     getClientDeviceGateway: () => clientDeviceGateway,
     onReady: gateway => { clientDeviceGateway = gateway; }
   });
@@ -3086,7 +3072,7 @@ const shutdownBackend = createBackendShutdown({
     await providerEventPublisher.close();
   },
   closeDomainEffects: async () => { await closeCoordinationEffects(); await closeKnowledgeEffects(); },
-  closeTimelineReadPool: closeInteractiveReadPools, store, domainStore, dataRootMigrationCoordinator,
+  closeTimelineReadPool: closeInteractiveReadPools, domainStore, dataRootMigrationCoordinator,
   backendDataRootOwnership
 });
 

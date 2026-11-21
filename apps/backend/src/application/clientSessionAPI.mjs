@@ -644,25 +644,26 @@ export class ClientSessionAPI {
 
   async preparation(identity, sessionId, action, attemptId, authenticate) {
     if (!this.preparations || !this.inspector) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-    const scope = this.inspector.scope(sessionId, identity);
+    const readScope = value => (this.inspector.readScope ?? this.inspector.scope).call(this.inspector, sessionId, value);
+    const scope = await readScope(identity);
     const canonical = scope.logicalSessionId ?? scope.sessionId;
     const scopeKey = JSON.stringify([canonical, scope.sessionId, scope.routingVersion]);
     const key = value => JSON.stringify([value.deviceId, value.accountId, value.principalId, value.serverId]);
     const pinned = key(identity);
-    const check = () => {
+    const check = async () => {
       const fresh = authenticate();
-      const current = this.inspector.scope(sessionId, fresh);
-      if (key(fresh) !== pinned || JSON.stringify([
+      const current = await readScope(fresh);
+      if (key(authenticate()) !== pinned || key(fresh) !== pinned || JSON.stringify([
         current.logicalSessionId ?? current.sessionId, current.sessionId, current.routingVersion
       ]) !== scopeKey) {
         throw deviceError("AUTHORITY_CHANGED", 403);
       }
     };
-    check();
+    await check();
     const preparation = action === "start" ? await this.preparations.start(canonical)
       : action === "cancel" ? await this.preparations.cancel(canonical, attemptId)
       : await this.preparations.current(canonical);
-    check();
+    await check();
     return { schemaVersion: 1, preparation };
   }
 

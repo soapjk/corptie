@@ -24,7 +24,7 @@ export function createWorkInitializationComposition({
 }
 
 export function createPlatformOperationComposition({
-  store: legacyStore, databaseStore: store, settings = () => ({}), workService, sessionApplicationService, artifactService,
+  databaseStore: store, settings = () => ({}), workService, sessionApplicationService, artifactService,
   collaborationCore, platformConfirmationService, sessionRuntimeReleaseService,
   listSessions, startWorkSession, launchAgentSession, getDefaultProviderId,
   emitEvent, workDiscussionService, agentProviderRegistry, workInitializationService
@@ -33,7 +33,7 @@ export function createPlatformOperationComposition({
     store, workService, sessionApplicationService, workDiscussionService, agentProviderRegistry, getDefaultProviderId
   });
   return new PlatformOperationService({
-    store: legacyStore,
+    store,
     workService,
     sessionService: sessionApplicationService,
     artifactService,

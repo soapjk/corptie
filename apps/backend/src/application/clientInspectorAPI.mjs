@@ -1,3 +1,4 @@
+import { currentDetailScope } from "./detailRequestScope.mjs";
 import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { executeClientCommand } from "./clientEntityCommands.mjs";
 
@@ -30,6 +31,13 @@ const ACTION_FIELDS = {
 export class ClientInspectorAPI {
   constructor(options) { Object.assign(this, options); }
   scope(id, identity) {
+    if (this.store.readDetailDocumentScope) {
+      const { session, logicalSessionId, routingVersion, task, work } = currentDetailScope(this.store, id);
+      const workId = work?.id ?? task?.work_id ?? session.workId ?? null;
+      const actorId = `client-device:${identity.deviceId}`;
+      return { session, sessionId: session.id, logicalSessionId, routingVersion, task, workId,
+        actor: { type: "user", id: actorId }, context: { kind: "local_user", actorId, workId } };
+    }
     let reference;
     try { reference = this.resolveSession(id); }
     catch (error) {
@@ -138,11 +146,13 @@ export class ClientInspectorAPI {
     throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   }
   artifact(scope, id) {
+    if (this.databaseStore) return this.databaseStore.readClientInspectorArtifact(databaseScope(scope), id);
     const artifact = this.store.getArtifact(id);
     if (!artifact || artifact.workId !== scope.workId) throw deviceError("ARTIFACT_NOT_FOUND", 404);
     return artifact;
   }
   memory(scope, id) {
+    if (this.databaseStore) return this.databaseStore.readClientInspectorMemory(databaseScope(scope), id);
     const memory = this.store.getMemory(id);
     if (!memory || memory.owner_type !== (scope.task ? "task" : "work")
         || memory.owner_id !== (scope.task?.id ?? scope.workId)) throw deviceError("MEMORY_NOT_FOUND", 404);

@@ -1,3 +1,5 @@
+import { readDetailDocumentScope } from "../application/detailDocumentScope.mjs";
+import { readAutomationNotifications } from "./automationNotificationFeed.mjs";
 import { focusTasks, recentRecalls, memoryHits, memoryPage } from "./detailBusinessDatabase.mjs";
 import {detailSessionMetadata} from "../application/detailSessionMetadata.mjs";
 import { getSessionReferenceData } from "./sessionReferenceDomain.mjs";
@@ -23,12 +25,15 @@ function ownedMemory(store, scope, id) {
   return row;
 }
 
-export function createClientInspectorDatabase(store) {
+export function createClientInspectorDatabase(store, coordinationState) {
   function detailScope(input) {
     const { session, task, workId } = currentScope(store, input);
     return { session, task, work: workId ? { id: workId } : null };
   }
   return {
+    readDetailDocumentScope: id => readDetailDocumentScope(store, id, coordinationState),
+    readClientInspectorMemory: (input, id) => ownedMemory(store, currentScope(store, input), id),
+    pollAutomationNotifications: (environment, cursor) => readAutomationNotifications(store, environment, cursor),
     readDetailFocusTasks: input => focusTasks(store, detailScope(input)),
     readDetailRecentRecalls: input => recentRecalls(store, detailScope(input)),
     readDetailMemoryHits: (input, cursor, limit) => memoryHits(store, detailScope(input), cursor, limit),
@@ -52,7 +57,7 @@ export function createClientInspectorDatabase(store) {
     },
     readClientInspectorScope(id, actorId) {
       const reference = getSessionReferenceData(store, id);
-      if (!reference || reference.session.archived) throw deviceError("SESSION_NOT_FOUND", 404);
+      if (!reference || reference.session.archived || reference.logical?.archived) throw deviceError("SESSION_NOT_FOUND", 404);
       const { session, logical, sessionId } = reference;
       const task = session.taskId ? store.getTask(session.taskId) : null;
       const workId = task?.work_id ?? session.workId ?? null;

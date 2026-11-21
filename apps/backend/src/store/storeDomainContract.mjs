@@ -23,6 +23,10 @@ import { storeRepositoryDelegateMap } from "./storeRepositoryDelegates.mjs";
 // and accept/return data only. Authorization is owned by the calling Session;
 // commands must also revalidate mutable database preconditions in that transaction.
 const reads = [
+  "listSessionRecoveryAttempts",
+  "readPlatformAdminSession", "authorizePlatformTaskCreation", "resolvePlatformSession", "readPlatformStoredSession", "readPlatformStoredUsage",
+  "listPlatformSessionDescriptors", "getPlatformSessionDescriptor", "readPlatformOperationReceipt",
+  "readBenchmarkSearchReceipt", "benchmarkGetExperiment", "benchmarkListExperiments", "benchmarkGetReport", "benchmarkGetDecision", "benchmarkScope", "benchmarkRunGetExperiment", "benchmarkRunGetGateDecision", "benchmarkRunGetReport", "benchmarkRunListRunReports",
   "readMcpInstallationForUpdate",
   "getSessionRecoveryAttempt", "getSessionRecoveryAttemptByIdempotency", "listSessionRecoveryEventSample",
   "readWorkspaceTransitionProviderSession", "readFailedStartupAllocation", "readTaskStartupWorktree", "readTaskWorktreeOccupancy",
@@ -41,7 +45,7 @@ const reads = [
   "getSessionEvent", "taskSummaryPendingPage", "taskSummaryBasis", "taskSummaryGet", "summaryRunningJobs", "summaryMissingJobs", "summaryOutdatedPage", "summaryBlockedJobs", "summaryContextMessages",
   "lastSessionEventSequence", "readDshTimelineRevisions", "readDataRootMigrationBlockers",
   "readDetailFocusTasks", "readDetailRecentRecalls", "readDetailMemoryHits", "readDetailMemoryPage",
-  "readDetailInvalidations", "readClientInspectorScope", "readClientInspectorArtifact", "readClientInspectorMemoryAudit",
+  "readDetailDocumentScope", "readClientInspectorMemory", "readDetailInvalidations", "readClientInspectorScope", "readClientInspectorArtifact", "readClientInspectorMemoryAudit",
   "readClientInspectorOverview", "readClientInspectorRecalls", "readClientInspectorMemoryPage",
   "readStartupBootstrapCandidates", "readWorkspaceTransitionCheckpoint", "listEmptyActiveProviderBindings", "listLegacyHistoryRepairCandidates",
   "listUnusableReplacedTaskSessionIds", "listResumableSessionRecoveryAttempts", "listPendingWorkspaceTransitions",
@@ -63,6 +67,8 @@ const reads = [
   "getRuntimeState", "getSessionContextReference", "listSessionContextReferences"
 ];
 const writes = [
+  "writePlatformOperationReceipt", "createRoleWithRegistrySkills",
+  "benchmarkCreateExperiment", "benchmarkRunCreateAttempt", "benchmarkRunLinkReceipts", "benchmarkRunSaveGateDecision", "benchmarkRunSaveReport", "benchmarkRunTransitionExperiment", "benchmarkRunUpdateAttemptControl",
   "cancelSessionRecoveryAttempt", "claimSessionRecoveryBoundary", "commitSessionRecoveryBinding", "freezeSessionRecoveryAttempt", "recordSessionRecoveryReplacement", "replaceSessionRecoveryReplacement", "requestSessionRecoveryCancellation", "retryUnstartedSessionRecoveryAttempt", "saveSessionRecoveryManifest",
   "retireLogicalSessionWorkspace",
   "createFeishuBot", "updateFeishuBot", "deleteFeishuBot", "replaceFeishuPairingCode", "consumeFeishuPairingCode", "revokeFeishuBinding", "updateFeishuBindingChat", "claimFeishuInboundEvent", "assignFeishuSession", "releaseFeishuAssignment", "advanceFeishuDeliveryCursor", "feishuDeliveredItemIds", "markFeishuItemDelivered",
@@ -80,7 +86,7 @@ const writes = [
   "sshWorkspaceRegisterConnection", "sshWorkspaceRegisterWorkspace", "sshWorkspaceRecordObservation", "sshWorkspaceRecordConnectionState",
   "adoptCompatibleSessionToolCatalogDefinition", "applySessionToolCatalogReceipt", "beginSessionToolCatalogRefresh", "cancelSessionToolCatalogMaterialization", "failSessionToolCatalogRefresh", "invalidateSessionToolCatalogAppliedProof", "markSessionToolCatalogRecoveryRequired", "recordSessionToolCatalogPendingReceipt", "writeSessionToolCatalogDesired",
   "taskSummaryRequest", "taskSummaryCancel", "taskSummaryBlock", "taskSummaryComplete", "taskSummaryFail", "taskSummaryClaim",
-  "putProjectCodeReceipt", "changeClientInspectorMemory", "upsertProviderModelUsage", "ensureAssistantAgent", "ensureFirstRunAssistantGreeting",
+  "putProjectCodeReceipt", "changeClientInspectorMemory", "pollAutomationNotifications", "upsertProviderModelUsage", "ensureAssistantAgent", "ensureFirstRunAssistantGreeting",
   "createSession", "upsertSession", "closeSession", "archiveSession", "pinSession",
   "reorderSessions", "renameSession", "setActiveChoicePrompt", "clearActiveChoicePrompt",
   "createTask", "setTaskArchived", "createWork", "updateWork", "createWorkspace",

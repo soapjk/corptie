@@ -28,7 +28,7 @@ async function fixture() {
   const confirmationService = new PlatformConfirmationService({ store });
   const started = [];
   const service = new PlatformOperationService({
-    store, workService, artifactService, collaborationCore: core, confirmationService,
+    store: workWorkspaceTestStore(store), workService, artifactService, collaborationCore: core, confirmationService,
     sessionService: { listSessions: () => [], sendMessage: () => ({}) },
     listSessions: () => store.listSessions(),
     createSession: async (input) => { started.push(input); return { id: "provider:started", ...input }; },

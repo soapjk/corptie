@@ -21,24 +21,24 @@ export class BenchmarkOrchestrator {
   }
 
   async #run(scope, experimentId) {
-    let experiment = this.controlStore.getExperiment(scope, experimentId);
+    let experiment = await this.controlStore.getExperiment(scope, experimentId);
     if (["completed", "held", "stopped", "invalidated", "cancelled"].includes(experiment.status)) return { experiment };
     try {
       const killSwitchReceipt = await requiredPort(this.ports.rolloutActuatorReadPort, "readKillSwitch", { scope, experimentId });
       if (killSwitchReceipt.active === true) {
-        return this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "held", { killSwitchReceipt, error: { code: "BENCHMARK_KILL_SWITCH_ACTIVE" } });
+        return await this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "held", { killSwitchReceipt, error: { code: "BENCHMARK_KILL_SWITCH_ACTIVE" } });
       }
       const dependencies = await this.dependencyVerifier(this.ports.artifactEvidencePort, { scope });
-      if (experiment.status === "planned") experiment = this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "prerequisites_verified", { dependencyEvidence: dependencies.evidence });
+      if (experiment.status === "planned") experiment = await this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "prerequisites_verified", { dependencyEvidence: dependencies.evidence });
       if (experiment.payload.definition.providerCapabilityClass === "D") {
-        return this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "held", {
+        return await this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "held", {
           capabilityEvidence: { code: "CAPABILITY_UNSUPPORTED", supported: false, fallback: false }
         });
       }
-      if (experiment.status === "prerequisites_verified") experiment = this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "dispatched");
-      if (experiment.status === "dispatched") experiment = this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "awaiting_evidence");
+      if (experiment.status === "prerequisites_verified") experiment = await this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "dispatched");
+      if (experiment.status === "dispatched") experiment = await this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "awaiting_evidence");
       const definition = experiment.payload.definition;
-      let runReports = this.controlStore.listRunReports(scope, experimentId);
+      let runReports = await this.controlStore.listRunReports(scope, experimentId);
       if (experiment.status === "awaiting_evidence") {
         runReports = [];
         for (const plan of definition.samplePlans) {
@@ -46,38 +46,39 @@ export class BenchmarkOrchestrator {
             runReports.push(await this.#runAttempt(scope, experimentId, plan, variant));
           }
         }
-        experiment = this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "correlated");
+        experiment = await this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "correlated");
       }
       let suiteReport;
       let decision;
       if (experiment.status === "correlated") {
         suiteReport = buildSuiteReport(experimentId, definition, runReports, this.now());
-        this.controlStore.saveReport(scope, "suite", experimentId, suiteReport);
+        await this.controlStore.saveReport(scope, "suite", experimentId, suiteReport);
         decision = this.releaseGate.evaluate({ report: suiteReport, policy: definition.gatePolicy, killSwitchReceipt, stage: definition.stage, cohortRef: definition.cohortRef, now: this.now() });
-        this.controlStore.saveGateDecision(scope, experimentId, decision);
-        experiment = this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "evaluated", { suiteReportId: suiteReport.reportId, gateDecisionId: decision.decisionId });
+        await this.controlStore.saveGateDecision(scope, experimentId, decision);
+        experiment = await this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, "evaluated", { suiteReportId: suiteReport.reportId, gateDecisionId: decision.decisionId });
       } else {
-        suiteReport = this.controlStore.getReport(scope, experiment.payload.suiteReportId).payload;
-        decision = this.controlStore.getGateDecision(scope, experiment.payload.gateDecisionId).payload;
+        suiteReport = (await this.controlStore.getReport(scope, experiment.payload.suiteReportId)).payload;
+        decision = (await this.controlStore.getGateDecision(scope, experiment.payload.gateDecisionId)).payload;
       }
       const terminal = decision.action === "promote" ? "completed" : decision.action === "hold" ? "held" : "stopped";
-      experiment = this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, terminal, { gateAction: decision.action });
+      experiment = await this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, terminal, { gateAction: decision.action });
       return { experiment, suiteReport, decision };
     } catch (error) {
-      const current = this.controlStore.getExperiment(scope, experimentId);
+      if (error?.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      const current = await this.controlStore.getExperiment(scope, experimentId);
       if (["planned", "prerequisites_verified", "dispatched", "awaiting_evidence", "correlated"].includes(current.status)) {
         const failureDecision = this.releaseGate.evaluateFailure({ experimentId, providerCapabilityClass: current.payload.definition.providerCapabilityClass, stage: current.payload.definition.stage, error, evidenceRefs: error.evidenceRefs, now: this.now() });
-        this.controlStore.saveGateDecision(scope, experimentId, failureDecision);
+        await this.controlStore.saveGateDecision(scope, experimentId, failureDecision);
         const terminal = error.code === "BENCHMARK_DEPENDENCY_CONTRACT_MISMATCH" ? "invalidated" : failureDecision.action === "hold" ? "held" : "stopped";
-        this.controlStore.transitionExperiment(scope, experimentId, current.resourceVersion, terminal, { error: safeBenchmarkError(error), gateDecisionId: failureDecision.decisionId, gateAction: failureDecision.action });
+        await this.controlStore.transitionExperiment(scope, experimentId, current.resourceVersion, terminal, { error: safeBenchmarkError(error), gateDecisionId: failureDecision.decisionId, gateAction: failureDecision.action });
       }
       throw error;
     }
   }
 
   async #runAttempt(scope, experimentId, plan, variant) {
-    let attempt = this.controlStore.createAttempt(scope, experimentId, plan.recordId, variant);
-    if (attempt.status === "correlated" && attempt.payload.reportId) return this.controlStore.getReport(scope, attempt.payload.reportId).payload;
+    let attempt = await this.controlStore.createAttempt(scope, experimentId, plan.recordId, variant);
+    if (attempt.status === "correlated" && attempt.payload.reportId) return (await this.controlStore.getReport(scope, attempt.payload.reportId)).payload;
     const request = { scope, experimentId, attemptId: attempt.recordId, sampleId: plan.sampleId, sizeClass: plan.sizeClass, performanceBudgetId: plan.performanceBudgetId, pairIndex: plan.pairIndex, mode: plan.mode, variant };
     const receipts = [];
     receipts.push(await requiredPort(this.ports.toolHostReceiptPort, "queryAppliedReceipt", request));
@@ -92,9 +93,9 @@ export class BenchmarkOrchestrator {
     receipts.push(runReceipt);
     let executionReceipt;
     if (!recovering) {
-      attempt = this.controlStore.updateAttemptControl(attempt.recordId, "execution_dispatching", runReceipt.payload.runId);
+      attempt = await this.controlStore.updateAttemptControl(attempt.recordId, "execution_dispatching", runReceipt.payload.runId);
       executionReceipt = await requiredPort(this.ports.sessionExecutionPort, "execute", { ...request, runReceipt });
-      attempt = this.controlStore.updateAttemptControl(attempt.recordId, "dispatched", runReceipt.payload.runId,
+      attempt = await this.controlStore.updateAttemptControl(attempt.recordId, "dispatched", runReceipt.payload.runId,
         { sessionExecutionRef: executionReceipt });
     } else {
       executionReceipt = await requiredPort(this.ports.sessionExecutionPort, "query", {
@@ -105,7 +106,7 @@ export class BenchmarkOrchestrator {
       ? await requiredPort(this.ports.runIsolationScenarioPort, "queryCleanupReceipt", { ...request, runReceipt })
       : await requiredPort(this.ports.runIsolationScenarioPort, "cleanup", { ...request, runReceipt });
     receipts.push(cleanupReceipt);
-    this.controlStore.updateAttemptControl(attempt.recordId, "awaiting_evidence", runReceipt.payload.runId);
+    await this.controlStore.updateAttemptControl(attempt.recordId, "awaiting_evidence", runReceipt.payload.runId);
     if (plan.search === true) receipts.push(await requiredPort(this.ports.layeredSearchScenarioPort, recovering ? "queryReceipt" : "execute", { ...request, runReceipt, cleanupReceipt }));
     const observation = await requiredPort(this.ports.observabilityQueryPort, "queryObservation", {
       ...request, runReceipt, executionReceipt
@@ -115,22 +116,22 @@ export class BenchmarkOrchestrator {
       ...request, runReceipt, executionReceipt, observation
     }));
     const correlation = this.correlator.correlate({ attemptId: attempt.recordId, receipts, expectedScope: scope, now: this.now() });
-    this.controlStore.linkReceipts(scope, attempt.recordId, correlation, receipts);
+    await this.controlStore.linkReceipts(scope, attempt.recordId, correlation, receipts);
     const report = buildRunReport(experimentId, request, correlation, receipts, this.now());
-    this.controlStore.saveReport(scope, "run", experimentId, report);
-    this.controlStore.updateAttemptControl(attempt.recordId, "correlated", runReceipt.payload.runId, { reportId: report.reportId, identityChainHash: correlation.identityChainHash });
+    await this.controlStore.saveReport(scope, "run", experimentId, report);
+    await this.controlStore.updateAttemptControl(attempt.recordId, "correlated", runReceipt.payload.runId, { reportId: report.reportId, identityChainHash: correlation.identityChainHash });
     return report;
   }
 
   async cancel(scope, experimentId, expectedResourceVersion) {
-    const experiment = this.controlStore.getExperiment(scope, experimentId);
+    const experiment = await this.controlStore.getExperiment(scope, experimentId);
     if (["completed", "held", "stopped", "invalidated", "cancelled"].includes(experiment.status)) return experiment;
     await Promise.allSettled([
       this.ports.sessionExecutionPort?.cancel?.({ scope, experimentId }),
       this.ports.runIsolationScenarioPort?.cancel?.({ scope, experimentId }),
       this.ports.layeredSearchScenarioPort?.cancel?.({ scope, experimentId })
     ]);
-    return this.controlStore.transitionExperiment(scope, experimentId, expectedResourceVersion, "cancelled", { cancelRequestedAt: new Date(this.now()).toISOString() });
+    return await this.controlStore.transitionExperiment(scope, experimentId, expectedResourceVersion, "cancelled", { cancelRequestedAt: new Date(this.now()).toISOString() });
   }
 }
 

@@ -1,4 +1,5 @@
-import { coordinationProgressFor } from './coordinationProgressService.mjs';
+import { readDetailDocumentScope } from "./detailDocumentScope.mjs";
+import { currentDetailScope, refreshDetailScope, withDetailScope } from "./detailRequestScope.mjs";
 import { randomUUID, createHash } from "node:crypto";
 import { ClientInspectorStream } from "./clientInspectorStream.mjs";
 import { validateDetailContract } from "./detailDocumentContract.mjs";
@@ -179,6 +180,7 @@ export class DetailDocumentService {
     for (const name of names) {
       moduleCards[name] = await this.#prepareNativeModule(scope, name, results, entry, identity, revalidate);
     }
+    await refreshDetailScope();
     revalidate(); entry.revalidate = revalidate;
     const state = projectNativeBusinessDocument(scope, results, entry.generation, { editors: this.#richNativeEditorsEnabled, moduleCards });
     entry.revisions.clear();
@@ -606,7 +608,10 @@ export class DetailDocumentService {
             } catch { guard(journal); return null; }
           };
           for (const row of results.memories?.data?.items ?? []) {
-            const target = { resourceType: "memory", id: row.resource.id }, resource = this.store.getMemory?.(target.id);
+            const target = { resourceType: "memory", id: row.resource.id }, resource = this.store.readClientInspectorMemory
+              ? await this.store.readClientInspectorMemory({ sessionId: scope.session.id, taskId: scope.task?.id ?? null,
+                workId: scope.work?.id ?? null, actorId: identity.principalId ?? identity.deviceId }, target.id)
+              : this.store.getMemory?.(target.id);
             if (!resource || resource.revoked_at || typeof resource.content !== "string" || resource.content.length > 16000) continue;
             const save = await prepare("memory.update", target, { content: resource.content }, "save", "保存记忆");
             const remove = await prepare("memory.delete", target, { confirmed: true }, "remove", "撤销记忆");
@@ -633,6 +638,8 @@ export class DetailDocumentService {
           { profile, generation: journal.detailGeneration, previous, navigation: this.#richNavigationEnabled,
             editors: this.#richWritesEnabled && Boolean(this.#businessActionRegistry), nativeEditors: this.#richNativeEditorsEnabled,
             pages, operations, webCardIDs: this.#webCardIDs });
+        await refreshDetailScope();
+        guard(journal);
         const provisional = project();
         for (const [cardId, config] of Object.entries(pages)) {
           const name = cardId.slice(9), context = { authority: { serverId: identityScope.serverId, accountId: identityScope.accountId,
@@ -803,23 +810,10 @@ export class DetailDocumentService {
     }, profile);
   }
   scope(id) {
-    const logical = this.store.getLogicalSession(id) ?? this.store.getLogicalSessionByLegacySessionId?.(id);
-    const session = this.store.getSession(logical?.legacySessionId ?? id);
-    if (!session || session.archived || logical?.archived) throw failure("SESSION_NOT_FOUND", 404);
-    this.businessInvalidation.observe(session);
-    const logicalSessionId = logical?.logicalSessionId ?? this.store.getLogicalSessionByLegacySessionId?.(session.id)?.logicalSessionId ?? session.id;
-    const rawTask = session.taskId ? this.store.getTask(session.taskId) : null;
-    const task = rawTask ? { ...rawTask,
-      coordinationProgress: this.store.db && this.store.selectOne ? coordinationProgressFor(this.store).latest(rawTask.id) : null,
-      coordinationExecution: this.coordinationState?.(session.id) ?? null,
-      coordinationDispatches: this.store.listTaskCoordinationDispatches?.(rawTask.id) ?? [] } : null;
-    const workId = task?.work_id ?? session.workId;
-    const taskHierarchy = task ? this.store.hierarchySummaries?.([task.id]).get(task.id) ?? null : null;
-    const parent = task?.parent_task_id ? this.store.getTask(task.parent_task_id) : null;
-    const parentSession = parent && parent.work_id === workId && parent.current_session_id ? this.store.getSession(parent.current_session_id) : null;
-    const parentSessionId = parentSession && !parentSession.archived
-      ? this.store.getLogicalSessionByLegacySessionId?.(parentSession.id)?.logicalSessionId ?? parentSession.id : null;
-    return { session, logicalSessionId, task, taskHierarchy, parentSessionId, work: workId ? this.store.getWork(workId) : null };
+    const scope = typeof this.store.readDetailDocumentScope === "function" ? currentDetailScope(this.store, id)
+      : readDetailDocumentScope(this.store, id, this.coordinationState);
+    this.businessInvalidation.observe(scope.session);
+    return scope;
   }
   snapshot(id, options = {}) {
     const { invalidatedOnly = false, identity } = options, profile = snapshotProfile(options);
@@ -893,7 +887,7 @@ export async function sendNativeBusinessSnapshot(service, request, response, id,
 }
 
 /** The desktop facade uses the existing loopback trust boundary, never a fabricated device. */
-export function handleDesktopDetail({ request, response, url, store, sendJson }) {
+export function handleDesktopDetail({ request, response, url, store, sendJson, scopeLoaded = false }) {
   const match = /^\/sessions\/([^/]+)\/detail(?:\/(events|capabilities))?$/.exec(url.pathname);
   if (!match) return false;
   const authenticate = () => {
@@ -901,6 +895,19 @@ export function handleDesktopDetail({ request, response, url, store, sendJson })
         !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress)) throw failure("LOCAL_USER_REQUIRED", 403);
     return { principalId: "local-user" };
   };
+
+  if (!scopeLoaded && store.readDetailDocumentScope) {
+    void Promise.resolve().then(() => {
+      authenticate();
+      const id = decodeURIComponent(match[1]);
+      return withDetailScope(store, id, detailServiceFor(store).coordinationState, () =>
+        handleDesktopDetail({ request, response, url, store, sendJson, scopeLoaded: true }));
+    }).catch(error => {
+      if (!response.headersSent && !response.destroyed) sendJson(response, error.status ?? error.statusCode ?? 400,
+        { code: error.code ?? "INVALID_DETAIL_REQUEST" });
+    });
+    return true;
+  }
   try {
     const identity = authenticate();
     if (request.method !== "GET" || url.search) throw failure("DETAIL_REQUEST_NOT_ALLOWED", 405);
@@ -929,7 +936,7 @@ export function handleDesktopDetail({ request, response, url, store, sendJson })
 }
 
 /** Read-only synchronization with a bounded body; not a write/action endpoint. */
-export function handleDesktopDetailSync({ request, response, url, store, sendJson }) {
+export function handleDesktopDetailSync({ request, response, url, store, sendJson, scopeLoaded = false }) {
   const match = /^\/sessions\/([^/]+)\/detail\/sync$/.exec(url.pathname);
   if (!match) return false;
   const authenticate = () => {
@@ -937,6 +944,19 @@ export function handleDesktopDetailSync({ request, response, url, store, sendJso
         !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress)) throw failure("LOCAL_USER_REQUIRED", 403);
     return { principalId: "local-user" };
   };
+
+  if (!scopeLoaded && store.readDetailDocumentScope) {
+    void Promise.resolve().then(() => {
+      authenticate();
+      const id = decodeURIComponent(match[1]);
+      return withDetailScope(store, id, detailServiceFor(store).coordinationState, () =>
+        handleDesktopDetailSync({ request, response, url, store, sendJson, scopeLoaded: true }));
+    }).catch(error => {
+      if (!response.headersSent && !response.destroyed) sendJson(response, error.status ?? error.statusCode ?? 400,
+        { code: error.code ?? "INVALID_DETAIL_REQUEST" });
+    });
+    return true;
+  }
   void (async () => {
     try {
       authenticate();
@@ -946,6 +966,7 @@ export function handleDesktopDetailSync({ request, response, url, store, sendJso
       const identity = authenticate(), scoped = service.scope(id);
       const authenticatedScope = detailV2PinnedAuthenticate(authenticate, () => service.scope(id).logicalSessionId, identity, scoped.logicalSessionId);
       const input = await readDetailV2Request(request);
+      await refreshDetailScope();
       service.attachV2(response, authenticatedScope, id, request, input);
     } catch (error) {
       if (!response.headersSent) sendJson(response, error.status ?? 400, { code: error.code ?? "INVALID_DETAIL_REQUEST" });

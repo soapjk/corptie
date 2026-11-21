@@ -28,6 +28,7 @@ export class StoreDataLocation {
       || process.env.CORPTIE_DATA_ROOT
       || process.env.CORPTIE_DATA_ROOT_SELECTION_PATH
     );
+    this.migrationInProgress = false;
     this.rootSelectionPath = options.rootSelectionPath
       || process.env.CORPTIE_DATA_ROOT_SELECTION_PATH
       || rootSelectionPath;

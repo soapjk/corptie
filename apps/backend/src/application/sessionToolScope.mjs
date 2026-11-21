@@ -1,3 +1,4 @@
+import { catalogPermission } from "./platformCatalogPermission.mjs";
 // Transport evidence is supplied by the adapter, never by tool arguments.
 // Resolve it afresh for each invocation; attachment metadata is not authority.
 export function createSessionToolContextResolver({ store, collaborationCore, resolveToolHostBinding }) {
@@ -79,9 +80,13 @@ function normalizedText(value) {
 export function createAsyncSessionToolContextResolver(store) {
   return async input => {
     const credentials = { actorId: input.actorId ?? null, evidence: { ...input.evidence } };
-    const initial = await store.readSessionToolInvocation(credentials);
+    const read = async () => {
+      const result = await store.readSessionToolInvocation(credentials);
+      return {...result, metadata: Object.freeze({...result.metadata, ...catalogPermission(result.binding)})};
+    };
+    const initial = await read();
     async function revalidate() {
-      const current = await store.readSessionToolInvocation(credentials);
+      const current = await read();
       if (current.metadata.logicalSessionId !== initial.metadata.logicalSessionId
           || current.metadata.providerBindingId !== initial.metadata.providerBindingId) scopeRequired();
       return Object.freeze({ ...current, revalidate });

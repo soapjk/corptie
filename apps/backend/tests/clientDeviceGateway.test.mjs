@@ -232,6 +232,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     },
     inspector: {
       scope: (id, identity) => ({ sessionId: id, deviceId: identity.deviceId }),
+      readScope: async (id, identity) => ({ sessionId: id, deviceId: identity.deviceId }),
       snapshot: async (_identity, id) => ({ schemaVersion: 1, sessionId: id, sections: {}, errors: {} })
     },
     commandCatalog(identity, sessionId) {

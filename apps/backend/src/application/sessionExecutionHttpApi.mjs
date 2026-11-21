@@ -5,11 +5,11 @@ export function handleSessionRecoveryHttpRequest({
   const sessionRecoveryMatch = url.pathname.match(/^\/sessions\/([^/]+)\/recovery$/);
   const sessionRecoveryCancelMatch = url.pathname.match(/^\/session-recovery\/([^/]+)\/cancel$/);
   if (request.method === "GET" && sessionRecoveryMatch) {
-    try {
-      const reference = requireSessionReference(decodeURIComponent(sessionRecoveryMatch[1]));
+    void (async () => {
+      const reference = await requireSessionReference(decodeURIComponent(sessionRecoveryMatch[1]));
       if (!reference.logicalSessionId) throw Object.assign(new Error("Logical Session recovery is unavailable."), { code: "LOGICAL_SESSION_REQUIRED" });
       sendJson(response, 200, {
-        attempts: store.listSessionRecoveryAttempts(reference.logicalSessionId),
+        attempts: await store.listSessionRecoveryAttempts(reference.logicalSessionId),
         limitations: [
           "Provider hidden reasoning and KV cache are not recoverable.",
           "Provider-private compression and undisclosed state are not recoverable.",
@@ -17,16 +17,14 @@ export function handleSessionRecoveryHttpRequest({
           "Provider-only attachments without a Corptie-local copy are not recoverable."
         ]
       });
-    } catch (error) {
-      sendJson(response, errorStatus(error, 409), { error: error.message, code: error.code ?? "SESSION_RECOVERY_READ_FAILED" });
-    }
+    })().catch(error => sendJson(response, errorStatus(error, 409), { error: error.message, code: error.code ?? "SESSION_RECOVERY_READ_FAILED" }));
     return true;
   }
   if (request.method === "POST" && sessionRecoveryMatch) {
     readJson(request).then(async (input) => {
       const unknown = Object.keys(input).filter((field) => !["idempotencyKey", "reason"].includes(field));
       if (unknown.length > 0) throw Object.assign(new Error("Recovery request contains unknown fields."), { code: "RECOVERY_UNKNOWN_FIELD" });
-      const reference = requireSessionReference(decodeURIComponent(sessionRecoveryMatch[1]));
+      const reference = await requireSessionReference(decodeURIComponent(sessionRecoveryMatch[1]));
       if (!reference.logicalSessionId) throw Object.assign(new Error("Logical Session recovery is unavailable."), { code: "LOGICAL_SESSION_REQUIRED" });
       return sessionRecoveryCoordinator.recover({
         logicalSessionId: reference.logicalSessionId,

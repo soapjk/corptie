@@ -65,11 +65,14 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
   }
   supported(providerId){try{return this.registry.supports(providerId,AGENT_PROVIDER_CAPABILITIES.BACKGROUND_PROMPT)&&this.registry.get(providerId).descriptor.metadata?.backgroundExecutionPolicies?.includes('no-tools')===true;}catch{return false;}}
   async state(reference){
-    const state=await this.store.query('coordinationTurnState',[reference]);
-    if(!this.supported(reference.providerId))return {...state,status:'unsupported',reason:'当前 Provider 不支持受限协调执行；不会退回普通开发模式。'};
-    if(!state.enabled)return {...state,status:this.active.has(reference.sessionId)?'pending':'off',reason:this.active.has(reference.sessionId)?'当前协调规划结束后恢复普通模式。':''};
-    if(state.unsettled.some(turn=>!turn.turn_id.startsWith('coordination:')))return {...state,status:'pending',reason:'旧执行仍在进行；新输入由请求影子独立处理。'};
-    return {...state,status:'enforced',reason:'请求影子并行处理输入；汇总影子负责验收和交付。'};
+    return this.describeState(reference, await this.store.query('coordinationTurnState',[reference]));
+  }
+  describeState(reference, state){
+    const projection = { requests: state.requests, ...(state.shadow ? { shadow: state.shadow } : {}) };
+    if(!this.supported(reference.providerId))return {...projection,status:'unsupported',reason:'当前 Provider 不支持受限协调执行；不会退回普通开发模式。'};
+    if(!state.enabled)return {...projection,status:this.active.has(reference.sessionId)?'pending':'off',reason:this.active.has(reference.sessionId)?'当前协调规划结束后恢复普通模式。':''};
+    if(state.unsettled.some(turn=>!turn.turn_id.startsWith('coordination:')))return {...projection,status:'pending',reason:'旧执行仍在进行；新输入由请求影子独立处理。'};
+    return {...projection,status:'enforced',reason:'请求影子并行处理输入；汇总影子负责验收和交付。'};
   }
   async assertCanEnable(task){
     if(!task.current_session_id)throw failure('COORDINATION_SESSION_REQUIRED','请先启动此任务的会话。');

@@ -6,11 +6,11 @@ import { StateSyncService } from "./stateSyncService.mjs";
 import { CodexResetForecastMonitor } from "../runtime/codexResetForecastMonitor.mjs";
 
 export async function initializeBackendStoreReadiness({
-  store, databaseStore, runIsolationCoordinator, runIsolationDataRoot,
+  storeSettings, databaseStore, runIsolationCoordinator, runIsolationDataRoot,
   developmentPreview, dataRootMigrationCoordinator, turnObservability,
   artifactService, cleanupArtifactCommitHook, chatResourceService,
   collaborationCore, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, stateRevision,
-  runtimeActivity, scheduleStateSyncPublish, scheduleTimelineChangePublish,
+  runtimeActivity,
   activateStoredBackendLogging, onStateSyncReady,
   onResetForecastMonitorReady
 }) {
@@ -52,9 +52,7 @@ export async function initializeBackendStoreReadiness({
   });
   onStateSyncReady(stateSyncService);
   runtimeActivity.startTimelinePublisher();
-  store.setStateDirtyListener(scheduleStateSyncPublish);
-  store.setTimelineDirtyListener(scheduleTimelineChangePublish);
-  const codexResetProxy = store.settings().agentProxy?.codex;
+  const codexResetProxy = storeSettings.settings().agentProxy?.codex;
   const codexResetForecastMonitor = await CodexResetForecastMonitor.load({
     store: databaseStore,
     proxyUrl: codexResetProxy?.enabled
@@ -67,5 +65,5 @@ export async function initializeBackendStoreReadiness({
     console.log(`[collaboration] detached deleted Session bindings from ${detachedOrphanedAgents.length} Agent(s)`);
   }
   activateStoredBackendLogging();
-  console.log(`[store] SQLite ready at ${store.dbPath}`);
+  console.log(`[store] SQLite ready at ${databaseStore.dbPath}`);
 }

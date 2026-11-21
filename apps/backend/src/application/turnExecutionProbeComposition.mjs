@@ -2,7 +2,7 @@ import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { TurnExecutionProbeScheduler } from "./turnExecutionProbeScheduler.mjs";
 import { providerExecutionIdentity } from "../store/providerEventDomainContract.mjs";
 
-export function createTurnExecutionProbe({ store, registry, bindings, ingestion, onTerminal, onRunning = () => {}, onUncertain = () => {}, now, enabled = true }) {
+export function createTurnExecutionProbe({ store, registry, ingestion, onTerminal, onRunning = () => {}, onUncertain = () => {}, now, enabled = true }) {
   const isCurrent = async entry => (await store.readProviderTurnContext(providerExecutionIdentity(entry))).isCurrent;
   return new TurnExecutionProbeScheduler({
     supports: providerId => enabled && registry.get(providerId).descriptor.capabilities.includes(AGENT_PROVIDER_CAPABILITIES.TURN_EXECUTION_PROBE),

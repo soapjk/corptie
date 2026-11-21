@@ -1,3 +1,4 @@
+import { refreshDetailScope } from "./detailRequestScope.mjs";
 import { gzip } from "node:zlib";
 import { promisify } from "node:util";
 import { clientSafeJSONStringify } from "../utils/unicodeText.mjs";
@@ -55,6 +56,7 @@ export async function sendDetailV2Snapshot(request, response, value, authenticat
     // Outside the compressor catch: guard failure must never become fallback.
     guard();
   }
+  await refreshDetailScope();
   await authenticate();
   // No await between this final scope/retirement check and response writes.
   guard();

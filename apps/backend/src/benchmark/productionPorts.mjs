@@ -179,7 +179,7 @@ export function createBenchmarkProductionPorts(options = {}) {
         return envelope("SearchReceipt", result.searchReceipt, request);
       },
       async queryReceipt(request) {
-        const receipt = findSearchReceipt(store, request.scope.logicalSessionId, searchScenarioId(request));
+        const receipt = await store.readBenchmarkSearchReceipt(request.scope.logicalSessionId, searchScenarioId(request));
         if (!receipt) fail("BENCHMARK_PORT_UNAVAILABLE", "Authoritative Search receipt is unavailable.", 503);
         return envelope("SearchReceipt", receipt, request);
       },
@@ -226,12 +226,6 @@ function requestIdentity(request) { return Object.fromEntries(["experimentId", "
 function authenticatedSession(authority) { return { logicalSessionId: authority.startup.logicalSessionId,
   taskId: authority.startup.taskId, repositoryId: authority.startup.repositoryId, worktreeId: authority.startup.worktreeId }; }
 function searchScenarioId(request) { return `benchmark_search:${contentHash(request.attemptId).slice(0, 32)}`; }
-function findSearchReceipt(store, logicalSessionId, scenarioId) {
-  const row = store.selectOne?.(`SELECT receipt_json FROM project_code_receipts
-    WHERE logical_session_id=? AND receipt_type='SearchReceipt' AND json_extract(receipt_json,'$.searchScenarioId')=?
-    ORDER BY created_at DESC LIMIT 1`, [logicalSessionId, scenarioId]);
-  return row ? JSON.parse(row.receipt_json) : null;
-}
 function runEvidence(receipt) { return receipt.outcome === "passed" ? [{ kind: "assertion",
   locator: `receipt:${receipt.receiptId}`, hash: receipt.receiptHash, command: TRUE_EXECUTABLE,
   exitCode: 0, assertionSummary: "Run Isolation recorded a passed bounded scenario." }] : []; }

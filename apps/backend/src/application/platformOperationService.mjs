@@ -1,9 +1,8 @@
 import { roleToLegacyAgentWire } from "../store/repositories/roleRepository.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { resolvePlatformAdminSession } from "../utils/platformAssistantIdentity.mjs";
+import { allowsPlatformCatalog } from "./platformCatalogPermission.mjs";
 import { stableJson } from "./platformConfirmationService.mjs";
-import { authorizeDirectUserTaskCreation } from "./directUserTaskCreationAuthorization.mjs";
 import { validateEntityName } from "../domain/workTaskValidation.mjs";
 
 const PLATFORM_OPERATIONS = Object.freeze({
@@ -57,8 +56,7 @@ export class PlatformOperationService {
   emitEntityChanged(type, entity, action) { this.onEntityChanged?.(type, { action, entity }); return entity; }
   capabilities() { return { operations: Object.entries(PLATFORM_OPERATIONS).map(([tool, actions]) => ({ tool, actions: [...actions] })), domains: PLATFORM_DOMAIN_COVERAGE }; }
   canAccess({ actorId, metadata } = {}) {
-    try { resolvePlatformAdminSession(this.store, { actorId, sessionId: metadata?.sessionId }); return true; }
-    catch { return false; }
+    return allowsPlatformCatalog(actorId, metadata);
   }
 
   async execute(input = {}) {
@@ -71,7 +69,7 @@ export class PlatformOperationService {
   }
 
   async executeOperation(input = {}) {
-    const binding = resolvePlatformAdminSession(this.store, { actorId: input.actorId, sessionId: input.sessionId });
+    const binding = await this.store.readPlatformAdminSession({ actorId: input.actorId, sessionId: input.sessionId });
     const args = plainObject(input.arguments ?? {}, "arguments");
     if (input.tool === "corptie_platform_capabilities") assertKnown(args, []);
     const action = input.tool === "corptie_platform_capabilities" ? "list" : required(args.action, "action");
@@ -82,7 +80,7 @@ export class PlatformOperationService {
       throw coded("IDEMPOTENCY_KEY_REQUIRED", `idempotency_key is required for platform ${action}.`);
     }
     if (idempotencyKey) {
-      const prior = this.store.selectOne("SELECT * FROM platform_admin_operations WHERE actor_session_id=? AND idempotency_key=?", [binding.actorSessionId, idempotencyKey]);
+      const prior = await this.store.readPlatformOperationReceipt(binding.actorSessionId, idempotencyKey);
       if (prior) {
         if (prior.request_digest !== requestDigest) throw coded("IDEMPOTENCY_CONFLICT", "idempotency_key is already bound to different platform input.");
         const receipt = JSON.parse(prior.result_json);
@@ -95,10 +93,10 @@ export class PlatformOperationService {
     }
     let result;
     if (input.tool === "corptie_platform_works_manage" && action === "create") {
-      return this.#works(args, value => {
+      return this.#works(args, async value => {
         // Initialization can await filesystem/Provider work. Recheck the exact
         // Session grant before committing its receipt, including revocation.
-        resolvePlatformAdminSession(this.store, { actorId: input.actorId, sessionId: input.sessionId });
+        await this.store.readPlatformAdminSession({ actorId: input.actorId, sessionId: input.sessionId });
         return this.recordOperation(input, binding, args, requestDigest, idempotencyKey, value);
       });
     }
@@ -115,31 +113,26 @@ export class PlatformOperationService {
     return this.recordOperation(input, binding, args, requestDigest, idempotencyKey, result);
   }
 
-  recordOperation(input, binding, args, requestDigest, idempotencyKey, result) {
+  async recordOperation(input, binding, args, requestDigest, idempotencyKey, result) {
     const action = input.tool === "corptie_platform_capabilities" ? "list" : args.action;
     const target = receiptTarget(input.tool, args, result);
     const receipt = { ok: true, operation: `${input.tool}.${action}`, actorSessionId: binding.actorSessionId, target, auditId: `platform_operation:${this.idFactory()}`, idempotencyKey, idempotentReplay: false, result };
-    this.store.db.run(
-      `INSERT INTO platform_admin_operations
-       (operation_id, actor_session_id, tool_name, action, target_type, target_id, target_version, idempotency_key, request_digest, result_json, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [receipt.auditId, binding.actorSessionId, input.tool, action, target.type, target.id, target.version == null ? null : String(target.version), idempotencyKey, requestDigest, JSON.stringify(receipt), this.clock()]
-    );
-    this.store.scheduleSave();
+    await this.store.writePlatformOperationReceipt({actorId: input.actorId, sessionId: input.sessionId,
+      receipt, tool:input.tool, action, requestDigest, now:this.clock()});
     return receipt;
   }
 
-  #roles(args) {
+  async #roles(args) {
     assertKnown(args, ["action", "agent_id", "name", "description", "system_prompt", "capabilities", "skill_ids", "work_dir", "avatar_path", "idempotency_key"]);
     switch (required(args.action, "action")) {
-      case "list": return this.store.listRoles().map(roleToLegacyAgentWire);
-      case "get": return found(roleToLegacyAgentWire(this.store.getRole(required(args.agent_id, "agent_id"))), "AGENT_NOT_FOUND");
-      case "create": return this.emitEntityChanged("AgentChanged", roleToLegacyAgentWire(this.store.createRoleWithRegistrySkills({ name: validateEntityName(required(args.name, "name"), "name", "Role"), description: args.description ?? "", systemPrompt: args.system_prompt ?? "", capabilities: array(args.capabilities), workDir: optional(args.work_dir), avatarPath: optional(args.avatar_path) }, array(args.skill_ids))), "created");
+      case "list": return (await this.store.listRoles()).map(roleToLegacyAgentWire);
+      case "get": return found(roleToLegacyAgentWire(await this.store.getRole(required(args.agent_id, "agent_id"))), "AGENT_NOT_FOUND");
+      case "create": return this.emitEntityChanged("AgentChanged", roleToLegacyAgentWire(await this.store.createRoleWithRegistrySkills({ name: validateEntityName(required(args.name, "name"), "name", "Role"), description: args.description ?? "", systemPrompt: args.system_prompt ?? "", capabilities: array(args.capabilities), workDir: optional(args.work_dir), avatarPath: optional(args.avatar_path) }, array(args.skill_ids))), "created");
       case "update": {
         if (args.name !== undefined) validateEntityName(args.name, "name", "Role");
-        return this.emitEntityChanged("AgentChanged", found(roleToLegacyAgentWire(this.store.updateRoleWithRegistrySkills(required(args.agent_id, "agent_id"), compact({ name: args.name, description: args.description, systemPrompt: args.system_prompt, capabilities: args.capabilities, workDir: args.work_dir, avatarPath: args.avatar_path }), Array.isArray(args.skill_ids) ? args.skill_ids : null)), "AGENT_NOT_FOUND"), "updated");
+        return this.emitEntityChanged("AgentChanged", found(roleToLegacyAgentWire(await this.store.updateRoleWithRegistrySkills(required(args.agent_id, "agent_id"), compact({ name: args.name, description: args.description, systemPrompt: args.system_prompt, capabilities: args.capabilities, workDir: args.work_dir, avatarPath: args.avatar_path }), Array.isArray(args.skill_ids) ? args.skill_ids : null)), "AGENT_NOT_FOUND"), "updated");
       }
-      case "delete": { const agentId = required(args.agent_id, "agent_id"); found(this.store.getAgent(agentId), "AGENT_NOT_FOUND"); this.store.deleteRole(agentId); this.emitEntityChanged("AgentChanged", { agentId }, "deleted"); return { deleted: true }; }
+      case "delete": { const agentId = required(args.agent_id, "agent_id"); found(await this.store.getAgent(agentId), "AGENT_NOT_FOUND"); await this.store.deleteRole(agentId); this.emitEntityChanged("AgentChanged", { agentId }, "deleted"); return { deleted: true }; }
       default: throw unsupported("Role", args.action);
     }
   }
@@ -174,7 +167,7 @@ export class PlatformOperationService {
       case "get": return this.workService.getTask(required(args.task_id, "task_id"));
       case "create": {
         const title = validateEntityName(args.title, "title", "Task");
-        const authorization = this.#authorizeTaskCreation(args, binding);
+        const authorization = await this.#authorizeTaskCreation(args, binding);
         const created = await this.createTask({
           taskInput: {
             ...(args.patch ?? {}),
@@ -230,20 +223,20 @@ export class PlatformOperationService {
       case "archive": {
         const sessionId = required(args.session_id, "session_id");
         const archived = args.archived !== false;
-        const session = found(this.store.archiveSession(sessionId, archived), "SESSION_NOT_FOUND");
+        const session = found(await this.store.archiveSession(sessionId, archived), "SESSION_NOT_FOUND");
         if (archived) void this.sessionRuntimeReleaseService?.request(session.id, "manual-archive");
         else if (this.sessionRuntimeReleaseService) await this.sessionRuntimeReleaseService.restore(session.id);
         return session;
       }
-      case "pin": return found(this.store.pinSession(required(args.session_id, "session_id"), args.pinned !== false), "SESSION_NOT_FOUND");
+      case "pin": return found(await this.store.pinSession(required(args.session_id, "session_id"), args.pinned !== false), "SESSION_NOT_FOUND");
       case "delete": return this.sessionService.deleteSession(required(args.session_id, "session_id"), context);
       case "clear": return this.sessionService.clearConversation(required(args.session_id, "session_id"), context);
       case "restart": return this.sessionService.restartSession(required(args.session_id, "session_id"), context);
       case "respond_to_approval": return this.sessionService.respondToApproval(required(args.session_id, "session_id"), args.approval ?? {}, context);
       case "manage_turn_changes": return this.sessionService.manageTurnChanges(required(args.session_id, "session_id"), required(args.turn_id, "turn_id"), required(args.change_action, "change_action"), context);
       case "list_models": return this.sessionService.listModelsForSession(required(args.session_id, "session_id"), context);
-      case "read_account_usage": return this.#storedUsage(required(args.session_id, "session_id")).account;
-      case "read_session_usage": return this.#storedUsage(required(args.session_id, "session_id")).context;
+      case "read_account_usage": return (await this.#storedUsage(required(args.session_id, "session_id"))).account;
+      case "read_session_usage": return (await this.#storedUsage(required(args.session_id, "session_id"))).context;
       case "switch_model": return this.sessionService.switchModel(required(args.session_id, "session_id"), required(args.model_id, "model_id"), context);
       case "switch_reasoning": return this.sessionService.switchReasoning(required(args.session_id, "session_id"), required(args.reasoning_level, "reasoning_level"), context);
       case "update_permissions": return this.sessionService.updatePermissions(required(args.session_id, "session_id"), args.permissions ?? {}, context);
@@ -276,7 +269,7 @@ export class PlatformOperationService {
       case "supersede": return this.artifactService.supersede(context, required(args.artifact_id, "artifact_id"));
       case "revoke": return this.artifactService.revokeArtifact(context, required(args.artifact_id, "artifact_id"), required(args.reason, "reason"));
       case "restore_artifact": return this.artifactService.restoreArtifact(context, required(args.artifact_id, "artifact_id"));
-      case "verify_integrity": { const artifact = this.store.getArtifact(required(args.artifact_id, "artifact_id")); if (!artifact || artifact.workId !== workId) throw coded("ARTIFACT_NOT_FOUND", "Artifact not found in the selected Work."); return this.artifactService.verifyIntegrity(artifact.artifactId); }
+      case "verify_integrity": { const artifact = await this.store.getArtifact(required(args.artifact_id, "artifact_id")); if (!artifact || artifact.workId !== workId) throw coded("ARTIFACT_NOT_FOUND", "Artifact not found in the selected Work."); return this.artifactService.verifyIntegrity(artifact.artifactId); }
       case "export": assertAbsolute(args.destination_path, "destination_path"); return this.artifactService.exportArtifact(context, required(args.artifact_id, "artifact_id"), { version: args.version, destinationPath: args.destination_path, confirmed: true, confirmedRepositoryWrite: args.confirmed_repository_write === true, confirmedOverwrite: args.confirmed_overwrite === true });
       case "backup": assertAbsolute(args.destination_path, "destination_path"); return this.artifactService.backupWork(context, { destinationPath: args.destination_path, confirmed: true });
       case "restore": assertAbsolute(args.source_path, "source_path"); return this.artifactService.restoreWork(context, { sourcePath: args.source_path, confirmed: true });
@@ -289,17 +282,17 @@ export class PlatformOperationService {
       "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"]);
     if (!this.collaborationCore) throw coded("PLATFORM_COLLABORATION_UNAVAILABLE", "Collaboration platform service is unavailable.");
     switch (required(args.action, "action")) {
-      case "discover_sessions": return { sessions: this.store.listSessions().filter((session) => !session.deletedAt).filter((session) => !args.work_id || session.workId === args.work_id).filter((session) => !args.agent_id || session.agentId === args.agent_id).map((session) => sessionDescriptor(this.store, session)) };
-      case "get_session": return sessionDescriptor(this.store, found(resolveSession(this.store, required(args.session_id, "session_id")), "SESSION_NOT_FOUND"));
+      case "discover_sessions": return { sessions: await this.store.listPlatformSessionDescriptors(args.work_id ?? null, args.agent_id ?? null) };
+      case "get_session": return found(await this.store.getPlatformSessionDescriptor(required(args.session_id, "session_id")), "SESSION_NOT_FOUND");
       case "create_task": {
         if (Object.hasOwn(args, "acceptance_criteria")) {
           throw coded("INVALID_INPUT", "Task definition fields have been removed.", 400);
         }
-        const authorization = this.#authorizeTaskCreation(args, binding);
+        const authorization = await this.#authorizeTaskCreation(args, binding);
         const workId = required(args.work_id, "work_id");
-        found(this.store.getWork(workId), "WORK_NOT_FOUND");
+        found(await this.store.getWork(workId), "WORK_NOT_FOUND");
         const agentId = required(args.agent_id, "agent_id");
-        found(this.store.getAgent(agentId), "AGENT_NOT_FOUND");
+        found(await this.store.getAgent(agentId), "AGENT_NOT_FOUND");
         const created = await this.createTask({
           taskInput: {
             workId,
@@ -327,21 +320,20 @@ export class PlatformOperationService {
         });
       }
       case "request": {
-        const recipientSession = found(resolveSession(this.store, required(args.session_id, "session_id")), "SESSION_NOT_FOUND");
+        const recipientSession = found(await this.store.resolvePlatformSession(required(args.session_id, "session_id")), "SESSION_NOT_FOUND");
         if (recipientSession.id === binding.actorSessionId) throw coded("COLLABORATION_SELF_TARGET_FORBIDDEN", "Source and recipient Session must differ.");
-        const recipientAgent = this.collaborationCore.getAgentForSession(recipientSession.id) ?? this.store.getAgent(recipientSession.agentId);
+        const recipientAgent = await this.collaborationCore.getAgentForSession(recipientSession.id) ?? await this.store.getAgent(recipientSession.agentId);
         if (!recipientAgent) throw coded("SESSION_RESOURCE_OWNER_NOT_FOUND", "Recipient Session has no bound Agent resource.");
-        const sourceLogical = this.store.getLogicalSessionByLegacySessionId(binding.actorSessionId);
-        const recipientLogical = this.store.getLogicalSessionByLegacySessionId(recipientSession.id);
-        return { confirmation: this.collaborationCore.proposeTask({ initiatorAgentId: binding.agent.agentId, initiatorSessionId: sourceLogical?.logicalSessionId ?? binding.actorSessionId, sourceSessionId: binding.actorSessionId, recipientAgentId: recipientAgent.agentId, recipientSessionId: recipientLogical?.logicalSessionId ?? recipientSession.id, targetWorkId: recipientSession.workId ?? undefined, taskId: recipientSession.taskId ?? undefined, type: args.type ?? "change_request", title: required(args.title, "title"), summary: required(args.summary, "summary"), acceptanceCriteria: array(args.acceptance_criteria), maxIterations: args.max_iterations ?? 3, idempotencyKey: required(args.idempotency_key, "idempotency_key") }) };
+        const sourceLogical = await this.store.getLogicalSessionByLegacySessionId(binding.actorSessionId);
+        const recipientLogical = await this.store.getLogicalSessionByLegacySessionId(recipientSession.id);
+        return { confirmation: await this.collaborationCore.proposeTask({ initiatorAgentId: binding.agent.agentId, initiatorSessionId: sourceLogical?.logicalSessionId ?? binding.actorSessionId, sourceSessionId: binding.actorSessionId, recipientAgentId: recipientAgent.agentId, recipientSessionId: recipientLogical?.logicalSessionId ?? recipientSession.id, targetWorkId: recipientSession.workId ?? undefined, taskId: recipientSession.taskId ?? undefined, type: args.type ?? "change_request", title: required(args.title, "title"), summary: required(args.summary, "summary"), acceptanceCriteria: array(args.acceptance_criteria), maxIterations: args.max_iterations ?? 3, idempotencyKey: required(args.idempotency_key, "idempotency_key") }) };
       }
       default: throw unsupported("Collaboration", args.action);
     }
   }
 
   #authorizeTaskCreation(args, binding) {
-    return authorizeDirectUserTaskCreation({
-      store: this.store,
+    return this.store.authorizePlatformTaskCreation({
       providerSessionId: binding.actorSessionId,
       expectedLogicalSessionId: binding.logicalSessionId ?? binding.actorSessionId,
       logicalSessionId: args.logical_session_id,
@@ -351,13 +343,11 @@ export class PlatformOperationService {
     });
   }
 
-  #storedSession(sessionId) { const summary = found(resolveSession(this.store, sessionId), "SESSION_NOT_FOUND"); const detail = this.store.getDetail?.(summary.id) ?? {}; return { ...detail, ...summary, id: summary.id, items: detail.items ?? this.store.getItems?.(summary.id) ?? [] }; }
-  #storedUsage(sessionId) { const session = found(resolveSession(this.store, sessionId), "SESSION_NOT_FOUND"); const logical = this.store.getLogicalSessionByLegacySessionId?.(session.id); const providerId = logical?.activeBinding?.providerId ?? session.external?.provider ?? "unknown"; const model = session.external?.currentModel ?? null; const context = this.store.getSessionContextUsage?.(session.id); const account = this.store.getProviderModelUsage?.(providerId, model); return { account: account?.account ?? { available: false, provider: providerId, model }, context: context?.providerId === providerId ? context.context : null }; }
+  #storedSession(id) { return this.store.readPlatformStoredSession(id); }
+  #storedUsage(id) { return this.store.readPlatformStoredUsage(id); }
 }
 
 function artifactCreateInput(args, confirmedRepositoryTracked) { return { title: args.title, summary: args.summary, content: args.content, visibility: args.visibility, scope: args.scope, kind: args.kind, categoryPath: args.category_path, tags: args.tags, aliases: args.aliases, keywords: args.keywords, boundTaskId: args.bound_task_id, boundSessionId: args.bound_session_id, repositoryLocator: args.repository_locator, confirmedRepositoryTracked, mimeType: args.mime_type, approvalStatus: args.approval_status }; }
-function sessionDescriptor(store, session) { const logical = store.getLogicalSessionByLegacySessionId(session.id); return { sessionId: logical?.logicalSessionId ?? session.id, providerSessionId: session.id, agentId: session.agentId ?? null, workId: session.workId ?? null, taskId: session.taskId ?? null, sessionKind: session.sessionKind, status: session.status, activeBinding: logical?.activeBinding ?? null }; }
-function resolveSession(store, id) { return store.getSession(id) ?? store.getSession(store.getLogicalSession(id)?.legacySessionId); }
 function receiptTarget(tool, args, result) {
   const type = tool.includes("artifacts") ? "Artifact" : tool.includes("collaboration") ? "Collaboration" : tool.includes("sessions") ? "Session" : tool.includes("tasks") ? "Task" : tool.includes("works") ? "Work" : tool.includes("agents") ? "Agent" : "Platform";
   const createdId = result?.artifact?.artifactId ?? result?.artifactId ?? result?.task?.id

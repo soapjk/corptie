@@ -1,3 +1,5 @@
+import { catalogPermission } from "./platformCatalogPermission.mjs";
+import { resolvePlatformAdminSession } from "../utils/platformAssistantIdentity.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 // Provider-neutral Session identity and Tool Host authorization projection.
 // Reads authoritative bindings on each call; never caches a second route.
@@ -7,6 +9,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       ? store.getLogicalSessionByLegacySessionId(session.id)
       : null;
     return {
+      platformAdmin: isPlatformSession(store,session),
       purpose: "session",
       sessionKind: session?.sessionKind ?? "legacy",
       workId: session?.workId ?? null,
@@ -66,6 +69,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
         : (startupAuthorization ? "startup" : delegation?.kind ?? null),
       startupOperationId: startupAuthorization?.startup_operation_id ?? null,
       agentId: session?.agentId ?? null,
+      platformAdmin: isPlatformSession(store,session),
       authorizationRevision: Math.max(
         Number(logical.routingVersion ?? 1),
         Number(task?.resource_version ?? 1),
@@ -94,6 +98,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       taskId: session?.taskId ?? null,
       currentTaskSessionId: task?.current_session_id ?? null,
       agentId: session?.agentId ?? null,
+      platformAdmin: isPlatformSession(store,session),
       worktreeId: binding.worktreeId ?? null,
       repositoryId: binding.repositoryId ?? null,
       boundCwd: binding.boundCwd ?? null,
@@ -149,7 +154,10 @@ export function appliedToolDomainIds(materialization = null) {
 export function createAsyncSessionToolBindingProjection({ store, prepareDesiredReplacement }) {
   const prospectiveToolHostBinding = input => store.readProspectiveSessionToolBinding(input);
   return {
-    sessionToolMetadata: session => store.readSessionToolMetadata(session),
+    sessionToolMetadata: async session => {
+      const metadata = await store.readSessionToolMetadata(session);
+      return {...metadata, ...catalogPermission({...metadata, agentId: session?.agentId})};
+    },
     resolveToolHostBinding: (logicalId, bindingId) => store.readSessionToolBinding(logicalId, bindingId),
     prospectiveToolHostBinding,
     async prepareDesiredWorkspaceToolMaterialization({ logicalSessionId, sessionId, sourceBinding, binding }) {
@@ -163,4 +171,10 @@ export function createAsyncSessionToolBindingProjection({ store, prepareDesiredR
       });
     }
   };
+}
+
+function isPlatformSession(store, session) {
+  if (!session?.agentId || !session?.id) return false;
+  try { resolvePlatformAdminSession(store, {actorId:session.agentId, sessionId:session.id}); return true; }
+  catch { return false; }
 }

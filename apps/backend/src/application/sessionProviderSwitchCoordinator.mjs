@@ -52,8 +52,8 @@ export class SessionProviderSwitchCoordinator {
       throw error;
     }
     const logical = reference.logicalSessionId
-      ? this.store.getLogicalSession(reference.logicalSessionId)
-      : this.store.getLogicalSessionByLegacySessionId(reference.sessionId);
+      ? await this.store.getLogicalSession(reference.logicalSessionId)
+      : await this.store.getLogicalSessionByLegacySessionId(reference.sessionId);
     if (!logical?.activeBinding) {
       const error = new Error("The Session has no active Provider binding to switch.");
       error.code = "SESSION_NOT_FOUND";
@@ -62,7 +62,7 @@ export class SessionProviderSwitchCoordinator {
     // Only an explicitly identified, still-current committed switch can retry
     // Tool Host finalization. Do not turn a same-Provider request into a new switch.
     const requestedTransition = input.transitionId
-      ? this.store.getWorkspaceTransition(input.transitionId)
+      ? await this.store.getWorkspaceTransition(input.transitionId)
       : null;
     const committedRetry = requestedTransition?.phase === "committed"
       ? requestedTransition
@@ -109,7 +109,7 @@ export class SessionProviderSwitchCoordinator {
 
     const active = this.hasActiveRun(reference.metadata?.session);
     const transitionId = input.transitionId || `provider-transition:${randomUUID()}`;
-    const transition = this.store.beginWorkspaceTransition({
+    const transition = await this.store.beginWorkspaceTransition({
       transitionId,
       logicalSessionId: logical.logicalSessionId,
       transitionKind: "provider",
@@ -155,7 +155,7 @@ export class SessionProviderSwitchCoordinator {
   }
 
   async completeProviderSwitch(transitionId, targetProviderId, reference, logical) {
-    const transition = this.store.getWorkspaceTransition(transitionId);
+    const transition = await this.store.getWorkspaceTransition(transitionId);
     if (!transition) throw new Error(`Provider transition ${transitionId} was not found.`);
     const resolvedTargetProviderId = targetProviderId
       ?? transition.targetProviderId
@@ -170,7 +170,7 @@ export class SessionProviderSwitchCoordinator {
       throw new Error(`Provider transition ${transitionId} has already failed.`);
     }
     const sourceLogical = logical
-      ?? this.store.getLogicalSession(transition.logicalSessionId);
+      ?? await this.store.getLogicalSession(transition.logicalSessionId);
     if (!sourceLogical?.activeBinding
       || sourceLogical.activeThreadId !== transition.sourceThreadId
       || sourceLogical.routingVersion !== transition.sourceRoutingVersion) {
@@ -181,7 +181,7 @@ export class SessionProviderSwitchCoordinator {
         "Provider switch recovery could not uniquely identify the target session; the source route remains active.",
         "PROVIDER_SWITCH_TARGET_AMBIGUOUS"
       );
-      this.failProviderSwitchTransition(transition, reference, resolvedTargetProviderId, error);
+      await this.failProviderSwitchTransition(transition, reference, resolvedTargetProviderId, error);
       throw error;
     }
 
@@ -212,7 +212,7 @@ export class SessionProviderSwitchCoordinator {
           dynamicToolMetadata: context.dynamicToolMetadata
         });
       } else {
-        this.store.updateWorkspaceTransition(transitionId, { phase: "forking" });
+        await this.store.updateWorkspaceTransition(transitionId, { phase: "forking" });
         created = await this.createTargetSession({
           providerId: resolvedTargetProviderId,
           title: sourceLogical.title || sourceLogical.sessionName,
@@ -276,7 +276,7 @@ export class SessionProviderSwitchCoordinator {
       const toolConfirmation = recoveringTarget && requiresAtomicTools && !replacedUnrecoverableTarget
         ? requirePersistedToolConfirmation(transition.toolConfirmation, observedToolConfirmation)
         : observedToolConfirmation;
-      this.store.updateWorkspaceTransition(transitionId, {
+      await this.store.updateWorkspaceTransition(transitionId, {
         phase: "committingRoute",
         newThreadId,
         toolConfirmation
@@ -296,7 +296,7 @@ export class SessionProviderSwitchCoordinator {
         bindingGeneration: Number(sourceLogical.activeBinding.bindingGeneration ?? 1) + 1
       };
       const sourceToolMaterialization = sourceLogical.activeBinding.bindingId
-        ? this.store.getSessionToolCatalogMaterialization(
+        ? await this.store.getSessionToolCatalogMaterialization(
             transition.logicalSessionId,
             sourceLogical.activeBinding.bindingId
           )
@@ -321,7 +321,7 @@ export class SessionProviderSwitchCoordinator {
             requiresApplied: requiresAtomicTools
           })
         : null;
-      committedLogical = this.store.commitWorkspaceTransition(transitionId, {
+      committedLogical = await this.store.commitWorkspaceTransition(transitionId, {
         bindingId: newBindingId,
         providerThreadId: newThreadId,
         providerId: resolvedTargetProviderId,
@@ -336,7 +336,7 @@ export class SessionProviderSwitchCoordinator {
         sessionProjection,
         toolMaterialization
       });
-      committedTransition = this.store.getWorkspaceTransition(transitionId);
+      committedTransition = await this.store.getWorkspaceTransition(transitionId);
       this.onTransitionEvent("ProviderSwitched", {
         sessionId: reference.sessionId,
         logicalSessionId: committedLogical.logicalSessionId,
@@ -347,13 +347,14 @@ export class SessionProviderSwitchCoordinator {
         routingVersion: committedLogical.routingVersion
       });
     } catch (error) {
+      if (error?.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
       logError("provider-switch.execute", error, { transitionId, stage: "switch" });
       const newThreadId = created?.providerThreadId
         ?? created?.external?.threadId
         ?? created?.external?.sessionId
         ?? transition.newThreadId;
       if (newThreadId) {
-        this.store.recordProviderThreadBinding({
+        await this.store.recordProviderThreadBinding({
           providerThreadId: newThreadId,
           logicalSessionId: transition.logicalSessionId,
           boundCwd: sourceLogical.activeBinding.boundCwd,
@@ -367,7 +368,7 @@ export class SessionProviderSwitchCoordinator {
           state: "invalid"
         });
       }
-      this.store.updateWorkspaceTransition(transitionId, {
+      await this.store.updateWorkspaceTransition(transitionId, {
         phase: "failed",
         newThreadId,
         error: { message: error.message }
@@ -391,18 +392,18 @@ export class SessionProviderSwitchCoordinator {
   }
 
   async finalizeCommittedProviderSwitch(transition, reference = null, logical = null) {
-    const current = logical ?? this.store.getLogicalSession(transition.logicalSessionId);
+    const current = logical ?? await this.store.getLogicalSession(transition.logicalSessionId);
     assertCommittedTargetBinding(transition, current);
     const binding = current.activeBinding;
     const materialization = binding.bindingId
-      ? this.store.getSessionToolCatalogMaterialization(
+      ? await this.store.getSessionToolCatalogMaterialization(
           transition.logicalSessionId,
           binding.bindingId
         )
       : null;
     const result = {
       status: "committed",
-      transition: this.store.getWorkspaceTransition(transition.transitionId) ?? transition,
+      transition: await this.store.getWorkspaceTransition(transition.transitionId) ?? transition,
       logicalSession: current
     };
     if (!materialization) {
@@ -432,9 +433,9 @@ export class SessionProviderSwitchCoordinator {
         transitionId: transition.transitionId,
         purpose: "provider-switch-finalization"
       });
-      const finalized = this.store.getLogicalSession(transition.logicalSessionId);
+      const finalized = await this.store.getLogicalSession(transition.logicalSessionId);
       assertCommittedTargetBinding(transition, finalized);
-      const applied = this.store.getSessionToolCatalogMaterialization(
+      const applied = await this.store.getSessionToolCatalogMaterialization(
         transition.logicalSessionId,
         finalized.activeBinding.bindingId
       );
@@ -453,11 +454,12 @@ export class SessionProviderSwitchCoordinator {
       });
       return {
         ...result,
-        transition: this.store.getWorkspaceTransition(transition.transitionId) ?? transition,
+        transition: await this.store.getWorkspaceTransition(transition.transitionId) ?? transition,
         logicalSession: finalized,
         toolHostStatus: "ready"
       };
     } catch (error) {
+      if (error?.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
       logError("provider-switch.finalize", error, { transitionId: transition.transitionId, stage: "tools-finalization" });
       const errorCode = error?.code ?? "PROVIDER_TOOL_FINALIZATION_FAILED";
       this.onTransitionEvent("ProviderSwitchToolsPending", {
@@ -469,7 +471,7 @@ export class SessionProviderSwitchCoordinator {
         routingVersion: current.routingVersion,
         errorCode
       });
-      const latest = this.store.getLogicalSession(transition.logicalSessionId) ?? current;
+      const latest = await this.store.getLogicalSession(transition.logicalSessionId) ?? current;
       return {
         ...result,
         logicalSession: latest,
@@ -539,8 +541,8 @@ export class SessionProviderSwitchCoordinator {
     return this.resumeTargetSession(input);
   }
 
-  failProviderSwitchTransition(transition, reference, targetProviderId, error) {
-    this.store.updateWorkspaceTransition(transition.transitionId, {
+  async failProviderSwitchTransition(transition, reference, targetProviderId, error) {
+    await this.store.updateWorkspaceTransition(transition.transitionId, {
       phase: "failed",
       newThreadId: transition.newThreadId ?? null,
       error: { message: error.message }
@@ -549,7 +551,7 @@ export class SessionProviderSwitchCoordinator {
       sessionId: reference?.sessionId ?? null,
       logicalSessionId: transition.logicalSessionId,
       transitionId: transition.transitionId,
-      fromProviderId: this.store.getLogicalSession(transition.logicalSessionId)?.activeBinding?.providerId ?? null,
+      fromProviderId: (await this.store.getLogicalSession(transition.logicalSessionId))?.activeBinding?.providerId ?? null,
       toProviderId: targetProviderId,
       error: error.message
     });

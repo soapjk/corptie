@@ -1,3 +1,4 @@
+import { refreshDetailScope } from "./detailRequestScope.mjs";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 import { parseDetailV2JSON } from "./detailV2JSON.mjs";
 import { detailV2GetNegotiation } from "./detailV2Negotiation.mjs";
@@ -34,32 +35,39 @@ export function handleDetailActionHttp({ request, response, url, service, authen
       }
       const identity = await authenticate(request);
       const sessionId = decodeURIComponent(match[1]);
-      const revalidate = () => authenticate(request);
-      if (match[3]) {
-        if (typeof service.prepareReceipt === "function") {
-          const prepared = await service.prepareReceipt(identity, sessionId, match[3], revalidate);
+      const perform = async () => {
+        const revalidate = () => authenticate(request);
+        if (match[3]) {
+          if (typeof service.prepareReceipt === "function") {
+            const prepared = await service.prepareReceipt(identity, sessionId, match[3], revalidate);
+            await refreshDetailScope();
+          prepared.revalidate();
+            if (!response.destroyed) sendJson(response, 200, prepared.value);
+          } else sendJson(response, 200, await service.receipt(identity, sessionId, match[3], revalidate));
+          return;
+        }
+        if (match[2] === "actions" && !writesAllowed) throw deviceError("DETAIL_WRITES_UNAVAILABLE", 403);
+        const input = await body(request);
+        if (match[2] === "read" && typeof service.prepareRead === "function") {
+          const prepared = await service.prepareRead(identity, sessionId, input, revalidate);
+          // No await from this synchronous final scope/retirement guard to write.
+          await refreshDetailScope();
           prepared.revalidate();
           if (!response.destroyed) sendJson(response, 200, prepared.value);
-        } else sendJson(response, 200, await service.receipt(identity, sessionId, match[3], revalidate));
-        return;
-      }
-      if (match[2] === "actions" && !writesAllowed) throw deviceError("DETAIL_WRITES_UNAVAILABLE", 403);
-      const input = await body(request);
-      if (match[2] === "read" && typeof service.prepareRead === "function") {
-        const prepared = await service.prepareRead(identity, sessionId, input, revalidate);
-        // No await from this synchronous final scope/retirement guard to write.
-        prepared.revalidate();
-        if (!response.destroyed) sendJson(response, 200, prepared.value);
-      } else {
-        const value = await service[match[2] === "read" ? "read" : "command"](identity, sessionId, input, revalidate);
-        if (match[2] === "actions" && typeof service.prepareReceipt === "function") {
-          // Dispatch may have completed while credentials were revoked. Keep
-          // the durable outcome, but never publish it to a retired HTTP scope.
-          const prepared = await service.prepareReceipt(identity, sessionId, input.requestId, revalidate);
+        } else {
+          const value = await service[match[2] === "read" ? "read" : "command"](identity, sessionId, input, revalidate);
+          if (match[2] === "actions" && typeof service.prepareReceipt === "function") {
+            // Dispatch may have completed while credentials were revoked. Keep
+            // the durable outcome, but never publish it to a retired HTTP scope.
+            const prepared = await service.prepareReceipt(identity, sessionId, input.requestId, revalidate);
+            await refreshDetailScope();
           prepared.revalidate();
-          if (!response.destroyed) sendJson(response, 200, prepared.value);
-        } else if (!response.destroyed) sendJson(response, 200, value);
-      }
+            if (!response.destroyed) sendJson(response, 200, prepared.value);
+          } else if (!response.destroyed) sendJson(response, 200, value);
+        }
+      };
+      if (service.withScope) await service.withScope(sessionId, perform);
+      else await perform();
     } catch (error) {
       if (!response.headersSent) sendJson(response, error.status ?? 400, { code: error.code ?? "DETAIL_ACTION_FAILED" });
       else response.destroy();

@@ -1,3 +1,4 @@
+import { withDetailScope } from "./detailRequestScope.mjs";
 import { DetailActionService, createDetailActionRegistry } from "./detailActionService.mjs";
 import { createDetailBusinessActionPorts } from "./detailBusinessActionPorts.mjs";
 import { detailV2CatalogOptions } from "./detailV2Catalog.mjs";
@@ -26,7 +27,7 @@ export function createDetailBusinessActionService({ commandAPI, inspector, docum
   const profile = native ? { catalog, clientCapabilities: [] } : detailV2CatalogOptions({ catalog, clientCapabilities });
   const ports = createDetailBusinessActionPorts({ inspector, schedules: inspector.schedules });
   if (native) ports["artifact.content"] = {
-    authorize: (scope, target) => Boolean(inspector.artifact(inspector.scope(scope.sessionId, scope.identity), target.id)),
+    authorize: async (scope, target) => Boolean(await inspector.artifact(inspector.scope(scope.sessionId, scope.identity), target.id)),
     validateQuery: (scope, target, fields) => {
       const action = scope.nativeDocument?.cards.flatMap(card => card.actions).find(action => action.operation === "artifact.content" && action.target.id === target.id);
       return action?.expectedResourceRevision === `${fields.version}:${fields.contentHash}`;
@@ -76,6 +77,7 @@ export function createDetailBusinessActionService({ commandAPI, inspector, docum
       prepared.revalidate(); scope.readGuard = prepared.revalidate; return prepared.state;
     }
   });
+  service.withScope = (id, perform) => withDetailScope(inspector.store, id, documentService.coordinationState, perform);
   service.forProfile = next => createDetailBusinessActionService({ commandAPI, inspector, documentService, ...next });
   return service;
 }

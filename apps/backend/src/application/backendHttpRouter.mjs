@@ -60,7 +60,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
     return;
   }
   if (request.method === "GET" && url.pathname === "/collaboration/task-edges") {
-    if (!backendStoreReady || store.migrationInProgress) {
+    if (!backendStoreReady || (ports.dataLocation ?? store).migrationInProgress) {
       sendJson(response, 503, { error: "Store unavailable" });
     } else {
       sendJson(response, 200, { edges: await ports.readTaskCollaborationEdges() });
@@ -74,11 +74,11 @@ export async function routeBackendHttpRequest(request, response, ports) {
   if (rejectDevelopmentPreviewWrite({ request, response, url, developmentPreview, sendJson })) return;
 
   if (handleFoundationModelUpdateHttpRequest({
-    request, response, url, backendStoreReady, store, foundationModelSettings,
+    request, response, url, backendStoreReady, store: ports.dataLocation ?? store, foundationModelSettings,
     agentProviderRegistry, backgroundAgentService, taskSummaryService, memoryExtractionScheduler, readJson, sendJson
   })) return;
   if (rejectUnavailableStoreRequest({
-    request, response, url, backendStoreReady, store, dataRootMigrationCoordinator, sendJson
+    request, response, url, backendStoreReady, store: ports.dataLocation ?? store, dataRootMigrationCoordinator, sendJson
   })) return;
 
   if (handleDesktopChatCreation({ request, response, url, api: clientDeviceGateway?.sessionAPI, store, readJson, sendJson })) return;
@@ -193,13 +193,13 @@ export async function routeBackendHttpRequest(request, response, ports) {
   })) return;
 
   if (handleBackendHealthHttpRequest({
-    request, response, url, developmentPreview, now, backendStoreReady, store,
+    request, response, url, developmentPreview, now, backendStoreReady, store: ports.dataLocation ?? store,
     dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
     projectCodeApplicationService, projectCodeFreshnessMonitor, sendJson
   })) return;
 
   if (handleSettingsReadHttpRequest({
-    request, response, url, store, developmentPreview, dataRootMigrationCoordinator, sendJson,
+    request, response, url, store: ports.storeSettings ?? store, developmentPreview, dataRootMigrationCoordinator, sendJson,
     agentProviderRegistry, sessionApplicationService, readJson
   })) return;
 
@@ -208,7 +208,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
   })) return;
 
   if (handleSettingsUpdateHttpRequest({
-    request, response, url, store, dataRootMigrationCoordinator,
+    request, response, url, store: ports.storeSettings ?? store, dataRootMigrationCoordinator,
     agentProviderRegistry, sessionApplicationService, developmentPreview,
     configureChoiceParserRuntime, readJson, sendJson, errorStatus,
     onSettingsSaved: async (before, settings) => {
@@ -248,12 +248,12 @@ export async function routeBackendHttpRequest(request, response, ports) {
   })) return;
 
   if (handleChoiceParserTestHttpRequest({
-    request, response, url, store, configureChoiceParserRuntime,
+    request, response, url, store: ports.storeSettings ?? store, configureChoiceParserRuntime,
     parseChoiceStageWithConfiguredParser, readJson, sendJson
   })) return;
 
   if (handleProviderSetupHttpRequest({
-    request, response, url, agentProviderRegistry, firstRunSetup, readJson, sendJson, errorStatus, store
+    request, response, url, agentProviderRegistry, firstRunSetup, readJson, sendJson, errorStatus, store: ports.storeSettings ?? store
   })) return;
 
   if (handleProjectWorkspaceHttpRequest({

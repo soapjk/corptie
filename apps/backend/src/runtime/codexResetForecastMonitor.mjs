@@ -90,7 +90,7 @@ export class CodexResetForecastMonitor {
       // Data-root migration intentionally freezes persistent writes while the
       // Store is handed off. This best-effort forecast must never crash or
       // delay the authoritative maintenance/restart workflow.
-      if (error?.code !== "DATA_ROOT_MIGRATION_IN_PROGRESS") throw error;
+      if (!["DATA_ROOT_MIGRATION_IN_PROGRESS", "STORE_NOT_READY", "STORE_CLOSED"].includes(error?.code)) throw error;
     }
   }
 }

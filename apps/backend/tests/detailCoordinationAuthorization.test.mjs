@@ -23,8 +23,8 @@ for (const provider of ['codex-app-server', 'claude-sdk', 'openclacky']) {
       assert.equal(port.authorize(scope, action.target, task), true);
       assert.equal(port.resource(scope, { id: 'task:other' }), null);
       assert.equal(port.authorize(scope, { id: 'task:other' }, task), false);
-      assert.throws(() => port.validateFields(scope, action.target, { coordinationEnabled: true }, task), { code: 'COORDINATION_ISOLATION_UNSUPPORTED' });
-      assert.equal(port.validateFields(scope, action.target, { coordinationEnabled: false }, task), true);
+      await assert.rejects(() => port.validateFields(scope, action.target, { coordinationEnabled: true }, task), { code: 'COORDINATION_ISOLATION_UNSUPPORTED' });
+      assert.equal(await port.validateFields(scope, action.target, { coordinationEnabled: false }, task), true);
       assert.equal(enableChecks, 1);
       await port.execute(scope, action.target, { coordinationEnabled: false }, { resource: task });
       assert.equal(writes, 1);

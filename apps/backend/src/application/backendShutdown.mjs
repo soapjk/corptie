@@ -1,5 +1,5 @@
 import { closeCodexStateWorkers } from "../runtime/codexStateWorkerRunner.mjs";
-import { closeDataRootDatabaseWorkers } from "../runtime/dataRootDatabasePort.mjs";
+import { closeDataRootDatabaseWorkers, dataRootDatabaseOperation } from "../runtime/dataRootDatabasePort.mjs";
 
 export function createBackendShutdown({
   backgroundAgentService, memoryExtractionScheduler, memoryTopicService, chatResourceService, getClientDeviceGateway, taskSummaryService,
@@ -7,7 +7,7 @@ export function createBackendShutdown({
   stateSyncPublisher, scheduledSessionTaskService, getResetForecastMonitor,
   openClackyManager, feishuGateway, codexRuntime, skillMcpGateway,
   runIsolationCoordinator, projectCodeFreshnessMonitor, closeProjectDatabaseWorkers, closeProviderIngress, closeDomainEffects,
-  closeTimelineReadPool, store, domainStore, dataRootMigrationCoordinator,
+  closeTimelineReadPool, domainStore, dataRootMigrationCoordinator,
   backendDataRootOwnership
 }) {
   let shutdownPromise = null;
@@ -39,13 +39,17 @@ export function createBackendShutdown({
       await runIsolationCoordinator?.close();
       projectCodeFreshnessMonitor.close();
       await closeProjectDatabaseWorkers?.();
-      await Promise.all([closeCodexStateWorkers({ graceMs: 1000 }), closeDataRootDatabaseWorkers()]);
+      await closeCodexStateWorkers({ graceMs: 1000 });
       await closeTimelineReadPool();
       await turnObservability.close();
-      await domainStore?.close();
-      await store.close({
-        checkpoint: dataRootMigrationCoordinator.status()?.restartRequired !== true
-      });
+      await domainStore.close();
+      try {
+        if (!dataRootMigrationCoordinator.isMaintaining()) {
+          await dataRootDatabaseOperation("checkpoint", { sourcePath: domainStore.dbPath });
+        }
+      } finally {
+        await closeDataRootDatabaseWorkers();
+      }
       await backendDataRootOwnership.release();
       process.exit(0);
     })();

@@ -24,7 +24,7 @@ export class BenchmarkControlPlane {
 
   createExperiment(logicalSessionId, input) {
     assertClosedObject(input, ["idempotencyKey", "sampleIds", "pairCount", "providerCapabilityClass", "noiseProfile", "stage", "cohortRef", "gatePolicy", "randomSeed"], "BenchmarkExperimentInput");
-    const scope = this.#scope(logicalSessionId);
+    const scope = this.scope(logicalSessionId);
     if (typeof input.idempotencyKey !== "string" || !input.idempotencyKey.trim() || input.idempotencyKey.length > 200) throw benchmarkError("BENCHMARK_INPUT_INVALID", "idempotencyKey must contain 1-200 characters.", "experiment");
     const suite = this.catalog.suite();
     this.controlStore.syncCatalog(scope.logicalSessionId, suite);
@@ -65,14 +65,14 @@ export class BenchmarkControlPlane {
     return experiment;
   }
 
-  getExperiment(logicalSessionId, experimentId) { return this.controlStore.getExperiment(this.#scope(logicalSessionId), experimentId); }
-  listExperiments(logicalSessionId) { return this.controlStore.listExperiments(this.#scope(logicalSessionId)); }
-  runExperiment(logicalSessionId, experimentId) { return this.orchestrator.run(this.#scope(logicalSessionId), experimentId); }
-  cancelExperiment(logicalSessionId, experimentId, resourceVersion) { return this.orchestrator.cancel(this.#scope(logicalSessionId), experimentId, resourceVersion); }
-  getReport(logicalSessionId, reportId) { return this.controlStore.getReport(this.#scope(logicalSessionId), reportId); }
-  getDecision(logicalSessionId, decisionId) { return this.controlStore.getGateDecision(this.#scope(logicalSessionId), decisionId); }
+  getExperiment(logicalSessionId, experimentId) { return this.controlStore.getExperiment(this.scope(logicalSessionId), experimentId); }
+  listExperiments(logicalSessionId) { return this.controlStore.listExperiments(this.scope(logicalSessionId)); }
+  runExperiment(logicalSessionId, experimentId) { return this.orchestrator.run(this.scope(logicalSessionId), experimentId); }
+  cancelExperiment(logicalSessionId, experimentId, resourceVersion) { return this.orchestrator.cancel(this.scope(logicalSessionId), experimentId, resourceVersion); }
+  getReport(logicalSessionId, reportId) { return this.controlStore.getReport(this.scope(logicalSessionId), reportId); }
+  getDecision(logicalSessionId, decisionId) { return this.controlStore.getGateDecision(this.scope(logicalSessionId), decisionId); }
 
-  #scope(logicalSessionId) {
+  scope(logicalSessionId) {
     const binding = this.store.assertLogicalWorkSessionBinding(logicalSessionId);
     if (!binding.workId || !binding.taskId) throw benchmarkError("BENCHMARK_WORK_SESSION_REQUIRED", "Benchmark writes require a bound Worker Session.", "authorization", { statusCode: 403 });
     return { logicalSessionId: binding.logicalSessionId, workId: binding.workId, taskId: binding.taskId };

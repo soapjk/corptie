@@ -1,3 +1,5 @@
+import { createPlatformOperationDatabase } from "./platformOperationDatabase.mjs";
+import { createBenchmarkDatabase } from "./benchmarkDatabase.mjs";
 import { readFailedStartupAllocation, readTaskStartupWorktree, readTaskWorktreeOccupancy } from "./taskWorktreeInspectionDomain.mjs";
 import { readClaudeStoredSession, persistClaudeSessionIdentity } from "./claudeSessionIdentityDomain.mjs";
 import { CollaborationRouter } from "../application/collaborationRouter.mjs";
@@ -90,6 +92,8 @@ const resolveToolInvocation = createSessionToolContextResolver({ store, collabor
   resolveToolHostBinding: toolBinding.resolveToolHostBinding });
 const mcpRegistry = new McpRegistryDatabase(store);
 handlers = {
+  ...createPlatformOperationDatabase(store),
+  ...createBenchmarkDatabase(store),
   mcpCredentialMigrationReferences: (...args) => mcpRegistry.credentialMigrationReferences(...args),
   readClaudeStoredSession: id => readClaudeStoredSession(store, id),
   persistClaudeSessionIdentity: (id, agentSessionId) => persistClaudeSessionIdentity(store, id, agentSessionId),
@@ -146,7 +150,8 @@ handlers = {
   ...createWorkChatReadOnlyDomain(store, { terminal }),
   ...createRuntimeQueueDomain(store, { core: coordination.services.core, mailbox: coordination.services.mailbox, productEvents }),
   ...createClientProjectionDomain(store),
-  ...createClientInspectorDatabase(store),
+  ...createClientInspectorDatabase(store, (sessionId, logicalSessionId) =>
+    coordination.handlers.coordinationTurnState({ sessionId, logicalSessionId })),
   ...createTaskSummaryDomain(store),
   ...createSessionLaunchPreparationDomain(store),
   ...terminal.handlers,

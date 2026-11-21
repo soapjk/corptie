@@ -111,7 +111,7 @@ export class DataRootMigrationCoordinator {
       await this.store.closeClaimWriter?.();
       await this.store.closeArtifactIndex?.();
       await waitForStableDataRoot(sourceLayout);
-      this.store.setWritesBlocked(true);
+      this.store.setWritesBlocked?.(true);
       await new Promise((settle) => setImmediate(settle));
 
       await this.transition("checkpointing");
@@ -144,13 +144,13 @@ export class DataRootMigrationCoordinator {
       }); } catch (recordError) {
         console.error(`[data-root-migration] failed to persist failure receipt code=${recordError?.code ?? "unknown"}`);
       }
-      this.store.setWritesBlocked(false);
+      this.store.setWritesBlocked?.(false);
       if (quiesced) {
         try {
           await this.resume();
         } catch (resumeError) {
           console.error(`[data-root-migration] failed to resume old-root services error=${resumeError?.message ?? resumeError}`);
-          this.store.setWritesBlocked(true);
+          this.store.setWritesBlocked?.(true);
           const recoveryError = operationError("DATA_ROOT_RESUME_FAILED", "The original Data Root remains active, but its services could not resume. Restart is required.");
           recoveryError.cause = resumeError;
           try {

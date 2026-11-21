@@ -33,8 +33,8 @@ export function handleSessionInteractionHttpRequest({
   }
   const resourceMatch = url.pathname.match(/^\/sessions\/([^/]+)\/resources$/);
   if (request.method === "GET" && resourceMatch) {
-    Promise.resolve().then(() => deliverImageVariant(imageVariant(url.searchParams), () => chatResourceService.readMessageResource(
-      requireSessionReference(decodeURIComponent(resourceMatch[1])),
+    Promise.resolve().then(() => deliverImageVariant(imageVariant(url.searchParams), async () => chatResourceService.readMessageResource(
+      await requireSessionReference(decodeURIComponent(resourceMatch[1])),
       url.searchParams.get("itemId"), url.searchParams.get("path"))))
       .then(resource => {
         response.writeHead(200, { ...(url.searchParams.get("variant") === "preview" ? { "x-corptie-image-variant": "preview" } : {}), "content-type": resource.mimeType, "content-length": resource.byteLength,
@@ -109,15 +109,15 @@ export function handleSessionInteractionHttpRequest({
     const sessionId = decodeURIComponent(sessionImagesMatch[1]);
     if (request.method === "POST") {
       readJson(request)
-        .then((input) => chatResourceService.importImage(requireSessionReference(sessionId), input))
+        .then(async (input) => chatResourceService.importImage(await requireSessionReference(sessionId), input))
         .then((image) => sendJson(response, 201, { image }))
         .catch((error) => sendChatImageFailure(response, sendJson, error));
       return true;
     }
     if (request.method === "GET") {
       Promise.resolve()
-        .then(() => deliverImageVariant(imageVariant(url.searchParams), () => chatResourceService.readImage(
-          requireSessionReference(sessionId),
+        .then(() => deliverImageVariant(imageVariant(url.searchParams), async () => chatResourceService.readImage(
+          await requireSessionReference(sessionId),
           url.searchParams.get("path")
         )))
         .then((image) => {
@@ -134,8 +134,8 @@ export function handleSessionInteractionHttpRequest({
     }
     if (request.method === "DELETE") {
       readJson(request)
-        .then((input) => chatResourceService.removeUnsentImage(
-          requireSessionReference(sessionId),
+        .then(async (input) => chatResourceService.removeUnsentImage(
+          await requireSessionReference(sessionId),
           input.managedPath
         ))
         .then((result) => sendJson(response, 200, result))
