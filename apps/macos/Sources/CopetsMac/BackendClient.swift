@@ -543,6 +543,7 @@ final class BackendClient: ObservableObject {
     }
 
     func start() {
+        visibleTimelineRecovery?.cancel()
         eventStream.stop()
         timelineSyncController.resetRouteTasks()
         performanceFixtureStreamTask?.cancel()
@@ -562,6 +563,15 @@ final class BackendClient: ObservableObject {
             reconcileConnectedPresentation()
         }
         startEventStream()
+        visibleTimelineRecovery = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                guard let self else { return }
+                guard NSApp.isActive, self.viewingHistoricalThreadId == nil,
+                      let session = self.selectedSession else { continue }
+                self.timelineSyncController.probeVisibleSession(session)
+            }
+        }
         AppStateSyncController.shared.start()
         // ActiveTimelineSyncEngine is the only live Timeline transport. Row
         // selection binds resident local state and never creates a second,
@@ -569,6 +579,8 @@ final class BackendClient: ObservableObject {
     }
 
     func stop() {
+        visibleTimelineRecovery?.cancel()
+        visibleTimelineRecovery = nil
         eventStream.stop()
         eventRouter.stop()
         AppStateSyncController.shared.stop()
@@ -947,6 +959,7 @@ final class BackendClient: ObservableObject {
         CollaborationConfirmationController.pendingCollaborationConfirmation(in: detail)
     }
 
+    private var visibleTimelineRecovery: Task<Void, Never>?
     private var pendingVisibleTimelineCheck: Task<Void, Never>?
 
     func reconcileVisibleConversation(_ session: TaskSession) {

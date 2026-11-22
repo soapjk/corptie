@@ -83,6 +83,7 @@ export function createWorkChatReadOnlyDomain(store, { terminal }) {
       const running = store.getSessionTurn(reference.sessionId, reference.bindingId, turnId);
       if (running?.execution_status !== "running") fail("WORK_CHAT_EXECUTION_CHANGED");
       save(reference, turnId, status, receipt.startedAt, error);
+      if (status === "completed") store.removeItem(reference.sessionId, `${turnId}:system`);
       const item = publish(reference, turnId, status, text, status === "completed" ? "agentMessage" : "system", receipt.startedAt);
       store.setRuntimeState(key, { ...receipt, phase: status });
       const event = { type: `turn.${status}`, ...reference, turnId, receivedAt: new Date().toISOString(), payload: { error } };

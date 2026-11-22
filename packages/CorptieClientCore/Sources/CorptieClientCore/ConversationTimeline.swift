@@ -408,6 +408,9 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
 
     let taskChecklists = items.filter { $0.type == "executionChecklist" }
     for (index, item) in items.enumerated() {
+        // Older backends left the running notice in otherwise completed read-only turns.
+        if isTerminalTurn && item.type == "system" && item.timelineTurnID.hasPrefix("workchat-readonly:")
+            && item.id == item.timelineTurnID + ":system" && item.timelineTurnStatus == "running" { continue }
         if item.type == "executionChecklist" { continue }
         if isProcessItem(item) {
             processBuffer.append(item)
@@ -453,6 +456,11 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
                                 if state == .failed || items.contains(where: { ["failed", "error"].contains($0.timelineTurnStatus.lowercased()) }) { return .failed }
                                 if state == .cancelled || items.contains(where: { ["cancelled", "canceled", "interrupted"].contains($0.timelineTurnStatus.lowercased()) }) { return .cancelled }
                                 if isTerminalTurn || state == .consumed { return .completed }
+                                if items.contains(where: { evidence in
+                                    evidence.type != "userMessage" && !input.timelineTurnID.isEmpty
+                                        && evidence.timelineTurnID == input.timelineTurnID
+                                        && ["running", "inprogress", "processing"].contains(evidence.timelineTurnStatus.lowercased())
+                                }) { return .running }
                                 if input.timelineIsLocalSubmission { return .sending }
                                 return state == .processing ? .running : .waiting
                              }(),

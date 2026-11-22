@@ -134,6 +134,22 @@ struct ConversationTimelineTests {
         #expect(projected([try input(nil, status: "processing", turnStatus: "completed")]).count == 2)
     }
 
+    @Test func readOnlyExecutionOverridesQueuedMessageAndRetiresHistoricalNotice() throws {
+        let turn = "workchat-readonly:delivery:test"
+        func row(_ id: String, _ type: String, _ status: String) throws -> ClientMessage {
+            let json = ["id": id, "type": type, "text": type, "turnId": turn, "status": status, "turnStatus": status]
+            return try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let input = try row("input", "userMessage", "queued")
+        let notice = try row(turn + ":system", "system", "running")
+        let live = ConversationTimeline.makeEntries(from: [input, notice])
+        #expect(live.contains { $0.processReplyState == .running })
+        let answer = try row("reply", "agentMessage", "completed")
+        let done = ConversationTimeline.makeEntries(from: [input, notice, answer])
+        #expect(done.contains { $0.processReplyState == .completed })
+        #expect(!done.contains { $0.id == "message:" + notice.id })
+    }
+
     @Test func pendingInputCanShowImmediateProcessingWithoutChangingExecutionAuthority() throws {
         for state in ["preparing"] {
             let value: [String: Any] = ["id": "pending", "type": "userMessage", "text": "request",

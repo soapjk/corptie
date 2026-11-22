@@ -236,6 +236,7 @@ test('read-only discussion revalidates the queue claim and hands its answer to t
     operationClaim: { sessionId: prepared.task.sessionId, startedAt: prepared.task.startedAt } });
   await store.finishWorkChatReadOnlyTurn({ reference: chat, turnId, claimId: started.claimId,
     status: 'completed', text: 'The merge is waiting for a conflict resolution.' });
+  assert.equal(await store.getSessionItem(queued.sessionId, `${turnId}:system`), null);
   const handoff = await store.readWorkChatDiscussionContext(queued.sessionId, null);
   assert.equal(handoff.contextKey, 'workspace-discussion');
   assert.match(handoff.prompt, /merge is waiting/);
