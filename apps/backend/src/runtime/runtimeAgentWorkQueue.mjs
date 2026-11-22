@@ -49,8 +49,9 @@ export function createRuntimeAgentWorkQueue({
     for (const id of ids) if (!active.has(id)) forgetRuntimeQueuedWork(sessionId, id);
     return result;
   }
-  async function runtimeQueuePosition(sessionId, taskId) {
+  async function runtimeQueuePosition(sessionId, taskId, { newlyAdmitted = false } = {}) {
     if (!queuedBySession.get(sessionId)?.has(taskId)) return 0;
+    if (newlyAdmitted && queuedBySession.get(sessionId).size === 1) return 1;
     return (await snapshot(sessionId)).queued.findIndex(task => task.taskId === taskId) + 1;
   }
   async function hostDecision(task, state) {
@@ -131,9 +132,15 @@ export function createRuntimeAgentWorkQueue({
       return;
     }
     if (!state.boundAgent) { await wait(state, dispatchBlocked('SESSION_ROLE_UNBOUND', 'blocked')); return; }
-    let next = null, host;
+    let next = null, claimed = null, host;
     for (const candidate of state.queued) {
       host = await hostDecision(candidate, state);
+      if (host.allowed && candidate.kind === 'user' && candidate.source?.type === 'desktop'
+          && !sessionHasActiveRun(state.session)) {
+        claimed = await store.claimIdleUserDispatch(candidate, state.runIdentity, host.supportsNoTools === true);
+        if (claimed) { next = claimed; break; }
+        continue;
+      }
       const checked = host.allowed ? await store.decideRuntimeQueueOperation(candidate, host.supportsNoTools === true) : { task: candidate, decision: host };
       if (!checked.task) continue;
       if (checked.decision.allowed) { next = checked.task; break; }
@@ -144,44 +151,47 @@ export function createRuntimeAgentWorkQueue({
     if (!routed) return;
     const latencyTrace = normalizeSessionMessageLatencyTrace(next.source?.latencyTrace ?? {}, { sessionId });
     logSessionMessageLatency(latencyTrace, 'task_dequeued');
-    if (sessionHasActiveRun(state.session)) {
-      const live = await inspect(sessionId, state);
-      if (!['idle', 'stopped'].includes(live)) { await wait(state, dispatchBlocked(live === 'running' ? 'SESSION_BUSY' : 'SESSION_STATE_UNAVAILABLE')); return; }
-    }
-    if (next.source?.type === 'session_channel' && channelMailbox) {
-      const waitMs = await channelMailbox.waitMs(next.deliveryId, next.taskId);
-      if (waitMs > 0) {
-        await block(next, dispatchBlocked('CHANNEL_BATCH_WAIT'));
-        if (!timers.has(sessionId)) {
-          const timer = setTimeout(() => { timers.delete(sessionId); scheduleAgentWorkDrain(sessionId); }, waitMs);
-          timer.unref?.(); timers.set(sessionId, timer);
+    if (!claimed) {
+      if (sessionHasActiveRun(state.session)) {
+        const live = await inspect(sessionId, state);
+        if (!['idle', 'stopped'].includes(live)) { await wait(state, dispatchBlocked(live === 'running' ? 'SESSION_BUSY' : 'SESSION_STATE_UNAVAILABLE')); return; }
+      }
+      if (next.source?.type === 'session_channel' && channelMailbox) {
+        const waitMs = await channelMailbox.waitMs(next.deliveryId, next.taskId);
+        if (waitMs > 0) {
+          await block(next, dispatchBlocked('CHANNEL_BATCH_WAIT'));
+          if (!timers.has(sessionId)) {
+            const timer = setTimeout(() => { timers.delete(sessionId); scheduleAgentWorkDrain(sessionId); }, waitMs);
+            timer.unref?.(); timers.set(sessionId, timer);
+          }
+          return;
         }
+      }
+      const timer = timers.get(sessionId);
+      if (timer) { clearTimeout(timer); timers.delete(sessionId); }
+      host = await hostDecision(next, state);
+      if (!host.allowed) { await block(next, host); return; }
+      claimed = await store.claimRuntimeQueueOperation(next, host.supportsNoTools === true);
+      if (!claimed) return;
+      watchedSessions.add(sessionId);
+      // Recheck after the asynchronous claim. The final command compares the
+      // entire run/binding observation and current mailbox/Git policy atomically.
+      state = await snapshot(sessionId);
+      let idle = false;
+      if (sessionHasActiveRun(state.session)) {
+        try { idle = ['idle', 'stopped'].includes(await inspect(sessionId, state)); }
+        catch { /* The acknowledged claim is released below without dispatch. */ }
+      }
+      host = await hostDecision(claimed, state);
+      const prepared = await store.prepareRuntimeQueueDispatch(claimed, { observedRun: state.runIdentity,
+        reconciledIdle: idle, hostDecision: host, supportsNoTools: host.supportsNoTools === true });
+      if (!prepared?.prepared) {
+        if (prepared?.task?.status === 'queued') registerRuntimeQueuedWork(sessionId, prepared.task.taskId);
         return;
       }
+      claimed = prepared.task;
     }
-    const timer = timers.get(sessionId);
-    if (timer) { clearTimeout(timer); timers.delete(sessionId); }
-    host = await hostDecision(next, state);
-    if (!host.allowed) { await block(next, host); return; }
-    let claimed = await store.claimRuntimeQueueOperation(next, host.supportsNoTools === true);
-    if (!claimed) return;
     watchedSessions.add(sessionId);
-    // Recheck after the asynchronous claim. The final command compares the
-    // entire run/binding observation and current mailbox/Git policy atomically.
-    state = await snapshot(sessionId);
-    let idle = false;
-    if (sessionHasActiveRun(state.session)) {
-      try { idle = ['idle', 'stopped'].includes(await inspect(sessionId, state)); }
-      catch { /* The acknowledged claim is released below without dispatch. */ }
-    }
-    host = await hostDecision(claimed, state);
-    const prepared = await store.prepareRuntimeQueueDispatch(claimed, { observedRun: state.runIdentity,
-      reconciledIdle: idle, hostDecision: host, supportsNoTools: host.supportsNoTools === true });
-    if (!prepared?.prepared) {
-      if (prepared?.task?.status === 'queued') registerRuntimeQueuedWork(sessionId, prepared.task.taskId);
-      return;
-    }
-    claimed = prepared.task;
     forgetRuntimeQueuedWork(sessionId, claimed.taskId);
     logSessionMessageLatency(latencyTrace, 'task_claimed');
     try {

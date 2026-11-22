@@ -4,6 +4,7 @@ import CryptoKit
 @testable import CorptieClientSecurity
 
 private actor LostAcknowledgementServer {
+    var methods: [String] = []
     var posts = 0
     var savedBeforePost = false
     let messageID: String
@@ -15,6 +16,7 @@ private actor LostAcknowledgementServer {
     }
 
     func respond(_ request: URLRequest) throws -> (Data, URLResponse) {
+        methods.append(request.httpMethod ?? "GET")
         if request.httpMethod == "POST" {
             posts += 1
             let id = String(messageID.dropFirst("message:".count))
@@ -80,6 +82,8 @@ final class LoopbackMessageSenderTests: XCTestCase {
         request.httpBody = try JSONSerialization.data(withJSONObject: ["messageId":messageID,"text":"hello"])
         let (_, response) = try await sender.send(request, baseURL: base, sessionID: "session", messageID: messageID)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let methods = await server.methods
+        XCTAssertEqual(methods, ["POST", "GET"])
         let posts = await server.posts
         let savedBeforePost = await server.savedBeforePost
         XCTAssertEqual(posts, 1)

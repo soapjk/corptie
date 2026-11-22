@@ -214,3 +214,32 @@ test("Timeline read pool single-flights duplicate snapshots and rejects work aft
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("a stale final answer follows its own persisted turn on historical reads", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "corptie-final-turn-"));
+  const dbPath = join(directory, "corptie.sqlite");
+  const configPath = join(directory, "config.json");
+  const store = new CorptieStore({ dbPath, configPath, dataRoot: directory });
+  let pool;
+  try {
+    await store.initialize();
+    const sessionId = "session:final";
+    store.upsertSession({ id: sessionId, title: "Final", provider: "codex-app-server", status: "running" });
+    const item = { id: "final", turnId: "turn", bindingId: "binding", turnStatus: "inProgress",
+      type: "agentMessage", title: "", text: "done", presentationRole: "final_answer", status: "completed" };
+    store.upsertTimelineItemProjection(sessionId, item);
+    pool = new TimelineReadPool({ dbPath, configPath, dataRoot: directory, size: 1 });
+    const read = async () => (await pool.readTimelineWindow({ sessionId, limit: 20 })).window.items[0].turnStatus;
+    assert.equal(await read(), "inProgress");
+    store.upsertSessionTurn({ sessionId, turnId: "turn", bindingId: "other", routingVersion: 1,
+      executionStatus: "completed", finalItemId: item.id });
+    assert.equal(await read(), "inProgress");
+    store.upsertSessionTurn({ sessionId, turnId: "turn", bindingId: item.bindingId, routingVersion: 1,
+      executionStatus: "completed", finalItemId: item.id });
+    assert.equal(await read(), "completed");
+  } finally {
+    await pool?.close();
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

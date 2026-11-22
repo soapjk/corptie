@@ -123,9 +123,11 @@ test("authorized deletion removes Task from detail and list and remains deleted 
 test("deletion request returns a durable operation before slow cleanup completes", async () => {
   const f = await fixture();
   try {
-    let releaseCleanup;
+    let releaseCleanup, enterCleanup;
+    const cleanupStarted = new Promise(resolve => { enterCleanup = resolve; });
     const cleanupGate = new Promise((resolve) => { releaseCleanup = resolve; });
     f.deletion.deleteSession = async (sessionId) => {
+      enterCleanup();
       await cleanupGate;
       return f.store.deleteSession(sessionId);
     };
@@ -140,13 +142,10 @@ test("deletion request returns a durable operation before slow cleanup completes
     assert.equal(accepted.accepted, true);
     assert.equal(accepted.operation.state, "queued");
     assert.equal(f.store.getTask("task:delete").deletion_status, "deleting");
-    await new Promise((resolve) => setImmediate(resolve));
+    await cleanupStarted;
     assert.equal((await f.deletion.getOperation(accepted.operation.operationId)).state, "running");
     releaseCleanup();
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      if ((await f.deletion.getOperation(accepted.operation.operationId)).state === "succeeded") break;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
+    await f.deletion.inFlight.get(accepted.operation.operationId);
     assert.equal((await f.deletion.getOperation(accepted.operation.operationId)).state, "succeeded");
     const replay = await f.deletion.request("task:delete", {
       mode: "safe", idempotencyKey: "delete:slow"

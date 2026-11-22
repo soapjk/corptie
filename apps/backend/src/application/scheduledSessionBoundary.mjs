@@ -10,13 +10,13 @@ export function createScheduledSessionBoundary({
       error.code = "ENVIRONMENT_MISMATCH";
       throw error;
     }
-    const logical = await store.getLogicalSession(logicalSessionId);
-    if (!logical) {
+    const reference = await store.getSessionReferenceData(logicalSessionId);
+    if (!reference?.logical || reference.logical.logicalSessionId !== logicalSessionId) {
       const error = new Error(`Logical Session ${logicalSessionId} does not exist.`);
       error.code = "SESSION_NOT_FOUND";
       throw error;
     }
-    const session = logical.legacySessionId ? await store.getSession(logical.legacySessionId) : null;
+    const session = reference.session;
     if (!session) {
       const error = new Error(`Logical Session ${logicalSessionId} has no current Session projection.`);
       error.code = "SESSION_NOT_FOUND";

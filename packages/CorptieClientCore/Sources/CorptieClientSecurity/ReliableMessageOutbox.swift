@@ -89,6 +89,11 @@ public actor ReliableMessageOutbox {
         injectedKey = key
     }
 
+    func record(id: String) throws -> ReliableOutgoingMessage? {
+        try load()
+        return records[id]
+    }
+
     public func all() throws -> [ReliableOutgoingMessage] {
         try load()
         return records.values.sorted {

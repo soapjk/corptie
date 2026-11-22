@@ -9,7 +9,7 @@ import { workspaceTransitionBlocksWork } from "../runtime/workspaceTransitionBar
 // lifecycle projection remain in the provider-neutral application services.
 export function createCodexTurnDispatcher({
   store, codexRuntime, resolvePreparedWorkspaceRoute, bumpChoiceGeneration,
-  ensureCodexSessionPermissions, sessionWithLogicalWorkspace,
+  ensureCodexSessionPermissions,
   collaborationThreadOptionsForSession
 }) {
   async function sendCodexProviderMessage(reference, value, context = {}) {
@@ -36,10 +36,7 @@ export function createCodexTurnDispatcher({
     bumpChoiceGeneration(sessionId);
     await store.clearActiveChoicePrompt(sessionId);
     const permissionsStartedAt = Date.now();
-    const managed = await ensureCodexSessionPermissions(await sessionWithLogicalWorkspace(
-      await store.getSession(sessionId) ?? before,
-      logicalRoute
-    ));
+    const managed = await ensureCodexSessionPermissions(await store.getSession(sessionId) ?? before);
     logSessionMessageLatency(latencyTrace, "permissions_resolved", {
       durationMs: Date.now() - permissionsStartedAt
     });

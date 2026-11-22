@@ -15,10 +15,10 @@ struct CorptieTaskDeletionInteractionTests {
         let mobile = try String(contentsOf: package.appendingPathComponent("../ipad/Sources/PadEntityMenus.swift"), encoding: .utf8)
         for source in [desktop, mobile] {
             #expect(source.contains("TaskDeletionConfirmationPolicy.isTaskLevelBlocker"))
-            #expect(source.contains("不影响父任务、兄弟任务"))
+            #expect(source.contains("删除此任务及其子任务；已合入父分支的代码不受影响。"))
         }
         #expect(!desktop.contains("TextField("))
-        #expect(desktop.contains("onDelete(true, deleteWorktree, artifactDisposition)"))
+        #expect(desktop.contains("onDelete(true, deleteWorktree, artifactDisposition, options)"))
         #expect(mobile.contains("request.acknowledgeDataLoss = true"))
         let mobileDeletion = try #require(mobile.components(separatedBy: "struct PadDeleteTaskSheet: View").last)
         #expect(!mobileDeletion.contains("TextField("))
@@ -61,10 +61,18 @@ struct CorptieTaskDeletionInteractionTests {
         #expect(source.contains("var workOutlineList: some View"))
         #expect(source.contains("workPendingEdit = work"))
         #expect(source.contains("workPendingDeletion = work"))
-        #expect(source.contains("func taskRow(_ task: CorptieTask, ownsContextMenu: Bool = true) -> some View"))
+        #expect(source.contains("func taskRow(_ task: CorptieTask, ownsContextMenu: Bool = true"))
         #expect(!source.contains("Button(L10n(\"Open Details\"), systemImage: \"sidebar.right\")"))
         #expect(source.contains("taskPendingEdit = task"))
         #expect(source.contains("taskDeletionPresentation = task"))
+    }
+
+    @Test func deletionInspectionRunsInsideThePresentedSheetAtEveryDesktopEntryPoint() throws {
+        let sources = try [warRoomSource(), warRoomSource("WorkTasks/CorptieTaskDetailView.swift"), unifiedConsoleSource()]
+        for source in sources {
+            #expect(source.contains("TaskDeletionInspectionView(task: task"))
+            #expect(!source.contains("await client.inspectCorptieTaskDeletion"))
+        }
     }
 
     @Test

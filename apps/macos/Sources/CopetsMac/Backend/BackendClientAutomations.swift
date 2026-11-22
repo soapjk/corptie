@@ -1,15 +1,6 @@
 import Foundation
 
 extension BackendClient {
-    func loadScheduledTasks(
-        for session: TaskSession,
-        expectedSelectionGeneration: UInt64? = nil
-    ) async {
-        await scheduledTaskController.loadScheduledTasks(
-            for: session, expectedSelectionGeneration: expectedSelectionGeneration
-        )
-    }
-
     nonisolated static func scheduledTaskListURL(baseURL: URL, logicalSessionId: String? = nil) -> URL? {
         ScheduledTaskAPI.listURL(baseURL: baseURL, logicalSessionId: logicalSessionId)
     }

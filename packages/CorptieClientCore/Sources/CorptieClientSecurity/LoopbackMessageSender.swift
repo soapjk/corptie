@@ -41,7 +41,8 @@ public actor LoopbackMessageSender {
             sessionID: sessionID, displaySessionID: sessionID, text: text, images: images, id: String(id))
         let outbox = try await resolveOutbox()
         let record: ReliableOutgoingMessage
-        if let previous = try await outbox.all().first(where: { $0.id == candidate.id }) {
+        let previous = try await outbox.record(id: candidate.id)
+        if let previous {
             guard previous.serverID == candidate.serverID, previous.deviceID == candidate.deviceID,
                   previous.sessionID == candidate.sessionID, Self.samePayload(previous.text, candidate.text),
                   previous.images.count == images.count,
@@ -52,11 +53,11 @@ public actor LoopbackMessageSender {
         } else { record = candidate; try await outbox.save(record) }
         await onPersisted()
         defer { scheduleRecovery(baseURL) }
-        do { return try await deliver(record, request: request, baseURL: baseURL, outbox: outbox) }
+        do { return try await deliver(record, request: request, baseURL: baseURL, outbox: outbox, fresh: previous == nil) }
         catch {
             // Cancellation or a lost response after persistence cannot return
             // ownership to an editable draft while recovery may still deliver.
-            if let current = try? await outbox.all().first(where: { $0.id == record.id }), current.state == .rejected {
+            if let current = try? await outbox.record(id: record.id), current.state == .rejected {
                 throw error
             }
             throw LoopbackSubmissionError.awaitingConfirmation
@@ -109,26 +110,28 @@ public actor LoopbackMessageSender {
         }
     }
     private func deliver(_ record: ReliableOutgoingMessage, request: URLRequest, baseURL: URL,
-                         outbox: ReliableMessageOutbox) async throws -> (Data, URLResponse) {
+                         outbox: ReliableMessageOutbox, fresh: Bool = false) async throws -> (Data, URLResponse) {
         guard active.insert(record.id).inserted else { throw LoopbackSubmissionError.awaitingConfirmation }
         defer { active.remove(record.id) }
         let payload = try JSONSerialization.jsonObject(with: Data(record.text.utf8)) as? [String: Any]
         guard let messageID = payload?["messageId"] as? String else { throw ReliableOutboxError.invalidIdentity }
         for attempt in 0..<3 {
             do {
-                var receipt = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/messages/\(messageID)/receipt"))
-                receipt.timeoutInterval = 10
-                let (data, response) = try await transport(receipt)
-                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-                let receiptBody = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                if http.statusCode == 200, receiptBody?["accepted"] as? Bool == true,
-                   receiptBody?["messageId"] as? String == messageID,
-                   receiptBody?["sessionId"] as? String == record.sessionID {
-                    try await outbox.remove(record.id)
-                    removeStagedImages(record)
-                    return (data, response)
+                if !fresh || attempt > 0 {
+                    var receipt = URLRequest(url: baseURL.appending(path: "sessions/\(record.sessionID)/messages/\(messageID)/receipt"))
+                    receipt.timeoutInterval = 10
+                    let (data, response) = try await transport(receipt)
+                    guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                    let receiptBody = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    if http.statusCode == 200, receiptBody?["accepted"] as? Bool == true,
+                       receiptBody?["messageId"] as? String == messageID,
+                       receiptBody?["sessionId"] as? String == record.sessionID {
+                        try await outbox.remove(record.id)
+                        removeStagedImages(record)
+                        return (data, response)
+                    }
+                    guard http.statusCode == 404, receiptBody?["code"] as? String == "MESSAGE_NOT_RECEIVED" else { throw LoopbackSubmissionError.awaitingConfirmation }
                 }
-                guard http.statusCode == 404, receiptBody?["code"] as? String == "MESSAGE_NOT_RECEIVED" else { throw LoopbackSubmissionError.awaitingConfirmation }
                 let outgoing = try await importingImages(record, request: request, baseURL: baseURL)
                 let result = try await transport(outgoing)
                 guard let received = result.1 as? HTTPURLResponse else { throw LoopbackSubmissionError.awaitingConfirmation }

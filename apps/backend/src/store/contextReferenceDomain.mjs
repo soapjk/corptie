@@ -1,3 +1,4 @@
+import { normalizeStoredText, normalizeStoredItem, isAgentNoise } from "./storedTimelinePresentation.mjs";
 import { createHash } from "node:crypto";
 import { SessionContextReferenceService } from "../application/sessionContextReferenceService.mjs";
 import { assertWorker, runKnowledgeCommand } from "./knowledgeDomainReceipts.mjs";
@@ -33,7 +34,26 @@ export function createContextReferenceDomain(store) {
       if (current.targetType === "session") {
         const session = store.getSession(current.targetId);
         if (!session) fail("SESSION_NOT_FOUND", 404);
-        return { session };
+        const messages = [];
+        let before;
+        while (messages.length < 8) {
+          const rows = store.selectAll(`SELECT id, type, text, raw_metadata_json AS rawMetadataJSON, created_at
+            FROM session_items WHERE session_id=? AND type IN ('userMessage','agentMessage')
+              ${before ? "AND (created_at,id)<(?,?)" : ""}
+            ORDER BY created_at DESC, id DESC LIMIT 8`, [session.id, ...(before ?? [])]);
+          for (const row of rows) {
+            const provider = session.external?.provider;
+            const text = normalizeStoredText(row.text, provider);
+            if (!text?.trim() || isAgentNoise(text)) continue;
+            const item = normalizeStoredItem({ ...row, text }, provider);
+            if (!item.text?.trim()) continue;
+            messages.push(`${item.type === "userMessage" ? "User" : "Assistant"}: ${item.text.trim()}`);
+            if (messages.length === 8) break;
+          }
+          if (rows.length < 8) break;
+          before = [rows.at(-1).created_at, rows.at(-1).id];
+        }
+        return { session, messages: messages.reverse() };
       }
       fail("INVALID_CONTEXT_REFERENCE_TYPE");
     }

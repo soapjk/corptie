@@ -70,9 +70,14 @@ export class ProviderEventProjector {
         });
       }
     }
+    // This Turn read is also needed below for terminal outcome projection.
+    // Reuse it; unrelated events must not query connection-status items.
+    const existingTurn = event.turnId
+      ? this.store.getSessionTurn?.(sessionId, event.bindingId, event.turnId) ?? null
+      : null;
     if (ITEM_EVENT_TYPES.has(event.type) && event.payload?.item) {
-      const settledTurnStatus = event.type.startsWith("interaction.") && event.turnId
-        ? this.store.getSessionTurn?.(sessionId, event.bindingId, event.turnId)?.execution_status
+      const settledTurnStatus = event.type.startsWith("interaction.")
+        ? existingTurn?.execution_status
         : null;
       timelineChanged = this.persistItem(
         sessionId,
@@ -85,11 +90,6 @@ export class ProviderEventProjector {
         correlatedWork
       ) || timelineChanged;
     }
-    // This Turn read is also needed below for terminal outcome projection.
-    // Reuse it; unrelated events must not query connection-status items.
-    const existingTurn = event.turnId
-      ? this.store.getSessionTurn?.(sessionId, event.bindingId, event.turnId) ?? null
-      : null;
     if (event.turnId && binding.isCurrentRoute !== false
       && (event.type === "provider.error" || TERMINAL_EVENT_STATUS.has(event.type)
         || CONNECTION_ACTIVITY_EVENT_TYPES.has(event.type))) {
@@ -103,7 +103,7 @@ export class ProviderEventProjector {
       }
     }
     if (event.type === "plan.updated" && event.turnId) {
-      const settledTurnStatus = this.store.getSessionTurn?.(sessionId, event.bindingId, event.turnId)?.execution_status;
+      const settledTurnStatus = existingTurn?.execution_status;
       const isSessionTaskList = event.payload?.plan?.planKey === "claude-tasks";
       const planId = isSessionTaskList
         ? `execution-plan:${event.bindingId}:${event.turnId}:claude-tasks`
@@ -200,7 +200,7 @@ export class ProviderEventProjector {
         createdAt: event.occurredAt ?? event.receivedAt
       }, event.bindingId) || timelineChanged;
     }
-    const projectedTurnItems = event.turnId
+    const projectedTurnItems = event.turnId && TERMINAL_EVENT_STATUS.has(event.type)
       ? this.store.getItemsForTurn?.(sessionId, event.turnId, session.external?.provider) ?? []
       : [];
     if (TERMINAL_EVENT_STATUS.has(event.type)) {
@@ -214,18 +214,26 @@ export class ProviderEventProjector {
         }, event.bindingId) || timelineChanged;
       }
     }
-    const finalAgentMessage = event.type === "turn.completed"
-      ? finalItemForTurn({ items: projectedTurnItems }, event.turnId)
-      : null;
+    const terminalFinalItem = finalItemForTurn(projectedTurnItems, event.turnId, event.bindingId);
+    const finalAgentMessage = event.type === "turn.completed" ? terminalFinalItem : null;
     const terminalOutcome = providerTerminalOutcome(event, existingTurn);
 
-    const priorTurnStatus = event.type.startsWith("interaction.") && event.turnId
-      ? this.store.getSessionTurn?.(sessionId, event.bindingId, event.turnId)?.execution_status
+    const priorTurnStatus = event.type.startsWith("interaction.")
+      ? existingTurn?.execution_status
       : null;
     const turnStatus = ["completed", "failed", "cancelled"].includes(priorTurnStatus)
       ? null : projectedTurnStatus(event, terminalOutcome);
     if (turnStatus && event.turnId) {
-      const finalItem = finalItemForTurn({ items: projectedTurnItems }, event.turnId);
+      const currentItem = event.payload?.item;
+      const finalItem = terminalFinalItem ?? (currentItem?.presentationRole === "final_answer"
+        ? finalItemForTurn([this.store.getSessionItem(sessionId, currentItem.id)], event.turnId, event.bindingId)
+        : null);
+      const effectiveStatus = existingTurn?.execution_status;
+      const finalStatus = ["completed", "failed", "cancelled"].includes(effectiveStatus) ? effectiveStatus : turnStatus;
+      if (finalItem?.bindingId === event.bindingId && finalItem.presentationRole === "final_answer"
+          && ["completed", "failed", "cancelled"].includes(finalStatus) && finalItem.turnStatus !== finalStatus) {
+        timelineChanged = this.persistItem(sessionId, { ...finalItem, turnStatus: finalStatus }, event.bindingId) || timelineChanged;
+      }
       this.store.upsertSessionTurn({
         sessionId,
         bindingId: event.bindingId,
@@ -500,9 +508,9 @@ function sessionStatus(event, unsettled, previousStatus, isCurrentRoute, termina
   return terminal === "completed" ? "complete" : terminal;
 }
 
-function finalItemForTurn(payload, turnId) {
-  return [...(payload?.items ?? [])].reverse().find((item) =>
-    item?.turnId === turnId
+function finalItemForTurn(items, turnId, bindingId) {
+  return items.findLast((item) =>
+    item?.turnId === turnId && item.bindingId === bindingId
     && (item?.type === "agentMessage" || isAsyncInput(item))
     && item?.presentationRole === "final_answer"
     && typeof item.text === "string"

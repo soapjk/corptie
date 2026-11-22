@@ -146,6 +146,27 @@ test("Memory model output is rejected when session scope changes while the host 
   } finally { await f.close(); }
 });
 
+test("resolving an unchanged file and a Session reference only reads their context", async () => {
+  const f = await fixture();
+  try {
+    const path = join(f.directory, "context.txt");
+    await writeFile(path, "private content");
+    let changes = 0;
+    const refs = new AsyncSessionContextReferenceService({ store: f.store, onChanged: () => { changes++; } });
+    await refs.create("session:chat", { targetType: "localFile", locator: path });
+    await refs.create("session:chat", { targetType: "session", targetId: "session:knowledge" });
+    const first = await refs.resolve("session:chat");
+    const previous = changes;
+    assert.match(first.prompt, /User: I prefer concise answers/);
+    assert.doesNotMatch(first.prompt, /private content/);
+    assert.equal((await refs.resolve("session:chat")).prompt, first.prompt);
+    assert.equal(changes, previous);
+    await writeFile(path, "changed contents");
+    await refs.resolve("session:chat");
+    assert.equal(changes, previous + 1);
+  } finally { await f.close(); }
+});
+
 test("a delayed local reference refresh cannot recreate a deleted reference and notifications remain durable", { timeout: 30000 }, async () => {
   const f = await fixture();
   try {

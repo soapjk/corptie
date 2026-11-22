@@ -92,7 +92,7 @@ test("a newly created Provider Session persists provider-neutral entity ownershi
     const task = store.createTask({
       id: "task:one",
       workId: work.id,
-      title: "Work Item",
+      title: "Work-Item",
       mainAgentId: agent.agentId
     });
     persistProviderSessionProjection(store, {

@@ -12,6 +12,7 @@ struct SessionDetailPanel: View {
     let session: TaskSession
     var railWidth: CGFloat = 280
     var activity: ConversationDetailPresentationActivity? = nil
+    @State private var schedulePanelID = UUID()
     private var isPresentationActive: Bool {
         guard let activity else { return true }
         return activity.allows(generation: activity.generation)
@@ -434,6 +435,13 @@ struct SessionDetailPanel: View {
             contextReferencesSection
 
             ScheduledSessionStrip(session: session)
+                .task(id: isPresentationActive ? session.id : nil) {
+                    guard !Task.isCancelled else { return }
+                    let controller = backendClient.scheduledTaskController
+                    controller.presentDetail(schedulePanelID, sessionID: isPresentationActive ? session.id : nil)
+                    if isPresentationActive { await controller.refreshVisibleDetail(for: session) }
+                }
+                .onDisappear { backendClient.scheduledTaskController.presentDetail(schedulePanelID, sessionID: nil) }
 
             ConversationWorktreeCard(sessionID: session.id, refreshID: session.updatedAt,
                 api: {

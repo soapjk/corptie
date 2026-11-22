@@ -78,6 +78,7 @@ export class HostToolCatalog {
   constructor(namespaces = [], options = {}) {
     this.hostToolContractRevision = normalizedText(options.hostToolContractRevision)
       ?? TOOL_HOST_CONTRACT_REVISION;
+    this.cachedSnapshot = null;
     this.toolsByName = new Map();
     this.names = new Map();
     this.#register({
@@ -116,8 +117,9 @@ export class HostToolCatalog {
         "Only the Tool Host may define bootstrap tools; capability namespaces must remain deferred."
       );
     }
+    this.cachedSnapshot = null;
     for (const rawDefinition of namespace.tools) {
-      const definition = normalizedDefinition(rawDefinition);
+      const definition = freezeDefinition(structuredClone(normalizedDefinition(rawDefinition)));
       const canonicalName = definition.name;
       const aliases = normalizedAliases(rawDefinition?.aliases);
       this.#claimName(canonicalName, canonicalName);
@@ -223,6 +225,7 @@ export class HostToolCatalog {
   }
 
   snapshot() {
+    if (this.cachedSnapshot?.hostToolContractRevision === this.hostToolContractRevision) return this.cachedSnapshot;
     const canonical = this.#canonicalEntries().map((entry) => ({
       canonicalName: entry.canonicalName,
       domainId: entry.domainId,
@@ -267,7 +270,7 @@ export class HostToolCatalog {
         sourceIds: Object.freeze([...new Set(entries.map((entry) => entry.source.sourceId))].sort())
       }));
     }
-    return Object.freeze({
+    this.cachedSnapshot = Object.freeze({
       catalogVersion,
       catalogContractVersion,
       hostToolContractRevision: this.hostToolContractRevision,
@@ -281,6 +284,7 @@ export class HostToolCatalog {
       bootstrap: Object.freeze([TOOL_CATALOG_SEARCH, TOOL_DOMAIN_LOAD]),
       domains: Object.freeze(domains)
     });
+    return this.cachedSnapshot;
   }
 
   async execute(input = {}) {
@@ -402,6 +406,14 @@ function assertBootstrapAbi() {
   error.expectedContractHash = TOOL_HOST_BOOTSTRAP_CONTRACT_HASH;
   error.actualContractHash = actualContract;
   throw error;
+}
+
+function freezeDefinition(value) {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const child of Object.values(value)) freezeDefinition(child);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 function normalizedDefinition(input) {

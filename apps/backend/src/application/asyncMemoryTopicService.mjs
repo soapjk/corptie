@@ -9,6 +9,7 @@ export class AsyncMemoryTopicService {
   constructor({ store, classify = null, clock = () => Date.now(), concurrency = 2, pendingLimit = 64 } = {}) {
     Object.assign(this, { store: requireKnowledgeStore(store), classify, clock,
       concurrency: Math.max(1, Math.min(4, concurrency)), pendingLimit: Math.max(1, Math.min(256, pendingLimit)) });
+    this.reservations = new Map();
     this.pending = new Map(); this.inFlight = new Map(); this.generations = new Map(); this.closed = false;
     this.paused=false;this.pauseFlight=null;this.requestFlights=new Set();
   }
@@ -23,6 +24,20 @@ export class AsyncMemoryTopicService {
   }
   async requestUpdate(session, message, requestId = null) {
     if (this.closed || !session?.id) return;
+    if (requestId) {
+      const reservation = this.reservations.get(session.id);
+      if (reservation?.requestId === requestId) return reservation.promise;
+      if (this.pending.get(session.id)?.requestId === requestId) return;
+    }
+    const promise = this.reserveUpdate(session, message, requestId);
+    this.reservations.set(session.id, { requestId, promise });
+    try {
+      await promise;
+    } finally {
+      if (this.reservations.get(session.id)?.promise === promise) this.reservations.delete(session.id);
+    }
+  }
+  async reserveUpdate(session, message, requestId) {
     const text = Buffer.from(String(message ?? "").trim().slice(0, 8192)).toString();
     const previous = this.pending.get(session.id);
     previous?.controller.abort(); previous?.resolve(null); this.pending.delete(session.id);

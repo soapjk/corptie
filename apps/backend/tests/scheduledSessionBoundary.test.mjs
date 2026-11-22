@@ -9,6 +9,7 @@ function fixture() {
   let allowed = true;
   const boundary = createScheduledSessionBoundary({
     store: {
+      getSessionReferenceData: id => id === "logical" ? { logical: {logicalSessionId: id}, session } : null,
       getLogicalSession: (id) => id === "logical" ? { logicalSessionId: "logical", legacySessionId: "session" } : null,
       getLogicalSessionByLegacySessionId: () => ({ logicalSessionId: "logical" }),
       getSession: () => session,

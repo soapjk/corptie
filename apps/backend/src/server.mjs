@@ -1416,7 +1416,7 @@ async function applyOpenClackyToolPlanAtTurnBoundary(binding, plan, request) {
 
 const {
   getTimelineReadPool, closeTimelineReadPool, getStoredSessionSnapshot,
-  readSessionHistory, readSessionTimelineWindow, readStoredSessionDetail
+  readSessionHistory, readSessionTimelineWindow
 } = createSessionTimelineReader({ store: domainStore,
   readPaths: () => ({ dbPath: dataLocation.dbPath, configPath: dataLocation.configPath, dataRoot: dataLocation.dataRoot }),
   requireSessionReference: requireAsyncSessionReference, decorateSessionForClient });
@@ -1561,8 +1561,7 @@ platformOperationService = createPlatformOperationComposition({
 });
 const sessionContextReferenceService = new AsyncSessionContextReferenceService({
   store: domainStore,
-  onChanged: change => detailServiceFor(domainStore, detailMigration).invalidate(change),
-  readSessionDetail: async sessionId => readStoredSessionDetail(await requireAsyncSessionReference(sessionId))
+  onChanged: change => detailServiceFor(domainStore, detailMigration).invalidate(change)
 });
 const knowledgeEffectDispatcher = new KnowledgeEffectDispatcher({
   store: domainStore,
@@ -2345,7 +2344,7 @@ async function getUnifiedSessionSnapshot(sessionId) {
 }
 
 
-async function requireAsyncSessionReference(sessionId) {
+async function requireAsyncSessionReference(sessionId, { includeLogicalRoute = false } = {}) {
   const data = await domainStore.getSessionReferenceData(sessionId);
   if (!data) throw Object.assign(new Error("Session not found."), { code: "SESSION_NOT_FOUND", statusCode: 404 });
   const { session, logical } = data;
@@ -2356,7 +2355,7 @@ async function requireAsyncSessionReference(sessionId) {
   return { sessionId: data.sessionId, logicalSessionId: logical?.logicalSessionId ?? null,
     requestedSessionId: data.requestedSessionId, bindingId: binding?.bindingId ?? null,
     providerId, providerSessionId, routingVersion: logical?.routingVersion ?? null,
-    metadata: { session, providerMetadata: binding?.providerMetadata ?? {}, legacySessionId: data.sessionId } };
+    metadata: { session, ...(includeLogicalRoute && {logicalRoute: logical}), providerMetadata: binding?.providerMetadata ?? {}, legacySessionId: data.sessionId } };
 }
 
 
@@ -2403,7 +2402,7 @@ async function projectSessionChannelMessageForSender(result) {
 
 
 const sessionMessageOperation = createSessionMessageOperation({
-  store: domainStore, requireSessionReference: requireAsyncSessionReference, agentProviderRegistry, sessionChannelService,
+  store: domainStore, requireSessionReference: id => requireAsyncSessionReference(id, {includeLogicalRoute: true}), agentProviderRegistry, sessionChannelService,
   resolveSessionChannelRequest, collaborationCore, resolveCollaborationConfirmation,
   sessionBindingReadinessProbe, sessionApplicationService, emitEvent, now,
   decorateSessionForClient, chatResourceService, providerTurnResponseWatchdog,

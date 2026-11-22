@@ -36,7 +36,7 @@ export function createTaskDeletionBackgroundWork({ store, probe = worktreeProces
       if (!await processOwner(candidate.pid)) continue;
       const observed = await identity(candidate.pid, `task-deletion:${taskId}`);
       if (!observed) continue;
-      if (!await processOwner(candidate.pid) || !(await probe(path)).some(p => p.pid === candidate.pid && p.path === candidate.path)) continue;
+      if (!await processOwner(candidate.pid) || !(await probe(path, candidate.pid)).some(p => p.pid === candidate.pid && p.path === candidate.path)) continue;
       owners.push({ pid: observed.pid, pgid: null, kernelStartTime: observed.kernelStartTime,
         executableHash: observed.executableRealpathHash, ownership: "user-worktree" });
     }
@@ -56,7 +56,7 @@ export function createTaskDeletionBackgroundWork({ store, probe = worktreeProces
       if (!state.canStop) throw error('TASK_BACKGROUND_IDENTITY_UNPROVEN', '后台进程归属尚未确认，请等待退出后继续清理。');
       for (const owner of state.owners) {
         if (owner.ownership === "user-worktree") {
-          const present = (await probe(path)).some(p => p.pid === owner.pid);
+          const present = (await probe(path, owner.pid)).some(p => p.pid === owner.pid);
           if (!present) continue;
           if (!await processOwner(owner.pid)) throw error('TASK_BACKGROUND_IDENTITY_UNPROVEN', '后台进程归属已变化，目录已保留，请重新检查。');
         }

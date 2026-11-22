@@ -7,8 +7,8 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
     return ["done", "complete", "completed"].includes(String(status ?? ""));
   }
 
-  async function inspectTaskWorktree(taskId, deletionOperation = null) {
-    const task = await store.getTask(taskId);
+  async function inspectTaskWorktree(taskId, deletionOperation = null, snapshot = null) {
+    const task = snapshot?.task ?? await store.getTask(taskId);
     if (!task) {
       const error = new Error(`Task not found: ${taskId}`);
       error.code = "TASK_NOT_FOUND";
@@ -23,7 +23,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
         return { status: "unavailable", worktree: null, blocker: error.code ?? "WORKTREE_UNAVAILABLE", detail: error.message };
       }
     }
-    const sessions = await store.listSessionsByTask(taskId);
+    const sessions = snapshot?.sessions ?? await store.listSessionsByTask(taskId);
     const delivery = await store.getTaskDeliveryBinding?.(taskId);
     if (delivery) {
       let project;

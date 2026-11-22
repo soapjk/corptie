@@ -93,14 +93,15 @@ export class ScheduledSessionTaskService {
   async list(options = {}, actor) {
     const startedAt = performance.now();
     const phases = {};
+    const asOf = this.now().toISOString();
     let phaseStartedAt = performance.now();
-    await this.#expireDueTasks(this.now());
-    phases.expirationMs = roundedMilliseconds(performance.now() - phaseStartedAt);
-    phaseStartedAt = performance.now();
     // A scoped Detail read must report denied access, not disguise it as an empty card.
     // Unscoped lists still filter each task independently to avoid leaking other Sessions.
     if (options.logicalSessionId) await this.#authorize(actor, options.logicalSessionId, "read");
+    phases.scopeAuthorizationMs = roundedMilliseconds(performance.now() - phaseStartedAt);
+    phaseStartedAt = performance.now();
     const tasks = await this.store.listScheduledSessionTasks({
+      asOf,
       environment: this.environment,
       logicalSessionId: options.logicalSessionId,
       status: options.status,
@@ -119,7 +120,7 @@ export class ScheduledSessionTaskService {
     }
     phases.authorizationMs = roundedMilliseconds(performance.now() - phaseStartedAt);
     phaseStartedAt = performance.now();
-    const result = options.includeRuns && !options.overview
+    const result = authorizedTasks.length && options.includeRuns && !options.overview
       ? attachRuns(authorizedTasks, new Map(await this.store.readScheduledRunGroups(
         authorizedTasks.map((task) => task.taskId)
       )))

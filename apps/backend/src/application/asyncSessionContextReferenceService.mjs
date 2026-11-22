@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { SessionContextReferenceService, SESSION_CONTEXT_REFERENCE_TYPES } from "./sessionContextReferenceService.mjs";
 import { knowledgeCommand, requireKnowledgeStore } from "./knowledgeCommandPort.mjs";
@@ -96,12 +97,7 @@ export class AsyncSessionContextReferenceService extends SessionContextReference
     if (reference.targetType === "webURL") return { title: reference.snapshotTitle ?? reference.displayName, text: reference.snapshotText ?? "" };
     const document = await this.store.readContextReferenceDocument(ownerId, reference.referenceId, snapshot.revision);
     if (!document.session) return document;
-    const session = document.session;
-    const detail = this.readSessionDetail ? await this.readSessionDetail(session.id).catch(() => null) : null;
-    const messages = (detail?.items ?? []).filter(item => ["userMessage", "agentMessage"].includes(item.type) && optionalText(item.text))
-      .slice(-8).map(item => `${item.type === "userMessage" ? "User" : "Assistant"}: ${item.text.trim()}`);
-    const current = await this.ownedReference(ownerId, reference.referenceId);
-    if (current.revision !== snapshot.revision) fail("CONTEXT_REFERENCE_CHANGED");
+    const { session, messages } = document;
     return { title: `Session: ${session.title}`, text: `Status: ${session.status}\nLast activity: ${session.updatedAt}\nRecent conversation: ${messages.join("\n\n") || session.summary || ""}` };
   }
   async resolveLocalSnapshot(ownerId, snapshot) {
@@ -113,7 +109,13 @@ export class AsyncSessionContextReferenceService extends SessionContextReference
       if (!info.isFile()) fail("FILE_UNAVAILABLE", 400);
       metadata.bytes = info.size; metadata.modifiedAt = info.mtime.toISOString();
     } catch (error) { status = error.code === "ENOENT" ? "missing" : "unavailable"; metadata.lastError = error.message; }
-    await this.commitUpdate(ownerId, snapshot, { status, metadata, contentHash: null, snapshotText: null, snapshotTitle: null, snapshotAt: null });
+    if (reference.status !== status || !isDeepStrictEqual(reference.metadata, metadata)
+        || [reference.contentHash, reference.snapshotText, reference.snapshotTitle, reference.snapshotAt].some(value => value != null)) {
+      await this.commitUpdate(ownerId, snapshot, { status, metadata, contentHash: null, snapshotText: null, snapshotTitle: null, snapshotAt: null });
+    } else {
+      // The file stat was asynchronous. A replaced or deleted attachment must still lose the race.
+      if ((await this.ownedReference(ownerId, reference.referenceId)).revision !== snapshot.revision) fail("CONTEXT_REFERENCE_CHANGED");
+    }
     return { title: reference.displayName, status, text: [JSON.stringify({ fileName: reference.displayName,
       absolutePath: reference.locator, host: "Corptie backend host (not the mobile device)", status,
       ...(metadata.lastError ? { checkError: metadata.lastError } : {}) }),
