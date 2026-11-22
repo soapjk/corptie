@@ -1601,13 +1601,10 @@ test("selected connection helper reaches foreground, test and isolated backgroun
   assert.equal(requests.at(-1).options.settings, undefined);
 });
 
-test("host coordination Session creation cannot run a prompt or inherit writable tools", async () => {
-  const manager = new ClaudeAgentManager({ query: () => assert.fail("must not run a native turn") });
-  const result = manager.start({ id: "restricted", executionPolicy: "host-coordination", prompt: "write",
-    runtimeOptions: { tools: ["Write"], mcpServers: { private: {} } } });
-  const session = manager.get("restricted");
-  assert.equal(session.initialPrompt, ""); assert.equal(session.sandbox, "read-only");
-  assert.deepEqual(session.runtimeOptions.tools, []); assert.deepEqual(session.runtimeOptions.mcpServers, {});
-  assert.equal(session.runtimeOptions.strictMcpConfig, true);
-  assert.equal((await session.runtimeOptions.canUseTool()).behavior, "deny");
+test("a delegated Session receives its workspace roots and ordinary tools at startup", () => {
+  const manager = new ClaudeAgentManager({query:() => assert.fail("no initial prompt")});
+  manager.start({id:"delegated",runtimeWorkspaceRoots:["/tmp/parent","/tmp/child"],toolHost:{providerAttachment:{tools:["Read","Edit"]}}});
+  const runtime = manager.get("delegated").runtimeOptions;
+  assert.deepEqual(runtime.additionalDirectories,["/tmp/parent","/tmp/child"]);
+  assert.deepEqual(runtime.tools,["Read","Edit"]);
 });

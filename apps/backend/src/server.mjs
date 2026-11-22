@@ -608,7 +608,15 @@ const handleCommittedProviderTerminalLifecycle = createProviderTerminalLifecycle
   continuePendingWorkspaceTransition: (...args) => continuePendingWorkspaceTransition(...args),
   continuePendingProviderSwitch: (...args) => continuePendingProviderSwitch(...args),
   resumeWorkAfterTransition, scheduleAgentWorkDrain,
-  onTurnSettled: (entry) => settleMcpTurn(entry),checklistSettled:entry=>checklistContinuationService?.onTurnSettled(entry)
+  onTurnSettled: async entry => {
+    await settleMcpTurn(entry);
+    const {event,logicalRoute} = entry;
+    if (logicalRoute?.logicalSessionId && event.turnId && event.bindingId) {
+      await coordinationRequestService.settleNativeTurn(logicalRoute.logicalSessionId, {
+        sessionId:logicalRoute.legacySessionId, bindingId:event.bindingId, turnId:event.turnId
+      });
+    }
+  },checklistSettled:entry=>checklistContinuationService?.onTurnSettled(entry)
 });
 const assistantService = new AssistantService({
   store: domainStore,
@@ -1800,10 +1808,11 @@ sessionApplicationService.coordinationTurns = new CoordinationTurnService({
   emitEvent, resolveReference: requireAsyncSessionReference
 });
 sessionApplicationService.workChatReadOnlyTurns = new WorkChatReadOnlyTurnService({
+  reconcileDispatchSafety: id => worktreeIntegrationJobService.reconcileDispatchSafety(id),
   store: domainStore, registry: agentProviderRegistry, planner: backgroundAgentService, emitEvent,
   onTerminal: ({ event }) => handleCommittedProviderTerminalLifecycle({ event })
 });
-const coordinationRequestService = new CoordinationRequestService({ store: domainStore,
+const coordinationRequestService = new CoordinationRequestService({ store: domainStore, nativeSession: sessionApplicationService,
   resolveMessage: async (reference, message) => ({ ...message, images: await Promise.all((message.images ?? []).map(async image => {
     const stored = await chatResourceService.readImage(reference, image.managedPath);
     return { ...image, absolutePath: stored.path, mimeType: stored.mimeType };

@@ -140,6 +140,7 @@ export function createClaudeAgentSdkProvider(manager, options = {}) {
     renameSession: (reference, title) => manager.rename(reference.providerSessionId, title),
     send: (reference, message, context = {}) => manager.send(reference.providerSessionId, message, {
       ...(context.source && typeof context.source === "object" ? context.source : {}),
+      delegatedWorktrees: context.sessionContext?.delegatedWorktrees,
       contextPrompt: context.sessionContext?.prompt ?? null,
       turnId: context.idempotencyKey ?? null,
       localVisibility: "status_only"

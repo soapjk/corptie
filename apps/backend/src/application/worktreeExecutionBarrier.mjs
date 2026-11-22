@@ -1,3 +1,5 @@
+import { coordinationDelegation, relatedTaskWorktrees } from "../domain/coordinationDelegation.mjs";
+
 // Project-level scheduling policy shared by every Provider. Plan reservations
 // serialize integration jobs; only execution barriers hold Session dispatch.
 export function unresolvedMergeTarget(job) {
@@ -10,7 +12,34 @@ export function unresolvedMergeTarget(job) {
   return item?.mergeStatus === "conflict" ? plan.targetWorktreeId ?? plan.mainWorktreeId : null;
 }
 
-export function worktreeDispatchBlocker(store, reference) {
+// A parent can delegate only its paused merge target. Derive the path from
+// the recorded Git job, rechecking it on every turn of the assigned child.
+export function ownedPausedConflictTarget(store, taskId, job) {
+  const target = unresolvedMergeTarget(job);
+  if (!target || job.status !== "paused" || job.phase !== "conflict" ||
+      job.details.conflictResolution?.status === "running") return null;
+  const owned = job.details.plan.taskScope?.rootTaskId === taskId
+    || store.getTaskDeliveryBinding?.(taskId)?.worktree_id === target
+    || store.selectOne?.("SELECT 1 FROM child_task_delivery_operations WHERE parent_task_id=? AND state='blocked' AND json_extract(progress_json,'$.gitJobId')=?", [taskId, job.id]);
+  if (owned) return target;
+  const task = store.getTask?.(taskId);
+  return task && store.selectAll && relatedTaskWorktrees(store,task).some(tree => tree.id === target) ? target : null;
+}
+
+export function assignedConflictTargets(store, task) {
+  if (!task.parent_task_id) return [];
+  const rows = store.selectAll(`SELECT DISTINCT json_extract(request_json,'$.conflictJobId') AS id
+    FROM task_coordination_dispatches WHERE parent_task_id=? AND target_task_id=? AND status NOT IN ('cancelled','failed')
+      AND json_extract(request_json,'$.conflictJobId') IS NOT NULL`, [task.parent_task_id, task.id]);
+  return rows.flatMap(({id}) => {
+    const job = store.getWorktreeIntegrationJob(id);
+    const target = ownedPausedConflictTarget(store, task.parent_task_id, job);
+    const tree = target && store.getGitWorktree(target);
+    return tree?.availability === "available" ? [{jobId:id,path:tree.path}] : [];
+  });
+}
+
+export function worktreeDispatchBlocker(store, reference, {inspectOwnedConflict = false, userTurn = false} = {}) {
   const logical = reference.logicalSession ?? (reference.logicalSessionId ? store.getLogicalSession?.(reference.logicalSessionId) : null)
     ?? store.getLogicalSessionByLegacySessionId?.(reference.sessionId);
   const taskId = logical?.taskId ?? store.getSession?.(logical?.legacySessionId ?? reference.sessionId)?.taskId;
@@ -26,13 +55,22 @@ export function worktreeDispatchBlocker(store, reference) {
   const jobs=store.listWorktreeIntegrationJobsForWorktree?.(logical.repositoryId,workspaceId)
     ?? [store.getLatestWorktreeIntegrationJob?.(logical.repositoryId)].filter(Boolean);
   for(const job of jobs) {
-    const blocker=integrationDispatchBlocker(store,logical,workspaceId,job);
+    const blocker=integrationDispatchBlocker(store,logical,workspaceId,job,inspectOwnedConflict,userTurn);
     if(blocker) return blocker;
   }
   return null;
 }
 
-function integrationDispatchBlocker(store,logical,workspaceId,job) {
+function integrationDispatchBlocker(store,logical,workspaceId,job,inspectOwnedConflict,userTurn) {
+  const plan = job.details?.plan;
+  if (!inspectOwnedConflict && job.status === "paused" && job.phase === "conflict"
+    && unresolvedMergeTarget(job) === workspaceId && job.details.conflictResolution?.status !== "running") {
+    const owner = logical.taskId ?? store.getSession?.(logical.legacySessionId)?.taskId;
+    const current = owner && store.getTask?.(owner)?.current_session_id;
+    const authorized = current && (current === logical.legacySessionId ? userTurn
+      : coordinationDelegation(store, logical.logicalSessionId));
+    if (authorized && ownedPausedConflictTarget(store, owner, job) === workspaceId) return null;
+  }
   const safety = job.details?.dispatchSafety;
   const safetyCurrent = (safety?.verifiedRevision ?? 0) === (job.details?.dispatchRevision ?? 0);
   const blocked = reason => ({ reason, jobId: job.id, worktreeId: workspaceId,
@@ -48,7 +86,6 @@ function integrationDispatchBlocker(store,logical,workspaceId,job) {
   }
   const active = ["queued", "running", "paused", "cancellation_requested", "replanning"].includes(job.status);
   if (!active) return null;
-  const plan = job.details?.plan;
   if (plan?.orchestration || plan?.taskScope) {
     const state = job.details.graphExecution;
     const step = state?.steps[state.index];

@@ -259,5 +259,5 @@ function referenceIdentity(reference) {
   return Object.fromEntries(["sessionId", "logicalSessionId", "bindingId", "routingVersion", "providerId", "providerSessionId"].map(key => [key, reference[key] ?? null]));
 }
 function creationScope(context = {}) {
-  return Object.fromEntries(["source", "actorId", "workId", "taskId", "shadowOwnerSessionId", "requestId", "expectedOwnerBindingId", "expectedRequirementRevision"].map(key => [key, context[key] ?? null]));
+  return Object.fromEntries(["source", "actorId", "workId", "taskId", "shadowOwnerSessionId", "requestId", "previousShadowId", "expectedOwnerBindingId", "expectedRequirementRevision"].map(key => [key, context[key] ?? null]));
 }

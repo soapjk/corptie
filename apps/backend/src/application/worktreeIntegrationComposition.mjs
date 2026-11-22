@@ -208,6 +208,12 @@ export function createWorktreeIntegrationServices({
       jobId: input.jobId
     }),
     inspectConflictResolution: (input) => gitWorkspaces.inspectIntegrationConflictResolutionForProject(input),
+    containsMergeHeads: async (target, heads) => {
+      for (const head of heads) {
+        if (!await gitWorkspaces.gitSucceeds(target.path, ["merge-base", "--is-ancestor", head, target.headOid])) return false;
+      }
+      return true;
+    },
     inspectMainIntegrationCompletion: (input) => gitWorkspaces.inspectMainIntegrationCompletion(input),
     launchConflictResolution: async ({ job, item, workspace, sourceHead, expectedMainHead, createOnly = false }) => {
       const planIdentity = job.id.replace(/^worktree_integration:/, "");

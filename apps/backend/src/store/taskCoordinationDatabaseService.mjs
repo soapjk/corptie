@@ -74,7 +74,7 @@ export class TaskCoordinationDatabaseService {
     const originalText = original.text ?? (row.mailbox_message_id
       ? this.store.selectOne("SELECT body FROM session_mailbox_messages WHERE message_id=?", [row.mailbox_message_id])?.body : null);
     const definitionChanged = JSON.stringify(original.creation) !== JSON.stringify(request.creation) || originalText !== request.text
-      || JSON.stringify(original.requiredFileTypes) !== JSON.stringify(request.requiredFileTypes);
+      || original.conflictJobId !== request.conflictJobId || JSON.stringify(original.requiredFileTypes) !== JSON.stringify(request.requiredFileTypes);
     return { ...this.receipt(row), reused: true, definitionChanged,
       reuseMessage: definitionChanged
         ? "已有同名同角色的创建请求，本次未重复创建；新定义与原请求不同，未覆盖或投递新增要求，请核对原请求后补充指令。"

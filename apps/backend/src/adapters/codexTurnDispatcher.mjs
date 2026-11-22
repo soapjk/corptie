@@ -44,7 +44,7 @@ export function createCodexTurnDispatcher({
       durationMs: Date.now() - permissionsStartedAt
     });
     const activeCwd = activeRoute?.cwd ?? logicalRoute?.activeBinding?.boundCwd ?? managed.external?.cwd;
-    const runtimeWorkspaceRoots = codexRuntimeWorkspaceRoots(logicalRoute, activeCwd);
+    const runtimeWorkspaceRoots = context.sessionContext?.delegatedWorktrees ?? codexRuntimeWorkspaceRoots(logicalRoute, activeCwd);
     const conflictResolutionSession = await isConflictResolutionWorkspace({
       path: activeCwd,
       worktreeId: logicalRoute?.worktreeId
@@ -90,7 +90,7 @@ export function createCodexTurnDispatcher({
           value: context.sessionContext.prompt
         }
       } : options.additionalContext,
-      ...codexTurnPermissionOptions(managed, {
+      ...codexTurnPermissionOptions(context.sessionContext?.delegatedPermissions ?? managed, {
         runtimeWorkspaceRoots,
         forceFullAccess: conflictResolutionSession
       })

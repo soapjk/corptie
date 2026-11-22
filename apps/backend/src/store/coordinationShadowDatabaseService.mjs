@@ -327,7 +327,7 @@ export class CoordinationShadowDatabaseService {
     }
     return mailbox.receiveEvent({ recipientSessionId: target.sessionId, sourceType: "background", sourceId: operation.operationId,
       intent: "response_required", priority: 5, idempotencyKey,
-      body: `子任务交付需要处理。请核对原因并派发修复或向用户集中提问，不重复发送原派发。\n${JSON.stringify({ taskId: operation.taskId, operationId: operation.operationId, phase: operation.phase, errorCode: operation.errorCode,
+      body: `子任务交付需要处理。请核对目标工作树并直接解决冲突，或派发给相关子任务修复，不重复发送原派发。\n${JSON.stringify({ taskId: operation.taskId, operationId: operation.operationId, phase: operation.phase, errorCode: operation.errorCode,
         errorMessage: operation.errorMessage, gitJobId: operation.progress?.gitJobId })}`,
       authorization });
   }

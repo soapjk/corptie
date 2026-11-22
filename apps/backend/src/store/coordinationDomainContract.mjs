@@ -67,7 +67,7 @@ export const coordinationDomainServices = Object.freeze({
   }),
   requests:Object.freeze({prefix:"CoordinationRequest",
     read:Object.freeze(['get','forShadow','accepts','owner','index','dependency','dispatches','supplementPending','assertDelegate','retryable','reclaimAuthority']),
-    write:Object.freeze(['admit','migrateQueued','schedule','prepareRun','saveContext','prepareSessionCreation','beginExecution','relate','retry','cancel','cancelForMain','preview','publishDispatch','publish','finish','projectFailure','publishStatus','wakeDependents','reclaim','completeReclaim','failReclaim','recover'])
+    write:Object.freeze(['admit','migrateQueued','schedule','prepareRun','saveContext','prepareSessionCreation','beginExecution','recordNativeReceipt','settleNativeTurn','relate','retry','cancel','cancelForMain','preview','publishDispatch','publish','finish','projectFailure','publishStatus','wakeDependents','reclaim','completeReclaim','failReclaim','recover'])
   }),
   turns:Object.freeze({prefix:"CoordinationTurn",
     read:Object.freeze(['taskFor','executionContext','continuationGaps','enabled','state','continuationFor','isUnsentContinuation','shadowReviewReference','handoffContext','assertCurrent','planningPayload','turnStatus','live','reviewFailure']),

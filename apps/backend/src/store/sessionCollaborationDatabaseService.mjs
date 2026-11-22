@@ -1,3 +1,4 @@
+import { ownedPausedConflictTarget } from "../application/worktreeExecutionBarrier.mjs";
 import { collaborationScope, coordinationScope, assertCollaborationCreationSource, resolveCollaborationSession } from "../application/sessionCollaborationScope.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { isMainThread } from "node:worker_threads";
@@ -450,9 +451,15 @@ export class SessionCollaborationDatabaseService {
 
   prepareCoordinationDispatch(scope, item, { replay = false } = {}) {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw coded("INVALID_DISPATCH", "Invalid dispatch.", 400);
-    assertKnown(item, ["action", "taskId", "text", "idempotencyKey", "creation", "requiredFileTypes"]);
+    assertKnown(item, ["action", "taskId", "text", "idempotencyKey", "creation", "requiredFileTypes", "conflictJobId"]);
     const request = { action: item.action, taskId: item.taskId ?? null, text: required(item.text, "text"),
       idempotencyKey: required(item.idempotencyKey, "idempotencyKey"), creation: null };
+    if (item.conflictJobId != null) {
+      request.conflictJobId = required(item.conflictJobId, "conflictJobId");
+      if (!replay && !ownedPausedConflictTarget(this.store, scope.parent.id, this.store.getWorktreeIntegrationJob(request.conflictJobId))) {
+        throw coded("CONFLICT_TARGET_UNAVAILABLE", "此任务当前没有这条等待处理的合并冲突。", 409);
+      }
+    }
     if (item.requiredFileTypes != null) {
       if (!Array.isArray(item.requiredFileTypes) || !item.requiredFileTypes.every(type => typeof type === "string"
         && /^(?:[A-Za-z0-9.+_-]+\/[A-Za-z0-9.+_-]+|\*\/\*)$/.test(type))) throw coded("INVALID_DISPATCH", "必交文件须使用 MIME 类型。", 400);

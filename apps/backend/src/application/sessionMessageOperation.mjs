@@ -101,7 +101,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   logSessionMessageLatency(latencyTrace, "binding_verification_started");
   // Coordination executes through BackgroundAgent, not this Session's native
   // conversation thread. An empty historical thread has no resumable rollout.
-  const hostExecution = await beforeMessageDispatch(() => sessionApplicationService.coordinationTurns?.enabled(reference)) === true;
+  const hostExecution = await beforeMessageDispatch(() =>
+    sessionApplicationService.coordinationTurns?.enabled(reference, options.agentTask?.source ?? source)) === true;
   if (hostExecution && !sessionApplicationService.coordinationTurns.supported(reference.providerId)) {
     throw Object.assign(new Error("Provider does not support background coordination execution."), {
       code: "PROVIDER_CAPABILITY_UNSUPPORTED", dispatchState: "not_sent"

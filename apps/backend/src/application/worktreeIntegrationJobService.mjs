@@ -66,6 +66,7 @@ export class WorktreeIntegrationJobService {
     this.notifyConflictPreparationFailure = options.notifyConflictPreparationFailure;
     this.prepareConflictResolution = options.prepareConflictResolution;
     this.inspectConflictResolution = options.inspectConflictResolution;
+    this.containsMergeHeads = options.containsMergeHeads;
     this.inspectMainIntegrationCompletion = options.inspectMainIntegrationCompletion ?? null;
     this.launchConflictResolution = options.launchConflictResolution;
     this.removeWorktree = options.removeWorktree;
@@ -143,7 +144,12 @@ export class WorktreeIntegrationJobService {
       },
       latestJob: (await (async () => {
         const latest = (await this.store.getLatestWorktreeIntegrationJob(repository.id));
-        return latest ? presentJob((await this.#reconcileConflictResolution(latest))) : null;
+        if (latest?.phase === "conflict" && latest.status === "paused") {
+          const targetId = unresolvedMergeTarget(latest);
+          const target = project.worktrees.find(tree => tree.worktreeId === targetId);
+          if (target && target.dirty === false && !target.operationState) return this.get(latest.id);
+        }
+        return latest ? presentJob(await this.#reconcileConflictResolution(latest)) : null;
       })())
     };
   }
@@ -237,13 +243,21 @@ export class WorktreeIntegrationJobService {
       );
     }
     try {
-      return await this.recoverGitOperation({
+      const result = await this.recoverGitOperation({
         repositoryId: repository.id,
         path: worktree.path,
         action,
         expectedOperation,
         expectedHead: input.expectedHead
       });
+      // A completed Git operation must not look retryable if refreshing its job fails.
+      try {
+        const jobs = await this.store.listWorktreeIntegrationJobsForWorktree?.(repository.id, worktreeId) ?? [];
+        for (const job of jobs) if (job.status === "paused") await this.reconcileDispatchSafety(job.id);
+      } catch (error) {
+        console.warn("[worktree-integration] post-operation reconciliation deferred", error.code ?? error.message);
+      }
+      return result;
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       if (error instanceof WorktreeIntegrationJobError) throw error;
@@ -930,7 +944,12 @@ export class WorktreeIntegrationJobService {
   }
 
   async get(jobId) {
-    return presentJob((await this.#reconcileConflictResolution((await this.#requireJob(jobId)))));
+    let job = await this.#reconcileConflictResolution(await this.#requireJob(jobId));
+    if (this.containsMergeHeads && job.status === "paused" && job.phase === "conflict") {
+      await this.reconcileDispatchSafety(jobId);
+      job = await this.#requireJob(jobId);
+    }
+    return presentJob(job);
   }
 
   async reconcileConflictResolutionSession(sessionId) {
@@ -2376,6 +2395,18 @@ export class WorktreeIntegrationJobService {
     try {
       inspection = await this.inspectRepository(job.repositoryId, { forceFresh: true, worktreeIds: [...ids], reason: "integration_dispatch_safety" });
     } catch { return; }
+    const plan = job.details.plan;
+    const item = plan.items.find(candidate => candidate.worktreeId === job.details.currentWorktreeId);
+    const target = inspection.worktrees.find(tree => tree.worktreeId === (plan.targetWorktreeId ?? plan.mainWorktreeId));
+    let resolved = false;
+    if (job.status === "paused" && job.phase === "conflict" && item?.mergeStatus === "conflict"
+      && (!plan.operationType || plan.operationType === "merge") && target?.availability === "available" && target.headOid
+      && target.path === plan.mainPath && target.branchName === (plan.targetBranchName ?? plan.items.find(entry => entry.isMain)?.branchName)
+      && !target.operationState && !target.isLocked && !target.conflictFiles?.length && !target.dirty
+      && job.details.conflictResolution?.status !== "running" && this.containsMergeHeads) {
+      const heads = [expectedMainHeadBefore(plan,item.worktreeId), item.commitHead ?? item.sourceHeadBefore];
+      if (heads.every(Boolean)) resolved = await this.containsMergeHeads(target,heads);
+    }
     const latest = (await this.store.getWorktreeIntegrationJob(jobId));
     if (!latest) return;
     if (latest.status !== job.status || latest.updatedAt !== job.updatedAt
@@ -2398,6 +2429,15 @@ export class WorktreeIntegrationJobService {
     const prior = new Map((job.details.dispatchSafety?.safeWorktrees ?? []).map(tree => [tree.worktreeId, tree]));
     const dispatchSafety = { verifiedRevision: job.details.dispatchRevision ?? 0,
       safeWorktrees: safeWorktrees.map(tree => prior.get(tree.worktreeId) ?? tree), blockedWorktreeIds };
+    if (resolved) {
+      const items = plan.items.map(entry => entry.worktreeId === item.worktreeId
+        ? {...entry, mergeStatus:"already_integrated", mergeMainHead:target.headOid, conflictFiles:[], error:null} : entry);
+      await this.#update(latest,{status:"queued", phase:"external_merge_verified", error:null,
+        details:{...withoutConflictResolution(latest.details), plan:{...plan,items}, progress:progressFor(items), dispatchSafety},
+        auditEvent:"external_merge_verified", auditData:{worktreeId:item.worktreeId, targetHead:target.headOid}});
+      this.#schedule(jobId);
+      return;
+    }
     if (JSON.stringify(dispatchSafety) === JSON.stringify(job.details.dispatchSafety)) return;
     const updated = (await this.#update(latest, { details: { ...latest.details, dispatchSafety }, auditEvent: "dispatch_safety_verified" }));
     this.onEvent("WorktreeIntegrationDispatchReleased", { job: presentJob(updated),

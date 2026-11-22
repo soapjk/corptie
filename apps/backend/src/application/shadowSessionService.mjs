@@ -69,7 +69,8 @@ export class ShadowSessionService extends AsyncCoordinationPort {
         await this.recoverSession(input.previousShadowId);
       } else {
         if (!this.createSession) throw Object.assign(fault("SHADOW_CREATION_UNAVAILABLE"), { effectNotStarted: true });
-        created = await this.createSession(input.providerId, input.sessionInput, input.sourceContext);
+        created = await this.createSession(input.providerId, input.sessionInput, {...input.sourceContext,
+          deferToolHostFinalization:true, previousShadowId:input.previousShadowId ?? null});
       }
     } catch (error) {
       await this.store.command("failCoordinationShadowCreation", [effectId, { claimId,

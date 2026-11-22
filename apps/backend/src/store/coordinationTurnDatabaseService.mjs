@@ -1,3 +1,4 @@
+import { requiresCoordinationReview } from "../domain/coordinationDelegation.mjs";
 import {validateCoordinationPlan} from "../domain/coordinationPlanContract.mjs";
 import { isMainThread } from "node:worker_threads";
 import { checklistStepCoverage } from "../domain/executionChecklistPolicy.mjs";
@@ -79,8 +80,13 @@ export class CoordinationTurnDatabaseService {
       this.checklists.repository.wait(current.planId,{stepId:wait.stepId,kind:wait.resourceKind,resourceId:wait.resourceId,taskId:task.id,dependencyPlanId:wait.dependencyPlanId});
     }
   }
-  enabled(reference) {
-    return Boolean(this.requests?.forShadow(reference.logicalSessionId)) || Boolean(this.dispatch.shadow?.forShadow(reference.logicalSessionId)) || this.taskFor(reference)?.coordination_enabled === 1;
+  enabled(reference, source = null) {
+    if (this.requests?.forShadow(reference.logicalSessionId)) return false;
+    // Only host-owned review/continuation operations need structured planner receipts.
+    if (this.dispatch.shadow?.forShadow(reference.logicalSessionId)) {
+      return requiresCoordinationReview(source);
+    }
+    return this.taskFor(reference)?.coordination_enabled === 1;
   }
   state(reference) {
     const shadow=this.dispatch.shadow?.summary(reference.logicalSessionId),requests=this.requests?.index(reference.logicalSessionId,null,{activeOnly:true,limit:100})??[];
