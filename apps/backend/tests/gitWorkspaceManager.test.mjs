@@ -1281,7 +1281,7 @@ test("ensures one deterministic Task Worktree and reuses it on retry", async () 
   }
 });
 
-test("child Worktree starts from parent HEAD without a frozen context; unrelated integration rules remain unchanged", async () => {
+test("child Worktree starts from the parent's current files without a Git effect claim; unrelated integration rules remain unchanged", async () => {
   const f=await createFixture("frozen-parent");
   const store=f.store;
   const manager=new GitWorkspaceManager({store:workWorkspaceTestStore(store),transitions:{switchWorkspace:async()=>assert.fail("must not switch")}});
@@ -1312,16 +1312,29 @@ test("child Worktree starts from parent HEAD without a frozen context; unrelated
     assert.notEqual(created.path,workspace.path);
     assert.equal((await gitOutput(["rev-parse","HEAD"],f.repository)).trim(),mainHead);
     await writeFile(join(workspace.path,"pending.txt"),"uncommitted parent change");
+    await writeFile(join(workspace.path,"parent.txt"),"staged\n");
+    await git(["add","parent.txt"],workspace.path);
+    await writeFile(join(workspace.path,"parent.txt"),"working copy\n");
+    await writeFile(join(workspace.path,".gitignore"),"ignored.tmp\n");
+    await writeFile(join(workspace.path,"ignored.tmp"),"do not inherit");
+    const scope=await manager.store.readGitMutationScope(f.repositoryId,workspace.path);
+    const claim=await manager.store.claimGitWorkspaceEffect({scope,args:["worktree","add"],expectedHead:currentParentHead});
+    await manager.store.settleGitWorkspaceEffect(claim,{outcome:"unknown",observedHead:currentParentHead});
     const child2=store.createTask({workId:work.id,title:"Child_two",parentTaskId:parent.id},{},{expectedParentResourceVersion:store.getTask(parent.id).resource_version});
     const child3=store.createTask({workId:work.id,title:"Child_three",parentTaskId:parent.id},{},{expectedParentResourceVersion:store.getTask(parent.id).resource_version});
     const [second,third]=await Promise.all([child2,child3].map(task=>manager.ensureTaskWorktreeForProject({taskId:task.id})));
     for(const next of [second,third]) {
-      assert.equal(next.headOid,currentParentHead);
-      assert.equal(await readFile(join(next.path,"parent.txt"),"utf8"),"parent\n");
-      await assert.rejects(readFile(join(next.path,"pending.txt")),{code:"ENOENT"});
+      assert.equal(next.baseContext.parentHeadOid,currentParentHead);
+      assert.equal(next.baseContext.kind,"parent_workspace_snapshot");
+      assert.equal(next.headOid,(await gitOutput(["rev-parse","HEAD"],next.path)).trim());
+      assert.equal(await readFile(join(next.path,"parent.txt"),"utf8"),"working copy\n");
+      assert.equal(await readFile(join(next.path,"pending.txt"),"utf8"),"uncommitted parent change");
+      await assert.rejects(readFile(join(next.path,"ignored.tmp")),{code:"ENOENT"});
       assert.equal(store.getGitWorktree(next.worktreeId).availability,"available");
     }
     assert.notEqual(second.path,third.path);
+    assert.equal((await gitOutput(["rev-parse","HEAD"],workspace.path)).trim(),currentParentHead);
+    assert.equal((await gitOutput(["show",":parent.txt"],workspace.path)).trim(),"staged");
     assert.equal(store.getGitWorktree(workspace.worktreeId).availability,"available");
     assert.equal(await readFile(join(workspace.path,"pending.txt"),"utf8"),"uncommitted parent change");
     await assert.rejects(manager.mergeWorktreeIntoMainForProject({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository}),{code:"TASK_HIERARCHY_SCOPE_REQUIRED"});

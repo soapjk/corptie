@@ -23,7 +23,7 @@ export class WorktreeStartupPreparer {
   async prepare(input) {
     const task = input?.task ?? (await this.store.getTask(input?.taskId));
     if (!task || task.id !== input.taskId
-      || (await this.store.getTaskWorkspaceContext(task))?.repository?.id !== input.repositoryId) {
+      || (!task.parent_task_id && (await this.store.getTaskWorkspaceContext(task))?.repository?.id !== input.repositoryId)) {
       throw coded("START_REFERENCE_INVALID", "Task Repository binding changed before Worktree preparation.", false);
     }
     const timing = input.startupTiming;
@@ -31,9 +31,6 @@ export class WorktreeStartupPreparer {
       const workspace = await this.ensureWorkspace({ task, session: null, startupTiming: timing });
       if (!workspace?.worktreeId || !workspace.path || !workspace.branchName) {
         throw coded("START_WORKTREE_INVENTORY_MISMATCH", "子任务工作区未准备完成，尚未开始执行；可重试原派发。", true);
-      }
-      if (!(await this.store.getGitWorktree(workspace.worktreeId))) {
-        throw coded("START_WORKTREE_INVENTORY_MISMATCH", "子任务工作区未登记，尚未开始执行；可重试原派发。", true);
       }
       await this.store.claimWorktreeForStartup(input.startupOperationId,workspace.worktreeId,input.repositoryId);
       return { repositoryId: input.repositoryId, worktreeId: workspace.worktreeId,

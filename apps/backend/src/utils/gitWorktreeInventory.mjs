@@ -238,7 +238,7 @@ async function inspectListedGitWorktree(record, anchor, options) {
   }
 }
 
-async function inspectListedGitWorktreeFromMarker(record, anchor, options) {
+export async function inspectListedGitWorktreeFromMarker(record, anchor, options = {}) {
   const resolveRealpath = options.realpath ?? realpath;
   const read = options.readFile ?? readFile;
   const inspectPath = options.stat ?? stat;

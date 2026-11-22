@@ -1,7 +1,7 @@
 import { measureStartup } from "../utils/startupTiming.mjs";
 import { execFile as callback } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withWorktreeOperationLock } from "../runtime/worktreeOperationLock.mjs";
@@ -41,6 +41,30 @@ export class ProjectWorkspaceSnapshotService {
       return { released: true };
     });
   }
+  async #snapshotBase(path, head, tree, message) {
+    const headTree = (await this.git(path,["rev-parse",`${head}^{tree}`])).trim();
+    if (tree === headTree) return {version:1,kind:"parent",baseCommitOid:head,baseTreeOid:tree};
+    const oid = (await this.git(path,["-c","commit.gpgsign=false","commit-tree",tree,"-p",head,"-m",message],identity)).trim();
+    return {version:2,kind:"parent_workspace_snapshot",parentHeadOid:head,baseCommitOid:oid,
+      baseTreeOid:tree,capturedAt:new Date().toISOString(),captureMode:"working_tree"};
+  }
+
+  async createChildWorktree(path, branch, target) {
+    const directory = await mkdtemp(join(tmpdir(),"corptie-workspace-snapshot-"));
+    try {
+      const head = (await this.git(path,["rev-parse","HEAD"])).trim();
+      const index = (await this.git(path,["rev-parse","--path-format=absolute","--git-path","index"])).trim();
+      const env = {GIT_INDEX_FILE:join(directory,"index")};
+      // Seed from the actual index so staged additions remain tracked, even if ignored.
+      await copyFile(index,env.GIT_INDEX_FILE).catch(error => { if (error.code !== "ENOENT") throw error; });
+      await this.git(path,["add","--all","--","."],env);
+      const tree = (await this.git(path,["write-tree"],env)).trim();
+      const base = await this.#snapshotBase(path,head,tree,"Corptie parent workspace snapshot");
+      await this.git(path,["worktree","add","-b",branch,target,base.baseCommitOid]);
+      return base;
+    } finally { await rm(directory,{recursive:true,force:true}); }
+  }
+
   async captureParentWorkspace({path, operationId, bindingContext = null, startupTiming = null, validate = async()=>{}}) {
     return measureStartup(startupTiming,"snapshot.wait-and-capture",()=>withWorktreeOperationLock(path, async()=>{
       await validate();
@@ -77,13 +101,10 @@ export class ProjectWorkspaceSnapshotService {
           await validate();
           if(trees[0]!==trees[1] || head!==(await this.git(path,["rev-parse","HEAD"])).trim()
             || !before.equals(await indexBytes())) continue;
-          const tree=trees[0], headTree=(await this.git(path,["rev-parse",`${head}^{tree}`])).trim();
-          // Clean parents retain the old HEAD baseline without another object/ref.
-          if(tree===headTree) return {version:1,kind:"parent",baseCommitOid:head,baseTreeOid:tree};
-          const oid=(await this.git(path,["-c","commit.gpgsign=false","commit-tree",tree,"-p",head,"-m",`Corptie parent workspace snapshot\n${JSON.stringify(bindingContext)}`],identity)).trim();
-          await this.git(path,["update-ref",ref,oid,"0".repeat(oid.length)]);
-          return {version:2,kind:"parent_workspace_snapshot",parentHeadOid:head,baseCommitOid:oid,
-            baseTreeOid:tree,snapshotRef:ref,capturedAt:new Date().toISOString(),captureMode:"working_tree"};
+          const base=await this.#snapshotBase(path,head,trees[0],`Corptie parent workspace snapshot\n${JSON.stringify(bindingContext)}`);
+          if(base.kind==='parent') return base;
+          await this.git(path,["update-ref",ref,base.baseCommitOid,"0".repeat(base.baseCommitOid.length)]);
+          return {...base,snapshotRef:ref};
         }
         throw failure("PARENT_WORKSPACE_CHANGING");
       } finally { await rm(directory,{recursive:true,force:true}); }
