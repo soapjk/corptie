@@ -425,6 +425,29 @@ final class SessionTimelineBackgroundSyncTests: XCTestCase {
         await waiting.value
     }
 
+    func testStartupPreviewRestoresOnlyPublishedTextFromTheSameDatabase() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = root.appending(path: "development/database/corptie.sqlite")
+        try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: database)
+        let presentation = root.appending(path: "presentation.sqlite3")
+        let environment = ["CORPTIE_ENV": "development", "CORPTIE_DATA_ROOT": root.path]
+        let writer = SessionTimelinePositionRepository(databaseURL: presentation, environment: environment)
+        var local = item("local", type: "userMessage")
+        local.sourceType = "local_submission"
+        let entries = (0..<25).map { item(String($0), type: "userMessage") }
+        await writer.saveStartupPreview(sessionID: "selected", detail: detail(items: entries + [local]), revision: 8)
+        await writer.saveStartupPreview(sessionID: "selected", detail: detail(items: []), revision: 7)
+        let reader = SessionTimelinePositionRepository(databaseURL: presentation, environment: environment)
+        let restored = await reader.readStartupPreview()
+        XCTAssertEqual(restored?.messages.map(\.id), (5..<25).map(String.init))
+        XCTAssertEqual(restored?.revision, 8)
+        try Data([1]).write(to: database, options: .atomic)
+        let afterDatabaseReplacement = await reader.readStartupPreview()
+        XCTAssertNil(afterDatabaseReplacement)
+    }
+
     private func decodeEnvelope(_ json: String) throws -> SessionTimelineChangeEnvelope {
         try JSONDecoder().decode(SessionTimelineChangeEnvelope.self, from: Data(json.utf8))
     }

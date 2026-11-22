@@ -30,14 +30,17 @@ actor SessionTimelinePositionRepository {
     }()
 
     private let databaseURL: URL
+    private let developmentRoot: String?
     // SQLite is opened with FULLMUTEX and all normal access is actor-isolated.
     // `nonisolated(unsafe)` only permits the Swift 6 nonisolated deinitializer
     // to close the opaque C handle after actor work has drained.
     nonisolated(unsafe) private var database: OpaquePointer?
     private var startupError: SessionTimelinePositionRepositoryError?
 
-    init(databaseURL: URL) {
+    init(databaseURL: URL, environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.databaseURL = databaseURL
+        self.developmentRoot = ["dev", "development"].contains(environment["CORPTIE_ENV"]?.lowercased() ?? "")
+            ? environment["CORPTIE_DATA_ROOT"] ?? "" : nil
         do {
             try FileManager.default.createDirectory(
                 at: databaseURL.deletingLastPathComponent(),
@@ -272,10 +275,10 @@ actor SessionTimelinePositionRepository {
 
 extension SessionTimelinePositionRepository {
     private func previewScope() -> String? {
-        let environment = ProcessInfo.processInfo.environment
         let root: URL
         var generation = 0
-        if environment["CORPTIE_ENV"] == "development", let path = environment["CORPTIE_DATA_ROOT"] {
+        if let path = developmentRoot {
+            guard !path.isEmpty else { return nil }
             root = URL(fileURLWithPath: path).appending(path: "development")
         } else {
             struct Selection: Decodable { let dataRoot: String; let generation: Int }
@@ -314,7 +317,7 @@ extension SessionTimelinePositionRepository {
         }
         let preview = StartupConversationPreview(sessionID: sessionID, title: detail.title, revision: revision, messages: Array(messages))
         guard let data = try? JSONEncoder().encode(preview), data.count <= 2_000_000 else {
-            clearStartupPreview(for: sessionID)
+            clearStartupPreview(for: sessionID, through: revision)
             return
         }
         var query: OpaquePointer?
@@ -333,12 +336,13 @@ extension SessionTimelinePositionRepository {
         sqlite3_step(query)
     }
 
-    func clearStartupPreview(for sessionID: String) {
+    func clearStartupPreview(for sessionID: String, through revision: Int = .max) {
         guard let database else { return }
         var query: OpaquePointer?
         defer { sqlite3_finalize(query) }
-        guard sqlite3_prepare_v2(database, "DELETE FROM startup_preview_v1 WHERE session_id=?", -1, &query, nil) == SQLITE_OK else { return }
+        guard sqlite3_prepare_v2(database, "DELETE FROM startup_preview_v1 WHERE session_id=? AND revision<=?", -1, &query, nil) == SQLITE_OK else { return }
         sqlite3_bind_text(query, 1, sessionID, -1, Self.sqliteTransient)
+        sqlite3_bind_int64(query, 2, Int64(revision))
         sqlite3_step(query)
     }
 }
