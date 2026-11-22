@@ -742,7 +742,7 @@ export class SessionApplicationService {
     let sessionContext;
     let dispatchReference;
     try {
-      await this.assertMessageDispatchAllowed?.(prepared, context);
+      if (prepared !== reference) await this.assertMessageDispatchAllowed?.(prepared, context);
       const assemblyStartedAt = Date.now();
       logSessionMessageLatency(context.latencyTrace, "context_assembly_started");
       sessionContext = this.resolveMessageContext

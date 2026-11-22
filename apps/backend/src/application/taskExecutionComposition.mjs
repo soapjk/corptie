@@ -23,7 +23,7 @@ export function createTaskExecutionComposition({
       }
       await store.commitTaskDeletionSessionStop(scope);
     },
-    inspectWorktree: (taskId, operation) => inspectTaskWorktree(taskId, operation),
+    inspectWorktree: inspectTaskWorktree,
     removeWorktree: (input) => removeTaskDeletionWorktree(input),
     deleteSession: async (sessionId, context) => {
       const result = await sessionApplicationService.deleteSessionForTaskDeletion(sessionId, context);

@@ -18,6 +18,7 @@ final class ScheduledTaskController: ObservableObject {
     private let selectedSession: () -> TaskSession?
     private var automationRefreshCoalescer = AutomationRefreshCoalescer()
     private var scheduledTaskLoadTasks: [String: Task<ScheduledTaskListLoadOutcome, Never>] = [:]
+    private var detailSessions: [UUID: String] = [:]
     private var pendingEventSessions: Set<String> = []
     private var refreshAllSelected = false
     private var eventRefreshTask: Task<Void, Never>?
@@ -34,6 +35,15 @@ final class ScheduledTaskController: ObservableObject {
         self.supplementary = supplementary
         self.commands = commands
         self.selectedSession = selectedSession
+    }
+
+    func presentDetail(_ owner: UUID, sessionID: String?) {
+        detailSessions[owner] = sessionID
+    }
+
+    func refreshVisibleDetail(for session: TaskSession) async {
+        guard detailSessions.values.contains(session.id), selectedSession()?.id == session.id else { return }
+        await loadScheduledTasks(for: session, expectedSelectionGeneration: selection.generation)
     }
 
     func cancelEventRefresh() {
@@ -59,7 +69,7 @@ final class ScheduledTaskController: ObservableObject {
                 async let overview: Void = refreshVisibleOverview()
                 if let session = selectedSession(),
                    all || ids.contains(session.id) || ids.contains(session.external?.logicalSessionId ?? session.id) {
-                    await loadScheduledTasks(for: session)
+                    await refreshVisibleDetail(for: session)
                 }
                 await overview
                 guard !Task.isCancelled else { return }

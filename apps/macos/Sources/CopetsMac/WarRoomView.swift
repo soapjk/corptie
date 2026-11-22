@@ -30,9 +30,8 @@ struct WarRoomView: View {
     @State private var workPendingDeletion: Work?
     @State private var workDeletionError: String?
     @State private var taskPendingEdit: CorptieTask?
-    @State private var deletionPresentation: CorptieTaskDeletionPresentation?
-    @State private var deletionNotice: CorptieTaskDeletionNotice?
-    @State private var inspectingDeletionIds = Set<String>()
+    @State private var deletionPresentation: CorptieTask?
+    @State private var deletionNotice: String?
     @State private var deletingCorptieTaskIds = Set<String>()
     /// 记录用户最后选中的 Work，跨窗口/重启恢复，避免有 Work 时看板空白。
     private static let lastSelectedWorkKey = "warRoom.lastSelectedWorkId"
@@ -147,33 +146,31 @@ struct WarRoomView: View {
         } message: {
             Text(workDeletionError ?? "")
         }
-        .sheet(item: $deletionPresentation) { presentation in
-            CorptieTaskDeletionConfirmationView(
-                task: presentation.task,
-                plan: presentation.plan,
-                onCancel: { deletionPresentation = nil },
-                onMergeFirst: {
-                    deletionPresentation = nil
-                    deletionNotice = CorptieTaskDeletionNotice(
-                        phase: .guidance,
-                        message: L10nFormat(
-                            presentation.plan.parentTaskId == nil
+        .sheet(item: $deletionPresentation) { task in
+            TaskDeletionInspectionView(task: task, client: client, onCancel: { deletionPresentation = nil }) { plan in
+                CorptieTaskDeletionConfirmationView(
+                    task: task,
+                    plan: plan,
+                    onCancel: { deletionPresentation = nil },
+                    onMergeFirst: {
+                        deletionPresentation = nil
+                        deletionNotice = L10nFormat(
+                            plan.parentTaskId == nil
                                 ? "CorptieTask 未删除。请先在项目 Worktree 管理中将分支 %@ 合并到目标主分支，确认无待提交文件后再重试删除。"
                                 : "子任务未删除。可在 Worktree 管理中将分支 %@ 合并到父分支，或重新选择强制删除。",
-                            presentation.plan.worktree?.branchName ?? ""
-                        ),
-                        retryItem: presentation.task
-                    )
-                },
-                onDelete: { force, deleteWorktree, artifactDisposition, options in
-                    enqueueDeletion(
-                        presentation.task,
-                        force: force,
-                        deleteWorktree: deleteWorktree,
-                        artifactDisposition: artifactDisposition, options: options
-                    )
-                }
-            )
+                            plan.worktree?.branchName ?? ""
+                        )
+                    },
+                    onDelete: { force, deleteWorktree, artifactDisposition, options in
+                        enqueueDeletion(
+                            task,
+                            force: force,
+                            deleteWorktree: deleteWorktree,
+                            artifactDisposition: artifactDisposition, options: options
+                        )
+                    }
+                )
+            }
         }
     }
 
@@ -195,7 +192,7 @@ struct WarRoomView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.easeOut(duration: 0.18), value: deletionNotice?.id)
+        .animation(.easeOut(duration: 0.18), value: deletionNotice)
     }
 
     private var taskDetailCard: some View {
@@ -316,7 +313,7 @@ struct WarRoomView: View {
                 selectedCorptieTaskId: $selectedCorptieTaskId,
                 pendingDeletionIds: pendingDeletionIds,
                 onRequestEdit: { taskPendingEdit = $0 },
-                onRequestDeletion: { item in Task { await prepareDeletion(item) } },
+                onRequestDeletion: { item in prepareDeletion(item) },
                 onRequestReload: { tasksReloadToken &+= 1 },
                 onRequestLoadMore: loadMoreTasks
             )
@@ -327,7 +324,7 @@ struct WarRoomView: View {
                 selectedCorptieTaskId: $selectedCorptieTaskId,
                 pendingDeletionIds: pendingDeletionIds,
                 onRequestEdit: { taskPendingEdit = $0 },
-                onRequestDeletion: { item in Task { await prepareDeletion(item) } },
+                onRequestDeletion: { item in prepareDeletion(item) },
                 onRequestReload: { tasksReloadToken &+= 1 },
                 onRequestLoadMore: loadMoreTasks
             )
@@ -352,7 +349,7 @@ struct WarRoomView: View {
                 task: task,
                 contributorRoleIds: owningWork?.contributorRoleIds ?? [],
                 isDeletionPending: pendingDeletionIds.contains(task.id),
-                onRequestDeletion: { Task { await prepareDeletion(task) } },
+                onRequestDeletion: { prepareDeletion(task) },
                 onRequestReload: { tasksReloadToken &+= 1 }
             )
         } else {
@@ -421,7 +418,7 @@ struct WarRoomView: View {
     }
 
     private var pendingDeletionIds: Set<String> {
-        inspectingDeletionIds.union(deletingCorptieTaskIds)
+        deletingCorptieTaskIds
     }
 
     private func deleteWork(_ work: Work) async {
@@ -434,25 +431,10 @@ struct WarRoomView: View {
         }
     }
 
-    private func prepareDeletion(_ task: CorptieTask) async {
+    private func prepareDeletion(_ task: CorptieTask) {
         guard !pendingDeletionIds.contains(task.id) else { return }
-        inspectingDeletionIds.insert(task.id)
-        deletionNotice = CorptieTaskDeletionNotice(
-            phase: .checking,
-            message: L10nFormat("正在检查 CorptieTask“%@”的关联资源…", task.title)
-        )
-        defer { inspectingDeletionIds.remove(task.id) }
-
-        guard let plan = await client.inspectCorptieTaskDeletion(taskId: task.id) else {
-            deletionNotice = CorptieTaskDeletionNotice(
-                phase: .failure,
-                message: client.errorMessage ?? L10n("无法检查 CorptieTask 的关联资源。"),
-                retryItem: task
-            )
-            return
-        }
         deletionNotice = nil
-        deletionPresentation = CorptieTaskDeletionPresentation(task: task, plan: plan)
+        deletionPresentation = task
     }
 
     private func enqueueDeletion(
@@ -489,24 +471,13 @@ struct WarRoomView: View {
         }
     }
 
-    private func deletionNoticeView(_ notice: CorptieTaskDeletionNotice) -> some View {
+    private func deletionNoticeView(_ notice: String) -> some View {
         HStack(spacing: 10) {
-            if notice.phase.isInProgress {
-                ProgressView().controlSize(.small)
-            } else {
-                Image(systemName: notice.phase.systemImage)
-                    .foregroundStyle(notice.phase.color)
-            }
-            Text(notice.message)
+            Image(systemName: "arrow.triangle.merge").foregroundStyle(.orange)
+            Text(notice)
                 .font(.callout)
                 .lineLimit(3)
                 .frame(maxWidth: 360, alignment: .leading)
-            if let retryItem = notice.retryItem, notice.phase != .guidance {
-                Button(L10n("重试")) {
-                    Task { await prepareDeletion(retryItem) }
-                }
-                .buttonStyle(.borderless)
-            }
             Button {
                 deletionNotice = nil
             } label: {

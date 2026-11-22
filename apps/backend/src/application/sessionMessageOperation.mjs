@@ -86,17 +86,13 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   }
 
   const slashCommand = parseSlashCommand(value);
-  if (directAdmission && !slashCommand && !isClearCommand(value)) return admitReliableMessage(sessionId, message, source, latencyTrace);
+  if (directAdmission && !slashCommand && !isClearCommand(value)) return admitResolvedMessage(reference, message, source, latencyTrace);
   if (directAdmission) await beforeMessageDispatch(() => assertSessionRecoveryMessageBoundary(reference));
 
   // A successful probe is scoped to the exact logical Session + Binding
   // generation. Reuse that proof until Provider restart, route replacement,
   // or a failed dispatch invalidates it; ordinary messages must not resume the
   // same Provider thread merely to rediscover that it is still present.
-  if (options.fromAgentWorkQueue === true) {
-    try { Promise.resolve(memoryTopicService?.requestUpdate(before, value, source.messageId ?? source.deliveryId ?? null)).catch(() => console.warn("[memory-topic] optional scheduling unavailable")); }
-    catch { console.warn("[memory-topic] optional scheduling unavailable"); }
-  }
   const bindingStartedAt = Date.now();
   logSessionMessageLatency(latencyTrace, "binding_verification_started");
   // Coordination executes through BackgroundAgent, not this Session's native
@@ -312,11 +308,14 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
 // chat text as a command or an authorization response.
 async function admitReliableMessage(sessionId, input, source, latencyTrace = null) {
   const reference = await requireSessionReference(sessionId);
-  const message = normalizeConversationMessage(input);
+  return admitResolvedMessage(reference, normalizeConversationMessage(input), source, latencyTrace);
+}
+
+async function admitResolvedMessage(reference, message, source, latencyTrace) {
   if (parseSlashCommand(message.text)) throw Object.assign(new Error("Use the explicit command endpoint"), {
     code: "INVALID_MESSAGE", statusCode: 400
   });
-  const logical = await store.getLogicalSessionByLegacySessionId(reference.sessionId);
+  const logical = reference.metadata.logicalRoute ?? await store.getLogicalSessionByLegacySessionId(reference.sessionId);
   if (reference.metadata.session.archived || reference.metadata.session.deletedAt || logical?.archived || logical?.deletedAt || !logical?.activeBinding || logical.activeBinding.state !== "active") {
     throw Object.assign(new Error("Session is not available"), { code: "SESSION_NOT_AVAILABLE", statusCode: 409 });
   }
@@ -324,7 +323,7 @@ async function admitReliableMessage(sessionId, input, source, latencyTrace = nul
     code: "SESSION_BUSY", statusCode: 503
   });
   if (await parentStopCommand(reference.metadata.session, message, { kind: "user", source })) {
-    return enqueueUserAgentWork(reference.metadata.session, message, source, null, reference);
+    return enqueueUserAgentWork(reference.metadata.session, message, source, null, reference, logical);
   }
   for (const capability of [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,
     ...(message.images.length ? [AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_IMAGE] : [])]) {
@@ -332,7 +331,7 @@ async function admitReliableMessage(sessionId, input, source, latencyTrace = nul
       throw Object.assign(new Error("Provider capability unavailable"), { code: "CAPABILITY_UNSUPPORTED", statusCode: 409 });
     }
   }
-  return enqueueUserAgentWork(reference.metadata.session, message, source, latencyTrace, reference);
+  return enqueueUserAgentWork(reference.metadata.session, message, source, latencyTrace, reference, logical);
 }
 
 async function assertSessionRecoveryMessageBoundary(reference) {
@@ -385,7 +384,7 @@ async function resolvedConversationMessage(reference, input, latencyTrace) {
   return { text: message.text, images, ...(message.mentions ? { mentions: message.mentions } : {}) };
 }
 
-async function enqueueUserAgentWork(session, input, source, latencyTrace = null, reference = null) {
+async function enqueueUserAgentWork(session, input, source, latencyTrace = null, reference = null, knownRoute = null) {
   const message = normalizeConversationMessage(input);
   const agent = await collaborationCore.getAgentForSession(session.id) ?? await ensureCollaborationAgentForSession(session);
   if (!agent) {
@@ -395,9 +394,9 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
   }
   const activeRun = sessionHasActiveRun(session);
   const hasRunningTask = Boolean(await store.getRunningAgentTaskForSession(session.id));
-  const logical = reference?.logicalSessionId
+  const logical = knownRoute ?? (reference?.logicalSessionId
     ? await store.getLogicalSession(reference.logicalSessionId)
-    : await store.getLogicalSessionByLegacySessionId(session.id);
+    : await store.getLogicalSessionByLegacySessionId(session.id));
   const binding = logical?.activeBinding;
   if (!binding) {
     const error = new Error("Session does not have an active Provider Binding.");
@@ -413,6 +412,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     messageContent: message,
     ...(latencyTrace ? { latencyTrace } : {})
   };
+  logSessionMessageLatency(latencyTrace, "admission_write_requested");
   const created = await store.admitUserMessage({
     deliveryId,
     messageId,
@@ -425,6 +425,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
     source: persistedSource,
     createdAt: now()
   });
+  logSessionMessageLatency(latencyTrace, "admission_committed");
   // In-memory only: a newly admitted message supersedes optional work even
   // before its turn reaches context assembly. Never compromise durable admission.
   try { Promise.resolve(memoryTopicService?.requestUpdate(session, message.text, messageId)).catch(() => console.warn("[memory-topic] optional scheduling unavailable")); }
@@ -444,7 +445,7 @@ async function enqueueUserAgentWork(session, input, source, latencyTrace = null,
       requestId: request.request_id, task: await store.getAgentTask(task.taskId) };
   }
   registerRuntimeQueuedWork(session.id, task.taskId);
-  const queuePosition = await runtimeQueuePosition(session.id, task.taskId);
+  const queuePosition = await runtimeQueuePosition(session.id, task.taskId, { newlyAdmitted: created.inserted === true });
   const reportAsQueued = shouldReportAgentWorkQueued({
     sessionHasActiveRun: activeRun,
     hasRunningTask,

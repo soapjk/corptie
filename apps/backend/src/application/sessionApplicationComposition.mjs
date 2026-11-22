@@ -91,27 +91,6 @@ export function createSessionApplicationComposition({
       const snapshot = await store.readSessionDispatchContext({ reference: referenceIdentity(reference),
         messageContext: { message: normalizeConversationMessage(messageContext.message), source: messageContext.source ?? null } });
       const { session, mentionContext, directUserIntentContext, discussion } = snapshot;
-      const assignedCapabilities = Promise.resolve().then(() => session?.agentId
-        ? resolveAssignedCapabilities(session.agentId, reference.logicalSessionId ?? reference.sessionId) : []).then(value => ({ value }), error => ({ error }));
-      let baseContext = snapshot.baseContext;
-      let referenceContext = null;
-      if (session?.sessionKind === "workChat" && session.workId) {
-        referenceContext = await resolveContextReferences(reference.sessionId);
-        if (referenceContext?.prompt) {
-          baseContext = { ...baseContext, prompt: `${baseContext.prompt}\n\n${referenceContext.prompt}`,
-            contextSections: [...(baseContext.contextSections ?? [
-              { id: "work-context", prompt: baseContext.prompt, reusable: true }
-            ]), { id: "context-references", prompt: referenceContext.prompt, reusable: true }] };
-        }
-      } else if (session?.sessionKind === "assistantChat") {
-        baseContext = await resolveContextReferences(reference.sessionId);
-        baseContext = {
-          ...baseContext,
-          prompt: [sessionResponsibilityInstructions("assistantChat"), baseContext?.prompt].filter(Boolean).join("\n\n")
-        };
-      } else if (session?.sessionKind === "worker") {
-        referenceContext = await resolveContextReferences(reference.sessionId);
-      }
       let memoryContext = null;
       let recallDecision = null;
       let globalPreferenceContext = null;
@@ -122,10 +101,40 @@ export function createSessionApplicationComposition({
         taskId: session.taskId ?? null
       } : null;
       const currentMessage = conversationMessageText(messageContext.message);
-      const topicProfile = session && memoryTopicService
-        ? await memoryTopicService.profileForMessage(session, currentMessage) : { topics: [], contexts: [], keywords: [] };
-      await memoryTopicService?.requestUpdate(session, currentMessage,
-        messageContext.source?.messageId ?? messageContext.source?.deliveryId ?? messageContext.idempotencyKey ?? null);
+      const needsReferences = snapshot.hasEnabledReferences !== false && (session?.sessionKind === "worker"
+        || session?.sessionKind === "assistantChat" || (session?.sessionKind === "workChat" && session.workId));
+      const [referenceContext, topicProfile, discoveryContext, assignedCapabilities, assignmentRevision, verificationContext] = await Promise.all([
+        needsReferences ? resolveContextReferences(reference.sessionId) : null,
+        session && memoryTopicService ? memoryTopicService.profileForMessage(session, currentMessage) : { topics: [], contexts: [], keywords: [] },
+        toolHostService?.discoveryContext({
+          actorId: session?.agentId,
+          metadata: { purpose: "session", sessionKind: session?.sessionKind ?? "legacy",
+            sessionId: session?.id, workId: session?.workId ?? null, taskId: session?.taskId ?? null,
+            logicalSessionId: reference.logicalSessionId, providerId: reference.providerId,
+            providerBindingId: reference.bindingId }
+        }),
+        session?.agentId ? resolveAssignedCapabilities(session.agentId, reference.logicalSessionId ?? reference.sessionId) : [],
+        mcpAssignmentRevisionForAgent(session?.agentId),
+        readVerificationContext(reference.logicalSessionId ?? reference.sessionId),
+        memoryTopicService?.requestUpdate(session, currentMessage,
+          messageContext.source?.messageId ?? messageContext.source?.deliveryId ?? messageContext.idempotencyKey ?? null)
+      ]);
+      let baseContext = snapshot.baseContext;
+      if (session?.sessionKind === "workChat" && session.workId) {
+        if (referenceContext?.prompt) {
+          baseContext = { ...baseContext, prompt: `${baseContext.prompt}\n\n${referenceContext.prompt}`,
+            contextSections: [...(baseContext.contextSections ?? [
+              { id: "work-context", prompt: baseContext.prompt, reusable: true }
+            ]), { id: "context-references", prompt: referenceContext.prompt, reusable: true }] };
+        }
+      } else if (session?.sessionKind === "assistantChat") {
+        baseContext = referenceContext;
+        baseContext = {
+          ...baseContext,
+          prompt: [sessionResponsibilityInstructions("assistantChat"), baseContext?.prompt].filter(Boolean).join("\n\n")
+        };
+
+      }
       const globalPreferences = recallScope
         ? await memoryRecallService?.applicablePreferences?.(recallScope, topicProfile) : null;
       if (globalPreferences?.memories.length) {
@@ -154,26 +163,14 @@ export function createSessionApplicationComposition({
       // Provider-native thread context remains Provider-owned. Ordinary sends
       // contain only this turn's Corptie product context and never replay chat
       // history from either Provider or session_items.
-      const discoveryContext = await toolHostService?.discoveryContext({
-        actorId: session?.agentId,
-        metadata: { purpose: "session", sessionKind: session?.sessionKind ?? "legacy",
-          sessionId: session?.id, workId: session?.workId ?? null, taskId: session?.taskId ?? null,
-          logicalSessionId: reference.logicalSessionId, providerId: reference.providerId,
-          providerBindingId: reference.bindingId }
-      });
-      const assigned = await assignedCapabilities;
-      if (assigned.error) throw assigned.error;
-      const skillRoutingContext = { ...skillMcpTurnContext(
-        await mcpAssignmentRevisionForAgent(session?.agentId),
-        assigned.value
-      ), contextKey: "skill-routing", contextReusable: true };
+      const skillRoutingContext = { ...skillMcpTurnContext(assignmentRevision, assignedCapabilities),
+        contextKey: "skill-routing", contextReusable: true };
       // Refresh presentation capabilities at Turn boundaries, including already
       // running/resumed Sessions whose Provider thread predates this contract.
       const presentationContext = { contextKey: "presentation", contextReusable: true,
         prompt: `<corptie_message_presentation>\n${CHART_PRESENTATION_INSTRUCTIONS}\n</corptie_message_presentation>\n\nRole is reusable user configuration; Provider is the execution engine; Session is the only executor and authorization/collaboration actor. Historical Agent resource labels mean Role. Selecting a Role never grants permissions.` };
       if (globalPreferenceContext) globalPreferenceContext.contextKey = "global-preferences";
       const workflowContext = { prompt: DEVELOPMENT_WORKFLOW_INSTRUCTIONS };
-      const verificationContext=await readVerificationContext(reference.logicalSessionId ?? reference.sessionId);
       const contexts = [workflowContext, verificationContext, directUserIntentContext, globalPreferenceContext, baseContext, discoveryContext, skillRoutingContext,
         presentationContext, mentionContext, memoryContext, discussion]
         .filter((item) => item?.prompt);

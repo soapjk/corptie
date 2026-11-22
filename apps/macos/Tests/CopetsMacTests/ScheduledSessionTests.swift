@@ -436,7 +436,14 @@ struct ScheduledTaskControllerTests {
             commands: commands, selectedSession: { session }
         )
 
-        await controller.loadScheduledTasks(for: session)
+        let owner = UUID()
+        await controller.refreshVisibleDetail(for: session)
+        #expect(api.listCalls == 0)
+        controller.presentDetail(owner, sessionID: session.id)
+        await controller.refreshVisibleDetail(for: session)
+        controller.presentDetail(owner, sessionID: nil)
+        await controller.refreshVisibleDetail(for: session)
+        #expect(api.listCalls == 1)
 
         #expect(panel.selectedScheduledTasks.map(\.id) == ["task:1"])
         #expect(panel.selectedScheduledTasks.first?.resourceVersion == 2)

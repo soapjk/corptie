@@ -2,45 +2,6 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-struct CorptieTaskDeletionPresentation: Identifiable {
-    let id = UUID()
-    let task: CorptieTask
-    let plan: CorptieTaskDeletionPlan
-}
-
-struct CorptieTaskDeletionNotice: Identifiable {
-    enum Phase: Equatable {
-        case checking
-        case deleting
-        case success
-        case failure
-        case guidance
-
-        var isInProgress: Bool { self == .checking || self == .deleting }
-        var systemImage: String {
-            switch self {
-            case .checking, .deleting: "hourglass"
-            case .success: "checkmark.circle.fill"
-            case .failure: "exclamationmark.triangle.fill"
-            case .guidance: "arrow.triangle.merge"
-            }
-        }
-        var color: Color {
-            switch self {
-            case .success: .green
-            case .failure: .red
-            case .guidance: .orange
-            case .checking, .deleting: .secondary
-            }
-        }
-    }
-
-    let id = UUID()
-    let phase: Phase
-    let message: String
-    var retryItem: CorptieTask?
-}
-
 // MARK: - CorptieTask 混合看板
 
 enum WorkDiscussionRouteDecision: Equatable {

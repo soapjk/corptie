@@ -1,3 +1,4 @@
+import { readTaskWorktreeOccupancy } from "../src/store/taskWorktreeInspectionDomain.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createTaskWorktreeOperations } from "../src/application/taskWorktreeOperations.mjs";
@@ -89,4 +90,13 @@ test("deletion forwards explicit force confirmation and only retires matching ro
     deleteBranch: true, forceDeleteUnmerged: true,
     acknowledgeIrrecoverable: true
   }]]);
+});
+
+test("a logical route without a materialized Session blocks cleanup and still returns a preview", () => {
+  const store = {
+    listLogicalSessionsByWorkspaceId: () => [{ taskId: "task", legacySessionId: null }],
+    getSession: () => assert.fail("no Session ID is available"),
+    getSessionRuntimeBlocker: () => assert.fail("no Session ID is available")
+  };
+  assert.deepEqual(readTaskWorktreeOccupancy(store, "task", "repo", "tree"), { foreign: false, busy: true, job: undefined });
 });

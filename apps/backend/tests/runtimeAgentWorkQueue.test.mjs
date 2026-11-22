@@ -93,6 +93,14 @@ function fixture(overrides = {}) {
         source:{...live.source,dispatchBlock:copy(reason)}});
       emit(value.status==='failed'?'AgentWorkFailed':'AgentWorkDispatchBlocked',value,{reason});return value;
     },
+    async claimIdleUserDispatch(task, observedRun) {
+      const decision = await state.decision(task);
+      if (!decision.allowed) { await store.recordRuntimeQueueBlock(task, decision); return null; }
+      if (observedRun !== JSON.stringify(state.session(task.sessionId))) return null;
+      const claimed = await store.claimRuntimeQueueOperation(task);
+      if (!claimed) return null;
+      return (await store.prepareRuntimeQueueDispatch(claimed, {hostDecision: {allowed:true}}))?.task;
+    },
     async claimRuntimeQueueOperation(task) {
       return tasks.get(task.taskId)?.status==='queued'?writeTask(task.taskId,{status:'running'}):null;
     },
@@ -533,7 +541,8 @@ async function workerQueueFixture(t, options = {}) {
 }
 
 test('the sole claimed Session stays watched after a post-claim policy read failure', { timeout: 40000 }, async t => {
-  const { store, task } = await workerQueueFixture(t);
+  const { store, action } = await workerQueueFixture(t);
+  const task = await action("queueAutonomous");
   let decisions = 0;
   const unavailable = Object.assign(new Error('policy read unavailable'), { code: 'STORE_READ_FAILED' });
   const f = fixture({ store, providerDispatchDecision: async () => {

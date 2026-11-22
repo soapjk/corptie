@@ -1,15 +1,19 @@
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 export function readTaskWorktreeOccupancy(store, taskId, repositoryId, worktreeId) {
-      const routes = store.listLogicalSessionsByWorkspaceId(worktreeId);
-      const foreign = routes.some(route => route.taskId !== taskId
-        && store.getSession(route.legacySessionId)?.taskId !== taskId);
-      const busy = routes.some(route => sessionHasActiveRun(store.getSession(route.legacySessionId) ?? {})
-        || ["running", "waiting_approval"].includes(route.executionStatus)
-        || store.getSessionRuntimeBlocker?.(route.legacySessionId, { includeQueued: true }));
-      const job = store.listWorktreeIntegrationJobsForWorktree?.(repositoryId,worktreeId)
-        .find(job=>["queued","running","paused","cancellation_requested","replanning"].includes(job.status))
-        ?? store.getLatestWorktreeIntegrationJob?.(repositoryId);
-  return {foreign,busy,job};
+  const routes = store.listLogicalSessionsByWorkspaceId(worktreeId);
+  let foreign = false;
+  let busy = false;
+  for (const route of routes) {
+    const session = route.legacySessionId ? store.getSession(route.legacySessionId) : null;
+    foreign ||= route.taskId !== taskId && session?.taskId !== taskId;
+    // A route without a materialized Session cannot prove idle for cleanup.
+    busy ||= !session || sessionHasActiveRun(session) || ["running", "waiting_approval"].includes(route.executionStatus)
+      || Boolean(store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }));
+  }
+  const job = store.listWorktreeIntegrationJobsForWorktree?.(repositoryId, worktreeId)
+    .find(job => ["queued", "running", "paused", "cancellation_requested", "replanning"].includes(job.status))
+    ?? store.getLatestWorktreeIntegrationJob?.(repositoryId);
+  return { foreign, busy, job };
 }
 
 export function readTaskStartupWorktree(store, taskId, repositoryId) {

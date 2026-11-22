@@ -272,7 +272,7 @@ export class GitWorkspaceManager {
     ]);
     const [behindMain, aheadOfMain] = counts.trim().split(/\s+/).map((value) => Number(value) || 0);
     const dirty = Boolean(status.trim());
-    const sessions = (await asyncFilter(await this.store.listLogicalSessionsByWorkspaceId(target.worktreeId),async (session) => Boolean((await this.store.getSession(session.legacySessionId)))))
+    const sessions = (await asyncFilter(await this.store.listLogicalSessionsByWorkspaceId(target.worktreeId),async (session) => session.legacySessionId && Boolean(await this.store.getSession(session.legacySessionId))))
       .map((session) => ({
         logicalSessionId: session.logicalSessionId,
         sessionId: session.legacySessionId,

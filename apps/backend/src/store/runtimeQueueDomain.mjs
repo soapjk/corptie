@@ -70,6 +70,16 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
     if (blocker) return dispatchBlocked(blocker.reason, 'waiting', blocker.message);
     return mailbox?.dispatchDecision(task) ?? dispatchReady();
   }
+  function markDispatchIntent(task) {
+    mailbox?.validateOperation(task);
+    noteContinuation('assertWorkspaceContinuationTarget', task);
+    const { dispatchBlock, ...source } = task.source ?? {};
+    task = store.updateAgentTask(task.taskId, { source: { ...source, runtimeDispatchAttempted: true,
+      ...(source.mailboxMessageId ? { mailboxDispatchAttempted: true } : {}) }, lastError: null });
+    if (dispatchBlock) emit('AgentWorkDispatchReady', task);
+    emit('AgentWorkPreparing', task);
+    return task;
+  }
   function markUnknown(task, message) {
     const evidence = { ...task.executionEvidence, restartRecovery: { state: 'outcome_unknown',
       reason: 'DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE', occurredAt: new Date().toISOString() } };
@@ -126,6 +136,19 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
         lastError: 'Provider stopped before dispatch; work was requeued.' });
       emit('AgentWorkQueued', task, { queuePosition: null }); noteContinuation('recordWorkspaceContinuationRequeued', task); return task;
     },
+    claimIdleUserDispatch(expected, observedRun, supportsNoTools) {
+      const task = match(expected);
+      if (!task || task.kind !== 'user' || task.source?.type !== 'desktop' || task.status !== 'queued') return null;
+      const session = store.getSession(task.sessionId);
+      const logical = store.getLogicalSessionByLegacySessionId(task.sessionId);
+      if (runtimeQueueRunIdentity(session, logical) !== observedRun || sessionHasActiveRun(session)
+          || store.getRunningAgentTaskForSession(task.sessionId)) return null;
+      const decision = policy(task, supportsNoTools);
+      if (!decision.allowed) { block(task, decision); return null; }
+      if (!match(expected)) return null;
+      const claimed = store.claimAgentTask(task.taskId);
+      return claimed ? markDispatchIntent(claimed) : null;
+    },
     claimRuntimeQueueOperation(expected, supportsNoTools = false) {
       const task = match(expected);
       if (!task || task.status !== 'queued') return null;
@@ -147,14 +170,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
           : decision.allowed ? dispatchBlocked('SESSION_STATE_CHANGED') : decision) };
       }
       if (!match(expected)) return null;
-      mailbox?.validateOperation(task);
-      noteContinuation('assertWorkspaceContinuationTarget', task);
-      const { dispatchBlock, ...source } = task.source ?? {};
-      task = store.updateAgentTask(task.taskId, { source: { ...source, runtimeDispatchAttempted: true,
-        ...(source.mailboxMessageId ? { mailboxDispatchAttempted: true } : {}) }, lastError: null });
-      if (dispatchBlock) emit('AgentWorkDispatchReady', task);
-      emit('AgentWorkPreparing', task);
-      return { prepared: true, task };
+      return { prepared: true, task: markDispatchIntent(task) };
     },
     settleRuntimeQueueDispatch(expected, outcome) {
       let task = match(expected, false);

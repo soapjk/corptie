@@ -4,7 +4,7 @@ parentPort.on("message", message => { if (message?.type === "execute") methods.s
 const post = parentPort.postMessage.bind(parentPort);
 parentPort.postMessage = (message, transfer) => {
   if (workerData.kind === "write" && message?.type === "result" && message.committed
-    && methods.get(message.requestId) === "prepareRuntimeQueueDispatch") process.exit(23);
+    && ["prepareRuntimeQueueDispatch", "claimIdleUserDispatch"].includes(methods.get(message.requestId))) process.exit(23);
   post(message, transfer);
 };
 await import("../../src/store/storeDomainWorker.mjs");

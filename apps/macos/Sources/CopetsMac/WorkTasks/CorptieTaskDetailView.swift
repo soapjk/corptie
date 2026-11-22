@@ -30,9 +30,7 @@ struct CorptieTaskDetailView: View {
     @State private var isLoadingWorktree = false
     @State private var isReclaimingWorktree = false
     @State private var showReclaimConfirmation = false
-    @State private var deletionPlan: CorptieTaskDeletionPlan?
     @State private var showDeletion = false
-    @State private var isInspectingDeletion = false
     @State private var isDeletingCorptieTask = false
     @State private var deletionFeedback: String?
     @State private var showAcceptanceReview = false
@@ -134,7 +132,7 @@ struct CorptieTaskDetailView: View {
             )
         }
         .sheet(isPresented: $showDeletion) {
-            if let deletionPlan {
+            TaskDeletionInspectionView(task: task, client: client, onCancel: { showDeletion = false }) { deletionPlan in
                 CorptieTaskDeletionConfirmationView(
                     task: task,
                     plan: deletionPlan,
@@ -249,12 +247,12 @@ struct CorptieTaskDetailView: View {
                     if let onRequestDeletion {
                         onRequestDeletion()
                     } else {
-                        inspectDeletion()
+                        showDeletion = true
                     }
                 }
-                .disabled(isDeletionPending || isInspectingDeletion || isDeletingCorptieTask)
+                .disabled(isDeletionPending || isDeletingCorptieTask)
             } label: {
-                if isDeletionPending || isInspectingDeletion || isDeletingCorptieTask {
+                if isDeletionPending || isDeletingCorptieTask {
                     ProgressView().controlSize(.small).frame(width: 24, height: 24)
                 } else {
                     Image(systemName: "ellipsis.circle")
@@ -470,20 +468,6 @@ struct CorptieTaskDetailView: View {
             }
             showAcceptanceReview = false
             onRequestReload()
-        }
-    }
-
-    private func inspectDeletion() {
-        guard !isInspectingDeletion, !isDeletingCorptieTask else { return }
-        isInspectingDeletion = true
-        Task {
-            defer { isInspectingDeletion = false }
-            guard let plan = await client.inspectCorptieTaskDeletion(taskId: task.id) else {
-                deletionFeedback = client.errorMessage ?? L10n("Unable to inspect Task deletion.")
-                return
-            }
-            deletionPlan = plan
-            showDeletion = true
         }
     }
 

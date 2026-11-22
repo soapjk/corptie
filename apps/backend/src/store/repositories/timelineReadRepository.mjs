@@ -17,6 +17,17 @@ export class TimelineReadRepository {
         [sessionId, item.bindingId, item.turnId]);
       if (turn?.started_at) item.processStartedAt = turn.started_at;
     }
+    // Reconcile a completed reply's terminal status from the authoritative turn
+    // so a late SSE drop does not leave a final answer rendered as in-flight.
+    if (item.presentationRole === "final_answer" && item.bindingId && item.turnId
+        && !["completed", "cancelled", "failed"].includes(item.turnStatus)) {
+      const turn = this.selectOne(`SELECT execution_status FROM session_turns
+        WHERE session_id=? AND binding_id=? AND turn_id=? AND final_item_id=?
+        LIMIT 1`, [sessionId, item.bindingId, item.turnId, item.id]);
+      if (["completed", "failed", "cancelled"].includes(turn?.execution_status)) {
+        item = { ...item, turnStatus: turn.execution_status };
+      }
+    }
     return normalizeStoredItem(item,provider,taskId=>{
       if(operations)return operations.get(taskId) ?? null;
       const row=this.selectOne(`SELECT op.status,op.last_error,op.source_json,

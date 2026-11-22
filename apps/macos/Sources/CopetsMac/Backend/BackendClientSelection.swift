@@ -63,9 +63,6 @@ extension BackendClient {
                     await self?.verifyProviderBinding(for: session, expectedSelectionGeneration: generation)
                 }
             }
-            Task { [weak self] in
-                await self?.loadScheduledTasks(for: session, expectedSelectionGeneration: generation)
-            }
             // Every supplementary request starts after local selection and
             // Timeline binding have committed. None can enter the click path.
             self.usageController.startRefreshing(for: session.id)

@@ -7,10 +7,10 @@ const error = (code, message) => Object.assign(new Error(message), { code, statu
 
 // A bounded, on-demand compatibility probe for detached Provider shell jobs.
 // Open directory handles alone do not count: only process working directories.
-export async function worktreeProcesses(path) {
+export async function worktreeProcesses(path, pidFilter = null) {
   if (!path) return [];
   let output;
-  try { output = (await exec('/usr/sbin/lsof', ['-a', '-d', 'cwd', '-Fpn'], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 })).stdout; }
+  try { output = (await exec('/usr/sbin/lsof', ['-nPl', '-a', ...(pidFilter === null ? [] : ['-p', String(pidFilter)]), '-d', 'cwd', '-Fpn'], { timeout: 5000, maxBuffer: 4 * 1024 * 1024 })).stdout; }
   catch (cause) { if (cause.code === 1 && !cause.stderr?.trim()) return []; throw error('TASK_BACKGROUND_INSPECTION_FAILED', '无法核对后台进程，请稍后重试。'); }
   let pid; const result = [];
   for (const line of output.split('\n')) {

@@ -422,7 +422,7 @@ final class BackendClient: ObservableObject {
         },
         selectedSession: { [weak self] in self?.selectedSession },
         loadScheduledTasks: { [weak self] session in
-            if let self { await self.loadScheduledTasks(for: session) }
+            if let self { await self.scheduledTaskController.refreshVisibleDetail(for: session) }
         },
         scheduleTimelineSync: { [weak self] session, revision in
             self?.scheduleBackgroundTimelineSync(for: session, desiredRevision: revision)
@@ -613,7 +613,7 @@ final class BackendClient: ObservableObject {
                     await self.reconcileTimelineRevisionIndex()
                     if let selectedSession = self.selectedSession {
                         async let automationLoad: Void = self.loadAutomations()
-                        async let scheduledTaskLoad: Void = self.loadScheduledTasks(for: selectedSession)
+                        async let scheduledTaskLoad: Void = self.scheduledTaskController.refreshVisibleDetail(for: selectedSession)
                         _ = await (automationLoad, scheduledTaskLoad)
                     } else {
                         await self.loadAutomations()

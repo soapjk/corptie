@@ -79,7 +79,14 @@ export class AutomationRepository {
       clauses.push("logical_session_id = ?");
       params.push(options.logicalSessionId);
     }
-    if (options.status) {
+    if (options.asOf && options.status === "expired") {
+      clauses.push("(status = 'expired' OR (status IN ('active','error') AND expires_at <= ?))");
+      params.push(options.asOf);
+    } else if (options.status) {
+      if (options.asOf && ["active", "error"].includes(options.status)) {
+        clauses.push("expires_at > ?");
+        params.push(options.asOf);
+      }
       clauses.push("status = ?");
       params.push(options.status);
     }
@@ -90,7 +97,13 @@ export class AutomationRepository {
       `SELECT *${historyColumn} FROM scheduled_session_tasks WHERE ${clauses.join(" AND ")}
        ORDER BY created_at DESC, task_id ASC`,
       params
-    ).map(scheduledSessionTaskFromRow);
+    ).map(row => {
+      if (options.asOf && ["active", "error"].includes(row.status) && row.expires_at <= options.asOf) {
+        return scheduledSessionTaskFromRow({ ...row, status: "expired", next_run_at: null,
+          pending_scheduled_for: null, lease_owner: null, lease_expires_at: null, completed_at: row.expires_at });
+      }
+      return scheduledSessionTaskFromRow(row);
+    });
   }
 
   listTaskIdsWithPendingScheduledWake(options = {}) {

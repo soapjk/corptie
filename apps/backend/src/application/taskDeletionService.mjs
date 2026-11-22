@@ -225,15 +225,18 @@ export class TaskDeletionService {
     if (await this.authorize({ actor, task: item, operation: "delete" }) !== true) {
       throw coded("TASK_DELETE_FORBIDDEN", "You do not have permission to delete this Task.", 403);
     }
-    const associations = (await this.store.listTaskDeletionBlockingAssociations(taskId));
+    const [associations, sessions, owningIntegrationJob] = await Promise.all([
+      this.store.listTaskDeletionBlockingAssociations(taskId),
+      this.store.listSessionsByTask(taskId),
+      this.store.getActiveWorktreeIntegrationJobForConflictTask?.(taskId)
+    ]);
     const artifacts = Array.isArray(associations?.artifacts) ? associations.artifacts : [];
-    const associatedSessionCount = (await this.store.listSessionsByTask(taskId)).length;
+    const associatedSessionCount = sessions.length;
     const blockers = [];
-    if ((await asyncSome(await this.store.listSessionsByTask(taskId),async session => sessionHasActiveRun(session)
+    if ((await asyncSome(sessions, async session => sessionHasActiveRun(session)
       || (await this.store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }))))) {
       blockers.push({ code: "SESSION_BUSY", message: "会话正在执行，可选择停止后删除。", action: "stopRunning" });
     }
-    const owningIntegrationJob = (await this.store.getActiveWorktreeIntegrationJobForConflictTask?.(taskId)) ?? null;
     if (owningIntegrationJob) {
       blockers.push({
         code: "ACTIVE_WORKTREE_INTEGRATION_JOB",
@@ -257,12 +260,14 @@ export class TaskDeletionService {
     if (item.deletion_worktree_removed_at) {
       return deletionPlan(item, { status: "removed", worktree: null }, [], blockers, associatedSessionCount, artifacts);
     }
-    const activeStart = (await this.store.readTaskActiveStartup(taskId));
-    const sandboxStart = (await this.store.readTaskActiveExecutionSpace(taskId));
+    const [activeStart, sandboxStart, inspection] = await Promise.all([
+      this.store.readTaskActiveStartup(taskId),
+      this.store.readTaskActiveExecutionSpace(taskId),
+      this.inspectWorktree(taskId, currentOperation || previous || null, { task: item, sessions })
+    ]);
     if (activeStart || sandboxStart || item.creation_state === "pending") {
       blockers.push({ code: "START_IN_PROGRESS", message: "Task 正在启动，可选择中断启动后删除。", action: "cancelStartup" });
     }
-    const inspection = await this.inspectWorktree(taskId, currentOperation || previous || null);
     if (this.backgroundWork && inspection?.worktree?.path) {
       try {
         const background = await this.backgroundWork.inspect(taskId, inspection.worktree.path);

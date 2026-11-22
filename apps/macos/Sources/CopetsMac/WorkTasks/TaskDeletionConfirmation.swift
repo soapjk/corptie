@@ -10,6 +10,7 @@ struct TaskDeletionInspectionView<Confirmation: View>: View {
 
     @State private var plan: CorptieTaskDeletionPlan?
     @State private var errorMessage: String?
+    @State private var inspectionAttempt = 0
 
     var body: some View {
         Group {
@@ -20,6 +21,7 @@ struct TaskDeletionInspectionView<Confirmation: View>: View {
                     Text(task.title).font(.headline)
                     if let errorMessage {
                         Text(errorMessage).foregroundStyle(.red)
+                        Button(L10n("重试")) { inspectionAttempt += 1 }
                     } else {
                         ProgressView(L10n("正在检查删除影响…"))
                     }
@@ -33,7 +35,8 @@ struct TaskDeletionInspectionView<Confirmation: View>: View {
                 .frame(width: 520)
             }
         }
-        .task {
+        .task(id: inspectionAttempt) {
+            errorMessage = nil
             let result = await client.inspectCorptieTaskDeletion(taskId: task.id)
             guard !Task.isCancelled else { return }
             if let result {

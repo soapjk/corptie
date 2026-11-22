@@ -116,7 +116,9 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         };
       }
     }
-    return { session, baseContext, mentionContext,
+    const hasEnabledReferences = Boolean(store.selectOne(
+      "SELECT 1 FROM session_context_references WHERE owner_session_id=? AND enabled=1 LIMIT 1", [session.id]));
+    return { session, baseContext, mentionContext, hasEnabledReferences,
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
       directUserIntentContext: buildDirectUserMessageEvidence(store, reference, messageContext) };
   }
