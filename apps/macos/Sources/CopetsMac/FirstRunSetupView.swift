@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Foundation
 import os
 import SwiftUI
 import CorptieConversation
@@ -450,7 +451,17 @@ enum FirstRunSetupAPI {
         catch {
             let failure = error as NSError
             firstRunLogger.error("Transport failure operation=\(path, privacy: .public) domain=\(failure.domain, privacy: .public) code=\(failure.code)")
-            throw error
+            // A restarting local backend surfaces as NSURLErrorNetworkConnectionLost.
+            // Show an actionable message instead of leaking the raw system text.
+            let transportCodes: [Int] = [
+                URLError.Code.networkConnectionLost.rawValue,
+                URLError.Code.cannotConnectToHost.rawValue,
+                URLError.Code.timedOut.rawValue
+            ]
+            let message = failure.domain == NSURLErrorDomain && transportCodes.contains(failure.code)
+                ? L10n("无法连接本地服务，请重试。") : failure.localizedDescription
+            throw NSError(domain: "FirstRunSetupTransport", code: failure.code,
+                userInfo: [NSLocalizedDescriptionKey: message, NSUnderlyingErrorKey: error])
         }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let failure = try? JSONDecoder().decode(FirstRunFailure.self, from: data)

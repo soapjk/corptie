@@ -2573,3 +2573,35 @@ test("one Job retains its conflict Worktree across parent and main targets witho
     assert.equal((await gitOutput(["rev-parse", "HEAD"], first.path)).trim(), undelivered);
   } finally { await f.close(); }
 });
+
+test("commit policy review ignores nested repositories but still flags new Markdown files", async () => {
+  const f = await createFixture("commit-policy-nested-repo");
+  try {
+    const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store), transitions: {} });
+    // A leftover nested repository is collapsed by `git ls-files --others`
+    // into a trailing-slash directory entry, which used to blow up the whole
+    // review with COMMIT_POLICY_PATH_INVALID.
+    const nested = join(f.repository, ".worktrees", "leftover");
+    await mkdir(nested, { recursive: true });
+    await git(["init", "-b", "nested"], nested);
+    await git(["commit", "--allow-empty", "-m", "nested initial"], nested);
+    await writeFile(join(nested, "README.md"), "nested docs\n");
+
+    const untracked = await gitOutput(["ls-files", "--others", "--exclude-standard"], f.repository);
+    assert.match(untracked.trim(), /\.worktrees\/leftover\/$/u, "git must report the nested repo as a directory entry");
+
+    // A new Markdown file in the reviewed Worktree must still be surfaced.
+    await writeFile(join(f.repository, "new-doc.md"), "new docs\n");
+
+    const review = await manager.inspectWorktreeCommitPolicy({
+      path: f.repository, repositoryId: f.repositoryId, verifyPromotion: async () => false
+    });
+    assert.deepEqual(review.violations, []);
+    assert.ok(
+      review.files.some(entry => entry.path === "new-doc.md" && entry.code === "GIT_MARKDOWN_PROMOTION_REQUIRED"),
+      "the new Markdown file must still require a promotion decision"
+    );
+    assert.equal(review.files.some(entry => entry.path.includes(".worktrees")), false,
+      "nested repository files must not be included in the reviewed Markdown set");
+  } finally { await f.close(); }
+});

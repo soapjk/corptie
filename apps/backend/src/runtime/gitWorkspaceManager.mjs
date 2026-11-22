@@ -990,7 +990,12 @@ export class GitWorkspaceManager {
     const headPaths=new Set(headOid ? (await this.gitOutput(root,["ls-tree","-r","--name-only","-z",headOid])).split("\0").filter(Boolean) : []);
     const changed=(await this.gitOutput(root,headOid ? ["diff","--name-only","-z",headOid,"--"] : ["ls-files","--cached","-z"])).split("\0").filter(Boolean);
     const untracked=(await this.gitOutput(root,["ls-files","--others","--exclude-standard","-z"])).split("\0").filter(Boolean);
-    const paths=[...new Set([...changed,...untracked])].sort();
+    // git collapses nested repositories and other opaque directories into one
+    // trailing-slash entry (e.g. `.worktrees/leftover/`). Such an entry is not
+    // a committable file of this Worktree and cannot pass the repository-relative
+    // file-path contract, so it must not fail the whole commit-policy review.
+    // Real untracked files under a plain directory are still listed individually.
+    const paths=[...new Set([...changed,...untracked])].filter(value=>value && !value.endsWith("/")).sort();
     const files=[],violations=[],versions=[];
     for(const value of paths) {
       const relativePath=safeRepositoryRelativePath(value),absolute=resolve(root,relativePath);

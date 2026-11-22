@@ -323,6 +323,17 @@ import { createCollaborationConfirmationCommands } from "./collaboration/collabo
 import { createProviderResponseHandlers } from "./application/providerResponseHandlers.mjs";
 import { createStateSyncPublisher } from "./application/stateSyncPublisher.mjs";
 
+// Best-effort background writes (product events, config previews, runtime-state
+// snapshots, forecast state...) are intentionally fire-and-forget. Startup runs
+// one-off SQLite migrations on the single writer; a queued write can wait past
+// STORE_QUEUE_TIMEOUT's 10s deadline and reject with no awaiting caller. Node 24
+// makes an unhandled rejection fatal, so that cosmetic failure used to take the
+// whole local backend down (the settings page then showed a broken connection).
+// Install the guard before any top-level await: log and keep serving instead.
+process.on("unhandledRejection", reason => {
+  logError("backend.unhandledRejection", reason);
+});
+
 const environmentName = normalizeEnvironment(process.env.CORPTIE_ENV);
 // A copied data root remains non-executable even if a later launch omits flags.
 const developmentPreview = Boolean(process.env.CORPTIE_DATA_ROOT

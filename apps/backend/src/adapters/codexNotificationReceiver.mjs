@@ -175,14 +175,21 @@ export function createCodexNotificationReceiver({
     if (!terminal) return;
     const failed = event.type === "turn.failed";
     const cancelled = event.type === "turn.cancelled";
-    const latestAgentMessage = [...(event.payload?.items ?? [])].reverse().find((item) =>
-      item?.type === "agentMessage"
-      && item?.presentationRole === "final_answer"
-      && typeof item.text === "string"
-      && item.text.trim()
-    );
-    if (!failed && !cancelled && latestAgentMessage?.text) {
-      await scheduleCodexChoiceParseForText(threadId, latestAgentMessage.text, nextSession.id);
+    if (!failed && !cancelled && event.turnId) {
+      // Terminal envelopes never carry items. The final answer is already
+      // persisted by its own incremental event, so read it from the store —
+      // the same source the projector's terminal outcome uses.
+      const turnItems = store.getItemsForTurn?.(nextSession.id, event.turnId,
+        nextSession.external?.provider) ?? [];
+      const latestAgentMessage = [...turnItems].reverse().find((item) =>
+        item?.type === "agentMessage"
+        && item?.presentationRole === "final_answer"
+        && typeof item.text === "string"
+        && item.text.trim()
+      );
+      if (latestAgentMessage?.text) {
+        await scheduleCodexChoiceParseForText(threadId, latestAgentMessage.text, nextSession.id);
+      }
     }
 
     await handleCommittedProviderTerminalLifecycle({ event, projection, logicalRoute });

@@ -48,6 +48,10 @@ export function mapCodexProviderNotification({ message, binding, liveItems = [],
   const type = item?.type === "userInput" && ["item/started", "item/completed"].includes(method)
     ? "interaction.requested" : item?.type === "warning" ? "execution.notice" : codexEventType(method, params.item, turn);
   if (!type) return null;
+  // Terminal events must not carry items. Every item is already persisted by
+  // its own incremental event; downstream consumers (choice parsing) read the
+  // final answer from the store. Embedding the live-item cache here blows the
+  // 1MB store-argument limit on long turns.
   return providerEnvelope(binding, {
     providerEventId: optionalText(params.providerEventId ?? params.eventId),
     providerSequence: optionalSequence(params.providerSequence ?? params.sequence),
@@ -60,7 +64,6 @@ export function mapCodexProviderNotification({ message, binding, liveItems = [],
     payload: compactObject({
       nativeMethod: method,
       item,
-      items: method === "turn/completed" ? liveItems.map(normalizeTimelineItem) : undefined,
       turn,
       error: params.error ?? turn?.error,
       failureScope: type === "provider.error" ? providerFailureScope(turnId) : undefined,
@@ -114,12 +117,14 @@ export function mapClaudeTurnSettled({ event, binding, receivedAt }) {
     receivedAt,
     payload: compactObject({
       session: event?.session,
-      items: Array.isArray(event?.items) ? event.items.map(normalizeTimelineItem) : undefined,
       hasAgentMessage: event?.hasAgentMessage === true,
       error: event?.error ?? null,
       status
     }),
-    rawPayload: event
+    // Terminal events must not carry the turn's full item list: items are
+    // already persisted by their own incremental events, and re-embedding
+    // them here blows the 1MB store-argument limit on long turns.
+    rawPayload: compactObject({ ...event, items: undefined })
   });
 }
 
@@ -172,7 +177,6 @@ export function mapOpenClackyProviderChange({ change, binding, receivedAt }) {
     receivedAt,
     payload: compactObject({
       item,
-      items: type.startsWith("turn.") ? change?.detail?.items ?? undefined : undefined,
       error: change.error ?? event.error,
       failureScope: type === "provider.error" ? providerFailureScope(turnId) : undefined,
       hasAgentMessage: change.hasAgentMessage === true,

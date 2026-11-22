@@ -57,7 +57,7 @@ test("Codex maps final item and terminal turn into the shared Provider envelope"
     receivedAt: "2026-08-26T10:00:01.000Z"
   });
   assert.equal(turnEvent.type, "turn.completed");
-  assert.deepEqual(turnEvent.payload.items, [finalItem]);
+  assert.equal(turnEvent.payload.items, undefined);
   assert.equal(turnEvent.providerId, "codex-app-server");
 });
 
@@ -306,7 +306,8 @@ test("Claude terminal callback maps completed, cancelled, and failed without Pro
     }
   });
   assert.equal(completed.type, "turn.completed");
-  assert.equal(completed.payload.items[0].presentationRole, "final_answer");
+  assert.equal(completed.payload.items, undefined);
+  assert.equal(completed.rawPayload.items, undefined);
   assert.equal(mapClaudeTurnSettled({ binding: bindings.claude, event: { status: "cancelled", turnId: "t2" } }).type, "turn.cancelled");
   assert.equal(mapClaudeTurnSettled({ binding: bindings.claude, event: { status: "failed", turnId: "t3" } }).type, "turn.failed");
 });

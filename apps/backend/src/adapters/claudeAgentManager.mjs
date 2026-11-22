@@ -456,10 +456,21 @@ export class ClaudeAgentManager {
   async interrupt(id) {
     const session = this.get(id);
     if (!session) {
-      throw new Error("Claude session not found");
+      // The provider process can exit (or the Adapter can be reconstructed on
+      // restart) while Corptie still tracks a running turn. Surface a coded
+      // error so the interrupt boundary can settle the persisted turn locally
+      // instead of failing the user's stop with an opaque UNKNOWN.
+      throw Object.assign(new Error("Claude session not found"), {
+        code: "PROVIDER_SESSION_UNAVAILABLE",
+        providerSessionId: id
+      });
     }
     if (!session.query && session.turnState === "idle" && session.status !== "running") {
-      throw new Error("Claude session is not active");
+      throw Object.assign(new Error("Claude session is not active"), {
+        code: "PROVIDER_TURN_NOT_ACTIVE",
+        providerSessionId: id,
+        turnId: session.currentTurnId ?? null
+      });
     }
     const query = session.query;
     const queryTask = session.queryTask;
@@ -1219,7 +1230,6 @@ export class ClaudeAgentManager {
     queueMicrotask(() => Promise.resolve(this.onTurnSettled({
       providerSessionId: session.id,
       session: this.toSessionSummary(session),
-      items: session.items.filter((item) => item.turnId === event.turnId),
       hasAgentMessage,
       ...event
     })).catch((error) => {

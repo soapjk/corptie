@@ -150,6 +150,12 @@ export class ProviderEventProjector {
       }
     }
     if (TERMINAL_EVENT_STATUS.has(event.type)) {
+      // Adapter terminal envelopes no longer embed the turn's full item list —
+      // each item lands via its own incremental event. This loop remains only
+      // for narrow observation-style terminal events (e.g. the response
+      // watchdog) that deliver their own single system item here. Restoring
+      // the full cache in an adapter envelope would exceed the 1MB store
+      // argument limit and be rejected before reaching this projection.
       for (const item of event.payload?.items ?? []) {
         // The adapter may attach its original retry diagnostic when settling.
         // Keep that native record in the inbox; the sanitized shared process

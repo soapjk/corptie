@@ -251,3 +251,18 @@ test("startup migrations run in place without creating full database backups", a
   assert.doesNotMatch(store, /pre-sqlite-performance-v1\.backup/);
   assert.doesNotMatch(store, /pre-canonical-unread-v2\.backup/);
 });
+
+test("unhandled rejections cannot kill the backend during slow startup writes", async () => {
+  const source = await readFile(new URL("../src/server.mjs", import.meta.url), "utf8");
+  const guardIndex = source.indexOf('process.on("unhandledRejection"');
+  const firstAwait = source.indexOf("await dataLocation.resolveDataPath()");
+
+  assert.notEqual(guardIndex, -1, "backend must install an unhandledRejection guard");
+  assert.notEqual(firstAwait, -1, "backend startup fixture changed");
+  assert.ok(guardIndex < firstAwait, "the guard must be registered before the first top-level await");
+  assert.match(
+    source.slice(guardIndex),
+    /process\.on\("unhandledRejection", reason => \{\s*logError\("backend\.unhandledRejection", reason\);\s*\}\);/,
+    "the guard must log through the shared error diagnostics, not swallow silently"
+  );
+});

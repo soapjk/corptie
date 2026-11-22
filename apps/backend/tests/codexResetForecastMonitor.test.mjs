@@ -87,6 +87,22 @@ test("monitor retains persisted forecast when the feed request fails", async () 
   assert.equal(writes.length, 1);
 });
 
+test("a busy SQLite write queue never turns a forecast refresh into a rejection", async () => {
+  const monitor = await CodexResetForecastMonitor.load({
+    store: {
+      getRuntimeState: () => null,
+      setRuntimeState: () => Promise.reject(Object.assign(new Error(
+        "The operation expired before submission to SQLite."), { code: "STORE_QUEUE_TIMEOUT" }))
+    },
+    fetch: async () => { throw new Error("offline"); },
+    now: () => now
+  });
+
+  const snapshot = await monitor.refresh();
+  assert.equal(snapshot.forecast, null);
+  assert.equal(snapshot.sourceHealthy, false);
+});
+
 test("curl feed requests inherit the configured Codex proxy without changing the source URL", () => {
   const args = curlArgumentsForFeed(
     "https://nitter.net/thsottiaux/rss",

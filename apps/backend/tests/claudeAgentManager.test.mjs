@@ -1164,6 +1164,37 @@ test("Claude interrupt repairs a stale running session without an active Query",
   assert.equal(session.interruptRequested, false);
 });
 
+test("Claude interrupt reports a coded error when the provider session is gone", async () => {
+  const manager = new ClaudeAgentManager();
+  await assert.rejects(
+    () => manager.interrupt("claude-missing-session"),
+    (error) => {
+      // A dead provider process must be settleable by the interrupt boundary,
+      // so the missing session surfaces a code instead of an opaque Error.
+      assert.equal(error.code, "PROVIDER_SESSION_UNAVAILABLE");
+      assert.equal(error.providerSessionId, "claude-missing-session");
+      return true;
+    }
+  );
+});
+
+test("Claude interrupt reports PROVIDER_TURN_NOT_ACTIVE for an idle session", async () => {
+  const manager = new ClaudeAgentManager();
+  manager.start({ id: "claude-idle-session", cwd: "/tmp", prompt: "" });
+  const session = manager.get("claude-idle-session");
+  session.status = "complete";
+  session.turnState = "idle";
+  session.query = null;
+  await assert.rejects(
+    () => manager.interrupt("claude-idle-session"),
+    (error) => {
+      assert.equal(error.code, "PROVIDER_TURN_NOT_ACTIVE");
+      assert.equal(error.providerSessionId, "claude-idle-session");
+      return true;
+    }
+  );
+});
+
 test("Claude cancelled Turn keeps the same Session ready for the next message", async () => {
   const manager = new ClaudeAgentManager();
   manager.start({
@@ -1203,7 +1234,6 @@ test("Claude reports a normalized turn-settled event to product orchestration", 
   assert.deepEqual(await settled, {
     providerSessionId: "claude-settled",
     session: manager.toSessionSummary(session),
-    items: session.items.filter((item) => item.turnId === "claude-settled:turn:1"),
     hasAgentMessage: true,
     turnId: "claude-settled:turn:1",
     status: "completed",

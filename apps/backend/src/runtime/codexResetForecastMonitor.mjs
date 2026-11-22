@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { logError } from "../utils/errorDiagnostics.mjs";
 
 const DEFAULT_FEED_URL = "https://nitter.net/thsottiaux/rss";
 const DEFAULT_POLL_INTERVAL_MS = 3 * 60 * 1000;
@@ -30,8 +31,14 @@ export class CodexResetForecastMonitor {
 
   start() {
     if (this.timer) return;
-    void this.refresh();
-    this.timer = setInterval(() => void this.refresh(), this.pollIntervalMs);
+    const refresh = () => {
+      // This forecast is an optional status card. A store timeout must never
+      // become an unhandled rejection that kills the whole backend.
+      void this.refresh().catch(error =>
+        logError("codex-reset-forecast.refresh", error, { stage: "refresh" }));
+    };
+    refresh();
+    this.timer = setInterval(refresh, this.pollIntervalMs);
     this.timer.unref?.();
   }
 
@@ -84,13 +91,14 @@ export class CodexResetForecastMonitor {
   }
 
   async persist() {
+    if (!this.store?.setRuntimeState) return;
     try {
-      await this.store?.setRuntimeState?.(STATE_KEY, this.state);
+      await this.store.setRuntimeState(STATE_KEY, this.state);
     } catch (error) {
-      // Data-root migration intentionally freezes persistent writes while the
-      // Store is handed off. This best-effort forecast must never crash or
-      // delay the authoritative maintenance/restart workflow.
-      if (!["DATA_ROOT_MIGRATION_IN_PROGRESS", "STORE_NOT_READY", "STORE_CLOSED"].includes(error?.code)) throw error;
+      // Data-root migration freezes persistent writes, and a busy SQLite
+      // worker can reject queued writes. This forecast is best-effort: keep
+      // the in-memory snapshot and never let a store write reject refresh().
+      logError("codex-reset-forecast.persist", error, { stage: "persist" });
     }
   }
 }

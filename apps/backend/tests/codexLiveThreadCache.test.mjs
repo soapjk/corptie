@@ -106,6 +106,5 @@ test("Codex retry notifications update one Timeline item per Turn", () => {
     liveItems: cache.itemsForThread("thread"),
     receivedAt: "2026-09-30T00:00:00Z"
   });
-  assert.deepEqual(envelope.payload.items.filter((item) => item.turnId === "turn-a")
-    .map((item) => item.id), ["thread:reconnect:turn-a"]);
+  assert.equal(envelope.payload.items, undefined);
 });
