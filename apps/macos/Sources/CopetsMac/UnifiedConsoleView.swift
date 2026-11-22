@@ -64,7 +64,7 @@ struct UnifiedConsoleView: View {
     @State var taskPendingEdit: CorptieTask?
     @State var taskPendingRename: CorptieTask?
     @State var sessionPendingRename: TaskSession?
-    @State var taskDeletionPresentation: CorptieTaskDeletionPresentation?
+    @State var taskDeletionPresentation: CorptieTask?
     @State var taskDeletionError: String?
     @State var taskRestartError: String?
     @State var pendingTaskDeletionIds = Set<String>()
@@ -289,29 +289,31 @@ struct UnifiedConsoleView: View {
             .environmentObject(backendClient)
             .presentationBackground(.clear)
         }
-        .sheet(item: $taskDeletionPresentation) { presentation in
-            CorptieTaskDeletionConfirmationView(
-                task: presentation.task,
-                plan: presentation.plan,
-                onCancel: { taskDeletionPresentation = nil },
-                onMergeFirst: {
-                    taskDeletionPresentation = nil
-                    taskDeletionError = L10nFormat(
-                        presentation.plan.parentTaskId == nil
-                            ? "CorptieTask 未删除。请先在项目 Worktree 管理中将分支 %@ 合并到目标主分支，确认无待提交文件后再重试删除。"
-                            : "子任务未删除。可在 Worktree 管理中将分支 %@ 合并到父分支，或重新选择强制删除。",
-                        presentation.plan.worktree?.branchName ?? ""
-                    )
-                },
-                onDelete: { force, deleteWorktree, artifactDisposition, options in
-                    deleteTask(
-                        presentation.task,
-                        force: force,
-                        deleteWorktree: deleteWorktree,
-                        artifactDisposition: artifactDisposition, options: options
-                    )
-                }
-            )
+        .sheet(item: $taskDeletionPresentation) { task in
+            TaskDeletionInspectionView(task: task, client: entityClient, onCancel: { taskDeletionPresentation = nil }) { plan in
+                CorptieTaskDeletionConfirmationView(
+                    task: task,
+                    plan: plan,
+                    onCancel: { taskDeletionPresentation = nil },
+                    onMergeFirst: {
+                        taskDeletionPresentation = nil
+                        taskDeletionError = L10nFormat(
+                            plan.parentTaskId == nil
+                                ? "CorptieTask 未删除。请先在项目 Worktree 管理中将分支 %@ 合并到目标主分支，确认无待提交文件后再重试删除。"
+                                : "子任务未删除。可在 Worktree 管理中将分支 %@ 合并到父分支，或重新选择强制删除。",
+                            plan.worktree?.branchName ?? ""
+                        )
+                    },
+                    onDelete: { force, deleteWorktree, artifactDisposition, options in
+                        deleteTask(
+                            task,
+                            force: force,
+                            deleteWorktree: deleteWorktree,
+                            artifactDisposition: artifactDisposition, options: options
+                        )
+                    }
+                )
+            }
         }
         .alert(L10n("删除 Work"), isPresented: Binding(
             get: { workPendingDeletion != nil },

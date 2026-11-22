@@ -2352,3 +2352,4 @@
 "同步" = "Sync";
 
 "The conflict Session could not start. Restart it to continue with this Work’s chat." = "The conflict Session could not start. Restart it to continue with this Work’s chat.";
+"正在检查删除影响…" = "Checking what will be deleted…";

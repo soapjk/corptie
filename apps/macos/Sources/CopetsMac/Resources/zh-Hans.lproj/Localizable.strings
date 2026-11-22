@@ -2707,3 +2707,4 @@
 "同步" = "同步";
 
 "The conflict Session could not start. Restart it to continue with this Work’s chat." = "冲突解决会话未能启动。点击「重新启动冲突解决会话」，由当前 Work 的讨论会话发起恢复。";
+"正在检查删除影响…" = "正在检查删除影响…";

@@ -2835,6 +2835,40 @@ final class AppKitChatTimelineControlTests: XCTestCase {
         XCTAssertFalse(isNearBottom(harness))
     }
 
+    func testStreamingWrappedReplyClearsNewChecklist() async throws {
+        let h = makeHarness(followsLatest: true, useSharedTextCards: true, height: 330)
+        h.window.setContentSize(.init(width: 540, height: 330))
+        h.coordinator.updateSkin(.codexFlat)
+        let history = (0..<12).map { row(id: "history-\($0)", text: "Earlier message", showsHeader: false) }
+        let prefix = "我会对照这个会话的合并记录和对应工作树的 Git 状态，"
+        let full = prefix + "查清“有冲突”指的是当前状态还是之前的失败记录。"
+        var reply = row(id: "wrapped-reply", text: prefix, showsHeader: false)
+        reply.followsReplyProcess = true
+        h.coordinator.apply(rows: history + [reply])
+        await settlePositionPublication()
+        let last = history.count
+        let previousHeight = h.tableView.rect(ofRow: last).height
+        reply = row(id: reply.id, revision: reply.contentRevision + 1, text: full, showsHeader: false)
+        reply.followsReplyProcess = true
+        h.coordinator.apply(rows: history + [reply])
+        await settlePositionPublication()
+        // A native scroll can reach the bottom before follow state is published.
+        h.coordinator.followsLatest = false
+        h.followState.value = false
+        h.coordinator.setBottomClearance(76)
+        await settlePositionPublication()
+        let cell = try XCTUnwrap(h.tableView.view(atColumn: 0, row: last, makeIfNecessary: false))
+        let body = try XCTUnwrap(textView(in: cell, identifier: "chat.timeline.body"))
+        let manager = try XCTUnwrap(body.layoutManager), container = try XCTUnwrap(body.textContainer)
+        manager.ensureLayout(for: container)
+        let used = manager.usedRect(for: container).offsetBy(dx: body.textContainerOrigin.x, dy: body.textContainerOrigin.y)
+        XCTAssertEqual(body.string.trimmingCharacters(in: .whitespacesAndNewlines), full)
+        XCTAssertGreaterThan(h.tableView.rect(ofRow: last).height, previousHeight)
+        XCTAssertTrue(body.visibleRect.insetBy(dx: -0.5, dy: -0.5).contains(used))
+        let clip = h.scrollView.contentView
+        XCTAssertLessThanOrEqual(body.convert(used, to: clip).maxY, clip.bounds.maxY - 76)
+    }
+
     private var clippedReplyRegressionText: String {
         """
         对，我刚才把**“Corptie 保存的访问令牌过期”说成了“账号过期”**，不准确。

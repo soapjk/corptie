@@ -64,7 +64,7 @@ struct CorptieTaskDeletionInteractionTests {
         #expect(source.contains("func taskRow(_ task: CorptieTask, ownsContextMenu: Bool = true) -> some View"))
         #expect(!source.contains("Button(L10n(\"Open Details\"), systemImage: \"sidebar.right\")"))
         #expect(source.contains("taskPendingEdit = task"))
-        #expect(source.contains("Task { await prepareTaskDeletion(task) }"))
+        #expect(source.contains("taskDeletionPresentation = task"))
     }
 
     @Test

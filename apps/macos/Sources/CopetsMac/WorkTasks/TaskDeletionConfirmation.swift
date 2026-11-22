@@ -2,6 +2,49 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
+struct TaskDeletionInspectionView<Confirmation: View>: View {
+    let task: CorptieTask
+    let client: EntityAPIClient
+    let onCancel: () -> Void
+    @ViewBuilder let confirmation: (CorptieTaskDeletionPlan) -> Confirmation
+
+    @State private var plan: CorptieTaskDeletionPlan?
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Group {
+            if let plan {
+                confirmation(plan)
+            } else {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(task.title).font(.headline)
+                    if let errorMessage {
+                        Text(errorMessage).foregroundStyle(.red)
+                    } else {
+                        ProgressView(L10n("正在检查删除影响…"))
+                    }
+                    HStack {
+                        Button(L10n("取消"), role: .cancel, action: onCancel)
+                        Spacer()
+                        Button(L10n("删除"), role: .destructive) {}.disabled(true)
+                    }
+                }
+                .padding(20)
+                .frame(width: 520)
+            }
+        }
+        .task {
+            let result = await client.inspectCorptieTaskDeletion(taskId: task.id)
+            guard !Task.isCancelled else { return }
+            if let result {
+                plan = result
+            } else {
+                errorMessage = client.errorMessage ?? L10n("Unable to inspect CorptieTask deletion.")
+            }
+        }
+    }
+}
+
 struct CorptieTaskDeletionConfirmationView: View {
     let task: CorptieTask
     let plan: CorptieTaskDeletionPlan

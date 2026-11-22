@@ -262,10 +262,10 @@ export class GitWorkspaceManager {
     const [targetPath, mainPath, status, targetHead, targetBranch, mainHead] = await Promise.all([
       realpath(target.path),
       realpath(main.path),
-      (await this.gitOutput(target.path, ["status", "--porcelain=v1"])),
-      (await this.gitOutput(target.path, ["rev-parse", "--verify", "HEAD"])),
-      (await this.gitOutput(target.path, ["rev-parse", "--abbrev-ref", "HEAD"])),
-      (await this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"]))
+      this.gitOutput(target.path, ["status", "--porcelain=v1"]),
+      this.gitOutput(target.path, ["rev-parse", "--verify", "HEAD"]),
+      this.gitOutput(target.path, ["rev-parse", "--abbrev-ref", "HEAD"]),
+      this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])
     ]);
     const counts = await this.gitOutput(main.path, [
       "rev-list", "--left-right", "--count", `${mainHead.trim()}...${targetHead.trim()}`

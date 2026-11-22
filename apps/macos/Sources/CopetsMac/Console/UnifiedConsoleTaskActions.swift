@@ -88,17 +88,6 @@ extension UnifiedConsoleView {
         }
     }
 
-    func prepareTaskDeletion(_ task: CorptieTask) async {
-        guard !pendingTaskDeletionIds.contains(task.id) else { return }
-        pendingTaskDeletionIds.insert(task.id)
-        defer { pendingTaskDeletionIds.remove(task.id) }
-        guard let plan = await entityClient.inspectCorptieTaskDeletion(taskId: task.id) else {
-            taskDeletionError = entityClient.errorMessage ?? L10n("无法检查 CorptieTask 的关联资源。")
-            return
-        }
-        taskDeletionPresentation = CorptieTaskDeletionPresentation(task: task, plan: plan)
-    }
-
     func deleteTask(
         _ task: CorptieTask,
         force: Bool,

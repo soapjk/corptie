@@ -1309,6 +1309,15 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     func setBottomClearance(_ value: CGFloat) {
         let next = max(0, value.isFinite ? value : 0)
         guard abs(bottomClearance - next) >= 0.5 else { return }
+        // Native scrolling can reach the end before the follow state catches up.
+        // Read the old extent: once the dock grows, that same origin is above the end.
+        if next > bottomClearance, !followsLatest, presentationActive, liveResizePhase == .idle,
+           !isProcessingUserScrollEvent, pendingCorrection == nil, pendingRestorePosition == nil,
+           pendingProcessCollapseRowID == nil, let scrollView, let document = scrollView.documentView,
+           scrollView.contentView.bounds.minY > 0,
+           abs(document.frame.height - scrollView.contentView.bounds.maxY) <= 0.5 {
+            followsLatest = true
+        }
         let anchor = !followsLatest && !isProcessingUserScrollEvent
             ? tableView.flatMap { visibleAnchor(in: $0) }
             : nil
@@ -1763,6 +1772,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             liveResizeAnchor = nil
         }
         commitContainerGeometry()
+        schedulePendingSDKRowResetsIfNeeded()
         // Row heights may have changed with the new column width; snap the
         // document-anchored handle back onto the process card's bottom edge.
         positionProcessCollapseButton()
@@ -1862,6 +1872,11 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
                 case .unchanged:
                     continue
                 case .resized:
+                    // The hosted text rewraps after this pass. Discard the old SDK
+                    // row height once the mounted host has consumed the new width.
+                    if cell is AppKitSharedMessageTextCell {
+                        pendingSDKRowResetIDs.insert(row.id)
+                    }
                     affected.insert(index)
                 case .needsContent:
                     cell.setContent(row, availableWidth: measurementWidth, baseDirectory: baseDirectory,
@@ -1873,6 +1888,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             // Reconcile actual clip/extent changes after tiling. A horizontal
             // move of fixed-width cards needs no forced scroll or height pass.
             guard !affected.isEmpty else { return }
+            if liveResizePhase == .idle { schedulePendingSDKRowResetsIfNeeded() }
             if !isReloadingSDKRowData { invalidateRowHeights(affected, in: tableView) }
             guard correctViewport else { return }
             if followsLatest { enqueueCorrection(.bottom) }
@@ -1928,7 +1944,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 
     private func commitPendingSDKRowResets(in tableView: NSTableView) {
-        guard !applyingCorrection, !isProcessingUserScrollEvent,
+        guard liveResizePhase == .idle, !applyingCorrection, !isProcessingUserScrollEvent,
               !pendingSDKRowResetIDs.isEmpty,
               scrollView?.isHiddenOrHasHiddenAncestor == false else { return }
         let indexes = IndexSet(pendingSDKRowResetIDs.compactMap { rowIndexesByID[$0] })
@@ -1964,8 +1980,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         #if DEBUG
         sdkRowResetCount += indexes.count
         #endif
-        // Content changes invalidate only their native row containers.
-        // Width-only changes bypass this path and retain mounted cells.
+        // Replace only the affected SDK row containers, reusing their cached cells.
         withoutRowGeometryAnimation {
             tableView.beginUpdates()
             tableView.removeRows(at: indexes, withAnimation: [])
