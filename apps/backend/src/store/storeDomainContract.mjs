@@ -113,7 +113,6 @@ export const storeDomainOperations = Object.freeze(Object.fromEntries([
   ...Object.entries(memoryUserDomainOperations),
   ...Object.entries(knowledgeDomainBundleOperations),
   ...Object.entries(sessionApplicationDomainOperations),
-  ...Object.entries(workChatReadOnlyDomainOperations),
   ...Object.entries(runtimeQueueDomainOperations),
   ...Object.entries(sessionLaunchPreparationDomainOperations),
   ...Object.entries(clientProjectionDomainOperations)
@@ -195,4 +194,3 @@ export function validateStoreDomainArguments(args, maximumBytes = 1024 * 1024) {
   visit(args, 0);
   if (bytes > maximumBytes) throw storeDomainError("STORE_ARGUMENTS_TOO_LARGE", "Store arguments exceed the byte limit.", 413);
 }
-import { workChatReadOnlyDomainOperations } from "./workChatReadOnlyDomainContract.mjs";

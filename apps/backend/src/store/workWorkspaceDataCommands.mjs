@@ -89,7 +89,6 @@ export const workWorkspaceDataHandlers={
      && !store.selectOne("SELECT 1 FROM sessions WHERE task_id=? LIMIT 1", [taskId]);
  },
  readRecoverableIntegrationStartup(store,taskId,key){return store.selectOne("SELECT source_session_id,provider_id FROM work_session_startup_operations WHERE task_id=? AND idempotency_key=? AND state='provider_bound' LIMIT 1",[taskId,key]);},
- touchIntegrationSessionDependencies(store,ids){const sessions=new Set(ids.flatMap(id=>store.listLogicalSessionsByWorkspaceId(id).map(session=>session.legacySessionId)));for(const id of sessions)store.touchSessionProjectionDependency(id);return {count:sessions.size};},
  readTaskCreationPair:verifiedTaskCreationPair,
  markTaskCreationPending(store,taskId,expectedVersion){const task=store.getTask(taskId);if(!task||task.resource_version!==expectedVersion)fail('TASK_VERSION_CONFLICT');if(task.current_session_id)fail('TASK_SESSION_BINDING_CHANGED');return store.setTaskCreationState(taskId,'pending');},
  commitTaskCreationReady(store,taskId,sessionId){const pair=verifiedTaskCreationPair(store,taskId,sessionId);const changed=pair.task.creation_state!=='ready';const task=store.setTaskCreationState(taskId,'ready');return {...pair,task,changed};},

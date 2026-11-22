@@ -12,7 +12,6 @@ import { createSessionApplicationComposition } from "../src/application/sessionA
 import { AGENT_PROVIDER_CAPABILITIES as C } from "../src/agent-provider/contracts.mjs";
 import { createSessionToolBindingProjection } from "../src/application/sessionToolBindingProjection.mjs";
 import { coordinationCreationPolicy, coordinationExecutionPolicy } from "../src/domain/coordinationDelegation.mjs";
-import { conversationWorktreeBlocker } from "../src/application/workChatReadOnlyTurnService.mjs";
 import { SessionChannelService } from "../src/collaboration/sessionChannelService.mjs";
 import test from "node:test";
 import { CoordinationDecisionService } from "../src/application/coordinationDecisionService.mjs";
@@ -1260,6 +1259,15 @@ test('read port scopes historical Sessions, searches long messages and preserves
   const old = f.open('old-history', child.id), current = f.open('new-history', child.id);
   const read = new CoordinationReadService({ store: workWorkspaceTestStore(f.store), mailbox: f.mailbox });
   const execute = async query => (await read.execute(f.reference(), f.parent.id, query));
+  const origin = f.reference().logicalSessionId;
+  for (const [action, source] of [["create",origin],["amend","logical:later"]]) {
+    f.store.db.run(`INSERT INTO task_coordination_dispatches
+      (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,
+       mode_at_admission,target_task_id,created_at,updated_at) VALUES (?,?,?,?,?,?,'{}',1,?,?,?)`,
+      [action,source,f.parent.id,f.role.agentId,action,JSON.stringify({action}),child.id,"now","now"]);
+  }
+  assert.equal((await execute(readQuery('list_children'))).items.find(item=>item.id===child.id).createdBySessionId,origin);
+  assert.equal((await execute(readQuery('read_task',{taskId:child.id}))).task.createdBySessionId,origin);
   historyItem(f, old.sessionId, 'long-history', '😀'.repeat(7000) + '定位命中尾部');
   historyItem(f, old.sessionId, 'literal-history', 'literal 10%_\\path');
   const sessions = await execute(readQuery('list_sessions', { taskId: child.id }));
@@ -1698,18 +1706,8 @@ async function blockedMergeFixture(t, provider) {
 }
 
 for (const provider of ["codex-app-server","claude-sdk","openclacky"]) {
-  test(`a shadow can inspect a pinned merge and the parent can receive user messages while automatic work waits (${provider})`, async t => {
+  test(`a shadow can inspect a pinned merge and route its review separately from ordinary messages (${provider})`, async t => {
     const f = await blockedMergeFixture(t, provider);
-    const lookup = f.store.getLogicalSessionByLegacySessionId.bind(f.store);
-    f.store.getLogicalSessionByLegacySessionId = id => {
-      const logical = lookup(id);
-      return logical && {...logical,repositoryId:f.git.repositoryId,activeWorkspaceId:f.git.parentWorktreeId};
-    };
-    const registry=f.turns.registry, sessionId=f.reference.sessionId;
-    assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId}),null);
-    assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId:f.source.sessionId}).reason,"WORKTREE_CONFLICT_OR_RECOVERY");
-    assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId:f.source.sessionId},{kind:"user",source:{type:"desktop"}}),null);
-    assert.equal(conversationWorktreeBlocker(f.store,{supports:()=>false},{sessionId}),null);
     const mailbox = {mailboxMessageId:"review"};
     assert.equal(await f.turns.enabled(f.reference,mailbox),false);
     assert.equal(await f.turns.enabled(f.reference,{...mailbox,coordinationPurpose:"shadow_delivery_blocked"}),false);
@@ -1728,8 +1726,6 @@ for (const provider of ["codex-app-server","claude-sdk","openclacky"]) {
     assert.equal(block.gitJobId,f.job.id);
     assert.deepEqual(block.conflictFiles,["packages/data/api.ts"]);
     assert.match(block.recoveryAction,/在会话中解决冲突/);
-    f.store.db.run("UPDATE coordination_shadow_sessions SET state='failed' WHERE shadow_session_id=?", [f.reference.logicalSessionId]);
-    assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId}).reason,"WORKTREE_CONFLICT_OR_RECOVERY");
     assert.deepEqual(f.delivered,[]);
   });
 }

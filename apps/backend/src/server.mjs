@@ -13,7 +13,6 @@ import { logError } from "./utils/errorDiagnostics.mjs";
 import { CodexAccountManager } from "./adapters/codexAccountManager.mjs";
 import { ProviderRuntimeSettings } from "./application/providerRuntimeSettings.mjs";
 import { createProviderCredentialAdapters, selectedCredentialEnvironment } from "./adapters/providerCredentialAdapters.mjs";
-import { supportsReadOnlyDiscussion, conversationWorktreeBlocker, WorkChatReadOnlyTurnService } from "./application/workChatReadOnlyTurnService.mjs";
 import { ExecutionChecklistContinuationService } from "./application/executionChecklistContinuationService.mjs";
 import { CoordinationDecisionService } from "./application/coordinationDecisionService.mjs";
 import { VerificationBudgetService } from "./application/verificationBudgetService.mjs";
@@ -105,7 +104,7 @@ import { createProjectWorktreeOperations } from "./application/projectWorktreeOp
 import { createSessionCollaborationComposition } from "./application/sessionCollaborationComposition.mjs";
 import { createManagedProviderSessionProjection } from "./application/managedProviderSessionProjection.mjs";
 import { createProjectWorktreeStatusReader } from "./application/projectWorktreeStatusReader.mjs";
-import { WorktreeAutoFollowService, automaticWorktreeMutationActive } from "./application/worktreeAutoFollowService.mjs";
+import { WorktreeAutoFollowService } from "./application/worktreeAutoFollowService.mjs";
 import { WorkChatContextService } from "./application/workChatContextService.mjs";
 import { WorkDiscussionApplicationService } from "./application/workDiscussionApplicationService.mjs";
 import { WorkChatOperationService } from "./application/workChatDynamicTools.mjs";
@@ -1814,11 +1813,6 @@ sessionApplicationService.coordinationTurns = new CoordinationTurnService({
   checklists: executionChecklistService, continuations: checklistContinuationService,
   emitEvent, resolveReference: requireAsyncSessionReference
 });
-sessionApplicationService.workChatReadOnlyTurns = new WorkChatReadOnlyTurnService({
-  reconcileDispatchSafety: id => worktreeIntegrationJobService.reconcileDispatchSafety(id),
-  store: domainStore, registry: agentProviderRegistry, planner: backgroundAgentService, emitEvent,
-  onTerminal: ({ event }) => handleCommittedProviderTerminalLifecycle({ event })
-});
 const coordinationRequestService = new CoordinationRequestService({ store: domainStore, nativeSession: sessionApplicationService,
   resolveMessage: async (reference, message) => ({ ...message, images: await Promise.all((message.images ?? []).map(async image => {
     const stored = await chatResourceService.readImage(reference, image.managedPath);
@@ -1877,11 +1871,6 @@ const { sessionForkService, prepareConversationForkWorkspace } = createSessionFo
   cleanupArtifactCommitHook: cleanupRepositoryArtifactCommitHook
 });
 const { projectWorktreeIntegrationService, worktreeIntegrationJobService } = createWorktreeIntegrationServices({
-  onDispatchReleased: async worktreeIds => {
-    for (const id of worktreeIds) {
-      for (const session of await domainStore.listLogicalSessionsByWorkspaceId(id)) scheduleAgentWorkDrain(session.legacySessionId);
-    }
-  },
   store: domainStore, settings: () => storeSettings.settings(), projectApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
   workService, artifactService, agentProviderRegistry, startPreparedWorkSession,
   admitReliableSessionMessage: (...args) => sessionMessageOperation.admitReliableMessage(...args),
@@ -2058,7 +2047,7 @@ const {
   store: domainStore, collaborationCore, sessionChannelService, collaborationDispatcher, channelMailbox, sessionMailbox,
   providerDispatchDecision: (item, session) => {
     const id = session?.external?.provider;
-    return !id || firstRunSetup.isEnabled(id) ? { allowed: true, supportsNoTools: supportsReadOnlyDiscussion(agentProviderRegistry, id) }
+    return !id || firstRunSetup.isEnabled(id) ? { allowed: true }
       : { allowed: false, code: "PROVIDER_DISABLED", kind: "paused", message: "执行引擎已关闭，排队请求已暂停。" };
   },
   inspectCollaborationSession, resolveCollaborationDeliveryRoute,

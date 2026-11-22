@@ -61,6 +61,8 @@ export function migrateTaskCoordination({ db, ensureColumn }) {
     UNIQUE(source_session_id,idempotency_key)
   );
   CREATE INDEX IF NOT EXISTS task_coordination_parent ON task_coordination_dispatches(parent_task_id,created_at);
+  CREATE INDEX IF NOT EXISTS task_coordination_creation_source ON task_coordination_dispatches(parent_task_id,target_task_id,created_at,dispatch_id)
+    WHERE json_extract(request_json,'$.action')='create';
   CREATE INDEX IF NOT EXISTS task_coordination_operation ON task_coordination_dispatches(operation_id) WHERE operation_id IS NOT NULL;
   CREATE INDEX IF NOT EXISTS task_coordination_pending ON task_coordination_dispatches(status,report_message_id);`);
   ensureColumn("task_coordination_dispatches", "executor_session_id", "TEXT");

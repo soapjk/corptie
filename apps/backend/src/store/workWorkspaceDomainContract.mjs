@@ -115,7 +115,6 @@ const writes=[
   "prepareSessionRuntimeRestore",
   "settleSessionRuntimeRestore",
   "commitWorkspaceSnapshotBase",
-  "touchIntegrationSessionDependencies",
   "markTaskCreationPending",
   "commitTaskCreationReady",
   "recordTaskCreationFailure",

@@ -74,7 +74,6 @@ export class WorktreeIntegrationJobService {
     this.isSessionActive = options.isSessionActive ?? (() => false);
     this.onDeletionFailure = options.onDeletionFailure ?? (() => {});
     this.onEvent = options.onEvent ?? (() => {});
-    this.onDispatchReleased = options.onDispatchReleased ?? (() => {});
     this.authorizeAutomaticFollow = options.authorizeAutomaticFollow ?? (() => false);
     this.activeJobs = new Set();
     this.itemUpdates = new Map();
@@ -2439,10 +2438,7 @@ export class WorktreeIntegrationJobService {
       return;
     }
     if (JSON.stringify(dispatchSafety) === JSON.stringify(job.details.dispatchSafety)) return;
-    const updated = (await this.#update(latest, { details: { ...latest.details, dispatchSafety }, auditEvent: "dispatch_safety_verified" }));
-    this.onEvent("WorktreeIntegrationDispatchReleased", { job: presentJob(updated),
-      worktreeIds: safeWorktrees.map(tree => tree.worktreeId) });
-    this.onDispatchReleased(safeWorktrees.map(tree => tree.worktreeId));
+    await this.#update(latest, { details: { ...latest.details, dispatchSafety }, auditEvent: "dispatch_safety_verified" });
   }
 
   async #assertReleasedWorktreesUnchanged(job) {
@@ -2939,9 +2935,6 @@ export class WorktreeIntegrationJobService {
         if (next.id !== job.id && next.status === "queued" && next.idempotencyKey?.startsWith("child-delivery:")
           && this.#writeScope(next).has(previousTarget)) this.#schedule(next.id);
       }
-    }
-    if (patch.status === "completed") {
-      this.onDispatchReleased(updated.details.plan.reservedWorktreeIds ?? updated.details.plan.items.map(item => item.worktreeId));
     }
     if (["paused", "canceled"].includes(patch.status)) {
       setImmediate(() => this.reconcileDispatchSafety(updated.id).catch(error => {

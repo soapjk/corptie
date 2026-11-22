@@ -10,7 +10,6 @@ import {
   presentJob
 } from "../src/application/worktreeIntegrationJobService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { worktreeDispatchBlocker } from "../src/application/worktreeExecutionBarrier.mjs";
 
 function memoryFixture({
   conflictOnce = false,
@@ -747,10 +746,7 @@ test("acceptance waits do not release a source with an unfinished Git operation"
   const { service, store, worktrees, id } = await pausedAcceptanceFixture();
   worktrees[1].operationState = "rebase";
   await service.reconcileDispatchSafety(id);
-  const blocker = worktreeDispatchBlocker(store, { logicalSession: {
-    repositoryId: "repository:1", activeWorkspaceId: "wt:feature"
-  } });
-  assert.equal(blocker.reason, "WORKTREE_CONFLICT_OR_RECOVERY");
+  assert.ok(store.getWorktreeIntegrationJob(id).details.dispatchSafety.blockedWorktreeIds.includes("wt:feature"));
 });
 
 for (const change of ["commit", "uncommitted edit"]) {

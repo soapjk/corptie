@@ -4,13 +4,12 @@ import { basename, isAbsolute, resolve } from "node:path";
 // Read-only inventory shared by external gateway surfaces. Canonical workspace
 // paths deduplicate active/archived Session history without replacing favorites.
 export function createGatewayInventoryReader({ store, decorateSessionForClient, now, settings = () => ({}) }) {
-  const policy = () => ({ providers: decorateSessionForClient.providerPolicies?.() ?? [] });
   async function listGatewaySessions(options = {}) {
-    const sessions = await store.readClientSessionList(options, policy());
+    const sessions = await store.readClientSessionList(options);
     return Promise.all(sessions.map(session => decorateSessionForClient({ ...session, sessionKind: session.sessionKind ?? 'legacy' })));
   }
   async function listGatewaySessionPage(options = {}) {
-    const page = await store.readClientSessionPage(options, policy());
+    const page = await store.readClientSessionPage(options);
     return { ...page, items: await Promise.all(page.items.map(session => decorateSessionForClient({ ...session, sessionKind: session.sessionKind ?? 'legacy' }))) };
   }
   async function describeGatewaySession(session) { return store.readClientGatewaySessionDescription(session.id); }

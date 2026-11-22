@@ -157,7 +157,9 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       return receipt.resultTree ? tree===receipt.resultTree : receipt.resolvedHead
         && tree===(await this.gitWorkspaces.gitOutput(path,["rev-parse",`${receipt.resolvedHead}^{tree}`])).trim();
     };
-    if(!snapshotBase && await this.gitWorkspaces.gitSucceeds(path,["merge-base","--is-ancestor",git.headOid,"HEAD"])) return true;
+    // A merge performed outside the original job also delivers the pinned commit,
+    // including when the child was created from a workspace snapshot.
+    if(await this.gitWorkspaces.gitSucceeds(path,["merge-base","--is-ancestor",git.headOid,"HEAD"])) return true;
 
     let job=operation.progress.gitJobId && (await this.jobs.get(operation.progress.gitJobId));
     if(job && ["queued","running","cancellation_requested","replanning"].includes(job.status)) return false;

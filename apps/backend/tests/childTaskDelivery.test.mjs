@@ -442,6 +442,42 @@ test("recovery revisits historical repository contention without a second delive
   assert.equal(resumed.approvalOperationId, waiting.approvalOperationId);
 });
 
+test("a snapshot child merged independently can finish its paused delivery", async t => {
+  const f = await fixture(t);
+  const git = {repositoryId:"repo:one",worktreeId:"tree:child",parentWorktreeId:"tree:parent",headOid:"accepted"};
+  const operation = {snapshot:{git},progress:{gitJobId:"job:original"}};
+  f.service.store = {getGitWorktree:async id => {
+    assert.equal(id, git.parentWorktreeId);
+    return {path:f.directory};
+  },readWorkspaceSnapshotBase:async () => ({baseTreeOid:"baseline"})};
+  let merged = false;
+  f.service.gitWorkspaces = {gitOutput:async () => "changed-tree",gitSucceeds:async (path,args) => {
+    assert.equal(path, f.directory);
+    assert.deepEqual(args, ["merge-base","--is-ancestor",git.headOid,"HEAD"]);
+    return merged;
+  }};
+  f.service.jobs = {get:async () => ({status:"paused",phase:"conflict"})};
+  await assert.rejects(f.service.ensureCodeDelivered(operation), {code:"CHILD_DELIVERY_GIT_PAUSED"});
+  merged = true;
+  assert.equal(await f.service.ensureCodeDelivered(operation), true);
+});
+
+test("only the accepted parent worktree change wakes the original paused delivery", async t => {
+  const f = await shadowReviewFixture(t);
+  f.service.ensureCodeDelivered = async () => false;
+  const {operationId} = await f.service.requestShadowDelivery(f.child.id);
+  const waiting = await settled(f, operationId);
+  await f.service.advance(waiting, {state:"blocked",errorCode:"CHILD_DELIVERY_GIT_PAUSED",
+    snapshot:{...waiting.snapshot,git:{parentWorktreeId:"tree:parent"}},progress:{gitJobId:"job:old"}});
+  await f.service.onRuntimeEvent("GitWorktreeChanged", {worktreeId:"tree:other"});
+  assert.equal((await f.service.getOperation(operationId)).state, "blocked");
+  await f.service.onRuntimeEvent("GitWorktreeChanged", {worktreeId:"tree:parent"});
+  const resumed = await f.service.getOperation(operationId);
+  assert.equal(resumed.state, "queued");
+  assert.equal(resumed.progress.gitJobId, "job:old");
+  assert.equal(resumed.approvalOperationId, waiting.approvalOperationId);
+});
+
 test("resource release resumes only the bound Git job; queued child input survives until after Git", async t => {
   const f = await fixture(t);
   const git = {repositoryId:"repo:one",worktreeId:"tree:child",parentWorktreeId:"tree:parent",headOid:"accepted"};

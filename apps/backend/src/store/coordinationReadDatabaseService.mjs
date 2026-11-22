@@ -1,3 +1,4 @@
+import { childCreationSource } from "./childCreationSource.mjs";
 import { isMainThread } from "node:worker_threads";
 import { manualChildHold } from "../application/manualChildStop.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
@@ -43,7 +44,7 @@ export class CoordinationReadDatabaseService {
     let result;
     if(input.tool==="list_children"){
       const query=bounded(input.query,200).replaceAll("\\","\\\\").replaceAll("%","\\%").replaceAll("_","\\_");
-      result=page(this.store.selectAll(`SELECT id,title,lifecycle_state AS state,execution_status AS executionStatus,
+      result=page(this.store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,title,lifecycle_state AS state,execution_status AS executionStatus,
         creation_state AS creationState,current_session_id AS sessionId,archived,created_at AS createdAt
         FROM tasks WHERE parent_task_id=? AND work_id=? AND COALESCE(deletion_status,'')<>'deleted'
         ${query?"AND title LIKE ? ESCAPE '\\'":""}
@@ -51,7 +52,7 @@ export class CoordinationReadDatabaseService {
         ORDER BY created_at DESC,id DESC LIMIT ?`,[task.id,root.work_id,...(query?[`%${query}%`]:[]),
         ...(before?[before.createdAt,before.createdAt,before.id]:[]),limit+1]),limit);
     }else if(input.tool==="read_task"){
-      result={task:{id:task.id,parentTaskId:task.parent_task_id??null,title:task.title,
+      result={task:{createdBySessionId:this.store.selectOne(`SELECT ${childCreationSource} AS source FROM tasks WHERE id=?`,[task.id])?.source ?? null,id:task.id,parentTaskId:task.parent_task_id??null,title:task.title,
 
         state:task.lifecycle_state,executionStatus:task.execution_status,creationState:task.creation_state,
         archived:Boolean(task.archived),deletionStatus:task.deletion_status,sessionId:task.current_session_id},
@@ -66,7 +67,7 @@ export class CoordinationReadDatabaseService {
         ORDER BY created_at DESC,id DESC LIMIT ?`,[task.id,root.work_id,
         ...(before?[before.createdAt,before.createdAt,before.id]:[]),limit+1]),limit);
     }else if(input.tool==="read_dispatches"){
-      result=page(this.store.selectAll(`SELECT dispatch_id AS id,target_task_id AS targetTaskId,status,error_code AS errorCode,
+      result=page(this.store.selectAll(`SELECT source_session_id AS sourceSessionId,dispatch_id AS id,target_task_id AS targetTaskId,status,error_code AS errorCode,
         progress_batch_id AS batchId,json_extract(request_json,'$.action') AS action,json_extract(request_json,'$.creation.title') AS title,
         substr(error_message,1,500) AS errorMessage,created_at AS createdAt,updated_at AS updatedAt
         FROM task_coordination_dispatches WHERE parent_task_id=? ${task.id!==root.id?"AND target_task_id=?":""}

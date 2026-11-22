@@ -7,7 +7,6 @@ import { validateTaskInput } from "../src/domain/workTaskValidation.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
-import { worktreeDispatchBlocker } from "../src/application/worktreeExecutionBarrier.mjs";
 import { classifyTaskDeliveryParticipation, startupHasNoDeliveryResources } from "../src/store/repositories/taskHierarchyRepository.mjs";
 
 test("only a compensated child failure before parent-base capture proves no allocation",()=>{
@@ -175,17 +174,16 @@ test("Git parent completion requires integration acceptance but audit remains re
   assert.equal(f.store.getTask(root.id).lifecycle_state,"done");
 });
 
-test("Worktree-scoped scheduling inspects every matching active job, even behind a newer unrelated job",async t=>{
- const f=await fixture(t);f.store.createWorkspace({workspaceId:"workspace:queue",kind:"linkedLocal",ownership:"userManaged",rootPath:"/queue-test"});
- const now=new Date().toISOString();f.store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES (?,?,?,?,?)",["repository:queue","workspace:queue","/queue-test/.git",now,now]);
- const create=(id,tree)=>f.store.createWorktreeIntegrationJob({id,repositoryId:"repository:queue",status:"running",planFingerprint:id,details:{plan:{items:[{worktreeId:tree,isMain:false}],reservedWorktreeIds:[tree],taskScope:{version:1}},dispatchRevision:1}});
+test("Worktree inventory finds active and paused jobs despite a newer unrelated job",async t=>{
+ const store = new CorptieStore({dbPath:":memory:",configPath:"/unused-worktree-inventory",manageProcessEnvironment:false});
+ await store.initialize({resolveDataPath:false});
+ t.after(()=>store.close());
+ store.createWorkspace({workspaceId:"workspace:queue",kind:"linkedLocal",ownership:"userManaged",rootPath:"/queue-test"});
+ const now=new Date().toISOString();store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES (?,?,?,?,?)",["repository:queue","workspace:queue","/queue-test/.git",now,now]);
+ const create=(id,tree)=>store.createWorktreeIntegrationJob({id,repositoryId:"repository:queue",status:"running",planFingerprint:id,details:{plan:{items:[{worktreeId:tree,isMain:false}],reservedWorktreeIds:[tree],taskScope:{version:1}},dispatchRevision:1}});
  const older=create("job:older","wt:x");create("job:new-unrelated","wt:y");
- const reference={logicalSession:{repositoryId:"repository:queue",activeWorkspaceId:"wt:x"}};
- assert.equal(worktreeDispatchBlocker(f.store,reference).jobId,older.id);
- const old=f.store.getWorktreeIntegrationJob(older.id);
- f.store.updateWorktreeIntegrationJob(older.id,{status:"paused",details:{...old.details,dispatchSafety:{verifiedRevision:1,safeWorktrees:[{worktreeId:"wt:x"}],blockedWorktreeIds:[]}}});
- assert.equal(worktreeDispatchBlocker(f.store,reference),null);
- const third=create("job:same-tree","wt:x");
- assert.equal(worktreeDispatchBlocker(f.store,reference).jobId,third.id);
- assert.equal(f.store.listWorktreeIntegrationJobsForWorktree("repository:queue","wt:x").length,2);
+ const old=store.getWorktreeIntegrationJob(older.id);
+ store.updateWorktreeIntegrationJob(older.id,{status:"paused",details:{...old.details,dispatchSafety:{verifiedRevision:1,safeWorktrees:[{worktreeId:"wt:x"}],blockedWorktreeIds:[]}}});
+ create("job:same-tree","wt:x");
+ assert.deepEqual(new Set(store.listWorktreeIntegrationJobsForWorktree("repository:queue","wt:x").map(job=>job.id)),new Set(["job:older","job:same-tree"]));
 });

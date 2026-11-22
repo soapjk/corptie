@@ -14,7 +14,6 @@ import { TaskWorktreeHierarchyService } from "../src/application/taskWorktreeHie
 import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
 import { WorktreeIntegrationJobService } from "../src/application/worktreeIntegrationJobService.mjs";
 import { WorktreeIntegrationGraph } from "../src/application/worktreeIntegrationGraph.mjs";
-import { automaticWorktreeMutationActive } from "../src/application/worktreeAutoFollowService.mjs";
 import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
 import { ChildTaskDeliveryService } from "../src/application/childTaskDeliveryService.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
@@ -245,7 +244,6 @@ test("messages admitted behind an executing integration do not prevent its next 
   const jobs = integrationJobs(f, { beforeMerge: async () => {
     if (delivered) return;
     delivered = true;
-    assert.equal(automaticWorktreeMutationActive(f.store, { sessionId }), true);
     f.store.createUserMessageDelivery({ deliveryId: "delivery:behind", messageId: "message:behind", sessionId,
       binding: route.activeBinding, agentId: agent.agentId, text: "arrived during merge" });
   } });
@@ -253,7 +251,6 @@ test("messages admitted behind an executing integration do not prevent its next 
   const result = await waitForTerminal(jobs, job.id);
   assert.equal(result.status, "completed", result.error);
   assert.equal(f.store.getMessageDelivery("delivery:behind").status, "queued");
-  assert.equal(automaticWorktreeMutationActive(f.store, { sessionId }), false);
 });
 
 test("ordinary subset integration ignores an unrelated dirty parent and leaves unselected standalone sources untouched", async t => {

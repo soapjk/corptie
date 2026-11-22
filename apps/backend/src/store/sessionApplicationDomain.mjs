@@ -1,3 +1,4 @@
+import { childCreationSource } from "./childCreationSource.mjs";
 import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
 import { coordinationCreationPolicy, coordinationExecutionPolicy, coordinationDelegation, delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
@@ -6,13 +7,13 @@ import { buildWorkSessionContext } from "../application/workSessionContext.mjs";
 import { resolveMessageMentionContext } from "../application/messageMentionContext.mjs";
 import { buildDirectUserMessageEvidence } from "../application/directUserMessageEvidence.mjs";
 import { appliedToolDomainIds } from "../application/sessionToolBindingProjection.mjs";
-import { conversationWorktreeBlocker } from "../application/workChatReadOnlyTurnService.mjs";
+import { taskLifecycleDispatchBlocker } from "../application/taskLifecycleDispatchBlocker.mjs";
 import { WorkChatContextService } from "./workChatContextDatabaseService.mjs";
 import { createWorkTaskDatabaseDomain } from "./workTaskDomainCommands.mjs";
 import { isProductSessionKind } from "../utils/sessionKinds.mjs";
 import { mergeStoredSessionPresentation, sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { createSessionWorkspacePresentation } from "../application/sessionWorkspacePresentation.mjs";
-import { readWorkspaceDiscussionHandoff } from "./workChatReadOnlyDomain.mjs";
+import { readWorkspaceDiscussionHandoff } from "./legacyDiscussionHistory.mjs";
 
 const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 409 }); };
 export function createSessionApplicationDomain(store, { core, productEvents }) {
@@ -99,7 +100,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           assignedConflicts,
           delegatedWorktrees: delegation
             ? delegatedWorktreePaths(store,task,session.external?.cwd ?? session.cwd) : undefined,
-          children: store.selectAll("SELECT id,substr(title,1,120) AS title,current_session_id AS sessionId,lifecycle_state AS state,execution_status AS executionStatus FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' ORDER BY updated_at DESC LIMIT 20", [task.id]),
+          children: store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,substr(title,1,120) AS title,current_session_id AS sessionId,lifecycle_state AS state,execution_status AS executionStatus FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' ORDER BY updated_at DESC LIMIT 20`, [task.id]),
           dispatches: store.selectAll("SELECT dispatch_id AS dispatchId,target_task_id AS taskId,status,error_code AS errorCode FROM task_coordination_dispatches WHERE parent_task_id=? ORDER BY created_at DESC LIMIT 20", [task.id])
         } : null,
         artifactReferences: [...store.listArtifactReferences({ taskId: task.id, requiredOnly: true }),
@@ -147,13 +148,9 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       if (sessionId != null && !session) fail("WORK_CHAT_SCOPE_CHANGED");
       return workChat.build(workId, session);
     },
-    readConversationWorktreeBlocker(reference, supportsNoTools, operation) {
+    readTaskLifecycleDispatchBlocker(reference, operation) {
       currentRoute(reference);
-      // Capability is supplied by the host's Provider registry, never by user
-      // input. The mutable workspace/delegation decision is one DB snapshot.
-      const registry = { supports: () => supportsNoTools === true,
-        get: () => ({ descriptor: { metadata: { backgroundExecutionPolicies: supportsNoTools ? ["no-tools"] : [] } } }) };
-      return conversationWorktreeBlocker(store, registry, reference, operation);
+      return taskLifecycleDispatchBlocker(store, reference, operation);
     },
     commitProviderSessionRoute({ routeInput, snapshot = null }) {
       const existing = store.getLogicalSessionByLegacySessionId(routeInput.legacySessionId);

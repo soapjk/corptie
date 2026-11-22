@@ -30,34 +30,7 @@ test("native fork uses a fresh tool attachment and the ordinary binding finaliza
 test("an expired delegation is rejected before dispatch", async () => {
   const { service, calls } = fixture();
   service.resolveExecutionPolicy = () => { throw Object.assign(new Error("expired"), {code:"COORDINATION_DELEGATION_UNAVAILABLE"}); };
-  service.workChatReadOnlyTurns = {
-    required: () => true,
-    send: () => assert.fail("Unavailable coordination must not dispatch a discussion turn")
-  };
   await assert.rejects(service.sendMessage("logical-a", "continue"), { code: "COORDINATION_DELEGATION_UNAVAILABLE" });
-  assert.deepEqual(calls, []);
-});
-
-test("restricted Work Chat routes before coordination and native dispatch without fallback", async () => {
-  const { service, calls } = fixture();
-  service.resolveExecutionPolicy = () => "delegated-session";
-  service.coordinationTurns = {
-    enabled: () => true,
-    send: () => assert.fail("Read-only discussion must not enter coordination execution")
-  };
-  const receipt = { turnId: "readonly:one", delivery: "accepted" };
-  let reject = false;
-  service.workChatReadOnlyTurns = {
-    required: () => true,
-    send: async (_reference, message) => {
-      assert.equal(message, "discuss");
-      if (reject) throw Object.assign(new Error("Read-only unavailable"), { code: "READ_ONLY_UNAVAILABLE" });
-      return receipt;
-    }
-  };
-  assert.equal(await service.sendMessage("logical-a", "discuss"), receipt);
-  reject = true;
-  await assert.rejects(service.sendMessage("logical-a", "discuss"), { code: "READ_ONLY_UNAVAILABLE" });
   assert.deepEqual(calls, []);
 });
 
@@ -69,7 +42,6 @@ test("a task in host coordination keeps handling the user message during a works
     return {...reference, metadata:{...reference.metadata,session:{...reference.metadata?.session,taskId:"parent"}}};
   };
   service.resolveExecutionPolicy = () => "delegated-session";
-  service.workChatReadOnlyTurns = {required:()=>true,send:()=>assert.fail("must preserve coordination routing")};
   const receipt={turnId:"coordination:one",delivery:"accepted"};
   service.coordinationTurns = {enabled:()=>true,send:async()=>receipt};
   assert.equal(await service.sendMessage("logical-a","继续",{source:{type:"desktop"}}),receipt);

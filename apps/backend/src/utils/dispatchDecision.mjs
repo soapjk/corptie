@@ -17,7 +17,6 @@ const messages = {
   SESSION_STATE_UNAVAILABLE:"无法确认接收会话的旧执行是否已经结束。",
   SESSION_RECOVERING:"正在核对或恢复接收会话的旧执行。",
   WORKSPACE_TRANSITION_IN_PROGRESS:"接收会话正在切换工作区或恢复绑定。",
-  WORKTREE_MUTATION_IN_PROGRESS:"接收会话的工作区正在执行 Git 集成或同步。",
   CHANNEL_BATCH_WAIT:"正在等待同一通道的消息合批。",
   OPERATION_CLAIM_UNAVAILABLE:"消息已被其他处理路径领取或取消。"
 };

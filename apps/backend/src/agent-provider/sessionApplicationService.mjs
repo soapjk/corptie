@@ -704,11 +704,6 @@ export class SessionApplicationService {
     }
   }
 
-  async requiresWorkspaceDiscussion(reference, context = {}) {
-    if (!await this.workChatReadOnlyTurns?.required(reference, context)) return false;
-    return !reference.metadata?.session?.taskId || !await this.coordinationTurns?.enabled(reference, context.options?.agentTask?.source ?? context.source);
-  }
-
   async sendMessage(sessionId, message, context = {}) {
     let reference;
     try {
@@ -719,7 +714,6 @@ export class SessionApplicationService {
       throw withDispatchStateNotSent(error);
     }
     const executionPolicy = await this.resolveExecutionPolicy({ reference, context });
-    if (await this.requiresWorkspaceDiscussion(reference, context)) return this.workChatReadOnlyTurns.send(reference, message, context);
     // This check precedes native tool preparation and ordinary Provider send.
     // The host owns the route: a failed restricted turn never falls back.
     const agentTask = context.options?.agentTask;
@@ -794,10 +788,6 @@ export class SessionApplicationService {
       if (await this.coordinationTurns?.enabled(dispatchReference, context.options?.agentTask?.source ?? context.source)) {
         contextReceipt.reject();
         return this.coordinationTurns.send(dispatchReference, message, context);
-      }
-      if (await this.requiresWorkspaceDiscussion(dispatchReference, context)) {
-        contextReceipt.reject();
-        return this.workChatReadOnlyTurns.send(dispatchReference, message, context);
       }
       context.signal?.throwIfAborted();
       result = await this.registry.invoke(
@@ -914,8 +904,6 @@ export class SessionApplicationService {
         code: "STALE_EXECUTION_OBSERVATION", statusCode: 409
       });
     }
-    const readOnly = await this.workChatReadOnlyTurns?.interrupt(reference);
-    if (readOnly) return readOnly;
     const coordinated = await this.coordinationTurns?.interrupt(reference);
     if (coordinated) return coordinated;
     return this.registry.invoke(

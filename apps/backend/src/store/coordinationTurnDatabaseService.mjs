@@ -1,3 +1,4 @@
+import { childCreationSource } from "./childCreationSource.mjs";
 import { requiresCoordinationReview } from "../domain/coordinationDelegation.mjs";
 import {validateCoordinationPlan} from "../domain/coordinationPlanContract.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -416,7 +417,7 @@ export class CoordinationTurnDatabaseService {
         conversation: JSON.parse(request.context_json ?? "[]"), olderCursor: JSON.parse(request.context_cursor ?? "null"),
         concurrentRequests: this.requests.index(ownerId, request.request_id),
         dependency: request.dependency_id ? this.requests.dependency(request.dependency_id) : null } : null;
-      const children = this.store.selectAll("SELECT id,title,lifecycle_state AS state FROM tasks WHERE parent_task_id=? AND archived=0 AND COALESCE(deletion_status,'')='' ORDER BY updated_at DESC LIMIT 20", [task.id]);
+      const children = this.store.selectAll(`SELECT ${childCreationSource} AS createdBySessionId,id,title,lifecycle_state AS state FROM tasks WHERE parent_task_id=? AND archived=0 AND COALESCE(deletion_status,'')='' ORDER BY updated_at DESC LIMIT 20`, [task.id]);
       const payload = { requestContext, task: { id: task.id, title: task.title}, contributors, children,
         shadowSummary: this.dispatch.shadow ? this.store.selectOne(`SELECT report_id,body,decision_json,requirement_revision,created_at
           FROM coordination_shadow_reports WHERE main_session_id=?
