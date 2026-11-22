@@ -3,8 +3,8 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 import { executableFingerprint } from "../utils/externalCommand.mjs";
 
-// Provider-independent setup state. Only adapter reply tests can mark a binary
-// available; enabling a row never substitutes for a successful test.
+// Provider-independent setup state. Reply tests are optional diagnostics:
+// entering the client requires configured, enabled executables, not reply proof.
 export class FirstRunSetupService {
   constructor({ path, providers, hasWorks, hasProviderUsage = () => false, runtimeSettings = null, firstWorkSession = () => null, findAssistantSession, createAssistantSession, ensureAssistantGreeting = async () => {}, onDefaultChanged = () => {} }) {
     Object.assign(this, { path, providers, hasWorks, hasProviderUsage, runtimeSettings, firstWorkSession, findAssistantSession, createAssistantSession, ensureAssistantGreeting, onDefaultChanged });
@@ -382,37 +382,22 @@ export class FirstRunSetupService {
     if (this.entryCheck) return this.entryCheck;
     const operation = async () => {
       if (this.state.completed) return this.status();
-      const enabled = (await this.status()).providers.filter(p => p.enabled);
+      // Entering the client is no longer gated by a real-message reply probe.
+      // An enabled provider with a usable executable and its configured
+      // account/credential is enough; execution reports provider errors at
+      // send time instead of blocking onboarding here.
+      const enabled = (await this.status()).providers.filter(p => p.enabled && p.executable);
       if (!enabled.length) throw new Error("请先启用至少一个可用 Provider。");
-      const results = await Promise.allSettled(enabled.map(p => this.check({
-        providerId: p.id, path: p.path,
-        selectionMode: p.program?.mode ?? "manual", model: p.program?.model ?? ""
-      })));
-      const failures = results.flatMap((result, index) => {
-        const row = result.status === "fulfilled" ? result.value : null;
-        return row?.checkState === "available" ? []
-          : [enabled[index].name + "：" + (row?.message ?? result.reason?.message ?? "检测失败，请重试。")];
-      });
-      if (failures.length) throw new Error(failures.join("\n"));
-      return this.complete(input, { checkedProviderIds: enabled.map(p => p.id) });
+      return this.complete(input);
     };
     this.entryCheck = operation().finally(() => { this.entryCheck = null; });
     return this.entryCheck;
   }
 
-  async assertEntryChecks(checkedProviderIds) {
-    if (!checkedProviderIds) return;
-    const enabled = (await this.status()).providers.filter(p => p.enabled);
-    if (!enabled.length || enabled.some(p => !checkedProviderIds.includes(p.id) || p.checkState !== "available")) {
-      throw new Error("执行引擎配置已变化，请重新检测后进入。");
-    }
-  }
-
-  complete(input = {}, { checkedProviderIds } = {}) {
+  complete(input = {}) {
     return this.serialize(async () => {
       // Replaying a completed request must not recreate a deleted assistant.
       if (this.state.completed) return this.status();
-      await this.assertEntryChecks(checkedProviderIds);
       await this.prepareAssistantWithinOperation(typeof input.language === "string" ? input.language : undefined);
       // Revalidate after initialization: the binary or enabled choice may have
       // changed while the Provider was preparing its Session.
@@ -420,7 +405,6 @@ export class FirstRunSetupService {
       if (!status.providers.some((p) => p.enabled && p.executable)) {
         throw new Error("请先启用至少一个可用 Provider。");
       }
-      await this.assertEntryChecks(checkedProviderIds);
       await this.save({ ...this.state, completed: true });
       return this.status();
     });

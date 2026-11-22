@@ -111,7 +111,7 @@ final class ProviderSettingsDraft {
         return projection.accounts.contains { $0.id == accountId && $0.canSelect }
     }
 
-    /// Configured input unlocks the explicit check action; reply proof is obtained afterwards.
+    /// Configured input is enough to enter the client; no reply proof is required.
     var canEnterFirstRun: Bool {
         let enabled = providers.filter { values[$0.id]?.enabled ?? $0.enabled }
         return !enabled.isEmpty && enabled.allSatisfy { provider in

@@ -86,6 +86,11 @@ struct FirstRunSetupTests {
         #expect(!source.contains("private func chooseHome()"))
         #expect(!source.contains("Picker(L10n(\"运行环境\")"))
         #expect(!source.contains("Text(L10n(\"检测模型\"))"))
+        // Entering the client is never gated by a real-message probe, and the
+        // onboarding cards never surface probe outcomes as errors/warnings.
+        #expect(source.contains("if !automaticallyChecksChanges {"))
+        #expect(!source.contains("配置待检测 · 点击底部按钮统一检测"))
+        #expect(source.contains("automaticallyChecksChanges && resultMatchesSelection ? result.message : nil"))
         // Onboarding and Settings must not diverge into an immediate-submit
         // path again: one draft, one save action, no onboarding-only branches.
         #expect(!source.contains("settingsDraft?"))

@@ -277,7 +277,8 @@ struct FirstRunSetupRoot<Content: View>: View {
     private var enterButton: some View {
         Button {
             perform {
-                // Save once, explicitly check enabled engines, then initialize Chat.
+                // Save once, then initialize Chat. Entering the client is not
+                // gated by a real-message reply probe.
                 try await providerDraft.save()
                 try await refresh()
                 do {
@@ -423,8 +424,10 @@ struct FirstRunProviderSummary {
                 account = L10n(hasAccount ? "本机登录" : "尚未指定账号")
             }
         } else {
-            hasAccount = provider.checkState == "available"
-            account = L10n(hasAccount ? "本机登录" : "尚未指定账号")
+            // No reply probe gates onboarding; an engine without an account or
+            // credential concept is configured by its executable alone.
+            hasAccount = hasProgram
+            account = L10n("本机登录")
         }
         ready = (value?.enabled ?? provider.enabled) && hasProgram && hasAccount
     }
@@ -564,7 +567,10 @@ struct FirstRunProviderCard: View {
     }
 
     private var available: Bool {
-        !testing && resultMatchesSelection && result.checkState == "available" && hasAccount
+        // Onboarding never runs a reply probe, so configured input is the
+        // whole readiness rule there. Settings still shows probe results.
+        !testing && resultMatchesSelection && hasAccount
+            && (automaticallyChecksChanges ? result.checkState == "available" : true)
     }
 
     private var resultMatchesSelection: Bool {
@@ -576,13 +582,15 @@ struct FirstRunProviderCard: View {
     private var selectionKey: String { "\(path)|\(environmentMode)|\(environmentHome)|\(selectionMode)|\(checkModel)" }
     private var controlsBusy: Bool { busy || scanning }
 
-    /// The card tells the user the outcome of the automatic check, including
-    /// which account it used. No manual test button exists anymore.
+    /// The card reports configuration state. Onboarding deliberately has no
+    /// reply test at all, so it never shows probe outcomes; Settings still
+    /// reports its automatic check result. No manual test button exists.
     private var statusLabel: String {
         if testing { return L10n("正在后台自动检测…") }
         if !hasAccount { return L10n("请指定账号") }
-        if !automaticallyChecksChanges && (hasPendingSettings || !resultMatchesSelection || !available) {
-            return L10n("配置待检测 · 点击底部按钮统一检测")
+        if !automaticallyChecksChanges {
+            if let name = selectedAccountName { return L10nFormat("已就绪 · 账号：%@", name) }
+            return L10n(displayEnabled ? "已就绪" : "可用 · 未启用")
         }
         if hasPendingSettings { return L10n("正在应用配置…") }
         if !resultMatchesSelection { return L10n("配置已更改 · 即将自动检测") }
@@ -784,7 +792,7 @@ struct FirstRunProviderCard: View {
                     updated(row)
                 }
             }
-            if let message = error ?? (resultMatchesSelection ? result.message : nil) {
+            if let message = error ?? (automaticallyChecksChanges && resultMatchesSelection ? result.message : nil) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
                     Text(verbatim: L10n(message))
