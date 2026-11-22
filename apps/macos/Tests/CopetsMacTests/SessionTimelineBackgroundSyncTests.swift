@@ -345,6 +345,30 @@ final class SessionTimelineBackgroundSyncTests: XCTestCase {
     }
 
     @MainActor
+    func testForegroundProbeRetriesFailedReadWithoutAnotherWake() async throws {
+        let session = ChatPerformanceFixture.make(configuration: .init(
+            turnCount: 1, rawItemCount: 3, longMessageCharacters: 8)).session
+        var local = 2873
+        var attempts = 0
+        let engine = ActiveTimelineSyncEngine(foregroundSessionID: { session.id },
+            localRevision: { _ in local }, synchronize: { _, _, _ in
+                attempts += 1
+                guard attempts > 1 else { return nil }
+                local = 2875
+                return local
+            })
+        defer { engine.stop() }
+        engine.schedule(session, desiredRevision: local, foregroundProbe: true)
+        let deadline = ContinuousClock.now + .seconds(6)
+        while engine.scheduledSessionCount > 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(local, 2875)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(engine.scheduledSessionCount, 0)
+    }
+
+    @MainActor
     func testForegroundReserveAndPromotionBypassSaturatedBackground() async {
         let pool = SessionTimelineNetworkPermitPool(limit: 4)
         for id in ["a", "b", "c"] { _ = await pool.acquire(sessionID: id) }
