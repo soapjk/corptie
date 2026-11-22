@@ -311,7 +311,7 @@ extension SessionTimelinePositionRepository {
         }.prefix(20).reversed().map {
             StartupConversationPreview.Message(id: $0.id, text: $0.presentationText ?? $0.text, user: $0.type == "userMessage")
         }
-        let preview = StartupConversationPreview(sessionID: sessionID, title: detail.title, revision: revision, messages: messages)
+        let preview = StartupConversationPreview(sessionID: sessionID, title: detail.title, revision: revision, messages: Array(messages))
         guard let data = try? JSONEncoder().encode(preview), data.count <= 2_000_000 else {
             clearStartupPreview(for: sessionID)
             return
