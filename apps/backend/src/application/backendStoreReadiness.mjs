@@ -7,7 +7,7 @@ import { CodexResetForecastMonitor } from "../runtime/codexResetForecastMonitor.
 
 export async function initializeBackendStoreReadiness({
   storeSettings, databaseStore, runIsolationCoordinator, runIsolationDataRoot,
-  developmentPreview, dataRootMigrationCoordinator, turnObservability,
+  developmentPreview, dataRootMigrationCoordinator,
   artifactService, cleanupArtifactCommitHook, chatResourceService,
   collaborationCore, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, stateRevision,
   runtimeActivity,
@@ -21,8 +21,6 @@ export async function initializeBackendStoreReadiness({
     console.log(`[run-isolation] production coordinator ready dataRootHash=${runIsolationCoordinator.service.binding.canonicalPathHash}`);
   }
   if (!developmentPreview) await dataRootMigrationCoordinator.initialize();
-  const telemetryConfiguration = await turnObservability.initialize();
-  console.log(`[turn-observability] ${JSON.stringify(telemetryConfiguration)}`);
   // Only establish local Artifact directories before readiness. Traversal,
   // orphan audits, FTS rebuilds and usage reconciliation are maintenance.
   await artifactService.initialize({ performMaintenance: false });

@@ -1,4 +1,4 @@
-export function migrateSessionMailbox({ db }) {
+export function migrateSessionMailbox({ db, runDataMigrationOnce }) {
   db.run(`CREATE TABLE IF NOT EXISTS session_mailbox_settings (
     recipient_session_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
   );
@@ -35,9 +35,9 @@ export function migrateSessionMailbox({ db }) {
         m.delivery_intent,m.created_at,m.created_at FROM session_collaboration_messages m WHERE m.message_id=NEW.message_id;
     END;`);
   // One immutable original for Channel bodies; the mailbox is an index.
-  db.run(`INSERT OR IGNORE INTO session_mailbox_messages
+  runDataMigrationOnce("session-mailbox-channel-history-v1", () => db.run(`INSERT OR IGNORE INTO session_mailbox_messages
     (message_id,recipient_session_id,source_type,source_id,channel_delivery_id,intent,created_at,updated_at)
     SELECT 'mailbox:' || m.message_id,m.recipient_session_id,'channel',m.channel_id,d.delivery_id,
       m.delivery_intent,m.created_at,m.created_at FROM session_collaboration_messages m
-    JOIN session_collaboration_deliveries d ON d.message_id=m.message_id ORDER BY m.created_at,m.message_id`);
+    JOIN session_collaboration_deliveries d ON d.message_id=m.message_id ORDER BY m.created_at,m.message_id`));
 }

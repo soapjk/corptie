@@ -10,15 +10,16 @@ export class ObservationWorkerPort {
   async initialize() {
     if (!this.queue) {
       this.queue = new NamedDatabaseQueue({
-        kind: "write", size: 1, capacity: 128, metadata: this.readPaths(),
+        kind: "write", size: 1, capacity: 128, startupTimeoutMs: 120000, metadata: this.readPaths(),
         operationKind: method => observationOperations[method],
         createWorker: workerData => new Worker(new URL("./observationWorker.mjs", import.meta.url), { workerData })
       });
     }
+    await this.queue.initialize();
     return this.queue.request("configuration", []);
   }
 
-  request(method, args) {
+  async request(method, args) {
     if (!this.queue) throw Object.assign(new Error("Observation store is unavailable."), { code: "OBSERVATION_STORE_UNAVAILABLE" });
     return this.queue.request(method, args);
   }

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export function ensureMemoryFoundationTables({ db }) {
+export function ensureMemoryFoundationTables({ db, selectOne }) {
     // --- 三层记忆（13：Work/Task 工作记忆 + Agent 进化记忆） ---
     db.run(`
       CREATE TABLE IF NOT EXISTS memories (
@@ -174,7 +174,7 @@ export function ensureMemoryFoundationTables({ db }) {
 
     // Existing Session history is deliberately excluded from automatic extraction.
     // A later, explicitly scoped backfill may reset a Session's cursor to zero.
-    db.run(`
+    if (!selectOne("SELECT 1 FROM memory_extraction_metadata WHERE key = 'initial_baseline'")) db.run(`
       INSERT OR IGNORE INTO memory_extraction_progress (session_id, last_event_sequence, updated_at)
       SELECT events.session_id, MAX(events.sequence), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       FROM session_events AS events

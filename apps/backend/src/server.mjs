@@ -471,10 +471,12 @@ const providerEventIngestion = new AsyncProviderEventIngestionService({
   onCommitted: publishProviderEventOutbox,
   observe: async (context) => {
     await observeSessionContextEvent(context);
-    const observation = await turnObservability.ingestProviderEvent(context);
+    // The committed event and its watchdogs do not depend on optional statistics.
+    void turnObservability.ingestProviderEvent(context)
+      .catch(error => logError("turn-observability.ingest", error));
     providerTurnResponseWatchdog?.observe(context);
     turnExecutionProbe?.observe(context);
-    return observation;
+    return null;
   }
 });
 const workspaceRoutePreparationCache = new WorkspaceRoutePreparationCache({ ttlMs: 15_000 });
@@ -2916,7 +2918,7 @@ detailServiceFor(domainStore, detailMigration).configureBusinessActionRegistry(d
 
 await initializeBackendStoreReadiness({
   storeSettings, databaseStore: domainStore, runIsolationCoordinator, runIsolationDataRoot,
-  developmentPreview, dataRootMigrationCoordinator, turnObservability,
+  developmentPreview, dataRootMigrationCoordinator,
   artifactService, cleanupArtifactCommitHook: cleanupRepositoryArtifactCommitHook, chatResourceService,
   collaborationCore, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, stateRevision: () => domainStore.readClientStateRevision(),
   runtimeActivity,
@@ -3061,6 +3063,7 @@ if (!developmentPreview) {
 }
 if (startupExecutionRecovered) {
   backendStoreReady = true;
+  void turnObservability.initialize().catch(error => logError("turn-observability.initialize", error));
   emitEvent("BackendStoreReady", { ready: true, time: now() }, { recordSessionEvent: false });
   startBackendRuntime();
 }

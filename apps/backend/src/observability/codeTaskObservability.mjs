@@ -378,6 +378,8 @@ export class CodeTaskObservabilityService {
         computed_at TEXT NOT NULL,
         FOREIGN KEY(turn_execution_id) REFERENCES observation_turn_executions(turn_execution_id) ON DELETE CASCADE
       );
+      CREATE INDEX IF NOT EXISTS idx_observation_summaries_expiry
+        ON observation_turn_summaries(computed_at, turn_execution_id);
       CREATE INDEX IF NOT EXISTS idx_observation_summary_session ON observation_turn_summaries(logical_session_id,ended_at);
       CREATE INDEX IF NOT EXISTS idx_observation_summary_task ON observation_turn_summaries(task_id,ended_at);
       CREATE TABLE IF NOT EXISTS observation_schema_migrations (

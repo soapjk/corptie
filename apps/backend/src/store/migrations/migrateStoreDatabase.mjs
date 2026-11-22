@@ -67,7 +67,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     // not an exclusive execution lease.
     db.run("DROP INDEX IF EXISTS idx_worktree_integration_jobs_active");
 
-    ensureMemoryFoundationTables({ db: db });
+    ensureMemoryFoundationTables({ db, selectOne });
     ensureColumn("memories", "primary_topic", "TEXT");
     ensureColumn("memories", "secondary_topics_json", "TEXT NOT NULL DEFAULT '[]'");
     ensureColumn("memories", "keywords_json", "TEXT NOT NULL DEFAULT '[]'");
@@ -113,7 +113,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_operations_channel_delivery
       ON agent_operations(channel_delivery_id) WHERE channel_delivery_id IS NOT NULL`);
     migrateChannelMailbox({ db, ensureColumn });
-    migrateSessionMailbox({ db });
+    migrateSessionMailbox({ db, runDataMigrationOnce });
     migrateTaskProjectionColumns({
       ensureColumn: (...args) => ensureColumn(...args),
       db: db,
