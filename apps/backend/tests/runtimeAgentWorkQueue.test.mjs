@@ -281,6 +281,22 @@ test("pre-delivery failures retry three times, then fail and release the drain l
   assert.equal(f.tasks.get("after-failure").status, "queued", "failure did not retain the Session lock");
 });
 
+test("a timed out preparation retries the same work and releases the following message", async () => {
+  const sends = [];
+  const f = fixture({ sendUnifiedSessionMessage: async (_session, text) => {
+    sends.push(text);
+    if (text === "first") throw Object.assign(new Error("timeout"), { code: "STORE_QUEUE_TIMEOUT", dispatchState: "not_sent" });
+    return { result: { turnId: "next-turn" } };
+  } });
+  f.add("first");
+  f.add("second");
+  for (let retry = 0; retry < 3; retry++) await f.queue.drainAgentWork("session");
+  await assert.rejects(f.queue.drainAgentWork("session"), { code: "STORE_QUEUE_TIMEOUT" });
+  await f.queue.drainAgentWork("session");
+  assert.deepEqual(sends, ["first", "first", "first", "first", "second"]);
+  assert.equal(f.tasks.get("second").targetTurnId, "next-turn");
+});
+
 test("already dispatched work is not retried and runtime instances do not share membership", async () => {
   const f = fixture({
     sendUnifiedSessionMessage: async () => { throw Object.assign(new Error("busy"), { code: "SESSION_BUSY" }); }

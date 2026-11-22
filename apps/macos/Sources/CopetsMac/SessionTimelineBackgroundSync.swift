@@ -62,11 +62,13 @@ enum SessionTimelineSnapshotHistoryMerge {
         guard let resident,
               resident.id == snapshot.id,
               snapshot.hasMoreHistory == true,
-              let anchorID = snapshot.items.first?.id,
+              let anchorID = SessionHistoryPageMerger.oldestHistoryItem(in: snapshot.items)?.id,
               let anchorIndex = resident.items.firstIndex(where: { $0.id == anchorID }),
               anchorIndex > 0 else { return snapshot }
         let earlier = Array(resident.items[..<anchorIndex])
-        return ResidentTimelineWindow.replacingItems(in: snapshot, with: earlier + snapshot.items)
+        let earlierIDs = Set(earlier.map(\.id))
+        let tail = snapshot.items.filter { !earlierIDs.contains($0.id) || $0.supplementalHistoryContext != true }
+        return ResidentTimelineWindow.replacingItems(in: snapshot, with: earlier + tail)
     }
 }
 
@@ -110,12 +112,17 @@ enum SessionTimelineChangeMerger {
         if revision <= localRevision { return .duplicate }
         guard baseRevision == localRevision else { return .requiresSnapshot }
 
-        let sharedChanges = changes.map {
-            TimelineRevisionChange(
-                revision: $0.revision,
-                itemID: $0.itemId,
-                operation: $0.operation,
-                item: $0.item
+        let boundary = detail.hasMoreHistory == true ? SessionHistoryPageMerger.oldestHistoryItem(in: detail.items) : nil
+        let sharedChanges = changes.map { change in
+            var item = change.item
+            if let boundary, let incoming = item, timelineItemPrecedes(incoming, boundary) {
+                item?.supplementalHistoryContext = true
+            }
+            return TimelineRevisionChange(
+                revision: change.revision,
+                itemID: change.itemId,
+                operation: change.operation,
+                item: item
             )
         }
         switch TimelineRevisionMerger.merge(

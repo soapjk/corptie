@@ -23,12 +23,21 @@ export function createSessionMessageOperation({
   runtimeQueuePosition, publishProviderEventOutbox, scheduleAgentWorkDrain,
   scheduleMemoryExtraction = null, memoryTopicService = null, stopChildren = null
 }) {
+async function beforeMessageDispatch(action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (error.outcome === "not_submitted" && !error.dispatchState) error.dispatchState = "not_sent";
+    throw error;
+  }
+}
+
 async function sendUnifiedSessionMessage(sessionId, input, source = { type: "desktop" }, options = {}) {
   const message = normalizeConversationMessage(input);
   const value = message.text;
-  let reference = await requireSessionReference(sessionId);
+  let reference = await beforeMessageDispatch(() => requireSessionReference(sessionId));
   const directAdmission = !options.fromAgentWorkQueue && !options.agentTask && isUserConversation({ kind: "user", source });
-  if (!directAdmission) await assertSessionRecoveryMessageBoundary(reference);
+  if (!directAdmission) await beforeMessageDispatch(() => assertSessionRecoveryMessageBoundary(reference));
   if (message.images.length > 0 && !agentProviderRegistry.supports(
     reference.providerId,
     AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND_IMAGE
@@ -42,7 +51,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   const routedSessionId = reference.sessionId;
   const publicSessionId = reference.logicalSessionId ?? routedSessionId;
   let before = reference.metadata.session;
-  const queuedStop = options.agentTask && await parentStopCommand(before, message, options.agentTask);
+  const queuedStop = options.agentTask && await beforeMessageDispatch(() => parentStopCommand(before, message, options.agentTask));
   if (queuedStop) return finishParentStop(reference, options.agentTask, queuedStop);
   const latencyTrace = normalizeSessionMessageLatencyTrace(
     options.latencyTrace ?? source.latencyTrace ?? {},
@@ -54,7 +63,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
 
   const confirmationReply = message.images.length === 0 ? collaborationConfirmationReply(value) : null;
   const pendingChannelRequest = confirmationReply
-    ? await sessionChannelService.pendingRequestForSession(publicSessionId)
+    ? await beforeMessageDispatch(() => sessionChannelService.pendingRequestForSession(publicSessionId))
     : null;
   if (pendingChannelRequest) {
     const request = await resolveSessionChannelRequest(
@@ -65,7 +74,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     return { accepted: true, mode: "session-channel-authorization", sessionId: publicSessionId, channelRequest: request };
   }
   const pendingConfirmation = confirmationReply
-    ? await collaborationCore.pendingTaskConfirmationForSession(routedSessionId)
+    ? await beforeMessageDispatch(() => collaborationCore.pendingTaskConfirmationForSession(routedSessionId))
     : null;
   if (pendingConfirmation) {
     const confirmation = await resolveCollaborationConfirmation(
@@ -78,7 +87,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
 
   const slashCommand = parseSlashCommand(value);
   if (directAdmission && !slashCommand && !isClearCommand(value)) return admitReliableMessage(sessionId, message, source, latencyTrace);
-  if (directAdmission) await assertSessionRecoveryMessageBoundary(reference);
+  if (directAdmission) await beforeMessageDispatch(() => assertSessionRecoveryMessageBoundary(reference));
 
   // A successful probe is scoped to the exact logical Session + Binding
   // generation. Reuse that proof until Provider restart, route replacement,
@@ -92,15 +101,17 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   logSessionMessageLatency(latencyTrace, "binding_verification_started");
   // Coordination executes through BackgroundAgent, not this Session's native
   // conversation thread. An empty historical thread has no resumable rollout.
-  const hostExecution = await sessionApplicationService.coordinationTurns?.enabled(reference) === true;
+  const hostExecution = await beforeMessageDispatch(() => sessionApplicationService.coordinationTurns?.enabled(reference)) === true;
   if (hostExecution && !sessionApplicationService.coordinationTurns.supported(reference.providerId)) {
     throw Object.assign(new Error("Provider does not support background coordination execution."), {
       code: "PROVIDER_CAPABILITY_UNSUPPORTED", dispatchState: "not_sent"
     });
   }
-  const discussion = await sessionApplicationService.requiresWorkspaceDiscussion?.(reference, { source, options });
+  const discussion = await beforeMessageDispatch(() => sessionApplicationService.requiresWorkspaceDiscussion?.(reference, { source, options }));
   const bindingVerification = hostExecution || discussion ? { ready: true }
-    : await sessionBindingReadinessProbe.verify(routedSessionId, { reuseReady: true, triggerDeliveryId: source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null });
+    : await beforeMessageDispatch(() => sessionBindingReadinessProbe.verify(routedSessionId, {
+      reuseReady: true, triggerDeliveryId: source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null
+    }));
   logSessionMessageLatency(latencyTrace, "binding_verification_completed", { durationMs: Date.now() - bindingStartedAt });
   if (bindingVerification.ready !== true) {
     const error = new Error(
@@ -120,11 +131,11 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   }
 
   if (bindingVerification.recoveredBindingId) {
-    reference = await requireSessionReference(sessionId);
+    reference = await beforeMessageDispatch(() => requireSessionReference(sessionId));
     before = reference.metadata.session;
     if (options.agentTask) assertAgentWorkSessionReference(options.agentTask, reference);
     const recoveredDeliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId;
-    if (recoveredDeliveryId) await store.rerouteUnsentMessageDelivery(recoveredDeliveryId, databaseReference(reference));
+    if (recoveredDeliveryId) await beforeMessageDispatch(() => store.rerouteUnsentMessageDelivery(recoveredDeliveryId, databaseReference(reference)));
   }
 
   if (slashCommand && !(isClearCommand(value) && message.images.length === 0) && options.fromAgentWorkQueue !== true && !options.agentTask
@@ -195,20 +206,20 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   if (options.fromAgentWorkQueue !== true) {
     return enqueueUserAgentWork(before, message, source, latencyTrace, reference);
   }
-  if (options.agentTask && await sessionApplicationService.coordinationRequests?.accepts(reference, source)) {
+  if (options.agentTask && await beforeMessageDispatch(() => sessionApplicationService.coordinationRequests?.accepts(reference, source))) {
     const request = await sessionApplicationService.coordinationRequests.admit(reference, message, source,
-      await store.getMessageDelivery(source.deliveryId ?? options.agentTask.source?.deliveryId), options.agentTask);
+      await beforeMessageDispatch(() => store.getMessageDelivery(source.deliveryId ?? options.agentTask.source?.deliveryId)), options.agentTask);
     return { accepted: true, queued: false, requestId: request.request_id, sessionId: routedSessionId };
   }
   const deliveryId = source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null;
   if (deliveryId) {
-    const delivery = await store.getMessageDelivery(deliveryId);
+    const delivery = await beforeMessageDispatch(() => store.getMessageDelivery(deliveryId));
     if (delivery?.bindingId && reference.bindingId && delivery.bindingId !== reference.bindingId) {
       if (delivery.sessionId !== routedSessionId || delivery.status !== "queued" || delivery.attemptCount !== 0
         || delivery.lastAttemptAt || delivery.providerAcknowledgedAt || delivery.providerTurnId) {
         throw Object.assign(new Error("消息已有投递记录，无法在新的会话绑定中自动重发。"), { code: "MESSAGE_DELIVERY_REROUTE_UNSAFE", dispatchState: "unknown" });
       }
-      await store.rerouteUnsentMessageDelivery(deliveryId, databaseReference(reference));
+      await beforeMessageDispatch(() => store.rerouteUnsentMessageDelivery(deliveryId, databaseReference(reference)));
     }
   }
   // Recheck the live route, execution and delivery under the writer's transaction.
@@ -218,7 +229,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     claim = await store.beginMessageDispatch({ sessionId: routedSessionId, deliveryId,
       reference: databaseReference(reference), startedAt: now() });
   } catch (error) {
-    if (error.outcome === "unknown" || error.code === "STORE_WRITE_OUTCOME_UNKNOWN") {
+    if (error.outcome === "not_submitted" || error.outcome === "unknown" || error.code === "STORE_WRITE_OUTCOME_UNKNOWN") {
       Object.assign(error, { stage: "message_dispatch_claim", dispatchState: "not_sent", deliveryId });
     }
     throw error;
@@ -458,7 +469,7 @@ async function parentStopCommand(session, message, operation) {
 }
 
 async function finishParentStop(reference, operation, command) {
-  const receipt = await stopChildren(reference, await store.getAgentTask(operation.taskId), command);
+  const receipt = await stopChildren(reference, await beforeMessageDispatch(() => store.getAgentTask(operation.taskId)), command);
   const id = `child-stop-receipt:${operation.taskId}`;
   const item = { id, turnId: id, type: "agentMessage", presentationRole: "final_answer", text: receipt.message,
     status: "completed", turnStatus: "completed", createdAt: now(),

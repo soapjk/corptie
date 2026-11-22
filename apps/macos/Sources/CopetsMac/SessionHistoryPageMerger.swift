@@ -1,6 +1,10 @@
 import Foundation
 
 enum SessionHistoryPageMerger {
+    static func oldestHistoryItem(in items: [CodexThreadItem]) -> CodexThreadItem? {
+        items.first { $0.supplementalHistoryContext != true }
+    }
+
     /// Prepends a page only while the cursor used to request it is still the
     /// active oldest item. A second response for the same cursor is stale after
     /// the first response advances the window and must not be applied again.
@@ -9,7 +13,7 @@ enum SessionHistoryPageMerger {
         to currentItems: [CodexThreadItem],
         requestedBeforeID: String
     ) -> [CodexThreadItem]? {
-        guard currentItems.first?.id == requestedBeforeID else { return nil }
+        guard oldestHistoryItem(in: currentItems)?.id == requestedBeforeID else { return nil }
 
         var positions: [String: Int] = [:]
         positions.reserveCapacity(pageItems.count + currentItems.count)
@@ -18,7 +22,8 @@ enum SessionHistoryPageMerger {
         merged.reserveCapacity(pageItems.count + currentItems.count)
         for item in pageItems { append(item, to: &merged, positions: &positions) }
         for item in currentItems { append(item, to: &merged, positions: &positions) }
-        return merged
+        return currentItems.contains { $0.supplementalHistoryContext == true }
+            ? stableChronologicalChatItems(merged) : merged
     }
 
     /// An anchor window can be separated from the currently loaded tail by an

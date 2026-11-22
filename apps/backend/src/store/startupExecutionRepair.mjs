@@ -80,6 +80,28 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
           projectRecoveryState(operation, source, status, error, null);
           continue;
         }
+        // Older queues retained a local database admission timeout as running.
+        // The ordinary Provider path must commit an attempt before sending.
+        // Close the failed dispatch without replaying a legacy command.
+        if (operation.status === "running" && operation.kind === "user" && isDirectUserMessageSource(source.type)
+            && source.runtimeDispatchAttempted && !source.mailboxDispatchAttempted && !source.batchId
+            && evidence.restartRecovery?.reason === "DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE"
+            && evidence.restartRecovery.state === "outcome_unknown" && source.dispatchBlock?.code === "DISPATCH_OUTCOME_UNKNOWN"
+            && operation.last_error === "The operation expired before submission to SQLite."
+            && delivery?.last_error === operation.last_error && delivery.status === "delivery_unknown"
+            && delivery.message_id === (source.messageId ?? operation.task_id) && delivery.attempt_count === 0
+            && !turnId && !delivery.last_attempt_at && !delivery.provider_acknowledged_at) {
+          const error = operation.last_error;
+          const { dispatchBlock, ...failedSource } = source;
+          const resolved = { ...evidence, restartRecovery: { ...evidence.restartRecovery, state: "resolved", resolvedAt: timestamp } };
+          db.run("UPDATE agent_operations SET status='failed', completed_at=?, updated_at=?, source_json=?, execution_evidence_json=? WHERE task_id=?",
+            [timestamp, timestamp, JSON.stringify(failedSource), JSON.stringify(resolved), operation.task_id]);
+          counts.tasks += db.getRowsModified();
+          db.run("UPDATE message_deliveries SET status='failed', updated_at=? WHERE delivery_id=?", [timestamp, delivery.delivery_id]);
+          counts.deliveries += db.getRowsModified();
+          projectRecoveryState(operation, source, "failed", error, null);
+          continue;
+        }
         const deliveryAttempted = delivery && (delivery.attempt_count > 0 || delivery.last_attempt_at
           || delivery.provider_turn_id || delivery.provider_acknowledged_at
           || ["dispatching", "accepted", "processing", "delivery_unknown"].includes(delivery.status));

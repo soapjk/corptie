@@ -184,7 +184,7 @@ final class SessionTimelineHistoryController: ObservableObject {
               SessionTimelineBindingReconciler.sameRoute(liveSession, session),
               let current = detailForSession(session.id),
               current.id == threadId,
-              let oldest = current.items.first else {
+              let oldest = SessionHistoryPageMerger.oldestHistoryItem(in: current.items) else {
             return earlierHistoryLoadState(for: session.id)
         }
         guard current.hasMoreHistory == true else {
@@ -239,7 +239,7 @@ final class SessionTimelineHistoryController: ObservableObject {
                 return .idle
             }
             if page.hasMoreHistory == true,
-               mergedItems.count == current.items.count {
+               SessionHistoryPageMerger.oldestHistoryItem(in: mergedItems)?.id == oldest.id {
                 throw BackendError.message(L10n("The history page did not advance."))
             }
             let merged = CodexThreadDetail(

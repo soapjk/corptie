@@ -114,3 +114,29 @@ test("restart preserves never-attempted queued messages and their dispatch-block
     assert.equal(store.getAgentTask("m").source.dispatchBlock.kind, "waiting");
   } finally { await store.close(); }
 });
+
+test("startup releases a legacy database admission timeout only without Provider attempt evidence", async () => {
+  const store = new CorptieStore({ dbPath: ":memory:", configPath: "/unused-timeout-config", manageProcessEnvironment: false });
+  try {
+    await store.initialize({ resolveDataPath: false });
+    store.createAgent({ id: "agent:test", name: "Test" });
+    const timeout = "The operation expired before submission to SQLite.";
+    for (const attempts of [0, 1]) {
+      const sessionId = "session:" + attempts, id = "message:" + attempts;
+      store.upsertSession({ id: sessionId, title: "Session", provider: "test", status: "complete" });
+      store.createUserMessageDelivery({ messageId: id, deliveryId: "d:" + id, sessionId, agentId: "agent:test",
+        binding: { bindingId: "b", providerId: "test", providerSessionId: "p", routingVersion: 1 }, text: "hello", source: { type: "desktop" } });
+      const task = store.claimAgentTask(id);
+      store.updateAgentTask(id, { source: { ...task.source, runtimeDispatchAttempted: true,
+        dispatchBlock: { code: "DISPATCH_OUTCOME_UNKNOWN" } }, lastError: timeout });
+      store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?",
+        [JSON.stringify({ restartRecovery: { state: "outcome_unknown", reason: "DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE" } }), id]);
+      store.updateMessageDelivery("d:" + id, { status: "delivery_unknown", attemptCount: attempts, lastError: timeout });
+    }
+    store.reconcileInterruptedSessionExecutionAtStartup();
+    assert.equal(store.getAgentTask("message:0").status, "failed");
+    assert.equal(store.getMessageDelivery("d:message:0").status, "failed");
+    assert.equal(store.getSessionItem("session:0", "message:0").status, "failed");
+    assert.equal(store.getAgentTask("message:1").executionEvidence.restartRecovery.state, "outcome_unknown");
+  } finally { await store.close(); }
+});

@@ -63,6 +63,16 @@ function fixture(overrides = {}) {
 
 }
 
+for (const providerId of [CODEX_APP_SERVER_PROVIDER_ID, CLAUDE_AGENT_SDK_PROVIDER_ID, OPENCLACKY_PROVIDER_ID]) {
+  test(providerId + " marks database admission timeout before dispatch as unsent", async () => {
+    const failure = Object.assign(new Error("queue timeout"), { code: "STORE_QUEUE_TIMEOUT", outcome: "not_submitted" });
+    const { operation } = fixture({ requireSessionReference: () => ({ sessionId: "session", providerId, metadata: { session: {} } }),
+      sessionBindingReadinessProbe: { verify: async () => { throw failure; } } });
+    await assert.rejects(operation.sendUnifiedSessionMessage("session", "hello", { type: "desktop" },
+      { fromAgentWorkQueue: true }), { code: "STORE_QUEUE_TIMEOUT", dispatchState: "not_sent" });
+  });
+}
+
 test("local context failures settle unsent deliveries without invalidating healthy Provider bindings", async () => {
   for (const stage of ["context_assembly", "context_delivery", "provider_dispatch"]) {
     const updates = [];

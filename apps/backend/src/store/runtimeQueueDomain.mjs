@@ -171,6 +171,12 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
       const retry = outcome.state === 'not_dispatched';
       task = store.updateAgentTask(task.taskId, { status: retry ? 'queued' : 'running',
         startedAt: retry ? null : task.startedAt, source });
+      if (!retry) {
+        const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? task.taskId);
+        if (delivery?.sessionId === task.sessionId && delivery.status === 'queued' && !delivery.attemptCount) {
+          store.updateMessageDelivery(delivery.deliveryId, { status: 'failed', lastError: outcome.message });
+        }
+      }
       return block(task, dispatchBlocked(outcome.code ?? 'DISPATCH_FAILED', retry ? (outcome.kind ?? 'waiting') : 'rejected', outcome.message));
     }
   };

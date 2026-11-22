@@ -37,6 +37,7 @@ export function createSessionTimelineReader({
       provider
     });
     const timelineWindow = timelineRead.window;
+    const supplemental = new Set(timelineWindow.supplementalItemIds);
     const detail = await decorateSessionForClient({
       ...stored,
       ...summary,
@@ -49,7 +50,8 @@ export function createSessionTimelineReader({
       connectionStatus: summary.external?.connectionStatus ?? stored.connectionStatus ?? null,
       canSend: summary.capabilities?.canSend ?? stored.canSend ?? false,
       capabilities: summary.capabilities ?? stored.capabilities,
-      items: timelineWindow.items
+      items: timelineWindow.items.map(item => supplemental.has(item.id)
+        ? { ...item, supplementalHistoryContext: true } : item)
     });
     // session_items is the materialized product Timeline. Snapshot reads never
     // scan queues, collaboration state, automation events, or Provider state to

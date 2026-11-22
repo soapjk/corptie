@@ -1721,6 +1721,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     let status: String?
     let createdAt: String?
     var images: [ChatImageReference]? = nil
+    var supplementalHistoryContext: Bool? = nil
     /// Local presentation only, never submitted as backend attachment references.
     var localDraftImages: [ComposerDraftImage]? = nil
     var rawMetadataJSON: String? = nil

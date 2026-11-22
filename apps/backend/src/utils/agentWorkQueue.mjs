@@ -11,6 +11,8 @@ export function shouldReportAgentWorkQueued({
 }
 
 const RETRYABLE_PRE_DELIVERY_ERROR_CODES = new Set([
+  "STORE_QUEUE_TIMEOUT",
+  "STORE_QUEUE_FULL",
   "SESSION_BUSY",
   "WORKSPACE_INSPECTION_TRANSIENT"
 ]);

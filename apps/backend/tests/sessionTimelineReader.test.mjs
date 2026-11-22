@@ -45,6 +45,8 @@ test("pool creation is lazy, reused and recreated after close", async () => {
 
 test("snapshot combines stored metadata and current summary with the materialized timeline", async () => {
   const f = fixture();
+  f.result.window.items.unshift({ id: "context" });
+  f.result.window.supplementalItemIds = ["context"];
   const snapshot = await f.reader.getStoredSessionSnapshot("public");
   assert.equal(snapshot.title, "Current");
   assert.equal(snapshot.sessionId, "stored");
@@ -52,7 +54,7 @@ test("snapshot combines stored metadata and current summary with the materialize
   assert.equal(snapshot.decorated, true);
   assert.equal(snapshot.hasMoreHistory, true);
   assert.equal(snapshot.timelineRevision, 9);
-  assert.deepEqual(snapshot.items, [{ id: "item" }]);
+  assert.deepEqual(snapshot.items, [{ id: "context", supplementalHistoryContext: true }, { id: "item" }]);
   assert.deepEqual(f.calls.find(([name]) => name === "detail"), ["detail", { includeItems: false }]);
   assert.equal(f.calls.find(([name]) => name === "snapshot")[1].provider, "test-provider");
 });

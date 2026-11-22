@@ -189,6 +189,23 @@ final class SessionTimelineBackgroundSyncTests: XCTestCase {
         XCTAssertEqual(merged.hasMoreHistory, true)
     }
 
+    func testSupplementalPromptCannotSkipAnInterleavedQueuedMessage() throws {
+        var prompt = item("prompt", at: "2026-11-22T03:52:24Z")
+        let historyPrompt = prompt
+        prompt.supplementalHistoryContext = true
+        let missing = item("queued", at: "2026-11-22T03:55:26Z")
+        let boundary = item("step", at: "2026-11-22T04:07:50Z")
+        let window = [prompt, boundary]
+        XCTAssertEqual(SessionHistoryPageMerger.oldestHistoryItem(in: window)?.id, boundary.id)
+        let merged = try XCTUnwrap(SessionHistoryPageMerger.prepend(
+            pageItems: [historyPrompt, missing], to: window, requestedBeforeID: boundary.id))
+        XCTAssertEqual(merged.map(\.id), [prompt.id, missing.id, boundary.id])
+        XCTAssertEqual(SessionHistoryPageMerger.oldestHistoryItem(in: merged)?.id, prompt.id)
+        let refreshed = SessionTimelineSnapshotHistoryMerge.preservingLoadedHistory(
+            snapshot: detail(items: window, hasMoreHistory: true), resident: detail(items: merged))
+        XCTAssertEqual(refreshed.items, merged)
+    }
+
     func testCompleteStoredSnapshotStillReplacesTheResidentTimeline() {
         let resident = detail(items: [item("older"), item("tail")], hasMoreHistory: true)
         let snapshot = detail(items: [item("tail"), item("final")], hasMoreHistory: false)
