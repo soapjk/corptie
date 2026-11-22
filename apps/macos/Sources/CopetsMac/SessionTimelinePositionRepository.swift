@@ -306,8 +306,9 @@ extension SessionTimelinePositionRepository {
     func saveStartupPreview(sessionID: String, detail: CodexThreadDetail, revision: Int) {
         guard let database, let scope = previewScope() else { return }
         let messages = detail.items.reversed().lazy.filter {
-            ($0.type == "userMessage" || ($0.type == "agentMessage" && $0.presentationRole != "commentary" && $0.presentationRole != "reasoning"))
+            ($0.type == "userMessage" || ($0.type == "agentMessage" && ($0.presentationRole == nil || $0.presentationRole == "final_answer")))
                 && !$0.text.isEmpty && $0.withdrawnMessage == nil
+                && $0.sourceType != "local_submission" && $0.sourceType != "local_acknowledgement"
         }.prefix(20).reversed().map {
             StartupConversationPreview.Message(id: $0.id, text: $0.presentationText ?? $0.text, user: $0.type == "userMessage")
         }

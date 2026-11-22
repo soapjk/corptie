@@ -7,11 +7,11 @@ import { CodexResetForecastMonitor } from "../runtime/codexResetForecastMonitor.
 
 export async function initializeBackendStoreReadiness({
   storeSettings, databaseStore, runIsolationCoordinator, runIsolationDataRoot,
-  developmentPreview, dataRootMigrationCoordinator,
+  developmentPreview,
   artifactService, cleanupArtifactCommitHook, chatResourceService,
   collaborationCore, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, stateRevision,
   runtimeActivity,
-  activateStoredBackendLogging, onHistoryReadable, onStateSyncReady,
+  activateStoredBackendLogging, onStateSyncReady,
   onResetForecastMonitorReady
 }) {
   await databaseStore.initializeBenchmarkSchema();
@@ -20,8 +20,6 @@ export async function initializeBackendStoreReadiness({
     await runIsolationCoordinator.initialize();
     console.log(`[run-isolation] production coordinator ready dataRootHash=${runIsolationCoordinator.service.binding.canonicalPathHash}`);
   }
-  if (!developmentPreview) await dataRootMigrationCoordinator.initialize();
-  onHistoryReadable?.();
   // Only establish local Artifact directories before readiness. Traversal,
   // orphan audits, FTS rebuilds and usage reconciliation are maintenance.
   await artifactService.initialize({ performMaintenance: false });

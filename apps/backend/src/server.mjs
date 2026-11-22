@@ -2865,6 +2865,9 @@ startupStage("migrated");
 await domainStore.initialize({ dbPath: dataLocation.dbPath, configPath: dataLocation.configPath, dataRoot: dataLocation.dataRoot, config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId,
   readRuntimeConfiguration: () => ({ config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId }) });
 await domainStore.initializeReliableMessageSchema();
+if (!developmentPreview) await dataRootMigrationCoordinator.initialize();
+historyReadable = true;
+startupStage("historyReadable");
 // Reconcile exact, durably queued package/Keychain cleanup after a prior crash.
 void mcpRegistryService.initializeCredentials().then(() => mcpRegistryService.drainCleanup()).catch(() => {});
 const mcpCleanupInterval = setInterval(() => {
@@ -2928,12 +2931,11 @@ detailServiceFor(domainStore, detailMigration).configureBusinessActionRegistry(d
 
 await initializeBackendStoreReadiness({
   storeSettings, databaseStore: domainStore, runIsolationCoordinator, runIsolationDataRoot,
-  developmentPreview, dataRootMigrationCoordinator,
+  developmentPreview,
   artifactService, cleanupArtifactCommitHook: cleanupRepositoryArtifactCommitHook, chatResourceService,
   collaborationCore, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, stateRevision: () => domainStore.readClientStateRevision(),
   runtimeActivity,
   activateStoredBackendLogging,
-  onHistoryReadable: () => { historyReadable = true; startupStage("historyReadable"); },
   onStateSyncReady: (service) => {
     stateSyncService = service;
     stateReadable = true;
