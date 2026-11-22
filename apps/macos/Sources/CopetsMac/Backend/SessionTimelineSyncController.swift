@@ -137,6 +137,7 @@ final class SessionTimelineSyncController {
         for session: TaskSession,
         desiredRevision: Int
     ) {
+        guard session.id == selectedSession?.id || SessionTimelineRepository.shared.hasResidentDetail(for: session.id) else { return }
         activeTimelineSyncEngine.schedule(session, desiredRevision: desiredRevision)
     }
 

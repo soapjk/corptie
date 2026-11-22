@@ -768,9 +768,7 @@ final class BackendClient: ObservableObject {
             let desiredRevision = session.timelineRevision ?? 0
             timelineSyncController.noteSessionRevision(session)
             let resident = SessionTimelineRepository.shared.hasResidentDetail(for: session.id)
-            // Missing revision zero and a hydrated empty revision-zero window
-            // are different states. Use -1 only as the local scheduling
-            // sentinel so every active Session is warmed exactly once.
+            guard resident || session.id == selectedID else { continue }
             let localRevision = resident
                 ? SessionTimelineRepository.shared.timelineRevision(for: session.id)
                 : -1

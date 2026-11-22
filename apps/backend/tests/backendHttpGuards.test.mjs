@@ -123,3 +123,18 @@ test("preview permits inbox reads but denies processing and settings commands", 
       url: new URL(path, "http://localhost"), developmentPreview: true, sendJson() {} }), blocked);
   }
 });
+
+test("readiness stages open browsing while recovery and maintenance protect writes", () => {
+  const stages = { backendStoreReady: false, historyReadable: true, stateReadable: false };
+  const checkStage = (path, method = "GET", overrides = {}) =>
+    check(rejectUnavailableStoreRequest, path, method, { ...stages, ...overrides });
+  assert.equal(checkStage("/sessions/id/timeline/window").blocked, false);
+  assert.equal(checkStage("/state/snapshot").blocked, true);
+  stages.stateReadable = true;
+  for (const path of ["/sessions", "/state/snapshot", "/first-run?view=launch"]) {
+    assert.equal(checkStage(path).blocked, false);
+  }
+  assert.equal(checkStage("/sessions/id/messages", "POST").response.status, 503);
+  assert.equal(checkStage("/sessions/id/history", "GET", { store: { migrationInProgress: true } }).response.body.code,
+    "DATA_ROOT_MAINTENANCE_MODE");
+});

@@ -21,7 +21,7 @@ test("remote Feishu reconciliation stays outside the backend readiness path", as
 
 test("Provider initialization and recovery stay outside the backend readiness path", async () => {
   const source = await readFile(new URL("../src/server.mjs", import.meta.url), "utf8");
-  const startupIndex = source.indexOf("await store.resolveDataPath()");
+  const startupIndex = source.indexOf("await dataLocation.resolveDataPath()");
   const listenIndex = source.indexOf('server.listen(port, "127.0.0.1"');
   const readinessPath = source.slice(startupIndex, listenIndex);
   const providerOperations = [
@@ -107,7 +107,7 @@ test("SQLite migration cannot block the fixed-cost transport event loop", async 
   const ownershipIndex = source.indexOf("await BackendDataRootOwnership.acquire(", listenIndex);
   const migrationIndex = source.indexOf("await migrateStoreOffMainThread(", listenIndex);
   const mainStoreOpenIndex = source.indexOf(
-    "await store.initialize({ resolveDataPath: false, performMigrations: false, initializeRuntimeIndexes: false })",
+    "await domainStore.initialize({ dbPath: dataLocation.dbPath",
     migrationIndex
   );
   const readyIndex = source.indexOf("backendStoreReady = true", mainStoreOpenIndex);
@@ -118,13 +118,13 @@ test("SQLite migration cannot block the fixed-cost transport event loop", async 
   assert.ok(migrationIndex > listenIndex, "the loopback listener must open before schema migration");
   assert.ok(mainStoreOpenIndex > migrationIndex, "the main Store must open only after the Worker releases SQLite");
   assert.ok(readyIndex > mainStoreOpenIndex, "Store-backed APIs must remain gated until the main connection opens");
-  assert.match(source.slice(migrationIndex, mainStoreOpenIndex), /dbPath: store\.dbPath/);
+  assert.match(source.slice(migrationIndex, mainStoreOpenIndex), /dbPath: dataLocation\.dbPath/);
 });
 
 test("memory extraction starts only after the main Store connection is ready", async () => {
   const source = await readFile(new URL("../src/server.mjs", import.meta.url), "utf8");
   const mainStoreOpenIndex = source.indexOf(
-    "await store.initialize({ resolveDataPath: false, performMigrations: false, initializeRuntimeIndexes: false })"
+    "await domainStore.initialize({ dbPath: dataLocation.dbPath"
   );
   const schedulerStartIndex = source.indexOf("memoryExtractionScheduler.start()", mainStoreOpenIndex);
   const readyIndex = source.indexOf("backendStoreReady = true", mainStoreOpenIndex);

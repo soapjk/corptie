@@ -74,11 +74,10 @@ export function handleProviderSetupHttpRequest({
 
   if (url.pathname === "/first-run" && request.method === "GET") {
     const requestId = randomUUID();
-    if (url.searchParams.get("view") === "launch" && firstRunSetup.state?.completed === true) {
-      sendJson(response, 200, { completed: true, hasWorks: true, providers: [] });
-      return true;
-    }
-    firstRunSetup.status().then((result) => sendJson(response, 200, result))
+    const status = url.searchParams.get("view") === "launch" && firstRunSetup.state?.completed === true
+      ? firstRunSetup.hasWorks().then(hasWorks => ({ completed: true, hasWorks, providers: [] }))
+      : firstRunSetup.status();
+    status.then((result) => sendJson(response, 200, result))
       .catch((error) => firstRunFailure(error, request, response, url.pathname, requestId, sendJson));
     return true;
   }
