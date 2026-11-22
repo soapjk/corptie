@@ -548,6 +548,15 @@ test("latest timeline window distinguishes authoritative rows from supplemented 
     assert.deepEqual(window.authoritativeItemIds, ["process-one", "process-two"]);
     assert.deepEqual(window.supplementalItemIds, ["boundary-user"]);
     assert.equal(window.hasEarlier, true);
+    store.upsertTimelineItemProjection("latest-boundaries", {
+      id: "intervening-input", turnId: "queued-turn", type: "userMessage", text: "another question",
+      createdAt: "2026-01-01T00:00:00.500Z"
+    });
+    const refreshed = store.getLatestTimelineItemWindow("latest-boundaries", { limit: 2 });
+    assert.deepEqual(refreshed.items.map(item => item.id),
+      ["boundary-user", "intervening-input", "process-one", "process-two"]);
+    assert.deepEqual(refreshed.supplementalItemIds, ["boundary-user", "intervening-input"]);
+    assert.deepEqual(refreshed.authoritativeItemIds, window.authoritativeItemIds);
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

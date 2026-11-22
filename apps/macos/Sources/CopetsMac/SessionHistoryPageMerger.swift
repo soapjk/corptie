@@ -40,9 +40,16 @@ enum SessionHistoryPageMerger {
         positions.reserveCapacity(windowItems.count + tail.count)
         var merged: [CodexThreadItem] = []
         merged.reserveCapacity(windowItems.count + tail.count)
-        for item in windowItems { append(item, to: &merged, positions: &positions) }
+        // A jump/restore may attach a distant neighborhood to the live tail.
+        // Only an overlap with a contiguous tail row proves the gap is closed.
+        let contiguousIDs = Set(tail.lazy.filter { $0.supplementalHistoryContext != true }.map(\.id))
+        let detached = !contiguousIDs.isEmpty && windowItems.allSatisfy { !contiguousIDs.contains($0.id) }
+        for var item in windowItems {
+            if detached { item.supplementalHistoryContext = true }
+            append(item, to: &merged, positions: &positions)
+        }
         for item in tail { append(item, to: &merged, positions: &positions) }
-        return merged
+        return stableChronologicalChatItems(merged)
     }
 
     private static func append(

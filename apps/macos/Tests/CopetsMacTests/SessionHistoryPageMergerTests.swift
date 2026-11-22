@@ -69,6 +69,16 @@ final class SessionHistoryPageMergerTests: XCTestCase {
         }
     }
 
+    func testScrollingAfterDistantAnchorReadsTheGapBeforeAdvancingPastTheAnchor() throws {
+        let tail = [item("tail")]
+        let anchored = SessionHistoryPageMerger.mergeAnchorWindow([item("yesterday")], with: tail)
+        XCTAssertEqual(SessionHistoryPageMerger.oldestHistoryItem(in: anchored)?.id, "tail")
+        let filled = try XCTUnwrap(SessionHistoryPageMerger.prepend(
+            pageItems: [item("yesterday"), item("missing-input")], to: anchored, requestedBeforeID: "tail"))
+        XCTAssertEqual(filled.map(\.id), ["yesterday", "missing-input", "tail"])
+        XCTAssertEqual(SessionHistoryPageMerger.oldestHistoryItem(in: filled)?.id, "yesterday")
+    }
+
     func testAnchorWindowMergesBeforeCachedTailAndRemovesOverlap() {
         let merged = SessionHistoryPageMerger.mergeAnchorWindow(
             [item("anchor"), item("overlap")],

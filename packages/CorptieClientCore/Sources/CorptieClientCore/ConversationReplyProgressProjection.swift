@@ -40,9 +40,13 @@ public enum ConversationReplyProgressProjection {
                     ? "completed" : item.timelineTurnStatus
             }
         }
+        var input: Item?
         var index = 0
         while index < entries.count {
-            if isUser(index) { result.append(entries[index]); index += 1; continue }
+            if isUser(index), case .message(let user) = entries[index].kind {
+                input = user
+                result.append(entries[index]); index += 1; continue
+            }
             let start = index
             var turnID: String?
             var lastStatus: String?
@@ -95,7 +99,9 @@ public enum ConversationReplyProgressProjection {
                         case nil: return intermediate.compactMap { entries[$0].processReplyState }.last
                             ?? ConversationProcessPresentation.state(for: archived)
                         }
-                    }(), processRowIdentity: processIdentity))
+                    }(), processRowIdentity: processIdentity, replyStartedAt:
+                        (input?.timelineTurnID == turnID ? input?.processStartedAt : nil)
+                        ?? intermediate.lazy.compactMap { entries[$0].replyStartedAt }.first))
             }
             if let latest { result.append(entries[latest]) }
             for remaining in segment where !isIntermediate(remaining) && (remaining >= first || isQuestion(remaining)) {
@@ -164,6 +170,7 @@ public enum ConversationReplyProgressProjection {
         var segmentTurnID: String?
         var segmentRows: Set<String> = []
         var startedAt: Date?
+        var executionStartedAt: Date?
         var endedAt: Date?
         // Value-style parsing avoids ISO8601DateFormatter's lock/ICU cost per
         // event. Cache repeated whole-reply bounds only for this projection.
@@ -179,11 +186,11 @@ public enum ConversationReplyProgressProjection {
         }
         func flushBounds() {
             for row in segmentRows {
-                bounds[row] = ReplyBounds(startedAt: startedAt,
+                bounds[row] = ReplyBounds(startedAt: executionStartedAt ?? startedAt,
                     endedAt: processStates[row] == .running ? nil : endedAt)
             }
             segmentRows.removeAll(keepingCapacity: true)
-            startedAt = nil; endedAt = nil; segmentTurnID = nil
+            startedAt = nil; executionStartedAt = nil; endedAt = nil; segmentTurnID = nil
         }
         for entry in source {
             let items: [Item]
@@ -200,10 +207,14 @@ public enum ConversationReplyProgressProjection {
                 if let segmentTurnID, turn != segmentTurnID { flushBounds() }
                 segmentTurnID = turn
             }
+            if case .process = entry.kind, let row = aliases[entry.id], processStates[row] != nil {
+                segmentRows.insert(row)
+            }
             for item in items {
                 if let row = aliases["message:" + item.id], processStates[row] != nil { segmentRows.insert(row) }
+                if item.type == "userMessage" { executionStartedAt = item.processStartedAt.flatMap(parseDate) }
                 // Missing dates require no formatter calls or temporary arrays.
-                if let value = item.createdAt, let date = parseDate(value) {
+                if item.type != "userMessage", let value = item.createdAt, let date = parseDate(value) {
                     if startedAt == nil || date < startedAt! { startedAt = date }
                     if endedAt == nil || date > endedAt! { endedAt = date }
                 }

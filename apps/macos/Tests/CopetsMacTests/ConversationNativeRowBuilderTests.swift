@@ -223,6 +223,25 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         }
     }
 
+    func testProcessingClockStartsAtExecutionAfterLongQueueWait() throws {
+        let input = try item(["type": "userMessage", "presentationRole": NSNull(),
+            "userMessageStatus": "processing", "turnStatus": "inProgress", "status": "running",
+            "createdAt": "2026-11-22T04:21:03.893Z", "processStartedAt": "2026-11-22T04:57:58.578Z"])
+        let step = try item(["id": "tool", "type": "commandExecution", "presentationRole": NSNull(),
+            "turnStatus": "inProgress", "status": "running", "createdAt": "2026-11-22T04:58:09Z"])
+        let now = try XCTUnwrap(ISO8601DateFormatter.corptieThreadItemDate(from: "2026-11-22T04:59:15Z"))
+        for items in [[input], [input, step]] {
+            let entries = ConversationReplyProgressProjection.entries(makeChatDisplayEntries(from: items))
+            let process = try XCTUnwrap(entries.first(where: \.isProcessGroup))
+            let row = builder().nativeAppKitRow(process, expandedTurnIds: [])
+            XCTAssertEqual(row.processState, .running)
+            XCTAssertEqual(row.processStartedAt, ISO8601DateFormatter.corptieThreadItemDate(from: input.processStartedAt!))
+            if items.count > 1 {
+                XCTAssertTrue(row.processSummaryText(now: now, advancing: true, languageCode: "en").contains("1m 16s"))
+            }
+        }
+    }
+
     func testMergedProcessClockIgnoresClosedSegmentsUntilWholeReplyEnds() throws {
         let first = try item(["id": "first-tool", "type": "mcpToolCall", "turnStatus": "running",
             "createdAt": "2026-10-29T12:00:01Z", "processStartedAt": "2026-10-29T12:00:00Z",

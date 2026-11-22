@@ -140,7 +140,9 @@ final class SessionTimelineHistoryController: ObservableObject {
                 turnCount: latest.turnCount,
                 items: mergedItems,
                 lastAgentMessageSequence: latest.lastAgentMessageSequence,
-                hasMoreHistory: window.hasEarlier,
+                hasMoreHistory: window.hasEarlier || (window.hasLater && mergedItems.contains {
+                    $0.supplementalHistoryContext == true
+                }),
                 historyItemsCount: latest.historyItemsCount,
                 actions: latest.actions
             )

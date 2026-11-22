@@ -10,6 +10,13 @@ export class TimelineReadRepository {
   }
 
   normalizeItem(item,provider,sessionId,operations=null) {
+    // Input creation includes its queue wait. Resolve the execution clock using
+    // the same binding and turn for history, snapshots and incremental reads.
+    if (item.type === "userMessage" && item.bindingId && item.turnId) {
+      const turn = this.selectOne("SELECT started_at FROM session_turns WHERE session_id=? AND binding_id=? AND turn_id=?",
+        [sessionId, item.bindingId, item.turnId]);
+      if (turn?.started_at) item.processStartedAt = turn.started_at;
+    }
     return normalizeStoredItem(item,provider,taskId=>{
       if(operations)return operations.get(taskId) ?? null;
       const row=this.selectOne(`SELECT op.status,op.last_error,op.source_json,
@@ -292,6 +299,27 @@ export class TimelineReadRepository {
       }
     }
     const authoritativeIDs = new Set(baseRows.map((row) => row.id));
+    // A prompt from outside the raw tail can precede other conversations.
+    // Include the intervening chat messages so scrolling past that prompt
+    // cannot skip inputs which only appear on a later raw history page.
+    const supplemental = result.filter(row => !authoritativeIDs.has(row.id));
+    if (supplemental.length) {
+      const earliestDate = supplemental.map(row => row.created_at).sort()[0];
+      const first = baseRows[0];
+      const context = this.selectAll(
+        `SELECT ${columns} FROM session_items
+         WHERE session_id = ? AND created_at >= ? AND (created_at, id) < (?, ?)
+           AND type IN ('userMessage', 'agentMessage')
+           AND (type = 'userMessage' OR COALESCE(presentation_role, '') NOT IN ('commentary', 'reasoning'))
+         ORDER BY created_at, id LIMIT ?`,
+        [sessionId, earliestDate, first.created_at, first.id, pageLimit + 1]
+      );
+      if (context.length > pageLimit) {
+        return { rows: baseRows, authoritativeItemIds: baseRows.map(row => row.id), supplementalItemIds: [] };
+      }
+      const missing = context.filter(row => !emitted.has(row.id));
+      result.splice(result.findIndex(row => authoritativeIDs.has(row.id)), 0, ...missing);
+    }
     return {
       rows: result,
       authoritativeItemIds: result.filter((row) => authoritativeIDs.has(row.id)).map((row) => row.id),

@@ -250,8 +250,10 @@ struct ConversationNativeRowBuilder {
             processDuration = executionProcessDurationText(for: items)
             processState = entry.processReplyState
                 ?? (entry.processReplyCompleted ? .completed : projectedProcessState(for: items))
-            processStartedAt = processState == .running ? ConversationProcessPresentation.startedAt(for: items) : nil
-            if entry.processReplyState != nil, let start = ConversationProcessPresentation.startedAt(for: items) {
+            let replyStart = entry.replyStartedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:))
+                ?? ConversationProcessPresentation.startedAt(for: items)
+            processStartedAt = processState == .running ? replyStart : nil
+            if entry.processReplyState != nil, let start = replyStart {
                 // Segment end times do not stop the aggregate reply clock.
                 let end = processState == .running ? Date() : items.flatMap { [$0.processEndedAt, $0.createdAt] }
                     .compactMap { $0.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)) }.max()
@@ -538,6 +540,7 @@ struct ConversationNativeRowBuilder {
             let expanded = expandedTurnIds.contains(entry.processDisclosureID)
             hasher.combine(entry.processReplyCompleted)
             hasher.combine(entry.processReplyState)
+            hasher.combine(entry.replyStartedAt)
             hasher.combine(AppLanguageController.shared.languageCode)
             hasher.combine(turnId)
             hasher.combine(expanded)

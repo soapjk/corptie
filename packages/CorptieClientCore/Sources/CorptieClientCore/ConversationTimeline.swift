@@ -46,10 +46,12 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
     public let processReplyCompleted: Bool
     /// Whole-reply lifecycle, independent of already closed process segments.
     public let processReplyState: ConversationProcessState?
+    public let replyStartedAt: String?
     public let processRowIdentity: String?
     public var processDisclosureID: String { processRowIdentity ?? { if case .process(let turn, _) = kind { return turn }; return id }() }
     public init(kind: Kind, mediaItems: [Item] = [], processReplyCompleted: Bool = false,
-                processReplyState: ConversationProcessState? = nil, processRowIdentity: String? = nil) {
+                processReplyState: ConversationProcessState? = nil, processRowIdentity: String? = nil, replyStartedAt: String? = nil) {
+        self.replyStartedAt = replyStartedAt
         self.processRowIdentity = processRowIdentity
         self.kind = kind; self.mediaItems = mediaItems; self.processReplyCompleted = processReplyCompleted
         self.processReplyState = processReplyState
@@ -367,8 +369,9 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
             legacyStatus: item.timelineLegacyMessageStatus) != nil else { return nil }
         return "input:" + item.id
     }
-    let turnStartedAt = userMessages.compactMap(\.createdAt).first
-        ?? items.compactMap(\.createdAt).first
+    let turnStartedAt = userMessages.lazy.compactMap(\.processStartedAt).first
+        ?? items.lazy.filter { $0.type != "userMessage" && $0.timelineTurnID == items.first?.timelineTurnID }
+            .compactMap(\.createdAt).first
     let isTerminalTurn = items.contains(where: {
         let kind = ConversationPresentationKind.resolve(type: $0.type, presentationRole: $0.presentationRole)
         return kind != .collaborationMessage && kind != .collaborationConfirmation
@@ -402,7 +405,7 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
 
         entries.append(ConversationEntry<Item>(
             kind: .process(turnId: segmentTurnId, items: segmentItems),
-            processRowIdentity: processSegmentIndex == 1 ? processIdentity : nil
+            processRowIdentity: processSegmentIndex == 1 ? processIdentity : nil, replyStartedAt: turnStartedAt
         ))
     }
 
@@ -464,7 +467,7 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
                                 if input.timelineIsLocalSubmission { return .sending }
                                 return state == .processing ? .running : .waiting
                              }(),
-                             processRowIdentity: processIdentity), at: insertion)
+                             processRowIdentity: processIdentity, replyStartedAt: turnStartedAt), at: insertion)
     }
     if !taskChecklists.isEmpty {
         let insertion = entries.lastIndex(where: { $0.isProcessGroup }).map { $0 + 1 }

@@ -7,6 +7,30 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { TimelineReadPool } from "../src/store/timelineReadPool.mjs";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
+test("queued input keeps submission time and exposes its own execution clock across timeline reads", async () => {
+  const store = new CorptieStore({ dbPath: ":memory:", manageProcessEnvironment: false });
+  try {
+    await store.initialize({ resolveDataPath: false });
+    for (const provider of ["codex-app-server", "claude-agent-sdk", "openclacky"]) {
+      const sessionId = "session:" + provider;
+      const createdAt = "2026-11-22T04:21:03.893Z";
+      const startedAt = "2026-11-22T04:57:58.578Z";
+      store.upsertSession({ id: sessionId, provider, status: "running", title: provider });
+      for (const bindingId of ["old", "current"]) {
+        store.upsertSessionTurn({ sessionId, bindingId, routingVersion: 1, turnId: "turn",
+          executionStatus: "running", startedAt: bindingId === "current" ? startedAt : createdAt });
+      }
+      store.upsertTimelineItemProjection(sessionId, { id: "input", type: "userMessage", title: "User", text: "hello",
+        turnId: "turn", turnStatus: "running", bindingId: "current", createdAt });
+      for (const input of [store.getSessionItem(sessionId, "input"),
+        store.getLatestTimelineItemWindow(sessionId).items[0], store.getSessionTimelineHistoryPage(sessionId).items[0]]) {
+        assert.equal(input.createdAt, createdAt);
+        assert.equal(input.processStartedAt, startedAt);
+      }
+    }
+  } finally { await store.close(); }
+});
+
 test("persisted approval options and submission status reach the mobile window", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-approval-read-pool-"));
   const dbPath = join(directory, "corptie.sqlite");

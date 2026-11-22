@@ -268,7 +268,7 @@ struct ConversationTimelineTests {
         #expect(entries.map(\.id) == ["message:u", "message:p", "process:turn", "message:legacy", "message:a"])
         guard case let .process(_, process) = entries[2].kind else { Issue.record("Missing process"); return }
         #expect(process.map(\.id) == ["t"])
-        #expect(process[0].processStartedAt == "2026-09-19T00:00:00Z")
+        #expect(process[0].processStartedAt == "2026-09-19T00:00:03Z")
         #expect(process[0].processEndedAt == "2026-09-19T00:00:03Z")
         #expect(items[1].processStartedAt == nil)
         #expect(entries[2].displayWeight == 0)
@@ -363,7 +363,7 @@ struct ConversationTimelineTests {
 
         #expect(p0Turn == "turn:1")
         #expect(p0Items.map(\.id) == ["t1"])
-        #expect(p0Items[0].processStartedAt == "2026-09-19T00:00:00Z")
+        #expect(p0Items[0].processStartedAt == "2026-09-19T00:00:01Z")
         #expect(p0Items[0].processEndedAt == "2026-09-19T00:00:01Z")
         #expect(ConversationProcessPresentation.state(for: p0Items) == .completed)
 
@@ -399,7 +399,7 @@ struct ConversationTimelineTests {
         #expect(before.map(\.id) == ["t1"])
         #expect(after.map(\.id) == ["t2"])
         #expect(sent.turnId == "session-channel-message:sent")
-        #expect(before.first?.processStartedAt == "2026-10-05T00:00:00Z")
+        #expect(before.first?.processStartedAt == "2026-10-05T00:00:01Z")
         #expect(before.first?.processEndedAt == "2026-10-05T00:00:01Z")
         #expect(ConversationProcessPresentation.state(for: before) == .completed)
         #expect(after.first?.processStartedAt == "2026-10-05T00:00:03Z")

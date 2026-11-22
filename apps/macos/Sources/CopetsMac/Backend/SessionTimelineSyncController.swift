@@ -163,16 +163,22 @@ final class SessionTimelineSyncController {
         )
         if !forceSnapshot, !cursorBehind,
            localRevision >= 0,
-           let currentDetail = SessionTimelineRepository.shared.detail(for: session.id) {
-            guard let envelope = await fetchTimelineChanges(for: session, after: localRevision) else { return nil }
+           SessionTimelineRepository.shared.detail(for: session.id) != nil {
+            guard let envelope = await fetchTimelineChanges(for: session, after: localRevision),
+                  sessionRouteIsCurrent(session) else { return nil }
+            let state = SessionTimelineRepository.shared.state(for: session.id)
+            let windowRevision = state.presentationRevision
             let mergeResult = await timelineDeltaProcessor.merge(
                 envelope,
-                into: currentDetail,
+                into: state.detail,
                 localRevision: localRevision
             )
             switch mergeResult {
             case .applied(let detail, let revision):
                 guard !Task.isCancelled, sessionRouteIsCurrent(session) else { return nil }
+                // History can be prepended while the detached merge is running.
+                // Reconcile the snapshot against the live window below in that case.
+                guard state.presentationRevision == windowRevision else { break }
                 let reconciledDetail = mergePending(detail)
                 SessionTimelineRepository.shared.state(for: session.id).discardRetainedContext(
                     for: (envelope.changes ?? []).filter { $0.operation == "delete" }.map(\.itemId))

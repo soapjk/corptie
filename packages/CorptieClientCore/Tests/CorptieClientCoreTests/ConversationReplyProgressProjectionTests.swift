@@ -126,12 +126,15 @@ struct ConversationReplyProgressProjectionTests {
     }
 
     @Test func fullReplyClockIgnoresClosedToolSegmentsAndIncludesFinal() throws {
-        let user = try message("user", type: "userMessage", role: nil, date: "2026-10-31T00:00:00Z")
+        var user = try message("user", type: "userMessage", role: nil, date: "2026-10-30T23:23:00Z")
+        user.processStartedAt = "2026-10-31T00:00:00Z"
         let tool = try message("tool", type: "mcpToolCall", role: nil,
             date: "2026-10-31T00:00:01Z", end: "2026-10-31T00:00:02Z")
         let comment = try message("comment", date: "2026-10-31T00:00:03Z")
         let live = project([user, tool, comment])
         #expect(live.entries[1].processReplyState == .running)
+        #expect(live.entries[1].replyStartedAt == user.processStartedAt)
+        #expect(live.boundsByRowID[live.entries[1].id]?.startedAt == ConversationTimestampText.date(from: user.processStartedAt!))
         #expect(live.boundsByRowID[live.entries[1].id]?.endedAt == nil)
         let final = try message("final", role: "final_answer", status: "completed", date: "2026-10-31T00:00:10Z")
         let ended = project([user, tool, comment, final])
@@ -164,7 +167,7 @@ struct ConversationReplyProgressProjectionTests {
         #expect(cards.count == 2)
         for (index, card) in cards.enumerated() {
             let bounds = try #require(result.boundsByRowID[card.id])
-            #expect(bounds.endedAt?.timeIntervalSince(try #require(bounds.startedAt)) == Double(index + 2))
+            #expect(bounds.endedAt?.timeIntervalSince(try #require(bounds.startedAt)) == Double(index + 1))
         }
     }
 
