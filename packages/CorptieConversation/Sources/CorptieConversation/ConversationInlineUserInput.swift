@@ -70,7 +70,7 @@ public struct ConversationInlineUserInput: View {
                     .textSelection(.enabled)
             }
             if submitting { ProgressView("正在提交…").controlSize(.small) }
-            if let errorText {
+            if let errorText, status != "submitted", status != "cancelled" {
                 Text(errorText).font(.caption).foregroundStyle(.red)
                     .textSelection(.enabled)
                     .accessibilityAddTraits(.updatesFrequently)

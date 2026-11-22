@@ -303,25 +303,29 @@ export class ProviderEventProjector {
     if (item.type === "userInput") {
       const existing = this.store.getSessionItem?.(sessionId, item.id);
       if (existing?.bindingId === bindingId) {
+        let dispatch;
         let previousAnswers;
         let previousOptions;
         try {
-          const previousInput = JSON.parse(existing.rawMetadataJSON)?.userInput;
+          const previous = JSON.parse(existing.rawMetadataJSON);
+          dispatch = previous?.userInputDispatch;
+          const previousInput = previous?.userInput;
           previousAnswers = previousInput?.submittedAnswers;
           previousOptions = previousInput?.selectedOptions;
         }
         catch { /* Legacy item. */ }
-        if ((previousAnswers && typeof previousAnswers === "object")
+        if (dispatch || (previousAnswers && typeof previousAnswers === "object")
           || (previousOptions && typeof previousOptions === "object")) {
           let incoming = {};
           try { incoming = JSON.parse(item.rawMetadataJSON) ?? {}; } catch { /* Native item. */ }
           canonicalItem = { ...canonicalItem, rawMetadataJSON: JSON.stringify({ ...incoming,
+            ...(dispatch && { userInputDispatch: dispatch }),
             userInput: { ...(incoming.userInput ?? existing.userInput),
               ...(previousAnswers ? { submittedAnswers: previousAnswers } : {}),
               ...(previousOptions ? { selectedOptions: previousOptions } : {}) } }) };
         }
-        if (item.status === "pending"
-          && ["dispatching", "submitted", "cancelled", "expired", "unknown"].includes(existing.status)) {
+        if (dispatch || (item.status === "pending"
+          && ["dispatching", "submitted", "cancelled", "expired", "unknown"].includes(existing.status))) {
           canonicalItem = { ...canonicalItem, status: existing.status };
         }
       }

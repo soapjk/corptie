@@ -94,6 +94,12 @@ test("durable user-input claims reject duplicates and preserve answers across a 
     type: "userInput", status: "pending", userInput, rawMetadataJSON: JSON.stringify({ userInput }) });
   const input = { itemId: "input:one", answers: { choice: ["A"] } };
   const claim = await store.claimSessionUserInput({ sessionId: "session:one", bindingId: "binding:one", input, expectedStatus: "pending" });
+  await store.ingestProviderEvent({ ...event("turn.cancelled", "interrupt-before-answer"), payload: { items: [
+    { id: input.itemId, turnId: "turn:one", type: "userInput", status: "pending", rawMetadataJSON: JSON.stringify({ userInput }) }
+  ] } });
+  const afterInterrupt = await store.getSessionItem("session:one", input.itemId);
+  assert.equal(afterInterrupt.turnStatus, "cancelled");
+  assert.equal(JSON.parse(afterInterrupt.rawMetadataJSON).userInputDispatch.claimId, claim.claimId);
   await store.close();
   const reopened = await open();
   await assert.rejects(reopened.claimSessionUserInput({ sessionId: "session:one", bindingId: "binding:one", input, expectedStatus: "dispatching" }),

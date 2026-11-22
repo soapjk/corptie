@@ -1,3 +1,4 @@
+import { repairDeliveredUserInputCards } from "./deliveredUserInputCards.mjs";
 import { artifactRetentionTriggers } from "./artifactSchemaSql.mjs";
 import { migrateAgentClaimReceipts } from "../agentClaimOperation.mjs";
 import { migrateDispatchReadIndexes } from "./dispatchReadIndexes.mjs";
@@ -260,6 +261,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
               AND (a.kind!='user' OR a.status NOT IN ('failed','cancelled')
                 OR a.started_at IS NOT NULL OR a.target_turn_id IS NOT NULL))`);
     });
+    runDataMigrationOnce("delivered-user-input-cards-v1", () => repairDeliveredUserInputCards({ db, selectAll }));
     steps.repairRegressedTerminalSessionTurns();
     dropColumnIfExists("agents", "provider");
     steps.ensureAssistantAgent();
