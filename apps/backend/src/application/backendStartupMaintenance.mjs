@@ -11,7 +11,7 @@ export async function reconcileStartupQueue(location, registerQueuedWork, onComm
 
 export function scheduleBackendStartupMaintenance({
   taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
-  knownActiveWorktrees, worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
+  readMovedWorktrees, worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
   reconcileWorkChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
   tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
   skillRegistryService, legacySessionHistoryRepairService, childTaskDeliveryService, taskCoordinationService
@@ -25,7 +25,7 @@ export function scheduleBackendStartupMaintenance({
       if (recoveredTaskDeletions > 0) console.warn(`[task-deletion-recovery] ${JSON.stringify({recoveredTaskDeletions})}`);
     }));
     if (taskCoordinationService) trackStartupMaintenance(taskCoordinationService.recover());
-    trackStartupMaintenance(runProviderStartupMaintenance([...knownActiveWorktrees.values()]));
+    trackStartupMaintenance(runProviderStartupMaintenance(readMovedWorktrees));
     trackStartupMaintenance(reconcileEntityTasksAtStartup());
     trackStartupMaintenance(reconcileWorkChatsAtStartup());
     scheduledSessionTaskService.start();

@@ -26,7 +26,7 @@ export function handleBackendRestartHttpRequest({
 }
 
 export function handleBackendHealthHttpRequest({
-  request, response, url, developmentPreview, now, backendStoreReady, store,
+  request, response, url, developmentPreview, now, backendStoreReady, historyReadable, stateReadable, store,
   dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
   projectCodeApplicationService, projectCodeFreshnessMonitor, sendJson
 }) {
@@ -38,6 +38,8 @@ export function handleBackendHealthHttpRequest({
       version: "0.5.4",
       time: now(),
       storeReady: backendStoreReady,
+      historyReadable: historyReadable ?? backendStoreReady,
+      stateReadable: stateReadable ?? backendStoreReady,
       maintenance: store.migrationInProgress,
       dataRootMigration: dataRootMigrationCoordinator.status(),
       projectCode: (() => {

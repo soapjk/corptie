@@ -20,13 +20,4 @@ export function loadStartupSessionInventory(store, normalizeSessionId) {
     console.log(`[session-title] renamed historical duplicate session=${previous.id} from=${JSON.stringify(previous.title)} to=${JSON.stringify(unique.title)}`);
   }
 
-  const knownActiveWorktrees = new Map();
-  for (const session of storedSessions) {
-    const logical = store.getLogicalSessionByLegacySessionId(session.id);
-    const worktree = logical?.activeWorkspaceId
-      ? store.getGitWorktree(logical.activeWorkspaceId)
-      : null;
-    if (worktree) knownActiveWorktrees.set(worktree.worktreeId, worktree);
-  }
-  return { storedSessions, knownActiveWorktrees };
 }

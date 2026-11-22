@@ -133,6 +133,7 @@ struct FirstRunSetupRoot<Content: View>: View {
     private let storeReadiness: AnyPublisher<Bool, Never>
     private let loadStatus: @MainActor () async throws -> FirstRunStatus
     private let onSetupRequired: @MainActor () -> Void
+    @State private var launchPreview: StartupConversationPreview?
     @State private var storeReady = false
     @State private var status: FirstRunStatus?
     @State private var error: String?
@@ -151,7 +152,7 @@ struct FirstRunSetupRoot<Content: View>: View {
         self.content = content
         self.onSetupRequired = onSetupRequired
         self.storeReadiness = storeReadiness ?? AppStateStore.shared.$isReachable.eraseToAnyPublisher()
-        self.loadStatus = loadStatus ?? { try await FirstRunSetupAPI.request("first-run") }
+        self.loadStatus = loadStatus ?? { try await FirstRunSetupAPI.request("first-run", launchStatus: true) }
         _status = State(initialValue: initialStatus)
         let draft = ProviderSettingsDraft()
         if let initialStatus { draft.receive(initialStatus) }
@@ -175,11 +176,13 @@ struct FirstRunSetupRoot<Content: View>: View {
             if !FirstRunStatus.requiresSetup(status) {
                 content()
             } else if status == nil && error == nil {
-                startupLoadingPage
+                if let launchPreview { StartupConversationPreviewView(preview: launchPreview) }
+                else { startupLoadingPage }
             } else {
                 setupPage
             }
         }
+        .task { if status == nil { launchPreview = await SessionTimelinePositionRepository.shared.readStartupPreview() } }
         .onChange(of: status?.completed, initial: true) { _, completed in
             if completed == false { onSetupRequired() }
         }
@@ -429,8 +432,9 @@ struct FirstRunProviderSummary {
 
 @MainActor
 enum FirstRunSetupAPI {
-    static func request<T: Decodable>(_ path: String, body: [String: Any]? = nil) async throws -> T {
-        var request = URLRequest(url: CorptieAppEnvironment.backendBaseURL.appending(path: path))
+    static func request<T: Decodable>(_ path: String, body: [String: Any]? = nil, launchStatus: Bool = false) async throws -> T {
+        let url = CorptieAppEnvironment.backendBaseURL.appending(path: path)
+        var request = URLRequest(url: launchStatus ? url.appending(queryItems: [.init(name: "view", value: "launch")]) : url)
         request.timeoutInterval = path == "first-run/check-and-complete" ? 180 : 60
         if let body {
             request.httpMethod = "POST"

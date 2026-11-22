@@ -78,7 +78,8 @@ export async function routeBackendHttpRequest(request, response, ports) {
     agentProviderRegistry, backgroundAgentService, taskSummaryService, memoryExtractionScheduler, readJson, sendJson
   })) return;
   if (rejectUnavailableStoreRequest({
-    request, response, url, backendStoreReady, store: ports.dataLocation ?? store, dataRootMigrationCoordinator, sendJson
+    request, response, url, backendStoreReady, historyReadable: ports.historyReadable, stateReadable: ports.stateReadable,
+    store: ports.dataLocation ?? store, dataRootMigrationCoordinator, sendJson
   })) return;
 
   if (handleDesktopChatCreation({ request, response, url, api: clientDeviceGateway?.sessionAPI, store, readJson, sendJson })) return;
@@ -193,7 +194,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
   })) return;
 
   if (handleBackendHealthHttpRequest({
-    request, response, url, developmentPreview, now, backendStoreReady, store: ports.dataLocation ?? store,
+    request, response, url, developmentPreview, now, backendStoreReady, historyReadable: ports.historyReadable, stateReadable: ports.stateReadable, store: ports.dataLocation ?? store,
     dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
     projectCodeApplicationService, projectCodeFreshnessMonitor, sendJson
   })) return;

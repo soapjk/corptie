@@ -26,6 +26,7 @@ extension BackendClient {
         selectedScheduledTasks = []
         scheduledTaskError = nil
         let cachedDetail = cachedDetail(for: session.id)
+        if cachedDetail != nil { scheduleStartupPreview(for: session.id) }
         SessionSwitchTrace.shared.mark(cachedDetail == nil ? .detailCacheMiss : .detailCacheHit, sessionID: session.id)
         // Publish a cache hit in the same event turn as the row selection. If
         // this waits for the selection Task below, SwiftUI briefly enters the

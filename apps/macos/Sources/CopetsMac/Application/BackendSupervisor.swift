@@ -7,7 +7,8 @@ import UserNotifications
 
 @MainActor
 enum CorptieBackendSupervisor {
-    private static let label = "com.corptie.backend"
+    private static let productionQueue = DispatchQueue(label: "com.corptie.backend.launch")
+    nonisolated private static let label = "com.corptie.backend"
     private static var developmentBackendProcess: Process?
     private static var developmentBackendLogHandle: FileHandle?
 
@@ -27,6 +28,10 @@ enum CorptieBackendSupervisor {
             return
         }
 
+        productionQueue.async { startProductionJob(bundledPlist: bundledPlist) }
+    }
+
+    nonisolated private static func startProductionJob(bundledPlist: URL) {
         do {
             let fileManager = FileManager.default
             let launchAgentsDir = fileManager.homeDirectoryForCurrentUser
@@ -64,10 +69,10 @@ enum CorptieBackendSupervisor {
     }
 
     static func stopProductionBackend() throws {
-        guard CorptieAppEnvironment.canManageProductionBackend, isLaunchAgentLoaded() else {
-            return
+        guard CorptieAppEnvironment.canManageProductionBackend else { return }
+        try productionQueue.sync {
+            if isLaunchAgentLoaded() { try runLaunchctl(["bootout", "gui/\(getuid())/\(label)"]) }
         }
-        try runLaunchctl(["bootout", "gui/\(getuid())/\(label)"])
     }
 
     static func stopDevelopmentBackendBestEffort() {
@@ -151,6 +156,9 @@ enum CorptieBackendSupervisor {
     static func ensureBackendRunningForPendingDataRootMigration() async throws {
         if CorptieAppEnvironment.canManageProductionBackend {
             ensureProductionBackendStarted()
+            await withCheckedContinuation { continuation in
+                productionQueue.async { continuation.resume() }
+            }
             return
         }
         guard CorptieAppEnvironment.isDevelopment else {
@@ -164,12 +172,12 @@ enum CorptieBackendSupervisor {
         try startDevelopmentBackend()
     }
 
-    private static func isLaunchAgentLoaded(_ serviceLabel: String = label) -> Bool {
+    nonisolated private static func isLaunchAgentLoaded(_ serviceLabel: String = label) -> Bool {
         (try? runLaunchctl(["print", "gui/\(getuid())/\(serviceLabel)"])) != nil
     }
 
     @discardableResult
-    private static func runLaunchctl(_ arguments: [String]) throws -> String {
+    nonisolated private static func runLaunchctl(_ arguments: [String]) throws -> String {
         let process = Process()
         let output = Pipe()
         let errorOutput = Pipe()

@@ -33,11 +33,14 @@ export function rejectDevelopmentPreviewWrite({ request, response, url, developm
 }
 
 export function rejectUnavailableStoreRequest({
-  request, response, url, backendStoreReady, store, dataRootMigrationCoordinator, sendJson
+  request, response, url, backendStoreReady, historyReadable, stateReadable, store, dataRootMigrationCoordinator, sendJson
 }) {
   if (!backendStoreReady && !(
     request.method === "GET"
-    && ["/health", "/events", "/settings"].includes(url.pathname)
+    && (["/health", "/events", "/settings"].includes(url.pathname)
+      || (historyReadable && /^\/sessions\/[^/]+\/(stored-snapshot|history|timeline\/(window|changes)|user-message-navigation)$/.test(url.pathname))
+      || (stateReadable && ["/first-run", "/sessions", "/state/snapshot", "/state/events", "/state/changes",
+        "/session-timelines/revisions"].includes(url.pathname)))
   )) {
     sendJson(response, 503, {
       error: "The Backend transport is connected and the local Store is initializing.",

@@ -21,7 +21,7 @@ export function createProviderStartupMaintenance({
   ensureCorptieOpenClackyRuntime = prepareOpenClackyRuntime,
   recoverCollaborationDeliveriesAfterCodexRolloutRepair = recoverRolloutDeliveries
 }) {
-  async function runProviderStartupMaintenance(knownWorktrees) {
+  async function runProviderStartupMaintenance(worktreeSource) {
     const recoveredInterruptedTaskStarts = await workSessionStartupCoordinator.recoverInterruptedStarts();
     if (recoveredInterruptedTaskStarts > 0) {
       console.warn(`[task-start-recovery] ${JSON.stringify({ recoveredInterruptedTaskStarts })}`);
@@ -116,8 +116,8 @@ export function createProviderStartupMaintenance({
         }
       }),
       runContainedStartupOperation("workspace-transition-recovery", recoverPendingWorkspaceTransitions),
-      runContainedStartupOperation("workspace-route-reconciliation", () => reconcileMovedWorkspaceRoutes(
-        knownWorktrees,
+      runContainedStartupOperation("workspace-route-reconciliation", async () => reconcileMovedWorkspaceRoutes(
+        typeof worktreeSource === "function" ? await worktreeSource() : worktreeSource,
         { verifyProviderIdle: true }
       ))
     ];

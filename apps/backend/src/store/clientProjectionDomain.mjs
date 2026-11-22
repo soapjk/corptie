@@ -85,8 +85,13 @@ export function createClientProjectionDomain(store) {
   readClientInventoryPage(kind,parameters){const budget=new VerificationBudgetDatabaseService({store});return new ClientInventoryDatabase(store,{readVerificationPause:id=>budget.pausedForSession(id)}).list(kind,new URLSearchParams(parameters));},
   readClientMemorySourceSession(id) { return resolveMemorySourceSession(store, id); },
   prepareStartupSessionInventory() {
-    const {storedSessions, knownActiveWorktrees} = loadStartupSessionInventory(store, id => id);
-    return {sessionIds: storedSessions.map(session => session.id), activeWorktreeIds: [...knownActiveWorktrees.keys()]};
+    store.runDataMigrationOnce("startup-duplicate-session-titles-v1", () => loadStartupSessionInventory(store, id => id));
+    const rows = store.selectAll(`SELECT DISTINCT w.worktree_id FROM logical_sessions l
+      JOIN git_worktrees w ON w.worktree_id=l.active_workspace_id
+      LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id
+      WHERE l.archived=0 AND l.deleted_at IS NULL AND w.availability='available'
+      AND COALESCE(NULLIF(w.canonical_path,''),w.path) IS NOT b.bound_cwd`, []);
+    return rows.map(row => store.getGitWorktree(row.worktree_id));
   },
   readTimelineChangeScope(id, includeRevision) {
     const logical = store.getLogicalSession(id) ?? store.getLogicalSessionByLegacySessionId(id);

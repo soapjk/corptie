@@ -11,7 +11,7 @@ export async function initializeBackendStoreReadiness({
   artifactService, cleanupArtifactCommitHook, chatResourceService,
   collaborationCore, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, stateRevision,
   runtimeActivity,
-  activateStoredBackendLogging, onStateSyncReady,
+  activateStoredBackendLogging, onHistoryReadable, onStateSyncReady,
   onResetForecastMonitorReady
 }) {
   await databaseStore.initializeBenchmarkSchema();
@@ -21,6 +21,7 @@ export async function initializeBackendStoreReadiness({
     console.log(`[run-isolation] production coordinator ready dataRootHash=${runIsolationCoordinator.service.binding.canonicalPathHash}`);
   }
   if (!developmentPreview) await dataRootMigrationCoordinator.initialize();
+  onHistoryReadable?.();
   // Only establish local Artifact directories before readiness. Traversal,
   // orphan audits, FTS rebuilds and usage reconciliation are maintenance.
   await artifactService.initialize({ performMaintenance: false });

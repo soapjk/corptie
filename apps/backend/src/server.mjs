@@ -371,6 +371,12 @@ const { stateSyncClients, writeStateSyncFrame, publishStateChangesIfNeeded, sche
 let stateSyncService = null;
 let sessionBindingReadinessProbe = null;
 let backendStoreReady = false;
+let historyReadable = false;
+let stateReadable = false;
+const startupBegin = performance.now();
+function startupStage(stage) {
+  console.info("[backend-startup]", JSON.stringify({ stage, elapsedMs: Math.round(performance.now() - startupBegin) }));
+}
 let clientDeviceGateway = null;
 let detailActionService = null;
 const sessionStateDiagnostics = new SessionStateDiagnostics();
@@ -2613,6 +2619,8 @@ const backendHttpPorts = Object.freeze({
   get sendJson() { return sendJson; },
   get developmentPreview() { return developmentPreview; },
   get clientCapabilities() { return clientCapabilities; },
+  get historyReadable() { return historyReadable; },
+  get stateReadable() { return stateReadable; },
   get backendStoreReady() { return backendStoreReady; },
   get store() { return domainStore; },
   get storeSettings() { return storeSettings; },
@@ -2846,12 +2854,14 @@ const backendDataRootOwnership = await BackendDataRootOwnership.acquire({
   environment: environmentName,
   port
 });
+startupStage("ownership");
 await migrateStoreOffMainThread({
   repairCoordinationSummaries: !developmentPreview,
   dbPath: dataLocation.dbPath,
   configPath: dataLocation.configPath,
   dataRoot: dataLocation.dataRoot
 });
+startupStage("migrated");
 await domainStore.initialize({ dbPath: dataLocation.dbPath, configPath: dataLocation.configPath, dataRoot: dataLocation.dataRoot, config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId,
   readRuntimeConfiguration: () => ({ config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId }) });
 await domainStore.initializeReliableMessageSchema();
@@ -2923,21 +2933,19 @@ await initializeBackendStoreReadiness({
   collaborationCore, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, stateRevision: () => domainStore.readClientStateRevision(),
   runtimeActivity,
   activateStoredBackendLogging,
-  onStateSyncReady: (service) => { stateSyncService = service; },
+  onHistoryReadable: () => { historyReadable = true; startupStage("historyReadable"); },
+  onStateSyncReady: (service) => {
+    stateSyncService = service;
+    stateReadable = true;
+    startupStage("stateReadable");
+  },
   onResetForecastMonitorReady: (monitor) => { codexResetForecastMonitor = monitor; }
 });
 if (!developmentPreview) await artifactService.ensureContentRecovery();
-const { sessionIds, activeWorktreeIds } = await domainStore.prepareStartupSessionInventory();
-const knownActiveWorktrees = new Map();
-for (const id of activeWorktreeIds) {
-  const worktree = await domainStore.getGitWorktree(id);
-  if (worktree) knownActiveWorktrees.set(id, worktree);
-}
 await activateStartupSessions({
-  store: domainStore, readSettings: () => storeSettings.settings(), storedSessionsAtStartup: sessionIds.map(id => ({id})), developmentPreview, environmentName,
+  store: domainStore, readSettings: () => storeSettings.settings(), developmentPreview,
   corptieCodexRuntimePaths: { ...corptieCodexRuntimePaths, codexHome: codexEnvironmentRegistry.current.home },
   corptieClaudeRuntimePaths,
-  ensureAgentWorkDir, ensureCollaborationAgentForSession,
   publishProviderEventOutbox, workspaceContinuationCoordinator,
   providerEventPublisher, feishuGateway, taskSummaryService,
   configureChoiceParserRuntime, seedSessions, runtimeActivity,
@@ -3008,7 +3016,7 @@ function startBackendRuntime() {
   });
   scheduleBackendStartupMaintenance({
     taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
-    knownActiveWorktrees, worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
+    readMovedWorktrees: () => domainStore.prepareStartupSessionInventory(), worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
     reconcileWorkChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
     tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
     skillRegistryService, legacySessionHistoryRepairService, childTaskDeliveryService, taskCoordinationService
@@ -3049,6 +3057,7 @@ let startupExecutionRecovered = developmentPreview;
 if (!developmentPreview) {
   try {
     const reconciled = await reconcileStartupQueue(dataLocation, registerRuntimeQueuedWork, scheduleStateSyncPublish);
+    startupStage("queueRecovered");
     await recoverCoordinationAtStartup();
     startupExecutionRecovered = true;
     if (Object.values(reconciled).some(count => count > 0)) {
@@ -3063,6 +3072,7 @@ if (!developmentPreview) {
 }
 if (startupExecutionRecovered) {
   backendStoreReady = true;
+  startupStage("storeReady");
   void turnObservability.initialize().catch(error => logError("turn-observability.initialize", error));
   emitEvent("BackendStoreReady", { ready: true, time: now() }, { recordSessionEvent: false });
   startBackendRuntime();

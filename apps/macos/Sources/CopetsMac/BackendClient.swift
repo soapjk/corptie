@@ -928,6 +928,21 @@ final class BackendClient: ObservableObject {
         collaborationConfirmationController.updatePendingConfirmation(from: detail, for: sessionID)
     }
 
+    private var previewSaveTask: Task<Void, Never>?
+
+    func scheduleStartupPreview(for id: String) {
+        guard sessionSelectionController.selectedSessionID == id, previewSaveTask == nil else { return }
+        previewSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self else { return }
+            previewSaveTask = nil
+            guard let selected = sessionSelectionController.selectedSessionID,
+                  let detail = cachedDetail(for: selected), viewingHistoricalThreadId == nil else { return }
+            let revision = SessionTimelineRepository.shared.timelineRevision(for: selected)
+            await SessionTimelinePositionRepository.shared.saveStartupPreview(sessionID: selected, detail: detail, revision: revision)
+        }
+    }
+
     func storeCachedDetail(
         _ detail: CodexThreadDetail,
         for sessionId: String,
@@ -941,6 +956,7 @@ final class BackendClient: ObservableObject {
             for: sessionId,
             timelineRevision: timelineRevision
         )
+        if timelineRevision != nil { scheduleStartupPreview(for: sessionId) }
         collaborationConfirmationController.updatePendingConfirmation(from: detail, for: sessionId)
         if isLoadingDetail, viewingHistoricalThreadId == nil,
            selectedSession?.id == sessionId {
@@ -949,6 +965,7 @@ final class BackendClient: ObservableObject {
     }
 
     private func removeCachedDetail(for sessionId: String) {
+        Task { await SessionTimelinePositionRepository.shared.clearStartupPreview(for: sessionId) }
         SessionTimelineRepository.shared.remove(sessionId)
         collaborationConfirmationController.removePendingConfirmation(for: sessionId)
     }

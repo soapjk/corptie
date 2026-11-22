@@ -220,7 +220,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   handlers.recoverCoordinationShadowReviews=mainId=>{const queued=[];const count=turns.recoverPendingShadowReviews(mainId,(sessionId,operationId)=>queued.push({sessionId,operationId}));return {queued,count};};
   handlers.readCoordinationStartupPage=({afterId="",limit=100}={})=>{
     const count=Math.max(1,Math.min(100,Number(limit)||100));
-    const rows=store.selectAll("SELECT id,current_session_id FROM tasks WHERE id>? AND coordination_enabled=1 AND archived=0 AND current_session_id IS NOT NULL ORDER BY id LIMIT ?",[afterId,count]);
+    const rows=store.selectAll("SELECT id,current_session_id FROM tasks WHERE id>? AND coordination_enabled=1 AND archived=0 AND current_session_id IS NOT NULL AND EXISTS (SELECT 1 FROM agent_operations op WHERE op.session_id=tasks.current_session_id AND op.kind='user' AND op.status='queued') ORDER BY id LIMIT ?",[afterId,count]);
     return {logicalSessionIds:rows.map(row=>store.getLogicalSessionByLegacySessionId(row.current_session_id)?.logicalSessionId).filter(Boolean),nextCursor:rows.length===count?rows.at(-1).id:null};
   };
   handlers.scheduleSessionMailboxWake=(sessionId,operationId=null)=>{

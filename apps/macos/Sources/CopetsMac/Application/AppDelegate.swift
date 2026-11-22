@@ -34,13 +34,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.shared = self
-        softwareUpdater.start()
+        let launchedAt = ContinuousClock.now
 
         // The main window is a first-class macOS app window. A regular
         // activation policy keeps Corptie in the Dock and Command-Tab switcher;
         // the status item and auxiliary floating panels remain available.
         NSApp.setActivationPolicy(.regular)
         configureApplicationIcon()
+        if !suppressAutomaticWindowPresentation { openWarRoom() }
+        NSLog("Corptie launch window presentation returned after %@", String(describing: launchedAt.duration(to: .now)))
+        softwareUpdater.start()
 
         // Restore only roots that were explicitly selected before the backend
         // starts. No launch-time directory enumeration is performed here.
@@ -96,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             UNUserNotificationCenter.current().delegate = self
         }
 
-        if !suppressAutomaticWindowPresentation { openWarRoom() }
+
 
         // Agent 浮球：订阅 sessions + agents 变化驱动 sync（通知聚合 + 生命周期）
         let agentOrbManager = AgentOrbManager(
