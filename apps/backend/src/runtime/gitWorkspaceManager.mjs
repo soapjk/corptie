@@ -9,7 +9,7 @@ import { createReadStream } from "node:fs";
 import { inspectArtifactDocumentEntry } from "./artifactMarkdownCommitGate.mjs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { createGitWorkspaceSnapshot, createScopedGitWorkspaceSnapshot, inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
+import { createGitWorkspaceSnapshot, createScopedGitWorkspaceSnapshot, inspectGitWorkspace, inspectListedGitWorktreeFromMarker } from "../utils/gitWorktreeInventory.mjs";
 import {
   DEFAULT_SHARED_AGENT_CONFIGURATION_PATHS
 } from "./sharedAgentConfiguration.mjs";
@@ -1797,11 +1797,11 @@ export class GitWorkspaceManager {
     // used by integration. This does not scan or freeze the parent's Git tree.
     const hierarchy = new TaskWorktreeHierarchyService({ store: this.store });
     const binding = (await this.store.getTaskDeliveryBinding(task.parent_task_id))
-      ?? hierarchy.resolveTaskDelivery(task.parent_task_id).binding;
+      ?? (await hierarchy.resolveTaskDelivery(task.parent_task_id)).binding;
     const parent = (await this.store.getGitWorktree(binding.worktree_id));
     const parentPath = parent?.canonicalPath || parent?.path;
     const repository = (await this.store.getGitRepository(binding.repository_id));
-    if (!parentPath || parent.availability !== "available" || !repository?.commonGitDirCanonicalPath) {
+    if (!parentPath || !repository?.commonGitDirCanonicalPath) {
       throw hierarchy.deliveryFailure((await this.store.getTask(task.parent_task_id)), binding, "WORKTREE_UNAVAILABLE");
     }
     const configured = typeof this.taskWorktreesRoot === "function"
@@ -1810,22 +1810,22 @@ export class GitWorkspaceManager {
     const root = configured ? resolve(configured) : resolve(dirname(parentPath), ".corptie-children");
     const suffix = randomUUID(), branchName = `task/${suffix}`, targetPath = resolve(root, suffix);
     await mkdir(root, { recursive: true });
-    await this.runGit(parentPath, ["worktree", "add", "-b", branchName, targetPath, "HEAD"]);
-    // Read only the newly created directory's identifiers for registration.
-    // No worktree-list scan, inventory fingerprint or before/after comparison.
-    const identity = await inspectGitWorkspace(targetPath);
-    const [headOid, sourceTreeOid] = (await this.gitOutput(targetPath, ["rev-parse", "HEAD", "HEAD^{tree}"])).trim().split(/\r?\n/);
+    const base = await new ProjectWorkspaceSnapshotService().createChildWorktree(parentPath, branchName, targetPath);
+    // Git has already created the worktree. Read its .git marker for registration only.
+    const identity = await inspectListedGitWorktreeFromMarker({ path: targetPath }, {
+      repositoryId: binding.repository_id, commonGitDirCanonicalPath: repository.commonGitDirCanonicalPath
+    });
+    const headOid = base.baseCommitOid, sourceTreeOid = base.baseTreeOid;
     const created = { ...identity, branchName, branchRef: `refs/heads/${branchName}`, headOid,
       availability: "available", isDetached: false, isLocked: false, isPrunable: false };
     (await this.store.upsertGitWorkspaceSnapshot({ partial: true, repository: { id: binding.repository_id,
       commonGitDirCanonicalPath: repository.commonGitDirCanonicalPath },
       worktrees: [created], inventoryVersion: created.worktreeId, observedAt: new Date().toISOString() }));
-    const sharedAgentConfiguration = null;
-    return { ...await presentEnsuredTaskWorkspace(created, false, sharedAgentConfiguration),
-      sourceTreeOid, inventoryVersion: created.worktreeId,
-      baseContext: { version: 1, kind: "parent", rootTaskId: task.parent_task_id, parentTaskId: task.parent_task_id,
-        parentWorktreeId: binding.worktree_id, parentBindingRevision: binding.binding_revision,
-        baseCommitOid: headOid, baseTreeOid: sourceTreeOid } };
+    this.invalidateInspectionCache(binding.repository_id, "child_worktree_created");
+    return { worktreeId: created.worktreeId, path: created.canonicalPath, branchName, headOid, reused: false,
+      workspaceMode: "dedicated-worktree", sourceTreeOid, inventoryVersion: created.worktreeId,
+      baseContext: { ...base, rootTaskId: task.parent_task_id, parentTaskId: task.parent_task_id,
+        parentWorktreeId: binding.worktree_id, parentBindingRevision: binding.binding_revision } };
   }
 
   async ensureTaskWorktreeForProject(input) {

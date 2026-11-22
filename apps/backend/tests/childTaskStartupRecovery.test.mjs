@@ -123,7 +123,10 @@ test("legacy parent adoption is shared by concurrent child creations without sca
   assert.equal(f.store.getTask(f.parent.id).hierarchy_revision, beforeBindRevision + 1);
   assert.ok(beforeBindRevision >= revision);
   assert.notEqual(results[0].path, results[1].path);
-  for (const result of results) assert.equal(result.headOid, parentHead);
+  for (const result of results) {
+    assert.equal(result.baseContext.parentHeadOid, parentHead);
+    assert.equal(await git(result.path, "show", "HEAD:uncommitted.txt"), "leave parent untouched");
+  }
   assert.equal(await git(f.parentTree.path, "status", "--porcelain"), "?? uncommitted.txt");
 });
 
@@ -258,12 +261,23 @@ test("recovery joins a running successor instead of starting its preparation twi
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_mailbox_messages").n, 1);
 });
 
-test("empty child workspace output produces an actionable error rather than a null dereference", async t => {
-  const f = await fixture(t);
-  const child = f.store.createTask({ workId: f.work.id, title: "Child", parentTaskId: f.parent.id });
-  for (const output of [null, {}, { worktreeId: "missing", path: "/tmp/missing", branchName: "branch" }]) {
-    const preparer = new WorktreeStartupPreparer({ store: f.store, ensureWorkspace: async () => output });
-    await assert.rejects(preparer.prepare({ task: child, taskId: child.id, repositoryId: f.repositoryId,
+test("a newly created child's directory goes straight to startup without another inventory read", async () => {
+  const task = { id: "task:child", parent_task_id: "task:parent" };
+  const workspace = { worktreeId: "tree:child", path: "/work/child", branchName: "task/child" };
+  const claims = [];
+  const preparer = new WorktreeStartupPreparer({ store: {
+    claimWorktreeForStartup: async (...args) => claims.push(args)
+  }, ensureWorkspace: async () => workspace });
+  const allocation = await preparer.prepare({ task, taskId: task.id, repositoryId: "repo", startupOperationId: "op" });
+  assert.equal(allocation.canonicalWorktreePath, workspace.path);
+  assert.deepEqual(claims, [["op", workspace.worktreeId, "repo"]]);
+});
+
+test("empty child workspace output produces an actionable error rather than a null dereference", async () => {
+  const child = { id: "task:child", parent_task_id: "task:parent" };
+  for (const output of [null, {}]) {
+    const preparer = new WorktreeStartupPreparer({ store: {}, ensureWorkspace: async () => output });
+    await assert.rejects(preparer.prepare({ task: child, taskId: child.id, repositoryId: "repo",
       startupOperationId: "startup:empty" }), { code: "START_WORKTREE_INVENTORY_MISMATCH" });
   }
 });
