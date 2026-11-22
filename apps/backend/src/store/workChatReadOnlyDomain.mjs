@@ -37,7 +37,11 @@ export function createWorkChatReadOnlyDomain(store, { terminal }) {
   }
   return {
     readWorkChatDiscussionContext: (sessionId, beforeId) => readWorkspaceDiscussionHandoff(store, store.getSession(sessionId), beforeId),
-    readWorkChatReadOnlyRequirement(reference, operation) { current(reference); return Boolean(workChatReadOnlyRestriction(store, reference, operation)); },
+    readWorkChatReadOnlyRequirement(reference, operation, includeBlocker = false, inspectOwnedConflict = false) {
+      current(reference);
+      const blocker = workChatReadOnlyRestriction(store, reference, operation, {inspectOwnedConflict});
+      return includeBlocker ? blocker : Boolean(blocker);
+    },
     beginWorkChatReadOnlyTurn({ reference, turnId, taskId = null, operationClaim = null, deliveryId = null, operation = null, beforeId = null }) {
       const session = current(reference);
       const previous = store.getSessionTurn(reference.sessionId, reference.bindingId, turnId);

@@ -1,5 +1,6 @@
+import { assignedConflictTargets } from "../application/worktreeExecutionBarrier.mjs";
 import { isMainThread } from "node:worker_threads";
-import { coordinationCreationPolicy, coordinationExecutionPolicy } from "../domain/coordinationDelegation.mjs";
+import { coordinationCreationPolicy, coordinationExecutionPolicy, coordinationDelegation, delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
 import { persistProviderSessionProjection, persistSessionModelSelection } from "../application/providerSessionProjection.mjs";
 import { buildWorkSessionContext } from "../application/workSessionContext.mjs";
 import { resolveMessageMentionContext } from "../application/messageMentionContext.mjs";
@@ -91,8 +92,13 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         WHERE execution.logical_session_id=? AND execution.status='ready' ORDER BY updated_at DESC LIMIT 1`,
       [reference.logicalSessionId, reference.logicalSessionId]);
       const toolMaterialization = store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId);
+      const delegation = task && task.current_session_id !== session.id && coordinationDelegation(store, reference.logicalSessionId);
+      const assignedConflicts = assignedConflictTargets(store, task);
       baseContext = buildWorkSessionContext({ session, task, work,
         coordination: task ? {
+          assignedConflicts,
+          delegatedWorktrees: delegation
+            ? delegatedWorktreePaths(store,task,session.external?.cwd ?? session.cwd) : undefined,
           children: store.selectAll("SELECT id,substr(title,1,120) AS title,current_session_id AS sessionId,lifecycle_state AS state,execution_status AS executionStatus FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')<>'deleted' ORDER BY updated_at DESC LIMIT 20", [task.id]),
           dispatches: store.selectAll("SELECT dispatch_id AS dispatchId,target_task_id AS taskId,status,error_code AS errorCode FROM task_coordination_dispatches WHERE parent_task_id=? ORDER BY created_at DESC LIMIT 20", [task.id])
         } : null,
@@ -102,6 +108,13 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           .map(ref => ({ artifactId: ref.artifactId, pinnedVersion: ref.pinnedVersion, contentHash: ref.pinnedHash, relation: ref.relation })),
         startupReceipt: startupReceiptRow ? JSON.parse(startupReceiptRow.receipt_json) : null,
         toolDomains: appliedToolDomainIds(toolMaterialization), toolCatalogVersion: toolMaterialization?.appliedCatalogVersion ?? null });
+      if (delegation) {
+        const owner = store.getSession(task.current_session_id);
+        baseContext.delegatedPermissions = {
+          sandbox: owner.external?.sandbox ?? owner.sandbox,
+          approvalPolicy: owner.external?.approvalPolicy ?? owner.approvalPolicy
+        };
+      }
     }
     return { session, baseContext, mentionContext,
       discussion: readWorkspaceDiscussionHandoff(store, session, messageContext.source?.messageId),
@@ -175,12 +188,12 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
           [logical.logicalSessionId, new Date().toISOString(), context.requestId]);
       } else {
         const delegation = store.selectOne("SELECT * FROM coordination_shadow_sessions WHERE main_session_id=?", [context.shadowOwnerSessionId]);
-        if (!delegation || delegation.parent_task_id !== context.taskId || delegation.shadow_session_id
+        if (!delegation || delegation.parent_task_id !== context.taskId || delegation.shadow_session_id !== (context.previousShadowId ?? null)
           || context.expectedRequirementRevision != null && delegation.requirement_revision !== context.expectedRequirementRevision) fail("SHADOW_RESERVATION_CHANGED");
         // Ready belongs to the owning shadow command, after its original
         // binding and requirement revision have been revalidated.
-        store.db.run("UPDATE coordination_shadow_sessions SET shadow_session_id=?,updated_at=? WHERE main_session_id=? AND shadow_session_id IS NULL",
-          [logical.logicalSessionId, new Date().toISOString(), context.shadowOwnerSessionId]);
+        store.db.run("UPDATE coordination_shadow_sessions SET shadow_session_id=?,updated_at=? WHERE main_session_id=? AND shadow_session_id IS ?",
+          [logical.logicalSessionId, new Date().toISOString(), context.shadowOwnerSessionId, context.previousShadowId ?? null]);
       }
       store.scheduleSave();
       return store.getSession(reference.sessionId);

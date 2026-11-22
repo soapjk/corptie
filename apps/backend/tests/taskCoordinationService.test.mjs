@@ -1709,7 +1709,11 @@ for (const provider of ["codex-app-server","claude-sdk","openclacky"]) {
     assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId}),null);
     assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId:f.source.sessionId}).reason,"WORKTREE_CONFLICT_OR_RECOVERY");
     assert.equal(conversationWorktreeBlocker(f.store,registry,{sessionId:f.source.sessionId},{kind:"user",source:{type:"desktop"}}),null);
-    assert.equal(conversationWorktreeBlocker(f.store,{supports:()=>false},{sessionId}).reason,"COORDINATION_ISOLATION_UNSUPPORTED");
+    assert.equal(conversationWorktreeBlocker(f.store,{supports:()=>false},{sessionId}),null);
+    const mailbox = {mailboxMessageId:"review"};
+    assert.equal(await f.turns.enabled(f.reference,mailbox),false);
+    assert.equal(await f.turns.enabled(f.reference,{...mailbox,coordinationPurpose:"shadow_delivery_blocked"}),false);
+    assert.equal(await f.turns.enabled(f.reference,{...mailbox,coordinationPurpose:"shadow_report"}),true);
     const mail = await f.shadow.deliveryBlocked(f.operation,f.mailbox);
     const row = (await f.mailbox.raw(f.reference.logicalSessionId,mail.messageId));
     const first = await f.start(f.store.getAgentTask(row.operation_id), f.timeout);
@@ -1729,6 +1733,27 @@ for (const provider of ["codex-app-server","claude-sdk","openclacky"]) {
     assert.deepEqual(f.delivered,[]);
   });
 }
+
+test("a parent can grant a child its paused merge target and the grant expires with the job", async t => {
+  const {assignedConflictTargets, ownedPausedConflictTarget} = await import("../src/application/worktreeExecutionBarrier.mjs");
+  const f = await blockedMergeFixture(t);
+  const task = f.store.getTask(f.operation.taskId);
+  const send = conflictJobId => f.coordinator.acceptDispatch(f.source,f.role.agentId,{items:[{
+    action:"send",taskId:task.id,text:"Resolve the assigned merge",idempotencyKey:"conflict:"+conflictJobId,conflictJobId
+  }]});
+  await assert.rejects(send("unknown-job"),{code:"CONFLICT_TARGET_UNAVAILABLE"});
+  await send(f.job.id);
+  for (const [id,path] of [[f.git.parentWorktreeId,"/parent"],["tree:nested-target","/child-target"]]) {
+    f.store.db.run("INSERT INTO git_worktrees(worktree_id,repository_id,path,availability,inventory_version,observed_at) VALUES(?,?,?,'available','1',?)",
+      [id,f.git.repositoryId,path,new Date().toISOString()]);
+  }
+  f.store.db.run("UPDATE logical_sessions SET active_workspace_id=? WHERE legacy_session_id=?",["tree:nested-target",task.current_session_id]);
+  const nestedJob = {...f.job,id:"nested-job",details:{...f.job.details,plan:{...f.job.details.plan,targetWorktreeId:"tree:nested-target"}}};
+  assert.equal(ownedPausedConflictTarget(f.store,f.parent.id,nestedJob),"tree:nested-target");
+  assert.deepEqual(assignedConflictTargets(f.store,task),[{jobId:f.job.id,path:"/parent"}]);
+  f.store.updateWorktreeIntegrationJob(f.job.id,{status:"completed",phase:"completed"});
+  assert.deepEqual(assignedConflictTargets(f.store,task),[]);
+});
 
 test("restart restores the original unsent conflict notice once, including one created by an older host", async t => {
   const f = await blockedMergeFixture(t);
@@ -2177,22 +2202,23 @@ async function requestFixture(t, providerId = "codex-app-server", nativeRuntime 
   const events = coordinationEventView(f.store), deleted = [], created = [];
   const codexCreator = createCodexSessionCreator({ collaborationCore: f.core,
     codexRuntime: nativeRuntime ?? { startThread: async input => {
-      assert.equal(input.executionPolicy, "no-tools"); assert.deepEqual(input.dynamicTools, []);
-      assert.equal(input.sandbox, "read-only");
+      assert.notEqual(input.executionPolicy, "no-tools");
+      assert.notEqual(input.sandbox, "read-only");
       return { thread: { id: `request_${created.length}`, cwd: input.cwd } };
     } }, resolvedNewCodexRuntimeConfig: async input => ({ model: input.model, reasoningLevel: input.reasoningLevel }),
     collaborationThreadOptionsWithAgentContext: () => assert.fail("must not load ordinary Agent tools"),
     codexAppServerSessionCapabilities: () => ({}) });
   const claude = new ClaudeAgentManager({ query: () => assert.fail("creation must not execute a native turn") });
-  const registry = { supports: () => true, decorateSession: (_provider, session) => session, get: () => ({ descriptor: { metadata: {
+  const registry = { requireCapability: () => {}, supports: () => true, decorateSession: (_provider, session) => session, get: () => ({ descriptor: { metadata: {
     backgroundExecutionPolicies: ["no-tools"], backgroundImages: true } } }),
     invoke: async (provider, capability, input, context) => {
+      if (capability === C.SESSION_RESUME) return f.store.getSession(input.sessionId);
       if (capability === C.SESSION_DELETE) { deleted.push(input.logicalSessionId);
         if (nativeRuntime) await nativeRuntime.deleteThread(input.providerSessionId);
         return {}; }
       if (capability === C.BACKGROUND_PROMPT && nativeRuntime) return nativeRuntime.runEphemeralPrompt(input);
       assert.equal(capability, C.SESSION_CREATE, "ordinary Provider execution is forbidden for shadows");
-      assert.equal(input.toolHost, undefined);
+      assert.equal(input.toolHost.actorId, f.role.agentId);
       const session = provider === "codex-app-server" ? await codexCreator.create(input)
         : provider === "claude-sdk" ? claude.start(input) : { id: `provider:request_${created.length}`, title: input.title, status: "idle",
         sessionKind: input.sessionKind, external: { provider, cwd: "/tmp", threadId: `request_${created.length}` } };
@@ -2202,7 +2228,10 @@ async function requestFixture(t, providerId = "codex-app-server", nativeRuntime 
   };
   const application = createSessionApplicationComposition({ store: workWorkspaceTestStore(f.store), agentProviderRegistry: registry,
     sessionBindingRepository: { resolve: reference }, collaborationCore: f.core, emitEvent: () => {},
-    toolHostService: { prepareSession: () => assert.fail("shadow must not prepare ordinary tools") },
+    assertForkDispatchAllowed: () => {}, assertSessionRecoveryMessageBoundary: () => {},
+    resolveContextReferences: () => null, mcpAssignmentRevisionForAgent: () => 0,
+    memoryRecallService: {turn: async () => ({memories:[]})},
+    toolHostService: {discoveryContext:() => null, prepareSession: (_provider, context) => ({actorId:context.actorId,providerAttachment:{}}) },
     ensureCollaborationAgentForSession: (session, agentId) => f.core.bindSession({ sessionId: session.id, agentId }),
     ensureLogicalRouteForProviderSession: (session, provider) => f.store.createLogicalSessionRoute({
       logicalSessionId: `logical:${session.id}`, legacySessionId: session.id, providerId: provider,
@@ -2247,6 +2276,52 @@ async function requestFixture(t, providerId = "codex-app-server", nativeRuntime 
       if(!fixtureState.paused)await startDispatcher().drain();return row;}};
 
 }
+
+test("native request completion projects one reply even when the terminal event precedes admission", async t => {
+  const f = await requestFixture(t);
+  f.pauseEffects();
+  let native;
+  f.requests.nativeSession = {
+    sendMessage: async (id, message) => {
+      native = f.reference(id);
+      assert.equal(id, native.sessionId);
+      assert.match(message.text, /resolve the conflict/);
+      const turnId = "provider:resolved", finalItemId = "provider:reply";
+      f.store.upsertTimelineItemProjection(id, {id:finalItemId, turnId, bindingId:native.bindingId,
+        type:"agentMessage", text:"resolved", status:"completed", createdAt:new Date().toISOString()});
+      f.store.upsertSessionTurn({sessionId:id, turnId, bindingId:native.bindingId, routingVersion:native.routingVersion,
+        executionStatus:"completed", finalItemId, startedAt:new Date().toISOString(), endedAt:new Date().toISOString()});
+      return {bindingId:native.bindingId,turnId};
+    }
+  };
+  const row = await f.admit("resolve the conflict");
+  await f.requests.executeRequestEffect({requestId:row.request_id});
+  assert.equal((await f.requests.get(row.request_id)).status,"completed");
+  await f.requests.settleNativeTurn(native.logicalSessionId, {sessionId:native.sessionId,bindingId:native.bindingId,turnId:"provider:resolved"});
+  assert.equal(f.store.getSessionItem(f.source.sessionId,row.request_id+":reply").text,"resolved");
+});
+
+test("restart consumes the recorded native turn without resending the request", async t => {
+  const f = await requestFixture(t);
+  f.pauseEffects();
+  let native, sends = 0;
+  f.requests.nativeSession = {sendMessage:async id => {
+    native = f.reference(id);
+    sends++;
+    return {bindingId:native.bindingId,turnId:"native:once"};
+  }};
+  const row = await f.admit("recover my request");
+  await f.requests.executeRequestEffect({requestId:row.request_id});
+  await f.requests.executeRequestEffect({requestId:row.request_id});
+  assert.equal(sends,1);
+  const turn = {sessionId:native.sessionId,bindingId:native.bindingId,turnId:"native:once",routingVersion:native.routingVersion};
+  f.store.upsertSessionTurn({...turn,executionStatus:"failed",endedAt:new Date().toISOString()});
+  await f.requests.settleNativeTurn(native.logicalSessionId,{...turn,turnId:"different"});
+  assert.equal((await f.requests.get(row.request_id)).status,"running");
+  await f.requests.recover();
+  assert.equal((await f.requests.get(row.request_id)).status,"failed");
+  assert.equal(sends,1);
+});
 
 test("independent request Sessions answer concurrently without locking the main Session", async t => {
   for (const provider of ["codex-app-server","claude-sdk","openclacky"]) await t.test(provider, async t => {
@@ -2382,7 +2457,7 @@ test("request dispatch remains owned by the interactive Session after the tempor
   assert.equal(f.store.getTask(f.parent.id).current_session_id,f.source.sessionId);
 });
 
-test("real Session composition binds request and summary delegates while denying ordinary tools", async t => {
+test("real Session composition binds request and summary delegates with ordinary Session tool readiness", async t => {
   for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) await t.test(provider, async t => {
     const f = await requestFixture(t, provider);
     const shadows = new ShadowSessionService({ store: workWorkspaceTestStore(f.store), createSession: f.application.createSession.bind(f.application) });
@@ -2390,7 +2465,7 @@ test("real Session composition binds request and summary delegates while denying
     const reference = f.reference(summary.shadow_session_id);
     assert.equal(f.store.assertLogicalWorkSessionBinding(summary.shadow_session_id).taskId, f.parent.id);
     const ready = await f.application.ensureActiveBindingToolsReady(summary.shadow_session_id);
-    assert.equal(ready.executionPolicy, "host-coordination");
+    assert.equal(ready.reference.bindingId, reference.bindingId);
     assert.equal(ready.providerSession.id, reference.sessionId);
     const projection = createSessionToolBindingProjection({ store: f.store });
     assert.equal(projection.resolveToolHostBinding(reference.logicalSessionId, reference.bindingId).taskSessionAuthorization, "summary-shadow");
@@ -2399,12 +2474,12 @@ test("real Session composition binds request and summary delegates while denying
     const replacement = await shadows.ensure("logical:parent");
     assert.notEqual(replacement.shadow_session_id, summary.shadow_session_id);
     const replacementReady = await f.application.ensureActiveBindingToolsReady(replacement.shadow_session_id);
-    assert.equal(replacementReady.executionPolicy, "host-coordination");
+    assert.equal(replacementReady.reference.logicalSessionId, replacement.shadow_session_id);
     assert.equal(f.store.getTask(f.parent.id).current_session_id, f.source.sessionId);
     f.store.db.run("UPDATE sessions SET archived=1 WHERE id=?", [replacementReady.providerSession.id]);
     const unarchived = await shadows.ensure("logical:parent");
     assert.notEqual(unarchived.shadow_session_id, replacement.shadow_session_id);
-    assert.equal((await f.application.ensureActiveBindingToolsReady(unarchived.shadow_session_id)).executionPolicy, "host-coordination");
+    assert.equal((await f.application.ensureActiveBindingToolsReady(unarchived.shadow_session_id)).reference.logicalSessionId, unarchived.shadow_session_id);
     assert.throws(() => coordinationCreationPolicy(f.store, { source: "coordination-request", requestId: "forged",
       shadowOwnerSessionId: "logical:parent", actorId: f.role.agentId, taskId: f.parent.id, workId: f.work.id }),
       { code: "COORDINATION_RESERVATION_INVALID" });
@@ -2519,14 +2594,25 @@ test("retry immediately restores the original delivery state and preserves input
   assert.ok(f.events.some(event => event.type === "MessageDeliveryChanged"));
 });
 
-test("unsupported Providers cannot create a restricted Session or silently use ordinary tools", async t => {
-  const f = await requestFixture(t);
-  f.registry.get = () => ({ descriptor: { metadata: {} } });
-  const row = (await f.admit("unsupported"));
-  await f.requests.running.get(row.request_id); await f.drainEffects();
-  assert.equal((await f.requests.get(row.request_id)).error_code, "COORDINATION_ISOLATION_UNSUPPORTED");
-  assert.equal(f.created.length, 0);
-  assert.equal((await f.requests.get(row.request_id)).context_json, null);
+test("a delegated request uses ordinary Session dispatch on each Provider without a background planner", async t => {
+  for (const provider of ["codex-app-server","claude-sdk","openclacky"]) await t.test(provider, async t => {
+    const f = await requestFixture(t,provider);
+    f.pauseEffects();
+    f.registry.get = () => ({descriptor:{metadata:{}}});
+    const invoke = f.registry.invoke;
+    f.registry.invoke = async (id, capability, ...args) => {
+      if (capability !== C.CONVERSATION_SEND) return invoke(id,capability,...args);
+      assert.equal(id,provider);
+      assert.match(args[1].text,/ordinary tools/);
+      return {delivery:"accepted",turnId:"native-only"};
+    };
+    f.requests.nativeSession = f.application;
+    f.application.coordinationTurns = f.turns;
+    const row = await f.admit("ordinary tools");
+    await f.requests.executeRequestEffect({requestId:row.request_id});
+    assert.equal((await f.requests.get(row.request_id)).phase,"native_turn");
+    assert.equal(f.created.length,1);
+  });
 });
 
 test("live Codex independent requests use restricted startup and return to the main timeline", {
@@ -2854,7 +2940,7 @@ test("live Codex summary replacement uses the restricted Session lifecycle", {
     latest = restored[0].shadow_session_id;
     assert.equal(new Set((await restored.map(row => row.shadow_session_id))).size, 1);
     assert.notEqual(latest, first.shadow_session_id);
-    assert.equal((await f.application.ensureActiveBindingToolsReady(latest)).executionPolicy, "host-coordination");
+    assert.equal((await f.application.ensureActiveBindingToolsReady(latest)).reference.logicalSessionId, latest);
     assert.equal(f.created.length, 2);
     assert.equal(f.store.getTask(f.parent.id).current_session_id, f.source.sessionId);
     assert.equal(f.store.listUnsettledSessionTurns(f.source.sessionId).length, 0);

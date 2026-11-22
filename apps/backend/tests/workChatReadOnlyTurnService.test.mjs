@@ -96,3 +96,14 @@ test('supported isolated discussion carries images and gives the model current w
   assert.match(f.calls[0].prompt,/Open conflict session/);
   assert.equal(f.terminal[0].status,'completed');
 });
+
+test("first send refreshes a paused conflict before choosing the executor", async () => {
+  const f = fixture();
+  let restriction = {reason:"WORKTREE_CONFLICT_OR_RECOVERY",jobId:"old"};
+  let probes = 0;
+  f.port.readWorkChatReadOnlyRequirement = async () => restriction;
+  f.service.reconcileDispatchSafety = async id => { assert.equal(id,"old"); probes++; restriction = null; };
+  assert.equal(await f.service.required(f.reference),false);
+  assert.equal(await f.service.required(f.reference),false);
+  assert.equal(probes,1);
+});

@@ -96,21 +96,12 @@ export class SessionApplicationService {
     }
     // All new product Sessions share this policy. Forks retain source runtime.
     if (!context.forkSource) ({ providerId, input } = await measureStartup(startupTiming, "session.resolve-defaults", () => this.resolveCreationDefaults(providerId, input, context)));
-    const executionPolicy = await this.resolveExecutionPolicy({ context });
+    await this.resolveExecutionPolicy({ context });
     const provider = this.registry.get(providerId);
-    if (executionPolicy === "host-coordination" && !provider.descriptor.metadata?.backgroundExecutionPolicies?.includes("no-tools")) {
-      throw Object.assign(new Error("Provider does not support isolated coordination execution."), { code: "COORDINATION_ISOLATION_UNSUPPORTED" });
-    }
     context.signal?.throwIfAborted();
-    let preparedInput = typeof provider.prepareSessionInput === "function"
+    const preparedInput = typeof provider.prepareSessionInput === "function"
       ? await measureStartup(startupTiming, "session.prepare-input", () => provider.prepareSessionInput(input, context))
       : input;
-    if (executionPolicy === "host-coordination") preparedInput = { ...preparedInput,
-      executionPolicy: "host-coordination", actorId: context.actorId, prompt: "",
-      sandbox: "read-only", approvalPolicy: "never" };
-    else if (preparedInput.executionPolicy === "host-coordination") {
-      throw Object.assign(new Error("Restricted Session creation requires an authoritative delegation."), { code: "COORDINATION_RESERVATION_INVALID" });
-    }
     const hasPreparedToolHost = Object.prototype.hasOwnProperty.call(context, "preparedToolHost");
     if (hasPreparedToolHost && context.deferSessionBinding !== true) {
       throw new TypeError("A prepared Tool Host attachment is only valid for an internal route transition.");
@@ -120,7 +111,7 @@ export class SessionApplicationService {
       ...attachmentContext,
       sessionKind: context.sessionKind ?? preparedInput.sessionKind ?? "legacy"
     });
-    const toolHost = executionPolicy === "host-coordination" ? null : hasPreparedToolHost
+    const toolHost = hasPreparedToolHost
       ? context.preparedToolHost
       : this.toolHostService
         ? await measureStartup(startupTiming, "session.tool-host.prepare", () => this.toolHostService.prepareSession(providerId, {
@@ -163,7 +154,7 @@ export class SessionApplicationService {
       if (this.removeSessionBinding) await this.removeSessionBinding({ reference: failedReference });
       throw error;
     }
-    if (context.deferToolHostFinalization !== true && executionPolicy !== "host-coordination") {
+    if (context.deferToolHostFinalization !== true) {
       try {
         await measureStartup(startupTiming, "session.tool-host.finalize", () => this.#finalizeCreatedSessionTools(providerId, preparedInput, context, reference));
       } catch (error) {
@@ -273,7 +264,7 @@ export class SessionApplicationService {
       : await this.referenceFor(sessionId);
     assertTaskNotArchived(reference);
     assertExpectedBinding(reference, context);
-    if (await this.resolveExecutionPolicy({ reference, context }) === "host-coordination") return { ready: true, executionPolicy: "host-coordination", reference, providerSession: reference.metadata?.session ?? reference.session };
+    await this.resolveExecutionPolicy({ reference, context });
     const storedSession = reference.metadata?.session ?? context.before ?? null;
     const actorId = normalizedText(storedSession?.agentId) ?? normalizedText(context.actorId);
     const {
@@ -715,7 +706,7 @@ export class SessionApplicationService {
 
   async requiresWorkspaceDiscussion(reference, context = {}) {
     if (!await this.workChatReadOnlyTurns?.required(reference, context)) return false;
-    return !reference.metadata?.session?.taskId || !await this.coordinationTurns?.enabled(reference);
+    return !reference.metadata?.session?.taskId || !await this.coordinationTurns?.enabled(reference, context.options?.agentTask?.source ?? context.source);
   }
 
   async sendMessage(sessionId, message, context = {}) {
@@ -728,22 +719,26 @@ export class SessionApplicationService {
       throw withDispatchStateNotSent(error);
     }
     const executionPolicy = await this.resolveExecutionPolicy({ reference, context });
-    if (executionPolicy === "host-coordination" && !(await this.coordinationTurns?.enabled(reference))) {
-      throw Object.assign(new Error("Coordination executor is unavailable."), { code: "COORDINATION_EXECUTOR_UNAVAILABLE" });
-    }
     if (await this.requiresWorkspaceDiscussion(reference, context)) return this.workChatReadOnlyTurns.send(reference, message, context);
     // This check precedes native tool preparation and ordinary Provider send.
     // The host owns the route: a failed restricted turn never falls back.
-    await this.coordinationTurns?.continuationFor?.(reference, context);
-    if (await this.coordinationTurns?.enabled(reference)) {
+    const agentTask = context.options?.agentTask;
+    if (agentTask?.source?.coordinationContinuation) {
+      await this.coordinationTurns?.continuationFor?.(reference, { options: { agentTask: {
+        taskId: agentTask.taskId, source: { coordinationContinuation: agentTask.source.coordinationContinuation }
+      } } });
+    }
+    if (await this.coordinationTurns?.enabled(reference, context.options?.agentTask?.source ?? context.source)) {
       return this.coordinationTurns.send(reference, message, context);
     }
-    const releaseNativeAdmission = await this.coordinationTurns?.beginNative(reference);
+    const releaseNativeAdmission = await this.coordinationTurns?.beginNative(reference, context.options?.agentTask?.source ?? context.source);
     try {
     // Tool readiness is advisory for ordinary conversation admission. Never
     // hold a user message behind catalog refresh, receipt repair or resume.
     // Actual Tool calls retain the authoritative applied-domain/ACL gates.
-    const prepared = reference;
+    const prepared = executionPolicy === "delegated-session"
+      ? (await this.ensureActiveBindingToolsReady(sessionId, {expectedProviderBindingId:reference.bindingId})).reference
+      : reference;
     let sessionContext;
     let dispatchReference;
     try {
@@ -796,7 +791,7 @@ export class SessionApplicationService {
     try {
       // A toggle that raced asynchronous context/tool preparation must not
       // admit one last unrestricted execution.
-      if (await this.coordinationTurns?.enabled(dispatchReference)) {
+      if (await this.coordinationTurns?.enabled(dispatchReference, context.options?.agentTask?.source ?? context.source)) {
         contextReceipt.reject();
         return this.coordinationTurns.send(dispatchReference, message, context);
       }
@@ -804,6 +799,7 @@ export class SessionApplicationService {
         contextReceipt.reject();
         return this.workChatReadOnlyTurns.send(dispatchReference, message, context);
       }
+      context.signal?.throwIfAborted();
       result = await this.registry.invoke(
         dispatchReference.providerId,
         AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,

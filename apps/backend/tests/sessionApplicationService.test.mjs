@@ -27,20 +27,20 @@ test("native fork uses a fresh tool attachment and the ordinary binding finaliza
   assert.equal(result.id, "new"); assert.deepEqual(calls, ["tools", "fork", "bind"]);
 });
 
-test("coordination executor availability remains authoritative before restricted discussion", async () => {
+test("an expired delegation is rejected before dispatch", async () => {
   const { service, calls } = fixture();
-  service.resolveExecutionPolicy = () => "host-coordination";
+  service.resolveExecutionPolicy = () => { throw Object.assign(new Error("expired"), {code:"COORDINATION_DELEGATION_UNAVAILABLE"}); };
   service.workChatReadOnlyTurns = {
     required: () => true,
     send: () => assert.fail("Unavailable coordination must not dispatch a discussion turn")
   };
-  await assert.rejects(service.sendMessage("logical-a", "continue"), { code: "COORDINATION_EXECUTOR_UNAVAILABLE" });
+  await assert.rejects(service.sendMessage("logical-a", "continue"), { code: "COORDINATION_DELEGATION_UNAVAILABLE" });
   assert.deepEqual(calls, []);
 });
 
 test("restricted Work Chat routes before coordination and native dispatch without fallback", async () => {
   const { service, calls } = fixture();
-  service.resolveExecutionPolicy = () => "host-coordination";
+  service.resolveExecutionPolicy = () => "delegated-session";
   service.coordinationTurns = {
     enabled: () => true,
     send: () => assert.fail("Read-only discussion must not enter coordination execution")
@@ -68,7 +68,7 @@ test("a task in host coordination keeps handling the user message during a works
     const reference = await resolve(...args);
     return {...reference, metadata:{...reference.metadata,session:{...reference.metadata?.session,taskId:"parent"}}};
   };
-  service.resolveExecutionPolicy = () => "host-coordination";
+  service.resolveExecutionPolicy = () => "delegated-session";
   service.workChatReadOnlyTurns = {required:()=>true,send:()=>assert.fail("must preserve coordination routing")};
   const receipt={turnId:"coordination:one",delivery:"accepted"};
   service.coordinationTurns = {enabled:()=>true,send:async()=>receipt};
@@ -137,16 +137,16 @@ test("asynchronous execution policy completes before Provider creation", async (
   let release;
   const calls = [];
   const service = new SessionApplicationService({
-    registry: { get: () => ({ descriptor: { metadata: {} } }), invoke: async () => { calls.push("create"); return { id: "created" }; } },
+    registry: { decorateSession: (_provider, session) => session, get: () => ({ descriptor: { metadata: {} } }), invoke: async () => { calls.push("create"); return { id: "created" }; } },
     resolveSessionReference: async () => null,
     resolveExecutionPolicy: () => new Promise(resolve => { release = resolve; })
   });
   const pending = service.createSession("any-provider");
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, []);
-  release("host-coordination");
-  await assert.rejects(pending, { code: "COORDINATION_ISOLATION_UNSUPPORTED" });
-  assert.deepEqual(calls, []);
+  release("delegated-session");
+  assert.equal((await pending).id,"created");
+  assert.deepEqual(calls, ["create"]);
 });
 
 test("a stale interrupt observation never reaches a replacement execution", async () => {

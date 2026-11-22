@@ -5,7 +5,7 @@ const fault=code=>Object.assign(new Error(code),{code,statusCode:409});
 
 export class CoordinationRequestService extends AsyncCoordinationPort {
   constructor(options){
-    super(options);Object.assign(this,{turns:options.turns,createSession:options.createSession,deleteSession:options.deleteSession,
+    super(options);Object.assign(this,{turns:options.turns,nativeSession:options.nativeSession,createSession:options.createSession,deleteSession:options.deleteSession,
       buildContext:options.buildContext??(async()=>null),resolveMessage:options.resolveMessage??(async(_reference,message)=>message)});
     const concurrency=options.concurrency??4;
     this.queue=new BackgroundOperationQueue({concurrency,maxPending:64,perOwnerLimit:Math.max(2,concurrency-1)});
@@ -30,7 +30,7 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
     const admission=await this.prepareRun(id);if(!admission)return null;
     const {row,main,history,cursor}=admission;
     if(!row.context_json){
-      const context=await this.buildContext(main,JSON.parse(row.message_json),JSON.parse(row.source_json));signal?.throwIfAborted();
+      const context=this.nativeSession ? null : await this.buildContext(main,JSON.parse(row.message_json),JSON.parse(row.source_json));signal?.throwIfAborted();
       await this.saveContext(id,{attempt:row.attempt,bindingId:main.bindingId},{instructions:context?.prompt??null,history,cursor});
     }
     signal?.throwIfAborted();
@@ -43,6 +43,22 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
     const execution=await this.beginExecution(id);if(!execution)return null;
     signal?.throwIfAborted();
     const message=await this.resolveMessage(execution.main,JSON.parse(execution.row.message_json));
+    if (this.nativeSession) {
+      const reference = execution.reference;
+      const history = JSON.parse(execution.row.context_json ?? "{}");
+      const previousMessages = history.messages ?? [];
+      const contextualMessage = previousMessages.length ? {...message,
+        text:`原会话历史（供参考）\n${JSON.stringify(previousMessages)}\n\n当前请求\n${message.text}`} : message;
+      signal?.throwIfAborted();
+      const receipt = await this.nativeSession.sendMessage(reference.sessionId, contextualMessage, {
+        source: JSON.parse(execution.row.source_json), idempotencyKey: `${id}:${execution.row.attempt}`,
+        signal
+      });
+      const bindingId = receipt.bindingId ?? reference.bindingId;
+      if (!receipt.turnId || !bindingId) throw fault("REQUEST_NATIVE_RECEIPT_MISSING");
+      await this.recordNativeReceipt(id, execution.row.attempt, reference.sessionId, bindingId, receipt.turnId);
+      return this.get(id);
+    }
     await this.turns.send(execution.reference,message,{idempotencyKey:`${id}:${execution.row.attempt}`,source:JSON.parse(execution.row.source_json),requestId:id});
     const current=await this.get(id);
     if(current?.status==="running")await this.finish(id,"failed",{code:"REQUEST_RESULT_MISSING",message:"后台处理已结束，但没有生成结果；请查看原派发状态。"});
@@ -51,7 +67,7 @@ export class CoordinationRequestService extends AsyncCoordinationPort {
   async executeInterruptEffect({requestId,shadowId}) {
     const row=await this.get(requestId);if(!row||row.status!=="cancelled"||row.shadow_session_id!==shadowId)return null;
     this.preparing.get(requestId)?.abort(fault("REQUEST_CANCELLED"));
-    if(shadowId){const reference=await this.store.query("readCoordinationRequestReference",[shadowId]);if(reference)return this.turns.interrupt(reference);}
+    if(shadowId){const reference=await this.store.query("readCoordinationRequestReference",[shadowId]);if(reference)return this.nativeSession ? this.nativeSession.interrupt(reference.sessionId) : this.turns.interrupt(reference);}
   }
   async executeReclaimEffect(input) {
     const authority=await this.reclaimAuthority(input);if(!authority)return null;

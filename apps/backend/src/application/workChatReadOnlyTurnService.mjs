@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { AGENT_PROVIDER_CAPABILITIES } from '../agent-provider/contracts.mjs';
-import { coordinationDelegation } from '../domain/coordinationDelegation.mjs';
+import { coordinationDelegation, requiresCoordinationReview } from '../domain/coordinationDelegation.mjs';
 import { worktreeDispatchBlocker } from './worktreeExecutionBarrier.mjs';
 import { isUserConversation } from './conversationMessage.mjs';
 import { redactInlineSecrets } from '../utils/providerRawMetadata.mjs';
 
-export function workChatReadOnlyRestriction(store, reference, operation) {
+export function workChatReadOnlyRestriction(store, reference, operation, options) {
   const session = store.getSession(reference.sessionId ?? reference.legacySessionId);
   if (!session || !(isUserConversation(operation) || (!operation?.source && session.sessionKind === 'workChat' && !session.taskId))) return null;
-  return worktreeDispatchBlocker(store, reference);
+  return worktreeDispatchBlocker(store, reference, {...options, userTurn:true});
 }
 export function supportsReadOnlyDiscussion(registry, providerId) {
   try { return registry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.BACKGROUND_PROMPT)
@@ -22,10 +22,13 @@ export function conversationWorktreeBlocker(store, registry, reference, operatio
   const session = store.getSession(reference.sessionId ?? reference.legacySessionId);
   const providerId = reference.providerId ?? session?.external?.provider ?? session?.provider;
   if (session?.taskId) {
-    // Summary shadows only run the host's no-tools coordinator. Git actions it
-    // admits are rechecked by the integration job on its own target worktree.
     const logical = store.getLogicalSessionByLegacySessionId(session.id);
-    if (!logical || coordinationDelegation(store, logical.logicalSessionId)?.kind !== 'summary-shadow') return blocker;
+    const delegate = logical && coordinationDelegation(store, logical.logicalSessionId);
+    if (!delegate) return blocker;
+    // Native delegated execution observes unrelated jobs. Only host-managed
+    // mailbox reviews can run without accessing a reserved worktree.
+    if (!requiresCoordinationReview(operation?.source)) return blocker;
+    if (delegate.kind !== 'summary-shadow') return blocker;
     return supportsReadOnlyDiscussion(registry, providerId) ? null : { ...blocker,
       reason: 'COORDINATION_ISOLATION_UNSUPPORTED', message: '当前 Provider 无法在工作树被占用时运行隔离的汇总影子。' };
   }
@@ -38,11 +41,21 @@ const failure = (code, message) => Object.assign(new Error(message), { code, dis
 // A temporary no-tools turn: no native conversation dispatch, no Tool Host,
 // no workspace permission changes. The next turn re-evaluates the Git barrier.
 export class WorkChatReadOnlyTurnService {
-  constructor({ store, registry, planner, emitEvent = () => {}, onTerminal = () => {} }) {
-    Object.assign(this, { store, registry, planner, emitEvent, onTerminal });
+  constructor({ store, registry, planner, reconcileDispatchSafety, emitEvent = () => {}, onTerminal = () => {} }) {
+    Object.assign(this, { store, registry, planner, reconcileDispatchSafety, emitEvent, onTerminal });
     this.active = new Map();
   }
-  required(reference, context = {}) { return this.store.readWorkChatReadOnlyRequirement(identity(reference), operation(context)); }
+  async required(reference, context = {}) {
+    const args = [identity(reference), operation(context), true, Boolean(this.reconcileDispatchSafety)];
+    let blocker = await this.store.readWorkChatReadOnlyRequirement(...args);
+    const checked = new Set();
+    while (this.reconcileDispatchSafety && blocker?.jobId && !checked.has(blocker.jobId)) {
+      checked.add(blocker.jobId);
+      await this.reconcileDispatchSafety(blocker.jobId);
+      blocker = await this.store.readWorkChatReadOnlyRequirement(args[0], args[1], true);
+    }
+    return Boolean(blocker);
+  }
   handoffContext(session, beforeId) { return this.store.readWorkChatDiscussionContext(session?.id, beforeId ?? null); }
   async interrupt(reference) {
     const controller = this.active.get(reference.sessionId);

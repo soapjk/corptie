@@ -1,4 +1,4 @@
-import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
+import { coordinationDelegation, delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
 import { randomUUID } from "node:crypto";
 import { isMainThread } from "node:worker_threads";
 import { dispatchResponse } from "../application/coordinationDispatchResponse.mjs";
@@ -85,7 +85,8 @@ export class CoordinationRequestDatabaseService {
     return this.enqueueEffect('coordination.request',{requestId:id,attempt:row.attempt},{requestId:id,attempt:row.attempt});
   }
   prepareRun(id) {
-    const row=this.get(id);if(!row||terminal.has(row.status))return null;
+    const row=this.get(id);
+    if(!row || terminal.has(row.status) || row.status === "running" || row.status === "waiting")return null;
     const main=this.owner(row),session=this.store.getSession(main.sessionId);
     this.update(id,{status:'preparing'});this.publishStatus(id);
     const items=[];let before={createdAt:row.created_at,id:'\uffff'},hasMore=false,pages=0;
@@ -109,8 +110,10 @@ export class CoordinationRequestDatabaseService {
     if(row.shadow_session_id)return {exists:true};
     if(row.phase==='creating')throw fault('REQUEST_OUTCOME_UNCERTAIN');
     this.update(id,{phase:'creating'});
-    return {providerId:JSON.parse(row.config_json).providerId,input:{title:`请求影子_${id.split(':')[1]}`,sessionKind:'worker',cwd:session.external?.cwd??null,
-      model:JSON.parse(row.config_json).model,reasoningLevel:JSON.parse(row.config_json).reasoningLevel},context:{source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,workId:session.workId,taskId:session.taskId}};
+    const cwd = this.store.getLogicalSession(row.main_session_id)?.activeBinding?.boundCwd ?? session.external?.cwd ?? session.cwd;
+    return {providerId:JSON.parse(row.config_json).providerId,input:{title:`请求影子_${id.split(':')[1]}`,sessionKind:'worker',cwd,
+      runtimeWorkspaceRoots:delegatedWorktreePaths(this.store,this.store.getTask(row.parent_task_id),cwd),
+      model:JSON.parse(row.config_json).model,reasoningLevel:JSON.parse(row.config_json).reasoningLevel},context:{deferToolHostFinalization:true,source:'coordination-request',requestId:id,shadowOwnerSessionId:row.main_session_id,expectedOwnerBindingId:main.bindingId,actorId:session.agentId,workId:session.workId,taskId:session.taskId}};
   }
   beginExecution(id) {
     const row=this.get(id);if(!row||terminal.has(row.status))return null;
@@ -118,6 +121,25 @@ export class CoordinationRequestDatabaseService {
     const reference=this.resolveReference(row.shadow_session_id);this.assertDelegate(row.shadow_session_id);
     this.update(id,{status:'running',phase:'reading',attempt:row.attempt+1});this.publishStatus(id);
     return {row:this.get(id),main,reference};
+  }
+  recordNativeReceipt(id, attempt, sessionId, bindingId, turnId) {
+    const row = this.get(id);
+    if (!row || row.status !== "running" || row.attempt !== attempt) return;
+    const receipt = { sessionId, bindingId, turnId };
+    this.update(id, {phase:"native_turn", context_json:JSON.stringify({...JSON.parse(row.context_json), nativeReceipt:receipt})});
+    this.settleNativeTurn(row.shadow_session_id, receipt);
+  }
+  settleNativeTurn(logicalId, receipt) {
+    const row = this.forShadow(logicalId);
+    if (row?.phase !== "native_turn" || row.status !== "running") return;
+    const expected = JSON.parse(row.context_json).nativeReceipt;
+    if (expected.turnId !== receipt.turnId || expected.bindingId !== receipt.bindingId || expected.sessionId !== receipt.sessionId) return;
+    const turn = this.store.getSessionTurn(receipt.sessionId, receipt.bindingId, receipt.turnId);
+    if (!terminal.has(turn?.execution_status)) return;
+    const item = turn.final_item_id && this.store.getSessionItem(receipt.sessionId, turn.final_item_id);
+    if (turn.execution_status === "completed" && item) this.publish(row.request_id, item);
+    else this.finish(row.request_id, turn.execution_status === "cancelled" ? "cancelled" : "failed",
+      fault("REQUEST_NATIVE_TURN_FAILED", "副会话执行结束，未返回有效的最终回复。"));
   }
   dependency(id) {
     const row = this.get(id);
@@ -330,6 +352,16 @@ export class CoordinationRequestDatabaseService {
     for(const row of rows){
       if(terminal.has(row.status)){if(row.status!=='completed'&&!row.response_item_id)this.projectFailure(row,row.status);if(row.context_json||row.message_json)this.reclaim(row);continue;}
       if(row.response_item_id){this.finish(row.request_id,'completed');this.reclaim(this.get(row.request_id));continue;}
+      if (row.phase === "native_turn") {
+        const receipt = JSON.parse(row.context_json).nativeReceipt;
+        this.settleNativeTurn(row.shadow_session_id, receipt);
+        const route = this.store.getLogicalSession(row.shadow_session_id);
+        if (!terminal.has(this.get(row.request_id).status) && (!route || route.activeBinding?.bindingId !== receipt.bindingId
+          || route.activeBinding.state !== "active" || route.archived)) {
+          this.finish(row.request_id, "failed", fault("REQUEST_OUTCOME_UNCERTAIN", "原副会话绑定已失效，无法确认已发送请求的结果。"));
+        }
+        continue;
+      }
       if(row.status==='waiting'){this.wakeDependents(row.dependency_id);continue;}
       // A claimed request may have created a Provider Session or entered a
       // turn before its reply was lost. Only never-started admission is replayed.

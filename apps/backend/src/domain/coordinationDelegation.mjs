@@ -17,7 +17,24 @@ export function coordinationDelegation(store, logicalSessionId, { includeRetired
     || owner.workId !== task.work_id || session.workId !== task.work_id
     || session.agentId !== owner.agentId || task.main_agent_id && session.agentId !== task.main_agent_id) return null;
   return { kind: request ? "request-shadow" : "summary-shadow", mainSessionId: main.logicalSessionId,
-    requestId: request?.request_id ?? null, executionPolicy: "host-coordination", taskId: task.id };
+    requestId: request?.request_id ?? null, executionPolicy: "delegated-session", taskId: task.id };
+}
+
+export function relatedTaskWorktrees(store, task) {
+  return store.selectAll(`WITH RECURSIVE family(id) AS (
+    SELECT id FROM tasks WHERE id=? AND work_id=?
+    UNION SELECT t.id FROM tasks t JOIN family f ON t.parent_task_id=f.id
+      WHERE t.work_id=? AND t.archived=0 AND COALESCE(t.deletion_status,'')=''
+  ), related(worktree_id) AS (
+    SELECT d.worktree_id FROM family f JOIN task_delivery_worktrees d ON d.task_id=f.id
+    UNION SELECT l.active_workspace_id FROM family f JOIN tasks t ON t.id=f.id
+      JOIN logical_sessions l ON l.legacy_session_id=t.current_session_id
+  ) SELECT DISTINCT w.worktree_id AS id, w.path FROM related JOIN git_worktrees w USING(worktree_id) WHERE w.availability='available' ORDER BY w.worktree_id`,
+    [task.id, task.work_id, task.work_id]);
+}
+
+export function delegatedWorktreePaths(store, task, cwd) {
+  return [...new Set([cwd, ...relatedTaskWorktrees(store,task).map(tree => tree.path)].filter(Boolean))];
 }
 
 export function coordinationCreationPolicy(store, context) {
@@ -28,14 +45,19 @@ export function coordinationCreationPolicy(store, context) {
   const record = context.source === "coordination-request"
     ? store.selectOne("SELECT * FROM coordination_requests WHERE request_id=?", [context.requestId])
     : store.selectOne("SELECT * FROM coordination_shadow_sessions WHERE main_session_id=?", [context.shadowOwnerSessionId]);
+  const previous = context.source === "coordination-shadow" && record?.shadow_session_id
+    ? store.getLogicalSession(record.shadow_session_id) : null;
+  const priorSession = previous && store.getSession(previous.legacySessionId);
+  const replacing = context.source === "coordination-shadow" && context.previousShadowId && record?.shadow_session_id === context.previousShadowId
+    && (!priorSession || priorSession.deletedAt || priorSession.archived || previous.archived || previous.deletedAt);
   if (!record || !task || record.main_session_id !== main?.logicalSessionId || record.parent_task_id !== task.id
-    || record.shadow_session_id || owner.archived || owner.deletedAt || main.archived || main.activeBinding?.state !== "active"
+    || (record.shadow_session_id && !replacing) || owner.archived || owner.deletedAt || main.archived || main.activeBinding?.state !== "active"
     || task.archived || task.deletion_status || task.current_session_id !== owner.id
     || task.id !== context.taskId || task.work_id !== context.workId || owner.agentId !== context.actorId
     || ["completed", "failed", "cancelled"].includes(record.status)) {
     throw Object.assign(new Error("The coordination Session reservation is no longer valid."), { code: "COORDINATION_RESERVATION_INVALID" });
   }
-  return "host-coordination";
+  return "delegated-session";
 }
 
 // Existing retired/invalid delegations must never fall through to ordinary tools.
@@ -47,4 +69,15 @@ export function coordinationExecutionPolicy(store, logicalSessionId) {
     throw Object.assign(new Error("The coordination Session delegation is unavailable."), { code: "COORDINATION_DELEGATION_UNAVAILABLE" });
   }
   return null;
+}
+
+
+// These host reviews persist a structured decision. Ordinary mailbox messages
+// and requests to repair a blocked delivery use the Session's Provider turn.
+export function requiresCoordinationReview(source) {
+  if (source?.coordinationContinuation || source?.checklistContinuation) return true;
+  return Boolean(source?.mailboxMessageId && [
+    "shadow_requirement", "shadow_report", "parent_report", "shadow_decision",
+    "checklist_continuation", "checklist_decision_answer", "verification_continuation"
+  ].includes(source.coordinationPurpose));
 }

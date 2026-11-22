@@ -1,3 +1,4 @@
+import { delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
 import { createHash } from "node:crypto";
 import { coordinationEffectId, enqueueCoordinationEffect, coordinationEffectHandlers } from "./coordinationEffects.mjs";
 
@@ -20,12 +21,13 @@ export function createCoordinationShadowLifecycle(store, shadow) {
         ? legacyIdentity : {...legacyIdentity, reservationCreatedAt: row.created_at};
       // The complete external request is fixed by this durable intent. A lost
       // reply is resolved by its receipt, never by generating another Session.
+      const cwd = owner.logical.activeBinding.boundCwd ?? owner.session.external?.cwd ?? owner.session.cwd;
       const effect = enqueueCoordinationEffect(store, "shadow.create", { ...identity,
         providerId: owner.logical.activeBinding.providerId,
         sessionInput: { title: `影子会话_${createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0,20)}`,
-          cwd: owner.session.external?.cwd ?? null, model: owner.session.external?.currentModel ?? null,
+          cwd, runtimeWorkspaceRoots: delegatedWorktreePaths(store, owner.task, cwd), model: owner.session.external?.currentModel ?? null,
           reasoningLevel: owner.session.external?.currentReasoningLevel ?? null, sessionKind: "worker" },
-        sourceContext: { source: "coordination-shadow", shadowOwnerSessionId: mainId, expectedOwnerBindingId:identity.bindingId, expectedRequirementRevision:identity.requirementRevision,
+        sourceContext: { deferToolHostFinalization: true, source: "coordination-shadow", shadowOwnerSessionId: mainId, expectedOwnerBindingId:identity.bindingId, expectedRequirementRevision:identity.requirementRevision,
           actorId: owner.session.agentId, workId: owner.task.work_id, taskId: owner.task.id } }, identity);
       if (mode === "create" && effect.phase === "pending") {
         store.db.run("UPDATE coordination_shadow_sessions SET state='pending',last_error=NULL,updated_at=? WHERE main_session_id=?",

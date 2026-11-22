@@ -63,7 +63,10 @@ export function buildWorkSessionContext({
     "For parent/child Tasks, read corptie_task_get_bound for the current hierarchy and binding revisions. A child delivers into its parent Worktree, not directly into main. The delegated summary Session integrates child code into the parent Worktree, calls corptie_task_capture_integration before verification, and reports evidence with that exact integrationSnapshotId; this applies independently of coordination mode. Any later code or delivery-scope change requires fresh verification; a snapshot alone proves no tests. Git integration never grants Task completion authority.",
     buildTaskCoordinationContext(task, coordination),
     EXECUTION_CHECKLIST_INSTRUCTIONS,
-    TASK_WORKSPACE_INSTRUCTIONS,
+    coordination?.delegatedWorktrees || coordination?.assignedConflicts?.length
+      ? "Work in this Session's bound worktree and the related worktrees explicitly identified here. Resolve an assigned conflict directly in its target worktree."
+      : TASK_WORKSPACE_INSTRUCTIONS,
+    ...(coordination?.assignedConflicts?.length ? [`Assigned merge jobs and target paths: ${JSON.stringify(coordination.assignedConflicts)}`] : []),
     ARTIFACT_DOCUMENT_LOCATION_INSTRUCTIONS,
     startupReceipt
       ? startupReceipt.executionStrategy === "managedSandbox"
@@ -91,6 +94,10 @@ export function buildWorkSessionContext({
   const prompt = corePrompt;
   return {
     prompt, corePrompt,
+    ...(coordination?.delegatedWorktrees || coordination?.assignedConflicts?.length ? {
+      delegatedWorktrees: [...new Set([...(coordination.delegatedWorktrees ?? [session.external?.cwd ?? session.cwd]),
+        ...(coordination.assignedConflicts ?? []).map(conflict => conflict.path)].filter(Boolean))]
+    } : {}),
     contextArtifacts: { omittedCount: 0, omissionReasons: {} },
     taskPrompt: `Authoritative bound Task definition (complete JSON; no fields in this object are truncated):\n${JSON.stringify(taskDefinition)}`,
     coordinationPrompt: buildTaskCoordinationContext(task, coordination),
@@ -106,6 +113,11 @@ export function buildWorkSessionContext({
 }
 
 export function buildTaskCoordinationContext(task, coordination) {
+  if (coordination?.delegatedWorktrees) return [
+    "Execute in this Session using the ordinary tools. You can resolve conflicts directly in the bound Task and descendant worktrees, or dispatch a child with conflict_job_id for the work. Inspect the actual Git state before applying a resolution.",
+    `Related worktrees: ${JSON.stringify(coordination.delegatedWorktrees)}`,
+    `Children and dispatch receipts: ${JSON.stringify({children:coordination.children,dispatches:coordination.dispatches})}`
+  ].join("\n");
   if (task.parent_task_id) return [
     "Execute the assigned child module independently using the latest authorized instruction. Follow batch development and the verification ownership set at dispatch.",
     "When finished, give the result and any remaining gap in this Session's final response, then stop. Code changes and verification already have host records. Return a fixed Artifact link for each requested file or file-only result; an ordinary code or investigation task may deliver zero files. The host detects stopped execution; the summary shadow reads the result and handles review, integration, verification and reclamation.",

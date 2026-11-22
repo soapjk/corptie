@@ -2159,6 +2159,32 @@ test("dispatch safety uses live Git conflicts after an external resolution", asy
   assert.ok((await service.get(plan.id)).dispatchSafety.safeWorktrees.some(tree => tree.worktreeId === "wt:main"));
 });
 
+test("a clean target only settles its paused conflict after both recorded heads are integrated", async () => {
+  const {service, store, worktrees, calls} = memoryFixture({mainDirty:false,featureDirty:false});
+  const plan = await service.preflight("repository:1");
+  const raw = store.getWorktreeIntegrationJob(plan.id);
+  store.updateWorktreeIntegrationJob(plan.id, {status:"paused", phase:"conflict", details:{
+    ...raw.details, currentWorktreeId:"wt:feature", plan:{...raw.details.plan,
+      items:raw.details.plan.items.map(item => item.isMain ? item : {...item, mergeStatus:"conflict"})}
+  }});
+  let integrated = false;
+  service.containsMergeHeads = async (target, heads) => {
+    assert.equal(target.path,"/repo");
+    assert.deepEqual(heads,["main:1","feature:1"]);
+    return integrated;
+  };
+  worktrees[0].headOid = "resolved";
+  await service.reconcileDispatchSafety(plan.id);
+  assert.equal(store.getWorktreeIntegrationJob(plan.id).phase,"conflict");
+  integrated = true;
+  await service.get(plan.id);
+  const resolved = store.getWorktreeIntegrationJob(plan.id);
+  assert.equal(resolved.details.plan.items.find(item => !item.isMain).mergeMainHead,"resolved");
+  assert.equal(resolved.details.plan.items.find(item => !item.isMain).mergeStatus,"already_integrated");
+  await waitForJob(service,plan.id,"completed");
+  assert.ok(!calls.some(call => call.startsWith("merge:")));
+});
+
 test("one Agent trigger resolves successive conflicting Worktrees across the complete plan", async () => {
   const { service, calls } = memoryFixture({ conflictAttempts: [1, 1], mainDirty: false, featureDirty: false });
   const plan = await service.preflight("repository:1");
