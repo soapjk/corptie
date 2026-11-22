@@ -411,7 +411,7 @@ function createSessionApplicationComposition(options) {
   const seed = options.store;
   const port = {
     readSessionExecutionPolicy: async () => null,
-    readConversationWorktreeBlocker: async () => null,
+    readTaskLifecycleDispatchBlocker: async () => null,
     readSessionDispatchContext: async ({ reference }) => {
       const session = seed.getSession(reference.sessionId);
       const task = session.taskId ? seed.getTask?.(session.taskId) : null;

@@ -2,12 +2,12 @@ import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
-import { worktreeDispatchBlocker } from "../src/application/worktreeExecutionBarrier.mjs";
+import { taskLifecycleDispatchBlocker } from "../src/application/taskLifecycleDispatchBlocker.mjs";
 
 test("deletion freezes only the target Session even without a repository route", () => {
   const store = { getTask: id => ({ deletion_status: id === "task:deleting" ? "deleting" : null }) };
-  assert.equal(worktreeDispatchBlocker(store, { logicalSession: { taskId: "task:deleting" } }).reason, "TASK_DELETION_IN_PROGRESS");
-  assert.equal(worktreeDispatchBlocker(store, { logicalSession: { taskId: "task:sibling" } }), null);
+  assert.equal(taskLifecycleDispatchBlocker(store, { logicalSession: { taskId: "task:deleting" } }).reason, "TASK_DELETION_IN_PROGRESS");
+  assert.equal(taskLifecycleDispatchBlocker(store, { logicalSession: { taskId: "task:sibling" } }), null);
 });
 
 test("empty children are deletable and child presence is no longer a blanket rejection", async () => {
@@ -340,7 +340,7 @@ test("integration blockers expose the exact occupying job and cancellation actio
 
 test("failed deletion retains the dispatch fence", () => {
   const store = { getTask: () => ({ deletion_status: "delete_failed" }) };
-  assert.equal(worktreeDispatchBlocker(store, { logicalSession: { taskId: "task:one" } }).reason, "TASK_DELETION_IN_PROGRESS");
+  assert.equal(taskLifecycleDispatchBlocker(store, { logicalSession: { taskId: "task:one" } }).reason, "TASK_DELETION_IN_PROGRESS");
 });
 
 test("detached background work blocks even when the Session turn is complete", async () => {

@@ -7,63 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { createRuntimeAgentWorkQueue } from "../src/runtime/runtimeAgentWorkQueue.mjs";
-import { automaticWorktreeMutationActive } from "../src/application/worktreeAutoFollowService.mjs";
-
-for (const phase of ["awaiting_session_idle", "awaiting_integration_acceptance"]) {
-test(`a paused integration yields its verified safe source so queued work can run: ${phase}`, async () => {
-  const job = { id: "integration", status: "paused", phase, details: {
-    plan: { orchestration: {}, reservedWorktreeIds: ["source", "target"] },
-    dispatchSafety: { safeWorktrees: [{ worktreeId: "source" }], blockedWorktreeIds: ["target"] }
-  } };
-  const store = { getLogicalSessionByLegacySessionId: () => ({ repositoryId: "repo", activeWorkspaceId: "source" }),
-    getLatestWorktreeIntegrationJob: () => job };
-  const f = fixture({ isWorkspaceMutationActive: () => automaticWorktreeMutationActive(store, { sessionId: "session" }) });
-  f.add("message");
+test("a message previously held for a Git conflict dispatches once with its original identity", async () => {
+  const f = fixture();
+  f.add("message", {source:{type:"desktop",dispatchBlock:{code:"WORKTREE_CONFLICT_OR_RECOVERY",kind:"waiting"}}});
+  await f.queue.drainAgentWork("session");
   await f.queue.drainAgentWork("session");
   assert.equal(f.sends.length, 1);
-  assert.equal(f.tasks.get("message").status, "running");
-  store.getLogicalSessionByLegacySessionId = () => ({ repositoryId: "repo", activeWorkspaceId: "target" });
-  assert.equal(automaticWorktreeMutationActive(store, { sessionId: "session" }), true);
-});
-}
-
-test("integration starting during an asynchronous route probe prevents claiming queued work", async () => {
-  let mutating = false;
-  const f = fixture({ isWorkspaceMutationActive: () => mutating });
-  // Active-run reconciliation is an asynchronous boundary before claim.
-  f.state.session = id => ({ id, status: "running", external: { activeTurnId: "old" } });
-  // Recreate with a probe that observes the run settling as integration starts.
-  const queue = createRuntimeAgentWorkQueue({ ...f.deps,
-    inspectCollaborationSession: async () => { mutating = true; return "idle"; } });
-  f.add("message");
-  queue.registerRuntimeQueuedWork("session", "message");
-  await queue.drainAgentWork("session");
-  assert.equal(f.tasks.get("message").status, "queued");
-  assert.equal(f.sends.length, 0);
-});
-
-test("automatic Worktree mutation holds messages without claiming or exhausting retries", async () => {
-  let mutating = true;
-  const f = fixture({ isWorkspaceMutationActive: () => mutating });
-  f.add("message");
-  for (let i = 0; i < 10; i++) await f.queue.drainAgentWork("session");
-  assert.equal(f.tasks.get("message").status, "queued");
-  assert.equal(f.sends.length, 0);
-  mutating = false;
-  await f.queue.drainAgentWork("session");
-  assert.equal(f.sends.length, 1);
-});
-
-test("a held execution ahead of a direct message does not block that user's turn", async () => {
-  const f = fixture({ inspectWorkspaceDispatchBlocker: (_id, operation) => operation.source.type === "desktop"
-    ? null : { reason: "WORKTREE_CONFLICT_OR_RECOVERY", message: "冲突待处理" } });
-  const task = f.add("autonomous", {source:{type:"mailbox_event"}});
-  f.add("user", {source:{type:"desktop",dispatchBlock:{code:"WORKTREE_CONFLICT_OR_RECOVERY",kind:"waiting"}}});
-  await f.queue.drainAgentWork("session");
-  assert.equal(f.tasks.get(task.taskId).status,"queued");
-  assert.equal(f.tasks.get(task.taskId).source.dispatchBlock.code,"WORKTREE_CONFLICT_OR_RECOVERY");
-  assert.equal(f.sends.length,1);assert.equal(f.sends[0][1],"user");
-  assert.equal(f.tasks.get("user").source.dispatchBlock,undefined);
+  assert.equal(f.tasks.get("message").source.dispatchBlock, undefined);
 });
 
 function fixture(overrides = {}) {
@@ -382,10 +332,9 @@ test('mailbox dispatch blocks carry reasons once and clear on actual resumption'
  assert.equal(f.events.filter(([type])=>type==='AgentWorkDispatchReady').length,1);
 });
 
-for(const type of ['role','worktree','running','unknown','transition','missing']) test(`non-dispatchable ${type} returns an explicit recoverable reason`,async()=>{
+for(const type of ['role','running','unknown','transition','missing']) test(`non-dispatchable ${type} returns an explicit recoverable reason`,async()=>{
  const f=fixture();f.add('waiting');let expected;
  if(type==='role'){f.state.boundAgent=null;expected='SESSION_ROLE_UNBOUND';}
- if(type==='worktree'){f.deps.inspectWorkspaceDispatchBlocker=()=>({reason:'WORKTREE_CONFLICT_OR_RECOVERY',message:'工作区有冲突'});expected='WORKTREE_CONFLICT_OR_RECOVERY';}
  if(type==='running'||type==='unknown'){
   f.add('old',{status:'running'});f.deps.inspectCollaborationSession=async()=>type==='running'?'running':'missing';expected=type==='running'?'SESSION_BUSY':'SESSION_STATE_UNAVAILABLE';
  }
@@ -417,16 +366,15 @@ test('disabled providers pause queued work without consuming retries and enablin
   assert.equal(f.sends.length, 1);
 });
 
-for (const change of ['workspace', 'busy', 'cancelled', 'provider']) {
+for (const change of ['busy', 'cancelled', 'provider']) {
   test(`asynchronous claim revalidates ${change} before Provider dispatch`, async () => {
-    let mutating = false, enabled = true;
-    const f = fixture({ isWorkspaceMutationActive: () => mutating,
+    let enabled = true;
+    const f = fixture({
       providerDispatchDecision: () => enabled ? { allowed: true } : { allowed: false, code: 'PROVIDER_DISABLED', kind: 'paused', message: 'disabled' } });
     f.add('message');
     const claim=f.deps.store.claimRuntimeQueueOperation;
     f.deps.store.claimRuntimeQueueOperation = async item => {
       const claimed = await claim(item);
-      if (change === 'workspace') mutating = true;
       if (change === 'busy') f.state.session = id => ({ id, status: 'running' });
       if (change === 'cancelled') f.writeTask(item.taskId, { status: 'cancelled' });
       if (change === 'provider') enabled = false;
@@ -467,22 +415,6 @@ test('known Session work dispatches while background discovery is stalled', asyn
     assert.equal(f.sends.length,1);
   } finally { finish(); await Promise.all([first,second]); }
 });
-
-test('workspace changes during worker claim release the reservation before Provider execution',async()=>{
-  let mutating=false;
-  const f=fixture({isWorkspaceMutationActive:()=>mutating});
-  const claim=f.deps.store.claimRuntimeQueueOperation;
-  f.deps.store.claimRuntimeQueueOperation=async item=>{
-    const claimed=await claim(item);
-    mutating=true;
-    return claimed;
-  };
-  f.add('message');
-  await f.queue.drainAgentWork('session');
-  assert.equal(f.sends.length,0);
-  assert.equal(f.tasks.get('message').status,'queued');
-});
-
 
 test("a budget-paused message stays unsent while an independent question can run",async()=>{
   const f=fixture();f.state.decision=op=>op.taskId==='continue'?{allowed:false,kind:'paused',code:'VERIFICATION_BUDGET_EXHAUSTED',message:'预算用尽，不会自动继续',instructionId:'original',sessionId:'logical:root'}:{allowed:true};

@@ -118,22 +118,6 @@ test("Session Task reads and revisions reject stale execution identities in the 
   assert.equal((await store.getTask("task:one")).title, "Execution");
 });
 
-test("read-only discussion claims and terminal wakes commit atomically and survive restart", { timeout: 40000 }, async t => {
-  const { store, open, chat } = await fixture(t);
-  assert.equal(await store.readWorkChatReadOnlyRequirement(chat), true);
-  const first = await store.beginWorkChatReadOnlyTurn({ reference: chat, turnId: "readonly:one" });
-  await assert.rejects(store.beginWorkChatReadOnlyTurn({ reference: chat, turnId: "readonly:other" }), { code: "SESSION_BUSY" });
-  await store.close();
-  const reopened = await open();
-  await assert.rejects(reopened.finishWorkChatReadOnlyTurn({ reference: chat, turnId: "readonly:one", claimId: "stale",
-    status: "completed", text: "not authorized" }), { code: "WORK_CHAT_CLAIM_CHANGED" });
-  const result = await reopened.finishWorkChatReadOnlyTurn({ reference: chat, turnId: "readonly:one", claimId: first.claimId,
-    status: "completed", text: "Confirmed discussion" });
-  assert.equal(result.session.status, "complete");
-  assert.equal((await reopened.readPendingProviderTerminalEffects()).length, 1);
-  assert.equal((await reopened.beginWorkChatReadOnlyTurn({ reference: chat, turnId: "readonly:one" })).replay, true);
-});
-
 test("lost commit acknowledgement recovers exact receipt without replaying Provider actions", { timeout: 40000 }, async t => {
   const { store, paths, open } = await fixture(t, { createWorker: testWorkerAt(new URL("./fixtures/providerEventCrashWorker.mjs", import.meta.url)) });
   await assert.rejects(store.ingestProviderEvent(event("turn.completed", "terminal:one")),
@@ -203,35 +187,19 @@ test('lost preparation acknowledgement leaves a durable execution intent without
   assert.equal(recovered.executionEvidence.restartRecovery.state, 'outcome_unknown');
 });
 
-test('Git conflict permits direct user discussion while autonomous operations remain queued', { timeout: 40000 }, async t => {
-  const { store, paths } = await fixture(t);
-  const direct = await fixtureAction(paths, 'queueChat');
-  assert.equal((await store.decideRuntimeQueueOperation(direct, true)).decision.allowed, true);
-  const autonomous = await fixtureAction(paths, 'queueAutonomous');
-  const decision = await store.decideRuntimeQueueOperation(autonomous, false);
-  assert.equal(decision.decision.allowed, false);
-  assert.equal(decision.decision.code, 'WORKTREE_CONFLICT_OR_RECOVERY');
-  assert.equal(await store.claimRuntimeQueueOperation(autonomous, false), null);
-  assert.equal((await store.getAgentTask(autonomous.taskId)).status, 'queued');
-});
-
-test('read-only discussion revalidates the queue claim and hands its answer to the next native turn', { timeout: 40000 }, async t => {
-  const { store, paths, chat } = await fixture(t);
-  const queued = await fixtureAction(paths, 'queueChat');
-  const claim = await store.claimRuntimeQueueOperation(queued, true);
-  const state = await store.readRuntimeQueueSnapshot(queued.sessionId, []);
-  const prepared = await store.prepareRuntimeQueueDispatch(claim, { observedRun: state.runIdentity, supportsNoTools: true });
-  const turnId = 'workchat-readonly:claim';
-  const input = { reference: chat, turnId, taskId: queued.taskId, operation: { kind: 'user', source: { type: 'desktop' } },
-    deliveryId: 'delivery:queue' };
-  await assert.rejects(store.beginWorkChatReadOnlyTurn({ ...input,
-    operationClaim: { sessionId: queued.sessionId, startedAt: 'stale' } }), { code: 'SESSION_BINDING_CHANGED' });
-  const started = await store.beginWorkChatReadOnlyTurn({ ...input,
-    operationClaim: { sessionId: prepared.task.sessionId, startedAt: prepared.task.startedAt } });
-  await store.finishWorkChatReadOnlyTurn({ reference: chat, turnId, claimId: started.claimId,
-    status: 'completed', text: 'The merge is waiting for a conflict resolution.' });
-  const handoff = await store.readWorkChatDiscussionContext(queued.sessionId, null);
-  assert.equal(handoff.contextKey, 'workspace-discussion');
-  assert.match(handoff.prompt, /merge is waiting/);
-  assert.equal((await store.getAgentTask(queued.taskId)).status, 'completed');
-});
+for (const [phase, source] of [["conflict","desktop"], ["conflict","scheduled_session_task"], ["merging","desktop"]]) {
+  test(`Git ${phase} leaves ${source} on the ordinary claim and dispatch path`, {timeout:40000}, async t => {
+    const { store, paths } = await fixture(t);
+    const direct = await fixtureAction(paths, "queueChat");
+    if (phase === "merging") await fixtureAction(paths,"startMerge");
+    const task = source === "desktop" ? direct : await fixtureAction(paths, "queueAutonomous");
+    assert.equal((await store.decideRuntimeQueueOperation(task)).decision.allowed, true);
+    const [facts] = await store.readClientReadinessSnapshots([task.sessionId]);
+    assert.equal(facts.executionWait, null);
+    const claim = await store.claimRuntimeQueueOperation(task);
+    const state = await store.readRuntimeQueueSnapshot(task.sessionId, []);
+    const prepared = await store.prepareRuntimeQueueDispatch(claim, {observedRun:state.runIdentity});
+    assert.equal(prepared.prepared, true);
+    assert.equal(prepared.task.taskId, task.taskId);
+  });
+}

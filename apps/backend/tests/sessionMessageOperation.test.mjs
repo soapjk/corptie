@@ -464,14 +464,13 @@ test('desktop and paired user admission remains available during recovery and wo
   }
 });
 
-test('restricted worker user discussion bypasses the native Provider probe', async () => {
-  let sends = 0;
-  const { operation } = fixture({
-    sessionApplicationService: { requiresWorkspaceDiscussion: async () => true,
-      sendMessage: async () => { sends++; return { turnId: 'readonly:turn', delivery: 'accepted' }; } },
-    sessionBindingReadinessProbe: { verify: () => assert.fail('read-only discussion has no native dispatch') },
-    providerTurnResponseWatchdog: { watch() {} }
+test('questions about a merge follow the ordinary Provider readiness and send path', async () => {
+  const calls = [];
+  const {operation} = fixture({
+    sessionApplicationService: {sendMessage:async () => {calls.push("send");return {turnId:"native:turn",delivery:"accepted"};}},
+    sessionBindingReadinessProbe: {verify:async () => {calls.push("verify");return {ready:true};}},
+    providerTurnResponseWatchdog: {watch() {}}
   });
-  await operation.sendUnifiedSessionMessage('session', 'explain the conflict', { type: 'desktop' }, { fromAgentWorkQueue: true });
-  assert.equal(sends, 1);
+  await operation.sendUnifiedSessionMessage("session","explain the conflict",{type:"desktop"},{fromAgentWorkQueue:true});
+  assert.deepEqual(calls,["verify","send"]);
 });

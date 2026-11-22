@@ -2,59 +2,11 @@ import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import { authorizeWorktreeAutoFollow, changeWorktreeAutoFollow } from "../src/store/worktreeAutoFollowDomain.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { WorktreeAutoFollowService, assertNoAutomaticWorktreeMutation } from "../src/application/worktreeAutoFollowService.mjs";
+import { WorktreeAutoFollowService } from "../src/application/worktreeAutoFollowService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClientInspectorAPI } from "../src/application/clientInspectorAPI.mjs";
 import { handleSessionGitHttpRequest } from "../src/application/sessionGitHttpApi.mjs";
 import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
-
-test("paused and canceled reservations never expose an unverified or conflicted Worktree", () => {
-  const job = { id: "job", status: "paused", phase: "awaiting_session_idle", details: {
-    plan: { operationType: "merge", items: [{ worktreeId: "source" }, { worktreeId: "target", isMain: true }] }
-  } };
-  let workspaceId = "source";
-  const store = { getLogicalSessionByLegacySessionId: () => ({ repositoryId: "repo", activeWorkspaceId: workspaceId }),
-    getLatestWorktreeIntegrationJob: () => job };
-  assert.throws(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "s" }), { code: "SESSION_BUSY" });
-  job.details.dispatchSafety = { safeWorktrees: [{ worktreeId: "source" }], blockedWorktreeIds: ["target"] };
-  assert.doesNotThrow(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "s" }));
-  workspaceId = "target";
-  for (const status of ["paused", "canceled"]) {
-    job.status = status;
-    assert.throws(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "s" }), { code: "SESSION_BUSY" });
-  }
-  workspaceId = "unrelated";
-  assert.doesNotThrow(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "s" }));
-});
-
-test("hierarchical integration releases verified Worktrees while waiting for parent acceptance", () => {
-  let workspace = "child";
-  const job = { status: "running", phase: "merging", details: { plan: { orchestration: { version: 1 }, reservedWorktreeIds: ["parent", "child", "main"] },
-    graphExecution: { index: 0, steps: [{ kind: "acceptance", rootTaskId: "task:parent", targetWorktreeId: "parent" }] } } };
-  const store = { getLogicalSessionByLegacySessionId: () => ({ repositoryId: "repo", activeWorkspaceId: workspace, taskId: "task:parent" }), getLatestWorktreeIntegrationJob: () => job };
-  assert.throws(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "session" }), { code: "SESSION_BUSY" });
-  workspace = "unrelated";
-  assert.doesNotThrow(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "session" }));
-  workspace = "parent";
-  assert.throws(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "session" }), { code: "SESSION_BUSY" });
-  job.status = "paused"; job.phase = "awaiting_integration_acceptance";
-  assert.doesNotThrow(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "session" }));
-  workspace = "child";
-  assert.throws(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "session" }), { code: "SESSION_BUSY" });
-  job.details.dispatchRevision = 2;
-  job.details.dispatchSafety = { verifiedRevision: 2,
-    safeWorktrees: [{ worktreeId: "child" }, { worktreeId: "main" }], blockedWorktreeIds: [] };
-  for (const providerId of ["codex-app-server", "claude-sdk", "openclacky", "future-provider"]) {
-    assert.doesNotThrow(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "session", providerId }));
-  }
-  workspace = "main";
-  assert.doesNotThrow(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "session" }));
-  job.details.dispatchSafety.blockedWorktreeIds = ["main"];
-  assert.throws(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "session" }), { code: "SESSION_BUSY" });
-  workspace = "child";
-  job.details.dispatchSafety.verifiedRevision = 1;
-  assert.throws(() => assertNoAutomaticWorktreeMutation(store, { sessionId: "session" }), { code: "SESSION_BUSY" });
-});
 
 function fixture() {
   let persisted = null, reads = 0, heads = 0, count = 0;
@@ -116,38 +68,6 @@ test("default off performs no Git work and a persisted opt-in survives service r
   assert.equal(f.calls[1][2].planFingerprint, "proof");
   assert.deepEqual(f.calls[1][2].commitProtectionDecisions, []);
   assert.equal((await restored.state("tree")).status, "running");
-});
-
-test("all Providers share a dispatch barrier only for the affected automatic Git job", () => {
-  const job = { status: "running", details: { automaticFollow: { revision: 1 }, plan: { items: [{ worktreeId: "tree" }, { worktreeId: "main" }] } } };
-  const logical = { repositoryId: "repo", activeWorkspaceId: "tree" };
-  const store = { getLogicalSession: () => logical, getLatestWorktreeIntegrationJob: () => job };
-  for (const providerId of ["codex-app-server", "claude-code", "future-provider"]) {
-    assert.throws(() => assertNoAutomaticWorktreeMutation(store, { logicalSessionId: "logical", providerId }), { code: "SESSION_BUSY" });
-  }
-  logical.activeWorkspaceId = "unrelated";
-  assert.doesNotThrow(() => assertNoAutomaticWorktreeMutation(store, { logicalSessionId: "logical" }));
-  logical.activeWorkspaceId = "tree"; job.status = "paused";
-  assert.throws(() => assertNoAutomaticWorktreeMutation(store, { logicalSessionId: "logical" }), { code: "SESSION_BUSY" });
-  job.details.dispatchSafety = { safeWorktrees: [{ worktreeId: "tree" }], blockedWorktreeIds: [] };
-  assert.doesNotThrow(() => assertNoAutomaticWorktreeMutation(store, { logicalSessionId: "logical" }));
-  job.status = "completed";
-  assert.doesNotThrow(() => assertNoAutomaticWorktreeMutation(store, { logicalSessionId: "logical" }));
-});
-
-test("manual batch sync blocks queued Session work only in unfinished source Worktrees", () => {
-  const job = { status: "running", details: { plan: { operationType: "sync", items: [
-    { worktreeId: "source", mergeStatus: "running", isMain: false },
-    { worktreeId: "finished", mergeStatus: "completed", isMain: false },
-    { worktreeId: "target", isMain: true }
-  ] } } };
-  const logical = { repositoryId: "repo", activeWorkspaceId: "source" };
-  const store = { getLogicalSession: () => logical, getLatestWorktreeIntegrationJob: () => job };
-  assert.throws(() => assertNoAutomaticWorktreeMutation(store, { logicalSessionId: "logical" }), { code: "SESSION_BUSY" });
-  for (const id of ["target", "finished", "unrelated"]) {
-    logical.activeWorkspaceId = id;
-    assert.doesNotThrow(() => assertNoAutomaticWorktreeMutation(store, { logicalSessionId: "logical" }));
-  }
 });
 
 test("SQLite persists opt-in through Store close and reopen", async () => {

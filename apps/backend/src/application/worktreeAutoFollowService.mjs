@@ -1,5 +1,3 @@
-import { worktreeDispatchBlocker } from "./worktreeExecutionBarrier.mjs";
-
 const STATE_KEY = "worktree:auto-follow:v1";
 const sameScope = (left, right) => (left?.rootTaskId ?? null) === (right?.rootTaskId ?? null)
   && (left?.action ?? null) === (right?.action ?? null);
@@ -7,18 +5,6 @@ function presentState(entry) {
   return { enabled: entry?.enabled === true, status: entry?.status ?? "off", reason: entry?.reason ?? null, jobId: entry?.jobId ?? null };
 }
 const ACTIVE = new Set(["awaiting_confirmation", "queued", "running", "paused", "replanning", "cancellation_requested"]);
-
-// Shared Session dispatch barrier: queued user messages remain queued during
-// an actual automatic Git job instead of starting in the rebasing Worktree.
-export function automaticWorktreeMutationActive(store, reference) {
-  return worktreeDispatchBlocker(store, reference) !== null;
-}
-export function assertNoAutomaticWorktreeMutation(store, reference) {
-  if (automaticWorktreeMutationActive(store, reference)) {
-    throw Object.assign(new Error("Worktree synchronization is in progress. This message will wait."),
-      { code: "SESSION_BUSY", reason: "WORKTREE_AUTO_FOLLOW_IN_PROGRESS", statusCode: 409 });
-  }
-}
 
 // A durable, explicitly opted-in project capability. Never depends on a
 // Provider, an open card, or a device being online. Reuses integration jobs.

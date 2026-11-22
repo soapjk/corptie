@@ -147,7 +147,6 @@ handlers = {
   ...knowledge.handlers,
   ...createMemoryUserDomain(store),
   ...createSessionApplicationDomain(store, { core: coordination.services.core, productEvents }),
-  ...createWorkChatReadOnlyDomain(store, { terminal }),
   ...createRuntimeQueueDomain(store, { core: coordination.services.core, mailbox: coordination.services.mailbox, productEvents }),
   ...createClientProjectionDomain(store),
   ...createClientInspectorDatabase(store, (sessionId, logicalSessionId) =>
@@ -370,6 +369,3 @@ function assertMessageAdmission(input) {
 function committedNotifications() {
   return { stateDirty: true, timelines: [...notifications.timelines.values()] };
 }
-
-
-import { createWorkChatReadOnlyDomain } from "./workChatReadOnlyDomain.mjs";

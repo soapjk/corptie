@@ -29,23 +29,8 @@ export function createWorktreeIntegrationServices({
   store, settings = () => ({}), projectApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
   workService, artifactService, agentProviderRegistry, startPreparedWorkSession,
   admitReliableSessionMessage, prepareConflictSession, emitEvent, presentTaskForClient,
-  authorizeAutomaticFollow, onDispatchReleased
+  authorizeAutomaticFollow
 }) {
-  const dispatchProjectionByRepository = new Map();
-  const publishIntegrationEvent = (type, payload) => {
-    const job=payload?.job;
-    if(type==="WorktreeIntegrationJobChanged" && job){
-      const signature=JSON.stringify([job.id,job.status,job.phase,job.dispatchSafety]);
-      if(dispatchProjectionByRepository.get(job.repositoryId)!==signature){
-        dispatchProjectionByRepository.set(job.repositoryId,signature);
-        // This advisory invalidation never decides whether an external effect committed.
-        void store.touchIntegrationSessionDependencies(job.plan.reservedWorktreeIds??job.plan.items.map(item=>item.worktreeId))
-          .then(()=>emitEvent(type,payload)).catch(error=>{dispatchProjectionByRepository.delete(job.repositoryId);console.error("[integration-projection]",error);});
-        return;
-      }
-    }
-    emitEvent(type,payload);
-  };
   const applyArtifactDecision = createMarkdownArtifactDecision({store,gitWorkspaces,artifactService,
     resolveOwner:async input=>(await store.readCommitPolicyArtifactBinding(input.item)),
     trackingTargets:async(input,path)=>integrationTrackingTargets(await store.getWorktreeIntegrationJob(input.jobId),path)});
@@ -117,10 +102,9 @@ export function createWorktreeIntegrationServices({
     },
     isSessionActive: sessionHasActiveRun,
     presentTask: presentTaskForClient,
-    onEvent: publishIntegrationEvent
+    onEvent: emitEvent
   });
   const worktreeIntegrationJobService = new WorktreeIntegrationJobService({
-    onDispatchReleased,
     store,
     authorizeAutomaticFollow,
     inspectGitHubPushStatus: (input) => gitHubPushes.branchStatus(input),
@@ -451,7 +435,7 @@ export function createWorktreeIntegrationServices({
     onDeletionFailure: (failure) => {
       console.error(`[worktree-delete] failed ${JSON.stringify(failure)}`);
     },
-    onEvent: publishIntegrationEvent
+    onEvent: emitEvent
   });
   return { projectWorktreeIntegrationService, worktreeIntegrationJobService };
 }

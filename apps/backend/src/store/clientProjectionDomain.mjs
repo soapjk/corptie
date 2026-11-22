@@ -5,7 +5,7 @@ import {createClientControlPlaneDatabase} from './clientControlPlaneDatabase.mjs
 import {ClientInventoryDatabase} from './clientInventoryDatabase.mjs';
 import {ClientStateDatabase} from './clientStateDatabase.mjs';
 import {VerificationBudgetDatabaseService} from './verificationBudgetDatabaseService.mjs';
-import {conversationWorktreeBlocker} from '../application/workChatReadOnlyTurnService.mjs';
+import {taskLifecycleDispatchBlocker} from '../application/taskLifecycleDispatchBlocker.mjs';
 import {resolveMemorySourceSession} from '../application/memorySourceSession.mjs';
 import {activeStoredSessionProjections,visibleStoredSessionProjections} from '../application/providerSessionProjection.mjs';
 
@@ -54,7 +54,6 @@ export function createClientProjectionDomain(store) {
   }
   // This index is scoped to this read transaction, never cached across Workers.
   const budget=new VerificationBudgetDatabaseService({store});
-  const cache=new Map();
   const view=new Proxy(store,{get(target,key){
    if(key==='getSession')return id=>bySession.get(id)??target.getSession(id);
    if(key==='getLogicalSession')return id=>byLogical.get(id)??target.getLogicalSession(id);
@@ -62,16 +61,14 @@ export function createClientProjectionDomain(store) {
    if(key==='listSessions')return options=>options?.archived===false?all:target.listSessions(options);
    const method=target[key];
    if(typeof method!=='function')return method;
-   if(['getLatestWorktreeIntegrationJob','listWorktreeIntegrationJobsForWorktree'].includes(key))return(...args)=>{const id=JSON.stringify([key,args]);if(!cache.has(id))cache.set(id,method.apply(target,args));return cache.get(id);};
    return method.bind(target);
   }});
-  const registry=policyRegistry(input.providers??[]);
   const facts=session=>{
    const logical=byLegacy.get(session.id)??null;
    const queued=session.deliveryStatus==='queued'?store.listQueuedAgentTasksForSession(session.id,1)[0]:null;
    return {logicalSession:logical,mailbox:logical?(mailbox.get(logical.logicalSessionId)??{pendingCount:0,unreadCount:0}):null,
     verificationPause:budget.pausedForSession(logical?.logicalSessionId??session.id)??budget.pausedForSession(session.id)??null,
-    executionWait:session.deliveryStatus==='queued'?conversationWorktreeBlocker(view,registry,{sessionId:session.id,logicalSession:logical},queued):null,
+    executionWait:session.deliveryStatus==='queued'?taskLifecycleDispatchBlocker(view,{sessionId:session.id,logicalSession:logical},queued):null,
     toolMaterialization:logical?tools.get(logical.logicalSessionId)??null:null};
   };
   const projection=createClientControlPlaneDatabase({store:view,environmentName:input.environment,
@@ -133,9 +130,4 @@ export function createClientProjectionDomain(store) {
   readClientStoredSessionDetail:(id,options)=>store.getDetail(id,options),
   touchClientProviderReadiness(identities){if(!Array.isArray(identities)||identities.length>100)fail('CLIENT_PROVIDER_IDENTITIES_INVALID','Invalid Provider aliases.');const accepted=new Set(identities.map(value=>String(value).trim().toLowerCase()));let count=0;for(const session of store.listSessions({archived:false})){if(!accepted.has(String(session.external?.provider??session.provider??'').trim().toLowerCase()))continue;store.touchSessionProjectionDependency(session.id);count++;}return {count};}
  };
-}
-function policyRegistry(providers){
- if(!Array.isArray(providers)||providers.length>100)fail('CLIENT_PROVIDER_POLICY_INVALID','Invalid Provider policy.');
- const policies=new Map();for(const provider of providers)for(const id of [provider.id,...(provider.aliases??[])])policies.set(String(id).trim().toLowerCase(),provider.readOnlyDiscussion===true);
- return {supports:id=>policies.get(String(id).trim().toLowerCase())===true,get:id=>({descriptor:{metadata:{backgroundExecutionPolicies:policies.get(String(id).trim().toLowerCase())?['no-tools']:[]}}})};
 }

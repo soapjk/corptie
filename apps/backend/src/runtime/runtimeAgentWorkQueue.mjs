@@ -11,8 +11,7 @@ export function createRuntimeAgentWorkQueue({
   inspectCollaborationSession, resolveCollaborationDeliveryRoute,
   scheduleAgentWorkDrain, dispatchSessionChannelDelivery, sendUnifiedSessionMessage,
   syncSessionChannelDeliveriesIntoAgentWorkQueue, syncCollaborationDeliveriesIntoAgentWorkQueue,
-  channelMailbox, sessionMailbox, providerDispatchDecision = () => dispatchReady(),
-  isWorkspaceMutationActive = () => false, inspectWorkspaceDispatchBlocker = null
+  channelMailbox, sessionMailbox, providerDispatchDecision = () => dispatchReady()
 }) {
   const draining = new Set(), queuedBySession = new Map(), retries = new Map(), timers = new Map();
   // A claimed operation is no longer queued, but its Session must remain
@@ -53,15 +52,6 @@ export function createRuntimeAgentWorkQueue({
     if (!queuedBySession.get(sessionId)?.has(taskId)) return 0;
     return (await snapshot(sessionId)).queued.findIndex(task => task.taskId === taskId) + 1;
   }
-  async function hostDecision(task, state) {
-    const provider = await providerDispatchDecision(task, state.session);
-    if (!provider.allowed) return provider;
-    const blocker = inspectWorkspaceDispatchBlocker
-      ? await inspectWorkspaceDispatchBlocker(task.sessionId, task)
-      : await isWorkspaceMutationActive(task.sessionId, task) ? { reason: 'WORKTREE_MUTATION_IN_PROGRESS' } : null;
-    return blocker ? { ...dispatchBlocked(blocker.reason, 'waiting', blocker.message), supportsNoTools: provider.supportsNoTools }
-      : provider;
-  }
   async function block(task, decision) {
     const current = await store.recordRuntimeQueueBlock(task, decision);
     if (current && current.status !== 'queued' && current.status !== 'running') forgetRuntimeQueuedWork(task.sessionId, task.taskId);
@@ -69,8 +59,8 @@ export function createRuntimeAgentWorkQueue({
   }
   async function wait(state, reason) {
     for (const task of state.queued) {
-      const host = await hostDecision(task, state);
-      const checked = host.allowed ? await store.decideRuntimeQueueOperation(task, host.supportsNoTools === true) : { task, decision: host };
+      const host = await providerDispatchDecision(task, state.session);
+      const checked = host.allowed ? await store.decideRuntimeQueueOperation(task) : { task, decision: host };
       if (checked.task) await block(checked.task, checked.decision.allowed ? reason : checked.decision);
     }
   }
@@ -133,8 +123,8 @@ export function createRuntimeAgentWorkQueue({
     if (!state.boundAgent) { await wait(state, dispatchBlocked('SESSION_ROLE_UNBOUND', 'blocked')); return; }
     let next = null, host;
     for (const candidate of state.queued) {
-      host = await hostDecision(candidate, state);
-      const checked = host.allowed ? await store.decideRuntimeQueueOperation(candidate, host.supportsNoTools === true) : { task: candidate, decision: host };
+      host = await providerDispatchDecision(candidate, state.session);
+      const checked = host.allowed ? await store.decideRuntimeQueueOperation(candidate) : { task: candidate, decision: host };
       if (!checked.task) continue;
       if (checked.decision.allowed) { next = checked.task; break; }
       await block(checked.task, checked.decision);
@@ -161,9 +151,9 @@ export function createRuntimeAgentWorkQueue({
     }
     const timer = timers.get(sessionId);
     if (timer) { clearTimeout(timer); timers.delete(sessionId); }
-    host = await hostDecision(next, state);
+    host = await providerDispatchDecision(next, state.session);
     if (!host.allowed) { await block(next, host); return; }
-    let claimed = await store.claimRuntimeQueueOperation(next, host.supportsNoTools === true);
+    let claimed = await store.claimRuntimeQueueOperation(next);
     if (!claimed) return;
     watchedSessions.add(sessionId);
     // Recheck after the asynchronous claim. The final command compares the
@@ -174,9 +164,9 @@ export function createRuntimeAgentWorkQueue({
       try { idle = ['idle', 'stopped'].includes(await inspect(sessionId, state)); }
       catch { /* The acknowledged claim is released below without dispatch. */ }
     }
-    host = await hostDecision(claimed, state);
+    host = await providerDispatchDecision(claimed, state.session);
     const prepared = await store.prepareRuntimeQueueDispatch(claimed, { observedRun: state.runIdentity,
-      reconciledIdle: idle, hostDecision: host, supportsNoTools: host.supportsNoTools === true });
+      reconciledIdle: idle, hostDecision: host });
     if (!prepared?.prepared) {
       if (prepared?.task?.status === 'queued') registerRuntimeQueuedWork(sessionId, prepared.task.taskId);
       return;

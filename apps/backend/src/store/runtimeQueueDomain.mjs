@@ -1,6 +1,6 @@
 import { isMainThread } from 'node:worker_threads';
 import { randomUUID } from 'node:crypto';
-import { conversationWorktreeBlocker } from '../application/workChatReadOnlyTurnService.mjs';
+import { taskLifecycleDispatchBlocker } from '../application/taskLifecycleDispatchBlocker.mjs';
 import { sessionHasActiveRun } from '../utils/sessionPresentation.mjs';
 import { dispatchBlocked, dispatchReady } from '../utils/dispatchDecision.mjs';
 import { redactInlineSecrets } from '../utils/providerRawMetadata.mjs';
@@ -54,7 +54,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
     notify(task);
     return task;
   }
-  function policy(task, supportsNoTools = false) {
+  function policy(task) {
     if (uncertain(task) || task.status === 'queued' && attempted(task)) return dispatchBlocked('DISPATCH_OUTCOME_UNKNOWN', 'blocked');
     const session = store.getSession(task.sessionId), logical = store.getLogicalSessionByLegacySessionId(task.sessionId);
     if (!session || session.archived || session.deletedAt || session.status === 'deleted') return dispatchBlocked('RECIPIENT_SESSION_NOT_FOUND', 'blocked');
@@ -63,10 +63,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
     const bound = core.getAgentForSession(task.sessionId);
     if (!bound) return dispatchBlocked('SESSION_ROLE_UNBOUND', 'blocked');
     if (bound.agentId !== task.agentId) return dispatchBlocked('AGENT_WORK_BINDING_CHANGED', 'rejected');
-    const registry = { supports: () => supportsNoTools,
-      get: () => ({ descriptor: { metadata: { backgroundExecutionPolicies: supportsNoTools ? ['no-tools'] : [] } } }) };
-    const blocker = conversationWorktreeBlocker(store, registry, { sessionId: task.sessionId,
-      providerId: logical?.activeBinding?.providerId }, task);
+    const blocker = taskLifecycleDispatchBlocker(store, { sessionId: task.sessionId, logicalSession: logical }, task);
     if (blocker) return dispatchBlocked(blocker.reason, 'waiting', blocker.message);
     return mailbox?.dispatchDecision(task) ?? dispatchReady();
   }
@@ -96,9 +93,9 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
         queued: rows.map(row => store.getAgentTask(row.task_id)),
         runIdentity: runtimeQueueRunIdentity(session, logical) };
     },
-    decideRuntimeQueueOperation(expected, supportsNoTools = false) {
+    decideRuntimeQueueOperation(expected) {
       const task = match(expected);
-      return task ? { task, decision: policy(task, supportsNoTools) } : { task: null, decision: dispatchBlocked('OPERATION_CHANGED') };
+      return task ? { task, decision: policy(task) } : { task: null, decision: dispatchBlocked('OPERATION_CHANGED') };
     },
     recordRuntimeQueueBlock(expected, reason) { return block(match(expected), reason); },
     rerouteRuntimeQueueOperation(expected, target) {
@@ -126,19 +123,19 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
         lastError: 'Provider stopped before dispatch; work was requeued.' });
       emit('AgentWorkQueued', task, { queuePosition: null }); noteContinuation('recordWorkspaceContinuationRequeued', task); return task;
     },
-    claimRuntimeQueueOperation(expected, supportsNoTools = false) {
+    claimRuntimeQueueOperation(expected) {
       const task = match(expected);
       if (!task || task.status !== 'queued') return null;
-      const decision = policy(task, supportsNoTools);
+      const decision = policy(task);
       if (!decision.allowed) { block(store.getAgentTask(task.taskId), decision); return null; }
       // Mailbox policy may retarget or settle an operation while reconciling it.
       if (!match(expected)) return null;
       return store.claimAgentTask(task.taskId);
     },
-    prepareRuntimeQueueDispatch(expected, { observedRun, reconciledIdle = false, hostDecision = null, supportsNoTools = false } = {}) {
+    prepareRuntimeQueueDispatch(expected, { observedRun, reconciledIdle = false, hostDecision = null } = {}) {
       let task = match(expected);
       if (!task || task.status !== 'running' || attempted(task)) return null;
-      const decision = policy(task, supportsNoTools), session = store.getSession(task.sessionId), logical = store.getLogicalSessionByLegacySessionId(task.sessionId);
+      const decision = policy(task), session = store.getSession(task.sessionId), logical = store.getLogicalSessionByLegacySessionId(task.sessionId);
       const changed = runtimeQueueRunIdentity(session, logical) !== observedRun;
       if (changed || !decision.allowed || hostDecision?.allowed === false || (sessionHasActiveRun(session) && !reconciledIdle)) {
         // No external intent was issued: this specific claim can safely wait.

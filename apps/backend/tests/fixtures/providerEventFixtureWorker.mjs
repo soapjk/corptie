@@ -53,6 +53,8 @@ try {
     store.upsertSessionTurn({ sessionId: "session:one", bindingId: "binding:one", routingVersion: 1,
       turnId: "turn:queue", executionStatus: "completed", startedAt: new Date().toISOString(), endedAt: new Date().toISOString() });
     store.updateAgentTask("message:queue", { status: "completed", targetTurnId: "turn:queue" });
+  } else if (workerData.action === "startMerge") {
+    store.updateWorktreeIntegrationJob("merge:chat",{status:"running",phase:"merging"});
   } else if (workerData.action === "queueAutonomous") {
     const task = store.getAgentTask("message:queue");
     value = store.updateAgentTask(task.taskId, { source: { ...task.source, type: "scheduled_session_task" } });

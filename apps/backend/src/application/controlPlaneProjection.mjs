@@ -1,7 +1,7 @@
 // All durable projection facts and their revision are read in one transaction
 // in the central Worker. Only transient Provider observations stay on the host.
 export function createControlPlaneProjection({ store, environmentName, decorateSessionForClient }) {
-  const input = () => ({ environment: environmentName ?? null, providers: decorateSessionForClient.providerPolicies?.() ?? [] });
+  const input = () => ({ environment: environmentName ?? null });
   async function stable(read, decorate) {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       await decorateSessionForClient.waitForProjection?.();

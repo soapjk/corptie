@@ -6,7 +6,6 @@ import { sessionResponsibilityInstructions } from "./sessionResponsibilityInstru
 import { conversationMessageText, normalizeConversationMessage } from "./conversationMessage.mjs";
 import { skillMcpTurnContext } from "./skillMcpTurnContext.mjs";
 import { desiredToolDomainIds, appliedToolDomainIds } from "./sessionToolBindingProjection.mjs";
-import { supportsReadOnlyDiscussion } from "./workChatReadOnlyTurnService.mjs";
 import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
 
 // Product policy wired into the common Session service. Later-created services
@@ -50,7 +49,7 @@ export function createSessionApplicationComposition({
     assertMessageDispatchAllowed: async (reference, context) => {
       await assertForkDispatchAllowed(reference.sessionId);
       const operation = context?.options?.agentTask ?? { kind: "user", source: context?.source };
-      const blocker = await store.readConversationWorktreeBlocker(referenceIdentity(reference), supportsReadOnlyDiscussion(agentProviderRegistry, reference.providerId),
+      const blocker = await store.readTaskLifecycleDispatchBlocker(referenceIdentity(reference),
         { kind: operation.kind, source: operation.source ?? null });
       if (blocker) throw Object.assign(new Error(blocker.message), { code: "SESSION_BUSY", reason: blocker.reason, statusCode: 409 });
       return assertSessionRecoveryMessageBoundary(reference);

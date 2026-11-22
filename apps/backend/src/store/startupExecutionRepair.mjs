@@ -44,6 +44,22 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
   const retained = new Set(retainedQueuedIds);
   const counts = { tasks: 0, deliveries: 0, collaborationDeliveries: 0, sessionCollaborationDeliveries: 0, turns: 0 };
   runInTransaction(() => {
+    // Older hosts ran these turns entirely in the host process. Only an exact
+    // local claim proves that an interrupted turn has no Provider to resume.
+    const abandoned = selectAll(`SELECT t.session_id, t.binding_id, t.turn_id, r.key
+      FROM session_turns t JOIN runtime_state r ON r.key='workchat-readonly:' || t.binding_id || ':' || t.turn_id
+      WHERE t.execution_status IN ('idle','running','blocked') AND t.turn_id GLOB 'workchat-readonly:*'
+        AND json_extract(r.value_json,'$.phase')='running' AND json_extract(r.value_json,'$.sessionId')=t.session_id`);
+    for (const turn of abandoned) {
+      db.run(`UPDATE session_turns SET execution_status='failed', ended_at=?, updated_at=?, failure_json=?
+        WHERE session_id=? AND binding_id=? AND turn_id=?`, [timestamp,timestamp,
+        JSON.stringify({code:"HOST_RESTARTED",message:RESTART_INTERRUPTION}),turn.session_id,turn.binding_id,turn.turn_id]);
+      db.run(`UPDATE session_items SET status='failed',turn_status='failed',text=?
+        WHERE session_id=? AND binding_id=? AND turn_id=? AND status='running'`,
+        [RESTART_INTERRUPTION,turn.session_id,turn.binding_id,turn.turn_id]);
+      db.run("UPDATE runtime_state SET value_json=json_set(value_json,'$.phase','failed'),updated_at=? WHERE key=?", [timestamp,turn.key]);
+    }
+    counts.turns = abandoned.length;
     let cursor = "";
     for (;;) {
       const page = selectAll(`SELECT * FROM agent_operations WHERE status IN ('queued','running')
@@ -93,6 +109,13 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         if (provenUnsent || operation.status === "queued" && retained.has(operation.task_id) && !externallyAttempted) {
           // Keep the original message and operation identity. A claim which
           // never reached the durable dispatch boundary can be released safely.
+          if (["WORKTREE_CONFLICT_OR_RECOVERY", "WORKTREE_INTEGRATION_IN_PROGRESS", "WORKTREE_MUTATION_IN_PROGRESS",
+            "WORKTREE_AUTO_FOLLOW_IN_PROGRESS", "WORK_CHAT_READ_ONLY_UNSUPPORTED", "COORDINATION_ISOLATION_UNSUPPORTED"].includes(source.dispatchBlock?.code)) {
+            db.run(`UPDATE agent_operations SET source_json=json_remove(source_json,'$.dispatchBlock'),
+              last_error=CASE WHEN last_error=? OR last_error=? THEN NULL ELSE last_error END, updated_at=? WHERE task_id=?`,
+              [source.dispatchBlock.message ?? null, source.dispatchBlock.code, timestamp, operation.task_id]);
+            counts.tasks += db.getRowsModified();
+          }
           if (operation.status !== "queued" || operation.started_at) {
             db.run("UPDATE agent_operations SET status='queued', started_at=NULL, updated_at=? WHERE task_id=?", [timestamp, operation.task_id]);
             counts.tasks += db.getRowsModified();

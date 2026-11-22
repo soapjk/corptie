@@ -30,6 +30,7 @@ test("restart retains the original undelivered chat and never replays cancelled,
     assert.deepEqual(registrations.sort(),["current","mobile"]);
     for (const id of registrations) {
       assert.equal(store.getAgentTask(id).status,"queued");
+      assert.equal(store.getAgentTask(id).source.dispatchBlock,undefined);
       assert.equal(store.getMessageDelivery(`d:${id}`).status,"queued");
       assert.notEqual(store.getSessionItem(sessionId,id).status,"failed");
     }
@@ -113,4 +114,20 @@ test("restart preserves never-attempted queued messages and their dispatch-block
     assert.equal(store.getSessionItem("session:test", "m").status, "queued");
     assert.equal(store.getAgentTask("m").source.dispatchBlock.kind, "waiting");
   } finally { await store.close(); }
+});
+
+test("upgrade settles abandoned host-only turns and leaves active Provider turns alone", async () => {
+  const store = new CorptieStore({dbPath:":memory:",configPath:"/unused-upgrade-config",manageProcessEnvironment:false});
+  try {
+    await store.initialize({resolveDataPath:false});
+    const sessionId="session:upgrade", bindingId="binding:upgrade", turnId="workchat-readonly:previous";
+    store.upsertSession({id:sessionId,title:"Upgrade",provider:"test",status:"running"});
+    for (const id of [turnId,"native:active"]) store.upsertSessionTurn({sessionId,bindingId,turnId:id,
+      routingVersion:1,executionStatus:"running",startedAt:new Date().toISOString()});
+    store.setRuntimeState(`workchat-readonly:${bindingId}:${turnId}`,{claimId:"old",sessionId,phase:"running"});
+    assert.equal(store.reconcileInterruptedSessionExecutionAtStartup().turns,1);
+    assert.equal(store.getSessionTurn(sessionId,bindingId,turnId).execution_status,"failed");
+    assert.equal(store.getSessionTurn(sessionId,bindingId,"native:active").execution_status,"running");
+    assert.equal(store.reconcileInterruptedSessionExecutionAtStartup().turns,0);
+  } finally {await store.close();}
 });

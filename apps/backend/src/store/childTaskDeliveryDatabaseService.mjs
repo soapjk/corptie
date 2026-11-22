@@ -83,7 +83,13 @@ export class ChildTaskDeliveryDatabaseService {
     if(delegation?.kind!=='summary-shadow'||delegation.mainSessionId!==review.main_session_id||delegation.taskId!==task?.parent_task_id)
       throw failure('SHADOW_REVIEW_CHANGED','验收会话的授权或绑定已变化。');
     const existing=this.store.selectOne('SELECT operation_id FROM child_task_delivery_operations WHERE approval_operation_id=?',[`${review.report_id}:${taskId}`]);
-    if(existing){const op=this.repository.getOperation(existing.operation_id);if(op.state==='blocked'&&op.errorCode==='SHADOW_REVIEW_CHANGED'&&this.reviewMatchesLatestDispatch(review))this.retry(op.operationId);else this.wake(op.operationId);return {existing:this.repository.getOperation(op.operationId)};}
+    if(existing){
+      const op=this.repository.getOperation(existing.operation_id);
+      if(op.state==='blocked' && this.reviewMatchesLatestDispatch(review)
+        && (op.errorCode==='SHADOW_REVIEW_CHANGED' || (op.phase==='code' && op.errorCode==='CHILD_DELIVERY_GIT_PAUSED'))) this.retry(op.operationId);
+      else this.wake(op.operationId);
+      return {existing:this.repository.getOperation(op.operationId)};
+    }
     this.assertChildIdle(taskId);return {review};
   }
   commitShadow(taskId,expected,snapshot){
@@ -222,14 +228,14 @@ export class ChildTaskDeliveryDatabaseService {
         ORDER BY operation_id LIMIT 100`,[after]);
       for(const row of rows){
       const blocked = this.repository.getOperation(row.operation_id);
+      if (this.unknownDelivery(blocked.operationId)) continue;
       if (blocked.phase === "code") {
         // Older hosts parked a temporary checkout or commit wait as a terminal failure.
         // Resume only the original delivery and its own recorded job.
         const job = blocked.errorCode === "CHILD_DELIVERY_GIT_PAUSED" && blocked.progress.gitJobId
           ? this.store.getWorktreeIntegrationJob(blocked.progress.gitJobId) : null;
         const linked = job && { ...job, ...job.details };
-        if (blocked.errorCode === "REPOSITORY_BUSY" || waitingForDeliveryResource(linked, blocked.snapshot.git)
-          || (linked?.status === "completed" && matchesDeliveryJob(linked, blocked.snapshot.git))) {
+        if (blocked.errorCode === "REPOSITORY_BUSY" || (["paused","completed"].includes(linked?.status) && matchesDeliveryJob(linked, blocked.snapshot.git))) {
           this.retry(blocked.operationId);
           continue;
         }
@@ -289,12 +295,15 @@ export class ChildTaskDeliveryDatabaseService {
         void this.requestShadowDelivery(row.task_id);
       }
     }
-    if (job?.status === "completed") {
+    const changedTarget = job?.status === "completed" ? job.plan?.targetWorktreeId
+      : type === "GitWorktreeChanged" ? worktreeId : null;
+    if (changedTarget || job?.status === "completed") {
       for (const row of this.store.selectAll(`SELECT operation_id FROM child_task_delivery_operations
         WHERE state='blocked' AND phase='code' AND error_code='CHILD_DELIVERY_GIT_PAUSED'
-          AND json_extract(progress_json,'$.gitJobId')=?`, [job.id])) {
+          AND (json_extract(progress_json,'$.gitJobId')=? OR json_extract(snapshot_json,'$.git.parentWorktreeId')=?)`, [job?.id ?? null,changedTarget ?? null])) {
         const operation = this.repository.getOperation(row.operation_id);
-        if (matchesDeliveryJob(job, operation.snapshot.git)) this.retry(operation.operationId);
+        if ((operation.snapshot.git?.parentWorktreeId === changedTarget || matchesDeliveryJob(job, operation.snapshot.git))
+          && !this.unknownDelivery(operation.operationId)) this.retry(operation.operationId);
       }
     }
     for(const op of this.repository.listRecoverableOperations()) {

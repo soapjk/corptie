@@ -98,8 +98,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
       code: "PROVIDER_CAPABILITY_UNSUPPORTED", dispatchState: "not_sent"
     });
   }
-  const discussion = await sessionApplicationService.requiresWorkspaceDiscussion?.(reference, { source, options });
-  const bindingVerification = hostExecution || discussion ? { ready: true }
+  const bindingVerification = hostExecution ? { ready: true }
     : await sessionBindingReadinessProbe.verify(routedSessionId, { reuseReady: true, triggerDeliveryId: source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null });
   logSessionMessageLatency(latencyTrace, "binding_verification_completed", { durationMs: Date.now() - bindingStartedAt });
   if (bindingVerification.ready !== true) {

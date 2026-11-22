@@ -1,6 +1,5 @@
 import { withResolvedSessionActions } from "../agent-provider/sessionActions.mjs";
 import { withSessionReadiness } from "./sessionReadiness.mjs";
-import { supportsReadOnlyDiscussion } from "./workChatReadOnlyTurnService.mjs";
 
 // Runtime observations remain on the host. Durable facts come from one named
 // Worker snapshot, including mailbox, route, Tool schema and execution barriers.
@@ -31,15 +30,11 @@ export function createSessionReadinessProjection({
     update.catch(() => {});
     return update;
   }
-  const providers = () => agentProviderRegistry.descriptors().map(provider => ({
-    id: provider.id, aliases: provider.aliases ?? [],
-    readOnlyDiscussion: supportsReadOnlyDiscussion(agentProviderRegistry, provider.id)
-  }));
   async function decorateSessionForClient(session, options = {}) {
     if (!session) return session;
     await pendingReadiness;
     const { __clientReadiness, ...plain } = session;
-    const facts = __clientReadiness ?? (await store.readClientReadinessSnapshots([session.id], { providers: providers() }))[0] ?? {};
+    const facts = __clientReadiness ?? (await store.readClientReadinessSnapshots([session.id]))[0] ?? {};
     const decorated = { ...withResolvedSessionActions(plain, agentProviderRegistry) };
     if (facts.mailbox) {
       decorated.mailboxPendingCount = facts.mailbox.pendingCount;
@@ -65,7 +60,6 @@ export function createSessionReadinessProjection({
       toolMaterialization: facts.toolMaterialization, readOnly: options.readOnly === true
     });
   }
-  decorateSessionForClient.providerPolicies = providers;
   decorateSessionForClient.waitForProjection = () => pendingReadiness;
   decorateSessionForClient.projectionGeneration = () => generation;
   return { setProviderRuntimeReadiness, decorateSessionForClient };

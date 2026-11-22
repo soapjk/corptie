@@ -27,7 +27,6 @@ function fixture(overrides = {}) {
   store.readTaskHierarchyDecoration=async()=>({rows:[],parents:[],byTaskId:[],byParentTaskId:[]});
   store.readRecoverableIntegrationStartup=async(...args)=>store.selectOne(...args);
   store.readConflictResolutionAgentContext=async items=>workWorkspaceDataHandlers.readConflictResolutionAgentContext(store,items);
-  store.touchIntegrationSessionDependencies=async()=>({count:0});
   const dependencies = {
     store, settings:()=>store.settings?.()??{},
     projectApplicationService: { requireProject: async () => ({ id: "project", mainPath: "/main" }) },
