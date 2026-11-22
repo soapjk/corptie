@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import CorptieClientCore
+import CorptieClientSecurity
 
 enum PadWorktreeFailure {
     private static let busyTranslations = [
@@ -33,7 +34,8 @@ enum PadWorktreeFailure {
             return "\(stage)：\(reason)\n\(failure.code) · HTTP \(failure.statusCode)\(detail)\(uncertain)"
         }
         let detail: String
-        if error is DecodingError { detail = "服务端响应无法解析（响应格式不匹配）。" }
+        if (error as? CloudRelayTransportError) == .disconnected { detail = "Cloud 中继连接已断开。" }
+        else if error is DecodingError { detail = "服务端响应无法解析（响应格式不匹配）。" }
         else if let url = error as? URLError { detail = "连接异常（URLError \(url.code.rawValue)）。" }
         else if let connection = error as? ClientConnectionError { detail = "连接错误：\(connection)" }
         else { detail = error.localizedDescription }
@@ -99,11 +101,28 @@ final class PadWorktreeStore {
         jobRecoveryKey = recoveryKey
         loading = true
         errorMessage = nil
+        defer { if token == generation { loading = false } }
+        let owner = connection.automationNotificationScope
         do {
-            let api = ClientWorktreeAPI(transport: try await connection.transport())
-            async let loadedDetail = api.repository(repositoryID, forceFresh: force)
+            func readDetail() async throws -> (ClientWorktreeAPI, ClientManagedRepositoryDetail) {
+                let api = ClientWorktreeAPI(transport: try await connection.transport())
+                return (api, try await api.repository(repositoryID, forceFresh: force))
+            }
+            let api: ClientWorktreeAPI
+            let next: ClientManagedRepositoryDetail
+            do {
+                (api, next) = try await readDetail()
+            } catch CloudRelayTransportError.disconnected {
+                // Reacquire the shared transport after the Mac's relay reconnect delay.
+                // Only repeat the repository GET, including when refreshing after a mutation.
+                try await Task.sleep(for: .seconds(1))
+                guard token == generation, connection.connected, connection.networkAvailable,
+                      connection.automationNotificationScope == owner else { return }
+                (api, next) = try await readDetail()
+            }
+            try Task.checkCancellation()
+            guard connection.automationNotificationScope == owner else { return }
             async let loadedService = try? api.developmentService(repositoryID)
-            let next = try await loadedDetail
             guard token == generation, !Task.isCancelled else { return }
             if selectedWorktreeID == nil || !next.project.worktrees.contains(where: { $0.worktreeId == selectedWorktreeID }) {
                 selectedWorktreeID = next.project.worktrees.first(where: \.isMain)?.worktreeId
@@ -146,7 +165,6 @@ final class PadWorktreeStore {
                     + PadWorktreeFailure.describe(error, stage: "读取仓库状态")
             } else { errorMessage = PadWorktreeFailure.describe(error, stage: "读取仓库状态") }
         }
-        if token == generation { loading = false }
     }
 
     func select(_ id: String, connection: PadConnection) async {

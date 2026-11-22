@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CorptieClientCore
+import CorptieClientSecurity
 @testable import CorptieMobileState
 
 @Suite(.serialized) @MainActor
@@ -194,6 +195,30 @@ struct PadWorktreeTests {
         #expect(store.job?.id == "job:test")
         #expect(!store.planning)
         UserDefaults.standard.removeObject(forKey: "corptie.worktree.job:\(connection.serverID):\(connection.address):repo:test")
+    }
+
+    @Test func disconnectedRepositoryReadRecoversWithoutReopening() async throws {
+        actor Attempts {
+            var count = 0
+            func next() -> Int { count += 1; return count }
+        }
+        let attempts = Attempts()
+        let payload = Data(Self.repository.utf8)
+        let transport = BackendTransport(endpoint: try BackendEndpoint(URL(string: "http://127.0.0.1:1")!), data: { request in
+            guard request.httpMethod == "GET", request.url?.lastPathComponent == "repo:test" else {
+                throw URLError(.resourceUnavailable)
+            }
+            if await attempts.next() == 1 { throw CloudRelayTransportError.disconnected }
+            return (payload, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }, bytes: { _ in throw URLError(.unsupportedURL) })
+        let connection = PadConnection(transportOverride: transport)
+        connection.connected = true
+        let store = PadWorktreeStore()
+        await store.load("repo:test", connection: connection)
+        #expect(await attempts.count == 2)
+        #expect(store.detail?.repository.id == "repo:test")
+        #expect(store.errorMessage == nil)
+        #expect(!store.loading)
     }
 
     @MainActor private final class PollProbe { var received = false }
