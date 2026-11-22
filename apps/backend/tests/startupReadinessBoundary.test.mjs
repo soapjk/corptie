@@ -23,7 +23,7 @@ test("Provider initialization and recovery stay outside the backend readiness pa
   const source = await readFile(new URL("../src/server.mjs", import.meta.url), "utf8");
   const startupIndex = source.indexOf("await dataLocation.resolveDataPath()");
   const listenIndex = source.indexOf('server.listen(port, "127.0.0.1"');
-  const readinessPath = source.slice(startupIndex, listenIndex);
+  const readinessPath = source.slice(listenIndex, source.indexOf("function startBackendRuntime()", listenIndex));
   const providerOperations = [
     "await ensureCorptieCodexRuntime",
     "await ensureCorptieClaudeRuntime",
