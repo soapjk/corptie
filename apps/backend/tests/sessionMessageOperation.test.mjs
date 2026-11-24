@@ -484,3 +484,28 @@ test('questions about a merge follow the ordinary Provider readiness and send pa
   await operation.sendUnifiedSessionMessage("session","explain the conflict",{type:"desktop"},{fromAgentWorkQueue:true});
   assert.deepEqual(calls,["verify","send"]);
 });
+
+test("an ambiguous history delivery recovers for a new message and never replays the original", async () => {
+  const ref = { sessionId: "session", logicalSessionId: "logical", bindingId: "binding",
+    providerId: "provider", metadata: { session: {}, providerMetadata: { historyHandoff: { delivery: "prior" } } } };
+  const calls = [];
+  const { operation } = fixture({
+    requireSessionReference: () => ref,
+    store: { getLogicalSession: () => ({}), getMessageDelivery: () => ({ status: "delivery_unknown" }) },
+    sessionApplicationService: {
+      recoverUnavailableSession: input => {
+        calls.push(input);
+        return { reference: { ...ref, bindingId: "replacement", metadata: { session: {} } } };
+      }
+    },
+    sessionBindingReadinessProbe: { verify: () => { throw new Error("reached replacement probe"); } }
+  });
+  const queued = { fromAgentWorkQueue: true };
+  await assert.rejects(operation.sendUnifiedSessionMessage("session", "again", { deliveryId: "prior" }, queued),
+    { code: "DELIVERY_UNKNOWN", dispatchState: "unknown" });
+  assert.equal(calls.length, 0);
+  await assert.rejects(operation.sendUnifiedSessionMessage("session", "next", { deliveryId: "next" }, queued),
+    /reached replacement probe/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].context.idempotencyKey, "next");
+});

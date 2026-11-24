@@ -127,6 +127,7 @@ export function createClaudeAgentSdkProvider(manager, options = {}) {
       }
     } : {}),
     resumeSession: (reference, context = {}) => manager.reconnect(reference.providerSessionId, {
+      ...(context.resumeBindingId ? { storedSession: reference.metadata.session, bindingId: context.resumeBindingId } : {}),
       runtimeOptions: context.toolHost?.providerAttachment
     }),
     readinessEpoch,

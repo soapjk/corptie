@@ -2722,3 +2722,13 @@
 "没有成功证据，不能确认已完成" = "没有成功证据，不能确认已完成";
 "确认失败并放行" = "确认失败并放行";
 "在提交对话框人工核对后确认" = "在提交对话框人工核对后确认";
+
+"Search models" = "搜索模型";
+
+"Use this provider" = "使用此 Provider";
+
+"No matching models" = "没有匹配的模型";
+
+"Provider switch queued. Select the model after this reply." = "已排队切换 Provider。请在本轮回复结束后选择模型。";
+
+"Choose provider and model" = "选择 Provider 和模型";

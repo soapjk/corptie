@@ -62,7 +62,7 @@ public enum ConversationReferenceOperation: String, Identifiable {
         }
     }
     let providerIcon: Image?
-    let configuration: ClientDetailConfiguration
+    let configuration: ClientDetailConfiguration?
     let selectConfiguration: @MainActor (ClientDetailConfiguration.Field, String) async throws -> Void
     let reloadConfiguration: @MainActor () async -> Void
     let readTurnSummary: @MainActor (String) async throws -> ClientTurnSummary
@@ -74,9 +74,9 @@ public enum ConversationReferenceOperation: String, Identifiable {
     let referenceManagement: ConversationReferenceManagement?
     let openArtifact: ((ClientResourceFocus) -> Void)?
     let openSession: ((String) -> Void)?
-    public init(configuration: ClientDetailConfiguration, providerIcon: Image? = nil,
-                selectConfiguration: @escaping @MainActor (ClientDetailConfiguration.Field, String) async throws -> Void,
-                reloadConfiguration: @escaping @MainActor () async -> Void,
+    public init(configuration: ClientDetailConfiguration? = nil, providerIcon: Image? = nil,
+                selectConfiguration: @escaping @MainActor (ClientDetailConfiguration.Field, String) async throws -> Void = { _, _ in throw ClientDetailConfigurationFailure.unavailable },
+                reloadConfiguration: @escaping @MainActor () async -> Void = {},
                 readTurnSummary: @escaping @MainActor (String) async throws -> ClientTurnSummary,
                 readTurnTrace: @escaping @MainActor (String, String?) async throws -> ClientTurnTrace,
                 worktreeAPI: @escaping @MainActor (String?) async throws -> ClientSessionWorktreeAPI,

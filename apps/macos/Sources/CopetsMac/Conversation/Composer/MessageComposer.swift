@@ -344,7 +344,7 @@ struct SessionMessageComposerSurface: View {
                 SessionComposerPermissionControl(session: session, backend: backendClient,
                     enabled: allowsActions && !sendingMessage, compact: toolbarCompact)
             }
-            ComposerActionSurface(showsModel: allowsModelSwitch && canSwitchModel,
+            ComposerActionSurface(showsModel: allowsModelSwitch && (canSwitchModel || session?.canSwitchProviderNow == true || session?.canSwitchReasoningNow == true),
                                   showsStop: showsStopControl) {
                 ComposerModelSelectionSurface(modelCatalog: modelCatalog, backendClient: backendClient,
                     renderInputs: renderInputs, maximumWidth: modelMenuMaxWidth, session: session,

@@ -26,6 +26,7 @@ struct CodexModelMenu: View {
 }
 
 struct SessionModelMenuSurface: View {
+    @State private var showsPicker = false
     @State private var switchingTier = false
     @State private var tierError: String?
     let models: [CodexModel]
@@ -50,88 +51,7 @@ struct SessionModelMenuSurface: View {
 
     var body: some View {
         let _ = SessionSwitchTrace.shared.mark(.modelMenuBody, sessionID: session?.id ?? "")
-        Menu {
-            if loadingModels {
-                Text(L10n("Loading models"))
-            } else if models.isEmpty {
-                Button {
-                    reloadModels()
-                } label: {
-                    Label(L10n("Reload models"), systemImage: "arrow.clockwise")
-                }
-            } else {
-                ForEach(models) { model in
-                    Button {
-                        guard canAct else { return }
-                        backendClient.switchSelectedCodexModel(to: model)
-                    } label: {
-                        HStack {
-                            Text(model.name)
-                            if model.id == currentModelId {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                    .help(model.description ?? model.id)
-                    .disabled(!supportsModelSwitch)
-                }
-
-                Divider()
-
-                if supportsReasoningSwitch {
-                    Divider()
-
-                    Menu {
-                        if currentReasoningLevels.isEmpty {
-                            Text(L10n("No reasoning options"))
-                        } else {
-                            ForEach(currentReasoningLevels, id: \.self) { reasoningLevel in
-                                Button {
-                                    guard canAct else { return }
-                                    backendClient.switchSelectedCodexReasoning(to: reasoningLevel)
-                                } label: {
-                                    HStack {
-                                        Text(reasoningLabel(reasoningLevel))
-                                        if reasoningLevel == currentReasoningLevel {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                                .help(reasoningDescription(reasoningLevel))
-                            }
-                        }
-                    } label: {
-                        Label(L10nFormat("Reasoning: %@", reasoningLabel(currentReasoningLevel)), systemImage: "brain")
-                    }
-                    .disabled(currentReasoningLevels.isEmpty || switchingReasoning)
-                }
-
-                if let fastID = ComposerServiceTier.fastID(models.first { $0.id == currentModelId }?.serviceTiers),
-                   let tierAction = session?.actions?.switchServiceTier, tierAction.reason != "CAPABILITY_UNSUPPORTED" {
-                    Divider()
-                    Toggle("Fast", isOn: Binding(get: {
-                        ComposerServiceTier.isFast(session?.external?.currentServiceTier)
-                    }, set: { enabled in
-                        guard canAct, !switchingTier, let session else { return }
-                        switchingTier = true
-                        Task { @MainActor in
-                            defer { switchingTier = false }
-                            do {
-                                _ = try await backendClient.configureComposer(session: session,
-                                    route: "service-tier", values: ["serviceTier": enabled ? fastID : "default"])
-                            } catch { tierError = error.localizedDescription }
-                        }
-                    }))
-                    .disabled(switchingTier || !tierAction.available)
-                    .help(L10n("Fast mode may use more quota or incur higher charges."))
-                }
-                Button {
-                    reloadModels()
-                } label: {
-                    Label(L10n("Reload models"), systemImage: "arrow.clockwise")
-                }
-            }
-        } label: {
+        Button { showsPicker.toggle() } label: {
             HStack(spacing: 4) {
                 if ComposerServiceTier.isFast(session?.external?.currentServiceTier) {
                     Image(systemName: "bolt.fill").accessibilityLabel("Fast")
@@ -159,8 +79,18 @@ struct SessionModelMenuSurface: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: compact)
         }
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .disabled(!SessionConfigurationMenuAvailability.isEnabled(
+        .popover(isPresented: $showsPicker, arrowEdge: .bottom) {
+            if let session {
+                ComposerProviderModelPicker(session: session, activeModels: models, activeModelID: currentModelId,
+                    catalog: backendClient.modelCatalog, backend: backendClient, canAct: { canAct }) {
+                    activeOptions
+                }
+                .id(session.id)
+            }
+        }
+        .accessibilityLabel(currentModelHelp)
+        .accessibilityIdentifier("composer-provider-model-picker")
+        .disabled(session?.canSwitchProviderNow != true && !SessionConfigurationMenuAvailability.isEnabled(
             canSwitchModel: supportsModelSwitch,
             canSwitchReasoning: supportsReasoningSwitch,
             isSwitchingModel: switchingModel,
@@ -172,12 +102,53 @@ struct SessionModelMenuSurface: View {
         } message: { Text(tierError ?? "") }
     }
 
-    private func reloadModels() {
-        let generation = activity?.generation ?? 0
-        guard canAct else { return }
-        Task {
-            guard activity?.allows(generation: generation) ?? true, canAct else { return }
-            await backendClient.loadModelsForSelectedSession(forceRefresh: true)
+    @ViewBuilder private var activeOptions: some View {
+        if supportsReasoningSwitch {
+            Divider()
+
+            Menu {
+                if currentReasoningLevels.isEmpty {
+                    Text(L10n("No reasoning options"))
+                } else {
+                    ForEach(currentReasoningLevels, id: \.self) { reasoningLevel in
+                        Button {
+                            guard canAct else { return }
+                            backendClient.switchSelectedCodexReasoning(to: reasoningLevel)
+                        } label: {
+                            HStack {
+                                Text(reasoningLabel(reasoningLevel))
+                                if reasoningLevel == currentReasoningLevel {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        .help(reasoningDescription(reasoningLevel))
+                    }
+                }
+            } label: {
+                Label(L10nFormat("Reasoning: %@", reasoningLabel(currentReasoningLevel)), systemImage: "brain")
+            }
+            .disabled(currentReasoningLevels.isEmpty || switchingReasoning)
+        }
+
+        if let fastID = ComposerServiceTier.fastID(models.first { $0.id == currentModelId }?.serviceTiers),
+           let tierAction = session?.actions?.switchServiceTier, tierAction.reason != "CAPABILITY_UNSUPPORTED" {
+            Divider()
+            Toggle("Fast", isOn: Binding(get: {
+                ComposerServiceTier.isFast(session?.external?.currentServiceTier)
+            }, set: { enabled in
+                guard canAct, !switchingTier, let session else { return }
+                switchingTier = true
+                Task { @MainActor in
+                    defer { switchingTier = false }
+                    do {
+                        _ = try await backendClient.configureComposer(session: session,
+                            route: "service-tier", values: ["serviceTier": enabled ? fastID : "default"])
+                    } catch { tierError = error.localizedDescription }
+                }
+            }))
+            .disabled(switchingTier || !tierAction.available)
+            .help(L10n("Fast mode may use more quota or incur higher charges."))
         }
     }
 
@@ -195,6 +166,7 @@ struct SessionModelMenuSurface: View {
     }
 
     private var currentModelHelp: String {
+        if session?.canSwitchProviderNow == true { return L10n("Choose provider and model") }
         let action = supportsReasoningSwitch ? L10n("Switch model or reasoning") : L10n("Switch model")
         guard !currentModelId.isEmpty else {
             return action

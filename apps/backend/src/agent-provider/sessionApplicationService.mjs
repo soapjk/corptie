@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { logSessionMessageLatency } from "../utils/sessionMessageLatency.mjs";
 import { AGENT_PROVIDER_CAPABILITIES, AgentProviderNotFoundError, AgentProviderCapabilityError, providerSupports, validateConversationSendReceipt } from "./contracts.mjs";
 import { measureStartup } from "../utils/startupTiming.mjs";
@@ -19,6 +20,8 @@ export class SessionNotFoundError extends Error {
 export class SessionApplicationService {
   constructor(options = {}) {
     this.registry = options.registry;
+    this.prepareProviderHistory = options.prepareProviderHistory;
+    this.updateHistoryDelivery = options.updateHistoryDelivery;
     this.resolveExecutionPolicy = options.resolveExecutionPolicy ?? (() => null);
     this.coordinationTurns = options.coordinationTurns ?? null;
     this.resolveCreationDefaults = options.resolveCreationDefaults ?? ((providerId, input) => ({ providerId, input }));
@@ -782,6 +785,7 @@ export class SessionApplicationService {
       })}`);
     }
     let result;
+    let historyDelivery = null;
     try {
       // A toggle that raced asynchronous context/tool preparation must not
       // admit one last unrestricted execution.
@@ -790,6 +794,22 @@ export class SessionApplicationService {
         return this.coordinationTurns.send(dispatchReference, message, context);
       }
       context.signal?.throwIfAborted();
+      const range = dispatchReference.metadata?.providerMetadata?.historyHandoff;
+      if (range) {
+        const delivery = context.idempotencyKey ?? randomUUID();
+        let history;
+        let claimed;
+        try {
+          history = await this.prepareProviderHistory(dispatchReference, range);
+          claimed = await this.updateHistoryDelivery(dispatchReference.bindingId, delivery, "claim");
+        } catch (error) {
+          throw withDispatchStateNotSent(error);
+        }
+        if (claimed) {
+          historyDelivery = delivery;
+          if (history) sessionContext = { ...sessionContext, prompt: [sessionContext?.prompt, history].filter(Boolean).join("\n\n") };
+        }
+      }
       result = await this.registry.invoke(
         dispatchReference.providerId,
         AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND,
@@ -798,6 +818,9 @@ export class SessionApplicationService {
         sessionContext ? { ...context, sessionContext } : context
       );
     } catch (error) {
+      if (historyDelivery && error.dispatchState === "not_sent") {
+        await this.updateHistoryDelivery(dispatchReference.bindingId, historyDelivery, "unsent");
+      }
       contextReceipt.reject();
       await this.#recordMemoryDispatch(sessionContext, "provider_rejected");
       throw error;
@@ -807,6 +830,9 @@ export class SessionApplicationService {
     contextReceipt.commit();
     await this.#recordMemoryDispatch(sessionContext, "provider_accepted");
     const receipt = validateConversationSendReceipt(result);
+    if (historyDelivery && receipt.delivery === "accepted") {
+      await this.updateHistoryDelivery(dispatchReference.bindingId, historyDelivery, "accepted");
+    }
     if (receipt.delivery === "accepted") this.#scheduleToolReadinessNotice(dispatchReference, receipt.turnId);
     return { ...receipt,
       sessionId: dispatchReference.sessionId,

@@ -83,12 +83,20 @@ export function createSessionProviderSwitchComposition({
       const sourceSession = await store.getSession(
         input.sourceLogical?.legacySessionId ?? input.context?.toolHostContext?.sessionId
       );
+      const nativeSettings = input.reusedBinding?.providerMetadata?.nativeSettings;
       const targetProjection = {
-        ...(sourceSession ?? {}),
+        ...(nativeSettings ? {
+          id: sourceSession?.id,
+          title: sourceSession?.title,
+          sessionKind: sourceSession?.sessionKind,
+          rawStatus: nativeSettings,
+          command: input.providerId,
+          args: []
+        } : sourceSession),
         status: "complete",
         summary: "Provider Session recovered for route commit.",
         external: {
-          ...(sourceSession?.external ?? {}),
+          ...(nativeSettings ?? sourceSession?.external ?? {}),
           provider: input.providerId,
           threadId: input.providerThreadId,
           sessionId: input.providerSessionId,
@@ -103,6 +111,18 @@ export function createSessionProviderSwitchComposition({
           }
         : preparedToolHost?.providerAttachment;
       if (input.providerId === "codex-app-server") {
+        if (input.reusedBinding) {
+          const previous = await store.getSessionToolCatalogMaterialization(input.logicalSessionId, input.reusedBinding.bindingId);
+          await codexRuntime.ensureThreadResumed(input.providerThreadId, {
+            ...input.reusedBinding.permissionSnapshot,
+            cwd: input.reusedBinding.boundCwd,
+            runtimeWorkspaceRoots: [input.reusedBinding.boundCwd],
+            ...providerAttachment,
+            dynamicToolConfirmation: previous?.providerReceipt ?? input.dynamicToolConfirmation
+          });
+          return { providerThreadId: input.providerThreadId, providerSessionId: input.providerSessionId,
+            sessionProjection: targetProjection };
+        }
         try {
           await codexRuntime.inspectEmptyThreadForRouteCommit(input.providerThreadId, {
             cwd: input.sourceLogical?.activeBinding?.boundCwd ?? sourceSession?.external?.cwd ?? undefined,
@@ -164,6 +184,7 @@ export function createSessionProviderSwitchComposition({
         {
           ...(input.context?.toolHostContext ?? {}),
           purpose: "provider-switch-recovery",
+          ...(input.reusedBinding ? { resumeBindingId: input.reusedBinding.bindingId } : {}),
           toolHost: preparedToolHost
             ? { ...preparedToolHost, providerAttachment }
             : null

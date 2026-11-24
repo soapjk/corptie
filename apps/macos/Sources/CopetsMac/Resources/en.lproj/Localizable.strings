@@ -2367,3 +2367,13 @@
 "没有成功证据，不能确认已完成" = "No evidence of success; cannot confirm as completed";
 "确认失败并放行" = "Confirm failed & unblock";
 "在提交对话框人工核对后确认" = "Confirmed manually in the commit dialog";
+
+"Search models" = "Search models";
+
+"Use this provider" = "Use this provider";
+
+"No matching models" = "No matching models";
+
+"Provider switch queued. Select the model after this reply." = "Provider switch queued. Select the model after this reply.";
+
+"Choose provider and model" = "Choose provider and model";
