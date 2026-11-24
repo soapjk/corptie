@@ -127,7 +127,10 @@ export function createMemoryDomain(store) {
   for (const [name, kind] of Object.entries(memorySchedulerMethods)) {
     const method = `memoryScheduler${name[0].toUpperCase()}${name.slice(1)}`;
     const execute = (...args) => {
-      if (["enqueueMemoryExtraction", "finishMemoryExtractionJob", "getMemoryExtractionProgress"].includes(name)) requireSession(store, args[0]);
+      // `finishMemoryExtractionJob` must settle jobs whose Session was deleted
+      // after the job was selected; requiring a live Session there turns the
+      // terminal-state write into a SESSION_NOT_FOUND and loops forever.
+      if (["enqueueMemoryExtraction", "getMemoryExtractionProgress"].includes(name)) requireSession(store, args[0]);
       return store[name](...args);
     };
     handlers[method] = kind === "read" ? execute : request => runKnowledgeCommand(store, method, request, execute);

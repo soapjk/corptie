@@ -1,9 +1,9 @@
 // One durable, coalescing queue for extraction across all Tasks and Sessions.
 export class MemoryExtractionScheduler {
   constructor({ store, extractor, clock = () => Date.now(),
-    retryBaseMs = 60_000 } = {}) {
+    retryBaseMs = 60_000, minimumWakeDelayMs = 25 } = {}) {
     if (!store || !extractor) throw new TypeError("MemoryExtractionScheduler requires store and extractor.");
-    Object.assign(this, { store, extractor, clock, retryBaseMs });
+    Object.assign(this, { store, extractor, clock, retryBaseMs, minimumWakeDelayMs });
     this.running = false;
     this.closed = false;
     this.paused=false;this.pauseFlight=null;this.admissionFlights=new Set();
@@ -34,6 +34,9 @@ export class MemoryExtractionScheduler {
 
   async start() {
     await this.store.resumeBlockedMemoryExtractionJobs();
+    // A soft-deleted Session can leave a queued job behind. Settle those rows
+    // once on startup instead of re-selecting an unrecoverable job forever.
+    await this.store.skipDeletedSessionExtractionJobs?.();
     this.#wake();
   }
 
@@ -58,7 +61,12 @@ export class MemoryExtractionScheduler {
 
   #wake(delay = 0) {
     if (this.closed || this.paused || this.running) return;
-    const nextWakeAt = this.clock() + delay;
+    // `nextMemoryExtractionWakeAt` uses 1970-01-01 for a job with no retry_at,
+    // which used to produce setTimeout(0) and spin the event loop. A minimum
+    // interval keeps a ready job prompt without turning a stuck job into a
+    // zero-delay loop that floods logs and starves request handling.
+    const wait = Math.max(this.minimumWakeDelayMs, Number.isFinite(delay) ? delay : 0);
+    const nextWakeAt = this.clock() + wait;
     if (this.timer && this.wakeAt <= nextWakeAt) return;
     if (this.timer) clearTimeout(this.timer);
     this.wakeAt = nextWakeAt;
@@ -72,7 +80,7 @@ export class MemoryExtractionScheduler {
       }).finally(() => {
         if (this.activeDrain === operation) this.activeDrain = null;
       });
-    }, delay);
+    }, wait);
     this.timer.unref?.();
   }
 

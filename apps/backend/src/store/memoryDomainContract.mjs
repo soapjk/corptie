@@ -2,6 +2,7 @@ export const memorySchedulerMethods = Object.freeze({
   getSession: "read", nextMemoryExtractionJob: "read", nextMemoryExtractionWakeAt: "read",
   countPendingMemoryExtractionJobs: "read", getMemoryExtractionProgress: "read",
   enqueueMemoryExtraction: "write", resumeBlockedMemoryExtractionJobs: "write",
+  skipDeletedSessionExtractionJobs: "write",
   finishMemoryExtractionJob: "write", backfillMemorySourcePage: "write"
 });
 const reads = ["readMemoryRecallAuditPage", "readSessionMemoryHitSnapshot", "readSessionMemoryHitPage", "readMemoryExecutionScope", "readMemoryExtractionWindow", "readMemoryExtractionCandidates",

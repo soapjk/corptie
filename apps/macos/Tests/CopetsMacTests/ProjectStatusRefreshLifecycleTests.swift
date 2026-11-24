@@ -19,6 +19,22 @@ struct ProjectStatusRefreshLifecycleTests {
     }
 
     @Test
+    func eventRefreshCoalescesBurstsWithoutTouchingFallbackOrSelection() throws {
+        let controller = try workspaceStatusSource()
+        #expect(controller.contains("eventRefreshMinimumInterval"))
+        #expect(controller.contains("lastEventRefreshAt"))
+        let eventRefresh = functionBody(named: "func scheduleSelectedProjectStatusEventRefresh(", in: controller)
+        #expect(eventRefresh.contains("timeIntervalSince(last) < Self.eventRefreshMinimumInterval"))
+        #expect(eventRefresh.contains("performEventRefresh(for: session)"))
+        // The 60s fallback is untouched and only the event path is throttled.
+        let fallback = functionBody(named: "func startProjectStatusFallbackRefresh(", in: controller)
+        #expect(fallback.contains("Task.sleep(for: .seconds(60))"))
+        #expect(!fallback.contains("eventRefreshMinimumInterval"))
+        let stop = functionBody(named: "func stopRefreshing()", in: controller)
+        #expect(stop.contains("lastEventRefreshAt = nil"))
+    }
+
+    @Test
     func pageAndApplicationLifecycleCancelProjectStatusTasks() throws {
         let source = try backendClientSource()
         let close = functionBody(named: "func closeDetail()", in: source)

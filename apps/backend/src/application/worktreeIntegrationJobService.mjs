@@ -3900,6 +3900,9 @@ function integrationJobAvailableActions(job) {
     return ["cancel"];
   }
   if (job.status !== "paused") return [];
+  // An unresolved external effect may not be replayed; the only meaningful
+  // explicit action is to stop the Job, which never touches Git.
+  if ((job.details ?? job).operationOutcome === "unknown") return ["cancel"];
   if (job.phase === "rollback_review") return ["rollback", "resume", "cancel"];
   if (job.phase === "cancellation_cleanup_failed") return ["rollback", "cancel"];
   const latestCode = [...(job.audit ?? [])].reverse().find(event => event.code)?.code;

@@ -212,6 +212,7 @@ const domainDelegates = Object.freeze({
     "getMemoryBackfillProgress", "setMemoryBackfillProgress",
     "enqueueCommittedMemoryMessage", "enqueueMemoryExtraction", "nextMemoryExtractionJob", "nextMemoryExtractionWakeAt",
     "countPendingMemoryExtractionJobs", "resumeBlockedMemoryExtractionJobs",
+    "skipDeletedSessionExtractionJobs",
     "finishMemoryExtractionJob", "listMemoryExtractionJobs",
     "getMemoryRememberOperation", "createMemoryRememberOperation",
     "validateMemoryAssociation", "listMemoriesByKind", "listAllMemories", "listUnclassifiedMemories",

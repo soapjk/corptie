@@ -563,6 +563,39 @@ test("inspection TTL expiry and precise Git-write invalidation force a new scan"
   }
 });
 
+test("session-detail inspection survives the client's 60s poll interval without rescanning", async () => {
+  const fixture = await createFixture("session-detail-poll-cache", { activeFeatureWorktree: true });
+  let now = 1_000;
+  const manager = new GitWorkspaceManager({
+    store: workWorkspaceTestStore(fixture.store),
+    transitions: { switchWorkspace: async () => assert.fail("must not switch") },
+    sessionInspectionCacheTtlMs: 90_000,
+    now: () => now
+  });
+  const scans = () => manager.inspectionPerformanceSnapshot().scans;
+  const inspect = () => manager.projectStatus("logical:one");
+  try {
+    await inspect();
+    // The client polls every 60s; the old 5s TTL made each poll rescan.
+    now += 60_000;
+    await inspect();
+    assert.equal(scans(), 1, "the next poll must reuse the session snapshot");
+    const metrics = manager.inspectionPerformanceSnapshot();
+    assert.equal(metrics.cacheHits, 1);
+    // A git write still invalidates immediately regardless of the long TTL.
+    manager.invalidateInspectionCache(fixture.repositoryId, "test_git_write");
+    await inspect();
+    assert.equal(scans(), 2, "a git write must force a fresh scan");
+    // An explicit cacheTtlMs overrides the session policy (management path).
+    await manager.projectStatusForPath(fixture.repository, fixture.repositoryId, {
+      inspectionLevel: "session", reason: "explicit_ttl", cacheTtlMs: 0
+    });
+    assert.equal(scans(), 3);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("management inspection keeps a longer snapshot cache and supports an explicit fresh scan", async () => {
   const fixture = await createFixture("management-cache-policy", { activeFeatureWorktree: true });
   let now = 1_000;

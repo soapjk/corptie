@@ -39,7 +39,7 @@ struct DetailCardReorderDraft: Equatable {
 /// Cursor movement publishes only to Preview. Card content is invalidated only
 /// when the insertion slot changes. Native probes and timers are drag-scoped.
 @MainActor @Observable final class DetailCardReorderController {
-    struct Item: Equatable { let id: String; let size: DetailWidgetSize; var naturalHeight: Bool = false }
+    struct Item: Equatable { let id: String; let size: DetailWidgetSize }
     struct Input: Equatable { let scope: [String]; let enabled: Bool; let items: [Item] }
     private(set) var draft: DetailCardReorderDraft?
     let preview = DetailCardReorderPreview()
@@ -94,15 +94,9 @@ struct DetailCardReorderDraft: Equatable {
         #endif
         let ids = displayOrder(input.items.map(\.id))
         let sizes = ids.compactMap { id in input.items.first { $0.id == id }?.size }
-        // Existing native card probes already own these frames. Read only the
-        // opted-in natural height during a drag; never measure or publish geometry.
-        var naturalHeights: [Int: CGFloat] = [:]
-        for (index, id) in ids.enumerated() where input.items.first(where: { $0.id == id })?.naturalHeight == true {
-            if let card = cards.object(forKey: id as NSString), card.bounds.height > 0 {
-                naturalHeights[index] = card.bounds.height
-            }
-        }
-        let placement = DetailWidgetPlacement.make(width: container.bounds.width, widgets: sizes, naturalHeights: naturalHeights)
+        // Drag frames use the same published size directory as the grid.
+        // Native card bounds are never read back into layout.
+        let placement = DetailWidgetPlacement.make(width: container.bounds.width, widgets: sizes)
         frames = Dictionary(uniqueKeysWithValues: zip(ids, placement.frames))
     }
 

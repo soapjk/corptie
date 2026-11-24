@@ -101,6 +101,15 @@ export class GitWorkspaceManager {
     this.inspectionConcurrency = options.inspectionConcurrency ?? 8;
     this.observePerformance = options.observePerformance ?? (() => {});
     this.inspectionCacheTtlMs = options.inspectionCacheTtlMs ?? 5_000;
+    // Session-detail inspection is polled by the client every 60s. A 5s cache
+    // expired before the next poll, so every poll paid for a full git scan.
+    // Keep session-level snapshots comfortably past one poll interval (60s TTL
+    // would expire exactly at the boundary); git writes still invalidate them
+    // through invalidateInspectionCache(), so a longer TTL does not make the UI
+    // stale after our own commits. An explicitly configured inspectionCacheTtlMs
+    // wins so tests and callers can still force short/no caching.
+    this.sessionInspectionCacheTtlMs = options.sessionInspectionCacheTtlMs
+      ?? (options.inspectionCacheTtlMs == null ? 90_000 : options.inspectionCacheTtlMs);
     this.now = options.now ?? (() => Date.now());
     this.createSnapshot = options.createSnapshot ?? createGitWorkspaceSnapshot;
     this.ensureCommitGate = options.ensureCommitGate ?? null;
@@ -344,10 +353,11 @@ export class GitWorkspaceManager {
     try {
       const value = await scan;
       if (this.inspectionsInFlight.get(cacheKey) === scan) {
-        this.inspectionCache.set(cacheKey, {
-          value,
-          expiresAt: this.now() + (options.cacheTtlMs ?? this.inspectionCacheTtlMs)
-        });
+        // Session-level snapshots back the 60s client poll; other levels keep
+        // the short TTL. An explicit cacheTtlMs always wins (tests, callers).
+        const ttlMs = options.cacheTtlMs ?? (String(inspectionLevel).startsWith("session:")
+          ? this.sessionInspectionCacheTtlMs : this.inspectionCacheTtlMs);
+        this.inspectionCache.set(cacheKey, { value, expiresAt: this.now() + ttlMs });
       }
       return value;
     } finally {

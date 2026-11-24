@@ -19,7 +19,7 @@ public struct ConversationDetailProviderCard: View {
         self.select = select; self.reload = reload
     }
     public var body: some View {
-        ConversationDetailModuleCard(title: "Provider", systemImage: "cpu", naturalHeight: true, headerActions: {
+        ConversationDetailModuleCard(title: "Provider", systemImage: "cpu", headerActions: {
             Button { Task { await reload() } } label: { ConversationDetailHeaderIcon(systemName: "arrow.clockwise") }
                 .buttonStyle(.plain).disabled(submitting || configuration.busy).help("刷新配置").accessibilityLabel("刷新配置")
         }) {

@@ -54,9 +54,9 @@ import AppKit
         }
     }
 
-    @Test func naturalProviderDoesNotProbeOtherCardsScrollingContent() {
+    @Test func fixedGridNeverProbesScrollingContent() {
         let counts = MeasureCounts()
-        let host = NSHostingView(rootView: DetailWidgetLayout(sizes: [.medium, .small], naturalHeightIndices: [0]) {
+        let host = NSHostingView(rootView: DetailWidgetLayout(sizes: [.medium, .small]) {
             Color.clear.frame(height: 189)
             DetailWidgetViewport(size: .small) { ExpensiveContent(counts: counts) { Color.clear } }
         })
@@ -120,24 +120,18 @@ import AppKit
         }
     }
 
-    @Test func naturalProviderReservesContentHeightWithoutChangingOtherCells() {
+    @Test func mediumCardReservesItsPublishedRowWithoutMeasuredHeights() {
         for width: CGFloat in [220, 300, 390] {
-            for height: CGFloat in [189, 251.5, 430] {
-                let plan = DetailWidgetPlacement.make(width: width, widgets: [.strip, .medium, .small, .small], naturalHeights: [1: height])
-                #expect(plan.frames[0].height == DetailWidgetSize.strip.height)
-                #expect(plan.frames[1].height == height)
-                #expect(plan.frames[1].width == width)
-                #expect(plan.frames[2].height == DetailWidgetSize.small.height)
-                let gap = plan.frames[2].minY - plan.frames[1].maxY
-                #expect(gap >= 12 && gap < 24)
-                for (index, frame) in plan.frames.enumerated() {
-                    for other in plan.frames.dropFirst(index + 1) { #expect(!frame.intersects(other)) }
-                }
+            let plan = DetailWidgetPlacement.make(width: width, widgets: [.strip, .medium, .small, .small])
+            #expect(plan.frames[0].height == DetailWidgetSize.strip.height)
+            #expect(plan.frames[1].height == DetailWidgetSize.medium.height)
+            #expect(plan.frames[1].width == width)
+            #expect(plan.frames[2].height == DetailWidgetSize.small.height)
+            let gap = plan.frames[2].minY - plan.frames[1].maxY
+            #expect(gap >= 12 && gap < 24)
+            for (index, frame) in plan.frames.enumerated() {
+                for other in plan.frames.dropFirst(index + 1) { #expect(!frame.intersects(other)) }
             }
-        }
-        let defaults = DetailWidgetPlacement.make(width: 300, widgets: [.medium, .small])
-        for invalid: CGFloat in [0, -1, .infinity, .nan] {
-            #expect(DetailWidgetPlacement.make(width: 300, widgets: [.medium, .small], naturalHeights: [0: invalid]) == defaults)
         }
     }
 
@@ -216,10 +210,10 @@ import AppKit
         #expect(DetailWidgetSizing.preferredSize(for: try decode(kind: "taskInfo", data: task)) == .fitted(height: 116))
     }
 
-    @Test func narrowProviderUsesNaturalHeightAndOnlyTheRailScrollOwner() async throws {
-        let selection = ClientDetailConfiguration.Selection(id: "test", title: "Example Model With A Long Fully Visible Name", choices: [], canSelect: false)
+    @Test func narrowProviderUsesItsFixedCellAndOnlyTheRailScrollOwner() async throws {
+        let selection = ClientDetailConfiguration.Selection(id: "test", title: "Model", choices: [], canSelect: false)
         let host = NSHostingView(rootView: ConversationDetailDashboard {
-            DetailWidgetLayout(sizes: [.medium], naturalHeightIndices: [0]) {
+            DetailWidgetLayout(sizes: [.medium]) {
                 ConversationDetailProviderCard(configuration: .init(provider: selection, model: selection, reasoning: selection),
                     scope: "test", select: { _, _ in }, reload: {}).detailWidget(.medium)
             }
@@ -240,7 +234,7 @@ import AppKit
         let card = try #require(probes(host).first)
         print("PROVIDER_NARROW frame=\(card.bounds)")
         #expect(card.bounds.width == 220)
-        #expect(card.bounds.height > DetailWidgetSize.medium.height)
+        #expect(abs(card.bounds.height - DetailWidgetSize.medium.height) <= 1)
     }
 
     @Test func nativeBusinessGridSettlesWhileReorderingResizingAndUpdatingContent() async throws {

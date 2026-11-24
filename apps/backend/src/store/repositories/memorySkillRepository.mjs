@@ -209,20 +209,45 @@ export class MemorySkillRepository {
     this.scheduleSave();
   }
 
+  // A job can outlive its Session: Sessions are soft-deleted while their
+  // extraction jobs stay queued. Those rows can never complete — extraction
+  // requires a live Session — so selecting them produced a zero-delay retry
+  // loop that pegged the backend. Filter them at the source. The job row is
+  // retained as a durable record; the scheduler settles it to `skipped`.
   nextMemoryExtractionJob(now = createdAtFromOrNow()) {
     return this.selectOne(`SELECT * FROM memory_extraction_jobs
       WHERE state IN ('queued', 'running') AND (retry_at IS NULL OR retry_at <= ?)
+        AND EXISTS (SELECT 1 FROM sessions s
+          WHERE s.id = memory_extraction_jobs.session_id AND s.deleted_at IS NULL)
       ORDER BY CASE WHEN reason = 'message_committed' THEN 0 ELSE 1 END, created_at, session_id LIMIT 1`, [now]);
   }
 
   nextMemoryExtractionWakeAt() {
     return this.selectOne(`SELECT MIN(COALESCE(retry_at, '1970-01-01T00:00:00.000Z')) AS retry_at
-      FROM memory_extraction_jobs WHERE state IN ('queued', 'running')`)?.retry_at ?? null;
+      FROM memory_extraction_jobs
+      WHERE state IN ('queued', 'running')
+        AND EXISTS (SELECT 1 FROM sessions s
+          WHERE s.id = memory_extraction_jobs.session_id AND s.deleted_at IS NULL)`)?.retry_at ?? null;
   }
 
   countPendingMemoryExtractionJobs() {
     return Number(this.selectOne(`SELECT COUNT(*) AS count FROM memory_extraction_jobs
-      WHERE state IN ('queued', 'running')`)?.count ?? 0);
+      WHERE state IN ('queued', 'running')
+        AND EXISTS (SELECT 1 FROM sessions s
+          WHERE s.id = memory_extraction_jobs.session_id AND s.deleted_at IS NULL)`)?.count ?? 0);
+  }
+
+  // Settle jobs whose Session went away while they were queued. Called on
+  // scheduler start so an orphan cannot keep a future wake alive forever.
+  skipDeletedSessionExtractionJobs() {
+    const now = createdAtFromOrNow();
+    const result = this.db.run(`UPDATE memory_extraction_jobs SET
+      state = 'skipped', retry_at = NULL, last_error = 'SESSION_NOT_FOUND', updated_at = ?
+      WHERE state IN ('queued', 'running')
+        AND NOT EXISTS (SELECT 1 FROM sessions s
+          WHERE s.id = memory_extraction_jobs.session_id AND s.deleted_at IS NULL)`, [now]);
+    if (Number(result?.changes ?? 0) > 0) this.scheduleSave();
+    return Number(result?.changes ?? 0);
   }
 
   resumeBlockedMemoryExtractionJobs() {

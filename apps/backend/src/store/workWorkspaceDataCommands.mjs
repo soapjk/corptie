@@ -286,7 +286,19 @@ export const workWorkspaceDataHandlers={
       || current.details.dispatchRevision !== expected.details.dispatchRevision)))
     fail('INTEGRATION_JOB_STATE_CHANGED','The integration step is no longer current.');
   if (patch.details) patch = { ...patch, details: mergeJobDetails(expected.details, patch.details, current.details) };
-  if(current.details?.operationOutcome==='unknown')throw Object.assign(new Error('Integration outcome is unknown; automatic state transitions are held.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
+  // Explicit cancellation is a terminal bookkeeping write: it stops the Job and
+  // leaves every completed Worktree as-is. It never replays a Git/Provider write,
+  // so an unresolved operation outcome must not fence it. Automatic advancement,
+  // retry and Git-touching cleanup remain fenced.
+  const explicitCancel = patch.auditEvent === 'cancellation_requested'
+    || (patch.auditEvent === 'execution_canceled' && patch.status === 'canceled');
+  if(current.details?.operationOutcome==='unknown' && !explicitCancel)throw Object.assign(new Error('Integration outcome is unknown; automatic state transitions are held.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
+  // A user-directed stop settles the unknown: cancel is final, so keeping the
+  // marker would strand the Job in a state where nothing may ever advance.
+  if (explicitCancel && patch.details?.operationOutcome === 'unknown') {
+    const { operationOutcome: _settled, ...details } = patch.details;
+    patch = { ...patch, details };
+  }
   const transitions={awaiting_confirmation:['queued','completed','canceled'],queued:['running','paused','cancellation_requested','canceled','replanning','completed'],running:['queued','paused','cancellation_requested','completed','failed','canceled','replanning'],paused:['queued','running','cancellation_requested','canceled','replanning','completed'],cancellation_requested:['paused','canceled','completed'],replanning:['queued','paused','canceled','completed'],failed:['queued','paused','replanning'],completed:[],canceled:[]};
   if(patch.status&&patch.status!==current.status&&!transitions[current.status]?.includes(patch.status))fail('INTEGRATION_JOB_TRANSITION_INVALID');
   const canceling = stopping || current.status === 'cancellation_requested' || patch.status === 'canceled'

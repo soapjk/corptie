@@ -2679,6 +2679,40 @@ test("selected integration scopes stay below the Store RPC limit with over 8 MiB
   assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",["tree:b"],false),owner.id);
 });
 
+test("an uncertain worktree outcome can still be explicitly canceled without retrying Git", async () => {
+  const fixture = concurrentSyncFixture(3);
+  const plan = await fixture.start();
+  await waitForJob(fixture.service, plan.id, "completed");
+  // Route the service through the real central guard, then model the fenced
+  // state exactly as holdWorktreeIntegrationOutcome persists it.
+  fixture.store.transitionWorktreeIntegrationJob = (expected, patch) =>
+    workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(fixture.store, expected, patch);
+  const current = fixture.store.getWorktreeIntegrationJob(plan.id);
+  fixture.store.updateWorktreeIntegrationJob(plan.id, {
+    status: "paused", phase: "outcome_unknown", error: "Git 或 Provider 操作结果待确认，系统不会自动重放。",
+    details: { ...current.details, operationOutcome: "unknown" }
+  });
+  const fenced = fixture.store.getWorktreeIntegrationJob(plan.id);
+  assert.deepEqual(presentJob(fenced).availableActions, ["cancel"]);
+
+  const canceled = await fixture.service.cancel(plan.id);
+  assert.equal(canceled.status, "canceled");
+  assert.equal(canceled.phase, "canceled");
+  assert.equal(canceled.operationOutcome, undefined);
+  assert.equal(fixture.store.getWorktreeIntegrationJob(plan.id).details.operationOutcome, undefined);
+  assert.equal(canceled.plan.items.filter(item => item.mergeStatus === "completed").length, 3);
+
+  // Automatic/retry state transitions stay fenced while the marker is present.
+  fixture.store.updateWorktreeIntegrationJob(plan.id, {
+    status: "paused", phase: "outcome_unknown", details: { ...fenced.details, operationOutcome: "unknown" }
+  });
+  const stillUnknown = fixture.store.getWorktreeIntegrationJob(plan.id);
+  assert.throws(() => workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(fixture.store, stillUnknown, {
+    status: "queued", phase: "retry_queued", auditEvent: "retry_requested",
+    details: { ...stillUnknown.details }
+  }), { code: "WORKSPACE_EFFECT_OUTCOME_UNKNOWN" });
+});
+
 test("cancel merges a concurrent progress update and audit without validating an obsolete graph", () => {
   const original = { id: "job", status: "running", phase: "merge", details: {
     plan: { orchestration: {} }, progress: 1, audit: ["started"]

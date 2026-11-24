@@ -14,6 +14,8 @@ final class ProjectWorkspaceStatusController {
     private var projectStatusRefreshTask: Task<Void, Never>?
     private var projectStatusEventRefreshTask: Task<Void, Never>?
     private var projectStatusRequestSequence = 0
+    private var lastEventRefreshAt: Date?
+    private static let eventRefreshMinimumInterval: TimeInterval = 2.0
 
     init(
         baseURL: URL, urlSession: URLSession = .shared,
@@ -41,6 +43,7 @@ final class ProjectWorkspaceStatusController {
         projectStatusRefreshTask = nil
         projectStatusEventRefreshTask?.cancel()
         projectStatusEventRefreshTask = nil
+        lastEventRefreshAt = nil
     }
 
     func startProjectStatusFallbackRefresh(
@@ -76,12 +79,34 @@ final class ProjectWorkspaceStatusController {
            eventProjectId != projectID(session) {
             return
         }
+        // ProjectWorkspaceChanged bursts (startup replay, batched git events)
+        // used to start one full worktree scan per event. Coalesce them: wait
+        // out the minimum interval since the last event-driven refresh, so a
+        // burst collapses into a single request. The 60s fallback and git-write
+        // events still refresh in time; session selection is never delayed.
+        let now = Date()
+        if let last = lastEventRefreshAt,
+           now.timeIntervalSince(last) < Self.eventRefreshMinimumInterval {
+            let remaining = Self.eventRefreshMinimumInterval - now.timeIntervalSince(last)
+            projectStatusEventRefreshTask?.cancel()
+            projectStatusEventRefreshTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(remaining))
+                guard !Task.isCancelled, self?.selectedSession()?.id == session.id else { return }
+                await self?.performEventRefresh(for: session)
+            }
+            return
+        }
         projectStatusEventRefreshTask?.cancel()
         projectStatusEventRefreshTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled, self?.selectedSession()?.id == session.id else { return }
-            await self?.loadProjectWorktreeStatus(for: session)
+            await self?.performEventRefresh(for: session)
         }
+    }
+
+    private func performEventRefresh(for session: TaskSession) async {
+        lastEventRefreshAt = Date()
+        await loadProjectWorktreeStatus(for: session)
     }
 
     nonisolated private static func projectId(fromEventData data: String) -> String? {

@@ -45,7 +45,7 @@ struct ConversationNativeBusinessDetail: View {
         Group {
         #if os(macOS)
         let input = DetailCardReorderController.Input(scope: reorderScope, enabled: canReorder,
-            items: snapshot.map { .init(id: $0.id, size: $0.size, naturalHeight: usesNaturalHeight($0)) })
+            items: snapshot.map { .init(id: $0.id, size: $0.size) })
         let generation = activity?.generation ?? 0
         let states = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.id, $0) })
         grid(cardReorder.displayOrder(snapshot.map(\.id)).compactMap { states[$0] })
@@ -72,12 +72,8 @@ struct ConversationNativeBusinessDetail: View {
         }
     }
 
-    private func usesNaturalHeight(_ card: SizedCard) -> Bool {
-        ["provider", "taskInfo", "turnMetrics"].contains(card.state.card.kind) && card.state.card.loadState != "error"
-    }
     private func grid(_ snapshot: [SizedCard]) -> some View {
-        DetailWidgetLayout(sizes: snapshot.map(\.size), fixedWidth: fixedContentWidth,
-            naturalHeightIndices: Set(snapshot.indices.filter { usesNaturalHeight(snapshot[$0]) })) {
+        DetailWidgetLayout(sizes: snapshot.map(\.size), fixedWidth: fixedContentWidth) {
             ForEach(snapshot) { sized in
                 let state = sized.state
                 Group {
@@ -187,8 +183,7 @@ private struct NativeBusinessCard: View {
     }
     private var card: ClientDetailBusinessCard { state.card }
     var body: some View {
-        ConversationDetailModuleCard(title: title, systemImage: symbol,
-            naturalHeight: card.kind == "taskInfo" && card.loadState != "error", headerActions: {
+        ConversationDetailModuleCard(title: title, systemImage: symbol, headerActions: {
             ForEach(card.actions.filter { card.kind != "taskInfo" && card.loadState != "error" && $0.kind == "navigation" && $0.operation == "editor.open" && $0.target?.resourceType == "task" }) { action in
                 NativeBusinessNavigation(action: action, symbol: "square.and.pencil", actions: actions)
             }
