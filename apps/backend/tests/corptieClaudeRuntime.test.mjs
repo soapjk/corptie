@@ -6,16 +6,12 @@ import test from "node:test";
 
 import { ensureCorptieClaudeRuntime } from "../src/runtime/corptieClaudeRuntime.mjs";
 
-test("Claude runtime installs the Corptie collaboration Skill as a local plugin", async () => {
+test("Claude runtime shares Agent memory without installing a Provider-native plugin", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-claude-runtime-"));
-  const bundledSkillPath = join(directory, "source", "SKILL.md");
-  const bundledReferencePath = join(directory, "source", "project-tools-set.md");
   const bundledMemoryPath = join(directory, "source", "global-instructions.md");
   const sourceCredentialsPath = join(directory, "native-claude", ".credentials.json");
   await mkdir(join(directory, "source"), { recursive: true });
   await mkdir(join(directory, "native-claude"), { recursive: true });
-  await writeFile(bundledSkillPath, "---\nname: corptie-collaboration\n---\n", "utf8");
-  await writeFile(bundledReferencePath, "# Project tools\n", "utf8");
   await writeFile(bundledMemoryPath, "# Shared memory\n\nEnvironment: {{CORPTIE_ENVIRONMENT}}\n", "utf8");
   await writeFile(sourceCredentialsPath, "{\"token\":\"test\"}\n", "utf8");
 
@@ -24,17 +20,12 @@ test("Claude runtime installs the Corptie collaboration Skill as a local plugin"
       homeDir: directory,
       environmentName: "development",
       bundledMemoryPath,
-      bundledSkillPath,
-      bundledProjectToolsReferencePath: bundledReferencePath,
       sourceCredentialsPath
     });
 
-    const manifest = JSON.parse(await readFile(runtime.manifestPath, "utf8"));
-    assert.equal(manifest.name, "corptie-runtime");
-    assert.match(await readFile(runtime.skillPath, "utf8"), /corptie-collaboration/);
-    assert.equal(await readFile(runtime.projectToolsReferencePath, "utf8"), "# Project tools\n");
-    assert.equal(runtime.pluginAvailable, true);
-    assert.equal(runtime.skillAvailable, true);
+    // Skills reach Claude through the Corptie gateway, so the retired plugin
+    // mirror must not be recreated on startup.
+    await assert.rejects(readFile(join(runtime.runtimeRoot, "corptie-plugin", "skills", "corptie-collaboration", "SKILL.md")), { code: "ENOENT" });
     assert.equal(runtime.memoryAvailable, true);
     assert.equal(runtime.credentialsCopied, false);
     await assert.rejects(readFile(runtime.credentialsPath), { code: "ENOENT" });
@@ -56,7 +47,7 @@ test("Claude shares native gateway settings without importing native hooks or pe
       apiKeyHelper: "local-key-helper", model: "gateway-model", hooks: { Stop: [] }, permissions: { allow: ["Bash(*)"] } };
     await writeFile(sourceSettingsPath, JSON.stringify(native));
     const options = { homeDir: directory, environmentName: "development", sourceSettingsPath,
-      bundledMemoryPath: bundled, bundledSkillPath: bundled, bundledProjectToolsReferencePath: bundled };
+      bundledMemoryPath: bundled };
     const runtime = await ensureCorptieClaudeRuntime(options);
     const settings = JSON.parse(await readFile(runtime.settingsPath, "utf8"));
     assert.deepEqual(settings, { env: native.env, model: native.model, apiKeyHelper: native.apiKeyHelper });
@@ -81,7 +72,7 @@ test("explicit gateway selection survives runtime preparation and OAuth selectio
     await writeFile(bundled, "# Fixture {{CORPTIE_ENVIRONMENT}}");
     await writeFile(source, JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://native.invalid" } }));
     const options = { homeDir: directory, environmentName: "development", sourceSettingsPath: source,
-      bundledMemoryPath: bundled, bundledSkillPath: bundled, bundledProjectToolsReferencePath: bundled };
+      bundledMemoryPath: bundled };
     const runtime = await ensureCorptieClaudeRuntime(options);
     const marker = join(runtime.configDir, ".corptie-source-managed");
     const owned = { env: { ANTHROPIC_BASE_URL: "https://chosen.invalid", ANTHROPIC_AUTH_TOKEN: "fixture-token", CORPTIE_KEEP: "yes" },

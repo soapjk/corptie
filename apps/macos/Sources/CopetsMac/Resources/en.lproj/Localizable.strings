@@ -2353,3 +2353,17 @@
 
 "The conflict Session could not start. Restart it to continue with this Work’s chat." = "The conflict Session could not start. Restart it to continue with this Work’s chat.";
 "正在检查删除影响…" = "Checking what will be deleted…";
+
+"核对未结算的 Git 操作" = "Review unresolved Git operation";
+"上一次 Git 操作的结果尚未确认，提交已被暂停。请先核对下面的证据，再选择结果；不会自动重新提交。" = "The result of the previous Git operation is unconfirmed, so commits are paused. Review the evidence below and choose the outcome; nothing is resubmitted automatically.";
+"没有需要核对的操作。" = "No operations need review.";
+"刷新证据" = "Refresh evidence";
+"执行前 HEAD" = "HEAD before";
+"执行后 HEAD" = "HEAD after";
+"错误码" = "Error code";
+"退出码" = "Exit code";
+"确认已完成并放行" = "Confirm completed & unblock";
+"有成功证据：可确认该命令已完成" = "There is evidence of success: this command can be confirmed as completed";
+"没有成功证据，不能确认已完成" = "No evidence of success; cannot confirm as completed";
+"确认失败并放行" = "Confirm failed & unblock";
+"在提交对话框人工核对后确认" = "Confirmed manually in the commit dialog";

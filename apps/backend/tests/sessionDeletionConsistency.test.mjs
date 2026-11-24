@@ -78,7 +78,9 @@ test('failed real Worker deletion rolls back ownership, route, aliases and timel
 
 test('lost deletion commit ACK survives restart without replaying the Provider deletion or event',async t=>{
  const f=await fixture(t,{lostAcknowledgement:true});
- await assert.rejects(f.application().deleteSession('logical:delete'),error=>error.outcome==='unknown'&&error.code==='STORE_WRITE_OUTCOME_UNKNOWN');
+ // The acknowledgement was lost but the commit receipt was not, so the delete is
+ // decided as committed and reported instead of surfacing an undecided outcome.
+ assert.equal((await f.application().deleteSession('logical:delete')).deleted,true);
  assert.equal(f.seed.getSession(f.input.id),null);assert.deepEqual(f.calls,['native:delete']);
  await f.restart();await assert.rejects(f.application().deleteSession('logical:delete'),{code:'SESSION_NOT_FOUND'});
  assert.deepEqual(f.calls,['native:delete']);

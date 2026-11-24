@@ -51,8 +51,19 @@ export class AsyncCorptieStore {
     const common = {
       ...options, metadata: this.metadata,
       createWorker: options.createWorker ?? (workerData => new Worker(new URL("./storeDomainWorker.mjs", import.meta.url), { workerData })),
+      // A lost write response is settled from its durable receipt, and that
+      // lookup runs on a read-only Worker: it must work even while another
+      // process holds the write lock the dead writer was waiting for.
+      readWriteReceipt: requestId => {
+        const reads = this.#reads;
+        if (!reads) return Promise.resolve(null);
+        return reads.request("readStoreWriteReceipt", [requestId], { kind: "read", internal: true });
+      },
       committed: notifications => this.#committed(notifications),
-      invalidated: error => this.#notify(this.#invalidatedListener, error)
+      invalidated: error => this.#notify(this.#invalidatedListener, error),
+      onSlowOperation: options.onSlowOperation ?? (signal => {
+        console.warn(`[store-queue-slow] ${JSON.stringify({ timestamp: new Date().toISOString(), ...signal })}`);
+      })
     };
     this.#reads = new NamedDatabaseQueue({ ...common, kind: "read", size: bounded(options.readConcurrency, 2, 1, 8),
       capacity: bounded(options.readQueueCapacity, 128, 1, 4096) });

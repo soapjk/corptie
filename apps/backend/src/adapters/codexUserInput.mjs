@@ -1,3 +1,5 @@
+import { timelineItem } from "../domain/timelineItemContract.mjs";
+
 const MAX_QUESTIONS = 10;
 const MAX_OPTIONS = 12;
 const MAX_ANSWER_LENGTH = 4_000;
@@ -45,10 +47,11 @@ export function codexUserInputItem(threadId, request) {
     id: `${threadId}:app-server-user-input:${userInput.requestId}`,
     turnId: userInput.turnId,
     turnStatus: userInput.isBlocking ? "blocked" : "inProgress",
-    type: "userInput",
-    title: "需要输入",
-    text: userInput.questions[0].question,
-    status: "pending",
+    ...timelineItem({
+      type: "userInput",
+      status: "pending",
+      canonical: { text: userInput.questions[0].question }
+    }),
     createdAt: request.params?.createdAt ?? null,
     // This is an adapter projection of question definitions, never answers.
     rawMetadataJSON: JSON.stringify({ userInput: {

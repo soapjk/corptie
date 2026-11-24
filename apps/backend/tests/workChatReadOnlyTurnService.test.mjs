@@ -63,15 +63,15 @@ test('images are explicitly rejected and terminal replay does not invoke model t
 
 test('unknown admission cannot invoke the model or fabricate a failed turn',async()=>{
   const f=fixture();let settlements=0;
-  f.port.beginWorkChatReadOnlyTurn=async()=>{throw Object.assign(new Error('lost commit ACK'),{code:'STORE_WRITE_OUTCOME_UNKNOWN',outcome:'unknown'});};
+  f.port.beginWorkChatReadOnlyTurn=async()=>{throw Object.assign(new Error('lost commit ACK'),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});};
   f.port.finishWorkChatReadOnlyTurn=async()=>{settlements++;};
-  await assert.rejects(f.service.send(f.reference,'hello'),{code:'STORE_WRITE_OUTCOME_UNKNOWN'});
+  await assert.rejects(f.service.send(f.reference,'hello'),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});
   assert.equal(f.calls.length,0);assert.equal(settlements,0);
 });
 test('unknown terminal commit cannot overwrite success with failure or resend',async()=>{
   const f=fixture();let settlements=0;
-  f.port.finishWorkChatReadOnlyTurn=async()=>{settlements++;throw Object.assign(new Error('lost commit ACK'),{code:'STORE_WRITE_OUTCOME_UNKNOWN',outcome:'unknown'});};
-  await assert.rejects(f.service.send(f.reference,'hello'),{code:'STORE_WRITE_OUTCOME_UNKNOWN'});
+  f.port.finishWorkChatReadOnlyTurn=async()=>{settlements++;throw Object.assign(new Error('lost commit ACK'),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});};
+  await assert.rejects(f.service.send(f.reference,'hello'),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});
   assert.equal(f.calls.length,1);assert.equal(settlements,1);assert.equal(f.terminal.length,0);
 });
 

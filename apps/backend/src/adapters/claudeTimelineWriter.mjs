@@ -3,6 +3,7 @@ import { createdAtFromOrNow } from "../utils/timestamps.mjs";
 import { providerRawMetadataJSON } from "../utils/providerRawMetadata.mjs";
 import { toolExecutionForItem, withToolExecutionMetadata } from "../utils/toolExecutionProjection.mjs";
 import { changeSetForClaudeTool, withChangeSetMetadata } from "../utils/changeSetProjection.mjs";
+import { timelineItem } from "../domain/timelineItemContract.mjs";
 import { claudeToolResultPreview, claudeStructuredToolResult, taskMessageText } from "./claudeMessageProjection.mjs";
 
 // One mutation boundary for native runtime items and their correlated tool
@@ -10,17 +11,28 @@ import { claudeToolResultPreview, claudeStructuredToolResult, taskMessageText } 
 export function createClaudeTimelineWriter({ maxItems, emitProviderEvent }) {
   function appendItem(session, item) {
     const createdAt = createdAtFromOrNow(item);
+    // An item that already carries its rendered copy (a lifecycle notice, a
+    // decision card) passes through untouched. Anything else is rendered here,
+    // and only from the shared contract.
+    const rendered = item.title != null && item.text != null
+      ? item
+      : timelineItem({
+        type: item.type,
+        status: item.status ?? null,
+        agentName: session.agentName || "Claude Code",
+        canonical: item.canonical ?? { text: item.text ?? "" }
+      });
     const appendedItem = {
       id: item.id ?? `${session.id}:${session.nextItemSeq}`,
       turnId: item.turnId ?? session.currentTurnId ?? session.id,
       turnStatus: session.status,
-      type: item.type,
-      title: item.title,
-      text: item.text,
+      type: rendered.type,
+      title: rendered.title,
+      text: rendered.text,
       options: item.options ?? null,
       ...(item.userInput ? { userInput: item.userInput } : {}),
       ...(item.neutralNotice ? { neutralNotice: true } : {}),
-      status: item.status ?? null,
+      status: rendered.status,
       toolUseId: item.toolUseId ?? null,
       changeSet: item.changeSet ?? null,
       createdAt,
@@ -35,7 +47,7 @@ export function createClaudeTimelineWriter({ maxItems, emitProviderEvent }) {
     if (appendedItem.toolUseId) {
       appendedItem.rawMetadataJSON = withToolExecutionMetadata(
         appendedItem.rawMetadataJSON,
-        toolExecutionForItem(appendedItem, { input: appendedItem.text })
+        toolExecutionForItem(appendedItem, { input: item.canonical?.toolInput ?? appendedItem.text })
       );
     }
     appendedItem.rawMetadataJSON = withChangeSetMetadata(
@@ -137,9 +149,14 @@ export function createClaudeTimelineWriter({ maxItems, emitProviderEvent }) {
           isError: block.is_error === true
         }, { source: "tool_result" })
       };
+      // Keep the call's original structured input; the item text now carries the
+      // shared display form (e.g. "$ command") and must not become tool input.
+      let settledInput = previous.text;
+      try { settledInput = JSON.parse(previous.rawMetadataJSON)?.toolExecution?.input ?? settledInput; }
+      catch { /* Legacy item without structured metadata. */ }
       updated.rawMetadataJSON = withToolExecutionMetadata(
         updated.rawMetadataJSON,
-        toolExecutionForItem(updated, { input: previous.text, result: preview })
+        toolExecutionForItem(updated, { input: settledInput, result: preview })
       );
       const sourcePath = previous.changeSet?.changes?.[0]?.path;
       updated.changeSet = sourcePath && block.is_error !== true

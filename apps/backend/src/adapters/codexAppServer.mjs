@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { CodexStdioTransport } from "./codexStdioTransport.mjs";
 export { codexResponseError } from "./codexStdioTransport.mjs";
 import { nowIso } from "../utils/timestamps.mjs";
+import { timelineNotice } from "../domain/timelineItemContract.mjs";
 import { CodexLiveThreadCache } from "./codexLiveThreadCache.mjs";
 import {
   isApprovalServerRequest, mapServerRequestToItem, approvalDecisionForRequest,
@@ -1017,7 +1018,7 @@ export class CodexAppServerClient {
     const threadId = message.params?.threadId;
     if (threadId) this.onNotification?.({ method: "item/completed", params: { threadId,
       turnId: message.params?.turnId ?? threadId, item: { id: `${threadId}:unsupported:${message.id}`,
-        type: "warning", title: "交互未支持", text: `${reason}\n${message.method}`, status: "failed" } } });
+        ...timelineNotice({ kind: "unsupportedInteraction", text: `${reason}\n${message.method}` }) } } });
     // Explicitly close the native request; never leave a hidden waiter alive.
     const result = message.method === "item/permissions/requestApproval" ? { permissions: {}, scope: "turn" }
       : message.method === "mcpServer/elicitation/request" ? { action: "cancel", content: null } : null;

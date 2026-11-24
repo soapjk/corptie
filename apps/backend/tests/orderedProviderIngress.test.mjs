@@ -41,7 +41,7 @@ test("queue overload is a definite refusal and cannot execute later with another
 
 test("failure remains observable and does not retain the per-Session queue", async () => {
   const ingress = new OrderedProviderIngress();
-  const failure = Object.assign(new Error("write outcome unknown"), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  const failure = Object.assign(new Error("write outcome unknown"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   const first = ingress.run("a", {}, () => { throw failure; });
   const later = ingress.run("a", {}, () => "later independent event");
   await assert.rejects(first, error => error === failure);

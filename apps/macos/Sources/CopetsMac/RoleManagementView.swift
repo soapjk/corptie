@@ -88,6 +88,9 @@ struct RoleManagementView: View {
     @State private var returnRoleID: String?
     @FocusState private var focusedRoleID: String?
     @FocusState private var skillsButtonFocused: Bool
+    /// A standalone page reserves the title-bar band itself; the settings
+    /// host already pads that band and passes 0 so the page does not double it.
+    var topInset: CGFloat = MainWindowLayoutMetrics.titlebarHeight
 
     private var hasModal: Bool {
         isCreatingRole || isShowingSkillsSheet || isShowingMcpSheet || isRegisteringSkill
@@ -109,7 +112,7 @@ struct RoleManagementView: View {
 
             RolePageColumns(
                 showsSkills: inlineSkills,
-                topInset: MainWindowLayoutMetrics.titlebarHeight
+                topInset: topInset
             ) {
                 rolesColumn(
                     width: roleWidth, inlineSkills: inlineSkills,

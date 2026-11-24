@@ -89,9 +89,9 @@ test("subagent assistant text cannot become the parent Turn final answer", () =>
   assert.equal(session.items[0].presentationRole, "commentary");
 });
 
-test("Claude api_retry becomes a typed retryable Provider error", () => {
+test("Claude api_retry becomes a typed retryable Provider error", async () => {
   const { handler, session, events } = fixture();
-  handler.handleSdkMessage(session, {
+  await handler.handleSdkMessage(session, {
     type: "system",
     subtype: "api_retry",
     attempt: 3,

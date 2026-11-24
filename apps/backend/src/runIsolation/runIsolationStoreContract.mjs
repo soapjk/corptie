@@ -3,6 +3,9 @@
 export const RUN_STATES = Object.freeze(["allocated", "preparing", "ready", "running", "stopping", "cleaning", "cleaned", "recoverable", "orphaned"]);
 
 export const runIsolationOperations = Object.freeze({
+  // Transport-level reconciliation read: it belongs to the same allowlist so the
+  // dedicated Worker never has to accept an undeclared operation.
+  readStoreWriteReceipt: "read",
   executionEvidence: "read",
   getRun: "read",
   listRuns: "read",

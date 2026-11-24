@@ -159,7 +159,7 @@ export class ProjectToolsetProductionInitializer {
       return result;
     } catch (error) {
       this.errors.set(logicalSessionId, error.message);
-      const unknown = error?.outcome === "unknown" || error?.code === "STORE_WRITE_OUTCOME_UNKNOWN";
+      const unknown = error?.outcome === "unknown" || error?.committed === true;
       this.onEvent(unknown ? "ProjectToolsetInitializationUnconfirmed" : "ProjectToolsetInitializationFailed", {
         logicalSessionId, workingDirectory, code: error.code ?? null, error: error.message,
         ...(unknown ? { outcome: "unknown", requestId: error.requestId ?? null } : {})

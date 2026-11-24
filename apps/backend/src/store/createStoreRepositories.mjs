@@ -203,6 +203,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       runInTransaction: (...args) => ports.runInTransaction(...args),
       getSession: (...args) => ports.getSession(...args),
       upsertTimelineItemProjection: (...args) => ports.upsertTimelineItemProjection(...args),
+      upsertSessionTurn: (...args) => ports.upsertSessionTurn(...args),
       notifyTimelineDirty: (...args) => ports.notifyTimelineDirty(...args)
     });
     const sessionRouteRepository = new SessionRouteRepository({

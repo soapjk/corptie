@@ -60,7 +60,7 @@ export function createCoordinationDispatchExecution(store, dispatch) {
       // An uncertain commit may already have handed the instruction to its
       // mailbox. Do not relabel or recreate that accepted operation.
       if (!row || row.operation_id || !["accepted", "preparing", "waiting_workspace"].includes(row.status)) return row;
-      if (error.outcome === "unknown" || error.code === "STORE_WRITE_OUTCOME_UNKNOWN") {
+      if (error.outcome === "unknown" || error.committed === true) {
         dispatch.update(id, { status: "unknown", error_code: "COORDINATION_OUTCOME_UNCERTAIN",
           error_message: "操作结果尚未确认；请读取原始回执，不会自动重发。" });
       } else {

@@ -39,7 +39,7 @@ export function inspectorFileImporter({ store, references, artifacts }) {
       }
       return { artifactId: artifact.artifactId };
     } catch (error) {
-      if (action === "reference.import" && (error.outcome === "unknown" || error.code === "STORE_WRITE_OUTCOME_UNKNOWN")) retain = true;
+      if (action === "reference.import" && (error.outcome === "unknown" || error.committed === true)) retain = true;
       throw error;
     } finally { if (!retain) await unlink(path).catch(() => {}); }
   };

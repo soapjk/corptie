@@ -1,5 +1,7 @@
 // Commit 1afc169 switched product history reads to the durable Store at this
 // instant. Sessions created afterwards already project Provider events live.
+import { terminalTurnStatus } from "../domain/sessionTurnDerivation.mjs";
+
 export const LEGACY_HISTORY_REPAIR_CUTOFF = "2026-08-25T22:30:57.000Z";
 
 const COMPLETED_STATUSES = new Set(["imported", "no_history", "conflict", "rolled_back"]);
@@ -96,6 +98,10 @@ export class LegacySessionHistoryRepairService {
         providerId,
         bindingId: reference.bindingId,
         providerSessionId: reference.providerSessionId,
+        routingVersion: reference.routingVersion,
+        // Every candidate predates the durable-projection cutoff, so a Turn
+        // that recorded no outcome still provably ended: it is history.
+        turnFallbackStatus: terminalTurnStatus(session.status) ?? "completed",
         items,
         attemptedAt
       });

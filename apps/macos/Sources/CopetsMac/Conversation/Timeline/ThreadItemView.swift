@@ -599,9 +599,9 @@ struct ThreadItemView: View {
                 optionButtonStack {
                     ForEach(approvalOptions) { option in
                         Button {
-                            if item.type == "approval" {
-                                backendClient.respondToCodexApproval(option: option)
-                            } else if item.type == "choice" {
+                            // A decision request is one message type; the backend
+                            // routes the answer by the session's Provider.
+                            if item.type == "choice" {
                                 backendClient.respondToPtyChoice(option: option, choiceId: item.id)
                             } else {
                                 backendClient.sendMessage(option.label)
@@ -889,9 +889,11 @@ struct ThreadItemView: View {
     }
 
     private var isHandledPermissionItem: Bool {
+        // Structure only: a resolved choice whose options carry approval roles.
+        // Never key this on the title string — titles belong to the shared
+        // message contract and must stay free to change.
         item.type == "choice"
             && item.status == "selected"
-            && item.title == "Claude tool approval"
             && approvalOptions.contains { option in
                 option.role?.localizedCaseInsensitiveContains("approve") == true
                     || option.role?.localizedCaseInsensitiveContains("deny") == true
@@ -954,7 +956,7 @@ struct ThreadItemView: View {
             if item.type == "agentMessage" {
                 return Color(red: 0.952, green: 0.961, blue: 0.941)
             }
-            if item.type == "approval" || item.type == "choice" {
+            if item.type == "choice" {
                 return Color(nsColor: NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.91, alpha: 1))
             }
             return Color.clear
@@ -962,7 +964,7 @@ struct ThreadItemView: View {
         if item.type == "agentMessage" {
             return Color(red: 0.952, green: 0.961, blue: 0.941)
         }
-        return item.type == "approval" || item.type == "choice" ? Color(nsColor: NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.91, alpha: 1)) : Color.white
+        return item.type == "choice" ? Color(nsColor: NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.91, alpha: 1)) : Color.white
     }
 
     private var itemBorder: Color {
@@ -977,13 +979,13 @@ struct ThreadItemView: View {
             if item.type == "agentMessage" {
                 return .clear
             }
-            if item.type == "approval" || item.type == "choice" {
+            if item.type == "choice" {
                 return CorptiePalette.amber.opacity(0.32)
             }
             return Color.clear
         }
         if item.type == "agentMessage" { return .clear }
-        return item.type == "approval" || item.type == "choice" ? CorptiePalette.amber.opacity(0.32) : Color.black.opacity(0.08)
+        return item.type == "choice" ? CorptiePalette.amber.opacity(0.32) : Color.black.opacity(0.08)
     }
 
     private var itemColor: Color {
@@ -995,7 +997,7 @@ struct ThreadItemView: View {
         }
         return switch item.type {
         case "userMessage": MessageTextCardPalette.userForeground
-        case "approval", "choice": CorptiePalette.amber
+        case "choice": CorptiePalette.amber
         case "agentMessage": CorptiePalette.agentText
         case "commandExecution": CorptiePalette.amber
         case "fileChange": CorptiePalette.periwinkle
@@ -1073,9 +1075,9 @@ struct ThreadItemView: View {
             return false
         }
         guard let options = item.options, !options.isEmpty else {
-            return item.type == "approval" || item.type == "choice"
+            return item.type == "choice"
         }
-        return item.type == "approval" || item.type == "choice" || item.type == "agentMessage"
+        return item.type == "choice" || item.type == "agentMessage"
     }
 
     @ViewBuilder

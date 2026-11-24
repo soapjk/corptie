@@ -199,9 +199,8 @@ export function claudeToolHostAttachment(attachment, providerOptions = {}) {
   return {
     actorId: attachment.actorId,
     mcpServers: { ...configuredMcpServers, ...skillMcpServers },
-    plugins: Array.isArray(providerOptions.plugins)
-      ? providerOptions.plugins.map((plugin) => ({ ...plugin }))
-      : [],
+    // Provider-native plugins are intentionally absent: Skills reach every
+    // Provider through the Corptie gateway, so there is nothing to attach here.
     skills: providerOptions.skills ?? "all",
     settingSources: providerOptions.settingSources ?? ["user", "project", "local"],
     systemPrompt: providerOptions.systemPrompt ?? undefined,

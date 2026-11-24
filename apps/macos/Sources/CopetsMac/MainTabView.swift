@@ -96,13 +96,12 @@ extension View {
 }
 
 // 顶层 Tab 枚举。会话已经并入统一控制台，不再保留独立 Sessions 入口。
+// Roles 与 Memory 是管理型页面，随设置一起承载，不再占用一级导航。
 enum AppTab: String, CaseIterable, Identifiable {
     case console
     case automations
     case worktrees
     case resources
-    case roles = "agents"
-    case memory
     case settings
 
     var id: String { rawValue }
@@ -121,9 +120,7 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .automations: 1
         case .worktrees: 2
         case .resources: 3
-        case .roles: 4
-        case .memory: 5
-        case .settings: 6
+        case .settings: 4
         }
     }
 
@@ -133,8 +130,6 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .automations: L10n("Automations")
         case .worktrees: L10n("Worktrees")
         case .resources: L10n("资源管理")
-        case .roles: L10n("Roles")
-        case .memory: L10n("Memory")
         case .settings: L10n("Settings")
         }
     }
@@ -145,8 +140,6 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .automations: "bolt.badge.clock"
         case .worktrees: "arrow.triangle.branch"
         case .resources: "folder"
-        case .roles: "person.2"
-        case .memory: "brain.head.profile"
         case .settings: "gearshape"
         }
     }
@@ -344,10 +337,6 @@ private struct MainTabPageHost: NSViewRepresentable {
                 root = AnyView(WorktreeManagementView())
             case .resources:
                 root = AnyView(MacResourcePage(router: router))
-            case .roles:
-                root = AnyView(RoleManagementView())
-            case .memory:
-                root = AnyView(MemoryCenterPage(navigation: router.memoryNavigation))
             case .settings:
                 root = AnyView(SettingsView())
             }
@@ -388,14 +377,6 @@ final class MemoryNavigationState: ObservableObject {
     @Published var focus: MemoryFocus?
 }
 
-private struct MemoryCenterPage: View {
-    @ObservedObject var navigation: MemoryNavigationState
-
-    var body: some View {
-        MemoryCenterView(focus: navigation.focus)
-    }
-}
-
 // MARK: - 左侧导航与常驻页面
 
 struct MainWindowContentView: View {
@@ -421,7 +402,7 @@ struct MainWindowContentView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .background {
-            if selectionState.selectedTab == .console || selectionState.selectedTab == .worktrees || selectionState.selectedTab == .memory {
+            if selectionState.selectedTab == .console || selectionState.selectedTab == .worktrees {
                 WorkbenchStyle.canvas
             } else {
                 LocalWallpaperCanvas(fallbackColor: Color(nsColor: .windowBackgroundColor))
@@ -661,6 +642,9 @@ final class AppTabRouter: ObservableObject {
     @Published private(set) var pendingTaskId: String?
     @Published private(set) var pendingSessionNavigationSource: SessionNavigationSource?
     @Published var pendingAutomationId: String?
+    /// 角色与记忆是设置内的分类。它们仍需从会话/任务详情直达，
+    /// 因此跳转请求以「目标设置分类」表达，而不是新增一级页面。
+    @Published var pendingSettingsTab: SettingsTab?
     @Published private(set) var pendingWorktreeNavigation: WorktreeNavigationRequest?
     @Published var navigationError: String?
     @Published var resourceFocus: ClientResourceFocus?
@@ -686,7 +670,6 @@ final class AppTabRouter: ObservableObject {
     }
 
     func selectTab(_ tab: AppTab) {
-        if tab == .memory { memoryNavigation.focus = nil }
         guard tab != selectedTab else { return }
         sidebarState(for: selectedTab).setSelected(false)
         sidebarState(for: tab).setSelected(true)
@@ -728,12 +711,14 @@ final class AppTabRouter: ObservableObject {
     }
 
     func openMemory(ownerType: String, ownerId: String) {
-        selectTab(.memory)
+        pendingSettingsTab = .memory
+        selectTab(.settings)
         memoryNavigation.focus = .owner(type: ownerType, id: ownerId)
     }
 
     func openMessageMemories(sessionID: String, itemID: String) {
-        selectTab(.memory)
+        pendingSettingsTab = .memory
+        selectTab(.settings)
         memoryNavigation.focus = .message(.init(sessionID: sessionID, itemID: itemID), requestID: UUID())
     }
 

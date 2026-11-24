@@ -2,6 +2,7 @@ import { AGENT_PROVIDER_CAPABILITIES } from "./agent-provider/contracts.mjs";
 import { AsyncCollaborationCore, AsyncSessionChannelService, AsyncSessionChannelMailboxService,
   AsyncSessionMailboxService, AsyncExecutionChecklistService } from "./application/asyncCoordinationServices.mjs";
 import { CoordinationEffectDispatcher } from "./application/coordinationEffectDispatcher.mjs";
+import { createAdaptivePollTimer } from "./application/adaptivePollTimer.mjs";
 import { ChildArtifactReadPool } from "./store/childArtifactReadPool.mjs";
 import { normalizeConversationMessage } from "./application/conversationMessage.mjs";
 import { McpInteractionBroker } from "./application/mcpInteractionBroker.mjs";
@@ -263,6 +264,7 @@ import { createProjectCodeProductionComposition } from "./application/projectCod
 import { initializeBackendStoreReadiness } from "./application/backendStoreReadiness.mjs";
 import { activateStartupSessions } from "./application/startupSessionActivation.mjs";
 import { createProjectWorktreeGitOperations } from "./application/projectWorktreeGitOperations.mjs";
+import { createProjectGitEffectRecovery } from "./application/projectGitEffectRecovery.mjs";
 import { createSessionGitHubPushOperations } from "./application/sessionGitHubPushOperations.mjs";
 import { PROJECT_CODE_MODEL_RECOMMENDATION_ENABLED } from "./project-code/projectCodeDynamicTools.mjs";
 import { assertWorkspaceRouteUsable } from "./runtime/workspaceRouteGuard.mjs";
@@ -649,11 +651,7 @@ const bundledAgentMemoryPath = fileURLToPath(new URL(
     : "../resources/agent/global-instructions.production.md",
   import.meta.url
 ));
-const bundledCollaborationSkillPath = fileURLToPath(new URL("../resources/codex/skills/corptie-collaboration/SKILL.md", import.meta.url));
-const bundledProjectToolsetReferencePath = fileURLToPath(new URL(
-  "../resources/codex/skills/corptie-collaboration/references/project-tools-set.md",
-  import.meta.url
-));
+const bundledCollaborationSkillPath = fileURLToPath(new URL("../resources/skills/corptie-collaboration/SKILL.md", import.meta.url));
 const bundledGitCommitProtectionPath = fileURLToPath(new URL(
   "../resources/git-commit-protection.json",
   import.meta.url
@@ -672,7 +670,7 @@ const {
   collaborationThreadOptionsWithAgentContext, collaborationProviderRuntimeOptionsWithAgentContext,
   claudeCollaborationRuntimeOptionsWithAgentContext, collaborationAgentContextInstructions
 } = createCollaborationProviderOptions({
-  agentContextService, corptieClaudeRuntimePaths, collaborationMcpServerPath, port, environmentName
+  agentContextService, collaborationMcpServerPath, port, environmentName
 });
 const corptieOpenClackyRuntimePaths = resolveCorptieOpenClackyRuntimePaths({ environmentName });
 const configuredOpenClackyBaseURL = process.env.OPENCLACKY_BASE_URL?.trim() || null;
@@ -689,7 +687,16 @@ const managedOpenClackyRuntime = configuredOpenClackyBaseURL ? null : new OpenCl
 const skillRegistryService = new SkillRegistryService({
   store: domainStore,
   packageRoot: join(dataLocation.dataRoot, "skill-packages"),
-  skillsDirs: {}
+  skillsDirs: {},
+  // 协作协议只是数据，不是 Provider 能力：与用户安装的 Skill 共用同一套
+  // corptie_skill_search / corptie_skill_load 入口，不再向 Provider 目录分发副本。
+  builtinSkills: [{
+    skillId: "builtin:corptie-collaboration",
+    name: "corptie-collaboration",
+    displayName: "Corptie Session Channels",
+    description: "Communicate through durable, user-authorized, bidirectional Channels between exact Corptie Sessions: open or reuse a Channel, send and reply to Channel messages, inspect history, or revoke a Channel.",
+    skillPath: bundledCollaborationSkillPath
+  }]
 });
 const mcpRegistryService = new McpRegistryService({ store: domainStore, dataLocation, ephemeral: developmentPreview });
 async function mcpAssignmentRevisionForAgent(agentId) {
@@ -854,7 +861,6 @@ const codexEnvironmentRegistry = new CodexEnvironmentRegistry({
   isolatedHome: corptieCodexRuntimePaths.codexHome
 });
 const codexRuntimeOptions = { environmentName, corptieHome: dataLocation.dataRoot, bundledMemoryPath: bundledAgentMemoryPath,
-  bundledSkillPath: bundledCollaborationSkillPath, bundledProjectToolsReferencePath: bundledProjectToolsetReferencePath,
   collaborationMcpServerPath };
 let managedCodexResources;
 async function prepareCodexEnvironment(profile) {
@@ -1280,13 +1286,11 @@ const firstRunSetup = new FirstRunSetupService({
         process.env.CORPTIE_CLAUDE_PATH, ...externalCommandCandidates("claude")
       ].filter(Boolean).map(path => ({ path, source: "cli" })) }),
       probe: createClaudeReplyProbe({ environment: async () => {
-        await ensureCorptieClaudeRuntime({ environmentName, corptieHome: dataLocation.dataRoot, importAuthentication: false, bundledMemoryPath: bundledAgentMemoryPath,
-          bundledSkillPath: bundledCollaborationSkillPath, bundledProjectToolsReferencePath: bundledProjectToolsetReferencePath });
+        await ensureCorptieClaudeRuntime({ environmentName, corptieHome: dataLocation.dataRoot, importAuthentication: false, bundledMemoryPath: bundledAgentMemoryPath });
         return providerRuntimeSettings.executionEnvironment("claude-sdk", selectedCredentialEnvironment(process.env, "claude-sdk", providerRuntimeSettings.sources["claude-sdk"]));
       } }),
       prepare: async () => {
-        await ensureCorptieClaudeRuntime({ environmentName, corptieHome: dataLocation.dataRoot, importAuthentication: false, bundledMemoryPath: bundledAgentMemoryPath,
-          bundledSkillPath: bundledCollaborationSkillPath, bundledProjectToolsReferencePath: bundledProjectToolsetReferencePath });
+        await ensureCorptieClaudeRuntime({ environmentName, corptieHome: dataLocation.dataRoot, importAuthentication: false, bundledMemoryPath: bundledAgentMemoryPath });
         setProviderRuntimeReadiness("claude-sdk", { state: "ready" });
       },
       configure: async (path) => { await assertSetupPathChangeAllowed("claude-sdk", path); } },
@@ -1755,6 +1759,9 @@ const {
   generateSessionCommitMessage, generateUnownedWorktreeCommitMessage,
   rebuildAndRestartProjectService, projectWorktreeStatus
 });
+const { readUnresolvedGitEffects, resolveGitEffect } = createProjectGitEffectRecovery({
+  store: domainStore, gitWorkspaces
+});
 const { prepareGitHubPush, generateGitHubPushCommitMessage, confirmGitHubPush } = createSessionGitHubPushOperations({
   sessionApplicationService, gitHubPushes, projectWorkingDirectoryForSession,
   generateSessionCommitMessage, emitEvent
@@ -1929,7 +1936,7 @@ worktreeIntegrationJobService.authorizeShadowDelivery = async id => {
   catch { return false; }
 };
 let coordinationEffects = null;
-let coordinationEffectTimer = null;
+let coordinationEffectPoller = null;
 function makeCoordinationEffectDispatcher() {
   return new CoordinationEffectDispatcher({ store: domainStore,
     onError: (error, effect) => logError("coordination.effect", error, { kind: effect.kind, effectId: effect.effectId }),
@@ -1987,14 +1994,18 @@ async function startCoordinationEffects() {
     after = page.nextCursor;
   } while (after);
   coordinationEffects = makeCoordinationEffectDispatcher();
-  coordinationEffectTimer = setInterval(() => {
-    void drainCoordinationEffects().catch(error => logError("coordination.effect.poll", error));
-  }, 250);
-  coordinationEffectTimer.unref?.();
+  // Adaptive backoff instead of a fixed 250ms interval: idle/failed drains
+  // back off so a saturated single-writer SQLite queue can recover instead of
+  // being re-fed claim/settle writes every quarter second.
+  coordinationEffectPoller = createAdaptivePollTimer({
+    drain: drainCoordinationEffects,
+    onError: error => logError("coordination.effect.poll", error)
+  });
+  coordinationEffectPoller.start();
   await drainCoordinationEffects();
 }
 async function closeCoordinationEffects() {
-  clearInterval(coordinationEffectTimer); coordinationEffectTimer = null;
+  coordinationEffectPoller?.stop(); coordinationEffectPoller = null;
   const dispatcher = coordinationEffects; coordinationEffects = null;
   await dispatcher?.close();
   const pool = childArtifactReadPool; childArtifactReadPool = null;
@@ -2743,6 +2754,8 @@ const backendHttpPorts = Object.freeze({
   get completeProjectWorktree() { return completeProjectWorktree; },
   get operateProjectWorktree() { return operateProjectWorktree; },
   get restartProjectWorktree() { return restartProjectWorktree; },
+  get readUnresolvedGitEffects() { return readUnresolvedGitEffects; },
+  get resolveGitEffect() { return resolveGitEffect; },
   get handleSessionToolsetHttpRequest() { return handleSessionToolsetHttpRequest; },
   get projectToolsetStatus() { return projectToolsetStatus; },
   get projectWorkingDirectoryForSession() { return projectWorkingDirectoryForSession; },
@@ -2887,14 +2900,17 @@ if (!developmentPreview && process.platform === "darwin") {
   await mkdir(builtin.cwd, { recursive: true, mode: 0o700 });
   await domainStore.ensureBuiltinComputerUse(builtin);
 }
-// Installed Skills are loaded through the Session-authorized gateway. Remove
-// historical registry mirrors from native scanners, leaving other runtime skills intact.
+// Skills, including the built-in collaboration protocol, are resolved through
+// the Session-authorized gateway. Native Provider scanners must never see a
+// second copy, so historical mirrors and the retired Claude plugin are purged.
 for (const skill of await domainStore.listRegistrySkills()) {
   if (!/^skill:[a-zA-Z0-9-]+$/.test(skill.skillId)) continue;
-  for (const root of [corptieCodexRuntimePaths.skillsDir, join(corptieClaudeRuntimePaths.pluginPath, "skills")]) {
+  for (const root of [corptieCodexRuntimePaths.skillsDir, corptieClaudeRuntimePaths.legacyPluginSkillsDir]) {
     await rm(join(root, skill.skillId), { recursive: true, force: true });
   }
 }
+await rm(join(corptieCodexRuntimePaths.skillsDir, "corptie-collaboration"), { recursive: true, force: true });
+await rm(dirname(corptieClaudeRuntimePaths.legacyPluginSkillsDir), { recursive: true, force: true });
 
 if (!developmentPreview) await domainStore.reconcileInterruptedSkillInstallations();
 detailServiceFor(domainStore, detailMigration);
@@ -2909,9 +2925,10 @@ if (firstRunSetup.state.defaultProviderId) {
   sessionCollaborationService.defaultProviderId = firstRunSetup.state.defaultProviderId;
 }
 await seedDevelopmentFixtures({
-  store: domainStore, skillRegistryService,
-  bundledCollaborationSkillPath, now, marker: developmentFixtureMarker,
-  enabled: shouldSeedDevelopmentFixtures
+  store: domainStore,
+  now, marker: developmentFixtureMarker,
+  enabled: shouldSeedDevelopmentFixtures,
+  cleanupLegacySkills: environmentName === "development" && !developmentPreview
 });
 detailServiceFor(domainStore, detailMigration).coordinationState = (scope, state) =>
   sessionApplicationService.coordinationTurns.describeState({ sessionId: scope.session.id,
@@ -3035,8 +3052,7 @@ const {
 const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
   resumeSessionPreparationsAtStartup: () => sessionBindingReadinessProbe.preparations.resumeAtStartup(),
   workSessionStartupCoordinator, projectToolsetInitializer,
-  environmentName, bundledAgentMemoryPath, bundledCollaborationSkillPath,
-  bundledProjectToolsetReferencePath, collaborationMcpServerPath,
+  environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
   codexRuntime, openClackyManager, emptyCodexBindingPreflight,
   toolBootstrapBindingPreflight, setProviderRuntimeReadiness,
   codexResetForecastMonitor,

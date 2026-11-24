@@ -86,7 +86,7 @@ test("a committed database timeout does not issue a compensating failure transit
   try {
     const fixture = makePorts();
     const unknown = Object.assign(new Error("Response unavailable after commit"), {
-      code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown", requestId: "request:plan"
+      code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true, requestId: "request:plan"
     });
     let mutations = 0;
     class UnconfirmedStore extends InMemoryToolsetOperationStore {

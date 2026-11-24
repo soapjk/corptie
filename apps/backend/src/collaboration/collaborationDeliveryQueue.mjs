@@ -14,7 +14,7 @@ export function createCollaborationDeliveryQueue({store,collaborationCore,collab
         const route=await resolveCollaborationDeliveryRoute(envelope,'agent_work_enqueue_preflight');
         await store.command('enqueueCollaborationDelivery',[delivery.deliveryId,route]);
       }catch(error){
-        if(error.code==='STORE_WRITE_OUTCOME_UNKNOWN')throw error;
+        if(error.committed === true)throw error;
         await collaborationDispatcher.failRoute(delivery.deliveryId,error,{envelope,eventType:'enqueue_route_failed'});
       }
     }

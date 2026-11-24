@@ -203,3 +203,17 @@
 
 "保留此版本" = "Keep this version";
 "保留并复制链接" = "Keep and copy link";
+
+"核对未结算的 Git 操作" = "Review unresolved Git operation";
+"上一次 Git 操作的结果尚未确认，提交已被暂停。请先核对下面的证据，再选择结果；不会自动重新提交。" = "The previous Git operation is unconfirmed, so commits are paused. Review the evidence and choose the outcome; nothing is resubmitted automatically.";
+"没有需要核对的操作。" = "No operations need review.";
+"刷新证据" = "Refresh evidence";
+"执行前 HEAD" = "HEAD before";
+"执行后 HEAD" = "HEAD after";
+"错误码" = "Error code";
+"退出码" = "Exit code";
+"确认已完成并放行" = "Confirm completed & unblock";
+"有成功证据：可确认该命令已完成" = "Evidence of success: the command can be confirmed complete";
+"没有成功证据，不能确认已完成" = "No evidence of success; cannot confirm complete";
+"确认失败并放行" = "Confirm failed & unblock";
+"在提交对话框人工核对后确认" = "Confirmed manually in the commit dialog";

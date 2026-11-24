@@ -218,7 +218,7 @@ export function createRuntimeAgentWorkQueue({
       retries.delete(claimed.taskId);
     } catch (error) {
       logError('agent-work.dispatch', error, { sessionId, taskId: claimed.taskId, stage: 'dispatch' });
-      if (error.code === 'STORE_WRITE_OUTCOME_UNKNOWN' || error.outcome === 'unknown') {
+      if (error.committed === true || error.outcome === 'unknown') {
         // The intent is already durable. Never issue a compensating failure or
         // replay after a lost write acknowledgment.
         retries.delete(claimed.taskId); throw error;

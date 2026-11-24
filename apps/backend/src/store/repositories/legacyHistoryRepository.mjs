@@ -1,8 +1,9 @@
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
+import { deriveSessionTurnsFromItems } from "../../domain/sessionTurnDerivation.mjs";
 import { requiredText, optionalStoredText } from "../validation.mjs";
 
 export class LegacyHistoryRepository {
-  constructor({ getDatabase, selectAll, selectOne, rowToSession, scheduleSave, runInTransaction, getSession, upsertTimelineItemProjection, notifyTimelineDirty }) {
+  constructor({ getDatabase, selectAll, selectOne, rowToSession, scheduleSave, runInTransaction, getSession, upsertTimelineItemProjection, upsertSessionTurn, notifyTimelineDirty }) {
     this.getDatabase = getDatabase;
     this.selectAll = selectAll;
     this.selectOne = selectOne;
@@ -11,6 +12,7 @@ export class LegacyHistoryRepository {
     this.runInTransaction = runInTransaction;
     this.getSession = getSession;
     this.upsertTimelineItemProjection = upsertTimelineItemProjection;
+    this.upsertSessionTurn = upsertSessionTurn;
     this.notifyTimelineDirty = notifyTimelineDirty;
   }
 
@@ -126,6 +128,23 @@ export class LegacyHistoryRepository {
           [sessionId, item.id, attemptedAt]
         );
       }
+      // Imported items arrive as a flat list. Without their Turns the item
+      // snapshot becomes the only claim about Turn state, and the reader has to
+      // guess. Rebuild the Turns here so the import is authoritative like a
+      // live projection.
+      const bindingId = input.bindingId ?? items.find((item) => item.bindingId)?.bindingId ?? null;
+      if (bindingId) {
+        const routingVersion = Number(input.routingVersion) || 0;
+        for (const turn of deriveSessionTurnsFromItems(items, { fallbackStatus: input.turnFallbackStatus ?? null })) {
+          this.upsertSessionTurn({
+            sessionId,
+            bindingId,
+            routingVersion,
+            ...turn,
+            updatedAt: turn.endedAt ?? attemptedAt
+          });
+        }
+      }
       return this.recordLegacyHistoryRepair({
         ...input,
         sessionId,
@@ -161,6 +180,19 @@ export class LegacyHistoryRepository {
           [normalizedSessionId, row.item_id]
         );
       }
+      // The import materialized Turns alongside those items. Drop the ones left
+      // without a timeline, but keep any Turn the live projection recorded (a
+      // Provider Turn can legitimately produce no items).
+      this.db.run(
+        `DELETE FROM session_turns
+         WHERE session_id = ?
+           AND NOT EXISTS (SELECT 1 FROM session_items item
+                           WHERE item.session_id = session_turns.session_id
+                             AND item.turn_id = session_turns.turn_id)
+           AND NOT EXISTS (SELECT 1 FROM provider_event_inbox event
+                           WHERE event.session_id = ? AND event.turn_id = session_turns.turn_id)`,
+        [normalizedSessionId, normalizedSessionId]
+      );
       this.db.run(
         "DELETE FROM legacy_history_repair_items WHERE session_id = ?",
         [normalizedSessionId]

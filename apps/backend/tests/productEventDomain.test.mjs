@@ -76,7 +76,7 @@ test("commit before Worker crash remains recoverable after a new publisher start
   const { store, open } = await fixture(t, { createWorker: workerData =>
     new Worker(new URL("./fixtures/productEventCrashWorker.mjs", import.meta.url), { workerData }) });
   const input = event("SessionCommandCompleted", { item: { id: "recoverable", type: "agentMessage", text: "durable" } }, "stable:crash");
-  await assert.rejects(store.command("recordProductEvent", [input]), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+  await assert.rejects(store.command("recordProductEvent", [input]), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   await store.close();
   const recovered = await open();
   const frames = [], notifications = [], followups = [];

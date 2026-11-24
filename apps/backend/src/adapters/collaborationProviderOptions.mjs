@@ -4,7 +4,7 @@ import { collaborationMcpEnvironment, collaborationMcpServerName } from "../util
 // Adapter-specific startup instructions and MCP attachment shapes. Tool catalogs
 // remain owned by ToolHostService; this factory does not materialize any tools.
 export function createCollaborationProviderOptions({
-  agentContextService, corptieClaudeRuntimePaths,
+  agentContextService,
   collaborationMcpServerPath, port, environmentName
 }) {
   function collaborationThreadOptions(agentId, metadata = null) {
@@ -84,11 +84,8 @@ export function createCollaborationProviderOptions({
       : {};
     return {
       mcpServers: authenticatedMcpServers,
-      plugins: [{
-        type: "local",
-        path: corptieClaudeRuntimePaths.pluginPath,
-        skipMcpDiscovery: true
-      }],
+      // Skills (including the built-in collaboration protocol) are loaded through
+      // the Corptie gateway operations, never through a Provider-native plugin.
       skills: "all",
       settingSources: ["user", "project", "local"],
       systemPrompt: {

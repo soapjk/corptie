@@ -300,6 +300,16 @@ export function repairRegressedTerminalSessionTurns({ selectAll, selectOne, db, 
       ]
     );
     if (db.getRowsModified() > 0) repairedSessions.add(event.session_id);
+    // The Turn is durably terminal, so the execution items it produced must
+    // stop reporting an active Turn. Otherwise the conversation card keeps
+    // counting up while the Session is already settled.
+    db.run(
+      `UPDATE session_items SET turn_status = ?
+       WHERE session_id = ? AND turn_id = ? AND type NOT IN ('userMessage', 'userInput')
+         AND lower(turn_status) IN ('running','inprogress','in_progress','processing','queued','pending','streaming','started')`,
+      [terminalStatus[event.event_type], event.session_id, event.turn_id]
+    );
+    if (db.getRowsModified() > 0) repairedSessions.add(event.session_id);
   }
 
   for (const sessionId of repairedSessions) {

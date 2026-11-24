@@ -109,3 +109,32 @@ test("empty database and repeated migration preserve schema and migration receip
     await store.close();
   }
 });
+
+test("event_outbox has a topic-leading index for coordination effect recovery", async () => {
+  const store = new CorptieStore({
+    dbPath: ":memory:", configPath: "/unused-outbox-index-config",
+    manageProcessEnvironment: false
+  });
+  try {
+    await store.initialize({ resolveDataPath: false });
+    const context = {
+      db: store.db, selectOne: store.selectOne.bind(store),
+      selectAll: store.selectAll.bind(store), ensureColumn: store.ensureColumn.bind(store)
+    };
+    ensureProviderEventPipelineTables(context);
+    const index = store.selectOne(
+      "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_event_outbox_topic_status'"
+    );
+    assert.ok(index, "topic-leading outbox index must exist");
+    assert.match(index.sql, /event_outbox\(topic,\s*status,\s*outbox_id\)/);
+    // Recovery filters topic+status and orders by outbox_id; verify the plan
+    // actually uses the leading columns rather than a full scan.
+    const plan = store.selectAll(
+      "EXPLAIN QUERY PLAN SELECT * FROM event_outbox WHERE topic='coordination-effects:v1' " +
+      "AND status='pending' AND outbox_id>'' ORDER BY outbox_id LIMIT 100"
+    ).map(row => row.detail).join(" ");
+    assert.match(plan, /idx_event_outbox_topic_status/);
+  } finally {
+    await store.close();
+  }
+});

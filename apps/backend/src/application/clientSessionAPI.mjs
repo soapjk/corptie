@@ -8,6 +8,7 @@ import { normalizedImageGeometry } from "./messageImageGeometry.mjs";
 import { ensureReliableMessageSchema, acceptReliableMessage, reliableReceipt } from "./clientReliableMessages.mjs";
 import { ClientImageUploads, imageUploadPolicy } from "./clientImageUploads.mjs";
 import { deviceError } from "./clientDeviceAuthority.mjs";
+import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
 import { clientCommandPrincipalKey } from "./clientCommandPrincipal.mjs";
 import { validateSessionCommand, sessionCommandNeedsConfirmation } from "../commands/sessionCommandCatalog.mjs";
 import { parseSlashCommand } from "../commands/unifiedCommands.mjs";
@@ -33,7 +34,7 @@ function approvalSubmission(item) {
 }
 
 export function approvalRequestIsCurrent(item, bindingId, input, source) {
-  if (!item || !["choice", "approval"].includes(item.type)
+  if (!item || !isDecisionItemType(item.type)
     || (item.bindingId && bindingId && item.bindingId !== bindingId)) return false;
   if (source?.type === "remote-client" && typeof source.deviceId === "string") {
     return item.status === "dispatching" && approvalSubmission(item)?.optionId === input?.optionId;
@@ -157,7 +158,7 @@ function publicClientMessage(item) {
     toolExecution: publicToolExecution(item.toolExecution),
     changeSet: publicChangeSet(item.changeSet),
     userInput: item.type === "userInput" ? publicUserInput(item.userInput) : null,
-    options: ["choice", "approval"].includes(item.type) && Array.isArray(item.options)
+    options: isDecisionItemType(item.type) && Array.isArray(item.options)
       ? item.options.slice(0, 12).filter(option => option && typeof option.id === "string" && typeof option.label === "string")
         .map(option => ({ id: option.id.slice(0, 200), label: option.label.slice(0, 200),
           role: typeof option.role === "string" ? option.role.slice(0, 40) : null,
@@ -408,7 +409,7 @@ export class ClientSessionAPI {
     }
     const { sessionId } = await this.session(id);
     const item = await this.store.getSessionItem(sessionId, input.itemId);
-    if (!item || !["choice", "approval"].includes(item.type)) {
+    if (!item || !isDecisionItemType(item.type)) {
       throw deviceError("APPROVAL_NOT_PENDING", 409);
     }
     const previousSubmission = approvalSubmission(item);

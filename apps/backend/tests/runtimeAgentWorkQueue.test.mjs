@@ -103,10 +103,10 @@ function fixture(overrides = {}) {
 
 test("an unknown database commit is never marked failed or redispatched after an idle probe", async () => {
   let attempts = 0;
-  const uncertain = Object.assign(new Error("acknowledgment lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+  const uncertain = Object.assign(new Error("acknowledgment lost"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   const f = fixture({ sendUnifiedSessionMessage: async () => { attempts++; throw uncertain; } });
   f.add("uncertain");
-  await assert.rejects(f.queue.drainAgentWork("session"), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  await assert.rejects(f.queue.drainAgentWork("session"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   assert.equal(f.tasks.get("uncertain").status, "running");
   assert.equal(f.events.some(([type]) => type === "AgentWorkFailed"), false);
   f.add("following");
@@ -116,7 +116,7 @@ test("an unknown database commit is never marked failed or redispatched after an
   assert.equal(f.tasks.get("following").status, "queued");
   // A durable completion, not an empty Provider probe, releases the hold.
   f.writeTask("uncertain", { status: "completed", targetTurnId: "proven-turn" });
-  await assert.rejects(f.queue.drainAgentWork("session"), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  await assert.rejects(f.queue.drainAgentWork("session"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   assert.equal(attempts, 2);
 });
 
@@ -499,29 +499,28 @@ test('the sole claimed Session stays watched after a post-claim policy read fail
   assert.equal(f.sends.length, 1, 'recovery interest never registers a running task for dispatch');
 });
 
-test('a lost real preparation ACK is observed and durably held without another message or Provider probe', { timeout: 40000 }, async t => {
+test('a lost real preparation ACK is decided by its receipt and dispatches exactly once', { timeout: 40000 }, async t => {
   const { store, task, action } = await workerQueueFixture(t, {
     createWorker: testWorkerAt(new URL('./fixtures/runtimeQueueCrashWorker.mjs', import.meta.url))
   });
-  let probes = 0;
-  const f = fixture({ store, inspectCollaborationSession: async () => {
-    probes++;
-    throw new Error('an unconfirmed dispatch intent must not depend on a Provider probe');
-  } });
+  const f = fixture({ store });
   f.queue.registerRuntimeQueuedWork(task.sessionId, task.taskId);
-  await assert.rejects(f.queue.drainAgentWork(task.sessionId), { code: 'STORE_WRITE_OUTCOME_UNKNOWN', outcome: 'unknown' });
+  // The writer died after committing, but its receipt survived, so the
+  // preparation is a known fact: the dispatch proceeds instead of stalling on an
+  // undecided intent, and it is never submitted twice.
+  await f.queue.drainAgentWork(task.sessionId);
   assert.equal((await store.getAgentTask(task.taskId)).source.runtimeDispatchAttempted, true);
-  assert.equal(await f.queue.runtimeQueuePosition(task.sessionId, task.taskId), 0);
+  assert.equal(f.sends.length, 1);
   await f.queue.tickAgentWorkQueue();
   await f.queue.tickAgentWorkQueue();
   const held = await store.getAgentTask(task.taskId);
   assert.equal(held.status, 'running');
   assert.equal(held.executionEvidence.restartRecovery.state, 'outcome_unknown');
   assert.equal((await store.getMessageDelivery('delivery:queue')).status, 'delivery_unknown');
-  assert.equal(f.sends.length, 0);
-  assert.equal(probes, 0);
+  assert.equal(await f.queue.runtimeQueuePosition(task.sessionId, task.taskId), 0);
+  assert.equal(f.sends.length, 1, 'the confirmed dispatch is never resubmitted');
   await action('queueTerminal');
   await f.queue.tickAgentWorkQueue();
   assert.equal((await store.getAgentTask(task.taskId)).status, 'completed');
-  assert.equal(f.sends.length, 0, 'a late durable terminal fact releases observation without replay');
+  assert.equal(f.sends.length, 1, 'a late durable terminal fact releases observation without replay');
 });

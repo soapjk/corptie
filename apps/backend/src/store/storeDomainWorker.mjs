@@ -25,6 +25,8 @@ import { resolveDataRootLayout } from "../runtime/dataRootLayout.mjs";
 import { environmentName } from "./storeDataLocation.mjs";
 import { initializeQuickMessageIndex } from "./quickMessageIndex.mjs";
 import { serializeStoreDomainError as serializeError } from "./storeDomainErrorWire.mjs";
+import { ensureStoreWriteReceiptTable, pruneStoreWriteReceipts,
+  readStoreWriteReceipt, recordStoreWriteReceipt } from "./storeWriteReceipts.mjs";
 import { createSessionLaunchPreparationDomain } from "./sessionLaunchPreparationDomain.mjs";
 import { createRuntimeQueueDomain } from "./runtimeQueueDomain.mjs";
 import { createClientProjectionDomain } from "./clientProjectionDomain.mjs";
@@ -92,6 +94,7 @@ const resolveToolInvocation = createSessionToolContextResolver({ store, collabor
   resolveToolHostBinding: toolBinding.resolveToolHostBinding });
 const mcpRegistry = new McpRegistryDatabase(store);
 handlers = {
+  readStoreWriteReceipt: requestId => readStoreWriteReceipt(store, requestId),
   ...createPlatformOperationDatabase(store),
   ...createBenchmarkDatabase(store),
   mcpCredentialMigrationReferences: (...args) => mcpRegistry.credentialMigrationReferences(...args),
@@ -284,6 +287,16 @@ handlers = {
   if (workerData.kind === "write" && workerData.maintainQuickMessageIndex) {
     store.quickMessageBuild = initializeQuickMessageIndex(store);
   }
+  if (workerData.kind === "write") {
+    // The migration owns schema for a managed data root; this keeps ad-hoc and
+    // in-memory Stores (tests, isolated Workers) decidable too. Neither step may
+    // fail startup: a locked or read-only database still serves reads, and the
+    // receipt table is already present wherever migrations ran.
+    try { ensureStoreWriteReceiptTable(store.db); }
+    catch (error) { console.warn(`[store-receipts] table unavailable: ${error?.message ?? error}`); }
+    try { pruneStoreWriteReceipts(store); }
+    catch (error) { console.warn(`[store-receipts] pruning skipped: ${error?.message ?? error}`); }
+  }
   initialized = true;
   parentPort.postMessage({ type: "ready" });
 } catch (error) {
@@ -297,7 +310,10 @@ if (initialized) parentPort.on("message", message => {
   let committed = false;
   notifications = { stateDirty: false, timelines: new Map() };
   try {
-    const operation = requireStoreDomainOperation(message.method, workerData.kind);
+    const operation = requireStoreDomainOperation(message.method,
+      // Receipt lookup must be serviceable by the writer that just lost its
+      // response; the caller is not allowed to send arbitrary reads here.
+      message.method === "readStoreWriteReceipt" ? null : workerData.kind);
     validateStoreDomainArguments(message.runtimeConfiguration == null ? message.args : [message.args, message.runtimeConfiguration]);
     if (message.runtimeConfiguration != null) refreshRuntimeConfiguration(message.runtimeConfiguration);
     const execute = () => {
@@ -313,29 +329,48 @@ if (initialized) parentPort.on("message", message => {
       }
       return result;
     };
-    const result = operation.kind === "write" ? store.runInTransaction(execute) : readSnapshot(execute);
+    // The receipt and the mutation share one transaction: a missing receipt is
+    // positive proof that SQLite rolled the write back. The encoded payload is
+    // reused for the RPC response so a reconnecting reader hands the caller the
+    // original result rather than a placeholder.
+    let encoded = null;
+    const result = operation.kind === "write"
+      ? store.runInTransaction(() => {
+          const value = execute();
+          try { encoded = JSON.stringify({ value }); } catch { encoded = null; }
+          recordStoreWriteReceipt(store, message.requestId, operation.method, encoded);
+          return value;
+        })
+      : readSnapshot(execute);
     committed = operation.kind === "write";
-    const payload = new TextEncoder().encode(JSON.stringify({ value: result }));
+    if (!committed) encoded = JSON.stringify({ value: result });
+    if (encoded === null) {
+      throw storeDomainError("STORE_WRITE_COMMITTED_RESULT_UNENCODABLE",
+        "The write committed but its result could not be serialized.", 503, { committed: true, retryable: false });
+    }
+    const payload = new TextEncoder().encode(encoded);
     const maximum = Math.max(1024, Math.min(32 * 1024 * 1024, Number(workerData.maximumResultBytes) || 8 * 1024 * 1024));
     if (payload.byteLength > maximum) {
-      throw storeDomainError(committed ? "STORE_WRITE_OUTCOME_UNKNOWN" : "STORE_RESULT_TOO_LARGE",
-        "The operation result exceeded the bounded RPC response size.", 503,
-        committed ? { outcome: "unknown" } : {});
+      throw storeDomainError(committed ? "STORE_WRITE_COMMITTED_RESULT_OVERSIZE" : "STORE_RESULT_TOO_LARGE",
+        committed ? "The write committed but its result exceeds the RPC response limit."
+          : "The operation result exceeded the bounded RPC response size.", 503,
+        committed ? { committed: true, retryable: false } : {});
     }
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed,
       notifications: committed ? committedNotifications() : undefined, payload }, [payload.buffer]);
   } catch (error) {
     if (error?.databaseConnectionInvalid) {
-      // No normal failure receipt can prove whether a broken transaction
-      // committed. The parent classifies an active write as outcome_unknown
-      // and reaps this Worker before opening a replacement connection.
+      // The connection is unusable, so this Worker cannot answer anything else.
+      // The committed write receipt survives in the database file: the parent
+      // reaps this Worker, reopens a connection and settles the request from
+      // that receipt instead of guessing.
       parentPort.postMessage({ type: "fatal", error: serializeError(error) });
       parentPort.close();
       return;
     }
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed,
       notifications: committed ? committedNotifications() : undefined,
-      error: serializeError(error, committed) });
+      error: serializeError(error) });
   } finally { notifications = null; }
 });
 

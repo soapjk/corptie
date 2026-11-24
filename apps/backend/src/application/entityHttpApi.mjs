@@ -747,7 +747,7 @@ export function handleEntityHttpRequest({
           } });
           return sendJson(response, 201, work);
         } catch (error) {
-          if (!previous && createdWorkId && error?.outcome !== "unknown" && error?.code !== "STORE_WRITE_OUTCOME_UNKNOWN") {
+          if (!previous && createdWorkId && error?.outcome !== "unknown" && error?.committed !== true) {
             await clearWorkAvatarFile(createdWorkId, {
               environmentName: normalizeEnvironment(process.env.CORPTIE_ENV)
             });

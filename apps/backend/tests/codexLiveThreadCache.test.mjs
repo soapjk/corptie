@@ -80,8 +80,11 @@ test("Codex retry notifications update one Timeline item per Turn", () => {
     assert.equal(items.length, 1);
     assert.equal(items[0].id, "thread:reconnect:turn-a");
     assert.equal(items[0].retryAttempt, attempt);
-    assert.match(items[0].title, new RegExp(`retry ${attempt}$`));
-    assert.equal(items[0].text, `connection failure ${attempt}`);
+    // Retry notices share the projector's vocabulary instead of a Codex-only
+    // "Codex reconnecting · retry N" title.
+    assert.equal(items[0].title, "模型连接中断，正在重连");
+    assert.match(items[0].text, new RegExp(`connection failure ${attempt}`));
+    assert.match(items[0].text, new RegExp(`第 ${attempt} 次重连`));
   }
   cache.captureLiveItem({
     method: "error", params: { threadId: "thread", turnId: "turn-b", willRetry: true,
@@ -93,9 +96,10 @@ test("Codex retry notifications update one Timeline item per Turn", () => {
   });
   const [first, second] = cache.itemsForThread("thread");
   assert.equal(first.status, "completed");
-  assert.match(first.title, /5 retries$/);
+  assert.equal(first.title, "模型连接已恢复");
+  assert.match(first.text, /本轮记录 5 次重连/);
   assert.equal(first.turnStatus, "completed");
-  assert.equal(second.status, "retrying");
+  assert.equal(second.status, "running");
   assert.equal(second.retryAttempt, 1);
   const envelope = mapCodexProviderNotification({
     binding: { bindingId: "binding", providerId: "codex-app-server",

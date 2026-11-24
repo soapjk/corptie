@@ -142,7 +142,7 @@ export class ProjectToolsetOrchestrator {
       // A database timeout can arrive after its transaction committed. Do not
       // issue a compensating "failed" transition using the old version or
       // relaunch an action; the caller must inspect the durable command receipt.
-      if (error?.outcome === "unknown" || error?.code === "STORE_WRITE_OUTCOME_UNKNOWN") {
+      if (error?.outcome === "unknown" || error?.committed === true) {
         this.#event(operation, operation.state, { outcome: "unknown", requestId: error.requestId ?? null, errorCode: error.code });
         throw error;
       }

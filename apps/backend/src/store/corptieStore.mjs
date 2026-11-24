@@ -133,6 +133,7 @@ export class CorptieStore {
         notifyTimelineDirty: (...args) => this.notifyTimelineDirty(...args),
         rowToSession: (...args) => this.rowToSession(...args),
         upsertTimelineItemProjection: (...args) => this.upsertTimelineItemProjection(...args),
+        upsertSessionTurn: (...args) => this.upsertSessionTurn(...args),
         getGitWorktree: (...args) => this.getGitWorktree(...args),
         assertLogicalWorkSessionBinding: (...args) => this.assertLogicalWorkSessionBinding(...args),
         getProviderThreadBinding: (...args) => this.getProviderThreadBinding(...args),

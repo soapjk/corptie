@@ -1,4 +1,5 @@
 import {isMainThread} from 'node:worker_threads';
+import {deriveSessionTurnsFromItems} from '../domain/sessionTurnDerivation.mjs';
 const fail=(code,message)=>{throw Object.assign(new Error(message??code),{code,statusCode:409});};
 const terminal=new Set(['completed','complete','interrupted','cancelled','canceled','failed']);
 function sourceSnapshot(store,reference,itemId){
@@ -12,6 +13,19 @@ function sourceSnapshot(store,reference,itemId){
  const last=store.selectOne("SELECT id FROM session_items WHERE session_id=? AND turn_id=? AND binding_id=? AND type='agentMessage' ORDER BY rowid DESC LIMIT 1",[session.id,item.turn_id,reference.bindingId]);
  if(last?.id!==item.id)fail('FORK_POINT_NOT_TURN_END');
  return {session,item,end};
+}
+// Copies arrive as items only, so the copied `inProgress` snapshots would stay
+// the sole claim about Turn state forever. The fork point is a settled Turn, so
+// every copied Turn provably ended — that is what lets the derivation name an
+// outcome for Turns whose items record none.
+function materializeForkTurns(store,targetId){
+ const route=store.getLogicalSessionByLegacySessionId(targetId),bindingId=route?.activeBinding?.bindingId;
+ if(!bindingId)return;
+ const routingVersion=Number(route?.routingVersion)||0;
+ const rows=store.selectAll('SELECT id,turn_id,turn_status,type,presentation_role,created_at FROM session_items WHERE session_id=? AND binding_id=? ORDER BY rowid',[targetId,bindingId]);
+ for(const turn of deriveSessionTurnsFromItems(rows.map(row=>({id:row.id,turnId:row.turn_id,turnStatus:row.turn_status,type:row.type,presentationRole:row.presentation_role,createdAt:row.created_at})),{fallbackStatus:'completed'})){
+  store.upsertSessionTurn({sessionId:targetId,bindingId,routingVersion,...turn,updatedAt:turn.endedAt??new Date().toISOString()});
+ }
 }
 export const sessionForkDomainHandlers=Object.freeze({
  readSessionForkSource:sourceSnapshot,
@@ -52,6 +66,7 @@ export const sessionForkDomainHandlers=Object.freeze({
   if(!op||op.state!=='finalizing'||op.target_session_id!==targetId)fail('FORK_TARGET_CHANGED');
   sourceSnapshot(store,source.reference,source.item.id);
   const session=store.getSession(targetId);if(!session)fail('FORK_TARGET_MISSING');
+  materializeForkTurns(store,targetId);
   if(!store.selectOne('SELECT event_id FROM session_events WHERE event_id=?',[`fork:${targetId}`]))store.appendSessionEvent({eventId:`fork:${targetId}`,sessionId:targetId,type:'session/forked',producer:'system',surface:false,payload:{sourceSessionId:source.session.id,sourceItemId:source.item.id,sourceTurnId:source.item.turn_id}});
   const result={schemaVersion:1,session,taskId,sourceSessionId:source.session.id,sourceItemId:source.item.id};
   store.db.run("UPDATE session_fork_operations SET state='ready',result_json=? WHERE request_id=? AND state='finalizing'",[JSON.stringify(result),id]);store.notifyTimelineDirty(targetId);return result;

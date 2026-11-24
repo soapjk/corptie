@@ -7,7 +7,7 @@ import Testing
 struct SettingsWindowLayoutTests {
     @Test
     func categoriesUseCompactResizableColumnInsteadOfAnEightItemHorizontalBar() {
-        #expect(SettingsTab.allCases.count == 8)
+        #expect(SettingsTab.allCases.count == 10)
         #expect(SettingsPageLayout.sidebarMinimum == 180)
         #expect(SettingsPageLayout.sidebarIdeal == 200)
         #expect(SettingsPageLayout.sidebarMaximum == 240)
@@ -85,6 +85,8 @@ struct SettingsWindowLayoutTests {
             .proxy,
             .gateway,
             .devices,
+            .roles,
+            .memory,
             .archivedSessions,
         ])
 
@@ -95,7 +97,7 @@ struct SettingsWindowLayoutTests {
             .appendingPathComponent("Sources/CopetsMac/Settings/SettingsView.swift")
         let contents = try String(contentsOf: source, encoding: .utf8)
 
-        for route in ["general", "provider", "appearance", "notifications", "proxy", "gateway", "devices", "archivedSessions"] {
+        for route in ["general", "provider", "appearance", "notifications", "proxy", "gateway", "devices", "roles", "memory", "archivedSessions"] {
             #expect(contents.contains("case .\(route):"))
         }
         #expect(contents.contains("AppearanceSettingsView()"))

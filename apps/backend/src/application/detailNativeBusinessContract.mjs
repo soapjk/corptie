@@ -46,6 +46,9 @@ const action = ajv.compile({ ...object({ id: string(128), kind: { enum: ["naviga
   target: object({ resourceType: string(64), id: string(512) }), expectedResourceRevision: string(512), confirmation: { enum: ["none", "required", "destructive"] } }),
   required: ["id", "kind", "operation", "label", "available", "target"] });
 const fail = () => { throw Object.assign(new Error("Invalid native business document"), { code: "DETAIL_BUSINESS_INVALID", status: 500 }); };
+// Only these cards are row collections with a required resource identity.
+const identityCollectionKinds = new Set(["artifacts", "focusTasks", "contextReferences", "memoryResources", "memoryHits", "schedules"]);
+const identityKeys = ["artifactId", "taskId", "referenceId", "memoryId", "scheduleId"];
 export function validateNativeBusinessDocument(document) {
   if (!document || document.protocolVersion !== 1 || document.catalog !== DETAIL_NATIVE_BUSINESS_PROFILE
     || Object.keys(document).some(key => !["protocolVersion", "catalog", "documentId", "sessionId", "generation", "revision", "cards", "order"].includes(key))) fail();
@@ -59,7 +62,14 @@ export function validateNativeBusinessDocument(document) {
       || !validate[card.kind]?.(card.data) || card.nextCursor !== null && (typeof card.nextCursor !== "string" || card.nextCursor.length > 512)
       || !Array.isArray(card.actions) || card.actions.length > 64) fail();
     ids.add(card.id);
-    if (card.data.items && new Set(card.data.items.map(row => row.artifactId ?? row.taskId ?? row.referenceId ?? row.memoryId ?? row.scheduleId)).size !== card.data.items.length) fail();
+    // Collection cards carry one stable identity per row. `coordinationProgress`
+    // also exposes `items`, but its rows are assignments whose `taskId` stays
+    // null until the child Task exists, so the shared `??` chain would collapse
+    // every pending dispatch into the same key and reject a valid document.
+    if (identityCollectionKinds.has(card.kind) && Array.isArray(card.data.items)) {
+      const rowIds = card.data.items.map(row => identityKeys.map(key => row[key]).find(value => typeof value === "string" && value));
+      if (rowIds.some(id => !id) || new Set(rowIds).size !== rowIds.length) fail();
+    }
     if (card.kind === "artifacts" && card.data.items.some(row => row.readAvailable && (!row.version || !/^[a-f0-9]{64}$/.test(row.contentHash)))) fail();
     const actionIDs = new Set();
     for (const value of card.actions) {

@@ -16,13 +16,13 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
     if (this.running.has(id)) return this.running.get(id);
     const flight = this.execute(id).catch(async error => {
       const current = await this.get(id);
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN" && current?.operation_id) return current;
+      if (error.committed === true && current?.operation_id) return current;
       const result = await this.store.command("failCoordinationDispatchExecution", [id, {
         code: error.code ?? "DISPATCH_FAILED", message: String(error.message), outcome: error.outcome ?? null,
         creationPending: error.creationPending === true,
         creationRecovery: error.creationRecovery?.taskId ? { taskId: error.creationRecovery.taskId } : null
       }]);
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN" || error.outcome === "unknown") throw error;
+      if (error.committed === true || error.outcome === "unknown") throw error;
       return result;
     }).finally(() => this.running.delete(id));
     this.running.set(id, flight);

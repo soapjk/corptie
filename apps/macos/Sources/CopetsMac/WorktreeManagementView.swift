@@ -333,6 +333,12 @@ struct WorktreeManagementView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
+        .safeAreaInset(edge: .top, spacing: 0) {
+            MainWindowPageHeader(
+                title: AppTab.worktrees.title,
+                systemImage: AppTab.worktrees.systemImage
+            )
+        }
         .onReceive(backendClient.$isOnline.removeDuplicates()) { isBackendOnline = $0 }
         .onReceive(router.$pendingWorktreeNavigation.map { $0?.id }.removeDuplicates()) { pendingNavigationID = $0 }
         .toolbar(removing: .sidebarToggle)

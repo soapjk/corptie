@@ -28,6 +28,45 @@ test("Claude persists the native UUID on the final streamed assistant item", () 
     message: { content: [{ type: "text", text: "final" }], stop_reason: "end_turn" } });
   assert.equal(JSON.parse(session.items.at(-1).rawMetadataJSON).forkPoint.messageId, "native-uuid");
 });
+test("an empty Tool Host attachment never freezes the Claude runtime options", async () => {
+  const resolved = [];
+  const manager = new ClaudeAgentManager({
+    resolveRuntimeOptions: async (id) => {
+      resolved.push(id);
+      return { mcpServers: { corptie: { type: "stdio", command: "node", args: ["server.mjs"] } } };
+    }
+  });
+  manager.start({ id: "runtime-fallback", cwd: "/repo", toolHost: {} });
+  const session = manager.get("runtime-fallback");
+  assert.deepEqual(session.runtimeOptions, {});
+
+  const options = await manager.runtimeOptionsFor(session);
+  assert.deepEqual(resolved, ["runtime-fallback"]);
+  assert.equal(options.mcpServers.corptie.command, "node");
+
+  // Once a real configuration exists it is reused without another round trip.
+  assert.equal(await manager.runtimeOptionsFor(session), options);
+  assert.deepEqual(resolved, ["runtime-fallback"]);
+});
+
+test("a ready Tool Host attachment skips the fallback lookup", async () => {
+  const resolved = [];
+  const manager = new ClaudeAgentManager({
+    resolveRuntimeOptions: async (id) => {
+      resolved.push(id);
+      return {};
+    }
+  });
+  manager.start({
+    id: "runtime-ready",
+    cwd: "/repo",
+    toolHost: { providerAttachment: { mcpServers: { corptie: { type: "stdio", command: "node" } } } }
+  });
+  const options = await manager.runtimeOptionsFor(manager.get("runtime-ready"));
+  assert.equal(options.mcpServers.corptie.command, "node");
+  assert.deepEqual(resolved, []);
+});
+
 test("rejected live model switch leaves the previous selection intact", async () => {
   const manager = new ClaudeAgentManager();
   manager.start({ id: "model-switch-rejected", model: "old" });
@@ -911,7 +950,6 @@ test("Claude Query receives Corptie MCP, skills, plugin, and project settings", 
     toolHost: {
       providerAttachment: {
         mcpServers: { corptie: { type: "stdio", command: "node" } },
-        plugins: [{ type: "local", path: "/runtime/corptie-plugin", skipMcpDiscovery: true }],
         skills: "all",
         settingSources: ["user", "project", "local"],
         disallowedTools: ["EnterWorktree", "ExitWorktree", "EnterWorktree", ""],
@@ -923,7 +961,6 @@ test("Claude Query receives Corptie MCP, skills, plugin, and project settings", 
   await manager.ensureQueryStarted(manager.get("claude-corptie-runtime"));
 
   assert.equal(capturedOptions.mcpServers.corptie.command, "node");
-  assert.equal(capturedOptions.plugins[0].path, "/runtime/corptie-plugin");
   assert.equal(capturedOptions.skills, "all");
   assert.deepEqual(capturedOptions.settingSources, ["user", "project", "local"]);
   assert.deepEqual(capturedOptions.additionalDirectories, [
@@ -1353,10 +1390,9 @@ test("Claude reasoning effort applies through the live Query and persists on the
   assert.equal(session.currentReasoningLevel, "high");
   assert.equal(updated.external.currentReasoningLevel, "high");
   assert.equal(updated.capabilities.canSwitchReasoning, true);
-  assert.equal(
-    session.items.at(-1).text,
-    "Switched Claude reasoning effort to high."
-  );
+  // Configuration changes are Session state, not Timeline messages. No Provider
+  // writes a card for them, so none of them can drift apart.
+  assert.equal(session.items.length, 0);
 });
 
 test("Claude reasoning effort starts with the Session and reaches the first Query", async () => {

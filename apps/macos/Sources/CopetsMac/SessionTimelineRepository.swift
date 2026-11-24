@@ -236,7 +236,7 @@ enum ResidentTimelineWindow {
         let pendingStates: Set<String> = ["queued", "pending", "sending", "failed"]
         if let pending = detail.items[..<start].firstIndex(where: { item in
             item.userMessageStatus.map(pendingStates.contains) == true
-                || (item.type == "approval" && !["completed", "approved", "declined", "cancelled"].contains(item.status ?? ""))
+                || (item.type == "choice" && !["completed", "approved", "declined", "cancelled", "selected"].contains(item.status ?? ""))
         }) {
             start = min(start, pending)
             let turn = detail.items[start].turnId

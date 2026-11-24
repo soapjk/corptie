@@ -29,9 +29,9 @@ export async function routeBackendHttpRequest(request, response, ports) {
     handleProjectWorkspaceHttpRequest, projectApplicationService, projectWorktreeIntegrationService, worktreeIntegrationJobService, handleSessionCollectionHttpRequest,
     sessions, listGatewaySessionPage, requestedProviderId, sessionForkService, sessionTitleErrorPayload,
     handleSessionOrganizationHttpRequest, normalizeSessionId, archiveStoredSession, sessionRuntimeReleaseService, upsertManagedCodexSession,
-    handleSessionRecoveryHttpRequest, sessionRecoveryCoordinator, handleSessionGitHttpRequest, prepareGitHubPush, generateGitHubPushCommitMessage,
+    handleSessionRecoveryHttpRequest, sessionRecoveryCoordinator,     handleSessionGitHttpRequest, prepareGitHubPush, generateGitHubPushCommitMessage,
     confirmGitHubPush, projectWorktreeStatus, setWorktreeAutoFollow, mergeProjectWorktree, prepareProjectWorktreeCommit, generateProjectWorktreeCommitMessage,
-    commitProjectWorktree, completeProjectWorktree, operateProjectWorktree, restartProjectWorktree, handleSessionToolsetHttpRequest,
+    commitProjectWorktree, completeProjectWorktree, operateProjectWorktree, restartProjectWorktree, readUnresolvedGitEffects, resolveGitEffect, handleSessionToolsetHttpRequest,
     projectToolsetStatus, projectWorkingDirectoryForSession, projectToolsetAuthenticatedSession, projectToolsetInitializer, projectToolsets,
     projectToolsetRunIsolationOptions, handleSessionMutationHttpRequest, sessionDeletionPlan, reserveSessionTitle, deleteSessionWithOptionalMerge,
     mergeSessionWorktreeBeforeDeletion, gitWorkspaces, handleSessionExecutionHttpRequest, sessionBindingReadinessProbe, handleSessionWorkspaceHttpRequest,
@@ -288,7 +288,8 @@ export async function routeBackendHttpRequest(request, response, ports) {
     request, response, url, prepareGitHubPush, generateGitHubPushCommitMessage,
     confirmGitHubPush, projectWorktreeStatus, setWorktreeAutoFollow, mergeProjectWorktree, prepareProjectWorktreeCommit,
     generateProjectWorktreeCommitMessage, commitProjectWorktree, completeProjectWorktree,
-    operateProjectWorktree, restartProjectWorktree, readJson, sendJson, errorStatus
+    operateProjectWorktree, restartProjectWorktree, readUnresolvedGitEffects, resolveGitEffect,
+    readJson, sendJson, errorStatus
   })) return;
   if (handleSessionToolsetHttpRequest({
     request, response, url, projectToolsetStatus, projectWorkingDirectoryForSession,

@@ -158,9 +158,9 @@ for(const [tool,action,method,args] of [
   try{
     bindSession(f,{id:'provider:platform',logicalId:'session:platform',agentId:'assistant',capabilities:['platform.manage']});
     let release,entered;const held=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});
-    f.workService[method]=async()=>{entered();await held;throw Object.assign(new Error('mutation rejected'),{code:'STORE_WRITE_OUTCOME_UNKNOWN'});};
+    f.workService[method]=async()=>{entered();await held;throw Object.assign(new Error('mutation rejected'),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});};
     const pending=f.service.execute({actorId:'assistant',sessionId:'provider:platform',tool,arguments:{action,...args}});
-    const rejected=assert.rejects(pending,{code:'STORE_WRITE_OUTCOME_UNKNOWN'});
+    const rejected=assert.rejects(pending,{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});
     await started;
     assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM platform_admin_operations').n,0);
     release();await rejected;

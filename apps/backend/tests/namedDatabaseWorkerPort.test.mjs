@@ -146,3 +146,71 @@ test("database errors preserve bounded data-only domain details and unknown writ
     });
   } finally { await queue.close(); }
 });
+
+test("slow write queue wait and slow execution emit timing signals with method identity", async () => {
+  const signals = [];
+  // A worker that becomes ready but never answers until told, so we can make
+  // the first write sit in the queue and the second write execute slowly.
+  let worker;
+  const queue = new NamedDatabaseQueue({ kind: "write", size: 1, capacity: 4, metadata: {},
+    slowOperationMs: 20,
+    onSlowOperation: signal => signals.push(signal),
+    createWorker() {
+      worker = new EventEmitter();
+      worker.terminate = async () => 0;
+      worker.postMessage = message => { worker.pending = message; };
+      setImmediate(() => worker.emit("message", { type: "ready" }));
+      return worker;
+    }
+  });
+  try {
+    await queue.initialize();
+    const first = queue.request("firstWrite", []);
+    const second = queue.request("secondWrite", []);
+    // Let first enter execution, then hold it past the slow threshold while
+    // second waits in the queue past the same threshold.
+    await new Promise(resolve => setTimeout(resolve, 45));
+    worker.emit("message", { type: "result", requestId: worker.pending.requestId,
+      payload: new TextEncoder().encode(JSON.stringify({ value: "done" })) });
+    await first;
+    // Finish the second request.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    worker.emit("message", { type: "result", requestId: worker.pending.requestId,
+      payload: new TextEncoder().encode(JSON.stringify({ value: "done2" })) });
+    await second;
+    const waitSignals = signals.filter(s => s.outcome === "slow_queue_wait");
+    const execSignals = signals.filter(s => s.outcome === "slow_execution");
+    assert.ok(waitSignals.some(s => s.method === "secondWrite" && s.queueWaitMs >= 20));
+    assert.ok(execSignals.some(s => s.method === "firstWrite" && s.executionMs >= 20));
+    assert.ok(signals.every(s => s.kind === "write" && typeof s.requestId === "string"));
+  } finally { await queue.close(); }
+});
+
+test("queue timeout emits a timing signal instead of failing silently", async () => {
+  const signals = [];
+  let worker;
+  const queue = new NamedDatabaseQueue({ kind: "write", size: 1, capacity: 4, metadata: {},
+    slowOperationMs: 5000, queueTimeoutMs: 20,
+    onSlowOperation: signal => signals.push(signal),
+    createWorker() {
+      worker = new EventEmitter();
+      worker.terminate = async () => 0;
+      // Hold the only slot long enough for the second write to time out in the
+      // queue, then answer so every request settles before the test ends.
+      worker.postMessage = message => {
+        setTimeout(() => worker.emit("message", { type: "result", requestId: message.requestId,
+          payload: new TextEncoder().encode(JSON.stringify({ value: "done" })) }), 60);
+      };
+      setImmediate(() => worker.emit("message", { type: "ready" }));
+      return worker;
+    }
+  });
+  try {
+    await queue.initialize();
+    const blocker = queue.request("blockingWrite", []);
+    await assert.rejects(queue.request("starvedWrite", []), { code: "STORE_QUEUE_TIMEOUT" });
+    const timeoutSignals = signals.filter(s => s.outcome === "queue_timeout");
+    assert.ok(timeoutSignals.some(s => s.method === "starvedWrite" && s.queueWaitMs >= 20));
+    assert.equal(await blocker, "done");
+  } finally { await queue.close(); }
+});

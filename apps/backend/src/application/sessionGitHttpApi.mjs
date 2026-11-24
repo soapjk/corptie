@@ -2,7 +2,8 @@ export function handleSessionGitHttpRequest({
   request, response, url, prepareGitHubPush, generateGitHubPushCommitMessage,
   confirmGitHubPush, projectWorktreeStatus, mergeProjectWorktree, prepareProjectWorktreeCommit,
   generateProjectWorktreeCommitMessage, commitProjectWorktree, completeProjectWorktree,
-  operateProjectWorktree, restartProjectWorktree, setWorktreeAutoFollow, readJson, sendJson, errorStatus
+  operateProjectWorktree, restartProjectWorktree, setWorktreeAutoFollow,
+  readUnresolvedGitEffects, resolveGitEffect, readJson, sendJson, errorStatus
 }) {
   const sessionGitHubPushMatch = url.pathname.match(
     /^\/sessions\/([^/]+)\/github-push\/(prepare|commit-message|confirm)$/
@@ -17,7 +18,7 @@ export function handleSessionGitHttpRequest({
     return true;
   }
   const sessionProjectWorktreeActionMatch = url.pathname.match(
-    /^\/sessions\/([^/]+)\/project-worktrees\/([^/]+)\/(merge|complete|restart|operate|commit|commit-prepare|commit-message)$/
+    /^\/sessions\/([^/]+)\/project-worktrees\/([^/]+)\/(merge|complete|restart|operate|commit|commit-prepare|commit-message|git-effects|git-effect-resolve)$/
   );
   if (request.method === "POST" && sessionGitHubPushMatch) {
     const sessionId = decodeURIComponent(sessionGitHubPushMatch[1]);
@@ -56,7 +57,11 @@ export function handleSessionGitHttpRequest({
           ? completeProjectWorktree(sessionId, sourceWorktreeId, input)
           : action === "operate"
             ? operateProjectWorktree(sessionId, sourceWorktreeId, input)
-            : restartProjectWorktree(sessionId, sourceWorktreeId))
+        : action === "git-effects"
+          ? readUnresolvedGitEffects(sessionId, sourceWorktreeId)
+        : action === "git-effect-resolve"
+          ? resolveGitEffect(sessionId, sourceWorktreeId, input)
+          : restartProjectWorktree(sessionId, sourceWorktreeId))
       .then((result) => sendJson(response, 200, result))
       .catch((error) => sendJson(response, errorStatus(error, 400), {
         error: error.message,

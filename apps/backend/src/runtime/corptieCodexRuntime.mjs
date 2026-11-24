@@ -49,16 +49,10 @@ export function resolveCorptieRuntimePaths(options = {}) {
     authPath: join(codexHome, "auth.json"),
     agentsPath: join(codexHome, "AGENTS.md"),
     sharedMemoryPath: agentMemory.sharedMemoryPath,
+    // Skills, including the built-in collaboration protocol, are resolved through
+    // the Corptie gateway. This directory is retained only so startup can purge
+    // historical mirrors that native scanners would otherwise still see.
     skillsDir: join(codexHome, "skills"),
-    collaborationSkillDir: join(codexHome, "skills", "corptie-collaboration"),
-    collaborationSkillPath: join(codexHome, "skills", "corptie-collaboration", "SKILL.md"),
-    collaborationProjectToolsReferencePath: join(
-      codexHome,
-      "skills",
-      "corptie-collaboration",
-      "references",
-      "project-tools-set.md"
-    ),
     sourceAuthPath: resolve(options.sourceAuthPath ?? join(home, ".codex", "auth.json")),
     authBootstrapMarkerPath: join(codexHome, ".corptie-auth-bootstrap-v1.json")
   };
@@ -66,31 +60,19 @@ export function resolveCorptieRuntimePaths(options = {}) {
 
 export async function ensureCorptieCodexRuntime(options = {}) {
   const paths = resolveCorptieRuntimePaths(options);
-  const bundledSkillPath = resolve(String(options.bundledSkillPath ?? ""));
   const bundledMemoryPath = resolve(String(options.bundledMemoryPath ?? options.bundledAgentsPath ?? ""));
   const collaborationMcpServerPath = resolve(String(options.collaborationMcpServerPath ?? ""));
-  const bundledProjectToolsReferencePath = options.bundledProjectToolsReferencePath
-    ? resolve(String(options.bundledProjectToolsReferencePath))
-    : null;
 
   if (!(options.bundledMemoryPath || options.bundledAgentsPath) || !await isFile(bundledMemoryPath)) {
     throw new Error(`Bundled Corptie Agent memory is missing: ${bundledMemoryPath}`);
   }
-  if (!options.bundledSkillPath || !await isFile(bundledSkillPath)) {
-    throw new Error(`Bundled Corptie collaboration Skill is missing: ${bundledSkillPath}`);
-  }
   if (!options.collaborationMcpServerPath || !await isFile(collaborationMcpServerPath)) {
     throw new Error(`Bundled Corptie collaboration MCP server is missing: ${collaborationMcpServerPath}`);
-  }
-  if (bundledProjectToolsReferencePath && !await isFile(bundledProjectToolsReferencePath)) {
-    throw new Error(`Bundled Corptie project-tools reference is missing: ${bundledProjectToolsReferencePath}`);
   }
 
   await mkdir(paths.codexHome, { recursive: true, mode: 0o700 });
   await chmod(paths.codexHome, 0o700);
   const rolloutPathRepair = await repairMigratedRolloutPaths(paths.codexHome);
-  await mkdir(paths.collaborationSkillDir, { recursive: true, mode: 0o700 });
-  await mkdir(dirname(paths.collaborationProjectToolsReferencePath), { recursive: true, mode: 0o700 });
 
   const configChanged = await ensureRuntimeConfig(paths.configPath);
   // Authentication import is an explicit onboarding action, never startup I/O.
@@ -102,30 +84,18 @@ export async function ensureCorptieCodexRuntime(options = {}) {
     legacyMemoryPath: paths.agentsPath
   });
   const memoryLinkChanged = await ensureProviderMemoryLink(agentMemory.sharedMemoryPath, paths.agentsPath);
-  const skillChanged = await syncManagedFile(bundledSkillPath, paths.collaborationSkillPath, 0o600);
-  const projectToolsReferenceChanged = bundledProjectToolsReferencePath
-    ? await syncManagedFile(
-        bundledProjectToolsReferencePath,
-        paths.collaborationProjectToolsReferencePath,
-        0o600
-      )
-    : false;
   return {
     ...paths,
     bundledMemoryPath,
-    bundledSkillPath,
     collaborationMcpServerPath,
     configChanged,
     authCopied,
     agentsCreated: agentMemory.created,
     memoryLinkChanged,
     agentMemory,
-    skillChanged,
-    projectToolsReferenceChanged,
     rolloutPathRepair,
     authAvailable: await isFile(paths.authPath),
     agentsAvailable: await isFile(paths.agentsPath),
-    skillAvailable: await isFile(paths.collaborationSkillPath),
     mcpAvailable: true
   };
 }
@@ -259,22 +229,6 @@ async function writeAuthBootstrapMarker(paths, source) {
     completedAt: new Date().toISOString(),
     source
   }, null, 2)}\n`, 0o600);
-}
-
-async function syncManagedFile(source, destination, mode) {
-  const expected = await readFile(source);
-  let current = null;
-  try {
-    current = await readFile(destination);
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  if (current?.equals(expected)) {
-    await chmod(destination, mode);
-    return false;
-  }
-  await atomicWrite(destination, expected, mode);
-  return true;
 }
 
 async function atomicWrite(path, content, mode) {

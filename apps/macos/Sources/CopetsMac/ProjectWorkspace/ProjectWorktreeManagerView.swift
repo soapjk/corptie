@@ -187,6 +187,24 @@ struct ProjectWorktreeManagerView: View {
             WorktreeCommitReviewView(prompt: prompt)
                 .environmentObject(backendClient)
         }
+        .sheet(item: Binding(
+            get: { backendClient.gitEffectReview },
+            set: { value in if value == nil { backendClient.closeGitEffectReview() } }
+        )) { review in
+            GitEffectReviewSheet(
+                effects: backendClient.unresolvedGitEffects,
+                busy: backendClient.gitEffectReviewBusy,
+                errorMessage: backendClient.gitEffectReviewError,
+                localize: { L10n($0) },
+                onRefresh: {
+                    Task { await backendClient.loadUnresolvedGitEffects(sessionID: review.sessionID, worktreeID: review.worktreeID) }
+                },
+                onResolve: { effectID, decision in
+                    Task { await backendClient.resolveGitEffect(effectID: effectID, decision: decision) }
+                },
+                onClose: { backendClient.closeGitEffectReview() }
+            )
+        }
         .confirmationDialog(
             L10nFormat("Remove %d merged Worktrees?", pendingMergedCleanup.count),
             isPresented: Binding(

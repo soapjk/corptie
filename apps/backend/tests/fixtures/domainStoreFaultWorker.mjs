@@ -11,11 +11,19 @@ const sleep = milliseconds => {
 parentPort.postMessage({ type: "ready" });
 parentPort.on("message", message => {
   const input = message.args?.[0] ?? {};
+  if (message.method === "readStoreWriteReceipt") {
+    // This fixture never persists a write receipt; a real Worker records one in
+    // the mutation transaction. Absence is the "did not commit" fact.
+    const payload = new TextEncoder().encode(JSON.stringify({ value: null }));
+    parentPort.postMessage({ type: "result", requestId: message.requestId, payload }, [payload.buffer]);
+    return;
+  }
   if (input.error) {
     const Constructor = input.error.base === "TypeError" ? TypeError : Error;
     const error = Object.assign(new Constructor("injected domain failure"), input.error);
+    if (input.committed === true) { delete error.outcome; error.committed = true; error.retryable = false; }
     parentPort.postMessage({ type: "result", requestId: message.requestId,
-      error: serializeStoreDomainError(error, input.committed === true) });
+      error: serializeStoreDomainError(error) });
     return;
   }
   if (input.crash) process.exit(17);

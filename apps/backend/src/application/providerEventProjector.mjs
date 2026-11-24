@@ -1,10 +1,19 @@
 import { executionPlanItem, finishExecutionPlan, patchExecutionPlan, replaceExecutionPlan, sameExecutionPlanContent, uncertainExecutionPlan } from "./executionPlanProjection.mjs";
 import { isMailboxOperation } from "./mailboxTimelinePolicy.mjs";
+import { timelineNotice } from "../domain/timelineItemContract.mjs";
+import { normalizeProviderFailure, publicTurnFailureMessage } from "../domain/providerFailureText.mjs";
 
 const TERMINAL_EVENT_STATUS = new Map([
   ["turn.completed", "completed"],
   ["turn.failed", "failed"],
   ["turn.cancelled", "cancelled"]
+]);
+
+// Execution items record the Turn state at the moment they were written. A
+// settled Turn owns those items, so none of them may keep advertising an
+// active Turn after the terminal event.
+const ACTIVE_TURN_STATUSES = new Set([
+  "running", "inprogress", "in_progress", "processing", "queued", "pending", "streaming", "started"
 ]);
 
 const CONNECTION_ACTIVITY_EVENT_TYPES = new Set([
@@ -76,9 +85,10 @@ export class ProviderEventProjector {
       ? this.store.getSessionTurn?.(sessionId, event.bindingId, event.turnId) ?? null
       : null;
     if (ITEM_EVENT_TYPES.has(event.type) && event.payload?.item) {
-      const settledTurnStatus = event.type.startsWith("interaction.")
-        ? existingTurn?.execution_status
-        : null;
+      // A settled Turn is the authority for its own lifecycle. Late Provider
+      // items must not reopen it as active: the card would start counting up
+      // again after the Session already reported completion.
+      const settledTurnStatus = existingTurn?.execution_status;
       timelineChanged = this.persistItem(
         sessionId,
         ["completed", "failed", "cancelled"].includes(settledTurnStatus) && !isAsyncInput(event.payload.item)
@@ -194,20 +204,52 @@ export class ProviderEventProjector {
         }
       }
     }
-    if (event.type === "turn.failed" && event.turnId) {
-      timelineChanged = this.persistItem(sessionId, {
-        id: `turn-failure:${event.bindingId}:${event.turnId}`,
-        turnId: event.turnId,
-        turnStatus: "failed",
-        type: "system",
-        title: "执行失败",
-        text: publicTurnFailureMessage(event.payload?.error),
-        status: "failed",
-        createdAt: event.occurredAt ?? event.receivedAt
-      }, event.bindingId) || timelineChanged;
+    // A Turn has exactly one terminal outcome. A late stop must not relabel a
+    // Turn that already failed, and a late failure must not relabel a stopped
+    // Turn with a second notice.
+    const settledStatus = existingTurn?.execution_status;
+    if (event.type === "turn.failed" && event.turnId
+      && !["completed", "cancelled"].includes(settledStatus)) {
+      // A terminal envelope may carry its own notice (the response watchdog
+      // does). It is the authoritative card; never stack a second failure on it.
+      const carriesNotice = (event.payload?.items ?? []).some((item) =>
+        ["system", "warning"].includes(item?.type)
+        && (!event.turnId || !item?.turnId || item.turnId === event.turnId));
+      if (!carriesNotice) {
+        timelineChanged = this.persistItem(sessionId, {
+          id: `turn-failure:${event.bindingId}:${event.turnId}`,
+          turnId: event.turnId,
+          turnStatus: "failed",
+          ...timelineNotice({
+            kind: "turnFailed",
+            text: publicTurnFailureMessage(event.payload?.error)
+          }),
+          createdAt: event.occurredAt ?? event.receivedAt
+        }, event.bindingId) || timelineChanged;
+      }
     }
+    if (event.type === "turn.cancelled" && event.turnId
+      && !["completed", "failed"].includes(settledStatus)) {
+      // One stop notice per Turn for every Provider. It is an upsert on a
+      // deterministic id, so repeated stops cannot append more cards; and it is
+      // skipped when the retry card already reports "本轮执行已停止".
+      const connectionId = `connection-status:${event.bindingId}:${event.turnId}`;
+      if (!this.store.getSessionItem?.(sessionId, connectionId)) {
+        timelineChanged = this.persistItem(sessionId, {
+          id: `turn-cancelled:${event.bindingId}:${event.turnId}`,
+          turnId: event.turnId,
+          turnStatus: "cancelled",
+          ...timelineNotice({ kind: "turnCancelled" }),
+          createdAt: event.occurredAt ?? event.receivedAt
+        }, event.bindingId) || timelineChanged;
+      }
+    }
+    // Settlement is the writer that converges item snapshots, so it reads the
+    // stored value: a projected "completed" here would hide the rows it has to
+    // relabel.
     const projectedTurnItems = event.turnId && TERMINAL_EVENT_STATUS.has(event.type)
-      ? this.store.getItemsForTurn?.(sessionId, event.turnId, session.external?.provider) ?? []
+      ? this.store.getItemsForTurn?.(sessionId, event.turnId, session.external?.provider,
+        { rawTurnStatus: true }) ?? []
       : [];
     if (TERMINAL_EVENT_STATUS.has(event.type)) {
       for (const item of projectedTurnItems) {
@@ -218,6 +260,18 @@ export class ProviderEventProjector {
           turnStatus: TERMINAL_EVENT_STATUS.get(event.type),
           status: item.status === "pending" && !isAsyncInput(item) ? "expired" : item.status
         }, event.bindingId) || timelineChanged;
+      }
+      // Terminal settlement is the single authority for the whole Turn. Only
+      // the final answer used to be relabelled, so a Turn that ended on
+      // commentary left every other item reporting "running" forever: the
+      // Session showed complete while the execution card kept counting up.
+      const settledItemStatus = TERMINAL_EVENT_STATUS.get(event.type);
+      for (const item of projectedTurnItems) {
+        if (item.type === "userMessage" || item.type === "userInput") continue;
+        if (item.turnStatus === settledItemStatus) continue;
+        if (!ACTIVE_TURN_STATUSES.has(String(item.turnStatus ?? "").toLowerCase())) continue;
+        timelineChanged = this.persistItem(sessionId, { ...item, turnStatus: settledItemStatus },
+          event.bindingId) || timelineChanged;
       }
     }
     const terminalFinalItem = finalItemForTurn(projectedTurnItems, event.turnId, event.bindingId);
@@ -570,76 +624,30 @@ function connectionStatusProjection(event, existing, id) {
     : isFailure && !delayed && event.payload?.willRetry === true ? (previous.attempt ?? 0) + 1 : previous.attempt ?? 0;
   const maximum = match ? Math.min(1000, Number(match[2])) : previous.maximum;
   const retrying = isFailure && event.payload?.willRetry === true;
-  let status, title, text;
-  if (isFailure) {
-    status = retrying ? "running" : "failed";
-    title = delayed ? "等待模型响应" : retrying ? "模型连接中断，正在重连" : "模型连接失败";
-    const diagnostic = `${error.message ?? ""} ${error.additionalDetails ?? ""}`;
-    text = delayed ? "尚未收到模型响应，正在等待连接或重连结果。"
-      : /tls|handshake/i.test(diagnostic) ? "模型连接的安全握手未完成。"
-      : /broken pipe|stream disconnected|connection reset/i.test(diagnostic) ? "模型响应传输连接已中断。"
-      : publicTurnFailureMessage(error);
-    if (attempt) text += `\n正在进行第 ${attempt}${maximum ? `/${maximum}` : ""} 次重连。`;
-    if (retrying) text += "\nProvider 正在自动重试，您可以手动停止。";
-  } else {
-    status = terminal === "failed" ? "failed" : terminal === "cancelled" ? "cancelled" : "completed";
-    title = status === "failed" ? "模型连接恢复失败" : status === "cancelled" ? "模型连接等待已停止" : "模型连接已恢复";
-    text = status === "completed" ? "已重新收到模型执行信息。" : status === "cancelled" ? "本轮执行已停止。" : publicTurnFailureMessage(error);
-    if (attempt) text += `\n本轮记录 ${attempt} 次重连。`;
-  }
-  return { id, turnId: event.turnId, turnStatus: terminal ?? (status === "failed" ? "failed" : "inProgress"),
-    type: "warning", title, text, status,
+  const kind = isFailure
+    ? (delayed ? "awaitingModel" : retrying ? "reconnecting" : "connectionFailed")
+    // A non-failure event either resumes the wait (activity) or terminally
+    // settles it; both cases are one notice kind each.
+    : terminal === "failed" ? "connectionLost"
+      : terminal === "cancelled" ? "connectionStopped" : "connectionRestored";
+  const notice = timelineNotice({
+    kind,
+    ...(isFailure && !delayed ? { text: connectionFailureText(error) } : {}),
+    attempt,
+    maximum
+  });
+  return { id, turnId: event.turnId,
+    turnStatus: terminal ?? (notice.status === "failed" ? "failed" : "inProgress"),
+    ...notice,
     createdAt: existing?.createdAt ?? event.occurredAt ?? event.receivedAt,
     rawMetadataJSON: JSON.stringify({ connectionRetry: { schemaVersion: 1, attempt, ...(maximum ? { maximum } : {}) } }) };
 }
 
-function normalizeProviderFailure(error) {
-  if (error && typeof error === "object" && !Array.isArray(error)) {
-    const message = [error.message, error.error, error.detail]
-      .find((value) => typeof value === "string" && value.trim())
-      ?.trim()
-      ?? "Provider turn failed.";
-    return { ...error, message };
-  }
-  if (typeof error === "string" && error.trim()) return { message: error.trim() };
-  return { message: "Provider turn failed." };
-}
-
-// Provider errors may contain host paths, credentials, or gateway internals.
-// Only a small, actionable classification is allowed into the shared client timeline.
-function publicTurnFailureMessage(error) {
-  const failure = normalizeProviderFailure(error);
-  const detail = String(failure.message ?? "");
-  const code = String(failure.code ?? "").toUpperCase();
-  if (code === "UPSTREAM_ACCOUNT_UNAVAILABLE" || /no eligible upstream account/i.test(detail)) {
-    return "推理服务没有可用的上游账号。请检查网关账号状态后重试。";
-  }
-  if (code === "UPSTREAM_PROVIDER_UNAVAILABLE" || /all target providers failed/i.test(detail)) {
-    return "推理网关的所有上游服务均请求失败。请检查网关和上游账号状态后重试。";
-  }
-  if (/model is at capacity|model.*overload|serverOverloaded/i.test(`${detail} ${code}`)) {
-    return "模型服务当前容量不足。请稍后重试或切换模型。";
-  }
-  if (code === "AUTHENTICATION_FAILED" || /authentication failed/i.test(detail)) {
-    return "模型服务认证失败。请检查当前 Provider 的凭据。";
-  }
-  if (code === "PERMISSION_DENIED" || /permission denied/i.test(detail)) {
-    return "模型服务拒绝了请求。请检查账号和模型权限。";
-  }
-  if (code === "RATE_LIMITED" || /rate limit/i.test(detail)) {
-    return "模型服务达到请求限额。请稍后重试。";
-  }
-  if (code === "REQUEST_TIMEOUT" || /timed? out/i.test(detail)) {
-    return "模型服务请求超时。请检查网络后重试。";
-  }
-  if (code === "NETWORK_ERROR" || /network error/i.test(detail)) {
-    return "无法连接模型服务。请检查网络或网关状态后重试。";
-  }
-  if (code === "PROVIDER_SERVICE_ERROR" || failure.statusCode === 503 || /service is temporarily unavailable/i.test(detail)) {
-    const status = Number(failure.statusCode ?? failure.status);
-    return `模型服务暂不可用${status === 503 ? "（HTTP 503）" : ""}。请检查网关及上游账号状态，或稍后重试。`;
-  }
-  return "本次模型执行失败。请检查 Provider 状态后重试。";
+function connectionFailureText(error) {
+  const diagnostic = `${error.message ?? ""} ${error.additionalDetails ?? ""}`;
+  if (/tls|handshake/i.test(diagnostic)) return "模型连接的安全握手未完成。";
+  if (/broken pipe|stream disconnected|connection reset/i.test(diagnostic)) return "模型响应传输连接已中断。";
+  return publicTurnFailureMessage(error);
 }
 
 function latestAgentItemFromPayload(payload) {

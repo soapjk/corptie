@@ -7,6 +7,13 @@ import { storeDomainError, validateStoreDomainArguments } from "./storeDomainCon
 // Protocol: ready/fatal, execute {requestId,method,args}, result with transferred
 // JSON {value}, committed/notifications or a structured error. Mutations are
 // never retried; callers may explicitly reconcile a durable request receipt.
+// A single writer plus bursty background producers can starve a queued write
+// past STORE_QUEUE_TIMEOUT (10s). There was no way to tell which operation held
+// the only writer, so emit a slow-operation signal with both the queue wait and
+// the execution time. Injected as a callback to keep this transport decoupled
+// from the logging module and trivially assertable in tests.
+const DEFAULT_SLOW_OPERATION_MS = 2000;
+
 export class NamedDatabaseQueue {
   constructor(options) {
     this.options = { committed: () => {}, invalidated: () => {}, ...options };
@@ -18,6 +25,14 @@ export class NamedDatabaseQueue {
     this.closed = false;
     this.initializing = null;
     this.closeFlight = null;
+    this.slowOperationMs = bounded(options.slowOperationMs, DEFAULT_SLOW_OPERATION_MS, 1, 120000);
+    this.onSlowOperation = typeof options.onSlowOperation === "function" ? options.onSlowOperation : null;
+  }
+
+  reportSlow(request, detail) {
+    if (!this.onSlowOperation) return;
+    const signal = { kind: request.kind, method: request.method, requestId: request.requestId, ...detail };
+    try { this.onSlowOperation(signal); } catch { /* observability cannot change store behavior */ }
   }
 
   initialize() {
@@ -77,8 +92,10 @@ export class NamedDatabaseQueue {
     try { validateStoreDomainArguments(options.runtimeConfiguration == null ? args : [args, options.runtimeConfiguration], this.options.maximumInputBytes); }
     catch (error) { return Promise.reject(error); }
     if (options.signal?.aborted) return Promise.reject(notSubmitted("STORE_CANCELLED", "The database operation was cancelled."));
-    if (this.queue.length >= this.options.capacity) return Promise.reject(notSubmitted("STORE_QUEUE_FULL", "The database queue is full."));
-    const operationKind = this.options.operationKind?.(method) ?? this.kind;
+    // A receipt lookup is how the port recovers a lost write response, so it may
+    // not be dropped just because user traffic filled the queue.
+    if (!options.internal && this.queue.length >= this.options.capacity) return Promise.reject(notSubmitted("STORE_QUEUE_FULL", "The database queue is full."));
+    const operationKind = options.kind ?? this.options.operationKind?.(method) ?? this.kind;
     if (!["read", "write"].includes(operationKind)) {
       return Promise.reject(notSubmitted("STORE_OPERATION_UNSUPPORTED", "The operation has no declared execution kind."));
     }
@@ -87,7 +104,9 @@ export class NamedDatabaseQueue {
       return Promise.reject(notSubmitted("STORE_REQUEST_ID_INVALID", "A bounded request identity is required."));
     }
     return new Promise((resolve, reject) => {
-      const request = { requestId, method, kind: operationKind, args: structuredClone(args), runtimeConfiguration: options.runtimeConfiguration == null ? undefined : structuredClone(options.runtimeConfiguration), options, resolve, reject, settled: false };
+      const request = { requestId, method, kind: operationKind, internal: options.internal === true,
+        replayed: options.replayed === true,
+        args: structuredClone(args), runtimeConfiguration: options.runtimeConfiguration == null ? undefined : structuredClone(options.runtimeConfiguration), options, resolve, reject, settled: false };
       request.finish = (error, result) => {
         if (request.settled) return;
         request.settled = true;
@@ -104,12 +123,15 @@ export class NamedDatabaseQueue {
         } else if (request.slot) this.expire(request.slot, "STORE_CANCELLED");
       };
       options.signal?.addEventListener("abort", request.onAbort, { once: true });
+      const queueTimeoutMs = bounded(options.queueTimeoutMs ?? this.options.queueTimeoutMs, 10000, 1, 120000);
+      request.queuedAt = Date.now();
       request.queueTimer = setTimeout(() => {
         const index = this.queue.indexOf(request);
         if (index < 0) return;
         this.queue.splice(index, 1);
+        this.reportSlow(request, { outcome: "queue_timeout", queueWaitMs: Date.now() - request.queuedAt, queueTimeoutMs });
         request.finish(notSubmitted("STORE_QUEUE_TIMEOUT", "The operation expired before submission to SQLite."));
-      }, bounded(options.queueTimeoutMs ?? this.options.queueTimeoutMs, 10000, 1, 120000));
+      }, queueTimeoutMs);
       request.queueTimer.unref?.();
       this.queue.push(request);
       this.drain();
@@ -137,9 +159,17 @@ export class NamedDatabaseQueue {
       const request = slot.current = this.queue.shift();
       request.slot = slot;
       clearTimeout(request.queueTimer);
-      request.executionTimer = setTimeout(() => this.expire(slot, "STORE_READ_TIMEOUT"),
-        bounded(request.options.timeoutMs ?? (request.kind === "read" ? this.options.readTimeoutMs : this.options.writeTimeoutMs),
-          request.kind === "read" ? 5000 : 10000, 1, 300000));
+      request.queueWaitMs = Date.now() - request.queuedAt;
+      if (request.queueWaitMs >= this.slowOperationMs) {
+        this.reportSlow(request, { outcome: "slow_queue_wait", queueWaitMs: request.queueWaitMs });
+      }
+      request.startedAt = Date.now();
+      const executionTimeoutMs = bounded(request.options.timeoutMs ?? (request.kind === "read" ? this.options.readTimeoutMs : this.options.writeTimeoutMs),
+        request.kind === "read" ? 5000 : 10000, 1, 300000);
+      // A write deadline is a write timeout even though the port reports it
+      // through the same expiry path.
+      request.executionTimer = setTimeout(() => this.expire(slot,
+        request.kind === "write" ? "STORE_WRITE_TIMEOUT" : "STORE_READ_TIMEOUT"), executionTimeoutMs);
       request.executionTimer.unref?.();
       try { slot.worker.postMessage({ type: "execute", requestId: request.requestId, method: request.method, args: request.args, ...(request.runtimeConfiguration == null ? {} : { runtimeConfiguration: request.runtimeConfiguration }) }); }
       catch {
@@ -162,15 +192,89 @@ export class NamedDatabaseQueue {
   expire(slot, code) {
     const request = slot.current;
     if (!request || request.settled) return;
+    this.reportSlow(request, { outcome: "execution_expired", queueWaitMs: request.queueWaitMs ?? 0,
+      executionMs: request.startedAt ? Date.now() - request.startedAt : 0, code });
     if (request.kind === "write") {
-      // The transaction might already have committed. Keep this slot reserved,
-      // deliver any later commit notifications, and NEVER retry the mutation.
-      const error = unknownWrite("The write result is not yet known; reconcile its domain receipt before retrying.");
-      request.finish(error);
-      notify(this.options.invalidated, error);
+      // A write that missed its deadline cannot be classified from the transport
+      // alone. Stop the writer so SQLite finishes (commit or rollback) the
+      // transaction, then settle from the durable receipt. The mutation is never
+      // replayed here.
+      this.retire(slot, storeDomainError(code, "The write Worker was stopped so its durable receipt can decide the outcome."),
+        { countFailure: false });
     } else {
       request.finish(storeDomainError(code, "The database read was cancelled or exceeded its deadline."));
       this.retire(slot, storeDomainError(code, "The database read was interrupted."));
+    }
+  }
+
+  // Called after a writer is gone. Every write queue must turn this into one of
+  // two definite facts. There are exactly two supported ways to do that:
+  //   1. a durable receipt written inside the same transaction (default), or
+  //   2. `replayLostWrite` for domains whose writes are idempotent by request
+  //      identity, where re-submitting the identical request converges on the
+  //      same committed state and returns its result.
+  // Neither path guesses, and neither replays a non-idempotent mutation.
+  async settleLostWrite(request, termination, cause) {
+    try {
+      await Promise.allSettled([termination]);
+      if (this.options.replayLostWrite === true && !request.replayed) {
+        // One bounded re-submission. If that attempt loses its own response the
+        // nested settlement is marked `replayed` and can only use a receipt, so
+        // this cannot loop.
+        let value;
+        try {
+          value = await this.request(request.method, request.args, {
+            internal: true, replayed: true, kind: request.kind,
+            timeoutMs: bounded(this.options.replayTimeoutMs ?? this.options.writeTimeoutMs, 10000, 1, 300000)
+          });
+        } catch (error) {
+          // The replay is a second, independent attempt: its failure says nothing
+          // about the first one, so it cannot be reported as "not committed".
+          request.finish(storeDomainError("STORE_UNAVAILABLE",
+            `Neither the lost write nor its repeat could be decided (${error?.code ?? "unknown failure"}).`,
+            503, { retryable: true, causeCode: error?.code ?? null }));
+          return;
+        }
+        request.finish(null, value);
+        notify(this.options.committed, { stateDirty: true, timelines: [] });
+        return;
+      }
+      // A write queue usually cannot read its own receipt back while another
+      // process holds the write lock, because a replacement writer has to
+      // re-open the database read-write. Owners that also run read-only Workers
+      // supply `readWriteReceipt` so the lookup never depends on a write lock.
+      const readReceipt = this.options.readWriteReceipt;
+      const receipt = await (typeof readReceipt === "function"
+        ? readReceipt(request.requestId)
+        : this.request("readStoreWriteReceipt", [request.requestId],
+          { kind: "read", internal: true, timeoutMs: bounded(this.options.receiptTimeoutMs, 5000, 1, 60000) }));
+      if (!receipt) {
+        request.finish(storeDomainError("STORE_WRITE_NOT_COMMITTED",
+          `The write did not commit (${cause ?? "writer stopped"}); SQLite rolled its transaction back.`,
+          503, { retryable: true }));
+        return;
+      }
+      if (!receipt.resultJson) {
+        request.finish(committedResultUnavailable("The write committed but its stored result is unavailable."));
+        notify(this.options.committed, { stateDirty: true, timelines: [] });
+        return;
+      }
+      let value;
+      try { value = JSON.parse(receipt.resultJson).value; }
+      catch {
+        request.finish(committedResultUnavailable("The committed write receipt holds an unreadable result."));
+        notify(this.options.committed, { stateDirty: true, timelines: [] });
+        return;
+      }
+      request.finish(null, value);
+      notify(this.options.committed, { stateDirty: true, timelines: [] });
+    } catch (error) {
+      // The receipt cannot be read because the database itself is unavailable.
+      // That is a service-wide failure, not an undecided mutation: fail closed
+      // and let supervision/restart replay the read.
+      request.finish(storeDomainError("STORE_UNAVAILABLE",
+        `The write receipt could not be read back: ${error?.message ?? "database unavailable"}.`,
+        503, { retryable: false, causeCode: error?.code ?? null }));
     }
   }
 
@@ -192,17 +296,28 @@ export class NamedDatabaseQueue {
     if (message?.type !== "result" || message.requestId !== slot.current?.requestId) return;
     const request = slot.current;
     slot.current = null;
-    this.failures[slot.index] = 0;
+    // An internal reconciliation read must not reset the restart budget that a
+    // crashed user write just consumed.
+    if (!request.internal) this.failures[slot.index] = 0;
     clearTimeout(request.executionTimer);
+    if (request.startedAt) {
+      const executionMs = Date.now() - request.startedAt;
+      if (executionMs >= this.slowOperationMs) {
+        this.reportSlow(request, { outcome: "slow_execution", queueWaitMs: request.queueWaitMs ?? 0, executionMs });
+      }
+    }
     if (this.kind === "write" && message.committed) notify(this.options.committed, message.notifications);
     if (message.error) request.finish(fromWire(message.error));
     else {
       try { request.finish(null, JSON.parse(new TextDecoder().decode(message.payload)).value); }
       catch {
-        const error = request.kind === "write" ? unknownWrite("The committed write response could not be decoded.")
-          : storeDomainError("STORE_RESPONSE_INVALID", "The database read returned an invalid response.");
+        // message.committed is the Worker's own statement about the transaction,
+        // so the broken frame never turns a committed write into a retry.
+        const error = request.kind !== "write" ? storeDomainError("STORE_RESPONSE_INVALID", "The database read returned an invalid response.")
+          : message.committed ? committedResultUnavailable("The write committed but its response frame could not be decoded.")
+            : storeDomainError("STORE_WRITE_NOT_COMMITTED", "The write returned an unreadable response and did not commit.", 503, { retryable: true });
         request.finish(error);
-        if (request.kind === "write") notify(this.options.invalidated, error);
+        if (request.kind === "write" && message.committed) notify(this.options.committed, { stateDirty: true, timelines: [] });
       }
     }
     slot.idleResolve?.();
@@ -215,16 +330,28 @@ export class NamedDatabaseQueue {
       && slot.ready && !slot.current && !slot.retiring) slot.worker.unref?.();
   }
 
-  retire(slot, error) {
+  retire(slot, error, options = {}) {
     if (this.slots[slot.index] !== slot || slot.retiring) return;
     slot.retiring = true;
-    if (!this.closed && !["STORE_READ_TIMEOUT", "STORE_CANCELLED"].includes(error.code)) this.failures[slot.index]++;
+    if (options.countFailure !== false && !this.closed
+      && !["STORE_READ_TIMEOUT", "STORE_CANCELLED"].includes(error.code)) this.failures[slot.index]++;
     clearTimeout(slot.startupTimer);
     slot.readyReject(error);
     const request = slot.current;
     slot.current = null;
-    if (request) {
-      const failure = request.kind === "write" ? unknownWrite("The database Worker stopped before a write result was received.") : error;
+    // A write whose writer died is settled from its durable receipt, never from
+    // a guess. Closing the port skips reconciliation: shutdown cannot wait on a
+    // replacement Worker, and the receipt stays on disk for the next boot.
+    const settleFromReceipt = Boolean(request) && request.kind === "write"
+      && !request.settled && !this.closed;
+    if (request && !settleFromReceipt) {
+      // Shutdown is the one place where the port cannot wait for a replacement
+      // Worker to read the receipt. Reporting the write as committed is the
+      // conservative side of that gap: it forbids replays and compensations,
+      // and the on-disk receipt still lets the next boot settle it.
+      const failure = request.kind === "write"
+        ? committedResultUnavailable("The write result is unavailable because the Store is closing; treat it as committed.")
+        : error;
       request.finish(failure);
       if (request.kind === "write") notify(this.options.invalidated, failure);
     }
@@ -241,6 +368,11 @@ export class NamedDatabaseQueue {
       this.drain();
     });
     this.retiring.add(termination);
+    if (settleFromReceipt) {
+      request.reconciling = true;
+      clearTimeout(request.executionTimer);
+      void this.settleLostWrite(request, termination, error.code);
+    }
   }
 
   close(options = {}) {
@@ -269,7 +401,9 @@ export class NamedDatabaseQueue {
 }
 
 function notSubmitted(code, message) { return storeDomainError(code, message, 503, { outcome: "not_submitted" }); }
-function unknownWrite(message) { return storeDomainError("STORE_WRITE_OUTCOME_UNKNOWN", message, 503, { outcome: "unknown", retryable: false }); }
+function committedResultUnavailable(message) {
+  return storeDomainError("STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", message, 503, { committed: true, retryable: false });
+}
 function notify(listener, value) {
   try { Promise.resolve(listener?.(value)).catch(() => {}); }
   catch { /* A consumer cannot turn a committed write into a failed transaction. */ }

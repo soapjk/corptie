@@ -18,7 +18,7 @@ export class CollaborationDeliveryDispatcher {
     try{
       result=await this.runtime.startTurn(route.providerSessionId,admitted.text,{deliveryId,messageId:admitted.envelope.message.messageId,taskId:admitted.envelope.task.taskId});
     }catch(error){
-      if(error.code==='STORE_WRITE_OUTCOME_UNKNOWN')throw error;
+      if(error.committed === true)throw error;
       return this.core.store.command('settleCoordinationDeliveryDispatch',[{deliveryId,...receipt(admitted),
         error:{code:error.code??'DELIVERY_FAILED',message:error.message},notStarted:error.code==='SESSION_BUSY'||error.effectNotStarted===true}]);
     }

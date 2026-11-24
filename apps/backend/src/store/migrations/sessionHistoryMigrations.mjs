@@ -27,8 +27,55 @@ export function migrateSessionLogsForeignKey({ selectOne, db }) {
   }
 }
 
-export function backfillSessionItemPresentation({ runDataMigrationOnce, db }) {
-  runDataMigrationOnce("session-item-presentation-v1", () => {
+// Codex approvals and Claude permission prompts were stored under two type
+// names for one message kind. Rewrite the historical rows so every reader sees
+// a single `choice`; the renderer keeps `approval` as a read alias anyway.
+export function unifyDecisionItemTypes({ runDataMigrationOnce, db }) {
+  runDataMigrationOnce("session-item-decision-type-v1", () => {
+    db.run("UPDATE session_items SET type = 'choice' WHERE type = 'approval'");
+  });
+}
+
+// Two adapter writers that no longer exist titled their cards themselves:
+// Claude's `appendItem(...)` used the Provider name as the title ("Claude Code"
+// + "Interrupted current Claude Code turn." / "Switched Claude model to …"),
+// and Codex's live cache wrote a "Turn failed" completion card carrying the raw
+// upstream error text. The unified contract never produces that shape (a system
+// card is titled by its kind, a completion card by its status), so the rows are
+// pure historical noise that renders as duplicates next to the Turn summary.
+// Archive the exact rows, then drop them from the materialized Timeline.
+export const LEGACY_PROVIDER_NOISE_MIGRATION_ID = "session-item-legacy-provider-noise-v1";
+export const LEGACY_PROVIDER_NOISE_WHERE = [
+  "(type = 'system' AND title = 'Claude Code')",
+  "(type = 'taskComplete' AND title = 'Turn failed')"
+].join(" OR ");
+
+export function archiveLegacyProviderNoise({ runDataMigrationOnce, db }) {
+  runDataMigrationOnce(LEGACY_PROVIDER_NOISE_MIGRATION_ID, () => {
+    db.run(`
+      CREATE TABLE IF NOT EXISTS session_item_archive_v1 (
+        session_id TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        archived_at TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY (session_id, item_id)
+      )
+    `);
+    const rows = db.all(`SELECT * FROM session_items WHERE ${LEGACY_PROVIDER_NOISE_WHERE}`);
+    const archivedAt = new Date().toISOString();
+    for (const row of rows) {
+      db.run(
+        `INSERT OR REPLACE INTO session_item_archive_v1
+         (session_id, item_id, reason, archived_at, payload) VALUES (?, ?, ?, ?, ?)`,
+        [row.session_id, row.id, LEGACY_PROVIDER_NOISE_MIGRATION_ID, archivedAt, JSON.stringify(row)]
+      );
+    }
+    db.run(`DELETE FROM session_items WHERE ${LEGACY_PROVIDER_NOISE_WHERE}`);
+  });
+}
+
+export function backfillSessionItemPresentation({ runDataMigrationOnce, db }) {  runDataMigrationOnce("session-item-presentation-v1", () => {
     db.run(`
       UPDATE session_items
       SET presentation_role = COALESCE(

@@ -1,5 +1,6 @@
 import { createdAtFromOrNow } from "../utils/timestamps.mjs";
 import { modelFromArgs, reasoningFromArgs } from "./storedSessionProjection.mjs";
+import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
 
 export function serializeActiveChoicePrompt(options = null, prompt = "", existing = null) {
   const source = existing && typeof existing === "object"
@@ -34,7 +35,7 @@ export function toSessionSummary(session) {
   }
 
   const latest = lastMeaningfulText(session.items ?? []);
-  const status = session.status === "running" && session.items?.at(-1)?.type === "approval"
+  const status = session.status === "running" && isDecisionItemType(session.items?.at(-1)?.type)
     ? "blocked"
     : session.status;
 

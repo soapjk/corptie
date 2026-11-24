@@ -1,12 +1,15 @@
+import { timelineItem } from "../domain/timelineItemContract.mjs";
+
 export function buildToolChoice(toolName, input, context = {}) {
   if (toolName === "AskUserQuestion") {
     const questions = normalizeAskUserQuestions(input);
     if (questions.length > 0 && questions[0].options.length > 0) {
       const firstQuestion = questions[0];
+      const canonical = questionCanonical(firstQuestion, 0, questions.length);
       return {
         kind: "ask-user",
-        title: "Claude needs input",
-        text: askUserQuestionText(firstQuestion, 0, questions.length),
+        ...timelineItem({ type: "choice", canonical }),
+        canonical,
         questions,
         originalQuestions: Array.isArray(input?.questions) ? input.questions : null,
         questionIndex: 0,
@@ -14,11 +17,12 @@ export function buildToolChoice(toolName, input, context = {}) {
         options: askUserQuestionOptions(firstQuestion, 0)
       };
     }
-    const question = typeof input?.question === "string" ? input.question.trim() : "Claude needs your input.";
+    const question = typeof input?.question === "string" ? input.question.trim() : "";
+    const canonical = { decisionKind: "question", prompt: question, limitation: true };
     return {
       kind: "ask-user-unsupported",
-      title: "Claude needs input",
-      text: `${question}\n\nCurrent Corptie build only supports option-style AskUserQuestion prompts.`,
+      ...timelineItem({ type: "choice", canonical }),
+      canonical,
       options: [
         { id: "deny", label: "Cancel", role: "deny", index: 0, selected: false }
       ]
@@ -31,23 +35,23 @@ export function buildToolChoice(toolName, input, context = {}) {
   const blockedPath = typeof context?.blockedPath === "string" && context.blockedPath.trim()
     ? context.blockedPath.trim()
     : (typeof input?.blockedPath === "string" && input.blockedPath.trim() ? input.blockedPath.trim() : null);
-  const title = typeof context?.title === "string" && context.title.trim()
-    ? context.title.trim()
-    : `Allow Claude Code to use tool \`${toolName}\`?`;
-  const description = typeof context?.description === "string" && context.description.trim()
-    ? context.description.trim()
-    : null;
-  const details = [
-    title,
-    description,
+  // Only facts cross this boundary: which tool, what the SDK said about it, and
+  // why it was blocked. Prompt wording belongs to the shared contract.
+  const canonical = {
+    decisionKind: "approval",
+    tool: { name: toolName },
+    prompt: typeof context?.title === "string" ? context.title.trim() : "",
+    description: typeof context?.description === "string" && context.description.trim()
+      ? context.description.trim()
+      : null,
     decisionReason,
-    blockedPath ? `Path: ${blockedPath}` : null
-  ].filter(Boolean).join("\n\n");
+    blockedPath
+  };
 
   return {
     kind: "tool-approval",
-    title: "Claude tool approval",
-    text: details,
+    ...timelineItem({ type: "choice", canonical }),
+    canonical,
     toolName,
     toolUseID: context?.toolUseID ?? null,
     suggestions: Array.isArray(context?.suggestions) ? context.suggestions : undefined,
@@ -56,6 +60,20 @@ export function buildToolChoice(toolName, input, context = {}) {
       { id: "allow-always", label: "Always Allow", role: "approve_always", index: 1, selected: false },
       { id: "deny", label: "Deny", role: "deny", index: 2, selected: false }
     ]
+  };
+}
+
+// The facts behind one AskUserQuestion prompt.
+function questionCanonical(question, questionIndex, questionTotal) {
+  return {
+    decisionKind: "question",
+    prompt: question.question,
+    header: question.header,
+    questionIndex,
+    questionTotal,
+    optionDescriptions: question.options
+      .filter((option) => option.description)
+      .map((option) => ({ label: option.label, description: option.description }))
   };
 }
 
@@ -121,16 +139,6 @@ function normalizeAskUserQuestions(input = {}) {
     .filter((question) => question.question && question.options.length > 0);
 }
 
-function askUserQuestionText(question, index, total) {
-  const progress = total > 1 ? `Question ${index + 1} of ${total}\n\n` : "";
-  const header = question.header ? `${question.header}\n\n` : "";
-  const descriptions = question.options
-    .filter((option) => option.description)
-    .map((option) => `${option.label}: ${option.description}`)
-    .join("\n");
-  return `${progress}${header}${question.question}${descriptions ? `\n\n${descriptions}` : ""}`;
-}
-
 function askUserQuestionOptions(question, questionIndex) {
   return question.options.map((option, optionIndex) => ({
     id: `question-${questionIndex}-option-${optionIndex}`,
@@ -159,7 +167,10 @@ export function advanceAskUserChoice(session, pendingDecision, option, { markPen
   session.pendingChoices.delete(choice.id);
   choice.questionIndex = questionIndex + 1;
   choice.id = `${session.id}:choice:${session.nextItemSeq}`;
-  choice.text = askUserQuestionText(nextQuestion, choice.questionIndex, choice.questions.length);
+  choice.canonical = questionCanonical(nextQuestion, choice.questionIndex, choice.questions.length);
+  const renderedChoice = timelineItem({ type: "choice", canonical: choice.canonical });
+  choice.title = renderedChoice.title;
+  choice.text = renderedChoice.text;
   choice.options = askUserQuestionOptions(nextQuestion, choice.questionIndex);
   session.pendingChoices.set(choice.id, pendingDecision);
   session.pendingChoice = choice;

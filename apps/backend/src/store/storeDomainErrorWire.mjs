@@ -17,6 +17,9 @@ function fields(error) {
   }
   if (error?.outcome === "unknown") result.retryable = false;
   else if (typeof error?.retryable === "boolean") result.retryable = error.retryable;
+  // A committed write can still fail to return its result. That fact must reach
+  // the caller so it does not treat a committed mutation as a rejected one.
+  if (typeof error?.committed === "boolean") result.committed = error.committed;
   for (const key of ["details", "value", "busyContext"]) {
     if (!error || !Object.hasOwn(error, key) || error[key] === undefined) continue;
     try {
@@ -27,15 +30,22 @@ function fields(error) {
   return result;
 }
 
+// `committed` is the Worker's own statement about the transaction it just
+// finished, so a response that fails after COMMIT still tells the caller the
+// mutation happened instead of leaving the outcome undecided.
 export function serializeStoreDomainError(error, committed = false) {
-  return {
+  const serialized = {
     base: error instanceof TypeError ? "TypeError" : error instanceof RangeError ? "RangeError" : "Error",
-    code: committed ? "STORE_WRITE_OUTCOME_UNKNOWN" : error?.code ?? "STORE_OPERATION_FAILED",
-    message: committed ? "The write committed but its response is unavailable; inspect the domain receipt." : error?.message ?? "The database operation failed.",
+    code: error?.code ?? "STORE_OPERATION_FAILED",
+    message: error?.message ?? "The database operation failed.",
     statusCode: error?.statusCode ?? error?.status ?? 500,
-    ...fields(error),
-    ...(committed ? { outcome: "unknown", retryable: false } : {})
+    ...fields(error)
   };
+  if (committed && serialized.committed === undefined) {
+    serialized.committed = true;
+    serialized.retryable = false;
+  }
+  return serialized;
 }
 
 export function deserializeStoreDomainError(error) {

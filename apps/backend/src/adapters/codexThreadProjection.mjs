@@ -1,8 +1,9 @@
 import { codexPermissionsFromThread } from "../utils/codexPermissions.mjs";
 import { createdAtFrom } from "../utils/timestamps.mjs";
-import { providerRawMetadataJSON } from "../utils/providerRawMetadata.mjs";
+import { providerRawMetadataJSON, providerSafeToolText } from "../utils/providerRawMetadata.mjs";
 import { toolExecutionForItem, withToolExecutionMetadata } from "../utils/toolExecutionProjection.mjs";
 import { changeSetForCodexItem, withChangeSetMetadata } from "../utils/changeSetProjection.mjs";
+import { timelineItem } from "../domain/timelineItemContract.mjs";
 import { asyncQuestionInput } from "../application/structuredInteraction.mjs";
 
 // Provider-native values become shared Session/timeline projections here.
@@ -105,14 +106,17 @@ function codexAppServerCapabilities() {
 }
 
 export function mapThreadItem(turn, item) {
+  const canonical = codexCanonicalPayload(item);
   const mapped = {
     id: item.id,
     turnId: turn.id,
     turnStatus: turn.status,
-    type: item.type,
-    title: itemTitle(item),
-    text: itemText(item),
-    status: item.status ?? null,
+    ...timelineItem({
+      type: item.type,
+      status: item.status ?? null,
+      agentName: "Codex",
+      canonical
+    }),
     presentationRole: normalizedCodexPresentationRole(item.phase ?? item.presentationRole),
     createdAt: createdAtFrom(item, turn),
     rawMetadataJSON: providerRawMetadataJSON("codex-app-server", item, { source: "provider_item" })
@@ -125,7 +129,7 @@ export function mapThreadItem(turn, item) {
     mapped.rawMetadataJSON = JSON.stringify({ ...JSON.parse(mapped.rawMetadataJSON), userInput });
   }
   const toolExecution = toolExecutionForItem(mapped, {
-    input: codexToolInput(item),
+    input: canonical.toolInput ?? null,
     result: item.aggregatedOutput ?? item.result ?? item.output ?? item.error ?? null
   });
   mapped.rawMetadataJSON = withToolExecutionMetadata(mapped.rawMetadataJSON, toolExecution);
@@ -143,13 +147,53 @@ export function mapThreadItem(turn, item) {
   return mapped;
 }
 
-function codexToolInput(item) {
-  switch (item.type) {
-  case "commandExecution": return item.command ?? null;
-  case "fileChange": return (item.changes ?? []).map((change) => change.path).filter(Boolean).join("\n");
-  case "mcpToolCall": case "dynamicToolCall": return item.arguments ?? null;
-  case "webSearch": return item.query ?? null;
-  default: return null;
+// Codex native item -> the shared canonical payload. Only field extraction
+// lives here; titles and texts come from domain/timelineItemContract.mjs so a
+// Codex command and a Claude command render through the same code path.
+export function codexCanonicalPayload(item) {
+  switch (item?.type) {
+    case "userMessage":
+      return { text: (item.content ?? [])
+        .map((content) => content?.type === "text" ? content.text : `[${content?.type}]`)
+        .join("\n") };
+    case "agentMessage":
+      return { text: item.text ?? "" };
+    case "reasoning":
+      return { summary: [...(item.summary ?? [])].join("\n"), text: [...(item.content ?? [])].join("\n") };
+    case "plan":
+      return { text: item.text ?? "" };
+    case "commandExecution":
+      return {
+        command: item.command ?? "",
+        output: item.aggregatedOutput ?? "",
+        toolInput: item.command ?? null
+      };
+    case "fileChange": {
+      const paths = (item.changes ?? []).map((change) => change?.path).filter(Boolean);
+      return {
+        paths,
+        changeCount: item.changes?.length ?? 0,
+        toolInput: paths.length ? paths.join("\n") : null
+      };
+    }
+    case "mcpToolCall":
+      return {
+        tool: { server: item.server ?? null, name: item.tool ?? null },
+        argumentsText: item.arguments ? providerSafeToolText(item.arguments, { pretty: true }) : "{}",
+        toolInput: item.arguments ?? null
+      };
+    case "dynamicToolCall":
+      return {
+        tool: { name: item.tool ?? null },
+        argumentsText: item.arguments ? providerSafeToolText(item.arguments, { pretty: true }) : "{}",
+        toolInput: item.arguments ?? null
+      };
+    case "webSearch":
+      return { query: item.query ?? "", toolInput: item.query ?? null };
+    case "imageView":
+      return { imagePath: item.path ?? "" };
+    default:
+      return { text: item?.text ?? "" };
   }
 }
 
@@ -170,67 +214,4 @@ function fileChangeKind(kind) {
     return kind.type;
   }
   return "update";
-}
-
-function itemTitle(item) {
-  switch (item.type) {
-    case "userMessage":
-      return "User";
-    case "agentMessage":
-      return "Codex";
-    case "reasoning":
-      return "Reasoning";
-    case "plan":
-      return "Plan";
-    case "commandExecution":
-      return `Command ${item.status ?? ""}`.trim();
-    case "fileChange":
-      return `File changes ${item.status ?? ""}`.trim();
-    case "mcpToolCall":
-      return `MCP ${item.server}.${item.tool}`;
-    case "dynamicToolCall":
-      return `Tool ${item.tool}`;
-    case "webSearch":
-      return "Web search";
-    default:
-      return item.type;
-  }
-}
-
-function itemText(item) {
-  switch (item.type) {
-    case "userMessage":
-      return (item.content ?? [])
-        .map((content) => content.type === "text" ? content.text : `[${content.type}]`)
-        .join("\n");
-    case "agentMessage":
-      return item.text ?? "";
-    case "reasoning":
-      return [...(item.summary ?? []), ...(item.content ?? [])].join("\n");
-    case "plan":
-      return item.text ?? "";
-    case "commandExecution": {
-      const output = item.aggregatedOutput ? `\n\n${truncate(item.aggregatedOutput, 1200)}` : "";
-      return `$ ${item.command}${output}`;
-    }
-    case "fileChange":
-      return `${item.changes?.length ?? 0} file change(s)`;
-    case "mcpToolCall":
-      return JSON.stringify(item.arguments ?? {}, null, 2);
-    case "dynamicToolCall":
-      return JSON.stringify(item.arguments ?? {}, null, 2);
-    case "webSearch":
-      return item.query ?? "";
-    case "imageView":
-      return item.path ?? "";
-    default:
-      return "";
-  }
-}
-
-function truncate(text, maxLength) {
-  if (!text || text.length <= maxLength) {
-    return text ?? "";
-  }
-  return `${text.slice(0, maxLength - 3)}...`;
 }

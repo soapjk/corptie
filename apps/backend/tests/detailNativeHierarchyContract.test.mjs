@@ -83,3 +83,29 @@ test('native detail carries the same bounded progress snapshot as the chat card'
  const card=doc.cards.find(card=>card.kind==='coordinationProgress');assert.deepEqual(card.data,progress);
  assert.equal(card.revision,'1');assert.equal(validateNativeBusinessDocument(doc),doc);
 });
+
+test('coordination progress accepts dispatched assignments whose child Task does not exist yet',async()=>{
+ const {projectCoordinationProgress}=await import('../src/application/coordinationProgressProjection.mjs');
+ // A pending dispatch has no target Task yet: both rows carry taskId null. Row
+ // identity must not fall back to the shared `undefined` key here, otherwise two
+ // unrelated dispatches look like duplicates and the whole detail snapshot 500s.
+ const progress=projectCoordinationProgress({batchId:'progress:pending',parentSessionId:'logical:parent',revision:1,
+  updatedAt:'2026-11-24T00:00:00Z',assignments:[
+   {assignmentId:'dispatch:one',taskId:null,sessionId:null,title:'派发一',dispatchState:'queued',updatedAt:'2026-11-24T00:00:00Z'},
+   {assignmentId:'dispatch:two',taskId:null,sessionId:null,title:'派发二',dispatchState:'queued',updatedAt:'2026-11-24T00:00:00Z'}]});
+ const doc=projectNativeBusinessDocument({session:{sessionKind:'worker'},logicalSessionId:'logical:parent',
+  task:{id:'task:parent',title:'Parent',revision:1,coordinationProgress:progress}},{},'pending-dispatch');
+ const card=doc.cards.find(card=>card.kind==='coordinationProgress');
+ assert.equal(card.data.items.length,2);
+ assert.equal(validateNativeBusinessDocument(doc),doc);
+});
+
+test('collection cards still reject duplicate resource identities',()=>{
+ const row={resource:{id:'artifact:one'},title:'A',summary:'',version:1,contentHash:'a'.repeat(64),readAvailable:false};
+ const duplicate=nativeBusinessModuleCard('artifacts',{state:'ready',data:{items:[row,{...row}],hasMore:false}});
+ // Validation runs inside the envelope builder as well, so the rejection may
+ // surface before an explicit validate() call.
+ assert.throws(()=>nativeBusinessEnvelope('logical:parent','duplicate',[duplicate]),{code:'DETAIL_BUSINESS_INVALID'});
+ const missing=nativeBusinessModuleCard('artifacts',{state:'ready',data:{items:[{...row,resource:{id:''}}],hasMore:false}});
+ assert.throws(()=>nativeBusinessEnvelope('logical:parent','missing',[missing]),{code:'DETAIL_BUSINESS_INVALID'});
+});

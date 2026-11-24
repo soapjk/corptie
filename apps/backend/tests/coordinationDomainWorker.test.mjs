@@ -56,7 +56,9 @@ test('mailbox operation, mailbox row and wake intent roll back together',async t
 test('lost mailbox commit ACK preserves one operation and a replayable wake',async t=>{
   const f=await fixture(t,{fault:'sessionMailboxEnqueueExternalOperation'});
   let ticks=0;const timer=setInterval(()=>ticks++,5);
-  try{await assert.rejects(f.port.command('sessionMailboxEnqueueExternalOperation',mailInput('operation:lost')),error=>error.code==='STORE_WRITE_OUTCOME_UNKNOWN');}
+  // The lost acknowledgement is now settled from the durable receipt, so the
+  // command succeeds instead of surfacing an unknown outcome.
+  try{await f.port.command('sessionMailboxEnqueueExternalOperation',mailInput('operation:lost'));}
   finally{clearInterval(timer);}
   assert.ok(ticks>2,'a blocked database acknowledgement must not block the host event loop');
   await f.restart();

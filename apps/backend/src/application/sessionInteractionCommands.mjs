@@ -33,9 +33,18 @@ export function createSessionInteractionCommands({
       ]);
     } catch (error) {
       console.warn(`[session-interrupt] result session=${reference.sessionId} turn=${activeTurnId} code=${error?.code ?? "UNKNOWN"}`);
+      // A Provider that reports "no active turn" has no execution left to stop,
+      // so the persisted run must be reconciled locally. The reported turn id is
+      // deliberately not required to match: an Adapter rebuilt after a restart
+      // has no in-memory turn id at all, and a mismatched id still means the
+      // Provider itself is idle. Only the Provider Session identity must match.
       const inactive = error?.code === "PROVIDER_TURN_NOT_ACTIVE"
-        && error.turnId === activeTurnId && error.providerSessionId === reference.providerSessionId;
-      if ((!inactive && error?.code !== "PROVIDER_SESSION_UNAVAILABLE") || !activeTurnId) throw error;
+        && error.providerSessionId === reference.providerSessionId;
+      const providerSessionUnavailable = error?.code === "PROVIDER_SESSION_UNAVAILABLE";
+      if ((!inactive && !providerSessionUnavailable) || !activeTurnId) throw error;
+      if (inactive && error.turnId && error.turnId !== activeTurnId) {
+        console.warn(`[session-interrupt] provider idle turn=${error.turnId} persisted=${activeTurnId}`);
+      }
       session = await settleUnavailableProviderSessionInterrupt(reference, activeTurnId, source, inactive);
     } finally {
       clearTimeout(timeout);
@@ -85,6 +94,7 @@ export function createSessionInteractionCommands({
       return ingestion.projection?.session ?? await store.getSession(reference.sessionId);
     }
     if (ingestion.status === "duplicate") return store.getSession(reference.sessionId);
+    console.warn(`[session-interrupt] local settle not applied session=${reference.sessionId} turn=${activeTurnId} status=${ingestion.status} code=${ingestion.code ?? "none"}`);
     const error = new Error("The unavailable Provider Session could not be settled locally.");
     error.code = ingestion.code ?? "SESSION_INTERRUPT_RECONCILIATION_FAILED";
     throw error;
@@ -163,7 +173,7 @@ export function createSessionInteractionCommands({
     } catch (error) {
       // A lost database receipt may already contain the submitted answer.
       // Never compensate an unknown write with another state transition.
-      if (error?.outcome !== "unknown" && error?.code !== "STORE_WRITE_OUTCOME_UNKNOWN") {
+      if (error?.outcome !== "unknown" && error?.committed !== true) {
         try { await store.settleSessionUserInput({ sessionId: reference.sessionId, bindingId: reference.bindingId,
           itemId: item.id, claimId,
           status: error?.code === "INVALID_USER_INPUT_ANSWER" ? "pending" : error?.code === "USER_INPUT_NOT_PENDING" ? "expired" : "unknown" }); }

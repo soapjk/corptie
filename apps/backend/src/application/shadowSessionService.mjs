@@ -82,7 +82,7 @@ export class ShadowSessionService extends AsyncCoordinationPort {
     } catch (error) {
       // Read the durable receipt after an uncertain reply. Never repeat the
       // Provider request or delete a Session that may already be bound.
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") {
+      if (error.committed === true) {
         const receipt = await this.store.query("readCoordinationEffect", [effectId]);
         if (receipt?.phase === "completed") return this.forMain(input.mainId);
       }

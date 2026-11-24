@@ -48,6 +48,12 @@ test("Chat fork is idempotent and includes only the selected completed turn", as
   assert.equal(a.session.id, b.session.id); assert.equal(creates(), 1); assert.equal(a.taskId, null);
   assert.deepEqual(store.getItems("target").map(item => item.text).sort(), ["first", "one"]);
   assert.equal(store.getItems("source").length, 4);
+  // The copied items must not be the only claim about their Turn: a fork that
+  // drops Turns leaves every copy reporting the source's status forever.
+  assert.deepEqual(
+    store.selectAll("SELECT turn_id, execution_status FROM session_turns WHERE session_id = 'target'"),
+    [{ turn_id: "t1", execution_status: "completed" }]
+  );
   assert.equal((await service.create("source", input)).session.id, "target");
   await assert.rejects(service.create("source", { ...input, title: "另一个分支" }), { code: "FORK_IDEMPOTENCY_CONFLICT" });
 });

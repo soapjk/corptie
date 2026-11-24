@@ -745,9 +745,9 @@ export class ScheduledSessionTaskService {
     const code = error?.code ?? "SCHEDULE_TRIGGER_FAILED";
     const message = error?.message ?? String(error);
     const retryCount = task.retryCount + 1;
-    const permanent = [
+    const permanent = error?.committed === true || [
       "SESSION_NOT_FOUND", "SESSION_ARCHIVED", "AGENT_NOT_FOUND", "ROUTE_UNAVAILABLE",
-      "AUTHORIZATION_REVOKED", "ENVIRONMENT_MISMATCH", "PROCESS_IDENTITY_MISMATCH", "STORE_WRITE_OUTCOME_UNKNOWN"
+      "AUTHORIZATION_REVOKED", "ENVIRONMENT_MISMATCH", "PROCESS_IDENTITY_MISMATCH"
     ].includes(code);
     const exhausted = retryCount > task.maxRetries;
     const status = permanent || exhausted ? "error" : "active";

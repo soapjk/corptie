@@ -1,3 +1,5 @@
+import { timelineItem } from "../domain/timelineItemContract.mjs";
+
 // Codex approval wire decisions and display projection, without transport state.
 export function isApprovalServerRequest(request) {
   const params = request.params ?? {};
@@ -12,21 +14,24 @@ export function mapServerRequestToItem(threadId, request) {
   const command = typeof params.command === "string" ? params.command.trim() : "";
   const cwd = typeof params.cwd === "string" ? params.cwd.trim() : (typeof params.workdir === "string" ? params.workdir.trim() : "");
   const reason = typeof params.reason === "string" ? params.reason.trim() : (typeof params.justification === "string" ? params.justification.trim() : "");
-  const body = [
-    command ? `Codex wants approval to run this command:\n${command}` : "Codex wants approval to run a command.",
-    cwd ? `Working directory:\n${cwd}` : "",
-    reason ? `Reason:\n${reason}` : ""
-  ].filter(Boolean).join("\n\n");
 
+  // Facts only. The approval card's wording is the contract's business, so a
+  // Codex approval and a Claude permission prompt read identically.
   return {
     id: `${threadId}:app-server-approval:${params.requestId ?? params.approvalId}`,
     turnId: params.turnId ?? threadId,
     turnStatus: "waiting_approval",
-    type: "approval",
-    title: "Codex approval",
-    text: body,
+    ...timelineItem({
+      type: "choice",
+      status: "pending",
+      canonical: {
+        decisionKind: "approval",
+        command: command || "",
+        cwd: cwd || "",
+        reason: reason || ""
+      }
+    }),
     options: approvalOptionsForRequest(request),
-    status: "pending",
     createdAt: params.createdAt ?? null
   };
 }

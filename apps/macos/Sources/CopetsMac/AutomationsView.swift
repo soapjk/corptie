@@ -113,14 +113,12 @@ struct AutomationsView: View {
             HStack(spacing: 0) {
                 if inlineSidebar {
                     categoryList
-                        .padding(.top, MainWindowLayoutMetrics.titlebarHeight)
                         .frame(width: 284)
                         .frame(maxHeight: .infinity, alignment: .top)
                         .background(WorkbenchStyle.sidebarColor)
                     Divider()
                 }
                 VStack(spacing: 0) {
-                    header
                     HStack(spacing: 12) {
                         if !inlineSidebar {
                             Picker(L10n("Automations"), selection: $category) {
@@ -142,13 +140,13 @@ struct AutomationsView: View {
                     Divider()
                     content
                 }
-                .padding(.top, MainWindowLayoutMetrics.titlebarHeight)
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(WorkbenchStyle.canvas)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
+        .safeAreaInset(edge: .top, spacing: 0) { pageHeader }
         .ignoresSafeArea(.container, edges: .top)
         .safeAreaInset(edge: .bottom) {
             if let error = scheduling.automationsError {
@@ -207,28 +205,15 @@ struct AutomationsView: View {
         .padding(16)
     }
 
-    private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(category?.title ?? L10n("Automations"))
-                    .font(WorkbenchTypography.font(for: .pageTitle))
-                Text(L10n("View scheduled and event-driven tasks and their run history."))
-                    .font(WorkbenchTypography.font(for: .help))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
+    private var pageHeader: some View {
+        MainWindowPageHeader(
+            title: category?.title ?? L10n("Automations"),
+            systemImage: AutomationCategory.all.symbol
+        ) {
             Button(L10n("创建自动化")) { showsCreationHelp = true }
                 .popover(isPresented: $showsCreationHelp) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(L10n("选择承载自动化的会话")).font(.headline)
-                        Text(L10n("在会话输入区的更多菜单中创建定时或条件触发任务。结果会保留在对应会话中。"))
-                        Button(L10n("前往工作台选择会话")) {
-                            showsCreationHelp = false
-                            router.selectTab(.console)
-                        }
-                    }.padding(20).frame(width: 320)
+                    creationHelpPopover
                 }
-            .buttonStyle(.borderedProminent)
             if scheduling.isLoadingAutomations { ProgressView().controlSize(.small) }
             Button {
                 Task { await scheduling.loadAutomations() }
@@ -236,8 +221,17 @@ struct AutomationsView: View {
                 Label(L10n("Refresh"), systemImage: "arrow.clockwise")
             }
         }
-        .padding(16)
-        .controlSize(.small)
+    }
+
+    private var creationHelpPopover: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L10n("选择承载自动化的会话")).font(.headline)
+            Text(L10n("在会话输入区的更多菜单中创建定时或条件触发任务。结果会保留在对应会话中。"))
+            Button(L10n("前往工作台选择会话")) {
+                showsCreationHelp = false
+                router.selectTab(.console)
+            }
+        }.padding(20).frame(width: 320)
     }
 
     @ViewBuilder

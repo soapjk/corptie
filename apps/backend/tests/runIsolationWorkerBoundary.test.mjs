@@ -54,7 +54,7 @@ test("concurrent Run CAS commands commit exactly one transition", async t => {
   assert.equal((await service.store.getRun(run.runId)).resourceVersion, run.resourceVersion + 1);
 });
 
-test("worker death after commit reports unknown and does not replay the mutation", async t => {
+test("worker death after commit is settled from the durable receipt and the mutation is not replayed", async t => {
   const { service } = await fixture(t);
   const { context } = await service.prepareRun(prepareInput({ idempotencyKey: "worker-crash" }), session);
   const before = await service.store.eventRefs(context.runId);
@@ -62,16 +62,14 @@ test("worker death after commit reports unknown and does not replay the mutation
   const store = new RunIsolationStore(service.store.path, { createWorker: testWorkerAt(faultWorker) });
   t.after(() => store.close());
   await store.initialize();
-  await assert.rejects(store.appendEvent(context.runId, "CrashAfterCommit"), error => {
-    assert.equal(error.code, "STORE_WRITE_OUTCOME_UNKNOWN");
-    assert.equal(error.outcome, "unknown");
-    assert.equal(error.operation, "appendEvent");
-    assert.ok(error.requestId);
-    return true;
-  });
+  // The writer died, but its receipt committed with the mutation, so the caller
+  // receives the original result instead of an undecided outcome.
+  const eventId = await store.appendEvent(context.runId, "CrashAfterCommit");
+  assert.match(eventId, /^run_event:/);
   // This read starts a replacement Worker after the exited writer is retired.
   const after = await store.eventRefs(context.runId);
   assert.equal(after.length, before.length + 1);
+  assert.ok(after.includes(eventId));
   await store.close();
   await service.store.initialize();
   assert.deepEqual(await service.store.eventRefs(context.runId), after);
@@ -87,7 +85,7 @@ test("queue overload is not submitted and a timed out commit is reconciled once"
   });
   t.after(() => store.close());
   await store.initialize();
-  const write = assert.rejects(store.appendEvent(context.runId, "DelayAfterCommit"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+  const write = assert.rejects(store.appendEvent(context.runId, "DelayAfterCommit"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   const queuedRead = store.eventRefs(context.runId);
   await assert.rejects(store.listRuns(), { code: "STORE_QUEUE_FULL", outcome: "not_submitted" });
   await write;

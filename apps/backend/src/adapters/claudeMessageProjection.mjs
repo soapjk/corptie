@@ -1,26 +1,26 @@
 import { providerSafeToolText } from "../utils/providerRawMetadata.mjs";
 import { changeSetForClaudeTool } from "../utils/changeSetProjection.mjs";
+import { isStateOnlyTimelineType, timelineItem } from "../domain/timelineItemContract.mjs";
 import { isClaudePlanTool } from "./claudePlanTools.mjs";
 
-export function claudeAssistantContentItems(message, structuredPlanEvents = true) {
+export function claudeAssistantContentItems(message, structuredPlanEvents = true, agentName = "Claude Code") {
   const blocks = Array.isArray(message?.content) ? message.content : [];
   const items = [];
   for (const block of blocks) {
     if (block?.type === "text" && typeof block.text === "string" && block.text.trim()) {
-      items.push({
+      items.push(timelineItem({
         type: "agentMessage",
-        title: "Claude Code",
-        text: block.text.trim(),
+        agentName,
+        canonical: { text: block.text.trim() },
         presentationRole: "commentary"
-      });
+      }));
       continue;
     }
     if (block?.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
-      items.push({
+      items.push(timelineItem({
         type: "reasoning",
-        title: "Thinking",
-        text: block.thinking.trim()
-      });
+        canonical: { text: block.thinking.trim() }
+      }));
       continue;
     }
     if (block?.type === "tool_use") {
@@ -29,11 +29,14 @@ export function claudeAssistantContentItems(message, structuredPlanEvents = true
       // structured checklist. Malformed calls must remain visible as tools.
       if (structuredPlanEvents && isClaudePlanTool(toolName) && typeof block.id === "string" && block.id
         && block.input != null && typeof block.input === "object" && !Array.isArray(block.input)) continue;
+      const canonical = claudeToolCanonicalPayload(toolName, block.input);
       items.push({
-        type: claudeToolItemType(toolName),
-        title: toolName,
-        text: claudeToolInputText(toolName, block.input),
-        status: "running",
+        ...timelineItem({
+          type: claudeToolItemType(toolName),
+          status: "running",
+          canonical
+        }),
+        canonical,
         toolUseId: typeof block.id === "string" ? block.id : null,
         changeSet: changeSetForClaudeTool(toolName, block.input)
       });
@@ -56,15 +59,32 @@ function claudeToolItemType(toolName) {
   return "mcpToolCall";
 }
 
-function claudeToolInputText(toolName, input) {
-  const normalized = toolName.toLowerCase();
-  if (normalized === "bash" && typeof input?.command === "string") return providerSafeToolText(input.command.trim());
-  if (normalized.includes("websearch") && typeof input?.query === "string") return providerSafeToolText(input.query.trim());
-  if (normalized.includes("webfetch") && typeof input?.url === "string") return providerSafeToolText(input.url.trim());
-  if (typeof input?.file_path === "string") return providerSafeToolText(input.file_path.trim());
-  if (!input || typeof input !== "object") return "";
+// Claude native tool call -> the shared canonical payload. The same clauses map
+// Codex's native item (see adapters/codexThreadProjection.mjs), so both
+// Providers produce one message vocabulary.
+export function claudeToolCanonicalPayload(toolName, input) {
+  const normalized = String(toolName ?? "").toLowerCase();
+  const tool = { name: toolName };
+  if (normalized === "bash" && typeof input?.command === "string") {
+    const command = providerSafeToolText(input.command.trim());
+    return { tool, command, toolInput: command };
+  }
+  if (normalized.includes("websearch") && typeof input?.query === "string") {
+    const query = providerSafeToolText(input.query.trim());
+    return { tool, query, toolInput: query };
+  }
+  if (normalized.includes("webfetch") && typeof input?.url === "string") {
+    const url = providerSafeToolText(input.url.trim());
+    return { tool, url, toolInput: url };
+  }
+  if (typeof input?.file_path === "string") {
+    const path = providerSafeToolText(input.file_path.trim());
+    return { tool, paths: [path], toolInput: path };
+  }
+  if (!input || typeof input !== "object") return { tool, text: "", toolInput: null };
   const serialized = providerSafeToolText(input, { pretty: true });
-  return serialized.length > 800 ? `${serialized.slice(0, 797)}...` : serialized;
+  const bounded = serialized.length > 800 ? `${serialized.slice(0, 797)}...` : serialized;
+  return { tool, argumentsText: bounded, toolInput: bounded };
 }
 
 export function claudeToolResultPreview(content) {
@@ -99,7 +119,11 @@ export function finalizeClaudeTurnItems(session, turnId, turnStatus) {
   session.items = session.items.map((item, index) => {
     if (item.turnId !== turnId) return item;
     if (item.type === "agentMessage") agentIndexes.push(index);
-    if (!["userMessage", "reasoning", "system"].includes(item.type)) lastContentIndex = index;
+    // Execution-state items never displace the final answer: only content the
+    // model actually authored can be "last". Shared rule, not a local list.
+    if (!["userMessage", "reasoning"].includes(item.type) && !isStateOnlyTimelineType(item.type)) {
+      lastContentIndex = index;
+    }
     return { ...item, turnStatus };
   });
   const lastAgentIndex = agentIndexes.at(-1);
@@ -190,8 +214,11 @@ export function visibleClaudeItems(items = []) {
   const visible = [];
   for (const item of items) {
     const previous = visible.at(-1);
+    // Legacy rows: older adapters appended the successful Turn result as a
+    // system item duplicating the final agent message. New Turns never write
+    // that item; the filter only keeps already persisted timelines clean.
+    // It keys on structure, never on a presentation string.
     const isDuplicateSuccessResult = item.type === "system"
-      && item.title === "Claude Code"
       && item.status === "success"
       && previous?.type === "agentMessage"
       && previous?.text === item.text;

@@ -79,10 +79,34 @@ const DETERMINISTIC_LEGACY_REPAIR_ERRORS = new Set([
   "SKILL_ENTRY_MISSING"
 ]);
 
+// 内置 Skill：Corptie 自带的运行时协议文档，与用户安装的 Skill 走同一个
+// corptie_skill_search / corptie_skill_load 入口，但不进入注册表、不占用户列表、
+// 不受 Session 能力开关与卸载影响。内容每次加载时从 bundle 读取，升级即生效。
+function normalizeBuiltinSkills(input) {
+  if (!Array.isArray(input)) return [];
+  return input.flatMap((entry) => {
+    const skillId = typeof entry?.skillId === "string" ? entry.skillId.trim() : "";
+    const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+    const skillPath = typeof entry?.skillPath === "string" ? entry.skillPath.trim() : "";
+    if (!skillId || !name || !skillPath) return [];
+    const displayName = typeof entry?.displayName === "string" && entry.displayName.trim()
+      ? entry.displayName.trim()
+      : name;
+    return [{
+      skillId,
+      name,
+      displayName,
+      description: typeof entry?.description === "string" ? entry.description : "",
+      skillPath
+    }];
+  });
+}
+
 export class SkillRegistryService {
   constructor({
     store,
     skillsDirs = {},
+    builtinSkills = [],
     cacheRoot,
     packageRoot,
     exec = execFileAsync,
@@ -97,6 +121,7 @@ export class SkillRegistryService {
     //     claude: "~/.corptie/.../runtimes/claude/corptie-plugin/skills" }
     this.store = store;
     this.skillsDirs = skillsDirs;
+    this.builtinSkills = normalizeBuiltinSkills(builtinSkills);
     // git 源克隆缓存的根目录（全局共享，跨 Provider）。
     this.cacheRoot = resolve(cacheRoot ?? join(process.env.CORPTIE_HOME ?? join(homedirFallback(), ".corptie"), "skill-cache"));
     this.mcpRuntimeRoot = join(this.cacheRoot, "mcp-runtime");
@@ -244,7 +269,7 @@ export class SkillRegistryService {
       await this.store.advanceInstallOperation(operation.operationId, "succeeded", { skillId: skill.skillId });
       return { ...skill, operationId: operation.operationId };
     } catch (error) {
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error.committed === true) throw error;
       const current = await this.store.getInstallOperation(operation.operationId);
       if (["preparing", "prepared", "activating"].includes(current.status)) {
         await this.store.advanceInstallOperation(operation.operationId,
@@ -373,7 +398,7 @@ export class SkillRegistryService {
 
       return { ...await this.store.getRegistrySkill(skill.skillId), composition: candidate.composition };
     } catch (error) {
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error.committed === true) throw error;
       error.stage ??= "registration";
       if (cachePath && !(await this.store.listRegistrySkills()).some((skill) => skill.cachePath === cachePath)) {
         await rm(cachePath, { recursive: true, force: true });
@@ -460,7 +485,7 @@ export class SkillRegistryService {
       }
       return { ...updated, composition: candidate.composition };
     } catch (error) {
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error.committed === true) throw error;
       error.stage ??= "registration";
       await this.#recordRuntimeEvent({
         stage: "registration",
@@ -892,7 +917,7 @@ export class SkillRegistryService {
         throw skillError("NOT_FOUND", `Skill not found: ${id}`);
       }
     } catch (error) {
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error.committed === true) throw error;
       const recovery = await this.#recoverMaterialization(skill, results);
       operation = await this.store.updateSkillDeletionOperation(operation.operationId, {
         status: "database_failed",
@@ -966,13 +991,22 @@ export class SkillRegistryService {
     const enabled = this.sessionAbilityPreferences
       ? new Set(sessionReference
         ? (await this.sessionAbilityPreferences.preferences(sessionReference)).enabledSkillIds : []) : null;
-    return (await this.store.listRegistrySkills()).filter(skill => !enabled || enabled.has(skill.skillId)).map((skill) => ({
+    const installed = (await this.store.listRegistrySkills()).filter(skill => !enabled || enabled.has(skill.skillId)).map((skill) => ({
       skillId: skill.skillId,
       name: skill.manifestName || skill.name,
       displayName: skill.name,
       description: skill.manifestDescription || skill.description || "",
       contentHash: skill.contentHash || ""
     }));
+    // 内置 Skill 是会话基础设施，与安装态和能力开关无关，始终可发现。
+    return [...this.builtinSkills.map(skill => ({
+      skillId: skill.skillId,
+      name: skill.name,
+      displayName: skill.displayName,
+      description: skill.description,
+      contentHash: "",
+      builtin: true
+    })), ...installed];
   }
 
   async searchForAgent(agentId, intent = "", sessionReference) {
@@ -996,6 +1030,28 @@ export class SkillRegistryService {
   }
 
   async loadForAgent(agentId, skillId, sessionReference) {
+    const builtin = this.builtinSkills.find(skill => skill.skillId === skillId);
+    if (builtin) {
+      // 内置 Skill 不受安装态与能力开关约束，但加载方仍必须是真实 Agent。
+      if (!agentId || !await this.store.getAgent(agentId)) throw skillError("AGENT_NOT_FOUND", `Agent not found: ${agentId}`);
+      const content = await readFile(builtin.skillPath, "utf8");
+      const contentHash = hashContent(content);
+      await this.#recordRuntimeEvent({
+        stage: "skill-load",
+        status: "success",
+        skillId,
+        agentId,
+        reason: "Built-in Skill instructions loaded for authenticated Agent."
+      });
+      return {
+        skillId,
+        name: builtin.name,
+        description: builtin.description,
+        content,
+        contentHash,
+        changedSinceRegistration: false
+      };
+    }
     await this.sessionAbilityPreferences?.assertEnabled(sessionReference, "skill", skillId);
     if (!agentId || !await this.store.getAgent(agentId)) throw skillError("AGENT_NOT_FOUND", `Agent not found: ${agentId}`);
     const allowed = (await this.store.listRegistrySkills()).map(skill => skill.skillId);

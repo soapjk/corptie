@@ -1,4 +1,5 @@
 import { providerSafeToolText } from "../utils/providerRawMetadata.mjs";
+import { timelineItem } from "../domain/timelineItemContract.mjs";
 import { captureClaudePlanCalls, settledClaudePlanUpdates } from "./claudePlanTools.mjs";
 import {
   claudeAssistantContentItems, finalizeClaudeTurnItems, claudeTaskSubtype,
@@ -34,13 +35,21 @@ export function createClaudeSdkMessageHandler({
       if (session.items.some(item => item.id === id)) return;
       const compact = message.subtype === "compact_boundary";
       const auth = message.type === "auth_status";
-      // Authentication output can contain credentials. Never persist it.
-      const text = compact ? "上下文已压缩"
-        : auth ? (message.error ? "认证失败，请检查 Provider 登录状态。" : message.isAuthenticating ? "正在认证" : "认证流程已结束")
-          : providerSafeToolText(String(message.summary ?? "")).slice(0, 4000);
-      appendItem(session, { id, type: compact ? "contextCompaction" : "system",
-        title: compact ? "上下文压缩" : auth ? "认证状态" : "执行摘要",
-        text, status: message.error ? "failed" : "completed", neutralNotice: true });
+      const status = message.error ? "failed" : (auth && message.isAuthenticating ? "running" : "completed");
+      appendItem(session, {
+        id,
+        ...timelineItem({
+          type: compact ? "contextCompaction" : (auth ? "authStatus" : "executionSummary"),
+          status,
+          // Authentication output can contain credentials. Never persist it —
+          // the contract supplies fixed copy for that type, so nothing derived
+          // from the message body reaches the timeline.
+          canonical: compact || auth
+            ? {}
+            : { text: providerSafeToolText(String(message.summary ?? "")).slice(0, 4000) }
+        }),
+        neutralNotice: true
+      });
       return;
     }
     console.log(`[claude-sdk] message id=${session.id} type=${message?.type ?? "unknown"} subtype=${message?.subtype ?? ""}`);
@@ -127,7 +136,8 @@ export function createClaudeSdkMessageHandler({
         session.status = "running";
         session.phase = "working";
       }
-      const items = claudeAssistantContentItems(message.message, structuredPlanEvents());
+      const items = claudeAssistantContentItems(message.message, structuredPlanEvents(),
+        session.agentName || "Claude Code");
       const belongsToSubagent = typeof message.parent_tool_use_id === "string"
         && message.parent_tool_use_id.trim().length > 0;
       if (items.length > 0) {
@@ -193,15 +203,10 @@ export function createClaudeSdkMessageHandler({
         notified: false
       };
       session.lastResult = result;
-      if (text && !result.succeeded) {
-        session.lastOutputAt = session.updatedAt;
-        appendItem(session, {
-          type: "system",
-          title: "Claude Code",
-          text,
-          status: message.subtype || "result"
-        });
-      }
+      // A failed result is expressed once, by the Turn failure notice the
+      // projector emits for every Provider. Appending a second adapter-owned
+      // card here duplicated that state and doubled every failure in chat.
+      if (text && !result.succeeded) session.lastOutputAt = session.updatedAt;
       if (session.activeTaskIds.size > 0) {
         session.deferredResult = result;
         session.turnState = "running";
@@ -263,11 +268,10 @@ export function createClaudeSdkMessageHandler({
     if (message?.type === "informational" || message?.type === "permission_denied") {
       const text = message.message || message.content || message.permission_denial_reason || "";
       if (text) {
-        appendItem(session, {
-          type: message?.type === "permission_denied" ? "warning" : "mcpToolCall",
-          title: "Claude Code",
-          text: String(text)
-        });
+        appendItem(session, timelineItem({
+          type: message?.type === "permission_denied" ? "warning" : "system",
+          canonical: { text: String(text) }
+        }));
       }
       return;
     }
@@ -338,11 +342,13 @@ export function createClaudeSdkMessageHandler({
         // A Turn can contain many assistant messages separated by tool calls.
         // Only deltas of this message share an id, never the entire Turn.
         id: `${session.id}:stream:${session.currentTurnId ?? session.nextTurnSeq}:${session.nextItemSeq}`,
-        type: "agentMessage",
-        title: "Claude Code",
-        text: value,
-        ...(options.providerMessageId ? { rawMetadataJSON: JSON.stringify({ forkPoint: { messageId: options.providerMessageId } }) } : {}),
-        presentationRole: "commentary"
+        ...timelineItem({
+          type: "agentMessage",
+          agentName: session.agentName || "Claude Code",
+          canonical: { text: value },
+          presentationRole: "commentary"
+        }),
+        ...(options.providerMessageId ? { rawMetadataJSON: JSON.stringify({ forkPoint: { messageId: options.providerMessageId } }) } : {})
       });
       session.streamingAssistant = options.completed === true ? null : { itemId: item.id, text: value };
       if (options.excludeFromFinal === true) {

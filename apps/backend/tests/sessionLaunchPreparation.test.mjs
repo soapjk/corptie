@@ -69,7 +69,7 @@ test('competing prepared claims arbitrate in one writer transaction and retain t
 
 test('an unknown prepared claim reply never starts or retries the external Session',async t=>{
   const f=await fixture(t,{lostAck:true});let starts=0;
-  await assert.rejects(startPreparedWorkSession(f.input,{store:f.store,workSessionStartApplicationService:{start:async()=>{starts++;return {session:{id:'unexpected'}};}}}),{code:'STORE_WRITE_OUTCOME_UNKNOWN'});
+  await assert.rejects(startPreparedWorkSession(f.input,{store:f.store,workSessionStartApplicationService:{start:async()=>{starts++;return {session:{id:'unexpected'}};}}}),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});
   assert.equal(starts,0);
   assert.match(f.seed.getGitWorktree('worktree:prepared').createdByStartupOperationId,/^startup:/);
 });

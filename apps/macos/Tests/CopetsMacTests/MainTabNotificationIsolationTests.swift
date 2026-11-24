@@ -75,14 +75,14 @@ struct MainTabNotificationIsolationTests {
 
         #expect(router.selectedTab == .console)
         #expect(router.sidebarState(for: .console).isSelected)
-        router.selectTab(.roles)
-        #expect(router.selectedTab == .roles)
+        router.selectTab(.resources)
+        #expect(router.selectedTab == .resources)
         #expect(!router.sidebarState(for: .console).isSelected)
-        #expect(router.sidebarState(for: .roles).isSelected)
+        #expect(router.sidebarState(for: .resources).isSelected)
 
         router.selectTab(.automations)
         #expect(router.selectedTab == .automations)
-        #expect(!router.sidebarState(for: .roles).isSelected)
+        #expect(!router.sidebarState(for: .resources).isSelected)
         #expect(router.sidebarState(for: .automations).isSelected)
 
         router.selectTab(.automations)

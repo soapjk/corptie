@@ -22,7 +22,15 @@ enum SettingsTab: Hashable, CaseIterable {
     case devices
     case proxy
     case gateway
+    case roles
+    case memory
     case archivedSessions
+
+    /// Roles and Memory are management surfaces with their own column layouts.
+    /// They own the whole detail column instead of the settings form shell.
+    var isEmbeddedManagementPage: Bool {
+        self == .roles || self == .memory
+    }
 
     var titleKey: String {
         switch self {
@@ -33,6 +41,8 @@ enum SettingsTab: Hashable, CaseIterable {
         case .devices: "设备接入"
         case .proxy: "Proxy"
         case .gateway: "Gateway"
+        case .roles: "Roles"
+        case .memory: "Memory"
         case .archivedSessions: "Archived Sessions"
         }
     }
@@ -46,6 +56,8 @@ enum SettingsTab: Hashable, CaseIterable {
         case .devices: "ipad.and.iphone"
         case .proxy: "network"
         case .gateway: "message.badge.filled.fill"
+        case .roles: "person.2"
+        case .memory: "brain.head.profile"
         case .archivedSessions: "archivebox"
         }
     }
@@ -72,6 +84,12 @@ struct SettingsView: View {
     @ObservedObject private var settingsState = BackendClient.shared.settingsController
     @ObservedObject private var feishuStore = BackendClient.shared.feishuStore
     @ObservedObject private var appLanguage = AppLanguageController.shared
+    /// Cross-page jumps (session/task detail → Memory, role links) address a
+    /// settings category instead of owning a first-level tab.
+    @ObservedObject private var router = AppTabRouter.shared
+    /// The memory deep link lives in its own observable; observing the router
+    /// alone would not redraw the embedded page when the focus target changes.
+    @ObservedObject private var memoryNavigation = AppTabRouter.shared.memoryNavigation
     @State private var selectedTab = SettingsTab.general
     @State private var archivedSessionPendingDeletion: TaskSession?
     @State private var draft = SettingsDraftState()
@@ -115,9 +133,21 @@ struct SettingsView: View {
         // each column's controls reserve their own titlebar clearance.
         .ignoresSafeArea(.container, edges: .top)
         .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
+        .overlay(alignment: .top) {
+            MainWindowPageHeader(
+                title: L10n(selectedTab.titleKey),
+                systemImage: selectedTab.systemImage,
+                titleIdentifier: "settings.page.title"
+            )
+        }
         .accessibilityIdentifier("settings.page")
         .environmentObject(backendClient)
         .task { if loadsSettings { await loadSettings() } }
+        .onChange(of: router.pendingSettingsTab, initial: true) { _, pending in
+            guard let pending else { return }
+            selectedTab = pending
+            router.pendingSettingsTab = nil
+        }
         .onChange(of: settingsState.settings) { _, settings in
             guard !draft.isSaving, let settings else { return }
             draft.receive(settings)
@@ -134,7 +164,10 @@ struct SettingsView: View {
         } message: {
             Text(L10n("Only pending shared settings will be discarded. Immediate changes and separately saved regions are kept."))
         }
-        .onChange(of: selectedTab) { _, tab in
+        .onChange(of: selectedTab) { previous, tab in
+            // A focused owner/message is a one-shot deep link, matching the
+            // retired Memory tab: leaving the page clears it.
+            if previous == .memory, tab != .memory { memoryNavigation.focus = nil }
             if tab == .archivedSessions {
                 Task { await backendClient.refreshArchivedSessions(sessionKind: .assistantChat) }
             } else if tab == .gateway {
@@ -302,6 +335,30 @@ struct SettingsView: View {
     }
 
     private func settingsDetail(compact: Bool, inset: CGFloat) -> some View {
+        Group {
+            if selectedTab.isEmbeddedManagementPage {
+                embeddedManagementPage
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                settingsForm(compact: compact, inset: inset)
+            }
+        }
+    }
+
+    /// Roles and Memory keep their own column shells, so they take the whole
+    /// detail column instead of the settings form (title + save bar) frame.
+    @ViewBuilder private var embeddedManagementPage: some View {
+        switch selectedTab {
+        case .roles:
+            RoleManagementView(topInset: 0)
+        case .memory:
+            MemoryCenterView(focus: memoryNavigation.focus)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func settingsForm(compact: Bool, inset: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             if compact {
                 Menu {
@@ -316,9 +373,6 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.categoryMenu")
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(L10n(selectedTab.titleKey)).font(WorkbenchTypography.font(for: .pageTitle))
-                    .accessibilityIdentifier("settings.page.title")
-                    .accessibilityAddTraits(.isHeader)
                 Text(selectedTab.saveExplanation).font(WorkbenchTypography.font(for: .help)).foregroundStyle(.secondary)
             }
             Divider()
@@ -447,7 +501,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(L10n("Settings")).font(WorkbenchTypography.font(for: .navigationHeading)).padding(.bottom, 12)
                 ForEach(SettingsTab.allCases, id: \.self) { tab in
-                    if tab == .general || tab == .devices || tab == .archivedSessions {
+                    if tab == .general || tab == .devices || tab == .roles {
                         Text(tab.groupTitle)
                             .font(WorkbenchTypography.font(for: .navigationHeading)).foregroundStyle(.secondary)
                             .padding(.top, tab == .general ? 0 : 16).padding(.bottom, 4)
@@ -492,6 +546,9 @@ struct SettingsView: View {
             feishuSettingsTab
         case .archivedSessions:
             archivedSessionsTab
+        case .roles, .memory:
+            // Rendered by `embeddedManagementPage`, which owns the full column.
+            EmptyView()
         }
     }
 

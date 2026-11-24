@@ -6,7 +6,7 @@ export async function knowledgeCommand(store, method, args, { operationId = rand
   try { return await store.command(method, [{ operationId, args }], { requestId: operationId }); }
   catch (error) {
     error.operationId = operationId;
-    if (error.outcome !== "unknown" && error.code !== "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+    if (error.outcome !== "unknown" && error.committed !== true) throw error;
     let receipt;
     try { receipt = await store.readKnowledgeOperationReceipt(operationId); } catch { throw error; }
     if (!receipt || receipt.method !== method) throw error;

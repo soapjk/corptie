@@ -92,7 +92,7 @@ test("binding failure removes the new Provider resource and orphan projection", 
 });
 
 for (const wrapped of [false, true]) test(`unknown creation commit preserves the Provider resource (${wrapped ? "wrapped" : "direct"})`, async () => {
-  const unknown = Object.assign(new Error("Commit acknowledgement lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+  const unknown = Object.assign(new Error("Commit acknowledgement lost"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   const cause = wrapped ? new Error("Finalization failed", { cause: unknown }) : unknown;
   const service = new SessionApplicationService({
     registry: { get: () => ({}), invoke: async (_id, capability) => {

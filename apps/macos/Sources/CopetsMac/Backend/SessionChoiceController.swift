@@ -46,33 +46,9 @@ final class SessionChoiceController {
     }
 
     func respondToCodexApproval(option: CodexApprovalOption, to session: TaskSession) {
-        Task {
-            commands.isSendingMessage = true
-            commands.sendStatusMessage = L10n("Selecting Codex option...")
-            defer { commands.isSendingMessage = false }
-            do {
-                var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/actions/approve"))
-                request.httpMethod = "POST"
-                request.setValue("application/json", forHTTPHeaderField: "content-type")
-                request.httpBody = try JSONSerialization.data(withJSONObject: [
-                    "optionId": option.id,
-                    "optionIndex": option.index ?? 0,
-                    "itemType": "approval",
-                    "approved": option.role?.localizedCaseInsensitiveContains("deny") != true
-                ])
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let httpResponse = response as? HTTPURLResponse else {
-                    throw URLError(.badServerResponse)
-                }
-                guard (200..<300).contains(httpResponse.statusCode) else {
-                    throw BackendError.message(errorMessage(data) ?? "Bad server response")
-                }
-                commands.sendStatusMessage = L10nFormat("Selected %@", option.label)
-            } catch {
-                reportError(error.localizedDescription)
-                commands.sendStatusMessage = L10nFormat("Approval failed: %@", error.localizedDescription)
-            }
-        }
+        // Kept as a named entry point for call sites that have no item id, but
+        // the submission itself is the same one every decision request uses.
+        Task { await submitChoice(option: option, choiceId: nil, in: session) }
     }
 
     func respondToUserInput(sessionID: String, itemID: String,
@@ -126,7 +102,8 @@ final class SessionChoiceController {
                 "optionId": option.id,
                 "optionIndex": option.index ?? 0,
                 "itemType": "choice",
-                "approved": true
+                // The answer is the option's meaning, not the Provider's.
+                "approved": option.role?.localizedCaseInsensitiveContains("deny") != true
             ]
             if let choiceId, !choiceId.isEmpty { body["choiceId"] = choiceId }
             request.httpBody = try JSONSerialization.data(withJSONObject: body)

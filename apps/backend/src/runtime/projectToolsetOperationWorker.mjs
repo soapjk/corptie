@@ -96,7 +96,12 @@ if (initialized) parentPort.on("message", message => {
     }
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed,
       error: (committed || poisoned) && workerData.kind === "write"
-        ? { code: "STORE_WRITE_OUTCOME_UNKNOWN", message: "The Toolset write result is unknown; inspect its command receipt.", statusCode: 503, outcome: "unknown" }
+        // The command receipt was written by the same transaction, so a lost
+        // response is either committed or rolled back. A poisoned connection
+        // cannot be read here; it is reported as committed so the caller never
+        // replays a mutation that may already have landed. The receipt stays on
+        // disk for the Toolset reconciler to settle definitively.
+        ? { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", message: "The Toolset write committed but its result is unavailable; the command receipt will settle it.", statusCode: 503, committed: true, retryable: false }
         : wireError(error) });
     if (poisoned) {
       try { database.close(); } catch {}

@@ -73,6 +73,96 @@ public struct WorktreeErrorDetailsView: View {
     }
 }
 
+/// Evidence for a Git effect left in an unresolved outcome. Lets the user
+/// confirm the real result (completed with proof, or rejected) so the
+/// repository write fence is released without resending a possibly-applied Git command.
+public struct GitEffectReviewSheet: View {
+    public let effects: [ClientGitWorkspaceEffect]
+    public let busy: Bool
+    public let errorMessage: String?
+    public let localize: (String) -> String
+    public let onRefresh: () -> Void
+    public let onResolve: (String, String) -> Void   // effectID, decision
+    public let onClose: () -> Void
+
+    public init(effects: [ClientGitWorkspaceEffect], busy: Bool, errorMessage: String?,
+                localize: @escaping (String) -> String,
+                onRefresh: @escaping () -> Void,
+                onResolve: @escaping (String, String) -> Void,
+                onClose: @escaping () -> Void) {
+        self.effects = effects
+        self.busy = busy
+        self.errorMessage = errorMessage
+        self.localize = localize
+        self.onRefresh = onRefresh
+        self.onResolve = onResolve
+        self.onClose = onClose
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(localize("核对未结算的 Git 操作")).font(.headline)
+            Text(localize("上一次 Git 操作的结果尚未确认，提交已被暂停。请先核对下面的证据，再选择结果；不会自动重新提交。"))
+                .font(.caption).foregroundStyle(.secondary)
+            if effects.isEmpty {
+                Text(localize("没有需要核对的操作。")).font(.caption).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(effects, id: \.effectId) { effect in
+                            effectCard(effect)
+                        }
+                    }
+                    #if os(macOS)
+                    .modifier(DetailScrollOwnerRegistration())
+                    #endif
+                }.frame(maxHeight: 280)
+            }
+            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
+            HStack {
+                Button(localize("刷新证据")) { onRefresh() }.disabled(busy)
+                Spacer()
+                Button(localize("关闭")) { onClose() }.disabled(busy)
+            }
+        }
+        .padding(20)
+        .frame(idealWidth: 460)
+    }
+
+    @ViewBuilder
+    private func effectCard(_ effect: ClientGitWorkspaceEffect) -> some View {
+        let proof = effect.inspection
+        VStack(alignment: .leading, spacing: 6) {
+            if let args = proof.args, !args.isEmpty {
+                Text("git \(args.joined(separator: " "))").font(.caption2.monospaced()).textSelection(.enabled)
+            }
+            if let expected = proof.expectedHead {
+                Text(localize("执行前 HEAD") + ": \(short(expected))").font(.caption2.monospaced()).textSelection(.enabled)
+            }
+            if let observed = proof.observedHead {
+                Text(localize("执行后 HEAD") + ": \(short(observed))").font(.caption2.monospaced()).textSelection(.enabled)
+            }
+            if let code = proof.errorCode {
+                Text(localize("错误码") + ": \(code)").font(.caption2).foregroundStyle(.orange)
+            }
+            if let result = proof.result, let exit = result.exitCode {
+                Text(localize("退出码") + ": \(exit)").font(.caption2)
+            }
+            HStack(spacing: 8) {
+                Button(localize("确认已完成并放行")) { onResolve(effect.effectId, "completed") }
+                    .disabled(busy || !proof.commandSucceeded)
+                    .help(proof.commandSucceeded ? localize("有成功证据：可确认该命令已完成") : localize("没有成功证据，不能确认已完成"))
+                Button(localize("确认失败并放行")) { onResolve(effect.effectId, "rejected") }.disabled(busy)
+            }.buttonStyle(.bordered).controlSize(.small)
+        }
+        .padding(10)
+        .background(Color.secondary.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func short(_ oid: String) -> String { oid.count > 12 ? String(oid.prefix(12)) + "…" : oid }
+}
+
 /// The same component and operation flow on macOS, iPad and iPhone. It owns
 /// only visible-card state; Git, authorization and job recovery stay server-side.
 public struct ConversationWorktreeCard: View {
@@ -110,6 +200,11 @@ public struct ConversationWorktreeCard: View {
     @State private var commitReview: CommitReview?
     @State private var commitMessage = ""
     @State private var privateFilesDecision = ""
+    private struct EffectReview: Identifiable { let id: String; let worktreeID: String }
+    @State private var effectReview: EffectReview?
+    @State private var unresolvedEffects: [ClientGitWorkspaceEffect] = []
+    @State private var effectReviewBusy = false
+    @State private var effectReviewError: String?
 
     public init(sessionID: String, refreshID: String,
                 api: @escaping @MainActor () async throws -> ClientSessionWorktreeAPI,
@@ -228,7 +323,7 @@ public struct ConversationWorktreeCard: View {
             guard !Task.isCancelled else { return }
             await reload()
         }
-        .onChange(of: displayData.generation) { _, _ in review = nil; commitReview = nil; commitMessage = ""; privateFilesDecision = "" }
+        .onChange(of: displayData.generation) { _, _ in review = nil; commitReview = nil; effectReview = nil; unresolvedEffects = []; commitMessage = ""; privateFilesDecision = "" }
         .task(id: "\(active):\(job?.id ?? ""):\(pollRevision)") { guard active else { return }; await poll() }
         .task(id: active && detail?.autoFollow?.enabled == true) {
             // Only keep the visible opted-in card's status fresh. Automation
@@ -268,6 +363,15 @@ public struct ConversationWorktreeCard: View {
                 }
             }.padding(20).frame(idealWidth: 400).interactiveDismissDisabled(mutating)
         }
+        .sheet(item: $effectReview) { review in
+            GitEffectReviewSheet(effects: unresolvedEffects, busy: effectReviewBusy,
+                errorMessage: effectReviewError, localize: localize,
+                onRefresh: { Task { await loadGitEffects(worktreeID: review.worktreeID) } },
+                onResolve: { effectID, decision in
+                    Task { await resolveGitEffect(worktreeID: review.worktreeID, effectID: effectID, decision: decision) }
+                },
+                onClose: { effectReview = nil })
+        }
     }
 
     private func actionButton(_ action: ClientWorktreePlanOperation, icon: String, label: String) -> some View {
@@ -286,7 +390,15 @@ public struct ConversationWorktreeCard: View {
             try Task.checkCancellation()
             guard (activity?.allows(generation: presentationGeneration) ?? true), data.generation == generation else { return }
             commitMessage = ""; privateFilesDecision = ""; commitReview = CommitReview(id: id, protection: protection)
-        } catch { if !Task.isCancelled, data.generation == generation { data.error = describe(error) } }
+        } catch {
+            if !Task.isCancelled, data.generation == generation {
+                if isGitEffectFence(error), let id = data.detail?.worktree?.worktreeId {
+                    await presentGitEffectReview(worktreeID: id)
+                } else {
+                    data.error = describe(error)
+                }
+            }
+        }
     }
     @MainActor private func commit(_ draft: CommitReview) async {
         guard active, !data.mutating else { return }; data.mutating = true; data.error = nil
@@ -303,10 +415,54 @@ public struct ConversationWorktreeCard: View {
             // A transport failure does not prove the commit failed. Do not
             // automatically retry or leave a submit button ready to resend.
             commitReview = nil
-            data.error = localize("提交结果需核对，请刷新 Worktree 或打开管理页面确认，勿直接重复提交。")
+            if isGitEffectFence(error) {
+                await presentGitEffectReview(worktreeID: draft.id)
+            } else {
+                data.error = localize("提交结果需核对，请刷新 Worktree 或打开管理页面确认，勿直接重复提交。")
+            }
         }
         data.mutating = false
         if data.error == nil { await reload() }
+    }
+
+    private func isGitEffectFence(_ error: Error) -> Bool {
+        guard let failure = error as? ClientServiceFailure else { return false }
+        return failure.code == "WORKSPACE_EFFECT_OUTCOME_UNKNOWN"
+    }
+    @MainActor private func presentGitEffectReview(worktreeID: String) async {
+        data.error = nil
+        effectReviewError = nil
+        effectReview = EffectReview(id: worktreeID, worktreeID: worktreeID)
+        await loadGitEffects(worktreeID: worktreeID)
+    }
+    @MainActor private func loadGitEffects(worktreeID: String) async {
+        guard active else { return }
+        effectReviewBusy = true; effectReviewError = nil
+        defer { effectReviewBusy = false }
+        do {
+            let effects = try await api().unresolvedGitEffects(sessionID: sessionID, worktreeID: worktreeID)
+            try Task.checkCancellation()
+            unresolvedEffects = effects
+        } catch {
+            if !Task.isCancelled { effectReviewError = describe(error) }
+        }
+    }
+    @MainActor private func resolveGitEffect(worktreeID: String, effectID: String, decision: String) async {
+        guard active, !effectReviewBusy else { return }
+        effectReviewBusy = true; effectReviewError = nil
+        defer { effectReviewBusy = false }
+        do {
+            let remaining = try await api().resolveGitEffect(sessionID: sessionID, worktreeID: worktreeID,
+                effectID: effectID, decision: decision,
+                reason: localize("在提交对话框人工核对后确认"))
+            try Task.checkCancellation()
+            unresolvedEffects = remaining
+            if remaining.isEmpty { effectReview = nil }
+            data.error = nil
+            await reload()
+        } catch {
+            if !Task.isCancelled { effectReviewError = describe(error) }
+        }
     }
     private func relation(_ tree: ClientSessionWorktreeDetail.Worktree) -> String {
         if tree.isMain { return localize("当前为主 Worktree") }

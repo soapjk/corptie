@@ -143,7 +143,7 @@ test("read-only discussion claims and terminal wakes commit atomically and survi
 test("lost commit acknowledgement recovers exact receipt without replaying Provider actions", { timeout: 40000 }, async t => {
   const { store, paths, open } = await fixture(t, { createWorker: testWorkerAt(new URL("./fixtures/providerEventCrashWorker.mjs", import.meta.url)) });
   await assert.rejects(store.ingestProviderEvent(event("turn.completed", "terminal:one")),
-    { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+    { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   await store.close();
   const recovered = await open();
   assert.equal((await recovered.readProviderEventReceipt("test-provider", "native:one", "terminal:one")).status, "applied");
@@ -199,7 +199,7 @@ test('lost preparation acknowledgement leaves a durable execution intent without
   const claim = await store.claimRuntimeQueueOperation(task);
   const state = await store.readRuntimeQueueSnapshot(task.sessionId, []);
   await assert.rejects(store.prepareRuntimeQueueDispatch(claim, { observedRun: state.runIdentity }),
-    { code: 'STORE_WRITE_OUTCOME_UNKNOWN', outcome: 'unknown' });
+    { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   await store.close();
   const reopened = await open();
   const after = await reopened.readRuntimeQueueSnapshot(task.sessionId, []);

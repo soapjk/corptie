@@ -17,6 +17,15 @@ struct ProjectWorktreeIntegrationLaunchGate: Equatable {
 @MainActor
 final class ProjectWorkspaceCommandController: ObservableObject {
     @Published private(set) var worktreeCommitReviewPrompt: WorktreeCommitReviewPrompt?
+    struct GitEffectReview: Identifiable {
+        let id: String   // sessionID + worktreeID
+        let sessionID: String
+        let worktreeID: String
+    }
+    @Published private(set) var gitEffectReview: GitEffectReview?
+    @Published private(set) var unresolvedGitEffects: [ClientGitWorkspaceEffect] = []
+    @Published private(set) var gitEffectReviewBusy = false
+    @Published private(set) var gitEffectReviewError: String?
     private var pendingProtectedWorktreeAction: (
         worktree: ProjectWorktreeStatus, action: String, body: [String: Any]
     )?
@@ -607,8 +616,63 @@ final class ProjectWorkspaceCommandController: ObservableObject {
                     OperationNotificationManager.shared.complete(.init(category: action == "restart" ? .developmentService : .worktree,
                         outcome: OperationNotificationOutcome.errorOutcome(error), name: "Worktree operation", repositoryID: projectId(for: session), worktreeID: worktree.worktreeId))
                 }
+                if isGitEffectFence(error) {
+                    // A Git write fence is actionable: show evidence and let the
+                    // user confirm the real outcome. Do not treat it as a plain
+                    // failed commit or leave a submit button ready to resend.
+                    presentGitEffectReview(sessionID: session.id, worktreeID: worktree.worktreeId)
+                    return
+                }
                 recordProjectWorktreeActionError(error.localizedDescription)
             }
         }
+    }
+
+    // MARK: - Unresolved Git effect review
+
+    private func isGitEffectFence(_ error: Error) -> Bool {
+        (error as? BackendError)?.code == "WORKSPACE_EFFECT_OUTCOME_UNKNOWN"
+    }
+
+    func presentGitEffectReview(sessionID: String, worktreeID: String) {
+        gitEffectReviewError = nil
+        gitEffectReview = GitEffectReview(id: sessionID + ":" + worktreeID, sessionID: sessionID, worktreeID: worktreeID)
+        Task { await loadUnresolvedGitEffects(sessionID: sessionID, worktreeID: worktreeID) }
+    }
+
+    func loadUnresolvedGitEffects(sessionID: String, worktreeID: String) async {
+        guard gitEffectReview?.id == sessionID + ":" + worktreeID else { return }
+        gitEffectReviewBusy = true
+        gitEffectReviewError = nil
+        defer { gitEffectReviewBusy = false }
+        do {
+            unresolvedGitEffects = try await workspaceActionAPI.gitEffects(sessionID: sessionID, worktreeID: worktreeID)
+        } catch {
+            gitEffectReviewError = error.localizedDescription
+        }
+    }
+
+    func resolveGitEffect(effectID: String, decision: String) async {
+        guard let review = gitEffectReview, !gitEffectReviewBusy else { return }
+        gitEffectReviewBusy = true
+        gitEffectReviewError = nil
+        defer { gitEffectReviewBusy = false }
+        do {
+            let remaining = try await workspaceActionAPI.resolveGitEffect(
+                sessionID: review.sessionID, worktreeID: review.worktreeID,
+                effectID: effectID, decision: decision,
+                reason: L10n("在提交对话框人工核对后确认"))
+            unresolvedGitEffects = remaining
+            if remaining.isEmpty { closeGitEffectReview() }
+            if let session = selectedSession { await loadProjectWorktreeStatus(for: session) }
+        } catch {
+            gitEffectReviewError = error.localizedDescription
+        }
+    }
+
+    func closeGitEffectReview() {
+        gitEffectReview = nil
+        unresolvedGitEffects = []
+        gitEffectReviewError = nil
     }
 }

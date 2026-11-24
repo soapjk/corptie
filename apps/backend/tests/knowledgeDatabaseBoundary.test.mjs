@@ -85,7 +85,7 @@ test("lost Artifact commit ACK reconciles the durable receipt without publishing
   let submissions = 0;
   const proxy = intercept(f.store, async (method, args, options) => {
     const result = await f.store.command(method, args, options);
-    if (method === "commitArtifactMutation" && ++submissions === 1) throw Object.assign(new Error("ACK lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+    if (method === "commitArtifactMutation" && ++submissions === 1) throw Object.assign(new Error("ACK lost"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
     return result;
   });
   const service = new AsyncArtifactService({ store: proxy, contentRoot: f.contentRoot });
@@ -186,7 +186,7 @@ test("a delayed local reference refresh cannot recreate a deleted reference and 
 
 test("unknown Knowledge writes without an available receipt never replay", async () => {
   let calls = 0;
-  const error = Object.assign(new Error("unknown"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+  const error = Object.assign(new Error("unknown"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   const store = { command: async () => { calls++; throw error; }, readKnowledgeOperationReceipt: async () => null };
   await assert.rejects(knowledgeCommand(store, "commitMemoryRecall", [{}]), value => value === error);
   assert.equal(calls, 1);
@@ -257,7 +257,7 @@ test("unknown Artifact commit with unavailable reconciliation keeps referenced b
       const result = await target.command(method, args, options);
       if (method === "commitArtifactMutation") {
         writes++; committed = result;
-        throw Object.assign(new Error("ACK lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+        throw Object.assign(new Error("ACK lost"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
       }
       return result;
     };
@@ -267,7 +267,7 @@ test("unknown Artifact commit with unavailable reconciliation keeps referenced b
   const service = new AsyncArtifactService({ store: proxy, contentRootResolver: () => f.contentRoot });
   try {
     await service.initialize({ performMaintenance: false });
-    await assert.rejects(service.create(f.local, { title: "Committed without ACK", content: "keep these bytes" }), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+    await assert.rejects(service.create(f.local, { title: "Committed without ACK", content: "keep these bytes" }), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
     assert.equal(writes, 1);
     const path = join(f.contentRoot, committed.versions[0].storageKey);
     assert.equal(await readFile(path, "utf8"), "keep these bytes");

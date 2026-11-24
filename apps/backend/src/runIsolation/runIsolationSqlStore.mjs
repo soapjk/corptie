@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 import { contractError } from "./receiptContracts.mjs";
+import { ensureStoreWriteReceiptTable } from "../store/storeWriteReceipts.mjs";
 
 const TRANSITIONS = Object.freeze({
   allocated: ["preparing", "recoverable"], preparing: ["ready", "recoverable", "orphaned"],
@@ -17,13 +18,16 @@ if (isMainThread) {
 }
 
 export class RunIsolationSqlStore {
-  constructor(path, { clock = () => new Date() } = {}) { this.path = path; this.clock = clock; this.db = null; }
+  constructor(path, { clock = () => new Date() } = {}) { this.path = path; this.clock = clock; this.db = null; this.depth = 0; }
 
   async initialize() {
     await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(this.path);
     this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
     this.db.exec(SCHEMA);
+    // The transport recovers a lost write response from this table, so it must
+    // exist before the Worker reports itself ready.
+    ensureStoreWriteReceiptTable(this.db);
     this.db.exec(`CREATE TABLE IF NOT EXISTS run_execution_evidence(
       run_id TEXT NOT NULL REFERENCES isolation_runs(run_id) ON DELETE CASCADE,
       generation INTEGER NOT NULL,evidence_json TEXT NOT NULL,created_at TEXT NOT NULL,output_taken INTEGER NOT NULL DEFAULT 0,
@@ -50,10 +54,16 @@ export class RunIsolationSqlStore {
 
   close() { this.db?.close(); this.db = null; }
 
+  // Nested calls join the outer transaction instead of opening a second one:
+  // the Worker wraps a write so the mutation and its durable receipt commit
+  // together, and the domain methods below open their own transactions.
   transaction(callback) {
+    if (this.depth > 0) return callback();
+    this.depth++;
     this.db.exec("BEGIN IMMEDIATE");
     try { const result = callback(); this.db.exec("COMMIT"); return result; }
     catch (error) { try { this.db.exec("ROLLBACK"); } catch {} throw error; }
+    finally { this.depth--; }
   }
 
   createRun(input) {

@@ -8,8 +8,7 @@ import { recoverCollaborationDeliveriesAfterCodexRolloutRepair as recoverRollout
 // the host schedules it only after the listener and Store are ready.
 export function createProviderStartupMaintenance({
   workSessionStartupCoordinator, projectToolsetInitializer,
-  environmentName, bundledAgentMemoryPath, bundledCollaborationSkillPath,
-  bundledProjectToolsetReferencePath, collaborationMcpServerPath,
+  environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
   codexRuntime, openClackyManager, emptyCodexBindingPreflight,
   toolBootstrapBindingPreflight, setProviderRuntimeReadiness,
   collaborationCore, store, codexResetForecastMonitor,
@@ -38,8 +37,6 @@ export function createProviderStartupMaintenance({
         const runtime = await ensureCorptieCodexRuntime({
           environmentName,
           bundledMemoryPath: bundledAgentMemoryPath,
-          bundledSkillPath: bundledCollaborationSkillPath,
-          bundledProjectToolsReferencePath: bundledProjectToolsetReferencePath,
           collaborationMcpServerPath
         });
         await codexRuntime.initialize();
@@ -47,7 +44,7 @@ export function createProviderStartupMaintenance({
         if (runtime.rolloutPathRepair.repairedCount > 0) {
           console.warn(`[codex-runtime] repaired migrated rollout paths count=${runtime.rolloutPathRepair.repairedCount} backups=${runtime.rolloutPathRepair.backups.length}`);
         }
-        console.log(`[codex-runtime] ready home=${runtime.codexHome} auth=${runtime.authAvailable ? "available" : "missing"} agents=${runtime.agentsAvailable ? "ready" : "missing"} skill=${runtime.skillAvailable ? "ready" : "missing"} mcp=${runtime.mcpAvailable ? "ready" : "missing"}`);
+        console.log(`[codex-runtime] ready home=${runtime.codexHome} auth=${runtime.authAvailable ? "available" : "missing"} agents=${runtime.agentsAvailable ? "ready" : "missing"} mcp=${runtime.mcpAvailable ? "ready" : "missing"} skills=gateway`);
         // Candidate discovery is deliberately post-listen and happens while the
         // Provider is still globally Not Ready. This preserves immediate App ↔
         // Backend connection without exposing zero-Turn bindings as sendable.
@@ -61,11 +58,9 @@ export function createProviderStartupMaintenance({
       runContainedStartupOperation("claude-runtime", async () => {
         const runtime = await ensureCorptieClaudeRuntime({
           environmentName,
-          bundledMemoryPath: bundledAgentMemoryPath,
-          bundledSkillPath: bundledCollaborationSkillPath,
-          bundledProjectToolsReferencePath: bundledProjectToolsetReferencePath
+          bundledMemoryPath: bundledAgentMemoryPath
         });
-        console.log(`[claude-runtime] ready home=${runtime.configDir} auth=${runtime.credentialsAvailable ? "available" : "missing"} memory=${runtime.memoryAvailable ? "ready" : "missing"} plugin=${runtime.pluginPath} skill=${runtime.skillAvailable ? "ready" : "missing"} mcp=ready`);
+        console.log(`[claude-runtime] ready home=${runtime.configDir} auth=${runtime.credentialsAvailable ? "available" : "missing"} memory=${runtime.memoryAvailable ? "ready" : "missing"} mcp=ready skills=gateway`);
         setProviderRuntimeReadiness("claude-sdk", { state: "ready" });
         return runtime;
       }, "claude-sdk"),

@@ -240,7 +240,7 @@ test('Work Chat mutations recheck live scope and reconcile an uncertain committe
   const port=workWorkspaceTestStore(f.store);let writes=0;
   const interrupted={readWorkChatOperation:(...args)=>port.readWorkChatOperation(...args),
    readKnowledgeOperationReceipt:(...args)=>port.readKnowledgeOperationReceipt(...args),
-   command:async(...args)=>{writes++;await port.command(...args);throw Object.assign(new Error('Lost reply'),{code:'STORE_WRITE_OUTCOME_UNKNOWN',outcome:'unknown'});}};
+   command:async(...args)=>{writes++;await port.command(...args);throw Object.assign(new Error('Lost reply'),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});}};
   const service=new WorkChatOperationService({store:interrupted,contextService:new WorkChatContextService({store:port}),workSessionStartApplicationService:{start:()=>assert.fail('No startup expected')}});
   const metadata={sessionId:'work-chat:receipt',workId:work.id};
   const result=await service.execute({metadata,tool:'corptie_work_update',arguments:{patch:{description:'Committed once'}}});

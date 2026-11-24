@@ -134,7 +134,6 @@ struct FirstRunSetupRoot<Content: View>: View {
     private let storeReadiness: AnyPublisher<Bool, Never>
     private let loadStatus: @MainActor () async throws -> FirstRunStatus
     private let onSetupRequired: @MainActor () -> Void
-    @State private var launchPreview: StartupConversationPreview?
     @State private var storeReady = false
     @State private var status: FirstRunStatus?
     @State private var error: String?
@@ -177,13 +176,11 @@ struct FirstRunSetupRoot<Content: View>: View {
             if !FirstRunStatus.requiresSetup(status) {
                 content()
             } else if status == nil && error == nil {
-                if let launchPreview { StartupConversationPreviewView(preview: launchPreview) }
-                else { startupLoadingPage }
+                startupLoadingPage
             } else {
                 setupPage
             }
         }
-        .task { if status == nil { launchPreview = await SessionTimelinePositionRepository.shared.readStartupPreview() } }
         .onChange(of: status?.completed, initial: true) { _, completed in
             if completed == false { onSetupRequired() }
         }

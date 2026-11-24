@@ -78,10 +78,34 @@ test("confirmed absent Provider turn reconciles the exact persisted turn", async
   assert.equal(event.payload.error.code, "PROVIDER_TURN_NOT_ACTIVE");
 });
 
-test("absence evidence from a different turn cannot cancel this turn", async () => {
+test("absence evidence from a different turn still reconciles the persisted turn", async () => {
+  // "No active turn" is a statement about the whole Provider Session, not about
+  // one turn id. An Adapter that outlived a restarted turn reports whichever id
+  // it remembers, so the persisted running turn is still the one to settle.
   const f = fixture();
   f.service.interrupt = async () => { throw Object.assign(new Error("inactive"), {
     code: "PROVIDER_TURN_NOT_ACTIVE", turnId: "other", providerSessionId: "native"
+  }); };
+  await f.commands.interruptUnifiedSession("public");
+  const event = f.calls.find(([name]) => name === "ingest")[1];
+  assert.equal(event.turnId, "turn");
+  assert.equal(event.payload.error.code, "PROVIDER_TURN_NOT_ACTIVE");
+});
+
+test("rebuilt Adapter without an in-memory turn id still reconciles the persisted turn", async () => {
+  const f = fixture();
+  f.service.interrupt = async () => { throw Object.assign(new Error("inactive"), {
+    code: "PROVIDER_TURN_NOT_ACTIVE", turnId: null, providerSessionId: "native"
+  }); };
+  await f.commands.interruptUnifiedSession("public");
+  const event = f.calls.find(([name]) => name === "ingest")[1];
+  assert.equal(event.turnId, "turn");
+});
+
+test("absence evidence from a different Provider Session cannot cancel this turn", async () => {
+  const f = fixture();
+  f.service.interrupt = async () => { throw Object.assign(new Error("inactive"), {
+    code: "PROVIDER_TURN_NOT_ACTIVE", turnId: "turn", providerSessionId: "another"
   }); };
   await assert.rejects(f.commands.interruptUnifiedSession("public"), { code: "PROVIDER_TURN_NOT_ACTIVE" });
   assert.deepEqual(f.calls, []);

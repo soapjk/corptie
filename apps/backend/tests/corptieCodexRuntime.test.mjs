@@ -11,10 +11,10 @@ import {
 } from "../src/runtime/corptieCodexRuntime.mjs";
 
 test("ordinary startup never reads native credentials or Keychain", async () => {
-  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, bundledSkillPath, collaborationMcpServerPath }) => {
+  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, collaborationMcpServerPath }) => {
     await rm(sourceAuthPath);
     const options = { corptieHome: join(directory, ".corptie"), sourceAuthPath,
-      bundledAgentsPath, bundledSkillPath, collaborationMcpServerPath, authenticationPlatform: "darwin",
+      bundledAgentsPath, collaborationMcpServerPath, authenticationPlatform: "darwin",
       allowKeychainImport: true, readKeychainCredential: async () => { throw new Error("unexpected-keychain-access"); } };
     const runtime = await ensureCorptieCodexRuntime(options);
     assert.equal(runtime.authCopied, false);
@@ -31,18 +31,14 @@ async function withFixture(run) {
   const directory = await mkdtemp(join(os.tmpdir(), "corptie-codex-runtime-test-"));
   const sourceAuthPath = join(directory, "native-codex", "auth.json");
   const bundledAgentsPath = join(directory, "bundle", "global-instructions.production.md");
-  const bundledSkillPath = join(directory, "bundle", "SKILL.md");
-  const bundledProjectToolsReferencePath = join(directory, "bundle", "project-tools-set.md");
   const collaborationMcpServerPath = join(directory, "bundle", "collaborationMcpServer.mjs");
   await mkdir(join(directory, "native-codex"), { recursive: true });
   await mkdir(join(directory, "bundle"), { recursive: true });
   await writeFile(sourceAuthPath, '{"OPENAI_API_KEY":"local-test-token"}\n');
   await writeFile(bundledAgentsPath, "# Corptie global instructions\n\nEnvironment: `{{CORPTIE_ENVIRONMENT}}`\n");
-  await writeFile(bundledSkillPath, "---\nname: corptie-collaboration\ndescription: test\n---\n\n# Test\n");
-  await writeFile(bundledProjectToolsReferencePath, "# Project tools protocol\n");
   await writeFile(collaborationMcpServerPath, "export {};\n");
   try {
-    await run({ directory, sourceAuthPath, bundledAgentsPath, bundledSkillPath, bundledProjectToolsReferencePath, collaborationMcpServerPath });
+    await run({ directory, sourceAuthPath, bundledAgentsPath, collaborationMcpServerPath });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -55,21 +51,18 @@ test("resolves isolated production and development Codex homes", () => {
   assert.equal(development.codexHome, "/Users/test/.corptie/development/runtimes/codex");
 });
 
-test("initialization copies authentication and installs required runtime files", async () => {
-  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, bundledSkillPath, bundledProjectToolsReferencePath, collaborationMcpServerPath }) => {
+test("initialization copies authentication and never mirrors Skills into the Provider directory", async () => {
+  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, collaborationMcpServerPath }) => {
     const result = await ensureCorptieCodexRuntime({
       corptieHome: join(directory, ".corptie"),
       sourceAuthPath,
       importAuthentication: true,
       bundledAgentsPath,
-      bundledSkillPath,
-      bundledProjectToolsReferencePath,
       collaborationMcpServerPath
     });
 
     assert.equal(result.authCopied, true);
     assert.equal(result.agentsCreated, true);
-    assert.equal(result.skillChanged, true);
     assert.equal(result.authAvailable, true);
     assert.equal(result.agentsAvailable, true);
     assert.match(await readFile(result.configPath, "utf8"), /cli_auth_credentials_store = "file"/);
@@ -81,11 +74,9 @@ test("initialization copies authentication and installs required runtime files",
     assert.doesNotMatch(agents, /\{\{CORPTIE_ENVIRONMENT\}\}/);
     assert.equal((await lstat(result.agentsPath)).isSymbolicLink(), true);
     assert.equal(await realpath(result.agentsPath), await realpath(result.sharedMemoryPath));
-    assert.equal(await readFile(result.collaborationSkillPath, "utf8"), await readFile(bundledSkillPath, "utf8"));
-    assert.equal(
-      await readFile(result.collaborationProjectToolsReferencePath, "utf8"),
-      await readFile(bundledProjectToolsReferencePath, "utf8")
-    );
+    // Skills reach every Provider through the Corptie gateway, so native scans
+    // must not find a collaboration copy under the runtime home.
+    await assert.rejects(readFile(join(result.skillsDir, "corptie-collaboration", "SKILL.md")), /ENOENT/);
     assert.equal((await stat(result.codexHome)).mode & 0o777, 0o700);
     assert.equal((await stat(result.authPath)).mode & 0o777, 0o600);
     assert.equal((await stat(result.agentsPath)).mode & 0o777, 0o600);
@@ -93,26 +84,23 @@ test("initialization copies authentication and installs required runtime files",
 });
 
 test("startup self-heals managed files without replacing authentication or shared Agent memory", async () => {
-  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, bundledSkillPath, collaborationMcpServerPath }) => {
+  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, collaborationMcpServerPath }) => {
     const options = {
       corptieHome: join(directory, ".corptie"),
       sourceAuthPath,
       importAuthentication: true,
       bundledAgentsPath,
-      bundledSkillPath,
       collaborationMcpServerPath
     };
     const first = await ensureCorptieCodexRuntime(options);
     await writeFile(first.authPath, '{"token":"corptie-account"}\n');
     await writeFile(first.agentsPath, "# User customized instructions\n");
     await writeFile(first.configPath, 'model = "custom"\ncli_auth_credentials_store = "keyring"\n[features]\nplugins = true\n');
-    await writeFile(first.collaborationSkillPath, "stale\n");
 
     const second = await ensureCorptieCodexRuntime(options);
     const config = await readFile(second.configPath, "utf8");
     assert.equal(second.authCopied, false);
     assert.equal(second.agentsCreated, false);
-    assert.equal(second.skillChanged, true);
     assert.equal(await readFile(second.authPath, "utf8"), '{"token":"corptie-account"}\n');
     const memory = await readFile(second.agentsPath, "utf8");
     assert.ok(memory.startsWith("# User customized instructions\n"));
@@ -121,17 +109,15 @@ test("startup self-heals managed files without replacing authentication or share
     assert.match(config, /cli_auth_credentials_store = "file"/);
     assert.match(config, /mcp_oauth_credentials_store = "file"/);
     assert.ok(config.indexOf('mcp_oauth_credentials_store = "file"') < config.indexOf("[features]"));
-    assert.equal(await readFile(second.collaborationSkillPath, "utf8"), await readFile(bundledSkillPath, "utf8"));
   });
 });
 
 test("managed Codex config keeps Responses WebSockets on the effective proxy", async () => {
-  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, bundledSkillPath, collaborationMcpServerPath }) => {
+  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, collaborationMcpServerPath }) => {
     const options = {
       corptieHome: join(directory, ".corptie"),
       sourceAuthPath,
       bundledAgentsPath,
-      bundledSkillPath,
       collaborationMcpServerPath
     };
     const first = await ensureCorptieCodexRuntime(options);
@@ -169,7 +155,7 @@ test("managed Codex config keeps Responses WebSockets on the effective proxy", a
 });
 
 test("Keychain-only login is imported once into both isolated runtime environments", async () => {
-  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, bundledSkillPath, collaborationMcpServerPath }) => {
+  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, collaborationMcpServerPath }) => {
     await rm(sourceAuthPath);
     const nativeConfigPath = join(dirname(sourceAuthPath), "config.toml");
     const nativeConfig = 'cli_auth_credentials_store = "keyring"\nmodel = "native-model"\n';
@@ -179,7 +165,7 @@ test("Keychain-only login is imported once into both isolated runtime environmen
       const options = {
         corptieHome: join(directory, ".corptie"), environmentName, sourceAuthPath,
         importAuthentication: true,
-        bundledAgentsPath, bundledSkillPath, collaborationMcpServerPath,
+        bundledAgentsPath, collaborationMcpServerPath,
         authenticationPlatform: "darwin",
         allowKeychainImport: true, readKeychainCredential: async ({ service, account }) => {
           reads++;
@@ -215,12 +201,12 @@ test("Keychain-only login is imported once into both isolated runtime environmen
 });
 
 test("Keychain denial leaves authentication bootstrap retryable without leaking diagnostics", async () => {
-  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, bundledSkillPath, collaborationMcpServerPath }) => {
+  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, collaborationMcpServerPath }) => {
     await rm(sourceAuthPath);
     const options = {
       corptieHome: join(directory, ".corptie"), sourceAuthPath,
       importAuthentication: true,
-      bundledAgentsPath, bundledSkillPath, collaborationMcpServerPath,
+      bundledAgentsPath, collaborationMcpServerPath,
       authenticationPlatform: "darwin",
       allowKeychainImport: true, readKeychainCredential: async () => { throw new Error("test-secret-from-keychain"); }
     };
@@ -236,7 +222,7 @@ test("Keychain denial leaves authentication bootstrap retryable without leaking 
 });
 
 test("startup rebases migrated Codex rollout paths only when the current runtime owns the file", async () => {
-  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, bundledSkillPath, collaborationMcpServerPath }) => {
+  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, collaborationMcpServerPath }) => {
     const corptieHome = join(directory, "new-root");
     const codexHome = join(corptieHome, "runtimes", "codex");
     const rolloutName = "sessions/2026/08/29/rollout-valid.jsonl";
@@ -258,7 +244,6 @@ test("startup rebases migrated Codex rollout paths only when the current runtime
       corptieHome,
       sourceAuthPath,
       bundledAgentsPath,
-      bundledSkillPath,
       collaborationMcpServerPath
     };
     const first = await ensureCorptieCodexRuntime(options);
@@ -278,13 +263,12 @@ test("startup rebases migrated Codex rollout paths only when the current runtime
 });
 
 test("authentication bootstrap never restores native credentials after a Corptie logout", async () => {
-  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, bundledSkillPath, collaborationMcpServerPath }) => {
+  await withFixture(async ({ directory, sourceAuthPath, bundledAgentsPath, collaborationMcpServerPath }) => {
     const options = {
       corptieHome: join(directory, ".corptie"),
       sourceAuthPath,
       importAuthentication: true,
       bundledAgentsPath,
-      bundledSkillPath,
       collaborationMcpServerPath
     };
     const first = await ensureCorptieCodexRuntime(options);
@@ -303,7 +287,6 @@ test("initialization fails closed when the built-in AGENTS.md is absent", async 
     ensureCorptieCodexRuntime({
       corptieHome: join(os.tmpdir(), "corptie-missing-runtime"),
       bundledAgentsPath: join(os.tmpdir(), "missing-agents"),
-      bundledSkillPath: join(os.tmpdir(), "missing-skill"),
       collaborationMcpServerPath: join(os.tmpdir(), "missing-mcp")
     }),
     /Agent memory is missing/

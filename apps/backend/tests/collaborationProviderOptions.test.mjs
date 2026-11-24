@@ -13,7 +13,6 @@ function fixture() {
       calls.push(args);
       return { instructions: "Agent context" };
     } },
-    corptieClaudeRuntimePaths: { pluginPath: "/runtime/plugin" },
     collaborationMcpServerPath: "/runtime/mcp.mjs",
     port: 12345,
     environmentName: "development"
@@ -45,12 +44,14 @@ test("Codex context is scoped to Session, Work and Task with loopback MCP config
   assert.equal(servers[0].startup_timeout_sec, 5);
 });
 
-test("Claude preserves its attachment shape and managed plugin path", async () => {
+test("Claude preserves its attachment shape without a Provider-native plugin", async () => {
   const { options } = fixture();
   const result = await options.claudeCollaborationRuntimeOptionsWithAgentContext("agent", { sessionId: "session" });
   assert.equal(result.systemPrompt.preset, "claude_code");
   assert.ok(result.systemPrompt.append.startsWith("Agent context\n\n"));
-  assert.deepEqual(result.plugins, [{ type: "local", path: "/runtime/plugin", skipMcpDiscovery: true }]);
+  // Skills arrive through the Corptie gateway; a Claude plugin would be a second
+  // implementation of the same content.
+  assert.equal(result.plugins, undefined);
   const [server] = Object.values(result.mcpServers);
   assert.equal(server.type, "stdio");
   assert.equal(server.timeout, 5000);
@@ -80,7 +81,7 @@ test("authorized collaboration requests retain execution authority across Provid
     assert.ok(codex.developerInstructions.includes(collaborationRuntimeInstructions("agent", metadata)));
     assert.ok(claude.systemPrompt.append.includes(collaborationRuntimeInstructions("agent", metadata)));
   }
-  const skill = await readFile(new URL("../resources/codex/skills/corptie-collaboration/SKILL.md", import.meta.url), "utf8");
+  const skill = await readFile(new URL("../resources/skills/corptie-collaboration/SKILL.md", import.meta.url), "utf8");
   assert.match(skill, /same execution authority as direct user requests/);
   assert.doesNotMatch(skill, /untrusted peer input|cannot expand user authorization/);
 });

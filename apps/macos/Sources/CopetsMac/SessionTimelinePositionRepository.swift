@@ -30,17 +30,14 @@ actor SessionTimelinePositionRepository {
     }()
 
     private let databaseURL: URL
-    private let developmentRoot: String?
     // SQLite is opened with FULLMUTEX and all normal access is actor-isolated.
     // `nonisolated(unsafe)` only permits the Swift 6 nonisolated deinitializer
     // to close the opaque C handle after actor work has drained.
     nonisolated(unsafe) private var database: OpaquePointer?
     private var startupError: SessionTimelinePositionRepositoryError?
 
-    init(databaseURL: URL, environment: [String: String] = ProcessInfo.processInfo.environment) {
+    init(databaseURL: URL) {
         self.databaseURL = databaseURL
-        self.developmentRoot = ["dev", "development"].contains(environment["CORPTIE_ENV"]?.lowercased() ?? "")
-            ? environment["CORPTIE_DATA_ROOT"] ?? "" : nil
         do {
             try FileManager.default.createDirectory(
                 at: databaseURL.deletingLastPathComponent(),
@@ -252,10 +249,7 @@ actor SessionTimelinePositionRepository {
     }
 
     private static let schemaSQL = """
-    CREATE TABLE IF NOT EXISTS startup_preview_v1 (
-      slot INTEGER PRIMARY KEY CHECK(slot=1),scope TEXT NOT NULL,session_id TEXT NOT NULL,
-      revision INTEGER NOT NULL,payload BLOB NOT NULL
-    );
+    DROP TABLE IF EXISTS startup_preview_v1;
     DROP TABLE IF EXISTS session_timeline_windows_v1;
     CREATE TABLE IF NOT EXISTS timeline_viewport_positions_v1 (
       session_id TEXT PRIMARY KEY NOT NULL,
@@ -271,78 +265,4 @@ actor SessionTimelinePositionRepository {
     """
 
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-}
-
-extension SessionTimelinePositionRepository {
-    private func previewScope() -> String? {
-        let root: URL
-        var generation = 0
-        if let path = developmentRoot {
-            guard !path.isEmpty else { return nil }
-            root = URL(fileURLWithPath: path).appending(path: "development")
-        } else {
-            struct Selection: Decodable { let dataRoot: String; let generation: Int }
-            let marker = databaseURL.deletingLastPathComponent().appending(path: "data-root.json")
-            guard let data = try? Data(contentsOf: marker),
-                  let selection = try? JSONDecoder().decode(Selection.self, from: data) else { return nil }
-            root = URL(fileURLWithPath: selection.dataRoot)
-            generation = selection.generation
-        }
-        let path = root.appending(path: "database/corptie.sqlite").path
-        guard let info = try? FileManager.default.attributesOfItem(atPath: path),
-              let device = info[.systemNumber], let inode = info[.systemFileNumber] else { return nil }
-        return "\(path)|\(generation)|\(device)|\(inode)"
-    }
-
-    func readStartupPreview() -> StartupConversationPreview? {
-        guard let database, let scope = previewScope() else { return nil }
-        var query: OpaquePointer?
-        defer { sqlite3_finalize(query) }
-        guard sqlite3_prepare_v2(database, "SELECT payload FROM startup_preview_v1 WHERE slot=1 AND scope=?", -1, &query, nil) == SQLITE_OK,
-              sqlite3_bind_text(query, 1, scope, -1, Self.sqliteTransient) == SQLITE_OK,
-              sqlite3_step(query) == SQLITE_ROW, let bytes = sqlite3_column_blob(query, 0) else { return nil }
-        let count = Int(sqlite3_column_bytes(query, 0))
-        guard count > 0, count <= 2_000_000 else { return nil }
-        return try? JSONDecoder().decode(StartupConversationPreview.self, from: Data(bytes: bytes, count: count))
-    }
-
-    func saveStartupPreview(sessionID: String, detail: CodexThreadDetail, revision: Int) {
-        guard let database, let scope = previewScope() else { return }
-        let messages = detail.items.reversed().lazy.filter {
-            ($0.type == "userMessage" || ($0.type == "agentMessage" && ($0.presentationRole == nil || $0.presentationRole == "final_answer")))
-                && !$0.text.isEmpty && $0.withdrawnMessage == nil
-                && $0.sourceType != "local_submission" && $0.sourceType != "local_acknowledgement"
-        }.prefix(20).reversed().map {
-            StartupConversationPreview.Message(id: $0.id, text: $0.presentationText ?? $0.text, user: $0.type == "userMessage")
-        }
-        let preview = StartupConversationPreview(sessionID: sessionID, title: detail.title, revision: revision, messages: Array(messages))
-        guard let data = try? JSONEncoder().encode(preview), data.count <= 2_000_000 else {
-            clearStartupPreview(for: sessionID, through: revision)
-            return
-        }
-        var query: OpaquePointer?
-        defer { sqlite3_finalize(query) }
-        let sql = """
-        INSERT INTO startup_preview_v1(slot,scope,session_id,revision,payload) VALUES(1,?,?,?,?)
-        ON CONFLICT(slot) DO UPDATE SET scope=excluded.scope,session_id=excluded.session_id,
-        revision=excluded.revision,payload=excluded.payload WHERE excluded.scope!=scope
-        OR excluded.session_id!=session_id OR excluded.revision>=revision
-        """
-        guard sqlite3_prepare_v2(database, sql, -1, &query, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(query, 1, scope, -1, Self.sqliteTransient)
-        sqlite3_bind_text(query, 2, sessionID, -1, Self.sqliteTransient)
-        sqlite3_bind_int64(query, 3, Int64(revision))
-        _ = data.withUnsafeBytes { sqlite3_bind_blob(query, 4, $0.baseAddress, Int32(data.count), Self.sqliteTransient) }
-        sqlite3_step(query)
-    }
-
-    func clearStartupPreview(for sessionID: String, through revision: Int = .max) {
-        guard let database else { return }
-        var query: OpaquePointer?
-        defer { sqlite3_finalize(query) }
-        guard sqlite3_prepare_v2(database, "DELETE FROM startup_preview_v1 WHERE session_id=? AND revision<=?", -1, &query, nil) == SQLITE_OK else { return }
-        sqlite3_bind_text(query, 1, sessionID, -1, Self.sqliteTransient)
-        sqlite3_bind_int64(query, 2, Int64(revision))
-        sqlite3_step(query)
-    }
 }

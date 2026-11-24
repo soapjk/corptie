@@ -698,5 +698,5 @@ function coded(code, message, statusCode = 409, retryable = false, extra = {}) {
 }
 
 
-function unknownOutcome(error) { return error?.outcome==='unknown' || error?.code==='STORE_WRITE_OUTCOME_UNKNOWN' || error?.code==='START_EFFECT_OUTCOME_UNKNOWN' || ['ETIMEDOUT','ECONNRESET','ABORT_ERR'].includes(error?.code); }
+function unknownOutcome(error) { return error?.outcome==='unknown' || error?.committed === true || error?.code==='START_EFFECT_OUTCOME_UNKNOWN' || ['ETIMEDOUT','ECONNRESET','ABORT_ERR'].includes(error?.code); }
 function errorDTO(error) { return {code:error?.code,message:error?.message,statusCode:error?.statusCode,retryable:error?.retryable,stage:error?.stage,causeCode:error?.causeCode}; }

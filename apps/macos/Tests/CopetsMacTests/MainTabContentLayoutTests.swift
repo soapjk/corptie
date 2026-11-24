@@ -5,12 +5,12 @@ import Testing
 struct MainTabContentLayoutTests {
     @Test
     func selectedIndexTracksTheStableTabOrder() {
-        #expect(AppTab.allCases == [.console, .automations, .worktrees, .resources, .roles, .memory, .settings])
+        #expect(AppTab.allCases == [.console, .automations, .worktrees, .resources, .settings])
         #expect(AppTab.console.index == 0)
         #expect(AppTab.automations.index == 1)
         #expect(AppTab.worktrees.index == 2)
         #expect(AppTab.resources.index == 3)
-        #expect(AppTab.roles.index == 4)
+        #expect(AppTab.settings.index == 4)
         #expect(AppTab.console.systemImage == "circle.hexagongrid.fill")
     }
 
@@ -79,7 +79,7 @@ struct MainTabContentLayoutTests {
     func rapidClicksImmediatelySelectTheLatestPageWithoutWaitingForTheFade() {
         let container = makeContainer(animationDuration: 10)
         container.frame = NSRect(x: 0, y: 0, width: 980, height: 620)
-        container.select(.roles, animated: false)
+        container.select(.resources, animated: false)
         container.select(.automations)
         #expect(container.visibleTabs == [.automations])
         container.select(.automations)
@@ -101,12 +101,12 @@ struct MainTabContentLayoutTests {
         container.finishActiveTransition()
         #expect(container.transition == nil)
         #expect(container.visibleTabs == [.console])
-        #expect(container.cachedPage(for: .roles)?.isHidden == true)
-        container.select(.roles)
-        container.select(.roles, animated: false)
+        #expect(container.cachedPage(for: .resources)?.isHidden == true)
+        container.select(.resources)
+        container.select(.resources, animated: false)
         #expect(container.transition == nil, "Reduced motion or live resize must finish the fade immediately")
-        #expect(container.visibleTabs == [.roles])
-        #expect(container.cachedPage(for: .roles)?.layer?.animation(forKey: "main-tab-opacity") == nil)
+        #expect(container.visibleTabs == [.resources])
+        #expect(container.cachedPage(for: .resources)?.layer?.animation(forKey: "main-tab-opacity") == nil)
     }
 
     @MainActor
@@ -119,21 +119,21 @@ struct MainTabContentLayoutTests {
         let fixedFrame = console.frame
         let layoutCount = container.activePageLayoutCount
 
-        container.select(.roles)
-        let roles = try #require(container.cachedPage(for: .roles))
+        container.select(.resources)
+        let resources = try #require(container.cachedPage(for: .resources))
 
         #expect(console.frame == fixedFrame)
-        #expect(roles.frame == fixedFrame)
+        #expect(resources.frame == fixedFrame)
         #expect(container.activePageLayoutCount == layoutCount + 1)
         #expect(console.isHidden)
-        #expect(!roles.isHidden)
+        #expect(!resources.isHidden)
         #expect(console.layer?.animation(forKey: "main-tab-translation") == nil)
-        #expect(roles.layer?.animation(forKey: "main-tab-translation") == nil)
+        #expect(resources.layer?.animation(forKey: "main-tab-translation") == nil)
         #expect(console.layer?.animation(forKey: "main-tab-opacity") == nil)
-        let incomingOpacity = try #require(roles.layer?.animation(forKey: "main-tab-opacity") as? CABasicAnimation)
+        let incomingOpacity = try #require(resources.layer?.animation(forKey: "main-tab-opacity") as? CABasicAnimation)
         #expect((incomingOpacity.fromValue as? Float) == 0)
         #expect((incomingOpacity.toValue as? Float) == 1)
-        #expect(roles.layer.map { CATransform3DIsIdentity($0.transform) } == true)
+        #expect(resources.layer.map { CATransform3DIsIdentity($0.transform) } == true)
         #expect(MainTabPageContainer.defaultAnimationDuration == 0.12)
     }
 
@@ -248,7 +248,7 @@ struct MainTabContentLayoutTests {
     func navigationDestinationsKeepTheirAutomationContractAfterRestyling() {
         #expect(AppTab.allCases.map(\.navigationAccessibilityIdentifier) == [
             "main-tab.console", "main-tab.automations", "main-tab.worktrees",
-            "main-tab.resources", "main-tab.agents", "main-tab.memory", "main-window.settings"
+            "main-tab.resources", "main-window.settings"
         ])
     }
 

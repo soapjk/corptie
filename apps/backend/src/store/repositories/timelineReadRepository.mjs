@@ -2,6 +2,49 @@ import { parseJson } from "../storedJson.mjs";
 import { sessionEventFromRow } from "../sessionEventRow.mjs";
 import { isAgentNoise, normalizeStoredItem, normalizeStoredText } from "../storedTimelinePresentation.mjs";
 
+// An item's `turn_status` is the Turn state captured when that item was
+// written. Two ways it goes stale: the Turn settled after the item was stored,
+// or the item never had a Turn row at all (legacy thread backfill and forks
+// copy items without their Turns). Both are resolved here, in that order:
+//   1. a terminal Turn row for the same (session, binding, turn) wins;
+//   2. otherwise, if the Session has no Turn that can still be executing, no
+//      item can legitimately be active, so the Session's own terminal outcome
+//      wins. This is an entailment, not a guess: `turn.started` persists its
+//      Turn row before any item exists, so a live Turn always satisfies the
+//      first branch and is never settled here.
+// Only rows still advertising an active Turn consult either table, so terminal
+// history pays nothing extra.
+const SETTLED_TURN_EXPRESSION = `COALESCE(
+                     CASE WHEN lower(turn_status) IN ('running','inprogress','in_progress','processing','queued','pending','streaming','started','waiting_approval')
+                       THEN COALESCE(
+                         (SELECT turn.execution_status FROM session_turns turn
+                           WHERE turn.session_id = session_items.session_id
+                             AND turn.turn_id = session_items.turn_id
+                             AND (session_items.binding_id IS NULL OR turn.binding_id = session_items.binding_id)
+                             AND turn.execution_status IN ('completed','failed','cancelled')
+                           LIMIT 1),
+                         CASE WHEN NOT EXISTS (
+                             SELECT 1 FROM session_turns active
+                             WHERE active.session_id = session_items.session_id
+                               AND active.execution_status IN ('idle','running','blocked'))
+                           THEN (SELECT CASE lower(sessions.status)
+                                          WHEN 'complete' THEN 'completed'
+                                          WHEN 'completed' THEN 'completed'
+                                          WHEN 'failed' THEN 'failed'
+                                          WHEN 'cancelled' THEN 'cancelled'
+                                          WHEN 'canceled' THEN 'cancelled'
+                                          WHEN 'interrupted' THEN 'cancelled'
+                                        END
+                                 FROM sessions WHERE sessions.id = session_items.session_id)
+                         END)
+                     END, turn_status) AS turn_status`;
+
+const TURN_STATUS_COLUMN = SETTLED_TURN_EXPRESSION;
+// Internal settlement reads (Provider projection) must see the stored value:
+// they are the writers that converge it, so a read that already answers
+// "completed" would make them skip the write.
+const STORED_TURN_STATUS_COLUMN = `turn_status AS turn_status`;
+
 export class TimelineReadRepository {
   constructor({ selectAll, selectOne, getSession }) {
     this.selectAll = selectAll;
@@ -177,9 +220,13 @@ export class TimelineReadRepository {
       createdAt: row.created_at, text: row.text ?? "", totalCharacters: Number(row.text_length ?? 0) } : null;
   }
 
-  getItemsForTurn(sessionId, turnId, provider = "") {
+  // `rawTurnStatus` is for the settlement path only: it must observe what is
+  // stored, otherwise a projected "completed" would make it skip the write
+  // that converges the row. Every client-facing caller keeps the projection.
+  getItemsForTurn(sessionId, turnId, provider = "", options = {}) {
+    const turnStatusColumn = options?.rawTurnStatus ? STORED_TURN_STATUS_COLUMN : TURN_STATUS_COLUMN;
     const rows = this.selectAll(
-      `SELECT id, turn_id, turn_status, type, title, text, options_json,
+      `SELECT id, turn_id, ${turnStatusColumn}, type, title, text, options_json,
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
        FROM session_items
@@ -207,7 +254,7 @@ export class TimelineReadRepository {
   getFileChangeItemsForTurn(sessionId, turnId, provider = "", limit = 500) {
     const pageLimit = Math.max(1, Math.min(500, Number(limit) || 500));
     const rows = this.selectAll(
-      `SELECT id, turn_id, turn_status, type, title, text, options_json,
+      `SELECT id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
        FROM session_items
@@ -242,7 +289,7 @@ export class TimelineReadRepository {
   }
 
   latestTimelineWindowWithConversationBoundaries(sessionId, pageLimit) {
-    const columns = `id, turn_id, turn_status, type, title, text, options_json,
+    const columns = `id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
                      raw_metadata_json, binding_id, presentation_role, presentation_text,
                      status, created_at`;
     const baseRows = this.selectAll(
@@ -250,7 +297,7 @@ export class TimelineReadRepository {
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
        FROM (
-         SELECT id, turn_id, turn_status, type, title, text, options_json,
+         SELECT id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
                 raw_metadata_json, binding_id, presentation_role, presentation_text,
                 status, created_at
          FROM session_items
@@ -344,7 +391,7 @@ export class TimelineReadRepository {
   ) {
     const beforeLimit = Math.floor(Math.max(1, Math.min(200, Number(before) || 40)));
     const afterLimit = Math.floor(Math.max(1, Math.min(200, Number(after) || 40)));
-    const columns = `id, turn_id, turn_status, type, title, text, options_json,
+    const columns = `id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
                      raw_metadata_json, binding_id, presentation_role, presentation_text,
                      status, created_at`;
     const anchorRows = anchorKind === "turn"
@@ -414,7 +461,7 @@ export class TimelineReadRepository {
 
   getSessionTimelineHistoryPage(sessionId, { beforeId = null, limit = 200, provider = "" } = {}) {
     const pageLimit = Math.floor(Math.max(1, Math.min(200, Number(limit) || 200)));
-    const columns = `id, turn_id, turn_status, type, title, text, options_json,
+    const columns = `id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
                      raw_metadata_json, binding_id, presentation_role, presentation_text,
                      status, created_at`;
     let boundary = null;
@@ -538,7 +585,7 @@ export class TimelineReadRepository {
 
   getSessionItem(sessionId, itemId) {
     const row = this.selectOne(
-      `SELECT id, turn_id, turn_status, type, title, text, options_json,
+      `SELECT id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
        FROM session_items WHERE session_id = ? AND id = ?`,
@@ -567,7 +614,7 @@ export class TimelineReadRepository {
     const pageLimit = Math.max(1, Math.min(20_000, Number(limit) || 20_000));
     const provider = this.getSession(sessionId)?.external?.provider ?? "";
     return this.selectAll(
-      `SELECT id, turn_id, turn_status, type, title, text, options_json,
+      `SELECT id, turn_id, ${TURN_STATUS_COLUMN}, type, title, text, options_json,
               raw_metadata_json, binding_id, presentation_role, presentation_text,
               status, created_at
        FROM session_items

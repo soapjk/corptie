@@ -118,7 +118,7 @@ test("native ability HTTP awaits worker reads and emits a change only after a co
     ["updateSessionAbilities", ["session:one", toggle]],
     ["changed", "logical:one", receipt]
   ]);
-  const uncertain = Object.assign(new Error("write response unavailable"), { code: "STORE_WRITE_OUTCOME_UNKNOWN", statusCode: 503 });
+  const uncertain = Object.assign(new Error("write response unavailable"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true, statusCode: 503 });
   service.getStore = () => ({ command: async () => { throw uncertain; } });
   assert.equal((await invoke("PATCH")).status, 503);
   assert.equal(calls.length, 3, "an unknown write must not publish a guessed receipt");

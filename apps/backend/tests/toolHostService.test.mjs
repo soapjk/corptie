@@ -805,7 +805,8 @@ test("Claude Provider maps the common attachment to MCP, skills, and project set
 
   assert.equal(mapped.actorId, "agent-claude");
   assert.equal(mapped.mcpServers.corptie.command, "node");
-  assert.equal(mapped.plugins[0].path, "/runtime/corptie-plugin");
+  // Skills are gateway operations, so the attachment must not carry a Provider plugin.
+  assert.equal(mapped.plugins, undefined);
   assert.equal(mapped.skills, "all");
   assert.deepEqual(mapped.settingSources, ["user", "project", "local"]);
   assert.deepEqual(mapped.disallowedTools, ["EnterWorktree", "ExitWorktree"]);

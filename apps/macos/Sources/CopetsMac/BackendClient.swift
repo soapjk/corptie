@@ -200,6 +200,23 @@ final class BackendClient: ObservableObject {
     var worktreeCommitReviewPrompt: WorktreeCommitReviewPrompt? {
         projectWorkspaceCommandController.worktreeCommitReviewPrompt
     }
+    var gitEffectReview: ProjectWorkspaceCommandController.GitEffectReview? {
+        projectWorkspaceCommandController.gitEffectReview
+    }
+    var unresolvedGitEffects: [ClientGitWorkspaceEffect] {
+        projectWorkspaceCommandController.unresolvedGitEffects
+    }
+    var gitEffectReviewBusy: Bool { projectWorkspaceCommandController.gitEffectReviewBusy }
+    var gitEffectReviewError: String? { projectWorkspaceCommandController.gitEffectReviewError }
+    func loadUnresolvedGitEffects(sessionID: String, worktreeID: String) async {
+        await projectWorkspaceCommandController.loadUnresolvedGitEffects(sessionID: sessionID, worktreeID: worktreeID)
+    }
+    func resolveGitEffect(effectID: String, decision: String) async {
+        await projectWorkspaceCommandController.resolveGitEffect(effectID: effectID, decision: decision)
+    }
+    func closeGitEffectReview() {
+        projectWorkspaceCommandController.closeGitEffectReview()
+    }
     private(set) var isGeneratingWorktreeCommitMessage: Bool { get { sessionCommandController.isGeneratingWorktreeCommitMessage } set { sessionCommandController.isGeneratingWorktreeCommitMessage = newValue } }
     var selectedScheduledTasks: [ScheduledSessionTask] {
         get { supplementaryDataController.selectedScheduledTasks }
@@ -926,21 +943,6 @@ final class BackendClient: ObservableObject {
         collaborationConfirmationController.updatePendingConfirmation(from: detail, for: sessionID)
     }
 
-    private var previewSaveTask: Task<Void, Never>?
-
-    func scheduleStartupPreview(for id: String) {
-        guard sessionSelectionController.selectedSessionID == id, previewSaveTask == nil else { return }
-        previewSaveTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
-            guard let self else { return }
-            previewSaveTask = nil
-            guard let selected = sessionSelectionController.selectedSessionID,
-                  let detail = cachedDetail(for: selected), viewingHistoricalThreadId == nil else { return }
-            let revision = SessionTimelineRepository.shared.timelineRevision(for: selected)
-            await SessionTimelinePositionRepository.shared.saveStartupPreview(sessionID: selected, detail: detail, revision: revision)
-        }
-    }
-
     func storeCachedDetail(
         _ detail: CodexThreadDetail,
         for sessionId: String,
@@ -954,7 +956,6 @@ final class BackendClient: ObservableObject {
             for: sessionId,
             timelineRevision: timelineRevision
         )
-        if timelineRevision != nil { scheduleStartupPreview(for: sessionId) }
         collaborationConfirmationController.updatePendingConfirmation(from: detail, for: sessionId)
         if isLoadingDetail, viewingHistoricalThreadId == nil,
            selectedSession?.id == sessionId {
@@ -963,7 +964,6 @@ final class BackendClient: ObservableObject {
     }
 
     private func removeCachedDetail(for sessionId: String) {
-        Task { await SessionTimelinePositionRepository.shared.clearStartupPreview(for: sessionId) }
         SessionTimelineRepository.shared.remove(sessionId)
         collaborationConfirmationController.removePendingConfirmation(for: sessionId)
     }
@@ -1268,6 +1268,16 @@ final class BackendClient: ObservableObject {
         }
         return String(data: data, encoding: .utf8)
     }
+
+    /// Parses the backend error envelope including its machine code. The plain
+    /// errorMessage helper intentionally stays message-only for existing callers.
+    static func errorCodeAndMessage(from data: Data) -> (code: String?, message: String?) {
+        struct Envelope: Decodable { let error: String?; let code: String? }
+        if let decoded = try? JSONDecoder().decode(Envelope.self, from: data) {
+            return (decoded.code, decoded.error ?? String(data: data, encoding: .utf8))
+        }
+        return (nil, String(data: data, encoding: .utf8))
+    }
 }
 
 struct ChatImageImportResponse: Decodable {
@@ -1286,11 +1296,19 @@ enum SuggestedOptionRouting {
 
 enum BackendError: LocalizedError {
     case message(String)
+    case coded(code: String, message: String)
+
+    var code: String? {
+        switch self {
+        case .message: nil
+        case .coded(let code, _): code
+        }
+    }
 
     var errorDescription: String? {
         switch self {
-        case .message(let message):
-            message
+        case .message(let message): message
+        case .coded(_, let message): message
         }
     }
 }

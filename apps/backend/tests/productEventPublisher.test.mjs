@@ -104,9 +104,9 @@ test("subscriber asynchronous rejection cannot suppress other subscribers or def
 
 test("commit followed by a lost reply is recovered from durable outbox without repeating record", async () => {
   const f = fixture();
-  f.afterCommitFailure = Object.assign(new Error("reply lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  f.afterCommitFailure = Object.assign(new Error("reply lost"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   const publisher = createProductEventPublisher(f.options);
-  await assert.rejects(publisher.emitEvent("TaskChanged", { value: 1 }, { eventId: "stable:one" }), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  await assert.rejects(publisher.emitEvent("TaskChanged", { value: 1 }, { eventId: "stable:one" }), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   assert.equal(f.calls.some(([kind]) => kind === "sse"), false);
   assert.deepEqual(await publisher.replayPending(), { published: 1, hasMore: false });
   assert.equal(f.calls.filter(([kind]) => kind === "recordProductEvent").length, 1);
@@ -116,9 +116,9 @@ test("commit followed by a lost reply is recovered from durable outbox without r
 
 test("an unknown ACK is reconciled without duplicating in-process SSE or listeners", async () => {
   const f = fixture();
-  f.ackFailure = Object.assign(new Error("ack lost"), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  f.ackFailure = Object.assign(new Error("ack lost"), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   const publisher = createProductEventPublisher(f.options);
-  await assert.rejects(publisher.emitEvent("TaskChanged", {}, { eventId: "ack:one" }), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+  await assert.rejects(publisher.emitEvent("TaskChanged", {}, { eventId: "ack:one" }), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   f.ackFailure = null;
   await Promise.all([publisher.replayPending(), publisher.replayPending()]);
   assert.equal(f.calls.filter(([kind]) => kind === "sse").length, 1);

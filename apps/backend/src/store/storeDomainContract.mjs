@@ -23,6 +23,7 @@ import { storeRepositoryDelegateMap } from "./storeRepositoryDelegates.mjs";
 // and accept/return data only. Authorization is owned by the calling Session;
 // commands must also revalidate mutable database preconditions in that transaction.
 const reads = [
+  "readStoreWriteReceipt",
   "listSessionRecoveryAttempts",
   "readPlatformAdminSession", "authorizePlatformTaskCreation", "resolvePlatformSession", "readPlatformStoredSession", "readPlatformStoredUsage",
   "listPlatformSessionDescriptors", "getPlatformSessionDescriptor", "readPlatformOperationReceipt",

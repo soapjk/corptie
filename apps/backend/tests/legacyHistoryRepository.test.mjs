@@ -52,3 +52,43 @@ test("legacy import is atomic, rollback retains later messages, and conflict nev
     await store.close();
   }
 });
+
+test("legacy import materializes the Turns its items belong to", async () => {
+  const store = new CorptieStore({
+    dbPath: ":memory:", configPath: "/unused-legacy-history-turns-config", manageProcessEnvironment: false
+  });
+  try {
+    await store.initialize({ resolveDataPath: false });
+    store.upsertSession({ id: "session:turns", title: "History", agent: "Test",
+      provider: "provider:test", status: "complete", createdAt: "2026-01-01T00:00:00.000Z" });
+    const items = [
+      { id: "item:1", turnId: "turn:a", turnStatus: "completed", type: "userMessage",
+        title: "You", text: "hi", createdAt: "2026-01-01T00:00:00.000Z" },
+      { id: "item:2", turnId: "turn:a", turnStatus: "completed", type: "agentMessage",
+        title: "Agent", text: "done", presentationRole: "final_answer", createdAt: "2026-01-01T00:00:05.000Z" },
+      // Every item of this Turn kept the provider's "inProgress". Only the
+      // settled Session can name its outcome, which is what the importer passes.
+      { id: "item:3", turnId: "turn:b", turnStatus: "inProgress", type: "commandExecution",
+        title: "Bash", text: "ls", createdAt: "2026-01-01T00:01:00.000Z" }
+    ];
+    const input = {
+      sessionId: "session:turns", providerId: "provider:test", bindingId: "binding:one",
+      routingVersion: 3, turnFallbackStatus: "completed", items
+    };
+    assert.equal(store.importLegacyHistoryRepair(input).status, "imported");
+    const turns = store.selectAll(
+      `SELECT turn_id, execution_status, routing_version, final_item_id, started_at, ended_at
+       FROM session_turns WHERE session_id = ? ORDER BY turn_id`, ["session:turns"]);
+    assert.deepEqual(turns.map((turn) => [turn.turn_id, turn.execution_status,
+      turn.routing_version, turn.final_item_id, turn.started_at, turn.ended_at]), [
+      ["turn:a", "completed", 3, "item:2", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:05.000Z"],
+      ["turn:b", "completed", 3, null, "2026-01-01T00:01:00.000Z", "2026-01-01T00:01:00.000Z"]
+    ]);
+    // Rolling back the imported timeline must not leave Turns pointing at it.
+    store.rollbackLegacyHistoryRepair("session:turns");
+    assert.deepEqual(store.selectAll("SELECT turn_id FROM session_turns WHERE session_id = ?",
+      ["session:turns"]), []);
+  } finally {
+    await store.close();
+  }
+});

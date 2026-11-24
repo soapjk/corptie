@@ -42,30 +42,33 @@ test("SQLite lock leaves the event loop and reads responsive; timed-out writes r
     await store.initialize();
     lock = new Worker(new URL("./fixtures/toolsetDatabaseLockWorker.mjs", import.meta.url), { workerData: { databasePath } });
     await once(lock, "message");
-    let unknown;
+    let uncommitted;
+    // The writer was stopped while a foreign lock blocked it, so the durable
+    // receipt is the only truth: no receipt means SQLite rolled back, which is
+    // exactly what makes the explicit same-identity retry below safe.
     await assert.rejects(store.create(operation(), { requestId: "create:stable", timeoutMs: 60 }), error => {
-      unknown = error;
-      return error.code === "STORE_WRITE_OUTCOME_UNKNOWN" && error.outcome === "unknown" && error.requestId === "create:stable";
+      uncommitted = error;
+      return error.code === "STORE_WRITE_NOT_COMMITTED" && error.retryable === true && error.requestId === "create:stable";
     });
     assert.ok(beats >= 3, "SQLite lock waiting must happen off the parent event loop");
     assert.equal(await store.get(operation().id), null, "the independent reader can inspect the WAL while the writer waits");
-    assert.equal(await store.getCommandReceipt(unknown.requestId), null);
+    assert.equal(await store.getCommandReceipt(uncommitted.requestId), null);
     await assert.rejects(store.create(operation("operation:never-submitted"), { queueTimeoutMs: 20 }), { code: "STORE_QUEUE_TIMEOUT", outcome: "not_submitted" });
     const released = once(lock, "message");
     lock.postMessage({ release: true });
     await released;
     // This explicit same-identity retry is queued after the original command.
     // It returns its atomic receipt; it cannot execute CREATE a second time.
-    const created = await store.create(operation(), { requestId: unknown.requestId, timeoutMs: 2000 });
+    const created = await store.create(operation(), { requestId: uncommitted.requestId, timeoutMs: 2000 });
     assert.equal(created.id, operation().id);
-    assert.equal((await store.getCommandReceipt(unknown.requestId)).outcome, "committed");
+    assert.equal((await store.getCommandReceipt(uncommitted.requestId)).outcome, "committed");
     assert.deepEqual((await store.listRecoverable()).map(value => value.id), [operation().id]);
-    await assert.rejects(store.create(operation("operation:different"), { requestId: unknown.requestId }), { code: "TOOLSET_CAS_CONFLICT" });
+    await assert.rejects(store.create(operation("operation:different"), { requestId: uncommitted.requestId }), { code: "TOOLSET_CAS_CONFLICT" });
     await store.close();
     store = new SqliteProjectToolsetStore({ databasePath });
-    const receipt = await store.getCommandReceipt(unknown.requestId);
+    const receipt = await store.getCommandReceipt(uncommitted.requestId);
     assert.equal(receipt.result.id, operation().id);
-    assert.equal((await store.create(operation(), { requestId: unknown.requestId })).id, operation().id);
+    assert.equal((await store.create(operation(), { requestId: uncommitted.requestId })).id, operation().id);
   } finally {
     clearInterval(heartbeat);
     await lock?.terminate();

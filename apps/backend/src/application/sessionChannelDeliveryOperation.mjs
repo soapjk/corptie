@@ -19,7 +19,7 @@ export function createSessionChannelDeliveryOperation({store,sessionChannelServi
     let result;
     try{result=await startCollaborationTurn(route.providerSessionId,admitted.text,admitted.metadata);}
     catch(error){
-      if(error.code==='STORE_WRITE_OUTCOME_UNKNOWN')throw error;
+      if(error.committed === true)throw error;
       return store.command('settleCoordinationDeliveryDispatch',[{deliveryId,effectId:admitted.effectId,claimId:admitted.claimId,
         error:{code:error.code??'CHANNEL_DELIVERY_FAILED',message:error.message},notStarted:error.code==='SESSION_BUSY'||error.effectNotStarted===true}]);
     }

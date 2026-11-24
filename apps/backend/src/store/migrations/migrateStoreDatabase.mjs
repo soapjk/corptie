@@ -5,6 +5,7 @@ import { migrateDispatchReadIndexes } from "./dispatchReadIndexes.mjs";
 import { migrateExecutionChecklist } from "./executionChecklistMigrations.mjs";
 import { migrateVerificationBudget } from "./verificationBudgetMigrations.mjs";
 import { migrateSessionMailbox } from "./sessionMailboxMigrations.mjs";
+import { unifyDecisionItemTypes, archiveLegacyProviderNoise } from "./sessionHistoryMigrations.mjs";
 import { migrateChannelMailbox } from "./channelMailboxMigrations.mjs";
 import { migrateTaskProjectionColumns, migrateTaskCreationOrigins, migrateTaskLifecycleGuards } from "./taskEvolutionMigrations.mjs";
 import { migrateArtifactTaxonomy } from "./artifactTaxonomyMigrations.mjs";
@@ -25,6 +26,7 @@ import { migrateTaskDomainV1, migrateTaskGoalRemovalV1, migrateTaskDefinitionRem
 import { migrateSshWorkspaces } from "../sshWorkspaceRepository.mjs";
 import { migrateAutomationTimelineV2 } from "./automationTimelineV2.mjs";
 import { migrateDispatchResponses, migrateMailboxTimeline } from "./mailboxTimelineMigrations.mjs";
+import { migrateStoreWriteReceipts } from "./writeReceiptMigrations.mjs";
 
 // Ordered schema/data upgrade composition. Store retains connection and transaction ownership.
 // Steps are explicit migration capabilities, not the Store object.
@@ -50,6 +52,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_read_receipts'"
     ));
     db.run(sessionRuntimeSchemaSql);
+    migrateStoreWriteReceipts(db);
 
     // --- 实体层：Work / Task / 依赖 DAG（净新增，见 15 Phase 1） ---
     db.run(workDomainSchemaSql);
@@ -197,8 +200,12 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     ensureColumn("session_items", "presentation_role", "TEXT");
     ensureColumn("session_items", "presentation_text", "TEXT");
     steps.backfillSessionItemPresentation();
+    unifyDecisionItemTypes({ runDataMigrationOnce, db });
     steps.backfillSessionItemBindings();
     steps.migrateSessionItemIdentity();
+    // Cleanup of rows written by adapter code that has been deleted; runs after
+    // the identity migration so it cleans the table clients actually read.
+    archiveLegacyProviderNoise({ runDataMigrationOnce, db });
     // Identity migration can replace session_items and drop its old triggers.
     db.run(`CREATE TRIGGER IF NOT EXISTS deleted_user_message_no_reprojection
       BEFORE INSERT ON session_items

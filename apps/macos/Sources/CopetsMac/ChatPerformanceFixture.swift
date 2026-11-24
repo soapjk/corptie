@@ -269,7 +269,7 @@ struct ChatPerformanceFixture: Sendable {
                 id: "\(turnId)-approval",
                 turnId: turnId,
                 turnStatus: "completed",
-                type: "approval",
+                type: "choice",
                 title: "Approval",
                 text: "Approve deterministic fixture action \(turnIndex)?",
                 options: [

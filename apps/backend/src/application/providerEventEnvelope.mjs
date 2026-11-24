@@ -1,7 +1,10 @@
 import { toolExecutionForItem, withToolExecutionMetadata } from "../utils/toolExecutionProjection.mjs";
 import { changeSetForCodexItem, withChangeSetMetadata } from "../utils/changeSetProjection.mjs";
 import { providerSafeToolText } from "../utils/providerRawMetadata.mjs";
+import { isDecisionItemType, timelineItem } from "../domain/timelineItemContract.mjs";
 import { asyncQuestionInput } from "./structuredInteraction.mjs";
+
+const isDecisionItem = (item) => isDecisionItemType(item?.type);
 
 const TOOL_ITEM_TYPES = new Set([
   "commandExecution",
@@ -18,9 +21,9 @@ export function mapCodexProviderNotification({ message, binding, liveItems = [],
   const params = message?.params ?? {};
   const turn = params.turn ?? null;
   const approvalItem = method === "corptie/codexApprovalRequested"
-    ? (params.item?.type === "approval"
+    ? (isDecisionItem(params.item)
       && params.item.id === `${params.threadId}:app-server-approval:${params.requestId}`
-      ? params.item : null) ?? liveItems.find((candidate) => candidate?.type === "approval"
+      ? params.item : null) ?? liveItems.find((candidate) => isDecisionItem(candidate)
       && candidate.id === `${params.threadId}:app-server-approval:${params.requestId}`) ?? null
     : null;
   const isUserInputNotification = [
@@ -241,7 +244,7 @@ function codexEventType(method, item, turn) {
     return method === "item/completed" ? "assistant.message.completed" : "assistant.message.started";
   }
   if (item?.type === "userMessage") return "user.message.accepted";
-  if (item?.type === "approval") {
+  if (isDecisionItem(item)) {
     return method === "item/completed" ? "approval.resolved" : "approval.requested";
   }
   if (TOOL_ITEM_TYPES.has(item?.type)) {
@@ -293,19 +296,25 @@ function openClackyProjectedItem(event) {
   if (type !== "assistant_message" && type !== "user_message" && type !== "request_feedback") return null;
   const text = optionalText(event.content ?? event.question);
   if (!text) return null;
+  const itemType = type === "user_message" ? "userMessage"
+    : type === "request_feedback" ? "choice" : "agentMessage";
   return {
     id: optionalText(event.item_id ?? event.id ?? event.event_id),
     turnId: optionalText(event.turn_id),
     turnStatus: type === "request_feedback" ? "blocked" : "inProgress",
-    type: type === "user_message" ? "userMessage" : (type === "request_feedback" ? "approval" : "agentMessage"),
-    title: type === "user_message" ? "You" : "OpenClacky",
-    text,
+    ...timelineItem({
+      type: itemType,
+      status: type === "request_feedback" ? "pending" : "completed",
+      agentName: "OpenClacky",
+      canonical: type === "request_feedback"
+        ? { decisionKind: "approval", text }
+        : { text }
+    }),
     options: type === "request_feedback" ? [
       { id: "yes", label: "允许", role: "approve", index: 0, selected: false },
       { id: "no", label: "拒绝", role: "deny", index: 1, selected: false }
     ] : undefined,
     presentationRole: type === "assistant_message" ? "final_answer" : null,
-    status: type === "request_feedback" ? "pending" : "completed",
     createdAt: optionalText(event.created_at)
   };
 }

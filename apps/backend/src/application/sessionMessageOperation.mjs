@@ -226,7 +226,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     claim = await store.beginMessageDispatch({ sessionId: routedSessionId, deliveryId,
       reference: databaseReference(reference), startedAt: now() });
   } catch (error) {
-    if (error.outcome === "not_submitted" || error.outcome === "unknown" || error.code === "STORE_WRITE_OUTCOME_UNKNOWN") {
+    if (error.outcome === "not_submitted" || error.outcome === "unknown" || error.committed === true) {
       Object.assign(error, { stage: "message_dispatch_claim", dispatchState: "not_sent", deliveryId });
     }
     throw error;
@@ -250,7 +250,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   } catch (error) {
     // A database acknowledgement can be lost after commit. Neither a retry nor
     // a compensating failure write is justified without a new durable proof.
-    if (error.outcome === "unknown" || error.code === "STORE_WRITE_OUTCOME_UNKNOWN") {
+    if (error.outcome === "unknown" || error.committed === true) {
       Object.assign(error, { stage: "message_dispatch_receipt", dispatchState: "unknown", deliveryId,
         providerTurnId: result?.turnId ?? null });
       throw error;

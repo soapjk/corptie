@@ -12,6 +12,7 @@ import { createClaudeSdkMessageHandler } from "./claudeSdkMessageHandler.mjs";
 import { ClaudeQueryInput } from "./claudeQueryInput.mjs";
 import { runClaudeBackgroundPrompt } from "./claudeBackgroundOperation.mjs";
 import { createClaudeTimelineWriter } from "./claudeTimelineWriter.mjs";
+import { timelineItem, timelineNotice } from "../domain/timelineItemContract.mjs";
 import { claudeSessionDetail, claudeSessionSummary, hasPendingChoices } from "./claudeSessionProjection.mjs";
 import {
   normalizeClaudeAccountUsage,
@@ -337,12 +338,11 @@ export class ClaudeAgentManager {
     session.lastInputAt = new Date().toISOString();
     session.updatedAt = session.lastInputAt;
     if (options.localVisibility !== "status_only") {
-      this.appendItem(session, {
+      this.appendItem(session, timelineItem({
         type: "userMessage",
-        title: "User",
-        text: value,
+        canonical: { text: value },
         status: "sent"
-      });
+      }));
     }
     this.emitProviderEvent(session, {
       type: "turn.started",
@@ -389,11 +389,6 @@ export class ClaudeAgentManager {
     // Do not publish a model which the live Query rejected.
     session.currentModel = nextModel;
     session.updatedAt = new Date().toISOString();
-    this.appendItem(session, {
-      type: "system",
-      title: "Claude Code",
-      text: `Switched Claude model to ${nextModel}.`
-    });
     return this.toSessionSummary(session);
   }
 
@@ -415,11 +410,6 @@ export class ClaudeAgentManager {
     }
     session.currentReasoningLevel = nextLevel;
     session.updatedAt = new Date().toISOString();
-    this.appendItem(session, {
-      type: "system",
-      title: "Claude Code",
-      text: `Switched Claude reasoning effort to ${nextLevel}.`
-    });
     return this.toSessionSummary(session);
   }
 
@@ -521,11 +511,10 @@ export class ClaudeAgentManager {
     session.phase = "ready";
     session.status = "complete";
     session.updatedAt = new Date().toISOString();
-    this.appendItem(session, {
-      type: "system",
-      title: "Claude Code",
-      text: "Interrupted current Claude Code turn."
-    });
+    // Do not write a timeline item here. Interruption is Turn lifecycle state,
+    // expressed once by the projector's `turn.cancelled` notice for every
+    // Provider; an adapter-owned card appended on each click was the reason a
+    // stopped Claude Turn piled up duplicated "interrupted" cards.
     this.notifyTurnSettled(session, {
       turnId: session.currentTurnId,
       status: "cancelled",
@@ -640,11 +629,6 @@ export class ClaudeAgentManager {
     session.updatedAt = new Date().toISOString();
     session.query?.close();
     session.query = null;
-    this.appendItem(session, {
-      type: "system",
-      title: "Claude Code",
-      text: "Closed Claude Code session."
-    });
     return this.toSessionSummary(session);
   }
 
@@ -899,8 +883,12 @@ export class ClaudeAgentManager {
   }
 
   async runtimeOptionsFor(session) {
-    if (session.runtimeOptions) return session.runtimeOptions;
-    if (typeof this.resolveRuntimeOptions !== "function") return {};
+    // An empty object means "the Tool Host had nothing to attach yet", never a
+    // complete configuration: normalizeClaudeRuntimeOptions({}) is {}, and {} is
+    // truthy, so a bare check here would cache the empty result for the whole
+    // Session and silently drop every Corptie tool with no way to recover.
+    if (hasRuntimeOptionValues(session.runtimeOptions)) return session.runtimeOptions;
+    if (typeof this.resolveRuntimeOptions !== "function") return session.runtimeOptions ?? {};
     session.runtimeOptions = normalizeClaudeRuntimeOptions(
       await this.resolveRuntimeOptions(session.id)
     );
@@ -931,12 +919,8 @@ export class ClaudeAgentManager {
           session.pendingDecision = null;
           session.activeTaskIds.clear();
           session.hiddenTaskIds.clear();
-          this.appendItem(session, {
-            type: "system",
-            title: "模型连接中断",
-            text: failure.message,
-            status: "failed"
-          });
+          // The failure notice is emitted once by the projector when this Turn
+          // settles as `turn.failed` for every Provider.
           this.settleClaudeResult(session, {
             turnId: session.currentTurnId,
             succeeded: false,
@@ -976,14 +960,6 @@ export class ClaudeAgentManager {
       session.status = wasInterrupted ? "complete" : (session.status === "cancelled" ? "cancelled" : "failed");
       session.phase = wasInterrupted ? "ready" : "failed";
       session.updatedAt = new Date().toISOString();
-      if (!wasInterrupted) {
-        this.appendItem(session, {
-          type: "system",
-          title: "Claude Code",
-          text: failure.message,
-          status: "failed"
-        });
-      }
       this.notifyTurnSettled(session, {
         turnId: session.currentTurnId,
         status: wasInterrupted ? "cancelled" : "failed",
@@ -1025,7 +1001,9 @@ export class ClaudeAgentManager {
           options: Array.isArray(q?.options) ? q.options.map(o => ({ label: o?.label, description: o?.description ?? "" })) : null
         })) });
       if (!model) {
-        this.appendItem(session, { type: "system", title: "交互未支持", text: "问题格式无法完整展示，已拒绝请求。", status: "failed" });
+        this.appendItem(session, timelineNotice({
+          kind: "unsupportedInteraction", text: "问题格式无法完整展示，已拒绝请求。"
+        }));
         return { behavior: "deny", message: "Unsupported question schema. Ask in plain language instead." };
       }
       return this.waitForInteraction(session, model, response => response.action === "cancel"
@@ -1164,7 +1142,9 @@ export class ClaudeAgentManager {
         return response.content == null ? { action: response.action } : response;
       }, options.signal);
     } catch (error) {
-      this.appendItem(session, { type: "system", title: "交互未支持", text: "外部工具的表单无法安全展示，已取消请求。", status: "failed" });
+      this.appendItem(session, timelineNotice({
+        kind: "unsupportedInteraction", text: "外部工具的表单无法安全展示，已取消请求。"
+      }));
       return { action: "cancel" };
     }
   }
@@ -1174,9 +1154,11 @@ export class ClaudeAgentManager {
     session.pendingInteractions ??= new Map();
     session.turnState = "requires_action";
     session.phase = "waiting_approval";
-    const item = this.appendItem(session, { type: "userInput", title: "需要你的输入",
-      text: model.questions[0].question, status: "pending", userInput: model,
-      rawMetadataJSON: JSON.stringify({ userInput: model }) });
+    const item = this.appendItem(session, {
+      ...timelineItem({ type: "userInput", canonical: { text: model.questions[0].question }, status: "pending" }),
+      userInput: model,
+      rawMetadataJSON: JSON.stringify({ userInput: model })
+    });
     return new Promise(resolve => {
       const abort = () => this.settleInteraction(session, item.id, "expired", translate({ action: "cancel" }));
       session.pendingInteractions.set(item.id, { model, translate, resolve,
@@ -1287,4 +1269,8 @@ function nextTurnSeqFromItems(sessionId, items = []) {
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasRuntimeOptionValues(options) {
+  return Boolean(options) && typeof options === "object" && Object.keys(options).length > 0;
 }

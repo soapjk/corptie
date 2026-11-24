@@ -85,7 +85,7 @@ test(`${sessionKind}: catalog-to-HTTP Channel routing confirms, reuses, and reje
 
 test("bundled Skill and runtime instruction use exact-alias-first routing", async () => {
   const skill = await readFile(new URL(
-    "../resources/codex/skills/corptie-collaboration/SKILL.md", import.meta.url
+    "../resources/skills/corptie-collaboration/SKILL.md", import.meta.url
   ), "utf8");
   const runtimeInstructions = await readFile(new URL(
     "../src/application/collaborationRuntimeInstructions.mjs", import.meta.url

@@ -99,7 +99,7 @@ test("lost committed ability response stays unknown and explicit receipt reconci
       workerData: { ...workerData, abilityReceiptDelayMs: 250 }
     })
   });
-  await assert.rejects(service.update("logical:one", enable), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+  await assert.rejects(service.update("logical:one", enable), { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   assert.equal((await service.inspect("logical:one")).resourceVersion, 1);
   const receipt = await service.update("logical:one", enable);
   assert.equal(receipt.idempotentReplay, true);

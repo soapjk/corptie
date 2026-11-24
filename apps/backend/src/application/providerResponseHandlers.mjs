@@ -1,5 +1,6 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { providerExecutionIdentity } from "../store/providerEventDomainContract.mjs";
+import { timelineNotice } from "../domain/timelineItemContract.mjs";
 // Watchdog policy bridges timers to the same durable Provider event path used
 // by normal execution. Terminal projection precedes best-effort interruption.
 export function createProviderResponseHandlers({
@@ -78,10 +79,12 @@ export function createProviderResponseHandlers({
         id: `provider-response-timeout:${entry.bindingId}:${entry.turnId}`,
         turnId: entry.turnId,
         turnStatus: "failed",
-        type: "system",
-        title: retryTimedOut ? "模型连接失败" : "模型流中断",
-        text: message,
-        status: "failed",
+        // One notice vocabulary: the watchdog only supplies the diagnosis, the
+        // shared contract decides how a failure is titled and typed.
+        ...timelineNotice({
+          kind: retryTimedOut ? "connectionFailed" : "streamStalled",
+          text: message
+        }),
         createdAt: timestamp
       }]
     }));

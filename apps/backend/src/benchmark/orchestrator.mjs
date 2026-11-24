@@ -64,7 +64,7 @@ export class BenchmarkOrchestrator {
       experiment = await this.controlStore.transitionExperiment(scope, experimentId, experiment.resourceVersion, terminal, { gateAction: decision.action });
       return { experiment, suiteReport, decision };
     } catch (error) {
-      if (error?.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error?.committed === true) throw error;
       const current = await this.controlStore.getExperiment(scope, experimentId);
       if (["planned", "prerequisites_verified", "dispatched", "awaiting_evidence", "correlated"].includes(current.status)) {
         const failureDecision = this.releaseGate.evaluateFailure({ experimentId, providerCapabilityClass: current.payload.definition.providerCapabilityClass, stage: current.payload.definition.stage, error, evidenceRefs: error.evidenceRefs, now: this.now() });

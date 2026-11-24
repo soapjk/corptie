@@ -347,7 +347,7 @@ export class SessionProviderSwitchCoordinator {
         routingVersion: committedLogical.routingVersion
       });
     } catch (error) {
-      if (error?.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error?.committed === true) throw error;
       logError("provider-switch.execute", error, { transitionId, stage: "switch" });
       const newThreadId = created?.providerThreadId
         ?? created?.external?.threadId
@@ -459,7 +459,7 @@ export class SessionProviderSwitchCoordinator {
         toolHostStatus: "ready"
       };
     } catch (error) {
-      if (error?.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error?.committed === true) throw error;
       logError("provider-switch.finalize", error, { transitionId: transition.transitionId, stage: "tools-finalization" });
       const errorCode = error?.code ?? "PROVIDER_TOOL_FINALIZATION_FAILED";
       this.onTransitionEvent("ProviderSwitchToolsPending", {

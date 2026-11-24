@@ -440,7 +440,7 @@ export class SessionRecoveryCoordinator {
     try {
       return await this.#recover(input);
     } catch (cause) {
-      if (cause?.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw cause;
+      if (cause?.committed === true) throw cause;
       logError("session-recovery.prepare", cause, { logicalSessionId: input?.logicalSessionId, stage: "prepare" });
       const error = mapSessionRecoveryError(cause);
       // Message-triggered recovery starts only after the Provider operation
@@ -609,7 +609,7 @@ export class SessionRecoveryCoordinator {
       }
       return committed;
     } catch (cause) {
-      if (cause?.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw cause;
+      if (cause?.committed === true) throw cause;
       logError("session-recovery.execute", cause, { attemptId: attempt.attemptId, stage: "recover" });
       if (!committed && replacement) {
         await this.providerPort.cancelReplacement({ attempt, replacement, cause }).catch((error) => {

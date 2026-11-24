@@ -9,12 +9,6 @@ import {
   resolveCorptieAgentMemoryPaths
 } from "./corptieAgentMemory.mjs";
 
-const PLUGIN_MANIFEST = Object.freeze({
-  name: "corptie-runtime",
-  version: "0.5.4",
-  description: "Corptie-owned skills for Claude Code sessions."
-});
-
 export function resolveCorptieClaudeRuntimePaths(options = {}) {
   const home = resolve(options.homeDir ?? os.homedir());
   const corptieHome = resolve(
@@ -27,45 +21,32 @@ export function resolveCorptieClaudeRuntimePaths(options = {}) {
     ? join(corptieHome, "development", "runtimes", "claude")
     : join(corptieHome, "runtimes", "claude");
   const agentMemory = resolveCorptieAgentMemoryPaths({ homeDir: home, corptieHome, environmentName });
-  const pluginPath = join(runtimeRoot, "corptie-plugin");
-  const skillPath = join(pluginPath, "skills", "corptie-collaboration", "SKILL.md");
   return {
     corptieHome,
     runtimeRoot,
     configDir: runtimeRoot,
+    // Retired plugin mirror. Startup cleanup still removes registry copies that
+    // older Corptie builds wrote here; nothing reads from it at runtime.
+    legacyPluginSkillsDir: join(runtimeRoot, "corptie-plugin", "skills"),
     claudeMemoryPath: join(runtimeRoot, "CLAUDE.md"),
     sharedMemoryPath: agentMemory.sharedMemoryPath,
     credentialsPath: join(runtimeRoot, ".credentials.json"),
     settingsPath: join(runtimeRoot, "settings.json"),
     sourceSettingsPath: resolve(options.sourceSettingsPath ?? join(home, ".claude", "settings.json")),
     sourceCredentialsPath: resolve(options.sourceCredentialsPath ?? join(home, ".claude", ".credentials.json")),
-    credentialsBootstrapMarkerPath: join(runtimeRoot, ".corptie-credentials-bootstrap-v1.json"),
-    pluginPath,
-    manifestPath: join(pluginPath, ".claude-plugin", "plugin.json"),
-    skillPath,
-    projectToolsReferencePath: join(dirname(skillPath), "references", "project-tools-set.md")
+    credentialsBootstrapMarkerPath: join(runtimeRoot, ".corptie-credentials-bootstrap-v1.json")
   };
 }
 
 export async function ensureCorptieClaudeRuntime(options = {}) {
   const paths = resolveCorptieClaudeRuntimePaths(options);
   const bundledMemoryPath = resolve(String(options.bundledMemoryPath ?? ""));
-  const bundledSkillPath = resolve(String(options.bundledSkillPath ?? ""));
-  const bundledProjectToolsReferencePath = resolve(String(options.bundledProjectToolsReferencePath ?? ""));
   if (!options.bundledMemoryPath || !await isFile(bundledMemoryPath)) {
     throw new Error(`Bundled Corptie Agent memory is missing: ${bundledMemoryPath}`);
-  }
-  if (!options.bundledSkillPath || !await isFile(bundledSkillPath)) {
-    throw new Error(`Bundled Corptie collaboration Skill is missing: ${bundledSkillPath}`);
-  }
-  if (!options.bundledProjectToolsReferencePath || !await isFile(bundledProjectToolsReferencePath)) {
-    throw new Error(`Bundled Corptie project-tools reference is missing: ${bundledProjectToolsReferencePath}`);
   }
 
   await mkdir(paths.configDir, { recursive: true, mode: 0o700 });
   await chmod(paths.configDir, 0o700);
-  await mkdir(paths.pluginPath, { recursive: true, mode: 0o700 });
-  await chmod(paths.pluginPath, 0o700);
   const agentMemory = await ensureCorptieAgentMemory({ ...options, bundledMemoryPath });
   const memoryLinkChanged = await ensureProviderMemoryLink(
     agentMemory.sharedMemoryPath,
@@ -73,28 +54,12 @@ export async function ensureCorptieClaudeRuntime(options = {}) {
   );
   const credentialsCopied = options.importAuthentication === true ? await bootstrapCredentials(paths) : false;
   const connectionSettingsChanged = await syncConnectionSettings(paths);
-  const manifestChanged = await syncManagedContent(
-    `${JSON.stringify(PLUGIN_MANIFEST, null, 2)}\n`,
-    paths.manifestPath,
-    0o600
-  );
-  const skillChanged = await syncManagedFile(bundledSkillPath, paths.skillPath, 0o600);
-  const projectToolsReferenceChanged = await syncManagedFile(
-    bundledProjectToolsReferencePath,
-    paths.projectToolsReferencePath,
-    0o600
-  );
   return {
     ...paths,
     agentMemory,
     memoryLinkChanged,
     credentialsCopied,
     connectionSettingsChanged,
-    manifestChanged,
-    skillChanged,
-    projectToolsReferenceChanged,
-    pluginAvailable: await isFile(paths.manifestPath),
-    skillAvailable: await isFile(paths.skillPath),
     memoryAvailable: await isFile(paths.claudeMemoryPath),
     credentialsAvailable: await isFile(paths.credentialsPath)
   };
@@ -163,10 +128,6 @@ async function writeBootstrapMarker(paths, source) {
     completedAt: new Date().toISOString(),
     source
   }, null, 2)}\n`, 0o600);
-}
-
-async function syncManagedFile(source, destination, mode) {
-  return syncManagedContent(await readFile(source), destination, mode);
 }
 
 async function syncManagedContent(content, destination, mode) {

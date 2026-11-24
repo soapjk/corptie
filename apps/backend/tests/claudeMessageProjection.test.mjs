@@ -14,7 +14,10 @@ test("assistant projection preserves text, reasoning and tool identity", () => {
   assert.deepEqual(items.map((item) => item.type), ["agentMessage", "reasoning", "commandExecution"]);
   assert.equal(items[0].presentationRole, "commentary");
   assert.equal(items[2].toolUseId, "tool");
-  assert.equal(items[2].text, "pwd");
+  // Shell commands share the Codex wording; one contract renders both.
+  assert.equal(items[2].text, "$ pwd");
+  assert.equal(items[0].title, "Claude Code");
+  assert.equal(items[1].title, "Reasoning");
 });
 
 test("turn finalization only promotes the final non-continuation agent message", () => {

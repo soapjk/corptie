@@ -143,7 +143,7 @@ test("cancel and delete retain durable identity and prevent reliable receipt res
 });
 
 for (const method of ["beginMessageDispatch", "recordMessageDispatchReceipt"]) {
-  test(`lost committed ${method} acknowledgement never repeats Provider submission or compensates blindly`, async () => {
+  test(`a lost committed ${method} acknowledgement is recovered from its receipt without repeating Provider submission`, async () => {
     const f = await fixture({ claimedMessage: method, fault: { method, delayMs: 800 } });
     let sends = 0, monitors = 0;
     try {
@@ -153,19 +153,22 @@ for (const method of ["beginMessageDispatch", "recordMessageDispatchReceipt"]) {
         sessionApplicationService: { sendMessage: async () => { sends++; return { turnId: "turn", delivery: "accepted" }; } },
         sessionBindingReadinessProbe: { verify: async () => ({ ready: true }), invalidateBinding: () => assert.fail("database failure is not Provider failure") },
         providerTurnResponseWatchdog: { watch: () => monitors++ }, emitEvent: () => {}, now: () => new Date().toISOString() });
-      await assert.rejects(operation.sendUnifiedSessionMessage("session", input.text, { deliveryId: input.deliveryId },
-        { fromAgentWorkQueue: true }), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
-      assert.equal(sends, method === "beginMessageDispatch" ? 0 : 1);
-      assert.equal(monitors, 0);
+      // The acknowledgement never arrived, but the receipt did: the caller gets
+      // the committed result instead of an undecided outcome, so the command
+      // continues exactly once and nothing is compensated.
+      await operation.sendUnifiedSessionMessage("session", input.text, { deliveryId: input.deliveryId },
+        { fromAgentWorkQueue: true });
+      assert.equal(sends, 1);
+      assert.equal(monitors, 1);
       const delivery = await f.store.getMessageDelivery(input.deliveryId);
-      assert.equal(delivery.status, method === "beginMessageDispatch" ? "dispatching" : "processing");
+      assert.equal(delivery.status, "processing");
       assert.equal(delivery.attemptCount, 1);
       const work = await f.store.getAgentTask(input.messageId);
       assert.equal(work.status, "running");
-      assert.equal(work.targetTurnId, method === "recordMessageDispatchReceipt" ? "turn" : null);
+      assert.equal(work.targetTurnId, "turn");
       await assert.rejects(operation.sendUnifiedSessionMessage("session", input.text, { deliveryId: input.deliveryId },
         { fromAgentWorkQueue: true }), error => ["DELIVERY_UNKNOWN", "SESSION_BUSY"].includes(error.code));
-      assert.equal(sends, method === "beginMessageDispatch" ? 0 : 1);
+      assert.equal(sends, 1);
     } finally { await f.close(); }
   });
 }

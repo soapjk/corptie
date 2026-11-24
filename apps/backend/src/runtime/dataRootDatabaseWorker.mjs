@@ -22,8 +22,9 @@ parentPort.on("message", async message => {
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed, payload }, [payload.buffer]);
   } catch (error) {
     parentPort.postMessage({ type: "result", requestId: message.requestId, committed,
-      error: { code: committed ? "STORE_WRITE_OUTCOME_UNKNOWN" : error.code ?? "DATA_ROOT_DATABASE_FAILED",
-        message: error.message, details: error.details, statusCode: error.statusCode ?? 503,
-        ...(committed ? { outcome: "unknown" } : {}) } });
+      error: { code: committed ? "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE" : error.code ?? "DATA_ROOT_DATABASE_FAILED",
+        message: committed ? "The data-root operation committed but its response is unavailable." : error.message,
+        details: error.details, statusCode: error.statusCode ?? 503,
+        ...(committed ? { committed: true, retryable: false } : {}) } });
   } finally { if (claimed) active = false; }
 });

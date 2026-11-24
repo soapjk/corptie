@@ -120,7 +120,7 @@ export async function acceptReliableMessage(api, identity, targetId, input, auth
       let committed;
       try { ({ record: committed } = await api.messageStore.readReliableMessageIntent(identity.deviceId, input.requestId)); }
       catch (readError) {
-        if (error.outcome === "unknown" || error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+        if (error.outcome === "unknown" || error.committed === true) throw error;
         throw readError;
       }
       if (!committed) throw error;

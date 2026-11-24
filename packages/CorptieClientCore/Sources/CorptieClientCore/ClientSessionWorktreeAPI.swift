@@ -56,6 +56,29 @@ public struct ClientSessionWorktreeDetail: Decodable, Equatable, Sendable {
     }
 }
 
+/// Evidence for a Git effect whose outcome was left unresolved. Shown in the
+/// commit review so the user can confirm the real result instead of resending.
+public struct ClientGitWorkspaceEffect: Decodable, Equatable, Sendable {
+    public struct Inspection: Decodable, Equatable, Sendable {
+        public struct Result: Decodable, Equatable, Sendable { public let exitCode: Int? }
+        public let outcome: String?
+        public let args: [String]?
+        public let expectedHead: String?
+        public let observedHead: String?
+        public let errorCode: String?
+        public let result: Result?
+        public let commandSucceeded: Bool
+        public let commandFailed: Bool
+        public let headObserved: Bool
+        public let resolvable: Bool
+    }
+    public let effectId: String
+    public let owner: String?
+    public let status: String
+    public let outcome: String?
+    public let inspection: Inspection
+}
+
 /// Closed desktop/paired routes, not a generic HTTP proxy. All mutations reuse
 /// the project-level plan service and its revision/approval/idle guards.
 public struct ClientSessionWorktreeAPI: Sendable {
@@ -177,6 +200,46 @@ public struct ClientSessionWorktreeAPI: Sendable {
         case .pairedDevice:
             try await ClientWorktreeAPI(transport: transport).workspaceAction(repositoryId: current.repositoryId!, worktreeId: worktreeID,
                 action: "commit", commitMessage: message, privateFilesDecision: privateFilesDecision)
+        }
+    }
+    /// Lists Git effects on this Session's repository that are still unresolved.
+    /// Used by the commit review to explain a WORKSPACE_EFFECT_OUTCOME_UNKNOWN fence.
+    public func unresolvedGitEffects(sessionID: String, worktreeID: String) async throws -> [ClientGitWorkspaceEffect] {
+        let current = try await detail(sessionID: sessionID)
+        guard current.worktree?.worktreeId == worktreeID, current.repositoryId != nil else {
+            throw ClientServiceFailure(statusCode: 409, code: "WORKTREE_BINDING_CHANGED")
+        }
+        switch route {
+        case .desktop:
+            struct Body: Encodable { let worktreeId: String }
+            struct Envelope: Decodable { let effects: [ClientGitWorkspaceEffect] }
+            let envelope: Envelope = try await request(["sessions", sessionID, "project-worktrees", worktreeID, "git-effects"],
+                body: JSONEncoder().encode(Body(worktreeId: worktreeID)))
+            return envelope.effects
+        case .pairedDevice:
+            throw ClientServiceFailure(statusCode: 400, code: "GIT_EFFECT_RECOVERY_DESKTOP_ONLY")
+        }
+    }
+    /// Confirms the real outcome of an unresolved Git effect so the repository
+    /// fence is released. `decision` is "completed" (requires proof) or "rejected".
+    public func resolveGitEffect(sessionID: String, worktreeID: String, effectID: String,
+                                 decision: String, observedHead: String? = nil, reason: String? = nil) async throws -> [ClientGitWorkspaceEffect] {
+        let current = try await detail(sessionID: sessionID)
+        guard current.worktree?.worktreeId == worktreeID, current.repositoryId != nil else {
+            throw ClientServiceFailure(statusCode: 409, code: "WORKTREE_BINDING_CHANGED")
+        }
+        guard ["completed", "rejected"].contains(decision) else {
+            throw ClientServiceFailure(statusCode: 400, code: "GIT_EFFECT_DECISION_INVALID")
+        }
+        switch route {
+        case .desktop:
+            struct Body: Encodable { let worktreeId: String; let effectId: String; let decision: String; let observedHead: String?; let reason: String? }
+            struct Envelope: Decodable { let effects: [ClientGitWorkspaceEffect] }
+            let envelope: Envelope = try await request(["sessions", sessionID, "project-worktrees", worktreeID, "git-effect-resolve"],
+                body: JSONEncoder().encode(Body(worktreeId: worktreeID, effectId: effectID, decision: decision, observedHead: observedHead, reason: reason)))
+            return envelope.effects
+        case .pairedDevice:
+            throw ClientServiceFailure(statusCode: 400, code: "GIT_EFFECT_RECOVERY_DESKTOP_ONLY")
         }
     }
     private func commitDetail(sessionID: String, worktreeID: String) async throws -> ClientSessionWorktreeDetail {

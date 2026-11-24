@@ -11,6 +11,10 @@ export class ObservationWorkerPort {
     if (!this.queue) {
       this.queue = new NamedDatabaseQueue({
         kind: "write", size: 1, capacity: 128, startupTimeoutMs: 120000, metadata: this.readPaths(),
+        // Observations are deduplicated by observation identity, so a write whose
+        // response was lost is settled by re-submitting the identical request
+        // instead of leaving its effect undecided.
+        replayLostWrite: true,
         operationKind: method => observationOperations[method],
         createWorker: workerData => new Worker(new URL("./observationWorker.mjs", import.meta.url), { workerData })
       });

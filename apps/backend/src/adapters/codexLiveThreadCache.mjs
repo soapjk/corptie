@@ -1,4 +1,5 @@
 import { mapThreadItem, normalizeCodexTokenUsage } from "./codexThreadProjection.mjs";
+import { timelineItem, timelineNotice } from "../domain/timelineItemContract.mjs";
 
 // Ephemeral native items used by adapter commands. Persisted product timelines
 // remain authoritative and are not read from this cache.
@@ -106,10 +107,12 @@ export class CodexLiveThreadCache {
         id: itemId,
         turnId: turnId ?? threadId,
         turnStatus: params.willRetry ? "inProgress" : "failed",
+        ...timelineNotice({
+          kind: params.willRetry ? "reconnecting" : "connectionFailed",
+          text: [error.message, error.additionalDetails].filter(Boolean).join("\n"),
+          attempt: params.willRetry ? attempt : 0
+        }),
         type: "error",
-        title: params.willRetry ? `Codex reconnecting · retry ${attempt}` : "Codex error",
-        text: [error.message, error.additionalDetails].filter(Boolean).join("\n"),
-        status: params.willRetry ? "retrying" : "failed",
         ...(retryId ? {
           retryAttempt: attempt,
           rawMetadataJSON: JSON.stringify({ connectionRetry: { schemaVersion: 1, attempt } })
@@ -131,12 +134,11 @@ export class CodexLiveThreadCache {
           items.set(itemId, {
             ...item,
             turnStatus: terminalStatus,
-            ...(retrySettled ? {
-              title: terminalStatus === "completed"
-                ? `Codex reconnected · ${item.retryAttempt} retries`
-                : `Codex reconnect failed · ${item.retryAttempt} retries`,
-              status: terminalStatus === "completed" ? "completed" : "failed"
-            } : {})
+            ...(retrySettled ? timelineNotice({
+              kind: terminalStatus === "completed" ? "connectionRestored" : "connectionLost",
+              ...(terminalStatus === "completed" ? {} : { text: item.text }),
+              attempt: item.retryAttempt
+            }) : {})
           });
         }
       }
@@ -148,10 +150,11 @@ export class CodexLiveThreadCache {
         id: `${threadId}:turn-completed:${turn.id ?? index}`,
         turnId: completedTurnId ?? threadId,
         turnStatus: terminalStatus,
-        type: "taskComplete",
-        title: turn.error ? "Turn failed" : "Turn completed",
-        text: turn.error?.message ?? "",
-        status: terminalStatus
+        ...timelineItem({
+          type: "taskComplete",
+          status: "failed",
+          canonical: { text: turn.error.message ?? "" }
+        })
       });
     }
   }

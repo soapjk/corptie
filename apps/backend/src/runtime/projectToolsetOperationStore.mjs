@@ -25,6 +25,14 @@ export class SqliteProjectToolsetStore {
     Object.defineProperty(this, "databasePath", { value: metadata.databasePath, enumerable: true });
     this.#readCapacity = limit(options.readQueueCapacity, 128, 4096);
     const common = { ...options, metadata, size: 1,
+      // A lost write acknowledgement is settled from the command receipt, which
+      // every write journals in the same transaction. The lookup runs on the
+      // read-only Worker so it works while a writer waits for a lock.
+      readWriteReceipt: async requestId => {
+        const row = await this.#reads.request("getCommandReceipt", [requestId], { kind: "read", internal: true });
+        return row ? { requestId, method: row.operation, resultJson: JSON.stringify({ value: row.result }),
+          committedAt: row.committedAt } : null;
+      },
       createWorker: workerData => new Worker(new URL("./projectToolsetOperationWorker.mjs", import.meta.url), { workerData }) };
     this.#writes = new NamedDatabaseQueue({ ...common, kind: "write", capacity: limit(options.writeQueueCapacity, 64, 4096) });
     this.#reads = new NamedDatabaseQueue({ ...common, kind: "read", capacity: this.#readCapacity });

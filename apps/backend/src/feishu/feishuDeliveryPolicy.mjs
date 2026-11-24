@@ -1,3 +1,5 @@
+import { isDecisionItemType } from "../domain/timelineItemContract.mjs";
+
 const feishuHiddenSessionItemTypes = new Set([
   "reasoning",
   "plan",
@@ -17,7 +19,7 @@ export function isTerminalSessionStatus(status) {
 }
 
 function isPendingApprovalItem(item) {
-  return ["approval", "choice"].includes(item?.type)
+  return isDecisionItemType(item?.type)
     && item.status !== "selected"
     && Array.isArray(item.options)
     && item.options.length > 0;

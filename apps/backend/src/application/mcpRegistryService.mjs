@@ -136,7 +136,7 @@ export class McpRegistryService {
       return await this.#saveVerified(verified, { serverId, credentialRef, installRequestId,
         credentialNames: credentials ? Object.keys(verified.transport === "stdio" ? credentials.env : credentials.headers) : [] });
     } catch (error) {
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error.committed === true) throw error;
       if (credentialRef) await this.#discardUncommittedCredential(credentialRef, serverId);
       const winner = await this.#installedForRequest(installRequestId);
       if (winner) return { ...winner, idempotentReplay: true };
@@ -203,12 +203,12 @@ export class McpRegistryService {
           credentialNames: Object.keys(credentials?.[verified.transport === "stdio" ? "env" : "headers"] ?? {})
         });
       } catch (error) {
-        if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+        if (error.committed === true) throw error;
       if (credentialRef) await this.#discardUncommittedCredential(credentialRef, serverId);
         throw error;
       }
     } catch (error) {
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error.committed === true) throw error;
       await rm(destination, { recursive: true, force: true });
       const winner = await this.#installedForRequest(installRequestId);
       if (winner) return { ...winner, idempotentReplay: true };
@@ -315,7 +315,7 @@ export class McpRegistryService {
         source: { kind: source.sourceKind, locator: source.sourceLocator, revision: source.sourceRevision ?? null,
           root: destination, hash: copied.contentHash, descriptorPath: copied.descriptorPath } });
     } catch (error) {
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error.committed === true) throw error;
       if (wroteCredentials) {
         await this.#discardUncommittedCredential(credentialRef, serverId);
       }
@@ -388,7 +388,7 @@ export class McpRegistryService {
         source: { kind: target.source_kind, locator: target.source_locator, revision: target.source_revision,
           root: target.package_root, hash: target.package_hash, descriptorPath: target.descriptor_path } });
     } catch (error) {
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error.committed === true) throw error;
       if (wroteCredentials) {
         await this.#discardUncommittedCredential(credentialRef, serverId);
       }
@@ -457,7 +457,7 @@ export class McpRegistryService {
       await this.store.mcpReplaceConfig({ serverId, current, verified, credentialRef, now,
         credentialNames: Object.keys(credentials?.[transport === "stdio" ? "env" : "headers"] ?? {}) });
     } catch (error) {
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error.committed === true) throw error;
       if (wroteCredentials) {
         await this.#discardUncommittedCredential(credentialRef, serverId);
       }
@@ -549,7 +549,7 @@ export class McpRegistryService {
       await this.store.mcpUpdateAssignment({ agentId, serverId, assigned, existing: existing ?? null,
         credentialRef, credentialNames, toolAllowlistJson, replacement: Boolean(replacement), configRevision: server.configRevision });
     } catch (error) {
-      if (error.code === "STORE_WRITE_OUTCOME_UNKNOWN") throw error;
+      if (error.committed === true) throw error;
       if (replacement) {
         await this.#discardUncommittedCredential(credentialRef, serverId);
       }

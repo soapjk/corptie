@@ -152,9 +152,15 @@ for (const phase of ["database-receipt", "provider-acknowledgement"]) {
           code: "PROVIDER_TRANSPORT_CLOSED", dispatchState: "unknown" });
         return { turnId: "turn:late", delivery: "accepted" };
       } }, now: () => new Date().toISOString(), emitEvent() {}, providerTurnResponseWatchdog: { watch() {} } });
-    await assert.rejects(operation.sendUnifiedSessionMessage("session:test", "once", { deliveryId: "delivery:test" },
-      { fromAgentWorkQueue: true, agentTask: seed.getAgentTask("message:test") }),
-    { code: phase === "database-receipt" ? "STORE_WRITE_OUTCOME_UNKNOWN" : "PROVIDER_TRANSPORT_CLOSED" });
+    if (phase === "database-receipt") {
+      // The acknowledgement was lost but the receipt was not: the dispatch is
+      // decided as committed and the command completes exactly once.
+      await operation.sendUnifiedSessionMessage("session:test", "once", { deliveryId: "delivery:test" },
+        { fromAgentWorkQueue: true, agentTask: seed.getAgentTask("message:test") });
+    } else {
+      await assert.rejects(operation.sendUnifiedSessionMessage("session:test", "once", { deliveryId: "delivery:test" },
+        { fromAgentWorkQueue: true, agentTask: seed.getAgentTask("message:test") }), { code: "PROVIDER_TRANSPORT_CLOSED" });
+    }
     await port.close({ writeGraceMs: 2000 });
     const recovered = await recoverStartupExecutionOffMainThread(paths);
     assert.deepEqual(recovered.queued, []);

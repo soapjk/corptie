@@ -40,10 +40,15 @@ struct MacResourcePage: View {
                 }
             }, columnLayout: ResourceBrowserColumnLayout(
                 sidebarBackground: WorkbenchStyle.sidebarColor,
-                readingBackground: WorkbenchStyle.canvas,
-                contentTopInset: MainWindowLayoutMetrics.titlebarHeight))
+                readingBackground: WorkbenchStyle.canvas))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(WorkbenchStyle.canvas.ignoresSafeArea(.container, edges: .vertical))
+            .safeAreaInset(edge: .top, spacing: 0) {
+                MainWindowPageHeader(
+                    title: AppTab.resources.title,
+                    systemImage: AppTab.resources.systemImage
+                )
+            }
             .ignoresSafeArea(.container, edges: .top)
     }
 }

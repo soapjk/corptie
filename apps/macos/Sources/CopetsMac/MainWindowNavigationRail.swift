@@ -12,11 +12,10 @@ struct MainWindowNavigationRail: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            ForEach(AppTab.allCases.filter { $0 != .settings }) { tab in
+            ForEach(AppTab.allCases) { tab in
                 navigationButton(tab)
             }
             Spacer(minLength: 16)
-            navigationButton(.settings)
         }
         .padding(.horizontal, 5)
         .padding(.top, MainWindowLayoutMetrics.titlebarHeight + 12)

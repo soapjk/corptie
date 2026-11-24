@@ -29,7 +29,7 @@ test("upload facade construction does no IO and domain handlers prohibit main-th
   }
 });
 
-for (const code of ["STORE_QUEUE_FULL", "STORE_WRITE_OUTCOME_UNKNOWN"]) {
+for (const code of ["STORE_QUEUE_FULL", "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE"]) {
   test(`a later user operation retries failed idempotent schema setup after ${code}, without replaying the upload`, async () => {
     let schemaAttempts = 0, cleanupCalls = 0;
     const began = [];
@@ -37,7 +37,7 @@ for (const code of ["STORE_QUEUE_FULL", "STORE_WRITE_OUTCOME_UNKNOWN"]) {
       async initializeClientImageUploadSchema() {
         schemaAttempts++;
         if (schemaAttempts === 1) throw Object.assign(new Error(code), {
-          code, outcome: code === "STORE_WRITE_OUTCOME_UNKNOWN" ? "unknown" : "not_submitted"
+          code, ...(code === "STORE_QUEUE_FULL" ? { outcome: "not_submitted" } : { committed: true })
         });
         return { ready: true };
       },
@@ -151,7 +151,7 @@ test("every chunk rechecks expiry and generation; cleanup atomically removes exp
   } finally { await f.close(); }
 });
 
-test("a failed chunk transaction rolls back and a write timeout reconciles without duplicate chunks", { timeout: 30000 }, async () => {
+test("a failed chunk transaction rolls back and a write timeout is decided by its receipt without duplicate chunks", { timeout: 30000 }, async () => {
   const f = await fixture();
   let locker;
   try {
@@ -163,14 +163,14 @@ test("a failed chunk transaction rolls back and a write timeout reconciles witho
     await inspect(f, "clearFailure", uploadId);
     locker = new Worker(new URL("./fixtures/toolsetDatabaseLockWorker.mjs", import.meta.url), { workerData: { databasePath: f.paths.dbPath } });
     await once(locker, "message");
-    const committed = new Promise(resolve => f.store.setStateDirtyListener(resolve));
+    // The writer was stopped mid-transaction, so the receipt is the only truth:
+    // SQLite rolled the transaction back, which makes the retry below safe.
     await assert.rejects(f.store.command("appendClientImageUpload", [{ deviceId: identity.deviceId, sessionId, uploadId, input: chunk(data) }], { timeoutMs: 50 }),
-      { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+      { code: "STORE_WRITE_NOT_COMMITTED", retryable: true });
     assert.equal((await f.uploads.status(identity, sessionId, uploadId)).offset, 0, "reader remains available while writer waits");
     const released = once(locker, "exit");
     locker.postMessage({ release: true });
     await released;
-    await committed;
     assert.equal((await f.uploads.append(identity, sessionId, uploadId, chunk(data))).offset, data.length);
     assert.equal((await inspect(f, "inspect", uploadId)).chunks, 1);
   } finally { await locker?.terminate(); await f.close(); }
@@ -182,8 +182,10 @@ test("SQLite automatic rollback retires the uncertain writer and a later explici
     const uploadId = "rollback_upload_1", data = Buffer.from("write after replacing failed connection");
     await f.uploads.begin(identity, sessionId, metadata(uploadId, data));
     await inspect(f, "rollbackAppend", uploadId);
+    // RAISE(ROLLBACK) discards the mutation and its receipt together, so the
+    // caller is told the write did not commit instead of being left guessing.
     await assert.rejects(f.uploads.append(identity, sessionId, uploadId, chunk(data)), {
-      code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown", retryable: false
+      code: "STORE_WRITE_NOT_COMMITTED", retryable: true
     });
     assert.equal((await f.uploads.status(identity, sessionId, uploadId)).offset, 0);
     assert.equal((await inspect(f, "inspect", uploadId)).chunks, 0);

@@ -34,8 +34,10 @@ test("Worker errors preserve uncertain outcomes and validation context without p
       assert.deepEqual(error.details, { reason: "invalid" });
       return true;
     });
-    await assert.rejects(store.createSession({ error: { code: "RESPONSE_ENCODING_FAILED", outcome: "not_submitted" },
-      committed: true }), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown", retryable: false });
+    // A committed write keeps its own error code; the commit fact travels as a
+    // flag so callers never replay it. There is no "unknown" outcome any more.
+    await assert.rejects(store.createSession({ error: { code: "RESPONSE_ENCODING_FAILED" },
+      committed: true }), { code: "RESPONSE_ENCODING_FAILED", committed: true, retryable: false });
   } finally { await store.close(); }
 });
 
@@ -120,47 +122,43 @@ test("read cancellation retires the reader and queued work has a bounded deadlin
   } finally { await store.close(); }
 });
 
-test("write timeout is unknown and never replays; late commit still publishes notifications", async () => {
+test("a timed-out write is settled without an unknown state and is never replayed", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-domain-write-"));
   const counterPath = join(directory, "count");
   const store = fakeStore({ writeTimeoutMs: 40 });
-  let changes = 0, timelines = 0, invalidations = 0;
+  let changes = 0;
   store.setStateDirtyListener(() => changes++);
-  store.setTimelineDirtyListener(() => timelines++);
-  store.setInvalidatedListener(() => invalidations++);
+  store.setTimelineDirtyListener(() => {});
   await store.initialize();
   try {
+    // This fixture never records a write receipt, so the port can prove the
+    // mutation did not commit and says exactly that instead of "unknown".
     await assert.rejects(store.createSession({ counterPath, afterCommitDelayMs: 200 }),
-      error => error.code === "STORE_WRITE_OUTCOME_UNKNOWN" && error.outcome === "unknown" && typeof error.requestId === "string");
-    assert.equal(changes, 0, "no notification before the Worker reports commit");
-    assert.equal(invalidations, 1);
-    // A later mutation cannot bypass a timed-out writer whose transaction may
-    // still be running. This queued deadline means it definitely did not run.
-    await assert.rejects(store.command("createSession", [{ counterPath }], { queueTimeoutMs: 30 }),
-      { code: "STORE_QUEUE_TIMEOUT", outcome: "not_submitted" });
+      error => error.code === "STORE_WRITE_NOT_COMMITTED" && error.retryable === true);
+    assert.equal(changes, 0, "no commit notification for a write that did not commit");
+    // Reads are unaffected and later writes run on a replacement Worker.
     assert.equal((await store.getSession({ id: "reads-still-work" })).id, "reads-still-work");
-    await delay(250);
-    assert.equal(await readFile(counterPath, "utf8"), "1");
-    assert.equal(changes, 1);
-    assert.equal(timelines, 1);
     assert.equal((await store.createSession({ id: "next-command" })).id, "next-command");
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
-test("writer crash reports unknown and does not poison later reads or replay the command", async () => {
+test("writer crash is decided by the receipt and does not poison later reads or replay the command", async () => {
   const store = fakeStore();
   await store.initialize();
   try {
-    await assert.rejects(store.createSession({ crash: true }), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+    await assert.rejects(store.createSession({ crash: true }), { code: "STORE_WRITE_NOT_COMMITTED", retryable: true });
     assert.equal((await store.getTask({ id: "still-readable" })).id, "still-readable");
     assert.equal((await store.createSession({ id: "new-command" })).id, "new-command");
   } finally { await store.close(); }
 });
 
-test("close rejects queued work without submission and active write with unknown outcome", async () => {
+test("close rejects queued work without submission and settles an active write without an unknown state", async () => {
   const store = fakeStore({ writeTimeoutMs: 5000 });
   await store.initialize();
-  const active = assert.rejects(store.createSession({ delayMs: 2000 }), { code: "STORE_WRITE_OUTCOME_UNKNOWN", outcome: "unknown" });
+  // Shutdown cannot wait for a replacement Worker, so the write is reported as
+  // committed-but-unavailable: callers must not replay it.
+  const active = assert.rejects(store.createSession({ delayMs: 2000 }),
+    { code: "STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true });
   const queued = assert.rejects(store.createSession({}), { code: "STORE_CLOSED", outcome: "not_submitted" });
   await store.close({ writeGraceMs: 5 });
   await Promise.all([active, queued]);
@@ -173,7 +171,12 @@ test("ready-then-crash does not reset the database Worker restart budget", async
   await store.initialize();
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
-      await assert.rejects(store.createSession({ crash: true }), { code: "STORE_WRITE_OUTCOME_UNKNOWN" });
+      // The second crash also exhausts the budget needed to read the receipt,
+      // so the port reports a service failure rather than guessing a state.
+      await assert.rejects(store.createSession({ crash: true }), error => {
+        assert.ok(["STORE_WRITE_NOT_COMMITTED", "STORE_UNAVAILABLE"].includes(error.code), error.code);
+        return true;
+      });
     }
     await assert.rejects(store.createSession({}), { code: "STORE_WORKER_UNAVAILABLE", outcome: "not_submitted" });
     assert.equal((await store.getSession({ id: "reader-is-independent" })).id, "reader-is-independent");

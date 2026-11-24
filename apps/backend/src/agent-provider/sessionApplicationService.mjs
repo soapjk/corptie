@@ -1196,7 +1196,7 @@ function requiredText(value, field) {
 
 function unknownPersistenceOutcome(error) {
   for (let depth = 0; error && depth < 5; depth++, error = error.cause) {
-    if (error.outcome === "unknown" || ["STORE_WRITE_OUTCOME_UNKNOWN", "DATABASE_WRITE_OUTCOME_UNKNOWN"].includes(error.code)) return true;
+    if (error.outcome === "unknown" || error.committed === true) return true;
   }
   return false;
 }

@@ -200,7 +200,7 @@ struct ConversationNativeRowBuilder {
                 actions.append(.init(id: id, label: isExpanded ? L10n("Collapse") : L10n("展开全文"),
                     isDestructive: false, kind: .toggleMessageExpansion(id: id)))
             }
-            isPendingInteraction = (item.type == "approval" || item.type == "choice" || item.type == "userInput")
+            isPendingInteraction = (item.type == "choice" || item.type == "userInput")
                 && item.status == "pending"
             showsCollaborationSentStatus = collaboration != nil
                 && (item.collaborationConfirmationStatus ?? item.status ?? "").lowercased() == "confirmed"
@@ -474,7 +474,7 @@ struct ConversationNativeRowBuilder {
 
         if nativeTimelineAllowsChoiceActions(type: item.type, status: item.status) {
             let options = (item.options?.isEmpty == false ? item.options : nil)
-                ?? (item.type == "approval" || item.type == "choice"
+                ?? (item.type == "choice"
                     ? [
                         CodexApprovalOption(id: "approve", label: "Approve", role: "approve", index: 0, selected: false),
                         CodexApprovalOption(id: "deny", label: "Deny", role: "deny", index: 1, selected: false)
@@ -482,8 +482,10 @@ struct ConversationNativeRowBuilder {
                     : [])
             if !options.isEmpty {
                 return options.map { option in
+                    // One action path for every decision request. The backend
+                    // picks the Provider channel; the client never branches on
+                    // which Provider asked.
                     let kind: AppKitChatTimelineRow.Action.Kind = switch item.type {
-                    case "approval": .codexApproval(option)
                     case "choice": .ptyChoice(option, choiceID: item.id)
                     default: .sendMessage(option.label)
                     }

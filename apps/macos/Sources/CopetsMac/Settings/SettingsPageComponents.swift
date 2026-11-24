@@ -33,7 +33,7 @@ extension SettingsTab {
         switch self {
         case .general, .provider, .appearance, .notifications: L10n("Preferences")
         case .devices, .proxy, .gateway: L10n("Connections")
-        case .archivedSessions: L10n("Management")
+        case .roles, .memory, .archivedSessions: L10n("Management")
         }
     }
 
@@ -48,6 +48,7 @@ extension SettingsTab {
         switch self {
         case .appearance, .notifications: L10n("Changes on this page take effect immediately.")
         case .devices, .archivedSessions: L10n("Actions on this page are applied immediately.")
+        case .roles, .memory: L10n("Changes on this page take effect immediately.")
         default: L10n("Save applies pending general, execution engine, session defaults, proxy and trusted workspace settings. Other actions are saved separately.")
         }
     }

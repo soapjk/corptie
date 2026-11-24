@@ -1200,3 +1200,43 @@ test("connection projection adds no reads for unrelated events and never rewrite
     assert.equal(readItem(binding.sessionId, `connection-status:${binding.bindingId}:turn:one`)?.status, "cancelled");
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test("a Turn that ends on commentary settles every execution item instead of leaving the card running", async () => {
+  const { directory, store, projector } = await fixture();
+  try {
+    const project = (type, overrides = {}) => projector.project({ binding, event: event(type, overrides) });
+    project("turn.started");
+    project("tool.started", { payload: { item: {
+      id: "step:bash", turnId: "turn:one", type: "commandExecution",
+      title: "Bash", text: "git status", status: "running", turnStatus: "inProgress"
+    } } });
+    project("assistant.message.completed", { payload: { item: {
+      id: "step:note", turnId: "turn:one", type: "agentMessage", presentationRole: "commentary",
+      title: "Agent", text: "still verifying", status: "completed", turnStatus: "inProgress"
+    } } });
+    assert.deepEqual(store.getItemsForTurn(binding.sessionId, "turn:one").map((item) => item.turnStatus),
+      ["inProgress", "inProgress"], "items written while the Turn is active keep reporting it");
+
+    project("turn.completed", { providerEventId: "event:commentary-turn-completed" });
+    assert.deepEqual(store.getItemsForTurn(binding.sessionId, "turn:one").map((item) => item.turnStatus),
+      ["completed", "completed"], "the settled Turn owns every item it produced");
+    assert.equal(store.getSessionTurn(binding.sessionId, binding.bindingId, "turn:one").execution_status, "completed");
+    assert.equal(store.getSession(binding.sessionId).status, "complete");
+  } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("a late execution item cannot reopen a settled Turn as active", async () => {
+  const { directory, store, projector } = await fixture();
+  try {
+    const project = (type, overrides = {}) => projector.project({ binding, event: event(type, overrides) });
+    project("turn.started");
+    project("turn.completed");
+    project("tool.started", { receivedAt: "2026-08-26T10:06:00.000Z", payload: { item: {
+      id: "late:bash", turnId: "turn:one", type: "commandExecution",
+      title: "Bash", text: "late output", status: "running", turnStatus: "inProgress"
+    } } });
+    assert.equal(store.getSessionItem(binding.sessionId, "late:bash").turnStatus, "completed");
+    assert.equal(store.getSessionTurn(binding.sessionId, binding.bindingId, "turn:one").execution_status, "completed");
+    assert.equal(store.getSession(binding.sessionId).status, "complete");
+  } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
+});
