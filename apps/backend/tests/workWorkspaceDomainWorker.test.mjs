@@ -241,3 +241,18 @@ test('a tombstone cannot revive an older failed deletion or settle a task with n
   assert.equal((await f.store.claimTaskDeletionPass(current.operationId)).settled.state,'succeeded');
  }finally{await f.close();}
 });
+
+test('an interrupted scoped rebase after restart holds only its own path and branch',async()=>{
+ const f=await fixture();
+ try {
+  const scope=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
+  const args=['rebase','--no-update-refs','--autostash',oid];
+  await f.store.claimGitWorkspaceEffect({scope,args,expectedHead:oid,branch:'refs/heads/task/one'});
+  const store=await f.restart();
+  const other=await store.readGitMutationScope('repository:one',join(scope.path,'..','two'));
+  await assert.rejects(store.claimGitWorkspaceEffect({scope:other,args,expectedHead:oid,branch:'refs/heads/task/one'}),
+    {code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN'});
+  const independent=await store.claimGitWorkspaceEffect({scope:other,args,expectedHead:oid,branch:'refs/heads/task/two'});
+  assert.ok(independent.claimId);
+ } finally { await f.close(); }
+});

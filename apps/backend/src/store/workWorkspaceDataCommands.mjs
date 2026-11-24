@@ -1,3 +1,4 @@
+import {usesCurrentGitBranch} from "../application/workWorkspaceOutcome.mjs";
 import {isDeepStrictEqual} from 'node:util';
 import {sessionHasActiveRun} from "../utils/sessionPresentation.mjs";
 import * as queries from './workWorkspaceDataQueries.mjs';
@@ -150,15 +151,17 @@ export const workWorkspaceDataHandlers={
   return {repositoryId,path,workspaceId:repository?.workspaceId??null,worktreeId:tree?.worktreeId??null,
     resourceVersion:tree?.resourceVersion??null,inventoryVersion:tree?.inventoryVersion??null};
  },
- claimGitWorkspaceEffect(store,{scope,args,expectedHead}){
+ claimGitWorkspaceEffect(store,{scope,args,expectedHead,branch=null}){
   if(!gitCommands.has(args?.[0]))fail('GIT_EFFECT_KIND_INVALID');
   const current=workWorkspaceDataHandlers.readGitMutationScope(store,scope.repositoryId,scope.path);
   if(gitMutationIdentity(current)!==gitMutationIdentity(scope))fail('WORKTREE_STATE_CHANGED');
   const owner=`repository:${scope.repositoryId||scope.path}`;
   const pending=workWorkspaceDataHandlers.readUnresolvedGitWorkspaceEffects(store,owner);
-  if(pending.length)throw Object.assign(new Error('A previous Git operation has an unresolved outcome; inspect its existing result with readGitWorkspaceEffect before another write.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',effectId:pending[0].effectId,statusCode:409});
+  const localBranch=usesCurrentGitBranch(args) && branch?.startsWith('refs/heads/') ? branch : null;
+  const blocker=pending.find(effect=>!localBranch || !effect.localBranch || effect.scope.path===scope.path || effect.localBranch===localBranch);
+  if(blocker)throw Object.assign(new Error('A previous Git operation has an unresolved outcome; inspect its existing result with readGitWorkspaceEffect before another write.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',effectId:blocker.effectId,statusCode:409});
   const effectId=`workspace-effect:${randomUUID()}`,claimId=randomUUID();
-  store.enqueueEventOutbox({outboxId:effectId,topic,eventType:'git-command',createdAt:new Date().toISOString(),payload:{owner,kind:'git-command',scope,args,expectedHead,claimId,outcome:'executing'}});
+  store.enqueueEventOutbox({outboxId:effectId,topic,eventType:'git-command',createdAt:new Date().toISOString(),payload:{owner,kind:'git-command',scope,args,expectedHead,localBranch,claimId,outcome:'executing'}});
   return {effectId,claimId,scope};
  },
  settleGitWorkspaceEffect(store,claim,{outcome,observedHead,result=null,errorCode=null}){
@@ -292,7 +295,7 @@ export const workWorkspaceDataHandlers={
   // retry and Git-touching cleanup remain fenced.
   const explicitCancel = patch.auditEvent === 'cancellation_requested'
     || (patch.auditEvent === 'execution_canceled' && patch.status === 'canceled');
-  if(current.details?.operationOutcome==='unknown' && !explicitCancel)throw Object.assign(new Error('Integration outcome is unknown; automatic state transitions are held.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
+  if(current.details?.operationOutcome==='unknown' && !explicitCancel && !(current.phase==='outcome_unknown' && current.details.plan.operationType==='sync' && patch.status==='completed' && patch.auditEvent==='sync_result_verified'))throw Object.assign(new Error('Integration outcome is unknown; automatic state transitions are held.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
   // A user-directed stop settles the unknown: cancel is final, so keeping the
   // marker would strand the Job in a state where nothing may ever advance.
   if (explicitCancel && patch.details?.operationOutcome === 'unknown') {
@@ -359,12 +362,13 @@ export const workWorkspaceDataHandlers={
   const operation=store.getTaskDeletionOperation(id);if(!operation||['failed','succeeded'].includes(operation.state))return operation;
   return store.updateTaskDeletionOperation(id,{stage:'outcome_unknown',errorCode:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',errorMessage:'清理结果待确认，系统不会重复执行；请先检查已有资源。',retryable:false});
  },
- holdWorktreeIntegrationOutcome(store,id){
+ holdWorktreeIntegrationOutcome(store,id,diagnostic=null){
   const job=store.getWorktreeIntegrationJob(id);if(!job||['completed','canceled'].includes(job.status))return job;
-  return store.updateWorktreeIntegrationJob(id,{status:'paused',phase:'outcome_unknown',error:'Git 或 Provider 操作结果待确认，系统不会自动重放。',details:{...job.details,operationOutcome:'unknown'}});
+  return store.updateWorktreeIntegrationJob(id,{status:'paused',phase:'outcome_unknown',error:diagnostic?.message ?? 'Git 或 Provider 操作结果待确认，系统不会自动重放。',details:{...job.details,operationOutcome:'unknown',...(diagnostic && {failureDiagnostic:diagnostic})}});
  },
- readUncertainWorktreeIntegrationEffect(store,repositoryId){
-  return store.selectOne("SELECT outbox_id FROM event_outbox WHERE topic=? AND status<>'published' AND json_extract(payload_json,'$.owner')=? AND json_extract(payload_json,'$.outcome') IN ('executing','unknown') LIMIT 1",[topic,`repository:${repositoryId}`]);
+ readUncertainWorktreeIntegrationEffect(store,repositoryId,paths){
+  const pending=workWorkspaceDataHandlers.readUnresolvedGitWorkspaceEffects(store,`repository:${repositoryId}`);
+  return pending.find(effect=>!paths || !effect.scope?.path || paths.includes(effect.scope.path)) ?? null;
  },
 
  readTaskDeletionAuthorization(store,actor,taskId){
