@@ -16,10 +16,10 @@ export class TaskCompletionService {
    if(preparation?.refusal)throw Object.assign(new TaskCompletionError(preparation.refusal.code,preparation.refusal.message,preparation.refusal.statusCode),preparation.refusal);
    if(preparation?.value?.terminalResult)return preparation.value.terminalResult;
    if(preparation?.value?.idempotentReplay)return preparation.value;
-   const expectedTask=preparation?.value?.task??(taskId?await this.store.getTask(taskId):null);
-   const childSnapshot=prepare&&expectedTask?.parent_task_id&&this.childDelivery?await this.childDelivery.prepareVersion(taskId,{revalidate}):null;
+   const task=preparation?.value?.task;
+   const childSnapshot=prepare&&task?.parent_task_id&&this.childDelivery?await this.childDelivery.prepareVersion(taskId,{revalidate}):null;
    await revalidate();
-   const result=await this.store[method]({now:this.now().toISOString(),uiTtlMs:this.uiTtlMs,sessionTtlMs:this.sessionTtlMs,expectedTask,childSnapshot,childConfigured:Boolean(this.childDelivery)},...args);
+   const result=await this.store[method]({now:this.now().toISOString(),uiTtlMs:this.uiTtlMs,sessionTtlMs:this.sessionTtlMs,preparedParentId:task?.parent_task_id??null,childSnapshot,childConfigured:Boolean(this.childDelivery)},...args);
    if(result?.refusal)throw Object.assign(new TaskCompletionError(result.refusal.code,result.refusal.message,result.refusal.statusCode),result.refusal);
    return result?.value??result;
  }

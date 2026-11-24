@@ -14,7 +14,8 @@ class TaskCompletionDatabase {
   constructor(store,context={}) {
     if(isMainThread)throw new Error("Task completion requires the database Worker.");
     this.store=store;this.now=()=>new Date(context.now);this.uiTtlMs=context.uiTtlMs;this.sessionTtlMs=context.sessionTtlMs;
-    this.expectedTask=context.expectedTask;this.preflight=context.preflight===true;
+    this.preflight=context.preflight===true;
+    this.preparedParentId=context.preparedParentId;
     if(context.childConfigured) this.childDelivery={
       prepareVersion:()=>context.childSnapshot,captureVersion:()=>context.childSnapshot,
       recordApproval:(operation,snapshot,actor)=>recordChildDeliveryApproval(store,operation,snapshot,actor),
@@ -43,14 +44,14 @@ class TaskCompletionDatabase {
     const interactionId = required(input.interactionId, "UI_INTERACTION_ID_REQUIRED", "interactionId is required.");
     const uiSurface = required(input.uiSurface, "UI_SURFACE_REQUIRED", "uiSurface is required.");
     if (!UI_SURFACES.has(uiSurface)) throw completionError("UI_SURFACE_NOT_AUTHORIZED", "This UI surface cannot issue completion intent.", 403);
-    if (input.displayedTaskId !== task.id || input.displayedTaskTitle !== task.title) {
+    if (input.displayedTaskId !== task.id) {
       throw completionError("UI_TARGET_SNAPSHOT_MISMATCH", "The displayed Task snapshot is stale or mismatched.");
     }
     if(this.preflight)return {task};
     const issuedAt = this.now();
     const childDelivery=task.parent_task_id && this.childDelivery ? this.childDelivery.prepareVersion(task.id,{revalidate}) : null;
     revalidate();
-    this.#assertUnchanged(task);
+    assertChildCompletionSnapshot(this.store,task,childDelivery);
     const receiptId = `completion_intent:${randomUUID()}`;
     const nonce = randomBytes(32).toString("base64url");
     const token = `${receiptId}.${nonce}`;
@@ -115,7 +116,6 @@ class TaskCompletionDatabase {
       let childSnapshot=intent.metadata?.childDelivery;
       if(task.parent_task_id && this.childDelivery) childSnapshot=this.childDelivery.prepareVersion(task.id,{revalidate});
       revalidate();
-      this.#assertUnchanged(task);
       assertChildCompletionSnapshot(this.store,task,childSnapshot);
       const result = this.store.runInTransaction(()=>{
         const completed=this.store.completeTaskWithAuthorization(this.#operationInput({
@@ -182,7 +182,6 @@ class TaskCompletionDatabase {
       if(this.preflight)return {task};
       const nonce = `session:${logicalSessionId}:${event.eventId}:${event.sequence}:${turnId}`;
         const childSnapshot=task.parent_task_id && this.childDelivery ? this.childDelivery.captureVersion(task.id) : null;
-      this.#assertUnchanged(task);
       if (!sessionCanOperate(this.store.getSession(logical.legacySessionId), task)) {
         throw completionError("TASK_SESSION_UNAUTHORIZED", "The Session binding changed during validation.", 403);
       }
@@ -229,16 +228,9 @@ class TaskCompletionDatabase {
   #task(id, completing = false) {
     const task = this.store.getTask(id);
     if (!task) throw completionError("TASK_NOT_FOUND", `Task not found: ${id}`, 404);
+    if (completing && this.preparedParentId !== undefined && (task.parent_task_id ?? null) !== this.preparedParentId)
+      throw completionError("TASK_COMPLETION_SNAPSHOT_STALE", "The parent of the prepared delivery changed.");
     return task;
-  }
-
-  #assertUnchanged(task) {
-    const current = this.#task(task.id);
-    if(this.expectedTask && (current.resource_version!==this.expectedTask.resource_version || current.revision!==this.expectedTask.revision || current.hierarchy_revision!==this.expectedTask.hierarchy_revision)) throw completionError("TASK_COMPLETION_SNAPSHOT_STALE","Task changed while preparing completion.");
-    if (current.resource_version !== task.resource_version || current.revision !== task.revision
-      || current.hierarchy_revision !== task.hierarchy_revision || current.work_id !== task.work_id) {
-      throw completionError("TASK_COMPLETION_SNAPSHOT_STALE", "Task changed during completion validation; reload and retry.");
-    }
   }
 
   #replay(operation, taskId, requestId) {

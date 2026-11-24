@@ -124,7 +124,7 @@ private struct WorktreeCommitPolicyResolutionSheet: View {
                 }
             }
 
-            if let blocker = client.job?.commitPolicyBlocker {
+            if let blocker = client.visibleJob?.commitPolicyBlocker {
                 WorktreeCommitPolicyFileList(files: blocker.files, decisions: $decisions, isMutating: client.isMutating)
             }
 
@@ -144,7 +144,7 @@ private struct WorktreeCommitPolicyResolutionSheet: View {
                 if client.isMutating { ProgressView().controlSize(.small) }
                 Button(L10n("Confirm and Continue")) {
                     Task {
-                        guard let files = client.job?.commitPolicyBlocker?.files else { return }
+                        guard let files = client.visibleJob?.commitPolicyBlocker?.files else { return }
                         let selected = Dictionary(uniqueKeysWithValues: files.compactMap { file in
                             selectedAction(for: file).map { (file.path, $0) }
                         })
@@ -160,13 +160,13 @@ private struct WorktreeCommitPolicyResolutionSheet: View {
         }
         .padding(20)
         .frame(width: 680)
-        .onChange(of: client.job?.commitPolicyBlocker?.id, initial: true) { _, _ in
+        .onChange(of: client.visibleJob?.commitPolicyBlocker?.id, initial: true) { _, _ in
             decisions.removeAll(keepingCapacity: true)
         }
     }
 
     private var hasCompleteDecisionSet: Bool {
-        guard let files = client.job?.commitPolicyBlocker?.files, !files.isEmpty else { return false }
+        guard let files = client.visibleJob?.commitPolicyBlocker?.files, !files.isEmpty else { return false }
         return files.allSatisfy { selectedAction(for: $0) != nil }
     }
 
@@ -192,7 +192,7 @@ private struct WorktreeCommitPolicyResidueResolutionSheet: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
 
-            if let residue = client.job?.commitPolicyResidue {
+            if let residue = client.visibleJob?.commitPolicyResidue {
                 List(residue.paths, id: \.self) { path in
                     HStack(spacing: 12) {
                         Text(path)
@@ -252,13 +252,13 @@ private struct WorktreeCommitPolicyResidueResolutionSheet: View {
         }
         .padding(20)
         .frame(width: 680)
-        .onChange(of: client.job?.commitPolicyResidue?.id, initial: true) { _, _ in
+        .onChange(of: client.visibleJob?.commitPolicyResidue?.id, initial: true) { _, _ in
             decisions.removeAll(keepingCapacity: true)
         }
     }
 
     private var hasCompleteDecisionSet: Bool {
-        guard let paths = client.job?.commitPolicyResidue?.paths, !paths.isEmpty else { return false }
+        guard let paths = client.visibleJob?.commitPolicyResidue?.paths, !paths.isEmpty else { return false }
         return paths.allSatisfy { decisions[$0] != nil }
     }
 }
@@ -380,7 +380,7 @@ struct WorktreeManagementView: View {
             showingRepositoryPicker = false
             OperationNotificationManager.shared.visibleRepositoryID = id
         }
-        .onChange(of: client.job?.id, initial: true) { _, id in
+        .onChange(of: client.visibleJob?.id, initial: true) { _, id in
             OperationNotificationManager.shared.visibleJobID = id
         }
         .task(id: worktreeReloadTrigger) {
@@ -693,7 +693,7 @@ struct WorktreeManagementView: View {
             }
             if let project = client.detail?.project {
                 if !isBatchSelecting { worktreeActions(project).disabled(!isBackendOnline) }
-                if let job = client.job {
+                if let job = client.visibleJob {
                     Button {
                         detailTab = .execution
                         compactShowsList = false
@@ -819,7 +819,7 @@ struct WorktreeManagementView: View {
                 .help(L10n("Select Worktrees"))
                 .accessibilityLabel(L10n("Select Worktrees"))
                 .controlSize(.small)
-                .disabled(!isBackendOnline || client.isMutating || client.job?.isActive == true || client.job?.status == "paused")
+                .disabled(!isBackendOnline || client.isMutating || client.visibleJob?.isActive == true || client.visibleJob?.status == "paused")
                 .accessibilityIdentifier("worktree.batch.select")
             }
         }
@@ -926,7 +926,7 @@ struct WorktreeManagementView: View {
                         case .changes:
                             WorktreeChangesView(tree: worktree)
                         case .execution:
-                            if let job = client.job {
+                            if let job = client.visibleJob {
                                 jobProgress(job)
                                 WorktreeAuditView(job: job, worktreeID: worktree.worktreeId)
                             } else {
@@ -1090,7 +1090,7 @@ struct WorktreeManagementView: View {
             }
         }
         detailSection(L10n("Latest Integration Result")) {
-            if let item = client.job?.plan.items.first(where: { $0.worktreeId == worktree.worktreeId }) {
+            if let item = client.visibleJob?.plan.items.first(where: { $0.worktreeId == worktree.worktreeId }) {
                 detailPair(L10n("Commit"), localizedIntegrationStatus(item.commitStatus))
                 detailPair(L10n("Merge"), localizedIntegrationStatus(item.mergeStatus))
                 if !item.conflictFiles.isEmpty {
@@ -1175,7 +1175,7 @@ struct WorktreeManagementView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(client.isMutating || client.isPreparingPlan || client.job?.isActive == true || client.job?.status == "paused")
+                .disabled(client.isMutating || client.isPreparingPlan || client.visibleJob?.isActive == true || client.visibleJob?.status == "paused")
                 .accessibilityIdentifier("worktree.integrate.preflight")
 
                 Menu {
@@ -1198,7 +1198,7 @@ struct WorktreeManagementView: View {
                 .accessibilityLabel(L10n("Clean Up Orphaned Worktrees"))
                 .accessibilityIdentifier("worktree.cleanup")
             }
-            if client.job?.isActive == true || client.job?.status == "paused" {
+            if client.visibleJob?.isActive == true || client.visibleJob?.status == "paused" {
                 Text(L10n("An integration is already in progress. Use its progress panel to continue or cancel before starting another."))
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -1268,7 +1268,7 @@ struct WorktreeManagementView: View {
                 } else if job.supports("repreflight") {
                     Button(L10n("Generate New Merge Plan")) {
                         Task {
-                            let sources = client.job?.plan.orchestration?.requestedWorktreeIds
+                            let sources = client.visibleJob?.plan.orchestration?.requestedWorktreeIds
                             guard await client.finishJobForFreshPreflight() else { return }
                             showingPlan = true
                             if let sources {
@@ -1672,7 +1672,7 @@ struct WorktreeManagementView: View {
                         .help(L10n("Open Worktree operations"))
                     }
                 }
-                if let item = client.job?.plan.items.first(where: { $0.worktreeId == worktree.worktreeId }) {
+                if let item = client.visibleJob?.plan.items.first(where: { $0.worktreeId == worktree.worktreeId }) {
                     statusBadge(localizedIntegrationStatus(item.mergeStatus), color: item.mergeStatus == "conflict" || item.mergeStatus == "failed" ? .orange : .secondary)
                 }
             }
@@ -1782,9 +1782,9 @@ struct WorktreeManagementView: View {
         if worktree.dirty == nil { return (L10n("Unknown"), .secondary) }
         if worktree.dirty == true { return (L10n("Working"), .orange) }
         if worktree.isMain { return (L10n("Clean"), .green) }
-        if client.job?.status == "completed",
-           client.job?.plan.operationType == nil,
-           let completedItem = client.job?.plan.items.first(where: { $0.worktreeId == worktree.worktreeId }),
+        if client.visibleJob?.status == "completed",
+           client.visibleJob?.plan.operationType == nil,
+           let completedItem = client.visibleJob?.plan.items.first(where: { $0.worktreeId == worktree.worktreeId }),
            completedItem.mergeStatus == "completed",
            (completedItem.commitHead ?? completedItem.sourceHeadBefore) == worktree.headOid {
             return (L10n("Merged"), .purple)

@@ -38,7 +38,7 @@ function fixture() {
     getTask: (id) => tasks.get(id)
   };
   const db=workService.store;
-  db.markTaskCreationPending=async(id,version)=>{const task=db.getTask(id);assert.equal(task.resource_version,version);return db.setTaskCreationState(id,'pending');};
+  db.markTaskCreationPending=async(id,target)=>{assert.equal(db.getTask(id).main_agent_id,target.agentId);return db.setTaskCreationState(id,'pending');};
   db.readTaskCreationPair=async(id,sessionId)=>{const task=db.getTask(id),session=db.getSession(sessionId);if(!task||!session||task.current_session_id!==session.id||session.taskId!==task.id||session.workId!==task.work_id)throw Object.assign(new Error('Persisted companion Session is missing or not bound to the same Task and Work.'),{code:'TASK_SESSION_BINDING_INCOMPLETE'});return {task,session};};
   db.commitTaskCreationReady=async(id,sessionId)=>{const pair=await db.readTaskCreationPair(id,sessionId);const changed=pair.task.creation_state!=='ready';return {...pair,task:db.setTaskCreationState(id,'ready'),changed};};
   db.recordTaskCreationFailure=async(id,{pending,code})=>{const task=db.getTask(id);try{const pair=await db.readTaskCreationPair(id,task?.current_session_id);return {...pair,status:'binding_ready'};}catch{}return {task:db.setTaskCreationState(id,pending?'pending':'failed',code),status:pending?'pending':'failed'};};
@@ -83,6 +83,8 @@ test("creation starts with the committed post-event version, not the returned sn
     const task = create(input);
     const snapshot = { ...task };
     task.resource_version = 2;
+    task.revision = 2;
+    task.title = "Updated title";
     return snapshot;
   };
   await createTaskAndSession({

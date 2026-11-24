@@ -349,7 +349,7 @@ export class SessionRouteRepository {
     return this.getSessionRuntimeBlocker(sessionId, { includeCount: false }) !== null;
   }
 
-  getSessionRuntimeBlocker(sessionId, { includeCount = true, includeQueued = true } = {}) {
+  getSessionRuntimeBlocker(sessionId, { includeCount = true, includeQueued = true, includeDeliveries = true } = {}) {
     const id = requiredText(sessionId, "sessionId");
     const activeTurn = this.selectOne(
       `SELECT execution_status FROM session_turns
@@ -357,7 +357,7 @@ export class SessionRouteRepository {
       [id]
     );
     if (activeTurn) return { reason: activeTurn.execution_status === "blocked" ? "WAITING_APPROVAL" : "ACTIVE_TURN" };
-    const activeDelivery = this.selectOne(
+    const activeDelivery = includeDeliveries && this.selectOne(
       `SELECT 1 AS active FROM message_deliveries
        WHERE session_id=? AND status IN (${includeQueued ? "'queued'," : ""}'dispatching','accepted','processing','delivery_unknown') LIMIT 1`,
       [id]
@@ -368,7 +368,9 @@ export class SessionRouteRepository {
     ).count) } : {}) };
     const activeWork = this.selectOne(
       `SELECT 1 AS active FROM agent_operations
-       WHERE session_id=? AND status IN (${includeQueued ? "'queued'," : ""}'running') LIMIT 1`,
+       WHERE session_id=? AND status IN (${includeQueued ? "'queued'," : ""}'running')
+         ${includeDeliveries ? "" : `AND NOT EXISTS (SELECT 1 FROM message_deliveries d
+           WHERE d.message_id=agent_operations.task_id AND d.session_id=agent_operations.session_id)`} LIMIT 1`,
       [id]
     );
     return activeWork ? { reason: "BACKGROUND_OPERATION" } : null;
