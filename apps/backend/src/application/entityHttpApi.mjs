@@ -966,7 +966,7 @@ export function handleEntityHttpRequest({
           throw apiError("CAPABILITY_UNAVAILABLE", "Task deletion operation status is unavailable.", 503);
         }
         return sendJson(response, 200, {
-          operation: getTaskDeletionOperation(decodeURIComponent(taskDeletionOperationMatch[1]))
+          operation: await getTaskDeletionOperation(decodeURIComponent(taskDeletionOperationMatch[1]))
         });
       }
 

@@ -416,6 +416,37 @@ test("Task deletion endpoints expose preflight and execute only through the safe
   }
 });
 
+test("Task deletion progress awaits asynchronous results and failures", async () => {
+  const services = await createServices();
+  try {
+    for (const state of ["queued", "running", "succeeded", "failed"]) {
+      const expected = { operationId: "task-deletion:one", taskId: "task:one", state,
+        stage: "cleanup", retryable: false, attempt: 1, createdAt: "2026-11-24", updatedAt: "2026-11-24" };
+      const result = await callApi({ ...services, method: "GET",
+        pathname: "/task-deletion-operations/task-deletion%3Aone",
+        getTaskDeletionOperation: async id => {
+          await new Promise(resolve => setImmediate(resolve));
+          assert.equal(id, expected.operationId);
+          return expected;
+        } });
+      assert.equal(result.statusCode, 200);
+      assert.deepEqual(result.body.operation, expected);
+    }
+    const missing = await callApi({ ...services, method: "GET",
+      pathname: "/task-deletion-operations/task-deletion%3Amissing",
+      getTaskDeletionOperation: async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        throw Object.assign(new Error("Deletion operation not found"), {
+          code: "TASK_DELETE_OPERATION_NOT_FOUND", statusCode: 404 });
+      } });
+    assert.equal(missing.statusCode, 404);
+    assert.equal(missing.body.code, "TASK_DELETE_OPERATION_NOT_FOUND");
+  } finally {
+    await services.store.close();
+    await rm(services.directory, { recursive: true, force: true });
+  }
+});
+
 test("Task deletion HTTP errors preserve forbidden, missing, and association blocker details", async () => {
   const services = await createServices();
   try {
