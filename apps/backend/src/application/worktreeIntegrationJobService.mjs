@@ -1,4 +1,4 @@
-import {asyncFlatMap,asyncMap,asyncSome} from "../utils/asyncCollections.mjs";
+import {asyncMap,asyncSome} from "../utils/asyncCollections.mjs";
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import { snapshotBaseForWorktree } from "../runtime/workspaceSnapshotIntegration.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -75,7 +75,8 @@ export class WorktreeIntegrationJobService {
     this.onDeletionFailure = options.onDeletionFailure ?? (() => {});
     this.onEvent = options.onEvent ?? (() => {});
     this.authorizeAutomaticFollow = options.authorizeAutomaticFollow ?? (() => false);
-    this.activeJobs = new Set();
+    this.activeJobs = new Map();
+    this.writingTrees = new Set();
     this.itemUpdates = new Map();
     this.dispatchSafetyChecks = new Map();
     this.activeConflictResolutions = new Map();
@@ -866,6 +867,22 @@ export class WorktreeIntegrationJobService {
     return new Set(plan.reservedWorktreeIds ?? plan.items.map(item=>item.worktreeId));
   }
 
+  #claimExecution(job,scope) {
+    if(this.activeJobs.has(job.id)) return false;
+    for(const treeId of scope) if(this.writingTrees.has(treeId)) return false;
+    for(const treeId of scope) this.writingTrees.add(treeId);
+    this.activeJobs.set(job.id,scope);
+    return true;
+  }
+
+  async #releaseExecution(job) {
+    const scope=this.activeJobs.get(job.id);
+    this.activeJobs.delete(job.id);
+    for(const treeId of scope) this.writingTrees.delete(treeId);
+    const queued=await this.store.listOverlappingQueuedJobIds(job.repositoryId,job.id,[...scope],false);
+    for(const id of queued) if(!this.activeJobs.has(id)) this.#schedule(id);
+  }
+
   async #refreshPlan(job) {
     const old=job.details.plan;
     const options=old.orchestration ? {operationType:"integrate",sourceWorktreeIds:old.orchestration.requestedWorktreeIds,
@@ -954,12 +971,8 @@ export class WorktreeIntegrationJobService {
   async reconcileConflictResolutionSession(sessionId) {
     const id = String(sessionId ?? "").trim();
     if (!id) return [];
-    const matchingJobs = (await asyncFlatMap(await this.store.listGitRepositories(),async (repository) =>
-      (await this.store.listWorktreeIntegrationJobs(repository.id)))).filter((job) => (
-      ["paused", "queued", "running"].includes(job.status)
-        && job.details?.conflictResolution?.sessionId === id
-    ));
-    return (await asyncMap(matchingJobs,async (job) => presentJob((await this.#reconcileConflictResolution(job)))));
+    const ids=await this.store.listConflictResolutionJobIds(id);
+    return asyncMap(ids,async jobId=>presentJob(await this.#reconcileConflictResolution(await this.#requireJob(jobId))));
   }
 
   async cancel(jobId, input = {}) {
@@ -1054,11 +1067,12 @@ export class WorktreeIntegrationJobService {
     const admitted = (await this.#requireJob(jobId));
     if (this.activeJobs.has(jobId) || admitted.status !== "paused" || admitted.phase !== "rollback_review") throw new WorktreeIntegrationJobError(
       "ROLLBACK_REVIEW_REQUIRED", "The task is already changing. Refresh its current state before confirming rollback.", 409);
-    this.activeJobs.add(jobId);
-    job = (await this.#update(job, { status: "cancellation_requested", phase: "rollback_running", error: null,
-      auditEvent: "cancellation_requested" }));
+    if(!this.#claimExecution(admitted,this.#writeScope(admitted))) throw new WorktreeIntegrationJobError(
+      "ROLLBACK_REVIEW_REQUIRED","Another operation is writing a reviewed Worktree.",409);
     let activeTarget;
     try {
+      job = await this.#update(job, { status: "cancellation_requested", phase: "rollback_running", error: null,
+        auditEvent: "cancellation_requested" });
       for (const target of review.targets) {
         activeTarget = target;
         const result = await this.rollbackTarget({ repositoryId: job.repositoryId, jobId, target,
@@ -1085,7 +1099,7 @@ export class WorktreeIntegrationJobService {
           failureDiagnostic: integrationFailureDiagnostic(diagnosticJob, error) },
         auditEvent: "conflict_merge_cleanup_failed", auditData: { code: error.code ?? "MERGE_CLEANUP_FAILED" } })));
     } finally {
-      this.activeJobs.delete(jobId);
+      await this.#releaseExecution(admitted);
       this.rollbackReviews.delete(review.id);
       await this.reconcileDispatchSafety(jobId);
     }
@@ -1249,9 +1263,8 @@ export class WorktreeIntegrationJobService {
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       if (error.code !== "INTEGRATION_JOB_ACTIVE") throw error;
-      replacement = (await this.store.listWorktreeIntegrationJobs(canceled.repositoryId))
-        .find((candidate) => candidate.id !== canceled.id
-          && ["awaiting_confirmation", "queued", "running", "paused"].includes(candidate.status));
+      const replacementId=await this.store.findReplacementIntegrationJobId(canceled.repositoryId,canceled.id);
+      replacement=replacementId && await this.#requireJob(replacementId);
       if (!replacement) throw error;
     }
     (await this.#update(canceled, {
@@ -1882,26 +1895,24 @@ export class WorktreeIntegrationJobService {
   }
 
   async recover() {
-    const jobs = (await this.store.listRecoverableWorktreeIntegrationJobs());
-    const alreadyRecovering = new Set(jobs.map(job => job.id));
-    // Legacy failed/paused jobs are intentionally not replayable, but their
-    // reservations still need reconciliation or they keep messages stuck
-    // across every backend restart.
-    for (const repository of (await this.store.listGitRepositories?.()) ?? []) {
-      for (const job of (await this.store.listWorktreeIntegrationJobs(repository.id))) {
-        if (alreadyRecovering.has(job.id)) continue;
-        if (job.status === "paused" && ["awaiting_integration_acceptance", "recovery_required"].includes(job.phase)
-          && job.details.plan.orchestration) {
-          // Resume the original operation and completed steps; an obsolete
-          // acceptance/restart gate is not a user-requested pause.
-          jobs.push(job); alreadyRecovering.add(job.id); continue;
-        }
-        if (!(job.status === "paused" || job.status === "canceled" && job.phase === "canceled_conflict_preserved")) continue;
-        (await this.#update(job, { status: job.status, auditEvent: "dispatch_recovery_started" }));
-        await this.reconcileDispatchSafety(job.id);
+    const ids=[];
+    let page;
+    do {
+      page=await this.store.listIntegrationRecoveryIds(ids.at(-1) ?? "");
+      ids.push(...page);
+    } while(page.length===128);
+    let count=0;
+    for(const id of ids){
+      const job=await this.#requireJob(id);
+      if(job.status==="paused" && job.details.conflictAutomation?.status!=="running"
+          && !(["awaiting_integration_acceptance","recovery_required"].includes(job.phase) && job.details.plan.orchestration)
+        || job.status==="canceled" && job.phase==="canceled_conflict_preserved"){
+        await this.#update(job,{status:job.status,auditEvent:"dispatch_recovery_started"});
+        await this.reconcileDispatchSafety(id);
+        continue;
       }
-    }
-    for (const job of jobs) {
+      if(!["paused","queued","running","cancellation_requested","replanning"].includes(job.status)) continue;
+      count++;
       if(job.details?.operationOutcome==='unknown'||await this.store.readUncertainWorktreeIntegrationEffect(job.repositoryId)){
         await this.store.holdWorktreeIntegrationOutcome(job.id);continue;
       }
@@ -1923,7 +1934,7 @@ export class WorktreeIntegrationJobService {
       (await this.#update(job, { status: "queued", phase: "recovery_queued", auditEvent: "backend_recovered" }));
       this.#schedule(job.id);
     }
-    return jobs.length;
+    return count;
   }
 
   #schedule(jobId) {
@@ -1940,14 +1951,8 @@ export class WorktreeIntegrationJobService {
     if (this.activeJobs.has(jobId)) return;
     const admitted=(await this.#requireJob(jobId)),scope=this.#writeScope(admitted);
     const delivery = admitted.idempotencyKey?.startsWith("child-delivery:") && ["queued","running"].includes(admitted.status);
-    const collision=(await this.store.listWorktreeIntegrationJobs(admitted.repositoryId)).find(other=>{
-      if (other.id === jobId) return false;
-      if (delivery && scope.has(unresolvedMergeTarget(other))) return true;
-      return (this.activeJobs.has(other.id) || other.status === "paused" && other.details?.conflictResolution?.status === "running")
-        && [...this.#writeScope(other)].some(id=>scope.has(id));
-    });
-    if(collision || this.activeJobs.has(jobId)) return; // The predecessor's finally block schedules the queue.
-    this.activeJobs.add(jobId);
+    const blocker=await this.store.readIntegrationBlockerId(admitted.repositoryId,jobId,[...scope],Boolean(delivery));
+    if(blocker || !this.#claimExecution(admitted,scope)) return;
     try {
       let job = (await this.#requireJob(jobId));
       if (job.status === "cancellation_requested") {
@@ -2358,11 +2363,7 @@ export class WorktreeIntegrationJobService {
         (await this.#pause(job, error));
       }
     } finally {
-      this.activeJobs.delete(jobId);
-      const settled=(await this.store.getWorktreeIntegrationJob(jobId));
-      if(settled) for(const queued of (await this.store.listWorktreeIntegrationJobs(settled.repositoryId))) {
-        if(queued.status==="queued" && queued.id!==jobId && !this.activeJobs.has(queued.id)) this.#schedule(queued.id);
-      }
+      await this.#releaseExecution(admitted);
       await this.reconcileDispatchSafety(jobId);
     }
   }
@@ -2931,10 +2932,8 @@ export class WorktreeIntegrationJobService {
     const previousTarget = unresolvedMergeTarget(stored);
     if (previousTarget && !unresolvedMergeTarget(updated)) {
       // Cancellation and manual resolution can release the target outside #run.
-      for (const next of (await this.store.listWorktreeIntegrationJobs(updated.repositoryId))) {
-        if (next.id !== job.id && next.status === "queued" && next.idempotencyKey?.startsWith("child-delivery:")
-          && this.#writeScope(next).has(previousTarget)) this.#schedule(next.id);
-      }
+      const ids=await this.store.listOverlappingQueuedJobIds(updated.repositoryId,job.id,[previousTarget],true);
+      for(const id of ids) this.#schedule(id);
     }
     if (["paused", "canceled"].includes(patch.status)) {
       setImmediate(() => this.reconcileDispatchSafety(updated.id).catch(error => {

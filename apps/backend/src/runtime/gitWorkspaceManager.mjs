@@ -1,10 +1,10 @@
-import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "../application/workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown} from "../application/workWorkspaceOutcome.mjs";
 import {asyncMap,asyncFilter} from "../utils/asyncCollections.mjs";
 import { worktreeProcesses } from "../utils/worktreeProcesses.mjs";
 import { deletionDirectoryIdentity, inspectTaskDeletionRecovery, resumeTaskDeletionCleanup } from "./taskDeletionRecovery.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { access, lstat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, stat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { inspectArtifactDocumentEntry } from "./artifactMarkdownCommitGate.mjs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -2758,10 +2758,13 @@ export class GitWorkspaceManager {
     const repositoryId=mutates?await this.#repositoryIdForPath(cwd):null;
     const readHead=async()=>{try{return String((await this.execFile("git",["-C",cwd,"rev-parse","--verify","HEAD"],{encoding:"utf8",maxBuffer:1024})).stdout).trim();}catch{return null;}};
     let claim=null;
+    let originalDirectory;
     if(mutates){
+      originalDirectory=await stat(cwd,{bigint:true});
       const scope=await this.store.readGitMutationScope(repositoryId,resolve(cwd));
       const expectedHead=await readHead();
       claim=await this.store.claimGitWorkspaceEffect({scope,args:arguments_,expectedHead});
+      if(claim.retainedEffectId)throw integrationGitError('GIT_EFFECT_RESOURCES_RETAINED','A previous attempt was interrupted. Inspect its retained resources before repeating this command.',{effectId:claim.retainedEffectId,cleanupId:claim.cleanupId});
       if(await readHead()!==expectedHead){await this.store.settleGitWorkspaceEffect(claim,{outcome:"rejected",observedHead:await readHead(),errorCode:"WORKTREE_STATE_CHANGED"});throw integrationGitError("WORKTREE_STATE_CHANGED","Git HEAD changed before the claimed write.");}
     }
     if(repositoryId)this.invalidateInspectionCache(repositoryId,`git_${arguments_[0]}`);
@@ -2770,17 +2773,18 @@ export class GitWorkspaceManager {
       result=await this.execFile("git",["-C",cwd,...arguments_],{encoding:"utf8",maxBuffer:4*1024*1024,
         ...(arguments_[0]==="status"?{env:{...process.env,GIT_OPTIONAL_LOCKS:"0"}}:{})});
     } catch(error) {
-      if(isWorkspaceOutcomeUnknown(error))throw error;
       if(claim){
         const outcome=isWorkspaceOutcomeUnknown(error)||error.killed||error.signal?'unknown':'rejected';
         const receipt=await this.store.settleGitWorkspaceEffect(claim,{outcome,observedHead:await readHead(),errorCode:String(error.code??'GIT_COMMAND_FAILED')});
-        if(receipt.outcome==='unknown')throw workspaceOutcomeUnknown('Git may have changed the workspace; its outcome needs inspection.',error);
+        if(receipt.resources_retained)throw integrationGitError(receipt.errorCode,'Git was interrupted. Its resources were retained for inspection.');
       }
       throw error;
     }
     if(claim){
-      const receipt=await this.store.settleGitWorkspaceEffect(claim,{outcome:'completed',observedHead:await readHead(),result:{exitCode:0}});
-      if(receipt.outcome==='unknown')throw workspaceOutcomeUnknown('Git completed while its authoritative workspace binding changed.');
+      const directory=await stat(cwd,{bigint:true}).catch(()=>null);
+      const sameDirectory=directory?.dev===originalDirectory.dev && directory?.ino===originalDirectory.ino;
+      const receipt=await this.store.settleGitWorkspaceEffect(claim,{outcome:'completed',observedHead:await readHead(),result:{exitCode:0,sameDirectory}});
+      if(receipt.outcome!=='completed')throw integrationGitError(receipt.errorCode,'The original Git workspace could not be verified.');
     }
     if(repositoryId)this.invalidateInspectionCache(repositoryId,`git_${arguments_[0]}_completed`);
     return result;

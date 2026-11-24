@@ -9,6 +9,7 @@ import {
   WorktreeIntegrationJobService,
   presentJob
 } from "../src/application/worktreeIntegrationJobService.mjs";
+import { unresolvedMergeTarget } from "../src/application/worktreeExecutionBarrier.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 function memoryFixture({
@@ -82,6 +83,17 @@ function memoryFixture({
     listGitWorktrees: () => worktrees,
     resolveWorkspacePath: () => "/repo",
     listWorktreeIntegrationJobs: () => [...jobs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    readIntegrationBlockerId: (repo,id,scope,delivery) => [...jobs.values()].find(other=>
+      other.id!==id && other.repositoryId===repo && (delivery && scope.includes(unresolvedMergeTarget(other))
+        || other.status==="paused" && other.details.conflictResolution?.status==="running"
+          && (other.details.plan.reservedWorktreeIds ?? other.details.plan.items.map(item=>item.worktreeId)).some(tree=>scope.includes(tree))))?.id ?? null,
+    listOverlappingQueuedJobIds: (repo,id,scope,deliveriesOnly) => [...jobs.values()].filter(other=>
+      other.repositoryId===repo && other.id!==id && other.status==="queued" && (!deliveriesOnly || other.idempotencyKey?.startsWith("child-delivery:"))
+        && (other.details.plan.reservedWorktreeIds ?? other.details.plan.items.map(item=>item.worktreeId)).some(tree=>scope.includes(tree))).map(job=>job.id),
+    listIntegrationRecoveryIds: after => [...jobs.values()].filter(job=>job.id>after &&
+      (["queued","running","paused","replanning","cancellation_requested"].includes(job.status)||job.phase==="canceled_conflict_preserved")).map(job=>job.id).sort().slice(0,128),
+    listConflictResolutionJobIds: id => [...jobs.values()].filter(job=>["paused","queued","running"].includes(job.status) && job.details.conflictResolution?.sessionId===id).map(job=>job.id),
+    findReplacementIntegrationJobId: (repo,id) => [...jobs.values()].reverse().find(job=>job.id!==id && job.repositoryId===repo && ["awaiting_confirmation","queued","running","paused"].includes(job.status))?.id ?? null,
     getLatestWorktreeIntegrationJob: () => [...jobs.values()].at(-1) ?? null,
     getWorktreeIntegrationJobByIdempotencyKey: (repositoryId, key) =>
       [...jobs.values()].find((job) => job.repositoryId === repositoryId && job.idempotencyKey === key) ?? null,
@@ -2640,4 +2652,28 @@ test("stale cleanup requires its explicit action and stays outside merged cleanu
   Object.assign(worktrees[1], { availability: "available", isPrunable: false, dirty: false, mergedIntoMain: true,
     isDetached: false, branchName: "feature", cleanupAction: null });
   await assert.rejects(service.deleteWorktree("repository:1", "wt:feature", { action: "remove_stale_registration" }), { code: "WORKTREE_SCOPE_CHANGED" });
+});
+
+test("selected integration scopes stay below the Store RPC limit with over 8 MiB of historical jobs",async t=>{
+  const directory=await mkdtemp(join(os.tmpdir(),"corptie-scoped-merge-"));
+  const seed=new CorptieStore({dbPath:join(directory,"db.sqlite"),dataRoot:directory,manageProcessEnvironment:false});
+  await seed.initialize();
+  t.after(async()=>{await seed.close();await rm(directory,{recursive:true,force:true});});
+  const repositoryId="repository:scope";
+  seed.upsertGitWorkspaceSnapshot({repository:{id:repositoryId,commonGitDirCanonicalPath:join(directory,"repo.git")},
+    inventoryVersion:"scope",worktrees:[],observedAt:new Date().toISOString()});
+  const create=(status,details,extra={})=>seed.createWorktreeIntegrationJob({repositoryId,planFingerprint:"scope",status,details,...extra});
+  for(let i=0;i<9;i++)create("completed",{history:"x".repeat(1024*1024)});
+  const requested=["tree:a","tree:main"];
+  const plan={items:[{worktreeId:"tree:b",mergeStatus:"conflict"}],targetWorktreeId:"tree:main",reservedWorktreeIds:["tree:b","tree:main"]};
+  const queued=create("queued",{plan});
+  const owner=create("paused",{plan,currentWorktreeId:"tree:b"},{phase:"conflict"});
+  const store=workWorkspaceTestStore(seed);
+  await assert.rejects(store.listWorktreeIntegrationJobs(repositoryId),{code:"STORE_RESULT_TOO_LARGE"});
+  assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",requested,true),owner.id);
+  assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",["tree:c"],true),null);
+  assert.deepEqual(await store.listOverlappingQueuedJobIds(repositoryId,"job:new",requested,false),[queued.id]);
+  seed.updateWorktreeIntegrationJob(owner.id,{details:{plan:{items:[{worktreeId:"tree:b"}]},conflictResolution:{status:"running"}}});
+  assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",requested,false),null);
+  assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",["tree:b"],false),owner.id);
 });

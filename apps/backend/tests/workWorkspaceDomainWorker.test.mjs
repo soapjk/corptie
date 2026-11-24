@@ -79,7 +79,7 @@ for(const method of ['claimWorkSessionStartupEffect','recordWorkSessionProviderA
    finally{clearInterval(timer);}
    assert.ok(ticks>2,'the main event loop stays responsive while a writer acknowledgement is delayed');
    const before={...f.counts};await f.restart();
-   if(method==='claimWorkSessionStartupEffect')await assert.rejects(f.service().start(f.input),error=>error.outcome==='unknown');
+   if(method==='claimWorkSessionStartupEffect')assert.equal((await f.service().start(f.input)).status,'pending');
    else assert.equal((await f.service().start(f.input)).status,'ready');
    assert.equal(f.counts.activate,before.activate);assert.equal(f.counts.create,before.create);
    assert.equal(f.counts.compensate,0);
@@ -109,16 +109,57 @@ test('Git effect completion rejects another owner and permits the confirmed next
 });
 
 
-test('Git completion with a changed inventory remains unknown and fences another mutation',async()=>{
+test('Git completion survives an inventory refresh and releases the repository',async()=>{
  const f=await fixture();try{
   const scope=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
   const claim=await f.store.claimGitWorkspaceEffect({scope,args:['commit','-m','local'],expectedHead:oid});
   const repository=await f.store.getGitRepository('repository:one'),tree=await f.store.getGitWorktree('worktree:one');
   await f.store.upsertGitWorkspaceSnapshot({repository:{id:repository.id,commonGitDirCanonicalPath:join(f.paths.dataRoot,'.git')},inventoryVersion:'inventory:changed',partial:true,worktrees:[{...tree,headOid:treeOid,gitDirCanonicalPath:join(f.paths.dataRoot,'.git','worktrees','one')}]});
   const receipt=await f.store.settleGitWorkspaceEffect(claim,{outcome:'completed',observedHead:treeOid});
-  assert.equal(receipt.outcome,'unknown');
+  assert.equal(receipt.outcome,'completed');
   const next=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
-  await assert.rejects(f.store.claimGitWorkspaceEffect({scope:next,args:['reset','--hard',oid],expectedHead:treeOid}),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN'});
+  assert.ok((await f.store.claimGitWorkspaceEffect({scope:next,args:['reset','--hard',oid],expectedHead:treeOid})).claimId);
+ }finally{await f.close();}
+});
+
+test('an expired preparation claim without owned inventory closes once and retains resources',async()=>{
+ const f=await fixture();try{
+  const op=await f.store.allocateWorkSessionStartup(f.context,f.input);
+  await f.store.claimWorkSessionStartupEffect(f.context,op,'prepare_worktree');
+  const service=f.service();
+  service.clock=()=>new Date(Date.parse(f.context.now)+60000).toISOString();
+  service.leaseOwner='replacement';
+  const result=await service.recover(op.startup_operation_id);
+  assert.equal(result.phase,'failed_manual_cleanup');
+  assert.equal((await service.recover(op.startup_operation_id)).phase,result.phase);
+  assert.equal(f.counts.prepare,0);
+ }finally{await f.close();}
+});
+
+test('an expired preparation claim reuses the inspected owned worktree without another allocation',async()=>{
+ const f=await fixture();try{
+  const op=await f.store.allocateWorkSessionStartup(f.context,f.input);
+  await f.store.claimWorkSessionStartupEffect(f.context,op,'prepare_worktree');
+  await f.store.claimWorktreeForStartup(op.startup_operation_id,'worktree:one','repository:one');
+  const service=f.service();
+  service.clock=()=>new Date(Date.parse(f.context.now)+60000).toISOString();
+  service.leaseOwner='replacement';
+  service.inspectWorktree=async()=>({...f.allocation,reused:true,createdByStartupOperationId:op.startup_operation_id});
+  assert.equal((await service.recover(op.startup_operation_id)).status,'ready');
+  assert.equal(f.counts.prepare,0);
+ }finally{await f.close();}
+});
+
+test('interrupted Git writes leave one cleanup record and release the original fence',async()=>{
+ const f=await fixture();try{
+  const scope=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
+  const claim=await f.store.claimGitWorkspaceEffect({scope,args:['commit','-m','x'],expectedHead:oid});
+  const input={outcome:'unknown',observedHead:oid,errorCode:'SIGTERM'};
+  const settled=await f.store.settleGitWorkspaceEffect(claim,input);
+  assert.equal(settled.outcome,'rejected');
+  assert.equal(settled.resources_retained,true);
+  assert.equal((await f.store.settleGitWorkspaceEffect(claim,input)).cleanupId,settled.cleanupId);
+  assert.ok((await f.store.claimGitWorkspaceEffect({scope,args:['add','.'],expectedHead:oid})).claimId);
  }finally{await f.close();}
 });
 

@@ -3,6 +3,14 @@ import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
 import { requiredText } from "../validation.mjs";
 
+// Legacy plans store their selected trees in items. Graph plans retain the
+// complete reviewed scope across steps in reservedWorktreeIds.
+const overlapsIntegrationScope = `EXISTS (
+  SELECT 1 FROM json_each(COALESCE(json_extract(details_json,'$.plan.reservedWorktreeIds'),
+                                   json_extract(details_json,'$.plan.items'))) tree
+  WHERE CASE tree.type WHEN 'object' THEN json_extract(tree.value,'$.worktreeId') ELSE tree.value END
+        IN (SELECT value FROM json_each(?)))`;
+
 export class ProjectIntegrationRepository {
   constructor({ getDatabase, selectAll, selectOne, scheduleSave, runInTransaction }) {
     this.getDatabase = getDatabase;
@@ -213,6 +221,49 @@ export class ProjectIntegrationRepository {
         )
       : this.selectAll(`SELECT * FROM worktree_integration_jobs ORDER BY created_at DESC`);
     return rows.map(worktreeIntegrationJobFromRow);
+  }
+
+  readIntegrationBlockerId(repositoryId, jobId, treeIds, childDelivery) {
+    // Active writers in this process claim their trees synchronously in the
+    // scheduler. Only durable conflict ownership needs a database lookup.
+    const scope = JSON.stringify(treeIds);
+    const conflictOwner = childDelivery ? `OR (
+      COALESCE(json_extract(details_json,'$.plan.operationType'),'') <> 'sync'
+      AND COALESCE(json_extract(details_json,'$.plan.targetWorktreeId'),json_extract(details_json,'$.plan.mainWorktreeId'))
+          IN (SELECT value FROM json_each(?))
+      AND EXISTS (SELECT 1 FROM json_each(details_json,'$.plan.items') item
+        WHERE json_extract(item.value,'$.worktreeId')=json_extract(details_json,'$.currentWorktreeId')
+          AND json_extract(item.value,'$.mergeStatus')='conflict'))` : '';
+    return this.selectOne(`SELECT id FROM worktree_integration_jobs WHERE repository_id=? AND id<>?
+      AND status IN ('paused','queued','running','cancellation_requested','replanning')
+      AND ((status='paused' AND json_extract(details_json,'$.conflictResolution.status')='running'
+        AND ${overlapsIntegrationScope}) ${conflictOwner}) LIMIT 1`,
+      [repositoryId, jobId, scope, ...(childDelivery ? [scope] : [])])?.id ?? null;
+  }
+
+  listOverlappingQueuedJobIds(repositoryId, jobId, treeIds, deliveriesOnly) {
+    return this.selectAll(`SELECT id FROM worktree_integration_jobs WHERE repository_id=? AND id<>?
+      AND status='queued' ${deliveriesOnly ? "AND idempotency_key GLOB 'child-delivery:*'" : ''}
+      AND ${overlapsIntegrationScope} ORDER BY created_at,id`,
+      [repositoryId, jobId, JSON.stringify(treeIds)]).map(row => row.id);
+  }
+
+  listConflictResolutionJobIds(sessionId) {
+    return this.selectAll(`SELECT id FROM worktree_integration_jobs WHERE status IN ('paused','queued','running')
+      AND json_extract(details_json,'$.conflictResolution.sessionId')=? ORDER BY created_at DESC`,[sessionId]).map(row=>row.id);
+  }
+
+  findReplacementIntegrationJobId(repositoryId, excludedId) {
+    return this.selectOne(`SELECT id FROM worktree_integration_jobs WHERE repository_id=? AND id<>?
+      AND status IN ('awaiting_confirmation','queued','running','paused') ORDER BY created_at DESC LIMIT 1`,
+      [repositoryId,excludedId])?.id ?? null;
+  }
+
+  listIntegrationRecoveryIds(afterId) {
+    return this.selectAll(`SELECT id FROM worktree_integration_jobs WHERE id>?
+      AND (status IN ('queued','running','cancellation_requested','replanning','paused')
+        OR (status='canceled' AND phase='canceled_conflict_preserved'))
+      ORDER BY id LIMIT 128`,[afterId]).map(row=>row.id);
   }
 
   listWorktreeIntegrationJobsForWorktree(repositoryId,worktreeId) {

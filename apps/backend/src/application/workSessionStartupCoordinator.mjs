@@ -95,7 +95,12 @@ export class WorkSessionStartupCoordinator {
 
   async recoverInterruptedStarts() {
     const rows=await this.#database("listRecoverableWorkSessionStartups");
-    for(const row of rows) queueMicrotask(()=>this.recover(row.startup_operation_id).catch(()=>{}));
+    for(const row of rows){
+      const resume=()=>this.recover(row.startup_operation_id).catch(()=>{});
+      const delay=Date.parse(row.lease_expires_at)-Date.parse(this.clock());
+      if(delay>0) setTimeout(resume,delay+1).unref();
+      else queueMicrotask(resume);
+    }
     return rows.length;
   }
   async acceptProviderProof(proof, effect = null) {
@@ -122,6 +127,29 @@ export class WorkSessionStartupCoordinator {
       if (!operation) throw coded("START_REFERENCE_INVALID", "Startup operation disappeared.", 404, false);
       if (!this.#leaseOwned(operation) && !(await this.#takeLease(operation))) return this.#pendingView((await this.#operation(operationId)));
       operation = await this.#operation(operationId);
+      if(operation.attempt>1){
+        const effect=await this.#database("readPendingWorkSessionStartupEffect",operation);
+        if(effect){
+          if(effect.owner===this.leaseOwner ? !(effect.attempt<operation.attempt) : startupOwnerAlive(effect.owner)) return this.#pendingView(operation);
+          let recovered=null;
+          if(effect.phase==="prepare_worktree"){
+            const owned=await this.store.readWorktreeOwnedByStartup(operation.repository_id,operationId);
+            if(owned){
+              try {
+                recovered=await this.inspectWorktree({operation,allocation:{worktreeId:owned.worktree_id,
+                  repositoryId:operation.repository_id,reused:true}});
+              } catch(error) {
+                if(!["START_WORKTREE_INVENTORY_MISMATCH","START_REPOSITORY_UNAVAILABLE","START_BASE_DIVERGED","ENOENT"].includes(error.code)) throw error;
+              }
+            }
+          }
+          operation=await this.#database("reconcileAbandonedStartupEffect",operation,effect,recovered);
+          if(TERMINAL_FAILURE_STATES.has(operation.state)) {
+            this.onChanged("TaskChanged",{action:"startup-failed",entity:await this.store.getTask(operation.task_id)});
+            return this.#failureView(operation);
+          }
+        }
+      }
       (await this.#assertNotDeleting(operation));
       const context = await timing.measure("startup.authorize", () => this.authorizeStart(this.#inputFor(operation)));
       operation = (await this.#operation(operationId));
@@ -218,6 +246,7 @@ export class WorkSessionStartupCoordinator {
       if (operation.state === "ready") return this.#finishReady(operation, true);
       return this.#pendingView(operation);
     } catch (error) {
+      if(error.code==="START_EFFECT_PENDING" || error.cause?.code==="START_EFFECT_PENDING") return this.#pendingView(operation);
       if(unknownOutcome(error)) throw error;
       operation = (await this.#operation(operationId));
       if (operation?.state === "ready") throw error;
@@ -434,6 +463,7 @@ export class WorkSessionStartupCoordinator {
       }),(_,effect)=>this.#database("recordWorkSessionInitialTurnReceipt",operation,effect));
       return {...ready,turnDispatch:{status:'accepted',errorCode:null}};
     } catch(cause) {
+      if(cause.code==="START_EFFECT_PENDING") return {...ready,turnDispatch:{status:"pending",errorCode:null}};
       if(unknownOutcome(cause)) throw cause;
       const error=phaseFailure(cause,"START_INITIAL_TURN_FAILED","initial_turn");
       await this.#database("recordWorkSessionInitialTurnFailure",operation,errorDTO(error));
@@ -545,6 +575,13 @@ function compensationFor(operation) {
     completedSteps: previous.completedSteps ?? [],
     failedStep: previous.failedStep ?? null
   };
+}
+
+function startupOwnerAlive(owner) {
+  const match=/^startup-worker:(\d+):/.exec(owner);
+  if(!match) return false;
+  try { process.kill(Number(match[1]),0); return true; }
+  catch(error) { return error.code!=="ESRCH"; }
 }
 
 function phaseFailure(error, fallbackCode, stage) {
