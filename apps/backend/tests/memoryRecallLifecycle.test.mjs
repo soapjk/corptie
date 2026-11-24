@@ -15,6 +15,9 @@ import { CallbackAgentProvider } from "../src/agent-provider/callbackAgentProvid
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
 import { AgentContextService } from "../src/application/agentContextService.mjs";
 import { createCollaborationProviderOptions } from "../src/adapters/collaborationProviderOptions.mjs";
+import { AsyncHubService } from "../src/application/asyncHubService.mjs";
+import { AsyncMemoryRecallService } from "../src/application/asyncMemoryRecallService.mjs";
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-memory-recall-"));
@@ -291,6 +294,30 @@ test("grounded preferences activate while injected recall stays excluded", async
   }
 });
 
+function createRecallWorkChat(f, sessionId, workId) {
+  f.store.createSession({ id: sessionId, title: sessionId, provider: "test-provider",
+    status: "running", sessionKind: "workChat", workId, agentId: f.scope.agentId });
+  f.store.createLogicalSessionRoute({ logicalSessionId: `logical:${sessionId}`, legacySessionId: sessionId,
+    providerId: "test-provider", providerThreadId: sessionId, providerSessionId: sessionId,
+    sessionName: sessionId, boundCwd: f.directory });
+}
+
+function recallDispatchPorts(seed) {
+  const store = workWorkspaceTestStore(seed);
+  const hubService = new AsyncHubService({ store });
+  const recallService = new AsyncMemoryRecallService({ store, hubService });
+  const sessionBindingRepository = {
+    async resolve(id) {
+      const { sessionId, requestedSessionId, logical, session } = await store.getSessionReferenceData(id);
+      const { bindingId, providerId, providerSessionId, providerMetadata } = logical.activeBinding;
+      return { sessionId, requestedSessionId, logicalSessionId: logical.logicalSessionId,
+        bindingId, providerId, providerSessionId, routingVersion: logical.routingVersion,
+        metadata: { session, providerMetadata, legacySessionId: sessionId } };
+    }
+  };
+  return { store, hubService, recallService, sessionBindingRepository };
+}
+
 test("automatically applied Memory reaches a Provider turn and its Session Detail audit", async () => {
   const f = await fixture();
   try {
@@ -298,8 +325,7 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
     const sessionId = "session:memory-target";
     f.store.createSession({ id: sourceSessionId, title: "Memory Source", provider: "test-provider",
       status: "running", sessionKind: "assistantChat", agentId: f.scope.agentId });
-    f.store.createSession({ id: sessionId, title: "Memory Target", provider: "test-provider",
-      status: "running", sessionKind: "workChat", workId: f.scope.workId, agentId: f.scope.agentId });
+    createRecallWorkChat(f, sessionId, f.scope.workId);
     f.store.upsertTimelineItemProjection(sourceSessionId, { id: "item:preference", type: "userMessage", text: "以后提交代码前先运行本地测试" });
     f.store.appendSessionEvent({ eventId: "preference:source", producer: "user", source: { type: "desktop" }, sessionId: sourceSessionId,
       type: "SessionUserMessageCreated", payload: { message: { id: "item:preference",
@@ -310,11 +336,9 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
       rationale: "User preference", confidence: 0.8, conflict: false, primaryTopic: "programming"
     }] }).extractFromSession(sourceSessionId);
     assert.equal(candidate.promotion_status, "active");
+    const { store, hubService, recallService, sessionBindingRepository } = recallDispatchPorts(f.store);
     const staticOptions = createCollaborationProviderOptions({
-      agentContextService: new AgentContextService({ store: f.store,
-        hubService: new HubService({ store: f.store }),
-        recallService: new MemoryRecallService({ store: f.store,
-          hubService: new HubService({ store: f.store }) }) }),
+      agentContextService: new AgentContextService({ store, hubService, recallService }),
       collaborationMcpServerPath: "/runtime/mcp.mjs", port: 12345,
       environmentName: "development"
     });
@@ -333,18 +357,11 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
         return { turnId: "turn:memory", delivery: "accepted" };
       }
     })]);
-    const reference = { sessionId, providerId: "test-provider",
-      providerSessionId: "provider:recall", logicalSessionId: "logical:recall",
-      bindingId: "binding:recall", routingVersion: 1 };
-    const recallService = new MemoryRecallService({ store: f.store,
-      hubService: new HubService({ store: f.store }) });
     const service = createSessionApplicationComposition({
-      store: f.store, agentProviderRegistry: registry,
-      sessionBindingRepository: { resolve: () => reference },
+      store, agentProviderRegistry: registry, sessionBindingRepository,
       assertForkDispatchAllowed: () => {},
       assertSessionRecoveryMessageBoundary: () => {},
       memoryRecallService: recallService,
-      workChatContextService: { build: () => ({ prompt: "Work context" }) },
       resolveContextReferences: async () => null,
       mcpAssignmentRevisionForAgent: () => null,
       emitEvent: () => {}
@@ -369,15 +386,12 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
 test("user-saved Global preferences reach existing Sessions across Works on unrelated Turns", async () => {
   const f = await fixture();
   try {
-    f.store.createSession({ id: "session:existing-a", title: "Existing", provider: "test-provider",
-      status: "running", sessionKind: "workChat", workId: f.scope.workId,
-      agentId: f.scope.agentId });
-    const recallService = new MemoryRecallService({ store: f.store,
-      hubService: new HubService({ store: f.store }) });
+    createRecallWorkChat(f, "session:existing-a", f.scope.workId);
+    const { store, recallService, sessionBindingRepository } = recallDispatchPorts(f.store);
     const earlierStartup = await recallService.startup({
       sessionId: "session:existing-a", workId: f.scope.workId, agentId: f.scope.agentId
     });
-    recallService.markInjection(earlierStartup, "not_selected");
+    await recallService.markInjection(earlierStartup, "not_selected");
     const preference = memory(f.store, { ownerType: "global", ownerId: "user:local",
       kind: "preference", content: "Do all development before running one combined test pass.",
       confidence: 0.5, autoApplied: false, appliedAt: "2026-10-08T07:11:54.053Z",
@@ -398,21 +412,13 @@ test("user-saved Global preferences reach existing Sessions across Works on unre
       return { turnId: "turn:memory", delivery: "accepted" };
     } })]);
     for (const session of sessions) {
-      if (session.id !== "session:existing-a") f.store.createSession({
-        id: session.id, title: session.id, provider: "test-provider", status: "running",
-        sessionKind: "workChat", workId: session.workId, agentId: f.scope.agentId
-      });
-      const reference = { sessionId: session.id, providerId: "test-provider",
-        providerSessionId: session.id, logicalSessionId: `logical:${session.id}`,
-        bindingId: `binding:${session.id}`, routingVersion: 1 };
-      const service = createSessionApplicationComposition({ store: f.store,
-        agentProviderRegistry: registry,
-        sessionBindingRepository: { resolve: () => reference },
+      if (session.id !== "session:existing-a") createRecallWorkChat(f, session.id, session.workId);
+      const service = createSessionApplicationComposition({ store,
+        agentProviderRegistry: registry, sessionBindingRepository,
         assertForkDispatchAllowed: () => {}, assertSessionRecoveryMessageBoundary: () => {},
         memoryRecallService: recallService,
         memoryTopicService: { profileForMessage: () => ({ topics: ["programming"], contexts: ["development"] }),
           requestUpdate() {} },
-        workChatContextService: { build: () => ({ prompt: "Work context" }) },
         resolveContextReferences: async () => null,
         mcpAssignmentRevisionForAgent: () => null, emitEvent: () => {} });
       await service.sendMessage(session.id, { text: "hi" });
