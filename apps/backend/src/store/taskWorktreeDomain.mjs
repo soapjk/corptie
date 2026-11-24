@@ -32,11 +32,10 @@ class TaskWorktreeDatabase {
       const session=this.store.getSession(logical.legacySessionId);
       const blocker=sessionHasActiveRun(session)
         ? {reason:session.status==="blocked" ? "WAITING_APPROVAL" : "ACTIVE_TURN"}
-        : this.store.getSessionRuntimeBlocker?.(logical.legacySessionId, { includeQueued }) ?? null;
+        : this.store.getSessionRuntimeBlocker?.(logical.legacySessionId, { includeQueued, includeDeliveries: false }) ?? null;
       if(blocker) {
         const title=session?.title || logical.title || logical.legacySessionId || id;
         const reason={ACTIVE_TURN:"is still running",WAITING_APPROVAL:"is waiting for input or approval",
-          UNSETTLED_DELIVERY:`has unfinished message deliveries (${blocker.count ?? "unknown"})`,
           BACKGROUND_OPERATION:"has unfinished background work"}[blocker.reason];
         throw Object.assign(error("TASK_HIERARCHY_BUSY", `Session "${title}" ${reason}. Finish that work before retrying integration.`), {
           busyContext:{worktreeId:id,sessionId:logical.logicalSessionId ?? logical.legacySessionId,sessionTitle:title,...blocker}

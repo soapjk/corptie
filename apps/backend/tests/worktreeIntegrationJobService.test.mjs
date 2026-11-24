@@ -1,3 +1,4 @@
+import { workWorkspaceDataHandlers } from "../src/store/workWorkspaceDataCommands.mjs";
 import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -2676,4 +2677,24 @@ test("selected integration scopes stay below the Store RPC limit with over 8 MiB
   seed.updateWorktreeIntegrationJob(owner.id,{details:{plan:{items:[{worktreeId:"tree:b"}]},conflictResolution:{status:"running"}}});
   assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",requested,false),null);
   assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",["tree:b"],false),owner.id);
+});
+
+test("cancel merges a concurrent progress update and audit without validating an obsolete graph", () => {
+  const original = { id: "job", status: "running", phase: "merge", details: {
+    plan: { orchestration: {} }, progress: 1, audit: ["started"]
+  } };
+  let current = { ...original, phase: "sync", details: { ...original.details, progress: 2, audit: ["started", "sync"] } };
+  const store = {
+    getWorktreeIntegrationJob: () => current,
+    updateWorktreeIntegrationJob: (_, patch) => (current = { ...current, ...patch })
+  };
+  const result = workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(store, original, {
+    status: "cancellation_requested", phase: "stopping",
+    details: { ...original.details, audit: ["started", "cancel"] }
+  });
+  assert.deepEqual(result.details.audit, ["started", "sync", "cancel"]);
+  assert.equal(result.details.progress, 2);
+  assert.throws(() => workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(store, original, {
+    status: "completed"
+  }), { code: "INTEGRATION_JOB_STATE_CHANGED" });
 });

@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {sessionHasActiveRun} from "../utils/sessionPresentation.mjs";
 import * as queries from './workWorkspaceDataQueries.mjs';
 import {createHash,randomUUID} from 'node:crypto';
@@ -6,6 +7,25 @@ const topic='work-workspace-effects';
 const gitCommands=new Set(['add','commit','merge','cherry-pick','rebase','am','reset','checkout','switch','branch','worktree','update-ref','clean','restore','stash','config','rm','mv','revert','init']);
 const gitMutationIdentity=scope=>JSON.stringify([scope.repositoryId,scope.workspaceId,scope.worktreeId,scope.path]);
 const presentEffect=row=>row?{effectId:row.outbox_id,status:row.status,...JSON.parse(row.payload_json)}:null;
+// Apply the caller's detail changes to the current job inside the writer transaction.
+function mergeJobDetails(previous, proposed, current) {
+  const merged = { ...current };
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(proposed)])) {
+    if (isDeepStrictEqual(previous[key], proposed[key])) continue;
+    if (key === 'audit' && Array.isArray(proposed.audit)) {
+      const prefix = previous.audit ?? [];
+      if (isDeepStrictEqual(proposed.audit.slice(0, prefix.length), prefix)) {
+        merged.audit = [...(current.audit ?? []), ...proposed.audit.slice(prefix.length)];
+        continue;
+      }
+    }
+    if (!isDeepStrictEqual(current[key], previous[key]) && !isDeepStrictEqual(current[key], proposed[key]))
+      fail('INTEGRATION_JOB_STATE_CHANGED', 'Another executor updated the same integration step.');
+    if (Object.hasOwn(proposed, key)) merged[key] = proposed[key];
+    else delete merged[key];
+  }
+  return merged;
+}
 export const workWorkspaceDataHandlers={
  ...queries,
  claimWorkspacePathEffect(store,scope,phase){
@@ -24,7 +44,10 @@ export const workWorkspaceDataHandlers={
  readWorkspaceProviderEffects(store,transitionId){return store.selectAll("SELECT * FROM event_outbox WHERE topic=? AND json_extract(payload_json,'$.owner')=? AND event_type='workspace-provider' ORDER BY created_at,outbox_id",[topic,transitionId]).map(presentEffect);},
  advanceWorkspaceTransition(store,expected,patch){
   const current=store.getWorkspaceTransition(expected.transitionId);
-  if(!current||JSON.stringify(current)!==JSON.stringify(expected))fail('WORKSPACE_TRANSITION_STATE_CHANGED');
+  if(!current || current.phase !== expected.phase || current.newThreadId !== expected.newThreadId
+    || current.handoffTurnId !== expected.handoffTurnId || current.strategy !== expected.strategy
+    || current.targetWorktreeId !== expected.targetWorktreeId || current.targetCwd !== expected.targetCwd
+    || current.sourceRoutingVersion !== expected.sourceRoutingVersion)fail('WORKSPACE_TRANSITION_STATE_CHANGED');
   if(['committed','failed'].includes(current.phase)&&current.phase!==patch.phase)fail('WORKSPACE_TRANSITION_TERMINAL');
   const phases=['waitingForTurn','preflighting','forking','validatingInstructions','committingRoute','committed'];
   if(patch.phase!=='failed'&&(phases.indexOf(patch.phase)<phases.indexOf(current.phase)||!phases.includes(patch.phase)))fail('WORKSPACE_TRANSITION_PHASE_INVALID');
@@ -91,7 +114,13 @@ export const workWorkspaceDataHandlers={
  },
  readRecoverableIntegrationStartup(store,taskId,key){return store.selectOne("SELECT source_session_id,provider_id FROM work_session_startup_operations WHERE task_id=? AND idempotency_key=? AND state='provider_bound' LIMIT 1",[taskId,key]);},
  readTaskCreationPair:verifiedTaskCreationPair,
- markTaskCreationPending(store,taskId,expectedVersion){const task=store.getTask(taskId);if(!task||task.resource_version!==expectedVersion)fail('TASK_VERSION_CONFLICT');if(task.current_session_id)fail('TASK_SESSION_BINDING_CHANGED');return store.setTaskCreationState(taskId,'pending');},
+ markTaskCreationPending(store,taskId,target){
+  const task=store.getTask(taskId);
+  if(!task)fail('TASK_NOT_FOUND');
+  if(task.current_session_id || task.deletion_status || task.work_id!==target.workId
+    || (task.parent_task_id??null)!==target.parentTaskId || task.main_agent_id!==target.agentId)fail('TASK_SESSION_BINDING_CHANGED');
+  return store.setTaskCreationState(taskId,'pending');
+ },
  commitTaskCreationReady(store,taskId,sessionId){const pair=verifiedTaskCreationPair(store,taskId,sessionId);const changed=pair.task.creation_state!=='ready';const task=store.setTaskCreationState(taskId,'ready');return {...pair,task,changed};},
  recordTaskCreationFailure(store,taskId,{code,pending}){const task=store.getTask(taskId);if(!task)return {task:null,status:'missing'};try{const pair=verifiedTaskCreationPair(store,taskId,task.current_session_id);return {...pair,status:'binding_ready'};}catch(error){if(error.code!=='TASK_SESSION_BINDING_INCOMPLETE')throw error;}return {task:store.setTaskCreationState(taskId,pending?'pending':'failed',code),status:pending?'pending':'failed'};},
  readTaskDeletionAutomations(store,taskId){return store.listSessionsByTask(taskId).flatMap(session=>{const logical=store.getLogicalSessionByLegacySessionId(session.id);return logical?store.listScheduledSessionTasks({environment:store.environmentName,logicalSessionId:logical.logicalSessionId}):[];});},
@@ -239,11 +268,18 @@ export const workWorkspaceDataHandlers={
 
  transitionWorktreeIntegrationJob(store,expected,patch){
   const current=store.getWorktreeIntegrationJob(expected.id);
-  if(!current||JSON.stringify(current)!==JSON.stringify(expected))fail('INTEGRATION_JOB_STATE_CHANGED','The integration job changed while its step was running.');
+  const stopping = patch.status === 'cancellation_requested' || patch.auditEvent === 'cancellation_requested';
+  if (!current || current.status !== expected.status || (!stopping && (current.phase !== expected.phase
+      || current.details.currentWorktreeId !== expected.details.currentWorktreeId
+      || current.details.dispatchRevision !== expected.details.dispatchRevision)))
+    fail('INTEGRATION_JOB_STATE_CHANGED','The integration step is no longer current.');
+  if (patch.details) patch = { ...patch, details: mergeJobDetails(expected.details, patch.details, current.details) };
   if(current.details?.operationOutcome==='unknown')throw Object.assign(new Error('Integration outcome is unknown; automatic state transitions are held.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
   const transitions={awaiting_confirmation:['queued','completed','canceled'],queued:['running','paused','cancellation_requested','canceled','replanning','completed'],running:['queued','paused','cancellation_requested','completed','failed','canceled','replanning'],paused:['queued','running','cancellation_requested','canceled','replanning','completed'],cancellation_requested:['paused','canceled','completed'],replanning:['queued','paused','canceled','completed'],failed:['queued','paused','replanning'],completed:[],canceled:[]};
   if(patch.status&&patch.status!==current.status&&!transitions[current.status]?.includes(patch.status))fail('INTEGRATION_JOB_TRANSITION_INVALID');
-  const plan=patch.details?.plan??current.details?.plan;
+  const canceling = stopping || current.status === 'cancellation_requested' || patch.status === 'canceled'
+    || patch.auditEvent === 'execution_canceled' || patch.phase === 'cancellation_cleanup_failed';
+  const plan=canceling ? null : (patch.details?.plan??current.details?.plan);
   if(plan?.orchestration)workWorkspaceDataHandlers.assertTaskIntegrationGraphFresh(store,plan.orchestration);
   if(plan?.taskScope){const root=store.getTask(plan.taskScope.rootTaskId),binding=root&&store.getTaskDeliveryBinding(root.id);
    if(!root||root.deletion_status||root.archived||binding?.repository_id!==current.repositoryId)fail('TASK_DELIVERY_BINDING_CHANGED');

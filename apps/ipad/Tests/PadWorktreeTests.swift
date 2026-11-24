@@ -265,13 +265,13 @@ struct PadWorktreeTests {
         #expect(store.errorMessage?.contains("重新查看") == true)
     }
 
-    @Test func staleReviewedPlanNeverCancelsTheReplacement() async throws {
+    @Test func cancelTargetsTheSameDraftDespiteFingerprintRefresh() async throws {
         let (store, connection) = try fixture()
         let reviewed = try JSONDecoder().decode(ClientWorktreeJob.self, from: Data(Self.job.utf8))
         store.job = try JSONDecoder().decode(ClientWorktreeJob.self, from: Data(Self.job.replacingOccurrences(of: "fingerprint:one", with: "fingerprint:two").utf8))
         let cancelled = await store.jobAction("cancel", reviewedJob: reviewed, connection: connection)
-        #expect(!cancelled)
-        #expect(WorktreeStateProtocol.calls.isEmpty)
+        #expect(cancelled)
+        #expect(WorktreeStateProtocol.calls.contains("POST /client/v1/worktrees/jobs/job:test/actions/cancel"))
     }
 
     @Test func successfulServiceActionWithFailedReadIsNotReportedAsFailedMutation() async throws {
@@ -333,6 +333,17 @@ struct PadWorktreeTests {
         #expect(!draft.canExecute)
     }
 
+    @Test func confirmedCancellationRemovesTheVisibleJob() async throws {
+        let (store, connection) = try fixture()
+        let job = try JSONDecoder().decode(ClientWorktreeJob.self, from: Data(Self.job.utf8))
+        store.job = job
+        #expect(store.visibleJob?.id == job.id)
+        let canceled = await store.jobAction("cancel", reviewedJob: job, connection: connection)
+        #expect(canceled)
+        #expect(store.job?.status == "canceled")
+        #expect(store.visibleJob == nil)
+    }
+
     @Test func freshMergePlanCancelsOnlyAnUnconfirmedDraftBeforePreparing() async throws {
         let (store, connection) = try fixture()
         store.job = try JSONDecoder().decode(ClientWorktreeJob.self, from: Data(Self.job.utf8))
@@ -374,7 +385,7 @@ private final class WorktreeStateProtocol: URLProtocol, @unchecked Sendable {
             : isRepository ? #"{"repository":{"id":"repo:test","path":"/repo","name":"Repo","discoveredAt":"now","lastValidatedAt":"now","mainPath":"/repo","availability":"available","worktreeCount":0},"project":{"repositoryId":"repo:test","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","mainBranch":"main","mainHeadOid":"abc","pendingWorktreeCount":0,"worktrees":[]},"latestJob":null}"#
             : request.url!.path.hasSuffix("integration-plans") ? "{\"job\":\(PadWorktreeTests.job)}"
             : request.url!.path.hasSuffix("/cancel")
-                ? "{\"job\":\(PadWorktreeTests.job.replacingOccurrences(of: "awaiting_confirmation", with: "cancelled"))}"
+                ? "{\"job\":\(PadWorktreeTests.job.replacingOccurrences(of: "awaiting_confirmation", with: "canceled"))}"
                 : "{}"
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
             httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)

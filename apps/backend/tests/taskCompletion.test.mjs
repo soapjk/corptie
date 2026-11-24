@@ -107,9 +107,11 @@ test("stale UI snapshots, cross-target receipts, expiration, and nonce replay fa
       id: "task:other", workId: f.work.id, title: "Other_target", lifecycleState: "in_progress"
     }));
     const service = new TaskCompletionService({ store: workWorkspaceTestStore(f.store) });
+    await service.issueMacOSIntent(f.task.id, { ...uiIntentInput(f.task, "renamed"), displayedTaskTitle: "Old title" },
+      { type: "user", id: "user:local-macos" });
     await assert.rejects(
       () => service.issueMacOSIntent(f.task.id, {
-        ...uiIntentInput(f.task, "stale"), displayedTaskTitle: "Stale title"
+        ...uiIntentInput(f.task, "stale"), displayedTaskId: other.id
       }, { type: "user", id: "user:local-macos" }),
       (error) => error.code === "UI_TARGET_SNAPSHOT_MISMATCH"
     );

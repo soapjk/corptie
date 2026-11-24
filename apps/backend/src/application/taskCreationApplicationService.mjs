@@ -78,9 +78,9 @@ async function createTaskAndSessionOnce({
     // Creation emits synchronous domain events. Use their committed projection,
     // not the pre-event object, while refusing changes to the creation intent.
     const task = await workService.store.getTask(persisted.task?.id) ?? persisted.task;
-    assertTaskCreationReplay(task, normalizedTaskInput);
-    if (Number(task?.revision ?? 1) !== Number(persisted.task?.revision ?? 1)) {
-      throw coded("TASK_VERSION_CONFLICT", "Task definition changed during creation.", 409);
+    if (task.work_id !== persisted.task.work_id || task.parent_task_id !== persisted.task.parent_task_id
+        || task.main_agent_id !== persisted.task.main_agent_id) {
+      throw coded("ENTITY_CREATION_CONFLICT", "Task startup target changed during creation.", 409);
     }
     const agentId = task?.main_agent_id ?? task?.mainAgentId;
     if (!taskId || !agentId) {
@@ -106,15 +106,16 @@ async function createTaskAndSessionOnce({
     }
 
     await revalidate();
-    await workService.store.markTaskCreationPending(taskId, Number(task.resource_version ?? task.resourceVersion ?? 1));
+    const pending = await workService.store.markTaskCreationPending(taskId, { workId: task.work_id,
+      parentTaskId: task.parent_task_id ?? null, agentId });
     const started = await startWorkSession({
       taskId,
       assigneeAgentId: agentId,
-      expectedTaskVersion: Number(task.resource_version ?? task.resourceVersion ?? 1),
+      expectedTaskVersion: Number(pending.resource_version ?? pending.resourceVersion ?? 1),
       providerId: provider,
       ...(runtime.model != null ? { model: runtime.model } : {}),
       ...(runtime.reasoningLevel != null ? { reasoningLevel: runtime.reasoningLevel } : {}),
-      title: task.title,
+      title: pending.title,
       idempotencyKey: `task-create:${operationKey}`,
       sourceSessionId: source,
       dispatchInitialTurn: false

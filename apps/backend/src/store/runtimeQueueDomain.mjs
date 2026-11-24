@@ -1,4 +1,5 @@
 import { isMainThread } from 'node:worker_threads';
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { conversationWorktreeBlocker } from '../application/workChatReadOnlyTurnService.mjs';
 import { sessionHasActiveRun } from '../utils/sessionPresentation.mjs';
@@ -28,12 +29,16 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
       eventId: randomUUID(), createdAt: new Date().toISOString(), options: { sessionId: task.sessionId } });
     return result.value;
   }
-  function match(expected, full = true) {
+  function match(expected, preparing = true) {
     if (!expected?.taskId) return null;
     const task = store.getAgentTask(expected.taskId);
     if (!task || task.sessionId !== expected.sessionId || task.agentId !== expected.agentId
       || task.status !== expected.status || task.startedAt !== expected.startedAt
-      || (full && JSON.stringify(task) !== JSON.stringify(expected))) return null;
+      || (preparing && (task.deliveryId !== expected.deliveryId || task.targetTurnId !== expected.targetTurnId
+        || task.kind !== expected.kind || task.text !== expected.text
+        || !isDeepStrictEqual(task.source?.messageContent, expected.source?.messageContent)
+        || task.source?.recipientSessionId !== expected.source?.recipientSessionId
+        || attempted(task) !== attempted(expected) || uncertain(task) !== uncertain(expected)))) return null;
     return task;
   }
   function notify(task) {
@@ -169,8 +174,8 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
         return { prepared: false, task: block(task, hostDecision?.allowed === false ? hostDecision
           : decision.allowed ? dispatchBlocked('SESSION_STATE_CHANGED') : decision) };
       }
-      if (!match(expected)) return null;
-      return { prepared: true, task: markDispatchIntent(task) };
+      task = match(expected);
+      return task ? { prepared: true, task: markDispatchIntent(task) } : null;
     },
     settleRuntimeQueueDispatch(expected, outcome) {
       let task = match(expected, false);
