@@ -6,7 +6,6 @@ import AppKit
 import SwiftUI
 
 struct SessionDetailPanel: View {
-    private let modelCatalog = BackendClient.shared.modelCatalog
     private let entityClient = EntityAPIClient.shared
     private let backendClient = BackendClient.shared
     let session: TaskSession
@@ -25,20 +24,14 @@ struct SessionDetailPanel: View {
     @State private var focusTaskSource: [CorptieTask] = []
     @State private var focusWorkID: String?
     @State private var focusTasks: [ConversationFocusTask] = []
-    @State private var pendingProviderId: String?
-    @State private var showProviderSwitchConfirmation = false
-    @State private var isSwitchingProvider = false
-    @State private var providerSwitchError: String?
-    @State private var isLoadingProviderCatalog = false
-    @State private var providerCatalogLoadFailed = false
+    @State private var navigationError: String?
     @State private var showsAllContextReferences = false
     private enum DetailNativeSheet: Identifiable {
-        case artifact(WorkArtifact), task(CorptieTask), provider(String), worktree(String), work(Work), agent(Role)
+        case artifact(WorkArtifact), task(CorptieTask), worktree(String), work(Work), agent(Role)
         var id: String {
             switch self {
             case .artifact(let value): "artifact:\(value.artifactId)"
             case .task(let value): "task:\(value.id)"
-            case .provider(let id): "provider:\(id)"
             case .worktree(let id): "worktree:\(id)"
             case .work(let value): "work:\(value.id)"
             case .agent(let value): "agent:\(value.roleId)"
@@ -53,8 +46,6 @@ struct SessionDetailPanel: View {
 
     private func updateDisplayValues() {
         updateEntityDisplayValues()
-        updateModelDisplayValues()
-        updateCommandDisplayValues()
     }
     private func updateEntityDisplayValues() {
         var value = displayValues
@@ -75,22 +66,6 @@ struct SessionDetailPanel: View {
                 ConversationFocusTask(id: $0.id, title: $0.title, sessionID: $0.currentSessionId, summary: $0.conversationDetailSummary)
             }
         }
-    }
-    private func updateModelDisplayValues() {
-        let provider = session.external?.provider
-        let providers = modelCatalog.agentProviders
-        let models = modelCatalog.models(for: provider)
-        let reasoning = modelCatalog.defaultReasoning(for: provider)
-        if displayValues.providers != providers { displayValues.providers = providers }
-        if displayValues.models != models { displayValues.models = models }
-        if displayValues.defaultReasoning != reasoning { displayValues.defaultReasoning = reasoning }
-    }
-    private func updateCommandDisplayValues() {
-        // Sending/command notifications must never read or filter entity arrays.
-        let model = backendClient.isSwitchingModel
-        let reasoning = backendClient.isSwitchingReasoning
-        if displayValues.isSwitchingModel != model { displayValues.isSwitchingModel = model }
-        if displayValues.isSwitchingReasoning != reasoning { displayValues.isSwitchingReasoning = reasoning }
     }
     private func restoreOwnedReferences() {
         let source = backendClient.supplementaryDataController
@@ -150,11 +125,8 @@ struct SessionDetailPanel: View {
         .frame(width: railWidth)
         .task(id: isPresentationActive ? session.id : nil) {
             guard isPresentationActive else { return }
-            let generation = activity?.generation ?? 0
             updateDisplayValues()
             restoreOwnedReferences()
-            guard !Task.isCancelled, allows(generation) else { return }
-            await loadProviderCatalogIfNeeded()
         }
         .onReceive(backendClient.supplementaryDataController.$selectedContextReferences.whilePresented(isPresentationActive)) { references in
             guard isPresentationActive, backendClient.supplementaryDataController.contextReferencesSessionID == session.id else { return }
@@ -164,17 +136,9 @@ struct SessionDetailPanel: View {
         .onReceive(backendClient.supplementaryDataController.$isLoadingContextReferences.whilePresented(isPresentationActive)) { isLoading in
             if isPresentationActive && backendClient.selectedSession?.id == session.id { isLoadingContextReferences = isLoading }
         }
-        .onReceive(modelCatalog.objectWillChange.receive(on: DispatchQueue.main).whilePresented(isPresentationActive)) { _ in
-            guard isPresentationActive else { return }
-            updateModelDisplayValues()
-        }
         .onReceive(entityClient.sessionGroupingDidChange.whilePresented(isPresentationActive)) { _ in
             guard isPresentationActive else { return }
             updateEntityDisplayValues()
-        }
-        .onReceive(backendClient.sessionCommandController.objectWillChange.receive(on: DispatchQueue.main).whilePresented(isPresentationActive)) { _ in
-            guard isPresentationActive else { return }
-            updateCommandDisplayValues()
         }
         .sheet(item: $contextReferenceAddMode) { mode in
             let generation = detailOpeningGeneration
@@ -190,19 +154,6 @@ struct SessionDetailPanel: View {
                 CorptieTaskEditView(task: task) { }
             case .work(let work): WorkDetailView(work: work)
             case .agent(let agent): RoleDetailView(agent: agent).environmentObject(AppTabRouter.shared)
-            case .provider:
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(L10n("Provider 管理")).font(.headline)
-                    providerPicker
-                    providerSwitchStatus
-                    Button(L10n("重新加载")) { Task { await reloadProviderCatalog() } }
-                    Button(L10n("关闭")) { detailNativeSheet = nil }
-                }.padding(20).frame(minWidth: 320)
-                    .interactiveDismissDisabled(isSwitchingProvider)
-                    .alert(L10n("切换 Provider？"), isPresented: $showProviderSwitchConfirmation) {
-                        Button(L10n("切换")) { performProviderSwitch() }
-                        Button(L10n("取消"), role: .cancel) { pendingProviderId = nil }
-                    } message: { Text(providerSwitchConfirmationMessage) }
             case .worktree(let id):
                 VStack(alignment: .leading, spacing: 12) {
                     ConversationWorktreeCard(sessionID: session.id, refreshID: session.updatedAt,
@@ -223,17 +174,12 @@ struct SessionDetailPanel: View {
         .onChange(of: session.id) { _, _ in richDetailReady = nil; nativeManagementExpanded = false; retireDetailDestination() }
         .onChange(of: session.taskId) { _, _ in retireDetailDestination() }
         .onChange(of: session.workId) { _, _ in updateDisplayValues(); retireDetailDestination() }
-        .onChange(of: session.external?.provider) { _, _ in updateModelDisplayValues(); retireDetailDestination() }
+        .onChange(of: session.external?.provider) { _, _ in retireDetailDestination() }
         .onChange(of: isPresentationActive) { _, active in if !active { retireDetailDestination() } }
         .onDisappear { retireDetailDestination() }
-        .alert(L10n("切换 Provider？"), isPresented: Binding(
-            get: { showProviderSwitchConfirmation && detailNativeSheet == nil },
-            set: { showProviderSwitchConfirmation = $0 })) {
-            Button(L10n("切换")) { performProviderSwitch() }
-            Button(L10n("取消"), role: .cancel) { pendingProviderId = nil }
-        } message: {
-            Text(providerSwitchConfirmationMessage)
-        }
+        .alert(L10n("Worktree"), isPresented: Binding(get: { navigationError != nil }, set: { if !$0 { navigationError = nil } })) {
+            Button(L10n("OK")) { navigationError = nil }
+        } message: { Text(navigationError ?? "") }
     }
 
     private var sessionCard: some View {
@@ -274,12 +220,7 @@ struct SessionDetailPanel: View {
     private var detailAdapters: ConversationDetailAdapters {
         let task = displayValues.tasks.first { $0.id == session.taskId }
         let work = displayValues.works.first { $0.id == session.workId }
-        return ConversationDetailAdapters(configuration: detailConfiguration, providerIcon: detailProviderIcon, selectConfiguration: selectDetailConfiguration,
-            reloadConfiguration: {
-                guard isPresentationActive else { return }
-                await reloadProviderCatalog()
-                if backendClient.selectedSession?.id == session.id { await backendClient.loadModelsForSelectedSession(forceRefresh: true) }
-            }, readTurnSummary: { execution in
+        return ConversationDetailAdapters(readTurnSummary: { execution in
                 let generation = activity?.generation ?? 0
                 guard isPresentationActive else { throw CancellationError() }
                 let value = try await TurnObservabilityClient.shared.latestSummary(sessionId: session.id)
@@ -368,56 +309,6 @@ struct SessionDetailPanel: View {
             }
         }
     }
-    // The existing brand resolver owns bundled assets and caches decoded images.
-    // Branding is presentation-only; shared configuration capabilities drive behavior.
-    private var detailProviderIcon: Image? {
-        ProviderBrandIcon.image(for: session.external?.provider, providers: displayValues.providers)
-            .map { Image(nsImage: $0) }
-    }
-    private var providerConfigurationCard: some View {
-        ConversationDetailProviderCard(configuration: detailConfiguration, scope: session.id, providerIcon: detailProviderIcon, select: selectDetailConfiguration) {
-            await reloadProviderCatalog()
-            if backendClient.selectedSession?.id == session.id { await backendClient.loadModelsForSelectedSession(forceRefresh: true) }
-        }
-    }
-    private var detailConfiguration: ClientDetailConfiguration {
-        let models = displayValues.models
-        let modelID = session.external?.currentModel ?? ""
-        let current = models.first { $0.id == modelID }
-        let levels = SessionReasoningSelection.availableLevels(modelID: modelID, models: models,
-            supportsSwitch: session.canSwitchReasoningNow)
-        let level = SessionReasoningSelection.currentLevel(sessionLevel: session.external?.currentReasoningLevel,
-            providerDefaultLevel: displayValues.defaultReasoning, model: current)
-        let selected = isPresentationActive && backendClient.sessionSelectionController.selectedSessionID == session.id
-        let providerID = displayValues.providers.canonicalProviderId(for: session.external?.provider) ?? session.external?.provider ?? ""
-        return ClientDetailConfiguration(
-            provider: .init(id: providerID, title: currentProviderDisplayName,
-                choices: creatableProviders.map { .init(id: $0.id, title: $0.displayName,
-                    available: $0.supports("session.create")) }, canSelect: selected && session.canSwitchProviderNow),
-            model: .init(id: modelID, title: current?.name ?? modelID,
-                choices: models.map { .init(id: $0.id, title: $0.name) }, canSelect: selected && session.canSwitchModelNow),
-            reasoning: .init(id: level, title: ComposerModelLabel.reasoningTitle(level),
-                choices: levels.map { .init(id: $0, title: ComposerModelLabel.reasoningTitle($0)) }, canSelect: selected && session.canSwitchReasoningNow),
-            busy: isSwitchingProvider || displayValues.isSwitchingModel || displayValues.isSwitchingReasoning || session.external?.providerSwitchInFlight == true,
-            error: providerSwitchError)
-    }
-    private func selectDetailConfiguration(_ field: ClientDetailConfiguration.Field, _ id: String) async throws {
-        let generation = activity?.generation ?? 0
-        guard isPresentationActive, canManageReferences, backendClient.selectedSession?.id == session.id,
-              backendClient.selectedSession?.external?.provider == session.external?.provider else { throw ClientDetailConfigurationFailure.unavailable }
-        switch field {
-        case .provider:
-            guard session.canSwitchProviderNow, alternativeProviders.contains(where: { $0.id == id }) else { throw ClientDetailConfigurationFailure.unavailable }
-            isSwitchingProvider = true; providerSwitchError = nil
-            defer { isSwitchingProvider = false }
-            if !(await backendClient.switchProvider(session: session, to: id)) {
-                throw ClientDetailConfigurationFailure.unconfirmed(backendClient.lastError ?? "Provider 切换未完成，请核对当前配置")
-            }
-        case .model: try await backendClient.configureDetailModel(session: session, id: id)
-        case .reasoning: try await backendClient.configureDetailReasoning(session: session, level: id)
-        }
-        guard allows(generation), canManageReferences else { throw CancellationError() }
-    }
     private var nativeDetailContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             if detailKind == .taskDetail, let taskId = session.taskId, !taskId.isEmpty {
@@ -473,7 +364,6 @@ struct SessionDetailPanel: View {
                 .modifier(ConversationDetailModuleSurface())
             SessionTurnObservabilityView(sessionId: session.id, canonicalID: session.external?.logicalSessionId)
 
-            providerConfigurationCard
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -483,7 +373,6 @@ struct SessionDetailPanel: View {
             guard isPresentationActive, canManageReferences, action.available, action.kind == "navigation",
                   let target = action.target else { return false }
             if action.operation == "editor.open" {
-                if target.resourceType == "provider" { return session.external?.provider == target.id && !isSwitchingProvider }
                 if target.resourceType == "worktree" { return !target.id.isEmpty && session.archived != true }
                 return target.resourceType == "task" && target.id == session.taskId
                     && backendClient.appState.task(target.id).map { action.expectedResourceRevision == String($0.revision) } == true
@@ -500,9 +389,7 @@ struct SessionDetailPanel: View {
             guard isPresentationActive, canManageReferences, action.available, action.kind == "navigation",
                   let target = action.target else { return }
             if action.operation == "editor.open" {
-                if target.resourceType == "provider", session.external?.provider == target.id, !isSwitchingProvider {
-                    detailNativeSheet = .provider(target.id)
-                } else if target.resourceType == "worktree" {
+                if target.resourceType == "worktree" {
                     let token = detailOpeningGeneration, sessionID = session.id, expected = target.id
                     Task {
                         do {
@@ -511,7 +398,7 @@ struct SessionDetailPanel: View {
                             guard isPresentationActive, token == detailOpeningGeneration, let current = backendClient.appState.session(sessionID),
                                   current.archived != true, current.workId == session.workId, current.taskId == session.taskId else { return }
                             detailNativeSheet = .worktree(expected)
-                        } catch { if isPresentationActive && token == detailOpeningGeneration { providerSwitchError = L10n("Worktree 绑定已变化或无权读取") } }
+                        } catch { if isPresentationActive && token == detailOpeningGeneration { navigationError = L10n("Worktree 绑定已变化或无权读取") } }
                     }
                 }
                 if target.resourceType == "task", target.id == session.taskId,
@@ -555,7 +442,7 @@ struct SessionDetailPanel: View {
     private func retireDetailDestination() {
         detailOpeningGeneration = UUID(); detailNativeSheet = nil
         contextReferenceAddMode = nil
-        pendingProviderId = nil; showProviderSwitchConfirmation = false
+        navigationError = nil
     }
     private func residentDetailSessionID(_ id: String, expectedTaskID: String? = nil) -> String? {
         guard let destination = backendClient.appState.session(id) else { return nil }
@@ -754,152 +641,6 @@ struct SessionDetailPanel: View {
         ConversationDetailModuleCard(title: title, systemImage: systemImage, content: content)
     }
 
-    @ViewBuilder private var providerSwitchStatus: some View {
-            if isSwitchingProvider || session.external?.providerSwitchInFlight == true {
-                Text(L10n("正在切换 Provider…")).font(.caption2)
-            }
-            if providerCatalogLoadFailed {
-                Text(L10n("Provider 列表加载失败，请点击菜单重试")).font(.caption2).foregroundStyle(.secondary)
-            }
-            if let providerSwitchError {
-                Text(providerSwitchError).font(.caption2).foregroundStyle(.red)
-            }
-    }
-
-    private var providerMenuItems: some View {
-        ForEach(creatableProviders) { provider in
-            Button {
-                guard !provider.matches(session.external?.provider) else { return }
-                pendingProviderId = provider.id
-                showProviderSwitchConfirmation = true
-            } label: {
-                if provider.matches(session.external?.provider) {
-                    Label(provider.displayName, systemImage: "checkmark")
-                } else {
-                    Text(provider.displayName)
-                }
-            }
-            .disabled(provider.matches(session.external?.provider) || !session.canSwitchProviderNow || isSwitchingProvider)
-        }
-    }
-
-    private var providerPicker: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if session.external?.providerSwitchInFlight == true || isSwitchingProvider {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(L10n("正在切换 Provider…"))
-                        .font(.system(size: 11, weight: .medium))
-                }
-            } else if isLoadingProviderCatalog && creatableProviders.isEmpty {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(L10n("正在加载 Provider…"))
-                        .font(.system(size: 11, weight: .medium))
-                }
-            } else if alternativeProviders.isEmpty {
-                providerValueRow
-                if providerCatalogLoadFailed {
-                    Button(L10n("重新加载 Provider")) {
-                        Task { await reloadProviderCatalog() }
-                    }
-                    .buttonStyle(.link)
-                    .font(.system(size: 10))
-                } else {
-                    Text(L10n("没有其他可用 Provider"))
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Menu {
-                    providerMenuItems
-                } label: {
-                    HStack {
-                        Text(currentProviderDisplayName)
-                            .font(.system(size: 12, weight: .medium))
-                        Spacer()
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
-                }
-                .menuStyle(.borderlessButton)
-                .disabled(isSwitchingProvider || session.external?.providerSwitchInFlight == true)
-                .accessibilityLabel(L10n("切换 Provider"))
-            }
-        }
-    }
-
-    private var creatableProviders: [AgentProviderDescriptor] {
-        return displayValues.providers.filter { $0.supports("session.create") }
-    }
-
-    private var alternativeProviders: [AgentProviderDescriptor] {
-        return displayValues.providers.sessionProviderAlternatives(to: session.external?.provider)
-    }
-
-    private var providerValueRow: some View {
-        HStack {
-            Text(currentProviderDisplayName)
-                .font(.system(size: 12, weight: .medium))
-            Spacer()
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 28)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
-    }
-
-    private var currentProviderDisplayName: String {
-        guard let provider = session.external?.provider, !provider.isEmpty else { return L10n("未知") }
-        return displayValues.providers.displayName(for: provider) ?? provider
-    }
-
-    private var pendingProviderDisplayName: String {
-        guard let pendingProviderId else { return L10n("未知") }
-        return displayValues.providers.displayName(for: pendingProviderId) ?? pendingProviderId
-    }
-
-    private var providerSwitchConfirmationMessage: String {
-        L10nFormat("系统会为当前会话创建新的 Provider 线程。现有聊天记录和工作空间会保留，后续消息将从 %@ 切换到 %@。", currentProviderDisplayName, pendingProviderDisplayName)
-    }
-
-    private func performProviderSwitch() {
-        guard isPresentationActive, canManageReferences, let target = pendingProviderId, session.canSwitchProviderNow else { return }
-        pendingProviderId = nil
-        providerSwitchError = nil
-        isSwitchingProvider = true
-        let generation = activity?.generation ?? 0
-        Task {
-            guard allows(generation), canManageReferences else { isSwitchingProvider = false; return }
-            let success = await backendClient.switchProvider(session: session, to: target)
-            guard allows(generation) else { isSwitchingProvider = false; return }
-            isSwitchingProvider = false
-            if !success {
-                providerSwitchError = backendClient.lastError ?? L10n("Provider 切换失败")
-            }
-        }
-    }
-
-    private func loadProviderCatalogIfNeeded() async {
-        guard modelCatalog.agentProviders.isEmpty else {
-            providerCatalogLoadFailed = false
-            return
-        }
-        await reloadProviderCatalog()
-    }
-
-    private func reloadProviderCatalog() async {
-        guard !isLoadingProviderCatalog else { return }
-        isLoadingProviderCatalog = true
-        providerCatalogLoadFailed = false
-        await backendClient.loadProviders()
-        isLoadingProviderCatalog = false
-        providerCatalogLoadFailed = modelCatalog.agentProviders.isEmpty
-    }
-
     private var runtimeFields: [(String, String)] {
         var fields = [("Role", agentDisplayName)]
         if let cwd = session.external?.cwd, !cwd.isEmpty {
@@ -941,9 +682,5 @@ private struct SessionDetailPanelValues: Equatable {
     var tasks: [CorptieTask] = []
     var works: [Work] = []
     var roles: [Role] = []
-    var providers: [AgentProviderDescriptor] = []
-    var models: [CodexModel] = []
-    var defaultReasoning: String?
-    var isSwitchingModel = false
-    var isSwitchingReasoning = false
+
 }

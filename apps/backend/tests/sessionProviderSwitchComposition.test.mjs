@@ -94,3 +94,21 @@ test("committed switch finalization passes exact binding and routing guards", as
     expectedProviderSessionId: "native:new", expectedRoutingVersion: 5, activeTurn: false
   }]);
 });
+
+test("returning to Codex uses cached native resume and the previous thread's Tool receipt", async () => {
+  const resumed = [];
+  const f = fixture({ codexRuntime: { ensureThreadResumed: (...args) => resumed.push(args) } });
+  f.options.store.getSessionToolCatalogMaterialization = (_logicalId, bindingId) => {
+    assert.equal(bindingId, "old-binding");
+    return { providerReceipt: { providerRevision: "thread-start:native:1" } };
+  };
+  const result = await f.coordinator.resumeTargetSession({
+    providerId: "codex-app-server", providerSessionId: "native", providerThreadId: "native",
+    logicalSessionId: "logical", reusedBinding: { bindingId: "old-binding", boundCwd: "/workspace",
+      providerMetadata: { nativeSettings: { currentModel: "codex-model" } } }
+  });
+  assert.equal(resumed.length, 1);
+  assert.equal(resumed[0][0], "native");
+  assert.equal(resumed[0][1].dynamicToolConfirmation.providerRevision, "thread-start:native:1");
+  assert.equal(result.sessionProjection.external.currentModel, "codex-model");
+});

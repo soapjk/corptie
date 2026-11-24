@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { renderProviderSwitchHistory } from "../src/application/sessionRecovery.mjs";
 import { ProviderEventProjector } from "../src/application/providerEventProjector.mjs";
 import { CodexAppServerClient } from "../src/adapters/codexAppServer.mjs";
 import { SessionProviderSwitchCoordinator } from "../src/application/sessionProviderSwitchCoordinator.mjs";
@@ -1589,4 +1590,92 @@ test("switchProvider action is unavailable while a provider switch is in flight"
     { id: "codex-app-server" }
   ).actions;
   assert.equal(idle.switchProvider.available, true);
+});
+
+test("round trips preserve native identity, deliver only missing history, and skip empty handoffs", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "provider-roundtrip-"));
+  const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
+  try {
+    await store.initialize();
+    const logical = providerSession(store, { providerId: "alpha", providerThreadId: "native-a" });
+    const sessionId = logical.legacySessionId;
+    const bindings = new SessionBindingRepository({ store });
+    const contexts = [];
+    let dispatchError;
+    const registry = {
+      resolveId: id => id,
+      invoke: async (_provider, _capability, _reference, message, context) => {
+        if (dispatchError) throw dispatchError;
+        contexts.push(context.sessionContext?.prompt ?? "");
+        assert.equal(message, "continue");
+        return { turnId: "turn-" + contexts.length, delivery: "accepted" };
+      }
+    };
+    let creates = 0;
+    let resumeError;
+    const coordinator = new SessionProviderSwitchCoordinator({
+      store, registry, resolveSessionReference: id => bindings.resolve(id),
+      createTargetSession: async () => ({ providerThreadId: "new-" + ++creates }),
+      resumeTargetSession: async input => {
+        if (resumeError) throw resumeError;
+        return { providerThreadId: input.providerThreadId, providerSessionId: input.providerSessionId };
+      }
+    });
+    let historyReads = 0;
+    const service = new SessionApplicationService({
+      registry, resolveSessionReference: id => bindings.resolve(id),
+      prepareProviderHistory: (reference, range) => {
+        historyReads++;
+        return renderProviderSwitchHistory(store.listSessionRecoveryEventSample(reference.sessionId, range.through,
+          { afterSequence: range.after, conversationOnly: true }), range);
+      },
+      updateHistoryDelivery: (...args) => store.updateProviderHistoryDelivery(...args)
+    });
+    const append = text => store.appendSessionEvent({
+      eventId: "event:" + text, sessionId, type: "assistant/message", surface: true, payload: { text }
+    });
+    const send = () => service.sendMessage(sessionId, "continue");
+    const switchTo = providerId => coordinator.switchProvider(sessionId, { providerId });
+    append("message-on-A");
+    await send();
+    assert.equal(historyReads, 0);
+
+    await switchTo("beta");
+    dispatchError = Object.assign(new Error("not submitted"), { dispatchState: "not_sent" });
+    await assert.rejects(send, /not submitted/);
+    dispatchError = null;
+    await send();
+    assert.match(contexts.at(-1), /message-on-A/);
+    append("message-on-B");
+    store.appendSessionEvent({ sessionId, eventId: "provider-user:legacy", type: "user.message.accepted",
+      payload: { itemReference: { summary: "provider-only-user-on-B" } }, surface: true });
+    resumeError = Object.assign(new Error("native thread occupied"), { code: "THREAD_IN_USE" });
+    await assert.rejects(() => switchTo("alpha"), /native thread occupied/);
+    assert.equal(bindings.resolve(sessionId).providerId, "beta");
+    resumeError = null;
+    await switchTo("alpha");
+    assert.equal(creates, 1);
+    assert.equal(bindings.resolve(sessionId).providerSessionId, "native-a");
+    assert.equal(bindings.resolveBinding(sessionId, logical.activeBinding.bindingId).metadata.historical, true);
+    await send();
+    assert.match(contexts.at(-1), /message-on-B/);
+    assert.match(contexts.at(-1), /provider-only-user-on-B/);
+    assert.doesNotMatch(contexts.at(-1), /message-on-A/);
+    const reads = historyReads;
+    await send();
+    await switchTo("beta");
+    await send();
+    assert.equal(contexts.at(-1), "");
+    assert.equal(historyReads, reads);
+
+    resumeError = Object.assign(new Error("gone"), { code: "PROVIDER_SESSION_UNAVAILABLE", safeToRetry: true });
+    await switchTo("alpha");
+    assert.equal(creates, 2);
+    await send();
+    assert.match(contexts.at(-1), /message-on-A/);
+    assert.match(contexts.at(-1), /message-on-B/);
+  } finally {
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });

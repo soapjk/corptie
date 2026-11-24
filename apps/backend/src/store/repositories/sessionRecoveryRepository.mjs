@@ -319,19 +319,35 @@ export class SessionRecoveryRepository {
     const headLimit = Math.max(1, Math.min(32, Number(options.headLimit) || 12));
     const tailLimit = Math.max(32, Math.min(400, Number(options.tailLimit) || 240));
     const columns = recoveryEventProjectionSQL("events");
-    const predicate = recoveryRelevantEventSQL("events");
+    const after = options.afterSequence ?? 0;
+    const predicate = options.conversationOnly
+      ? `events.type IN ('user/message','user.message.accepted','SessionUserMessageCreated','assistant/message','assistant.message.completed',
+                        'AgentTurnCompleted','CodexThreadCompleted','turn.completed')
+         AND NOT EXISTS (
+           SELECT 1 FROM message_deliveries d WHERE d.session_id=events.session_id
+           AND d.delivery_id=COALESCE(json_extract(events.source_json,'$.deliveryId'),json_extract(events.payload_json,'$.deliveryId'))
+           AND d.provider_acknowledged_at IS NULL AND d.provider_turn_id IS NULL
+         )
+         AND (events.type!='user.message.accepted' OR NOT EXISTS (
+           SELECT 1 FROM message_deliveries d JOIN session_events original
+             ON original.event_id='user-message:' || d.message_id
+           WHERE d.session_id=events.session_id AND d.binding_id=json_extract(events.source_json,'$.bindingId')
+             AND d.provider_turn_id=json_extract(events.payload_json,'$.turnId')
+             AND original.sequence > ?
+         ))`
+      : recoveryRelevantEventSQL("events");
     const read = (order, limit) => this.selectAll(
       `SELECT ${columns}
        FROM session_events events
-       WHERE events.session_id = ? AND events.sequence <= ?
+       WHERE events.session_id = ? AND events.sequence > ? AND events.sequence <= ?
          AND (${predicate})
        ORDER BY events.sequence ${order}
        LIMIT ?`,
-      [sessionId, boundary, limit]
+      [sessionId, after, boundary, ...(options.conversationOnly ? [after] : []), limit]
     );
     const head = read("ASC", headLimit);
     const tail = read("DESC", tailLimit).reverse();
-    const latestCheckpoint = this.selectOne(
+    const latestCheckpoint = options.conversationOnly ? null : this.selectOne(
       `SELECT ${columns}
        FROM session_events events
        WHERE events.session_id = ? AND events.sequence <= ?
@@ -351,7 +367,7 @@ export class SessionRecoveryRepository {
          AND events.sequence > ? AND events.sequence < ?
          AND (${predicate})
        LIMIT 1`,
-      [sessionId, lastHeadSequence, firstTailSequence]
+      [sessionId, lastHeadSequence, firstTailSequence, ...(options.conversationOnly ? [after] : [])]
     ));
     return Object.freeze({
       events: [...rowsBySequence.values()]

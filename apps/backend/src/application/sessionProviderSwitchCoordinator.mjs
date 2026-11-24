@@ -1,19 +1,11 @@
 import { logError } from "../utils/errorDiagnostics.mjs";
+import { isMissingProviderSession } from "./automaticSessionRecovery.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { SessionNotFoundError } from "../agent-provider/sessionApplicationService.mjs";
 import { toolDefinitionsContractHash } from "./hostToolCatalog.mjs";
 
-// Provider-neutral coordinator for switching a logical Session from its current
-// Session Provider to another one. It reuses the workspace_transitions state
-// machine with transition_kind='provider' (fork strategy) so the existing
-// routing_version optimistic-concurrency and in-flight-transition mutual
-// exclusion apply unchanged. It is deliberately independent of any concrete
-// Provider: the target session is created through the shared SESSION_CREATE
-// capability, and the "title + instruction summary" context migration is the
-// only user-content carried into the new thread (history is never deleted or
-// replayed). Provider bindings that advertise binding-replacement Tool
-// materialization additionally require an exact target-thread schema proof and
-// commit their prospective applied materialization in the route transaction.
+// Native thread selection precedes route publication. The next conversation
+// send delivers the frozen history range recorded with the replacement binding.
 export class SessionProviderSwitchCoordinator {
   constructor(options = {}) {
     this.store = options.store;
@@ -40,7 +32,10 @@ export class SessionProviderSwitchCoordinator {
   }
 
   async switchProvider(sessionId, input = {}) {
-    const reference = await this.resolveSessionReference(sessionId);
+    return this.switchResolvedProvider(sessionId, input, await this.resolveSessionReference(sessionId));
+  }
+
+  async switchResolvedProvider(sessionId, input, reference) {
     if (!reference?.providerId || !reference?.providerSessionId) {
       throw new SessionNotFoundError(sessionId);
     }
@@ -140,22 +135,22 @@ export class SessionProviderSwitchCoordinator {
       };
     }
 
-    return this.completeProviderSwitch(transitionId, targetProviderId, reference, logical);
+    return this.completeProviderSwitch(transitionId, targetProviderId, reference, logical, transition);
   }
 
   async recoverFailedProviderSession(sessionId, input = {}) {
     const reference = await this.resolveSessionReference(sessionId);
     if (!reference?.providerId) throw new SessionNotFoundError(sessionId);
-    return this.switchProvider(sessionId, {
+    return this.switchResolvedProvider(sessionId, {
       ...input,
       providerId: reference.providerId,
       expectedRoutingVersion: input.expectedRoutingVersion ?? reference.routingVersion,
       replaceFailedBinding: true
-    });
+    }, reference);
   }
 
-  async completeProviderSwitch(transitionId, targetProviderId, reference, logical) {
-    const transition = await this.store.getWorkspaceTransition(transitionId);
+  async completeProviderSwitch(transitionId, targetProviderId, reference, logical, startedTransition = null) {
+    const transition = startedTransition ?? await this.store.getWorkspaceTransition(transitionId);
     if (!transition) throw new Error(`Provider transition ${transitionId} was not found.`);
     const resolvedTargetProviderId = targetProviderId
       ?? transition.targetProviderId
@@ -192,26 +187,39 @@ export class SessionProviderSwitchCoordinator {
       targetProviderId: resolvedTargetProviderId
     })
       ?? {};
+    let reusable = resolvedTargetProviderId !== sourceLogical.activeBinding.providerId
+      ? await this.store.getReusableProviderBinding?.(transition.logicalSessionId, resolvedTargetProviderId,
+          sourceLogical.activeBinding.boundCwd, sourceLogical.activeBinding.worktreeId ?? null)
+      : null;
+    if (transition.newThreadId && transition.newThreadId !== reusable?.providerThreadId) reusable = null;
     let created = null;
     let committedTransition = null;
     let committedLogical = null;
     try {
       const recoveringTarget = Boolean(transition.newThreadId);
-      if (recoveringTarget) {
-        created = await this.resumeProviderSwitchTarget({
-          providerId: resolvedTargetProviderId,
-          providerThreadId: transition.newThreadId,
-          providerSessionId: transition.newThreadId,
-          logicalSessionId: transition.logicalSessionId,
-          transition,
-          sourceLogical,
-          context,
-          dynamicTools: context.dynamicTools,
-          dynamicToolConfirmation: transition.toolConfirmation ?? null,
-          dynamicToolAgentId: context.dynamicToolAgentId,
-          dynamicToolMetadata: context.dynamicToolMetadata
-        });
-      } else {
+      if (recoveringTarget || reusable) {
+        const nativeId = transition.newThreadId ?? reusable.providerThreadId;
+        try {
+          created = await this.resumeProviderSwitchTarget({
+            providerId: resolvedTargetProviderId,
+            providerThreadId: nativeId,
+            providerSessionId: reusable?.providerSessionId ?? nativeId,
+            reusedBinding: reusable,
+            logicalSessionId: transition.logicalSessionId,
+            transition,
+            sourceLogical,
+            context,
+            dynamicTools: context.dynamicTools,
+            dynamicToolConfirmation: transition.toolConfirmation ?? null,
+            dynamicToolAgentId: context.dynamicToolAgentId,
+            dynamicToolMetadata: context.dynamicToolMetadata
+          });
+        } catch (error) {
+          if (!reusable || recoveringTarget || !(isMissingProviderSession(error) || error.code === "PROVIDER_TOOL_APPLICATION_UNCONFIRMED")) throw error;
+          reusable = null;
+        }
+      }
+      if (!created) {
         await this.store.updateWorkspaceTransition(transitionId, { phase: "forking" });
         created = await this.createTargetSession({
           providerId: resolvedTargetProviderId,
@@ -330,6 +338,7 @@ export class SessionProviderSwitchCoordinator {
         forkedAtTurnId: transition.lastCompletedTurnId,
         instructionSources: this.buildInstructionSources(sourceLogical, context),
         permissionSnapshot: providerPermissionSnapshot(sessionProjection),
+        reusedBindingId: reusable?.bindingId ?? null,
         providerMetadata: {
           switchedFromProviderId: sourceLogical.activeBinding.providerId
         },
@@ -353,7 +362,7 @@ export class SessionProviderSwitchCoordinator {
         ?? created?.external?.threadId
         ?? created?.external?.sessionId
         ?? transition.newThreadId;
-      if (newThreadId) {
+      if (newThreadId && !reusable) {
         await this.store.recordProviderThreadBinding({
           providerThreadId: newThreadId,
           logicalSessionId: transition.logicalSessionId,

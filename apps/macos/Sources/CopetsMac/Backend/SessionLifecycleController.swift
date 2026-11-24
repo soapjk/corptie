@@ -8,6 +8,8 @@ private struct ProviderSwitchErrorEnvelope: Decodable {
     let session: TaskSession?
 }
 
+enum ComposerProviderSwitchResult { case committed, queued, failed }
+
 struct SessionRestartActivity: Equatable {
     let text: String
     let isActive: Bool
@@ -187,16 +189,16 @@ final class SessionLifecycleController {
 
     @discardableResult
     func switchProvider(session: TaskSession, to providerId: String) async -> Bool {
-        await switchProvider(session: session, to: providerId, retryOnStaleRoute: true)
+        await switchComposerProvider(session: session, to: providerId) != .failed
     }
 
-    private func switchProvider(
+    func switchComposerProvider(
         session: TaskSession,
         to providerId: String,
-        retryOnStaleRoute: Bool
-    ) async -> Bool {
+        retryOnStaleRoute: Bool = true
+    ) async -> ComposerProviderSwitchResult {
         let target = providerId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty, target != session.external?.provider else { return false }
+        guard !target.isEmpty, target != session.external?.provider else { return .failed }
         do {
             var request = URLRequest(url: baseURL.appending(path: "sessions/\(session.id)/actions/switch-provider"))
             request.httpMethod = "POST"
@@ -216,7 +218,7 @@ final class SessionLifecycleController {
                 if failure?.code == "STALE_SESSION_ROUTE", let current = failure?.session {
                     acceptRoute(current)
                     if retryOnStaleRoute {
-                        return await switchProvider(
+                        return await switchComposerProvider(
                             session: current,
                             to: target,
                             retryOnStaleRoute: false
@@ -228,10 +230,10 @@ final class SessionLifecycleController {
             sendStatusMessage = http.statusCode == 202
                 ? L10n("当前回复完成后切换 Provider")
                 : L10n("Provider 已切换")
-            return true
+            return http.statusCode == 202 ? .queued : .committed
         } catch {
             lastError = error.localizedDescription
-            return false
+            return .failed
         }
     }
 
