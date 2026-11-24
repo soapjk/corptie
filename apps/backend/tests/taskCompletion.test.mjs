@@ -107,9 +107,11 @@ test("stale UI snapshots, cross-target receipts, expiration, and nonce replay fa
       id: "task:other", workId: f.work.id, title: "Other_target", lifecycleState: "in_progress"
     }));
     const service = new TaskCompletionService({ store: workWorkspaceTestStore(f.store) });
+    await service.issueMacOSIntent(f.task.id, { ...uiIntentInput(f.task, "renamed"), displayedTaskTitle: "Old title" },
+      { type: "user", id: "user:local-macos" });
     await assert.rejects(
       () => service.issueMacOSIntent(f.task.id, {
-        ...uiIntentInput(f.task, "stale"), displayedTaskTitle: "Stale title"
+        ...uiIntentInput(f.task, "stale"), displayedTaskId: other.id
       }, { type: "user", id: "user:local-macos" }),
       (error) => error.code === "UI_TARGET_SNAPSHOT_MISMATCH"
     );
@@ -182,7 +184,8 @@ test("completion transaction rolls back receipt consumption and status when audi
     const receipt = await service.issueMacOSIntent(
       f.task.id, uiIntentInput(f.task, "rollback"), { type: "user", id: "user:local-macos" }
     );
-    f.store.db.run(`CREATE TEMP TRIGGER reject_completion_audit
+    // The worker writes through a separate connection to this fixture database.
+    f.store.db.run(`CREATE TRIGGER reject_completion_audit
       BEFORE INSERT ON task_completion_operations
       BEGIN SELECT RAISE(ABORT, 'simulated audit persistence failure'); END`);
     await assert.rejects(() => service.completeFromMacOS(f.task.id, {

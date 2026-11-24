@@ -54,6 +54,7 @@ final class PadWorktreeStore {
     var detail: ClientManagedRepositoryDetail?
     var service: ClientDevelopmentServiceStatus?
     var job: ClientWorktreeJob?
+    var visibleJob: ClientWorktreeJob? { job?.status == "canceled" ? nil : job }
     var pushStatuses: [String: ClientGitHubPushStatus] = [:]
     var pendingNotificationJobID: String?
     var pendingNotificationWorktreeID: String?
@@ -88,7 +89,6 @@ final class PadWorktreeStore {
     }
 
     func load(_ repositoryID: String, connection: PadConnection, force: Bool = false, afterOperation: String? = nil) async {
-        rollbackReview = nil
         PadOperationNotifications.shared.setScope("\(connection.serverID)|\(connection.address)")
         let nextKey = "corptie.worktree.job:\(connection.serverID):\(connection.address):\(repositoryID)"
         if jobRecoveryKey != nextKey {
@@ -406,7 +406,7 @@ final class PadWorktreeStore {
             }
         }
         if action == "cancel", let reviewedJob,
-           (reviewedJob.id != job.id || reviewedJob.planFingerprint != job.planFingerprint
+           (reviewedJob.id != job.id || reviewedJob.repositoryId != job.repositoryId
             || job.status != "awaiting_confirmation") {
             errorMessage = "集成计划或状态已变化，请重新查看任务。"
             return false
@@ -416,7 +416,10 @@ final class PadWorktreeStore {
         defer { if token == operationScope { jobBusy = false } }
         do {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
-            guard token == operationScope, self.job == job else { return false }
+            guard token == operationScope, let live = self.job, live.id == job.id,
+                  live.repositoryId == job.repositoryId, live.supports(capability),
+                  action != "confirm" || live.planFingerprint == job.planFingerprint,
+                  reviewedJob == nil || action != "cancel" || live.status == "awaiting_confirmation" else { return false }
             let updated: ClientWorktreeJob
             if ["confirm", "retry", "resolve-conflict"].contains(action) { PadOperationNotifications.shared.track(job.id, resourceName: detail?.repository.name) }
             switch action {
@@ -430,7 +433,7 @@ final class PadWorktreeStore {
                 errorMessage = "不支持的集成操作：\(action)"
                 return false
             }
-            guard token == operationScope else { return false }
+            guard token == operationScope, self.job?.id == job.id, updated.id == job.id || action == "repreflight" else { return false }
             if ["confirm", "retry", "resolve-conflict"].contains(action) {
                 PadOperationNotifications.shared.track(updated.id, resourceName: detail?.repository.name)
             }
@@ -491,7 +494,7 @@ final class PadWorktreeStore {
         do {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
             let updated: ClientWorktreeJob
-            guard token == operationScope, self.job == current else {
+            guard token == operationScope, Self.markdownReviewMatches(current, current: self.job) else {
                 if token == operationScope { errorMessage = "文件处理要求已变化，请重新读取任务。" }
                 return false
             }
@@ -526,7 +529,7 @@ final class PadWorktreeStore {
         defer { if token == operationScope { jobBusy = false } }
         do {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
-            guard token == operationScope, job == current else { throw rollbackFailure("任务已变化，请返回当前任务。") }
+            guard token == operationScope, job?.id == current.id else { throw rollbackFailure("任务已变化，请返回当前任务。") }
             let result = try await api.prepareRollback(jobId: jobID)
             guard token == operationScope, job?.id == jobID else { throw rollbackFailure("任务已变化，请返回当前任务。") }
             guard result.job.id == jobID, result.job.repositoryId == current.repositoryId,
@@ -556,7 +559,7 @@ final class PadWorktreeStore {
         defer { if token == operationScope { jobBusy = false } }
         do {
             let api = ClientWorktreeAPI(transport: try await connection.transport())
-            guard token == operationScope, job == current, rollbackReview?.id == reviewID else {
+            guard token == operationScope, job?.id == current.id, job?.phase == "rollback_review", rollbackReview?.id == reviewID else {
                 throw rollbackFailure("任务已变化，请刷新回滚范围。")
             }
             let result = try await api.rollback(jobId: jobID, reviewId: reviewID,
@@ -565,7 +568,7 @@ final class PadWorktreeStore {
             replaceJob(result)
             if let snapshot = result.notification { PadOperationNotifications.shared.observe(snapshot) }
             if result.status != "canceled" { throw rollbackFailure(result.diagnosticText ?? result.error ?? "回滚未完成，请刷新范围后继续。") }
-            notice = "本次合并已取消并回滚，来源 Worktree 的提交已保留。"
+            notice = nil
             await load(result.repositoryId, connection: connection, force: true, afterOperation: notice)
         } catch {
             ClientFailureDiagnostics.log(error, operation: "PadWorktreeStore.confirmRollback")
@@ -621,7 +624,7 @@ final class PadWorktreeStore {
     }
 
     private func replaceJob(_ job: ClientWorktreeJob) {
-        if self.job != job { rollbackReview = nil }
+        if self.job?.id != job.id || job.phase != "rollback_review" { rollbackReview = nil }
         if let snapshot = job.notification { PadOperationNotifications.shared.observe(snapshot) }
         // A command response supersedes any inventory read started before it.
         generation += 1

@@ -10,6 +10,7 @@ final class WorktreeManagementClient: ObservableObject {
     @Published private(set) var detail: ManagedRepositoryDetail?
     @Published private(set) var projectStatus: ProjectDevelopmentServiceStatus?
     @Published private(set) var job: WorktreeIntegrationJob?
+    var visibleJob: WorktreeIntegrationJob? { job?.status == "canceled" ? nil : job }
     @Published private(set) var jobPollingGeneration: UInt = 0
     // Candidate review changes only at direct prepare/confirm boundaries; it is never polled.
     @Published private(set) var candidateReview = WorktreeIntegrationCandidateReviewState.empty
@@ -847,7 +848,7 @@ final class WorktreeManagementClient: ObservableObject {
         if result.job.status != "canceled" {
             throw WorktreeManagementClientError(message: result.job.diagnosticText ?? result.job.error ?? "回滚未完成，请重新核对范围。", code: nil)
         }
-        operationNotice = "本次合并已取消并回滚，来源 Worktree 的提交已保留。"
+        operationNotice = nil
         await refreshSelected()
     }
 
@@ -864,7 +865,7 @@ final class WorktreeManagementClient: ObservableObject {
             detailCache.removeValue(forKey: current.repositoryId)
             errorMessage = nil
             operationNoticeTitle = "Worktree operation completed"
-            operationNotice = L10n(current.status == "completed" ? "合并已完成，无需取消。" : "合并已取消。")
+            operationNotice = current.status == "completed" ? L10n("合并已完成，无需取消。") : nil
             return
         }
         guard current.canCancel else {
@@ -897,7 +898,7 @@ final class WorktreeManagementClient: ObservableObject {
             if let rejection { throw rejection }
             if ["completed", "canceled"].contains(envelope.job.status) {
                 operationNoticeTitle = "Worktree operation completed"
-                operationNotice = L10n(envelope.job.status == "completed" ? "合并已完成，无需取消。" : "合并已取消。")
+                operationNotice = envelope.job.status == "completed" ? L10n("合并已完成，无需取消。") : nil
             }
         } catch {
             ClientFailureDiagnostics.log(error, operation: "WorktreeManagementClient.cancelIntegration")

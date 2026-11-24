@@ -110,7 +110,7 @@ struct PadWorktreeManagementView: View {
             PadNotificationManager.shared.visibleOperationRepositoryID = id
             #endif
         }
-        .onChange(of: manager.job?.id, initial: true) { _, id in
+        .onChange(of: manager.visibleJob?.id, initial: true) { _, id in
             #if canImport(UIKit)
             PadNotificationManager.shared.visibleOperationJobID = id
             #endif
@@ -135,7 +135,7 @@ struct PadWorktreeManagementView: View {
                 try await manager.confirmRollback(jobID: selected.id, reviewID: reviewID,
                     discardChanges: discardChanges, includeAdditionalCommits: includeAdditional, connection: connection)
             }, resume: {
-                guard manager.job?.id == selected.id,
+                guard manager.visibleJob?.id == selected.id,
                       await manager.jobAction("resume", connection: connection) else {
                     throw NSError(domain: "CorptieWorktree", code: 1,
                         userInfo: [NSLocalizedDescriptionKey: manager.errorMessage ?? "任务已变化，请返回当前任务。"])
@@ -166,10 +166,10 @@ struct PadWorktreeManagementView: View {
             if let project = manager.detail?.project {
                 PadWorktreePlanSheet(project: project) { operation, sources, target in
                     Task {
-                        let previousJobID = manager.job?.id
+                        let previousJobID = manager.visibleJob?.id
                         await manager.preparePlan(operation: operation, sources: sources,
                                                   target: target, replacingDraft: true, connection: connection)
-                        if manager.job?.id != previousJobID, manager.job?.status == "awaiting_confirmation" {
+                        if manager.visibleJob?.id != previousJobID, manager.visibleJob?.status == "awaiting_confirmation" {
                             if planSheetDismissed { showingJobReview = true }
                             else { reviewAfterPlanDismissal = true }
                         }
@@ -179,7 +179,7 @@ struct PadWorktreeManagementView: View {
             }
         }
         .sheet(isPresented: $showingJobReview) {
-            if let job = manager.job {
+            if let job = manager.visibleJob {
                 PadWorktreeJobReview(job: job,
                     confirm: { decisions in await manager.jobAction("confirm", decisions: decisions, reviewedJob: job, connection: connection) },
                     cancel: { await manager.jobAction("cancel", reviewedJob: job, connection: connection) })
@@ -332,7 +332,7 @@ struct PadWorktreeManagementView: View {
                     worktreeActions(worktree)
                 }
                 if let service = manager.service { serviceCard(service) }
-                if let job = manager.job { jobCard(job) }
+                if let job = manager.visibleJob { jobCard(job) }
             }
             .padding(20)
             .frame(maxWidth: 820, alignment: .leading)
@@ -348,7 +348,7 @@ struct PadWorktreeManagementView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(project.worktrees.contains{$0.hierarchy != nil} || project.pendingWorktreeCount == 0 || manager.planning || manager.jobBusy
-                || ["queued", "running", "paused", "cancellation_requested", "replanning"].contains(manager.job?.status ?? ""))
+                || ["queued", "running", "paused", "cancellation_requested", "replanning"].contains(manager.visibleJob?.status ?? ""))
             .accessibilityIdentifier("worktree.integrate.preflight")
 
             HStack {
@@ -369,9 +369,9 @@ struct PadWorktreeManagementView: View {
 
     private func prepareAllPending() {
         Task {
-            let previousJobID = manager.job?.id
+            let previousJobID = manager.visibleJob?.id
             await manager.preparePlan(replacingDraft: true, connection: connection)
-            if manager.job?.id != previousJobID, manager.job?.status == "awaiting_confirmation" {
+            if manager.visibleJob?.id != previousJobID, manager.visibleJob?.status == "awaiting_confirmation" {
                 showingJobReview = true
             }
         }
@@ -453,7 +453,7 @@ struct PadWorktreeManagementView: View {
                     ClientTaskHierarchyAPI(transport:try await connection.transport(),surface:.pairedDevice)
                 },prepare:{action,receipt in
                     await manager.prepareHierarchy(worktree,action:action,receiptID:receipt,connection:connection)
-                    if manager.job?.status == "awaiting_confirmation" { showingJobReview=true }
+                    if manager.visibleJob?.status == "awaiting_confirmation" { showingJobReview=true }
                 },openParent:openSession)
             } else if worktree.isMain {
                 Button("提交主 Worktree 修改", systemImage: "checkmark.circle") { prepare(worktree) }
@@ -583,7 +583,7 @@ struct PadWorktreeManagementView: View {
                     Button("重新校验并生成后续计划", systemImage: "arrow.triangle.merge") {
                         Task {
                             if await manager.jobAction("repreflight", connection: connection),
-                               manager.job?.status == "awaiting_confirmation" { showingJobReview = true }
+                               manager.visibleJob?.status == "awaiting_confirmation" { showingJobReview = true }
                         }
                     }
                 } else if job.supports("resolve_commit_policy") || job.supports("resolve_commit_policy_residue") {
