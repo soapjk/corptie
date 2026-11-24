@@ -28,7 +28,7 @@ export class MemoryRecallService {
       reason: selected.length ? "relevant_startup_memory" : "no_relevant_startup_memory",
       candidates,
       selected,
-      scope, scopeProof: snapshot.scopeProof,
+      scope,
       diagnostics: { pendingReviewCount: pendingReviewCount(visible), profile: options.profile ?? null },
       touch: false
     });
@@ -72,7 +72,7 @@ export class MemoryRecallService {
         : selected.length ? trigger.reason : "triggered_but_no_relevant_memory",
       candidates,
       selected,
-      scope, scopeProof: snapshot.scopeProof,
+      scope,
       diagnostics: { ...trigger, deepRequested, degraded, pendingReviewCount: pendingReviewCount(visible),
         profile: options.profile ?? null },
       touch: false
@@ -128,7 +128,7 @@ export class MemoryRecallService {
     return this.store.hasMemoryStartupRecall(sessionId);
   }
 
-  visibleSnapshot(scope) { return { memories: this.#visible(scope), scopeProof: null }; }
+  visibleSnapshot(scope) { return { memories: this.#visible(scope) }; }
 
   #visible(scope) {
     const now = Date.parse(this.clock());

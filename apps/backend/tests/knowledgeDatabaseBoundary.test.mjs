@@ -7,6 +7,7 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
 import { AsyncSceneApplicationService } from "../src/scenes/asyncSceneApplicationService.mjs";
+import { AsyncMemoryRecallService } from "../src/application/asyncMemoryRecallService.mjs";
 import { AsyncMemoryExtractor } from "../src/application/asyncMemoryExtractor.mjs";
 import { AsyncSessionContextReferenceService } from "../src/application/asyncSessionContextReferenceService.mjs";
 import { AsyncMemoryTopicService } from "../src/application/asyncMemoryTopicService.mjs";
@@ -129,6 +130,22 @@ test("Scene preview rolls back its savepoint inside the writer transaction befor
     assert.equal(await scene.getRecord("scene:boundary", "list:boundary"), null);
     await scene.commitPreview(preview.previewToken, { idempotencyKey: "boundary-preview", sessionId: "session:chat" });
     assert.equal((await scene.getRecord("scene:boundary", "list:boundary")).data.title, "Boundary");
+  } finally { await f.close(); }
+});
+
+test("turn recall completes if task metadata changes while memories are ranked", async () => {
+  const f = await fixture();
+  try {
+    const recall = new AsyncMemoryRecallService({ store: f.store, hubService: {
+      async rankMemory() {
+        await f.replaceWorker();
+        return [];
+      }
+    } });
+    const { sessionId, workId, taskId } = f.worker;
+    const result = await recall.turn("Find relevant context", { sessionId, workId, taskId }, { explicit: true });
+    assert.deepEqual(result.memories, []);
+    assert.equal(result.phase, "turn");
   } finally { await f.close(); }
 });
 
