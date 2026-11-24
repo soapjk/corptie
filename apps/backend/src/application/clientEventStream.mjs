@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { deviceError } from "./clientDeviceAuthority.mjs";
 import { clientSafeJSONStringify } from "../utils/unicodeText.mjs";
 
@@ -161,6 +162,8 @@ export class ClientEventStream {
       backgroundQueue: [],
       backgroundTimer: null,
       writtenBytes: 0,
+      lastStateSnapshot: null,
+      stateRefreshQueued: false,
       tail: Promise.resolve(),
       close,
       authenticate,
@@ -256,7 +259,14 @@ export class ClientEventStream {
     this.statePublishTimer = setTimeout(() => {
       this.statePublishTimer = null;
       for (const client of this.clients) if (client.version === 2) {
-        this.#enqueue(client, () => this.#pushState(client, false));
+        if (client.stateRefreshQueued) continue;
+        client.stateRefreshQueued = true;
+        this.#enqueue(client, async () => {
+          // Notifications while queued are covered by this read. Once it
+          // starts, allow one follow-up behind it, including during drain.
+          client.stateRefreshQueued = false;
+          await this.#pushState(client, false);
+        });
       }
     }, 20);
     this.statePublishTimer.unref?.();
@@ -335,9 +345,11 @@ export class ClientEventStream {
     const identity = client.authenticate();
     if (!this.stateSnapshot) return null;
     const snapshot = await this.stateSnapshot(identity, forceSnapshot ? 0 : client.stateRevision);
-    if (!snapshot) return null;
+    if (!snapshot || client.closed) return null;
+    if (!forceSnapshot && isDeepStrictEqual(snapshot, client.lastStateSnapshot)) return snapshot;
     const wrote = client.write("state-snapshot", snapshot);
     await client.waitForWritable(wrote);
+    client.lastStateSnapshot = snapshot;
     client.stateRevision = Number(snapshot.revision ?? client.stateRevision);
     return snapshot;
   }

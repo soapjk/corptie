@@ -41,10 +41,15 @@ test('mailbox and verification facts are coherent and refreshed for every read t
  facts=(await f.store.readClientReadinessSnapshots([session.id],{}))[0];assert.deepEqual(facts.mailbox,{pendingCount:0,unreadCount:0});
  f.seed.db.run("INSERT INTO verification_budgets(instruction_id,task_id,session_id,limit_count,enabled,pause_reason,created_at) VALUES('instruction:paused',?,?,1,1,'budget',?)",[f.task.id,logical,now]);
  facts=(await f.store.readClientReadinessSnapshots([session.id],{}))[0];assert.equal(facts.verificationPause.instructionId,'instruction:paused');
+ const inventory = new ClientReadAPI(f.store);
+ const pause = async () => (await inventory.realtimeSnapshot()).sessions.find(row => row.id === session.id).verificationPause;
+ assert.equal((await pause()).instructionId, 'instruction:paused');
+ assert.equal((await pause()).instructionId, 'instruction:paused');
  f.seed.db.run("UPDATE verification_budgets SET pause_reason=NULL WHERE instruction_id='instruction:paused'");
  assert.equal((await f.store.readClientReadinessSnapshots([session.id],{}))[0].verificationPause,null);
 
- const dto=await new ClientReadAPI(f.store).realtimeSnapshot();assert.equal(dto.revision,f.seed.stateRevision());assert.doesNotThrow(()=>structuredClone(dto));
+ assert.equal(await pause(), null);
+ const dto=await inventory.realtimeSnapshot();assert.equal(dto.revision,f.seed.stateRevision());assert.doesNotThrow(()=>structuredClone(dto));
 });
 
 for(const provider of ['codex-app-server','claude-code','openclacky'])test(`queued user discussion stays admissible while ${provider} initialization waits`,async t=>{

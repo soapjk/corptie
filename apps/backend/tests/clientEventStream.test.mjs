@@ -527,3 +527,44 @@ test("user decisions recover as opt-in notifications and never execute an approv
     assert.equal(current.frames.filter(f => f.includes("event: user-decision-notice")).length, 2);
   } finally { hub.close(); }
 });
+
+test("inventory refresh coalesces during drain and preserves same-revision changes per subscriber", async () => {
+  let value = { revision: 1, sessions: [{ verificationPause: null }] };
+  const reads = new Map();
+  const hub = new ClientEventStream({ stateSnapshot: async ({ deviceId }) => {
+    reads.set(deviceId, (reads.get(deviceId) ?? 0) + 1);
+    return structuredClone(value);
+  } });
+  const slow = new Response(), fast = new Response();
+  const publish = async () => {
+    hub.publishState();
+    await new Promise(resolve => setTimeout(resolve, 35));
+  };
+  const states = response => response.frames.filter(f => f.includes("event: state-snapshot")).map(data);
+  try {
+    hub.attachV2(slow, () => identity, { stateRevision: 1 });
+    hub.attachV2(fast, () => ({ deviceId: "two" }));
+    await Promise.all([...hub.clients].map(c => c.tail));
+    for (let i = 0; i < 100; i++) hub.publishState();
+    await publish();
+    assert.deepEqual(states(slow), [value]);
+    slow.writable = false;
+    slow.writableNeedDrain = true;
+    value = { ...value, sessions: [{ verificationPause: "paused" }] };
+    await publish();
+    assert.deepEqual(states(slow).at(-1), value);
+    const atDrain = reads.get("one");
+    for (const revision of [2, 3, 4]) {
+      value = { ...value, revision };
+      await publish();
+    }
+    assert.equal(reads.get("one"), atDrain);
+    assert.deepEqual(states(fast).map(s => s.revision), [1, 1, 2, 3, 4]);
+    slow.writable = true;
+    slow.writableNeedDrain = false;
+    slow.emit("drain");
+    await Promise.all([...hub.clients].map(c => c.tail));
+    assert.equal(reads.get("one"), atDrain + 1);
+    assert.deepEqual(states(slow).map(s => s.revision), [1, 1, 4]);
+  } finally { hub.close(); }
+});
