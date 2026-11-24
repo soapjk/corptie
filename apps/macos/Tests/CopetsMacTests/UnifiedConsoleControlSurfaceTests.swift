@@ -802,32 +802,15 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test
-    func runtimeEnvironmentShowsOnlyProviderAgentAndWorkspace() throws {
-        let source = try source(named: "Console/SessionDetailPanel.swift")
-        let contentStart = try #require(source.range(of: "private var sessionDetailContent: some View"))
-        let contentEnd = try #require(source.range(
-            of: "private var statusCard: some View",
-            range: contentStart.upperBound..<source.endIndex
-        ))
-        let content = source[contentStart.lowerBound..<contentEnd.lowerBound]
-        let fieldsStart = try #require(source.range(of: "private var runtimeFields:"))
-        let fieldsEnd = try #require(source.range(
-            of: "private var agentDisplayName:",
-            range: fieldsStart.upperBound..<source.endIndex
-        ))
-        let fields = source[fieldsStart.lowerBound..<fieldsEnd.lowerBound]
-
-        #expect(content.contains("ConversationEnvironmentCard(provider: { providerPicker }"))
-        #expect(content.contains("actions: { EmptyView() }, statusContent: { providerSwitchStatus }"))
-        #expect(!content.contains("compactProviderMenu"))
-        #expect(content.contains("workspacePath: session.external?.cwd"))
-        #expect(fields.contains("(\"Role\", agentDisplayName)"))
-        #expect(fields.contains("(\"工作空间\", compactPath(cwd))"))
-        #expect(!fields.contains("currentModel"))
-        #expect(!fields.contains("currentReasoningLevel"))
-        #expect(!fields.contains("推理强度"))
+    func providerSwitchLivesInComposerPicker() throws {
+        let detail = try source(named: "Console/SessionDetailPanel.swift")
+        let composer = try source(named: "Conversation/Composer/ComposerMenus.swift")
+        let picker = try source(named: "Conversation/Composer/ComposerProviderModelPicker.swift")
+        #expect(!detail.contains("ConversationDetailProviderCard("))
+        #expect(!detail.contains("switchProvider(session:"))
+        #expect(composer.contains("ComposerProviderModelPicker(session:"))
+        #expect(picker.contains("backend.switchComposerProvider(session:"))
     }
-
 
     @Test
     func navigationRemovesClassicAndMigratesItsSavedPreference() throws {

@@ -1045,6 +1045,10 @@ final class BackendClient: ObservableObject {
     }
 
     @discardableResult
+    func switchComposerProvider(session: TaskSession, to providerId: String) async -> ComposerProviderSwitchResult {
+        await sessionLifecycleController.switchComposerProvider(session: session, to: providerId)
+    }
+
     func switchProvider(session: TaskSession, to providerId: String) async -> Bool {
         await sessionLifecycleController.switchProvider(session: session, to: providerId)
     }

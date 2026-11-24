@@ -16,7 +16,7 @@ test("Claude persists native identity at init and resumes exact identity after m
       status: "cancelled", external: { provider: "claude-sdk", sessionId: "one", cwd: dir } });
     const first = new ClaudeAgentManager({ store });
     first.start({ id: "one", cwd: dir });
-    first.handleSdkMessage(first.get("one"), { type: "system", subtype: "init", session_id: "native-one" });
+    await first.handleSdkMessage(first.get("one"), { type: "system", subtype: "init", session_id: "native-one" });
     assert.equal(store.getSession("pty:one").external.agentSessionId, "native-one");
     let options;
     const restarted = new ClaudeAgentManager({ store, query: request => {
@@ -39,7 +39,7 @@ test("routine Session projection updates preserve Claude's native resume identit
       provider: "claude-sdk", status: "complete", external: { provider: "claude-sdk", sessionId: "projection", cwd: dir } });
     const manager = new ClaudeAgentManager({ store });
     manager.start({ id: "projection", cwd: dir });
-    manager.handleSdkMessage(manager.get("projection"), { type: "system", subtype: "init", session_id: "native-projection" });
+    await manager.handleSdkMessage(manager.get("projection"), { type: "system", subtype: "init", session_id: "native-projection" });
     const stored = store.getSession("pty:projection");
     assert.equal(stored.external.agentSessionId, "native-projection");
     store.upsertSession({ ...stored, summary: "Updated after a Provider event" });
@@ -114,4 +114,22 @@ test("legacy identity recovery finds evidence after more than 64 Provider transc
     assert.equal(await recoverClaudeSessionIdentity({ configDirectory: dir, cwd,
       logicalSessionId: "logical:many" }), "native-64");
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a cold Claude return resumes the saved native identity from its superseded binding", async () => {
+  const manager = new ClaudeAgentManager({ store: {
+    readClaudeStoredSession: () => null,
+    getItems: () => [],
+    getLogicalSessionByLegacySessionId: () => ({ activeBinding: { bindingId: "other-provider" } }),
+    hasSessionTurnForBinding: (_sessionId, bindingId) => {
+      assert.equal(bindingId, "previous-claude");
+      return true;
+    }
+  } });
+  await manager.reconnect("claude-route", {
+    startQuery: false,
+    bindingId: "previous-claude",
+    storedSession: { id: "logical-session", external: { provider: "claude-sdk", agentSessionId: "sdk-native" } }
+  });
+  assert.equal(manager.get("claude-route").agentSessionId, "sdk-native");
 });

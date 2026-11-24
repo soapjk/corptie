@@ -105,6 +105,25 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     });
   }
   const discussion = await beforeMessageDispatch(() => sessionApplicationService.requiresWorkspaceDiscussion?.(reference, { source, options }));
+  const uncertainHistory = reference.metadata?.providerMetadata?.historyHandoff?.delivery;
+  if (!hostExecution && !discussion && uncertainHistory) {
+    const prior = await store.getMessageDelivery(uncertainHistory);
+    if (prior?.providerAcknowledgedAt) {
+      await store.updateProviderHistoryDelivery(reference.bindingId, uncertainHistory, "accepted");
+    } else if (prior && (source.deliveryId ?? options.agentTask?.source?.deliveryId) === uncertainHistory) {
+      throw Object.assign(new Error("The previous message may already have reached the Provider."), { code: "DELIVERY_UNKNOWN", dispatchState: "unknown" });
+    } else if (prior?.status === "dispatching") {
+      throw Object.assign(new Error("The previous history delivery is still dispatching."), { code: "SESSION_BUSY", dispatchState: "not_sent" });
+    } else {
+      const trigger = source.deliveryId ?? options.agentTask?.source?.deliveryId;
+      const recovered = await sessionApplicationService.recoverUnavailableSession({
+        sessionId, reference, error: { replacementReason: "uncertain-history-delivery" },
+        context: { idempotencyKey: trigger ?? uncertainHistory, recoveryKind: trigger ? "message" : "restart" }
+      });
+      reference = recovered.reference;
+      before = reference.metadata.session;
+    }
+  }
   const bindingVerification = hostExecution || discussion ? { ready: true }
     : await beforeMessageDispatch(() => sessionBindingReadinessProbe.verify(routedSessionId, {
       reuseReady: true, triggerDeliveryId: source.deliveryId ?? options.agentTask?.source?.deliveryId ?? null

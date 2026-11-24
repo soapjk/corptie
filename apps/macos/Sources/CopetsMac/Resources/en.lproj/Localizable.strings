@@ -2353,3 +2353,13 @@
 
 "The conflict Session could not start. Restart it to continue with this Work’s chat." = "The conflict Session could not start. Restart it to continue with this Work’s chat.";
 "正在检查删除影响…" = "Checking what will be deleted…";
+
+"Search models" = "Search models";
+
+"Use this provider" = "Use this provider";
+
+"No matching models" = "No matching models";
+
+"Provider switch queued. Select the model after this reply." = "Provider switch queued. Select the model after this reply.";
+
+"Choose provider and model" = "Choose provider and model";

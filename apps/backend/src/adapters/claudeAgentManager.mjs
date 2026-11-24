@@ -687,7 +687,7 @@ export class ClaudeAgentManager {
       }
       return this.toSessionSummary(session);
     }
-    const stored = await this.storedSession(id);
+    const stored = options.storedSession ?? await this.storedSession(id);
     if (!stored || stored.external?.provider !== "claude-sdk") {
       return null;
     }
@@ -695,7 +695,7 @@ export class ClaudeAgentManager {
     const storedItems = await this.store?.getItems(stored.id, this.maxItems, "claude-sdk") ?? [];
     let agentSessionId = stored.external?.agentSessionId ?? raw.agentSessionId ?? null;
     const logical = await this.store?.getLogicalSessionByLegacySessionId?.(stored.id);
-    const activeBindingId = logical?.activeBinding?.bindingId ?? null;
+    const activeBindingId = options.bindingId ?? logical?.activeBinding?.bindingId ?? null;
     const currentBindingHasConversation = activeBindingId
       ? typeof this.store?.hasSessionTurnForBinding === "function"
         ? await this.store.hasSessionTurnForBinding(stored.id, activeBindingId)

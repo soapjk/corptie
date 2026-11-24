@@ -52,8 +52,8 @@ const foundationalDelegates = Object.freeze({
     "listSessionRecoveryBindingAudit"
   ],
   workspaceTransitionRepository: [
-    "beginWorkspaceTransition", "updateWorkspaceTransition", "commitWorkspaceTransition",
-    "getWorkspaceTransition", "getPendingWorkspaceTransition",
+    "beginWorkspaceTransition", "updateWorkspaceTransition", "updateProviderHistoryDelivery", "commitWorkspaceTransition",
+    "getReusableProviderBinding", "getWorkspaceTransition", "getPendingWorkspaceTransition",
     "getLatestCommittedWorkspaceTransition", "listWorkspaceTransitionsAwaitingContinuation",
     "updateWorkspaceTransitionContinuation", "listPendingWorkspaceTransitions"
   ],

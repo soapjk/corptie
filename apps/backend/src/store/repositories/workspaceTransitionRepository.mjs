@@ -182,6 +182,42 @@ export class WorkspaceTransitionRepository {
     return this.getWorkspaceTransition(transitionId);
   }
 
+  updateProviderHistoryDelivery(bindingId, delivery, action) {
+    const row = this.selectOne(
+      "SELECT provider_metadata_json FROM provider_thread_bindings WHERE binding_id=? AND state='active'",
+      [bindingId]
+    );
+    if (!row) throw Object.assign(new Error("Provider binding changed before history delivery."), { code: "STALE_SESSION_ROUTE" });
+    const metadata = parseJson(row.provider_metadata_json, {});
+    const handoff = metadata.historyHandoff;
+    if (!handoff) return null;
+    if (action === "claim" && handoff.delivery) {
+      throw Object.assign(new Error("Previous history delivery is unresolved."), { code: "DELIVERY_UNKNOWN" });
+    }
+    if (action === "claim") handoff.delivery = delivery;
+    else if (handoff.delivery !== delivery) return null;
+    else if (action === "accepted") delete metadata.historyHandoff;
+    else if (action === "unsent") delete handoff.delivery;
+    else throw new Error("Unknown history delivery action.");
+    this.db.run("UPDATE provider_thread_bindings SET provider_metadata_json=? WHERE binding_id=?",
+      [JSON.stringify(metadata), bindingId]);
+    this.scheduleSave();
+    return action === "claim" ? handoff : null;
+  }
+
+  getReusableProviderBinding(logicalSessionId, providerId, cwd, worktreeId) {
+    const row = this.selectOne(
+      `SELECT provider_thread_id FROM provider_thread_bindings
+       WHERE logical_session_id=? AND provider_id=? AND bound_cwd=? AND worktree_id IS ?
+         AND state='superseded' AND provider_thread_id=provider_session_id
+         AND json_extract(provider_metadata_json, '$.historySeenThrough') IS NOT NULL
+         AND json_extract(provider_metadata_json, '$.historyHandoff.delivery') IS NULL
+       ORDER BY routing_version DESC LIMIT 1`,
+      [logicalSessionId, providerId, cwd, worktreeId ?? null]
+    );
+    return row ? this.getProviderThreadBinding(row.provider_thread_id) : null;
+  }
+
   commitWorkspaceTransition(transitionId, binding) {
     const transition = this.getWorkspaceTransition(transitionId);
     if (!transition) throw new Error(`Workspace transition ${transitionId} was not found.`);
@@ -230,12 +266,55 @@ export class WorkspaceTransitionRepository {
       const sourceToolMaterialization = sourceBinding?.bindingId
         ? this.getSessionToolCatalogMaterialization(transition.logicalSessionId, sourceBinding.bindingId)
         : null;
+      const reused = binding.reusedBindingId ? this.getProviderThreadBinding(newThreadId) : null;
+      let targetMetadata = binding.providerMetadata ?? {};
+      if (isProviderSwitch) {
+        const boundary = Number(this.selectOne(
+          `SELECT sequence FROM session_events WHERE session_id=? AND type IN
+             ('user/message','user.message.accepted','SessionUserMessageCreated','assistant/message','assistant.message.completed',
+              'AgentTurnCompleted','CodexThreadCompleted','turn.completed')
+           ORDER BY sequence DESC LIMIT 1`, [logical.legacy_session_id]
+        )?.sequence ?? 0);
+        const sourceSeen = sourceBinding.providerMetadata?.historyHandoff?.after ?? boundary;
+        const raw = parseJson(this.selectOne("SELECT raw_json FROM sessions WHERE id=?", [logical.legacy_session_id])?.raw_json, {});
+        const settings = Object.fromEntries(["agentSessionId","currentModel","currentReasoningLevel","sandbox","approvalPolicy","permissionMode"]
+          .filter(key => raw[key] != null).map(key => [key, raw[key]]));
+        this.db.run(`UPDATE provider_thread_bindings SET provider_metadata_json =
+          json_set(provider_metadata_json, '$.historySeenThrough', ?, '$.nativeSettings', json(?)) WHERE provider_thread_id=?`,
+          [sourceSeen, JSON.stringify(settings), transition.sourceThreadId]);
+        const seen = reused?.providerMetadata.historySeenThrough ?? 0;
+        if (boundary > seen) targetMetadata = { ...targetMetadata, historyHandoff: { after: seen, through: boundary } };
+      }
       this.db.run(
         `UPDATE provider_thread_bindings SET state = 'superseded', updated_at = ?
          WHERE provider_thread_id = ? AND state = 'active'`,
         [timestamp, transition.sourceThreadId]
       );
-      this.db.run(
+      if (binding.reusedBindingId) {
+        // Keep prior binding identities addressable for late events. The native
+        // row retains its lineage; each activation gets a new routing generation.
+        const previousBindingId = binding.reusedBindingId;
+        const archivedId = `history:${previousBindingId}`;
+        this.db.run(`UPDATE provider_thread_bindings SET binding_id=NULL
+          WHERE provider_thread_id=? AND binding_id=? AND logical_session_id=? AND state='superseded'`, [newThreadId, previousBindingId, transition.logicalSessionId]);
+        if (!this.db.getRowsModified()) throw new Error("The selected native binding changed before route commit.");
+        this.db.run(`INSERT INTO provider_thread_bindings
+          (provider_thread_id,binding_id,provider_id,provider_session_id,logical_session_id,worktree_id,
+           bound_cwd,parent_thread_id,parent_binding_id,forked_at_turn_id,instruction_sources_json,
+           permission_snapshot_json,provider_metadata_json,routing_version,binding_generation,capability_revision,
+           state,created_at,updated_at)
+          SELECT ?,?,provider_id,provider_session_id,logical_session_id,worktree_id,bound_cwd,parent_thread_id,
+           parent_binding_id,forked_at_turn_id,instruction_sources_json,permission_snapshot_json,
+           provider_metadata_json,routing_version,binding_generation,capability_revision,state,created_at,updated_at
+          FROM provider_thread_bindings WHERE provider_thread_id=? AND binding_id IS NULL`,
+          [archivedId, previousBindingId, newThreadId]);
+        this.db.run(`UPDATE provider_thread_bindings SET binding_id=?,state='active',routing_version=?,
+          binding_generation=?,instruction_sources_json=?,permission_snapshot_json=?,provider_metadata_json=?,updated_at=?
+          WHERE provider_thread_id=? AND binding_id IS NULL AND logical_session_id=?`,
+          [bindingId, Number(logical.routing_version)+1, Number(sourceBinding.bindingGeneration)+1,
+           JSON.stringify(binding.instructionSources ?? []), JSON.stringify(binding.permissionSnapshot ?? {}),
+           JSON.stringify(targetMetadata), timestamp, newThreadId, transition.logicalSessionId]);
+      } else this.db.run(
         `INSERT INTO provider_thread_bindings (
           provider_thread_id, binding_id, provider_id, provider_session_id,
           logical_session_id, worktree_id, bound_cwd,
@@ -256,7 +335,7 @@ export class WorkspaceTransitionRepository {
           binding.forkedAtTurnId || transition.lastCompletedTurnId,
           JSON.stringify(binding.instructionSources ?? []),
           JSON.stringify(binding.permissionSnapshot ?? {}),
-          JSON.stringify(binding.providerMetadata ?? {}),
+          JSON.stringify(targetMetadata),
           Number(logical.routing_version) + 1,
           Number(sourceBinding?.bindingGeneration ?? 1) + 1,
           binding.capabilityRevision ?? sourceBinding?.capabilityRevision ?? "legacy:unknown",
@@ -275,7 +354,7 @@ export class WorkspaceTransitionRepository {
         sourceAppliedDomains: sourceToolMaterialization?.appliedDomains ?? [],
         createdAt: timestamp
       });
-      this.db.run(
+      if (!binding.reusedBindingId) this.db.run(
         `INSERT INTO provider_thread_lineage (
           child_thread_id, parent_thread_id, logical_session_id, transition_id, created_at
         ) VALUES (?, ?, ?, ?, ?)`,

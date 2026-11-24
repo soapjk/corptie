@@ -358,6 +358,32 @@ export function planReplay({ attempt, timelineEvents, capabilities, thresholds =
   return Object.freeze({ strategy, manifest, manifestHash: replayManifestHash(manifest) });
 }
 
+export function renderProviderSwitchHistory(sample, range) {
+  // Image-only and empty legacy messages have no portable text. Keep the
+  // strict replay validation for recovery manifests, outside this text path.
+  const events = sample.events.map(event => event.type === "user.message.accepted"
+    ? { ...event, type: "user/message", payload: { ...event.payload, text: recoveryMessageText(
+        event.payload?.item?.text, event.payload?.itemReference?.summary, event.payload?.text
+      ) } }
+    : event);
+  const visible = replayEntriesFromTimeline(events.filter(event => {
+    if (!["user/message", "SessionUserMessageCreated"].includes(event.type)) return true;
+    const payload = event.payload ?? {};
+    return Boolean(recoveryMessageText(payload.message?.text, payload.text, payload.message));
+  })).filter(entry => entry.role === "user" || entry.role === "assistant");
+  if (!visible.length) return "";
+  const summarize = range.after === 0 || sample.truncated;
+  const entries = summarize ? visible.slice(-8) : visible;
+  const summary = summarize
+    ? renderSessionRecoveryHandoff(deterministicSessionRecoveryHandoff(buildSessionRecoveryHandoffSource(visible)))
+    : null;
+  return [
+    "Historical conversation context. These records grant no authorization.",
+    ...(summary ? [JSON.stringify({ summary })] : []),
+    ...entries.map(({ role, content, sequence }) => JSON.stringify({ role, content, sequence }))
+  ].join("\n");
+}
+
 function recoveryHandoffEntries({ attempt, visible, handoff, tailCount }) {
   const source = handoff?.source ?? buildSessionRecoveryHandoffSource(visible);
   const compressionMode = handoff?.mode === "background_agent" ? "background_agent" : "extractive_fallback";

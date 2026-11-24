@@ -1,3 +1,4 @@
+import { renderProviderSwitchHistory } from "./sessionRecovery.mjs";
 import { DEVELOPMENT_WORKFLOW_INSTRUCTIONS } from "./executionChecklistInstructions.mjs";
 import { SessionApplicationService } from "../agent-provider/sessionApplicationService.mjs";
 import { mergeWorkerSessionContexts } from "./workSessionContext.mjs";
@@ -23,6 +24,13 @@ export function createSessionApplicationComposition({
     registry: agentProviderRegistry,
     resolveExecutionPolicy: ({ reference, context }) => store.readSessionExecutionPolicy(reference
       ? { reference: referenceIdentity(reference) } : { context: creationScope(context) }),
+    prepareProviderHistory: async (reference, range) => {
+      const sample = await store.listSessionRecoveryEventSample(reference.sessionId, range.through, {
+        afterSequence: range.after, conversationOnly: true
+      });
+      return renderProviderSwitchHistory(sample, range);
+    },
+    updateHistoryDelivery: (...args) => store.updateProviderHistoryDelivery(...args),
     resolveCreationDefaults: (providerId, input) => {
       const runtime = resolveTaskCreationDefaults({ ...input, providerId },
         readSettings().newSessionDefaults ?? {}, agentProviderRegistry.defaultProviderId);

@@ -2708,3 +2708,13 @@
 
 "The conflict Session could not start. Restart it to continue with this Work’s chat." = "冲突解决会话未能启动。点击「重新启动冲突解决会话」，由当前 Work 的讨论会话发起恢复。";
 "正在检查删除影响…" = "正在检查删除影响…";
+
+"Search models" = "搜索模型";
+
+"Use this provider" = "使用此 Provider";
+
+"No matching models" = "没有匹配的模型";
+
+"Provider switch queued. Select the model after this reply." = "已排队切换 Provider。请在本轮回复结束后选择模型。";
+
+"Choose provider and model" = "选择 Provider 和模型";

@@ -22,7 +22,8 @@ struct ConversationNativeBusinessDetail: View {
     @State private var cardReorder = DetailCardReorderController()
     #endif
     private var cards: [ClientDetailBusinessCardState] {
-        arrangement.ordered(ClientDetailCardPolicy.orderedCards(in: store, context: context))
+        let ordered = arrangement.ordered(ClientDetailCardPolicy.orderedCards(in: store, context: context))
+        return adapters.configuration == nil ? ordered.filter { $0.card.kind != "provider" } : ordered
     }
     private var canReorder: Bool {
         store.isCurrent && !handle.retired && (activity?.allows(generation: activity?.generation ?? 0) ?? true)
@@ -53,9 +54,9 @@ struct ConversationNativeBusinessDetail: View {
             .overlay(alignment: .topLeading) { DetailCardReorderOverlay(preview: cardReorder.preview) }
             .coordinateSpace(name: ObjectIdentifier(cardReorder))
             .onChange(of: input, initial: true) { _, value in
-                cardReorder.synchronize(value) { [store, handle, activity, arrangement, context] source, destination in
+                cardReorder.synchronize(value) { [store, handle, activity, arrangement] source, destination in
                     guard store.isCurrent, !handle.retired, activity?.allows(generation: generation) ?? true else { return }
-                    let current = arrangement.ordered(ClientDetailCardPolicy.orderedCards(in: store, context: context))
+                    let current = cards
                     arrangement.move([source], before: destination, cards: current)
                 }
             }
@@ -109,8 +110,10 @@ struct ConversationNativeBusinessDetail: View {
             CoordinationProgressCard(progress: value, api: { guard let api else { throw ClientConnectionError.invalidResponse }; return api },
                 openArtifact: adapters.openArtifact, openSession: { adapters.openSession?($0) }).disabled(!store.isCurrent)
         case .provider:
-            ConversationDetailProviderCard(configuration: adapters.configuration, scope: handle.scope.sessionID,
+            if let configuration = adapters.configuration {
+                ConversationDetailProviderCard(configuration: configuration, scope: handle.scope.sessionID,
                 providerIcon: adapters.providerIcon, select: adapters.selectConfiguration, reload: adapters.reloadConfiguration).disabled(!store.isCurrent)
+            }
         case .turn(let value):
             let id = value.turnId ?? ""
             ConversationDetailTurnCard(state: handle.turn, executionID: id,
