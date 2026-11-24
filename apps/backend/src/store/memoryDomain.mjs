@@ -30,7 +30,7 @@ export function createMemoryDomain(store) {
     readSessionMemoryHitPage: (sessionId, options) => { requireSession(store, sessionId); return presentSessionMemoryHitsPage(store, sessionId, options); },
     readMemoryExecutionScope: (sessionId, claimed) => {
       const scope = extractor.resolveExecutionScope(sessionId, claimed);
-      return { ...scope, scopeProof: assertScope(store, { ...scope, sessionId }) };
+      return { ...scope, scopeProof: scopeProofFor(store, { ...scope, sessionId }) };
     },
     readMemoryExtractionWindow: input => { extractor.resolveExecutionScope(input.sessionId); return store.readMemoryMessageWindow(input); },
     readMemoryExtractionCandidates: input => { extractor.resolveExecutionScope(input.sessionId, input); return store.readExtractionCandidates(input); },
@@ -56,9 +56,9 @@ export function createMemoryDomain(store) {
     },
     commitLegacyMemoryClassification: input => extractor.commitLegacyClassifications(input),
     commitMemoryRecall: input => {
-      assertScopeProof(store, input.scope, input.scopeProof);
-      const selected = resolveSelected(store, input.scope, input.selected);
-      const candidates = input.candidates.map(stamp => matchingMemory(store, stamp)).filter(Boolean);
+      const visibleNow = recallOwnerFilter(store, input.scope);
+      const selected = resolveSelected(store, visibleNow, input.selected);
+      const candidates = input.candidates.map(stamp => matchingMemory(store, stamp)).filter(visibleNow);
       return recall.recordDecision({ ...input, selected, candidates });
     },
     commitMemoryApplicablePreferences: (scope, profile) => { assertScope(store, scope); return recall.applicablePreferences(scope, profile); },
@@ -76,9 +76,8 @@ export function createMemoryDomain(store) {
       }
       return updated;
     },
-    commitMemorySelection: ({ scope, scopeProof, selected, touch }) => {
-      assertScopeProof(store, scope, scopeProof);
-      const current = resolveSelected(store, scope, selected);
+    commitMemorySelection: ({ scope, selected, touch }) => {
+      const current = resolveSelected(store, recallOwnerFilter(store, scope), selected);
       if (touch) for (const memory of current) store.touchMemory(memory.id);
       return current.map(memory => store.getMemory(memory.id));
     },
@@ -149,6 +148,10 @@ function assertScope(store, scope = {}) {
   const task = scope.taskId ? store.getTask(scope.taskId) : null;
   if (scope.taskId && (!task || scope.workId && task.work_id !== scope.workId)) fail("MEMORY_SCOPE_MISMATCH");
   if (scope.workId && !store.getWork(scope.workId)) fail("WORK_NOT_FOUND");
+  return { session, task };
+}
+function scopeProofFor(store, scope) {
+  const { session, task } = assertScope(store, scope);
   const route = session ? store.getLogicalSessionByLegacySessionId(session.id) : null;
   return hash({ scope, session: session ? { id: session.id, agentId: session.agentId, workId: session.workId,
     taskId: session.taskId, kind: session.sessionKind, archived: session.archived } : null,
@@ -158,7 +161,7 @@ function assertScope(store, scope = {}) {
     routingVersion: route.routingVersion, activeThreadId: route.activeThreadId, archived: route.archived } : null });
 }
 function assertScopeProof(store, scope, proof) {
-  const current = assertScope(store, scope);
+  const current = scopeProofFor(store, scope);
   if (proof != null && current !== proof) fail("MEMORY_SCOPE_MISMATCH");
 }
 function visible(store, scope) {
@@ -168,26 +171,31 @@ function visible(store, scope) {
     WHERE owner_type=? AND owner_id=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)
     ORDER BY confidence DESC, id LIMIT 500`, [type, id, now]));
 }
-function recallSnapshot(store, scope = {}) { return { scopeProof: assertScope(store, scope), memories: visible(store, scope) }; }
+function recallSnapshot(store, scope = {}) {
+  assertScope(store, scope);
+  return { memories: visible(store, scope) };
+}
 function matchingMemory(store, stamp) {
   const current = stamp?.id ? store.getMemory(stamp.id) : null;
   return current && !current.revoked_at && current.version === stamp.version && current.updated_at === stamp.updatedAt ? current : null;
 }
-function resolveSelected(store, scope, stamps) {
+function recallOwnerFilter(store, scope) {
+  const session = scope.sessionId ? requireSession(store, scope.sessionId) : null;
+  const owners = new Map([["global", "user:local"]]);
+  for (const [type, key] of [["task", "taskId"], ["work", "workId"], ["agent", "agentId"]]) {
+    if (scope[key] && (!session || session[key] === scope[key])) owners.set(type, scope[key]);
+  }
+  return memory => memory && owners.has(memory.owner_type) && owners.get(memory.owner_type) === memory.owner_id;
+}
+function resolveSelected(store, visibleNow, stamps) {
   if (!Array.isArray(stamps) || stamps.length > 100) fail("MEMORY_SELECTION_INVALID");
-  const owners = new Set([["global", "user:local"], ["task", scope.taskId], ["work", scope.workId], ["agent", scope.agentId]]
-    .filter(([, id]) => id).map(value => JSON.stringify(value)));
-  return stamps.map(stamp => {
-    const memory = matchingMemory(store, stamp);
-    if (!memory || !active(memory) || !owners.has(JSON.stringify([memory.owner_type, memory.owner_id]))) fail("MEMORY_SNAPSHOT_CHANGED");
-    return memory;
-  });
+  return stamps.map(stamp => matchingMemory(store, stamp)).filter(memory => visibleNow(memory) && active(memory));
 }
 function topicSnapshot(store, sessionId) {
   const session = requireSession(store, sessionId);
   const profile = store.getSessionMemoryTopics(sessionId)?.profile ?? null;
   const scope = { sessionId, workId: session.workId ?? null, taskId: session.taskId ?? null, agentId: session.agentId ?? null };
-  return { session, profile, profileHash: hash(profile), scopeProof: assertScope(store, scope),
+  return { session, profile, profileHash: hash(profile), scopeProof: scopeProofFor(store, scope),
     taskTitle: session.taskId ? store.getTask(session.taskId)?.title ?? "" : "",
     work: session.workId ? store.getWork(session.workId) : null,
     idle: !session.archived && session.status !== "running" && !store.getRunningAgentTaskForSession(sessionId)
