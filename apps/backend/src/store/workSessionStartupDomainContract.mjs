@@ -17,6 +17,8 @@ export const workSessionStartupDomainOperations = Object.freeze({
   recordWorkSessionProviderActivation: Object.freeze({method:"recordWorkSessionProviderActivation",kind:"write"}),
   commitWorkSessionStartupReady: Object.freeze({method:"commitWorkSessionStartupReady",kind:"write"}),
   takeWorkSessionStartupLease: Object.freeze({method:"takeWorkSessionStartupLease",kind:"write"}),
+  readPendingWorkSessionStartupEffect: Object.freeze({method:"readPendingWorkSessionStartupEffect",kind:"read"}),
+  reconcileAbandonedStartupEffect: Object.freeze({method:"reconcileAbandonedStartupEffect",kind:"write"}),
   claimWorkSessionStartupEffect: Object.freeze({method:"claimWorkSessionStartupEffect",kind:"write"}),
   resolveWorkSessionStartupEffect: Object.freeze({method:"resolveWorkSessionStartupEffect",kind:"write"}),
   recordWorkSessionInitialTurnReceipt: Object.freeze({method:"recordWorkSessionInitialTurnReceipt",kind:"write"}),

@@ -60,6 +60,7 @@ export const integrationSchemaSql = `      CREATE TABLE IF NOT EXISTS project_in
         FOREIGN KEY (repository_id) REFERENCES git_repositories(repository_id) ON DELETE RESTRICT
       );
 
+      CREATE INDEX IF NOT EXISTS idx_worktree_integration_jobs_status_repo ON worktree_integration_jobs(status,repository_id,created_at);
       CREATE INDEX IF NOT EXISTS idx_worktree_integration_jobs_repository
       ON worktree_integration_jobs(repository_id, created_at DESC);
 

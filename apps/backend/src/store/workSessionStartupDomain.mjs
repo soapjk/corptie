@@ -36,7 +36,7 @@ class WorkSessionStartupDatabase {
     const current=this.#current(operation); this.#assertNotDeleting(current);
     const normalized=normalizeAllocation(allocation,current);
     const result=this.#transition(current,"worktree_prepared",{allocation:normalized});
-    this.resolveEffect(effect,{worktreeId:normalized.worktreeId}); return result;
+    this.resolveEffect(effect,{decision:"completed",worktreeId:normalized.worktreeId}); return result;
   }
   recordSession(operation, sessionId, allocation, effect) {
     const current=this.#current(operation); this.#assertNotDeleting(current);
@@ -51,20 +51,44 @@ class WorkSessionStartupDatabase {
     return result;
   }
   listActive(taskId) { return this.store.selectAll("SELECT startup_operation_id FROM work_session_startup_operations WHERE task_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating')",[taskId]); }
-  listRecoverable() { return this.store.selectAll(`SELECT startup_operation_id FROM work_session_startup_operations WHERE (state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') AND (lease_expires_at IS NULL OR lease_expires_at<=?)) OR (state='ready' AND dispatch_initial_turn=1 AND initial_turn_state='pending') ORDER BY allocated_at`,[this.clock()]); }
+  listRecoverable() { return this.store.selectAll(`SELECT startup_operation_id,lease_expires_at FROM work_session_startup_operations WHERE state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') OR (state='ready' AND dispatch_initial_turn=1 AND initial_turn_state='pending') ORDER BY allocated_at`,[]); }
   #current(expected) {
     const current=this.#operation(expected?.startup_operation_id);
     if(!current || current.resource_version!==expected.resource_version || current.state!==expected.state)
       throw coded("START_READY_COMMIT_CONFLICT","Startup changed while an external operation was running.",409,true);
     return current;
   }
+  pendingEffect(operation) {
+    const pending=this.store.selectOne(`SELECT details_json FROM work_session_startup_audit claim WHERE startup_operation_id=? AND event='startup.effect_claimed' AND NOT EXISTS (SELECT 1 FROM work_session_startup_audit result WHERE result.startup_operation_id=claim.startup_operation_id AND result.event='startup.effect_resolved' AND json_extract(result.details_json,'$.claimId')=json_extract(claim.details_json,'$.claimId')) LIMIT 1`,[operation.startup_operation_id]);
+    return pending ? JSON.parse(pending.details_json) : null;
+  }
+  reconcileAbandoned(operation,effect,allocation) {
+    const current=this.#current(operation);
+    const pending=this.pendingEffect(current);
+    if(current.lease_owner!==this.leaseOwner || pending?.claimId!==effect.claimId || (pending.owner===this.leaseOwner && !(pending.attempt<current.attempt)))
+      throw coded("START_READY_COMMIT_CONFLICT","Startup recovery ownership changed.",409,true);
+    if(allocation && pending.phase==="prepare_worktree") {
+      const tree=this.store.getGitWorktree(allocation.worktreeId);
+      if(tree?.createdByStartupOperationId!==current.startup_operation_id || tree.repositoryId!==current.repository_id)
+        throw coded("START_WORKTREE_COLLISION","Recovered workspace ownership changed.",409,false);
+      return this.recordWorktree(current,allocation,pending);
+    }
+    this.resolveEffect(pending,{decision:"rejected",resourcesRetained:true});
+    const error=coded("START_EFFECT_RESOURCES_RETAINED","启动操作中断，已保留原有资源供清理。",409,false);
+    if(current.state==="ready"){
+      this.recordKnownFailure(current,error);
+      return this.#operation(current.startup_operation_id);
+    }
+    const compensating=this.beginCompensation(current,error);
+    return this.completeCompensation(compensating,{status:"manual_required",completedSteps:[],
+      failedStep:pending.phase,claimId:pending.claimId,resourcesRetained:true},error.code);
+  }
   claimEffect(operation,phase) {
     const states={prepare_worktree:'allocated',create_session:'worktree_prepared',bind_provider:'session_bound',activate_provider:'provider_bound',dispatch_initial_turn:'ready',compensate_session:'compensating',compensate_worktree:'compensating'};
     const current=this.#current(operation);
     if(states[phase]!==current.state) throw coded("START_EFFECT_PHASE_INVALID","External operation does not match startup state.",409,false);
-    const pending=this.store.selectOne(`SELECT details_json FROM work_session_startup_audit claim WHERE startup_operation_id=? AND event='startup.effect_claimed' AND json_extract(details_json,'$.phase')=? AND NOT EXISTS (SELECT 1 FROM work_session_startup_audit result WHERE result.startup_operation_id=claim.startup_operation_id AND result.event='startup.effect_resolved' AND json_extract(result.details_json,'$.claimId')=json_extract(claim.details_json,'$.claimId')) LIMIT 1`,[current.startup_operation_id,phase]);
-    if(pending) throw Object.assign(coded("START_EFFECT_OUTCOME_UNKNOWN","A prior startup effect has no durable result; inspect its existing resources before continuing.",409,false),{outcome:'unknown'});
-    const effect={startupOperationId:current.startup_operation_id,phase,claimId:`startup-effect:${randomUUID()}`,owner:this.leaseOwner};
+    if(this.pendingEffect(current)) throw coded("START_EFFECT_PENDING","Startup effect is still pending.",409,true);
+    const effect={startupOperationId:current.startup_operation_id,phase,attempt:current.attempt,claimId:`startup-effect:${randomUUID()}`,owner:this.leaseOwner};
     this.#insertAudit(current,'startup.effect_claimed',current.resource_version,current.resource_version,effect);
     return effect;
   }
@@ -110,8 +134,7 @@ class WorkSessionStartupDatabase {
   beginCompensation(operation,error) {
     operation=this.#current(operation);
     if(operation.state==='ready'||TERMINAL_FAILURE_STATES.has(operation.state)) return null;
-    const pending=this.store.selectOne(`SELECT 1 FROM work_session_startup_audit claim WHERE startup_operation_id=? AND event='startup.effect_claimed' AND NOT EXISTS (SELECT 1 FROM work_session_startup_audit result WHERE result.startup_operation_id=claim.startup_operation_id AND result.event='startup.effect_resolved' AND json_extract(result.details_json,'$.claimId')=json_extract(claim.details_json,'$.claimId')) LIMIT 1`,[operation.startup_operation_id]);
-    if(pending) throw Object.assign(coded("START_EFFECT_OUTCOME_UNKNOWN","An unresolved startup effect prevents compensation.",409,false),{outcome:'unknown'});
+    if(this.pendingEffect(operation)) throw coded("START_EFFECT_PENDING","Startup effect is still pending.",409,true);
     const now=this.clock();
     if(operation.state!=='compensating') {
       this.store.db.run(`UPDATE work_session_startup_operations SET state='compensating',error_code=?,error_message_redacted=?,error_retryable=?,error_stage=?,compensation_state='pending',resource_version=resource_version+1,lease_expires_at=?,updated_at=? WHERE startup_operation_id=? AND resource_version=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound')`,[stableErrorCode(error),safeSummary(error.message),error.retryable===true||error.statusCode>=500?1:0,error.stage??phaseForState(operation.state),expiresAt(now,this.leaseTtlMs),now,operation.startup_operation_id,operation.resource_version]);
@@ -681,16 +704,14 @@ class WorkSessionStartupDatabase {
   }
 
   #pendingView(operation) {
-    const pending=this.store.selectOne(`SELECT claim.details_json FROM work_session_startup_audit claim WHERE startup_operation_id=? AND event='startup.effect_claimed' AND NOT EXISTS (SELECT 1 FROM work_session_startup_audit result WHERE result.startup_operation_id=claim.startup_operation_id AND result.event='startup.effect_resolved' AND json_extract(result.details_json,'$.claimId')=json_extract(claim.details_json,'$.claimId')) LIMIT 1`,[operation.startup_operation_id]);
-    const effect=pending?JSON.parse(pending.details_json):null;
-    const unknown=effect&&(effect.owner!==this.leaseOwner||!operation.lease_expires_at||operation.lease_expires_at<=this.clock());
+    const effect=this.pendingEffect(operation);
     return {
       status: "pending",
       startupOperationId: operation.startup_operation_id,
       phase: operation.state,
       resourceVersion: operation.resource_version,
       retryAfterMilliseconds: 250,
-      error: unknown?{code:'START_EFFECT_OUTCOME_UNKNOWN',stage:phaseForState(operation.state),retryable:false,correlationId:operation.correlation_id,message:'A previous startup operation has no confirmed result. Existing resources are retained for reconciliation.'}:null
+      reason:effect?"awaiting_effect_receipt":"startup_in_progress",error:null
     };
   }
 
@@ -954,6 +975,8 @@ export const workSessionStartupDomainHandlers = Object.freeze({
   recordWorkSessionProviderActivation(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).recordActivation(...args); },
   commitWorkSessionStartupReady(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).commitReady(...args); },
   takeWorkSessionStartupLease(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).takeLease(...args); },
+  readPendingWorkSessionStartupEffect(store,context,operation){return new WorkSessionStartupDatabase(store,context).pendingEffect(operation);},
+  reconcileAbandonedStartupEffect(store,context,...args){return new WorkSessionStartupDatabase(store,context).reconcileAbandoned(...args);},
   claimWorkSessionStartupEffect(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).claimEffect(...args); },
   resolveWorkSessionStartupEffect(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).resolveEffect(...args); },
   recordWorkSessionInitialTurnReceipt(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).recordInitialTurn(...args); },

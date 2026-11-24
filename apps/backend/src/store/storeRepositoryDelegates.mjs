@@ -183,7 +183,8 @@ const domainDelegates = Object.freeze({
     "getLatestProjectIntegrationRun", "updateProjectIntegrationRun", "updateProjectIntegrationItem",
     "createWorktreeIntegrationJob", "createWorktreeIntegrationJobIdempotently",
     "getWorktreeIntegrationJob", "getWorktreeIntegrationJobByIdempotencyKey", "listWorktreeIntegrationJobs",
-    "getLatestWorktreeIntegrationJob", "listWorktreeIntegrationJobsForWorktree", "getActiveWorktreeIntegrationJobForConflictTask",
+    "getLatestWorktreeIntegrationJob", "readIntegrationBlockerId","listOverlappingQueuedJobIds","listConflictResolutionJobIds","findReplacementIntegrationJobId","listIntegrationRecoveryIds",
+    "listWorktreeIntegrationJobsForWorktree", "getActiveWorktreeIntegrationJobForConflictTask",
     "listRecoverableWorktreeIntegrationJobs", "updateWorktreeIntegrationJob"
   ],
   sessionEventRepository: [

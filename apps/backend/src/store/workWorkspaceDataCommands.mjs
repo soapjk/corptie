@@ -4,6 +4,7 @@ import {createHash,randomUUID} from 'node:crypto';
 const fail=(code,message=code)=>{throw Object.assign(new Error(message),{code,statusCode:409});};
 const topic='work-workspace-effects';
 const gitCommands=new Set(['add','commit','merge','cherry-pick','rebase','am','reset','checkout','switch','branch','worktree','update-ref','clean','restore','stash','config','rm','mv','revert','init']);
+const gitMutationIdentity=scope=>JSON.stringify([scope.repositoryId,scope.workspaceId,scope.worktreeId,scope.path]);
 const presentEffect=row=>row?{effectId:row.outbox_id,status:row.status,...JSON.parse(row.payload_json)}:null;
 export const workWorkspaceDataHandlers={
  ...queries,
@@ -108,12 +109,22 @@ export const workWorkspaceDataHandlers={
  claimGitWorkspaceEffect(store,{scope,args,expectedHead}){
   if(!gitCommands.has(args?.[0]))fail('GIT_EFFECT_KIND_INVALID');
   const current=workWorkspaceDataHandlers.readGitMutationScope(store,scope.repositoryId,scope.path);
-  if(JSON.stringify(current)!==JSON.stringify(scope))fail('WORKTREE_STATE_CHANGED');
+  if(gitMutationIdentity(current)!==gitMutationIdentity(scope))fail('WORKTREE_STATE_CHANGED');
   const owner=`repository:${scope.repositoryId||scope.path}`;
-  const pending=store.selectOne(`SELECT outbox_id FROM event_outbox WHERE topic=? AND status<>'published' AND json_extract(payload_json,'$.owner')=? AND json_extract(payload_json,'$.outcome') IN ('executing','unknown') LIMIT 1`,[topic,owner]);
-  if(pending)throw Object.assign(new Error('A previous Git operation has an unresolved outcome; inspect its existing result before another write.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',effectId:pending.outbox_id,statusCode:409});
+  const pending=presentEffect(store.selectOne(`SELECT * FROM event_outbox WHERE topic=? AND status<>'published' AND json_extract(payload_json,'$.owner')=? AND json_extract(payload_json,'$.outcome') IN ('executing','unknown') LIMIT 1`,[topic,owner]));
+  if(pending){
+    let abandoned=pending.outcome==='unknown';
+    if(pending.ownerPid && !abandoned){
+      try { process.kill(pending.ownerPid,0); }
+      catch(error) { abandoned=error.code==='ESRCH'; }
+    }
+    if(!abandoned)throw Object.assign(new Error('The prior Git command still owns the workspace.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
+    const settled=workWorkspaceDataHandlers.settleGitWorkspaceEffect(store,pending,{outcome:'unknown',observedHead:null,errorCode:'GIT_OWNER_LOST'});
+    if(JSON.stringify(args)===JSON.stringify(pending.args) && pending.scope.path===scope.path)
+      return {retainedEffectId:settled.effectId,cleanupId:settled.cleanupId};
+  }
   const effectId=`workspace-effect:${randomUUID()}`,claimId=randomUUID();
-  store.enqueueEventOutbox({outboxId:effectId,topic,eventType:'git-command',createdAt:new Date().toISOString(),payload:{owner,kind:'git-command',scope,args,expectedHead,claimId,outcome:'executing'}});
+  store.enqueueEventOutbox({outboxId:effectId,topic,eventType:'git-command',createdAt:new Date().toISOString(),payload:{owner,kind:'git-command',scope,args,expectedHead,claimId,ownerPid:process.pid,outcome:'executing'}});
   return {effectId,claimId,scope};
  },
  settleGitWorkspaceEffect(store,claim,{outcome,observedHead,result=null,errorCode=null}){
@@ -121,12 +132,29 @@ export const workWorkspaceDataHandlers={
   const row=store.selectOne('SELECT * FROM event_outbox WHERE topic=? AND outbox_id=?',[topic,claim.effectId]);
   const value=presentEffect(row);
   if(!value||value.claimId!==claim.claimId)fail('GIT_EFFECT_CLAIM_CHANGED');
-  if(value.outcome!=='executing'){if(value.outcome===outcome)return value;fail('GIT_EFFECT_CLAIM_CHANGED');}
+  if(!['executing','unknown'].includes(value.outcome)){
+    if(value.requestedOutcome===outcome || value.outcome===outcome)return value;
+    fail('GIT_EFFECT_CLAIM_CHANGED');
+  }
   const current=workWorkspaceDataHandlers.readGitMutationScope(store,value.scope.repositoryId,value.scope.path);
-  if(JSON.stringify(current)!==JSON.stringify(value.scope))outcome='unknown';
-  const payload={...JSON.parse(row.payload_json),outcome,observedHead,result,errorCode};
-  store.db.run('UPDATE event_outbox SET payload_json=?,status=?,published_at=?,last_error=? WHERE topic=? AND outbox_id=?',[JSON.stringify(payload),outcome==='unknown'?'failed':'published',new Date().toISOString(),errorCode,topic,claim.effectId]);
-  return {...payload,effectId:claim.effectId,status:outcome==='unknown'?'failed':'published'};
+  const bindingChanged=gitMutationIdentity(current)!==gitMutationIdentity(value.scope);
+  // Inventory can be rebound while Git runs. Its exit receipt is usable only
+  // when the caller also observed HEAD in the same directory after exit.
+  const confirmed=outcome==='completed' && result?.exitCode===0 && result.sameDirectory===true && Boolean(observedHead);
+  const retained=outcome==='unknown' || (bindingChanged && !confirmed);
+  const decision=retained?'rejected':outcome;
+  const payload={...JSON.parse(row.payload_json),outcome:decision,requestedOutcome:outcome,observedHead,result,
+    errorCode:retained?'GIT_EFFECT_RESOURCES_RETAINED':errorCode};
+  const now=new Date().toISOString();
+  if(retained){
+    payload.resources_retained=true;
+    payload.cleanupId=`git-cleanup:${claim.effectId}`;
+    store.enqueueEventOutbox({outboxId:payload.cleanupId,topic:'workspace-cleanup',eventType:'inspect-retained-git-resources',
+      createdAt:now,payload:{effectId:claim.effectId,scope:value.scope,args:value.args,expectedHead:value.expectedHead,observedHead,errorCode}});
+  }
+  store.db.run("UPDATE event_outbox SET payload_json=?,status='published',published_at=?,last_error=? WHERE topic=? AND outbox_id=?",
+    [JSON.stringify(payload),now,payload.errorCode,topic,claim.effectId]);
+  return {...payload,effectId:claim.effectId,status:'published'};
  },
  assertChildDeliveryCommitScope(store,input){
   const task=store.getTask(input.taskId),parent=store.getTask(input.parentTaskId),binding=store.getTaskDeliveryBinding(input.taskId),tree=store.getGitWorktree(input.worktreeId);
