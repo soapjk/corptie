@@ -19,6 +19,9 @@ const fail=(code,message)=>{throw Object.assign(new Error(message),{code,statusC
 // facts and the revision therefore describe the same SQLite snapshot.
 export function createClientProjectionDomain(store) {
  if(isMainThread)throw new Error('Client projections require the central database Worker.');
+ // The inventory also projects read receipts and verification pauses. Its
+ // public revision alone cannot prove every projected field is unchanged.
+ let inventoryCache = null;
  function context(input={},sessions=null){
   const all=sessions??visibleStoredSessionProjections(store,store.listSessions({archived:false}));
   const bySession=new Map(all.map(session=>[session.id,session])),byLegacy=new Map(),byLogical=new Map(),mailbox=new Map(),tools=new Map();
@@ -108,7 +111,21 @@ export function createClientProjectionDomain(store) {
     return {events, lastEventSequence: store.lastSessionEventSequence(sessionId)};
   },
   getProviderModelUsage(provider, model) { return store.getProviderModelUsage(provider, model); },
-  readClientInventorySnapshot(){const budget=new VerificationBudgetDatabaseService({store});return new ClientInventoryDatabase(store,{readVerificationPause:id=>budget.pausedForSession(id)}).realtimeSnapshot();},
+  readClientInventorySnapshot() {
+    // Compare counters only within this worker's connection. data_version
+    // observes external commits, total_changes observes this connection's writes.
+    const {data_version} = store.selectOne("PRAGMA data_version");
+    const {changes} = store.selectOne("SELECT total_changes() AS changes");
+    if (inventoryCache?.data_version === data_version && inventoryCache.changes === changes) {
+      return inventoryCache.snapshot;
+    }
+    const budget = new VerificationBudgetDatabaseService({store});
+    const snapshot = new ClientInventoryDatabase(store, {
+      readVerificationPause: id => budget.pausedForSession(id)
+    }).realtimeSnapshot();
+    inventoryCache = {data_version, changes, snapshot};
+    return snapshot;
+  },
   readClientDatabaseQueryMetrics:options=>store.queryMetrics(options),
   readClientStateRevision:()=>store.stateRevision(),
   readClientStateDiagnostics:()=>({revision:store.stateRevision(),oldestRevision:store.oldestStateChangeRevision(),consistencyIssues:store.stateConsistencyIssues()}),
