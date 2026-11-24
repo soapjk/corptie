@@ -2732,3 +2732,21 @@ test("cancel merges a concurrent progress update and audit without validating an
     status: "completed"
   }), { code: "INTEGRATION_JOB_STATE_CHANGED" });
 });
+
+test("startup reconciles only the unconfirmed items of a legacy paused sync", async () => {
+  const fixture = concurrentSyncFixture(3);
+  const plan = await fixture.start();
+  await waitForJob(fixture.service, plan.id, "completed");
+  const {details} = fixture.store.getWorktreeIntegrationJob(plan.id);
+  const unfinished = details.plan.items.filter(item => !item.isMain).slice(-2);
+  const ids = unfinished.map(item => item.worktreeId);
+  const items = details.plan.items.map(item => ids.includes(item.worktreeId) ? {...item,mergeStatus:"running"} : item);
+  fixture.store.updateWorktreeIntegrationJob(plan.id,{status:"paused",phase:"outcome_unknown",
+    details:{...details,operationOutcome:"unknown",plan:{...details.plan,syncMode:"one_way",items}}});
+  fixture.store.listIntegrationRecoveryIds = () => [plan.id];
+  const inspected = [];
+  fixture.service.verifySyncResult = async ({item}) => { inspected.push(item.worktreeId); return item.mergeMainHead; };
+  await fixture.service.recover();
+  assert.deepEqual(inspected,ids);
+  assert.equal(fixture.store.getWorktreeIntegrationJob(plan.id).status,"completed");
+});

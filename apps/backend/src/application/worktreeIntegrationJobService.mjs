@@ -1,4 +1,5 @@
 import {asyncMap,asyncSome} from "../utils/asyncCollections.mjs";
+import {withWorktreeOperationLock} from "../runtime/worktreeOperationLock.mjs";
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import { snapshotBaseForWorktree } from "../runtime/workspaceSnapshotIntegration.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -56,6 +57,7 @@ export class WorktreeIntegrationJobService {
     this.inspectRollbackTarget = options.inspectRollbackTarget ?? null;
     this.rollbackTarget = options.rollbackTarget ?? null;
     this.rollbackReviews = new Map();
+    this.verifySyncResult = options.verifySyncResult;
     this.rebaseSource = options.rebaseSource ?? null;
     this.inspectSyncWorktree = options.inspectSyncWorktree ?? null;
     this.syncConcurrency = Math.max(1, Math.min(4, Math.floor(Number(options.syncConcurrency) || 3)));
@@ -1904,6 +1906,7 @@ export class WorktreeIntegrationJobService {
     let count=0;
     for(const id of ids){
       const job=await this.#requireJob(id);
+      if(job.phase==="outcome_unknown"){ await this.#recoverUnknownSync(job); continue; }
       if(job.status==="paused" && job.details.conflictAutomation?.status!=="running"
           && !(["awaiting_integration_acceptance","recovery_required"].includes(job.phase) && job.details.plan.orchestration)
         || job.status==="canceled" && job.phase==="canceled_conflict_preserved"){
@@ -1913,7 +1916,7 @@ export class WorktreeIntegrationJobService {
       }
       if(!["paused","queued","running","cancellation_requested","replanning"].includes(job.status)) continue;
       count++;
-      if(job.details?.operationOutcome==='unknown'||await this.store.readUncertainWorktreeIntegrationEffect(job.repositoryId)){
+      if(job.details?.operationOutcome==='unknown'|| (job.details.plan.operationType !== 'sync' && await this.store.readUncertainWorktreeIntegrationEffect(job.repositoryId,job.details.plan.items.map(item=>item.path)))){
         await this.store.holdWorktreeIntegrationOutcome(job.id);continue;
       }
       if (["cancellation_requested", "replanning"].includes(job.status)) {
@@ -1937,9 +1940,39 @@ export class WorktreeIntegrationJobService {
     return count;
   }
 
+  async #recoverUnknownSync(job) {
+    const plan = job.details.plan;
+    if (plan.operationType !== "sync" || plan.syncMode !== "one_way" || plan.orchestration
+        || job.details.graphExecution || !this.verifySyncResult) return;
+    const pending = plan.items.filter(item => !item.isMain && !["completed","already_integrated","recovered"].includes(item.mergeStatus));
+    if (!pending.length || pending.some(item => !["running","outcome_unknown"].includes(item.mergeStatus) || item.snapshotBase)) return;
+    if (await this.store.readUncertainWorktreeIntegrationEffect(job.repositoryId,pending.map(item=>item.path))) return;
+    const verified = new Map();
+    for (const item of pending) {
+      const head = await this.verifySyncResult({repositoryId:job.repositoryId,item,targetHead:plan.mainHeadBefore});
+      if (!head) return;
+      verified.set(item.worktreeId,head);
+    }
+    const details = {...job.details,plan:{...plan,items:plan.items.map(item=>verified.has(item.worktreeId)
+      ? {...item,mergeStatus:"recovered",mergeMainHead:verified.get(item.worktreeId),completedAt:new Date().toISOString(),error:null} : item)}};
+    delete details.operationOutcome;
+    delete details.failureDiagnostic;
+    details.progress = progressFor(details.plan.items);
+    if (details.progress.completed !== details.progress.total) return;
+    await this.#update(job,{status:"completed",phase:"completed",details,currentWorktreeId:null,error:null,
+      completedAt:new Date().toISOString(),auditEvent:"sync_result_verified"});
+  }
+
   #schedule(jobId) {
     setImmediate(() => this.#run(jobId).catch(async (error) => {
-      if(isWorkspaceOutcomeUnknown(error)){try{await this.store.holdWorktreeIntegrationOutcome(jobId);}catch{}return;}
+      if(isWorkspaceOutcomeUnknown(error)){
+        const diagnostic={code:error.code ?? "WORKSPACE_EFFECT_OUTCOME_UNKNOWN",message:redactInlineSecrets(error.message),
+          worktreeId:error.worktreeId ?? null,effectId:error.effectId ?? null,commandStarted:error.commandStarted ?? null,at:new Date().toISOString()};
+        console.warn("[worktree-integration] outcome unknown", {jobId,...diagnostic});
+        const paused=await this.store.holdWorktreeIntegrationOutcome(jobId,diagnostic);
+        this.onEvent("WorktreeIntegrationJobChanged",{job:presentJob(paused)});
+        return;
+      }
       const job = (await this.store.getWorktreeIntegrationJob(jobId));
       if (job && !["paused", "completed", "canceled", "cancellation_requested"].includes(job.status)) {
         (await this.#pause(job, error));
@@ -2590,6 +2623,7 @@ export class WorktreeIntegrationJobService {
     const pending = initial.details.plan.items.filter(item => !item.isMain
       && !["completed", "already_integrated", "recovered"].includes(item.mergeStatus));
     const failures = [];
+    const uncertain = [];
     let cursor = 0;
     const startedAt = performance.now();
     const worker = async () => {
@@ -2599,6 +2633,12 @@ export class WorktreeIntegrationJobService {
         if (latest.status === "cancellation_requested" || failures.length) return;
         const itemStartedAt = performance.now();
         try {
+          if (recoveryIndex >= 0) {
+            const effect = await this.store.readUncertainWorktreeIntegrationEffect(latest.repositoryId,[recorded.path]);
+            if (effect) throw Object.assign(workspaceOutcomeUnknown("An earlier Git command on this Worktree has no receipt."), {
+              effectId:effect.effectId,commandStarted:false
+            });
+          }
           if (latest.details.automaticFollow) {
             // Automatic follow currently owns exactly one source. Retain its
             // persisted grant and comprehensive safety checks.
@@ -2618,31 +2658,39 @@ export class WorktreeIntegrationJobService {
             || (await this.store.hasUnsettledSessionRuntimeWork?.(binding.sessionId))))) {
             throw new WorktreeIntegrationJobError("ACTIVE_SESSION_IN_PROGRESS", "Stop the active Session before synchronizing this Worktree.", 409);
           }
-          latest = (await this.#requireJob(jobId));
-          if (failures.length || latest.status === "cancellation_requested") return;
-          (await this.#item(latest, recorded.worktreeId, {
-            mergeStatus: "running", rebaseStarted: true, error: null, startedAt: new Date().toISOString(), completedAt: null
-          }, "rebasing", "rebase_started", { auditData: {
-            inspectionMs: Math.round(performance.now() - itemStartedAt),
-            queueMs: Math.round(itemStartedAt - startedAt)
-          } }));
-          const rebaseStartedAt = performance.now();
-          await this.hierarchy.assertOperationFresh(latest.details.plan,jobId);
-          const result = await this.rebaseSource({
-            path: recorded.path, targetHead,
-            expectedSourceHead: recorded.commitHead ?? recorded.sourceHeadBefore,
-            allowResolvedRebase: allowResume && recorded.rebaseStarted === true,
-            syncStrategy:initial.details.plan.syncStrategy,
-            snapshotBase: recorded.snapshotBase ?? null,
-            jobId
+          await withWorktreeOperationLock(recorded.path, async () => {
+            latest = (await this.#requireJob(jobId));
+            if (failures.length || latest.status === "cancellation_requested") return;
+            (await this.#item(latest, recorded.worktreeId, {
+              mergeStatus: "running", rebaseStarted: true, error: null, startedAt: new Date().toISOString(), completedAt: null
+            }, "rebasing", "rebase_started", { auditData: {
+              inspectionMs: Math.round(performance.now() - itemStartedAt),
+              queueMs: Math.round(itemStartedAt - startedAt)
+            } }));
+            const rebaseStartedAt = performance.now();
+            await this.hierarchy.assertOperationFresh(latest.details.plan,jobId);
+            const result = await this.rebaseSource({
+              path: recorded.path, targetHead,
+              expectedSourceHead: recorded.commitHead ?? recorded.sourceHeadBefore,
+              allowResolvedRebase: allowResume && recorded.rebaseStarted === true,
+              syncStrategy:initial.details.plan.syncStrategy,
+              snapshotBase: recorded.snapshotBase ?? null,
+              jobId
+            });
+            (await this.#item((await this.#requireJob(jobId)), recorded.worktreeId, {
+              mergeStatus: result.recovered ? "recovered" : result.alreadySynchronized ? "already_integrated" : "completed",
+              mergeMainHead: result.headOid, conflictFiles: [], error: null,
+              completedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - itemStartedAt)
+            }, "rebasing", "rebase_completed", { auditData: { rebaseMs: Math.round(performance.now() - rebaseStartedAt) } }));
           });
-          (await this.#item((await this.#requireJob(jobId)), recorded.worktreeId, {
-            mergeStatus: result.recovered ? "recovered" : result.alreadySynchronized ? "already_integrated" : "completed",
-            mergeMainHead: result.headOid, conflictFiles: [], error: null,
-            completedAt: new Date().toISOString(), durationMs: Math.round(performance.now() - itemStartedAt)
-          }, "rebasing", "rebase_completed", { auditData: { rebaseMs: Math.round(performance.now() - rebaseStartedAt) } }));
         } catch (error) {
-      if(isWorkspaceOutcomeUnknown(error))throw error;
+          if (isWorkspaceOutcomeUnknown(error)) {
+            error.worktreeId = recorded.worktreeId;
+            await this.#item(latest,recorded.worktreeId,{mergeStatus:"outcome_unknown",error:redactInlineSecrets(error.message)},
+              "rebasing","rebase_outcome_unknown",{auditData:{code:error.code,effectId:error.effectId ?? null,commandStarted:error.commandStarted ?? null}});
+            uncertain.push(error);
+            continue;
+          }
           failures.push({ worktreeId: recorded.worktreeId, error });
           (await this.#item((await this.#requireJob(jobId)), recorded.worktreeId, {
             mergeStatus: error.code === "REBASE_CONFLICT" ? "conflict" : "failed",
@@ -2655,6 +2703,7 @@ export class WorktreeIntegrationJobService {
     // Drain every started worker before cancellation or a terminal Job write.
     const settled = await Promise.allSettled(Array.from({ length: Math.min(initial.details.plan.taskScope ? 1 : this.syncConcurrency, pending.length) }, worker));
     const unexpectedFailure = settled.find(result => result.status === "rejected");
+    if (uncertain.length) throw uncertain[0];
     if (unexpectedFailure) throw unexpectedFailure.reason;
     let latest = (await this.#requireJob(jobId));
     latest = (await this.#update(latest, {
@@ -3853,6 +3902,8 @@ export function presentJob(job) {
     `Final target: ${presented.plan?.orchestration ? "main" : presented.plan?.targetBranchName ?? "main"}`,
     `Current target: ${presented.plan?.targetBranchName ?? presented.plan?.mainPath ?? "unknown"}`,
     `Source: ${current?.branchName ?? current?.worktreeId ?? "unknown"}`,
+    ...(failure?.worktreeId ? [`Worktree: ${failure.worktreeId}`] : []),
+    ...(failure?.effectId ? [`Git operation: ${failure.effectId}`] : []),
     ...(code ? [`Error code: ${code}`] : []),
     ...(failure ? [`Retained failure: ${failure.code} at ${failure.at}`,
       `Underlying code: ${failure.rootCauseCode ?? failure.code}`,
@@ -3879,8 +3930,8 @@ export function presentJob(job) {
     } : {}),
     ...(presented.plan?.operationType === "sync" ? {
       syncExecution: {
-        runningWorktreeIds: presented.plan.items.filter(item => item.mergeStatus === "running").map(item => item.worktreeId),
-        blockedWorktreeIds: presented.plan.items.filter(item => ["failed", "conflict"].includes(item.mergeStatus)).map(item => item.worktreeId)
+        runningWorktreeIds: presented.status !== "running" ? [] : presented.plan.items.filter(item => item.mergeStatus === "running").map(item => item.worktreeId),
+        blockedWorktreeIds: presented.plan.items.filter(item => ["failed", "conflict","outcome_unknown"].includes(item.mergeStatus)).map(item => item.worktreeId)
       }
     } : {}),
     commitPolicyResidue,

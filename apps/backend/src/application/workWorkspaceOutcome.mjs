@@ -6,3 +6,11 @@ export function isWorkspaceOutcomeUnknown(error) {
 export function workspaceOutcomeUnknown(message,cause=null) {
  return Object.assign(new Error(message,{cause}),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
 }
+
+// These managed forms change only the current index, HEAD and checked-out ref.
+// Commands such as update-ref, branch, worktree and multi-ref rebase stay exclusive.
+export function usesCurrentGitBranch(args) {
+  if (args[0] === "rebase") return args.length === 4 && args[1] === "--no-update-refs"
+    && args[2] === "--autostash" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(args[3]);
+  return ["add","commit","merge"].includes(args[0]);
+}

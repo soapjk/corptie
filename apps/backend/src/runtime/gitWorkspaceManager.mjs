@@ -1,4 +1,4 @@
-import {isWorkspaceOutcomeUnknown} from "../application/workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown,usesCurrentGitBranch} from "../application/workWorkspaceOutcome.mjs";
 import {asyncMap,asyncFilter} from "../utils/asyncCollections.mjs";
 import { worktreeProcesses } from "../utils/worktreeProcesses.mjs";
 import { deletionDirectoryIdentity, inspectTaskDeletionRecovery, resumeTaskDeletionCleanup } from "./taskDeletionRecovery.mjs";
@@ -16,7 +16,7 @@ import {
 import { stageValidatedIntegrationTree } from "./integrationStagedTreeValidator.mjs";
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import { ensureProjectLocalState } from "./projectLocalStateDirectory.mjs";
-import { withWorktreeOperationLock } from "./worktreeOperationLock.mjs";
+import { withWorktreeOperationLock, withGitWriteResources } from "./worktreeOperationLock.mjs";
 import { mergeWorkspaceSnapshot, synchronizeWorkspaceSnapshot, prepareSnapshotConflictWorkspace, snapshotBaseForWorktree } from "./workspaceSnapshotIntegration.mjs";
 import { measureStartup } from "../utils/startupTiming.mjs";
 import { ProjectWorkspaceSnapshotService } from "../application/projectWorkspaceSnapshotService.mjs";
@@ -1339,7 +1339,7 @@ export class GitWorkspaceManager {
       return { rebased: false, alreadySynchronized: true, headOid: head };
     }
     try {
-      await this.runGit(input.path, ["rebase", "--autostash", input.targetHead]);
+      await this.runGit(input.path, ["rebase", "--no-update-refs", "--autostash", input.targetHead]);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       const conflicts = (await this.gitOutput(input.path, ["diff", "--name-only", "--diff-filter=U"]))
@@ -2771,6 +2771,19 @@ export class GitWorkspaceManager {
     if(["commit","merge","cherry-pick","rebase","am"].includes(arguments_?.[0]))await this.ensureCommitGate?.(cwd,arguments_);
     const mutates=gitArgumentsMutateWorkspace(arguments_);
     const repositoryId=mutates?await this.#repositoryIdForPath(cwd):null;
+    let branch = null;
+    if (usesCurrentGitBranch(arguments_)) {
+      try {
+        const result = await this.execFile("git",["-C",cwd,"symbolic-ref","--quiet","HEAD"],
+          {encoding:"utf8",maxBuffer:1024});
+        if (result?.stdout?.trim().startsWith("refs/heads/")) branch=result.stdout.trim();
+      } catch { /* Detached or unreadable HEAD uses the exclusive claim. */ }
+    }
+    const execute = () => this.executeClaimedGit(cwd, arguments_, repositoryId, mutates, branch);
+    return mutates ? withGitWriteResources(repositoryId ?? cwd, cwd, branch, execute) : execute();
+  }
+
+  async executeClaimedGit(cwd, arguments_, repositoryId, mutates, branch) {
     const readHead=async()=>{try{return String((await this.execFile("git",["-C",cwd,"rev-parse","--verify","HEAD"],{encoding:"utf8",maxBuffer:1024})).stdout).trim();}catch{return null;}};
     let claim=null;
     let originalDirectory;
@@ -2778,7 +2791,12 @@ export class GitWorkspaceManager {
       originalDirectory=await stat(cwd,{bigint:true});
       const scope=await this.store.readGitMutationScope(repositoryId,resolve(cwd));
       const expectedHead=await readHead();
-      claim=await this.store.claimGitWorkspaceEffect({scope,args:arguments_,expectedHead});
+      try {
+        claim=await this.store.claimGitWorkspaceEffect({scope,args:arguments_,expectedHead,branch});
+      } catch (error) {
+        error.commandStarted=false;
+        throw error;
+      }
       if(claim.retainedEffectId)throw integrationGitError('GIT_EFFECT_RESOURCES_RETAINED','A previous attempt was interrupted. Inspect its retained resources before repeating this command.',{effectId:claim.retainedEffectId,cleanupId:claim.cleanupId});
       if(await readHead()!==expectedHead){await this.store.settleGitWorkspaceEffect(claim,{outcome:"rejected",observedHead:await readHead(),errorCode:"WORKTREE_STATE_CHANGED"});throw integrationGitError("WORKTREE_STATE_CHANGED","Git HEAD changed before the claimed write.");}
     }
@@ -2789,6 +2807,8 @@ export class GitWorkspaceManager {
         ...(arguments_[0]==="status"?{env:{...process.env,GIT_OPTIONAL_LOCKS:"0"}}:{})});
     } catch(error) {
       if(claim){
+        error.commandStarted=true;
+        error.effectId=claim.effectId;
         const outcome=isWorkspaceOutcomeUnknown(error)||error.killed||error.signal?'unknown':'rejected';
         const receipt=await this.store.settleGitWorkspaceEffect(claim,{outcome,observedHead:await readHead(),errorCode:String(error.code??'GIT_COMMAND_FAILED')});
         if(receipt.resources_retained)throw integrationGitError(receipt.errorCode,'Git was interrupted. Its resources were retained for inspection.');

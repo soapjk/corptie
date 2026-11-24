@@ -156,6 +156,16 @@ export function createWorktreeIntegrationServices({
     abortMerge: (input) => gitWorkspaces.abortIntegrationMerge(input),
     inspectRollbackTarget: input => gitWorkspaces.inspectIntegrationRollbackTarget(input),
     rollbackTarget: input => gitWorkspaces.rollbackIntegrationTarget(input),
+    verifySyncResult: async input => {
+      try {
+        const tree=await gitWorkspaces.inspectSyncWorktree({...input,allowResume:false});
+        if(tree.branchName!==input.item.branchName || tree.operationState || tree.dirty) return null;
+        for(const head of [input.targetHead,input.item.commitHead ?? input.item.sourceHeadBefore]){
+          if(!head || !await gitWorkspaces.gitSucceeds(tree.path,["merge-base","--is-ancestor",head,tree.headOid]))return null;
+        }
+        return tree.headOid;
+      } catch { return null; }
+    },
     rebaseSource: (input) => gitWorkspaces.rebaseIntegrationSource(input),
     inspectSyncWorktree: input => gitWorkspaces.inspectSyncWorktree(input),
     fastForwardSource: (input) => gitWorkspaces.fastForwardIntegrationSource(input),

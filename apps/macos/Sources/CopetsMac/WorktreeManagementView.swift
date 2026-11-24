@@ -1388,7 +1388,7 @@ struct WorktreeManagementView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if job.plan.operationType == "sync" {
+            if job.plan.operationType == "sync" && job.status == "running" {
                 syncExecutionProgress(job)
             } else if let current = job.currentWorktreeId,
                let item = job.plan.items.first(where: { $0.worktreeId == current }) {
@@ -1462,7 +1462,7 @@ struct WorktreeManagementView: View {
                 }
             } else if let blocker = job.stagedTreeBlocker {
                 stagedTreeBlockerDetails(blocker)
-            } else if let error = job.error {
+            } else if let error = job.error, job.errorSummary != error {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
             if let diagnostic = job.diagnosticText ?? job.error {

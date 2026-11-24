@@ -2345,9 +2345,21 @@ test("parallel sync inspects only each source and rebases independent branches o
     const targetHead = (await gitOutput(["rev-parse", "HEAD"], fixture.repository)).trim();
     fixture.store.upsertGitWorkspaceSnapshot(await createGitWorkspaceSnapshot(fixture.repository));
     const commands = [];
+    let releaseFirst;
+    const secondFinished = new Promise(resolve => { releaseFirst = resolve; });
     const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(fixture.store), execFile: async (binary, args, options) => {
       commands.push(args);
-      return execFileAsync(binary, args, options);
+      if (args[2] === "rebase" && args[1] === sources[0].path) {
+        let timeout;
+        try {
+          await Promise.race([secondFinished,new Promise((_,reject) => {
+            timeout=setTimeout(() => reject(new Error("Independent rebase blocked")),5000);
+          })]);
+        } finally { clearTimeout(timeout); }
+      }
+      const result = await execFileAsync(binary, args, options);
+      if (args[2] === "rebase" && args[1] === sources[1].path) releaseFirst();
+      return result;
     } });
     await Promise.all(sources.map(async item => {
       const inspected = await manager.inspectSyncWorktree({ repositoryId: fixture.repositoryId, item, targetHead });
@@ -2649,5 +2661,31 @@ test("commit policy review ignores nested repositories but still flags new Markd
     );
     assert.equal(review.files.some(entry => entry.path.includes(".worktrees")), false,
       "nested repository files must not be included in the reviewed Markdown set");
+  } finally { await f.close(); }
+});
+
+test("two merges targeting main serialize and preserve both source commits", async () => {
+  const f = await createFixture("two-target-writers");
+  try {
+    const manager = new GitWorkspaceManager({store:workWorkspaceTestStore(f.store)});
+    const base = (await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
+    const sources = [];
+    for (const name of ["left","right"]) {
+      const path = join(f.directory,name);
+      await git(["worktree","add","-b",name,path,base],f.repository);
+      await writeFile(join(path,name),name);
+      await git(["add",name],path);
+      await git(["commit","-m",name],path);
+      sources.push((await gitOutput(["rev-parse","HEAD"],path)).trim());
+    }
+    const results = await Promise.allSettled(sources.map(sourceHead=>manager.mergeIntegrationSource({
+      mainPath:f.repository,sourceHead,expectedMainHead:base
+    })));
+    const pending = results.findIndex(result => result.status === "rejected");
+    assert.equal(results.filter(result => result.status === "fulfilled").length,1);
+    assert.equal(results[pending].reason.code,"MAIN_HEAD_CHANGED");
+    const reviewed = (await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
+    await manager.mergeIntegrationSource({mainPath:f.repository,expectedMainHead:reviewed,sourceHead:sources[pending]});
+    for(const head of sources) await git(["merge-base","--is-ancestor",head,"HEAD"],f.repository);
   } finally { await f.close(); }
 });
