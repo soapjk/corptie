@@ -11,7 +11,7 @@ export class AsyncHubService extends HubService {
     const ranked = await this.rankMemory(String(intent ?? "").trim(), candidates, { allowEmbedding: options.allowEmbedding !== false });
     const selected = ranked.filter(entry => entry.score > 0).slice(0, Math.max(1, Math.min(100, Number(options.limit) || 20)))
       .map(entry => memoryVersionStamp(entry.memory));
-    return knowledgeCommand(this.store, "commitMemorySelection", [{ scope, scopeProof: snapshot.scopeProof, selected,
+    return knowledgeCommand(this.store, "commitMemorySelection", [{ scope, selected,
       touch: options.touch !== false }]);
   }
   readEmbedding(memory) { return this.store.readMemoryEmbeddingSnapshot(memoryVersionStamp(memory)); }
