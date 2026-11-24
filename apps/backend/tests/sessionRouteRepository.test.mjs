@@ -59,8 +59,7 @@ test("worktree occupancy ignores message deliveries and their admission work whi
     assert.equal(store.getSessionRuntimeBlocker("session:busy",{includeDeliveries:false}),null);
     assert.deepEqual(store.getSessionRuntimeBlocker("session:busy",{includeQueued:false}), {reason:"BACKGROUND_OPERATION"},
       "claimed work blocks Git even before Provider acknowledgement");
-    store.updateMessageDelivery("delivery:busy",{status:"delivery_unknown"});
-    assert.equal(store.getSessionRuntimeBlocker("session:busy",{includeQueued:false}).reason,"UNSETTLED_DELIVERY");
+    // An acknowledged-but-running Provider turn makes the Delivery active.
     store.updateMessageDelivery("delivery:busy",{status:"processing",providerTurnId:"turn:busy"});
     // Finish the admission queue operation; the remaining blocker is the Delivery.
     store.db.run("UPDATE agent_operations SET status='completed' WHERE session_id=?",["session:busy"]);
@@ -73,6 +72,12 @@ test("worktree occupancy ignores message deliveries and their admission work whi
     store.upsertSessionTurn({sessionId:"session:busy",bindingId:binding.bindingId,routingVersion:1,turnId:"turn:busy",executionStatus:"completed"});
     store.settleMessageDeliveryFromTurn("delivery:busy");
     assert.equal(store.hasUnsettledSessionRuntimeWork("session:busy"),false);
+    // B3: a receipt-missing delivery settles as `failed` and never reopens as
+    // an unsettled blocker for a Session whose Turns are all settled.
+    store.updateMessageDelivery("delivery:busy",{status:"processing",lastError:null});
+    store.updateMessageDelivery("delivery:busy",{status:"failed",lastError:"PROVIDER_RECEIPT_MISSING"});
+    assert.equal(store.hasUnsettledSessionRuntimeWork("session:busy"),false,
+      "a failed delivery alone must not block Worktree sync");
     const plans = store.selectAll("EXPLAIN QUERY PLAN SELECT 1 FROM message_deliveries WHERE session_id=? AND status IN ('queued','processing') LIMIT 1",["session:busy"]);
     assert.ok(plans.some(row=>row.detail.includes("idx_message_deliveries_session")),JSON.stringify(plans));
   } finally { await store.close(); }

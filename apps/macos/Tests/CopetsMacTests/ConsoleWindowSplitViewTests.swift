@@ -471,4 +471,20 @@ struct ConsoleWindowSplitViewTests {
         #expect(!source.contains("view.accessory.rootView = accessoryRoot()"))
         #expect(source.contains("static func dismantleNSView"))
     }
+
+    @Test
+    func detailRailSlideReportsItsOwnSizeWithoutMeasuringTheNestedHost() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/CopetsMac/ConsoleWindowSplitView.swift"),
+            encoding: .utf8)
+        #expect(source.contains("func sizeThatFits(_ proposal: ProposedViewSize, nsView: DetailRailSlideView<Content>, context: Context) -> CGSize?"))
+        #expect(source.contains("CGSize(width: DetailRailGeometry.viewportWidth,"))
+        #expect(!source.contains("nsView.sizeThatFits("),
+            "Measuring the nested NSHostingView re-enters SwiftUI geometry")
+        #expect(!source.contains("nsView.intrinsicContentSize"),
+            "The nested host's intrinsic size must not be requested from layout")
+    }
 }

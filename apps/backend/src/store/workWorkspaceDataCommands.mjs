@@ -391,7 +391,7 @@ export const workWorkspaceDataHandlers={
  },
  prepareTaskDeletionSessionStop(store,sessionId){
   const session=store.getSession(sessionId),route=store.getLogicalSessionByLegacySessionId(sessionId);
-  const deliveries=store.selectAll("SELECT delivery_id,status,provider_turn_id FROM message_deliveries WHERE session_id=? AND status IN ('queued','dispatching','accepted','processing','delivery_unknown')",[sessionId]);
+  const deliveries=store.selectAll("SELECT delivery_id,status,provider_turn_id FROM message_deliveries WHERE session_id=? AND status IN ('queued','dispatching','accepted','processing')",[sessionId]);
   for(const row of deliveries)if(row.status==='queued')store.updateMessageDelivery(row.delivery_id,{status:'cancelled'});
   for(const task of store.listAgentTasksForSession(sessionId,{statuses:['queued']}))store.updateAgentTask(task.taskId,{status:'cancelled',cancellation:{actor:'task_deletion',reason:'TASK_DELETED'}});
   const running=store.listAgentTasksForSession(sessionId,{statuses:['running']});

@@ -71,17 +71,10 @@ export function reconcileAuthoritativeRunState(session, status) {
   };
 }
 
-export function sessionHasActiveRun(session) {
-  const continuationState = session?.external?.workspace?.continuationState;
-  const activeTurnId = session?.external?.activeTurnId || session?.rawStatus?.activeTurnId;
-  // Workspace continuation state is orchestration state, not Provider runtime
-  // state. In particular, a durable `running` value can survive a process
-  // restart after its Provider turn has already stopped. Never let that
-  // synthetic presentation keep the queue blocked without an active turn.
-  if (["pending", "queued", "running"].includes(continuationState) && !activeTurnId) return false;
-  return ["running", "blocked"].includes(session?.status)
-    || Boolean(activeTurnId);
-}
+// Single authority: sessionActivityPolicy owns the terminal-Session rule and
+// the active-delivery vocabulary. Re-exported so existing call sites keep
+// importing from here while both judgement paths share one definition.
+export { sessionHasActiveRun } from "../domain/sessionActivityPolicy.mjs";
 
 export function applyWorkspaceContinuationPresentation(session, transition) {
   if (!session || !transition) return session;

@@ -118,7 +118,7 @@ export const messageDomainHandlers = Object.freeze({
     }
     const competingDispatch = store.selectOne(`SELECT delivery_id FROM message_deliveries
       WHERE session_id = ? AND delivery_id IS NOT ?
-        AND status IN ('dispatching', 'accepted', 'processing', 'delivery_unknown') LIMIT 1`, [sessionId, deliveryId]);
+        AND status IN ('dispatching', 'accepted', 'processing') LIMIT 1`, [sessionId, deliveryId]);
     if (competingDispatch) return { allowed: false, code: "SESSION_BUSY" };
     const delivery = deliveryId ? store.getMessageDelivery(deliveryId) : null;
     if (deliveryId && !delivery) return { allowed: false, code: "MESSAGE_DELIVERY_NOT_FOUND" };
@@ -144,7 +144,7 @@ export const messageDomainHandlers = Object.freeze({
     return { requeued: true, delivery: store.updateMessageDelivery(deliveryId, { status: "queued", lastError: null }) };
   },
   recordMessageDispatchFailure(store, { sessionId, deliveryId, status, message }) {
-    if (!["queued", "failed", "delivery_unknown"].includes(status)) fail("INVALID_DELIVERY_STATUS");
+    if (!["queued", "failed"].includes(status)) fail("INVALID_DELIVERY_STATUS");
     const current = deliveryId ? store.getMessageDelivery(deliveryId) : null;
     if (!current) return { delivery: null };
     if (current.sessionId !== sessionId) fail("MESSAGE_DELIVERY_CONFLICT");
@@ -174,7 +174,7 @@ export const messageDomainHandlers = Object.freeze({
     let delivery = current;
     if (current) {
       const status = ({ completed: "completed", failed: "failed", cancelled: "cancelled", running: "processing", blocked: "processing" }[turn?.execution_status])
-        ?? (accepted ? "accepted" : "delivery_unknown");
+        ?? (accepted ? "accepted" : "failed");
       store.updateMessageDelivery(deliveryId, { status, providerTurnId: result.turnId,
         providerAcknowledgedAt: accepted || turn ? timestamp : null, lastError: null });
       delivery = store.settleMessageDeliveryFromTurn(deliveryId);

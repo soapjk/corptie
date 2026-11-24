@@ -372,6 +372,16 @@ private struct DetailRailSlide<Content: View>: NSViewRepresentable {
         view.host.rootView = content()
         view.setVisible(visible, duration: duration, onSlideOutFinished: onSlideOutFinished)
     }
+
+    /// The shell owns a nested NSHostingView pinned by constraints. Letting
+    /// AppKit measure that shell asks the inner host for minSize() from inside
+    /// the current SwiftUI transaction; the inner graph then re-enters the
+    /// outer geometry and grows without bound. Report the caller's viewport
+    /// width directly and never measure the native subtree here.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DetailRailSlideView<Content>, context: Context) -> CGSize? {
+        CGSize(width: DetailRailGeometry.viewportWidth,
+            height: proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? 700)
+    }
 }
 
 private final class DetailRailSlideView<Content: View>: NSView, DetailRailSlidePositioning {

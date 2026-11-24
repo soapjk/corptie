@@ -302,8 +302,8 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     providerId: reference.providerId, turnId: providerTurnId
   });
   if (!dispatchAccepted && !["running", "blocked", "completed", "failed", "cancelled"].includes(receipt.turnStatus)) {
-    throw Object.assign(new Error("Provider message delivery is unknown; do not resend automatically."), {
-      code: "DELIVERY_UNKNOWN", dispatchState: "unknown", deliveryStatus: "delivery_unknown"
+    throw Object.assign(new Error("Provider did not acknowledge the message; it was not resent automatically."), {
+      code: "PROVIDER_RECEIPT_MISSING", dispatchState: "unknown", deliveryStatus: "failed"
     });
   }
   if (dispatchAccepted) logSessionMessageLatency(latencyTrace, "session_execution_started", {

@@ -260,9 +260,9 @@ test("an unknown send receipt keeps delivery uncertain without inventing a runni
     onTurnAccepted: () => assert.fail("unknown Turn cannot be probed")
   });
   await assert.rejects(operation.sendUnifiedSessionMessage("session", "hello", { deliveryId: "delivery" }, { fromAgentWorkQueue: true }), {
-    code: "DELIVERY_UNKNOWN", dispatchState: "unknown", deliveryStatus: "delivery_unknown"
+    code: "PROVIDER_RECEIPT_MISSING", dispatchState: "unknown", deliveryStatus: "failed"
   });
-  assert.equal(delivery.status, "delivery_unknown");
+  assert.equal(delivery.status, "failed");
   assert.equal(delivery.providerTurnId, "turn:uncertain");
   assert.equal(delivery.providerAcknowledgedAt, null);
   assert.equal(calls.some(([name, type]) => name === "event" && type === "SessionRunStarted"), false);
@@ -491,7 +491,7 @@ test("an ambiguous history delivery recovers for a new message and never replays
   const calls = [];
   const { operation } = fixture({
     requireSessionReference: () => ref,
-    store: { getLogicalSession: () => ({}), getMessageDelivery: () => ({ status: "delivery_unknown" }) },
+    store: { getLogicalSession: () => ({}), getMessageDelivery: () => ({ status: "failed" }) },
     sessionApplicationService: {
       recoverUnavailableSession: input => {
         calls.push(input);

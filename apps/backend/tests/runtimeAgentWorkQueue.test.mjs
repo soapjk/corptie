@@ -516,7 +516,7 @@ test('a lost real preparation ACK is decided by its receipt and dispatches exact
   const held = await store.getAgentTask(task.taskId);
   assert.equal(held.status, 'running');
   assert.equal(held.executionEvidence.restartRecovery.state, 'outcome_unknown');
-  assert.equal((await store.getMessageDelivery('delivery:queue')).status, 'delivery_unknown');
+  assert.equal((await store.getMessageDelivery('delivery:queue')).status, 'failed');
   assert.equal(await f.queue.runtimeQueuePosition(task.sessionId, task.taskId), 0);
   assert.equal(f.sends.length, 1, 'the confirmed dispatch is never resubmitted');
   await action('queueTerminal');

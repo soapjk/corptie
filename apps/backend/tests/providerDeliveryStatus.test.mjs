@@ -29,6 +29,7 @@ test("known validation and binding failures are terminal", () => {
   }
 });
 
-test("transport failures after dispatch remain delivery unknown", () => {
-  assert.equal(providerDeliveryFailureStatus({ code: "PROVIDER_TRANSPORT_CLOSED" }), "delivery_unknown");
+test("transport failures after dispatch are failed, never a permanent unknown", () => {
+  assert.equal(providerDeliveryFailureStatus({ code: "PROVIDER_TRANSPORT_CLOSED" }), "failed");
+  assert.equal(providerDeliveryFailureStatus({ code: "PROVIDER_SEND_RECEIPT_INVALID" }), "failed");
 });

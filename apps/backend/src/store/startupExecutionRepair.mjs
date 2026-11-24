@@ -40,6 +40,25 @@ export function reconcileStartupExecution(store, coordinationTurns) {
 
 export const RESTART_DELIVERY_UNKNOWN = "Message delivery is unconfirmed after application restart; waiting for Provider evidence. The message was not resent.";
 
+// A `failed` Delivery may mean two things after B3 binary state: a definite
+// Provider rejection, or "no receipt, outcome unresolved". Only the former is
+// a durable terminal fact that may settle its operation. The latter must
+// remain reconcilable by a late Provider turn, so it is identified by these
+// receipt-missing reasons carried in last_error.
+export const RECEIPT_MISSING_MARKER = "PROVIDER_RECEIPT_MISSING";
+export function isReceiptMissingDelivery(delivery) {
+  if (!delivery || delivery.status !== "failed") return false;
+  const reason = String(delivery.last_error ?? "").trim();
+  // No reason at all is an unresolved receipt, not a definite Provider
+  // rejection. Known validation failures are handled by the Turn instead.
+  if (!reason) return true;
+  return reason.includes(RECEIPT_MISSING_MARKER)
+    || reason.includes("transport closed")
+    || reason.includes(RESTART_DELIVERY_UNKNOWN)
+    || /timed out|timeout|expired before submission/i.test(reason);
+}
+
+
 export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selectAll, runInTransaction, db, scheduleSave }, timestamp = new Date().toISOString(), retainedQueuedIds = []) {
   const retained = new Set(retainedQueuedIds);
   const counts = { tasks: 0, deliveries: 0, collaborationDeliveries: 0, sessionCollaborationDeliveries: 0, turns: 0 };
@@ -78,7 +97,10 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
           ? selectAll(`SELECT * FROM session_turns WHERE session_id=? AND turn_id=?
               ${delivery ? "AND binding_id=?" : ""} LIMIT 2`, [operation.session_id, turnId, ...(delivery ? [delivery.binding_id] : [])]) : [];
         const terminal = turns.length === 1 && ["completed", "failed", "cancelled"].includes(turns[0].execution_status) ? turns[0] : null;
-        const deliveryTerminal = delivery && ["completed", "failed", "cancelled"].includes(delivery.status) ? delivery.status : null;
+        // A receipt-missing `failed` Delivery is not a definite Provider
+        // outcome; keep the operation running so a late turn can settle it.
+        const deliveryTerminal = delivery && ["completed", "failed", "cancelled"].includes(delivery.status)
+          && !isReceiptMissingDelivery(delivery) ? delivery.status : null;
         if (terminal || deliveryTerminal) {
           // An actual persisted outcome can settle work; a host restart cannot.
           const status = terminal?.execution_status ?? deliveryTerminal;
@@ -104,7 +126,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
             && evidence.restartRecovery?.reason === "DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE"
             && evidence.restartRecovery.state === "outcome_unknown" && source.dispatchBlock?.code === "DISPATCH_OUTCOME_UNKNOWN"
             && operation.last_error === "The operation expired before submission to SQLite."
-            && delivery?.last_error === operation.last_error && delivery.status === "delivery_unknown"
+            && delivery?.last_error === operation.last_error && delivery.status === "failed"
             && delivery.message_id === (source.messageId ?? operation.task_id) && delivery.attempt_count === 0
             && !turnId && !delivery.last_attempt_at && !delivery.provider_acknowledged_at) {
           const error = operation.last_error;
@@ -120,7 +142,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         }
         const deliveryAttempted = delivery && (delivery.attempt_count > 0 || delivery.last_attempt_at
           || delivery.provider_turn_id || delivery.provider_acknowledged_at
-          || ["dispatching", "accepted", "processing", "delivery_unknown"].includes(delivery.status));
+          || ["dispatching", "accepted", "processing"].includes(delivery.status));
         const markedUnknown = evidence.restartRecovery?.state === "outcome_unknown";
         const externallyAttempted = Boolean(turnId || source.runtimeDispatchAttempted || source.mailboxDispatchAttempted || deliveryAttempted || markedUnknown);
         const ordinaryMessage = isDirectUserMessageSource(source.type)
@@ -156,11 +178,13 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
             [JSON.stringify({ ...evidence, restartRecovery: recovery }), attachTurn, timestamp, operation.task_id]);
             counts.tasks += db.getRowsModified();
           }
-          // Keep accepted/running Provider facts exactly as recorded. Only a
-          // dispatch with no Provider proof becomes explicitly uncertain.
+          // Keep accepted/running Provider facts exactly as recorded. A dispatch
+          // with no Provider proof becomes an explicit failure, never a
+          // third "unknown" state: failed is terminal and cannot be replayed
+          // as if it were proven unsent (B3 binary delivery state).
           if (delivery && !delivery.provider_turn_id && !delivery.provider_acknowledged_at
               && ["dispatching", "queued"].includes(delivery.status)) {
-            db.run("UPDATE message_deliveries SET status='delivery_unknown', last_error=COALESCE(last_error, ?), updated_at=? WHERE delivery_id=?",
+            db.run("UPDATE message_deliveries SET status='failed', last_error=COALESCE(last_error, ?), updated_at=? WHERE delivery_id=?",
               [RESTART_DELIVERY_UNKNOWN, timestamp, delivery.delivery_id]);
             counts.deliveries += db.getRowsModified();
           }

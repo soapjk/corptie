@@ -270,6 +270,18 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     });
     runDataMigrationOnce("delivered-user-input-cards-v1", () => repairDeliveredUserInputCards({ db, selectAll }));
     steps.repairRegressedTerminalSessionTurns();
+    // B3: delivery state is binary. Legacy `delivery_unknown` meant "no
+    // receipt, outcome unresolved" and never settled, so a settled Session
+    // stayed "busy" forever and blocked Worktree sync. Fold it into `failed`
+    // with an explicit reason; `failed` is terminal and never auto-replayed
+    // (requeue only touches proven-unsent queued/dispatching rows).
+    runDataMigrationOnce("binary-delivery-state-v1", () => {
+      db.run(`UPDATE message_deliveries SET status='failed',
+          last_error=CASE WHEN last_error IS NULL OR last_error=''
+            THEN 'PROVIDER_RECEIPT_MISSING' ELSE last_error END,
+          updated_at=updated_at
+        WHERE status='delivery_unknown'`);
+    });
     dropColumnIfExists("agents", "provider");
     steps.ensureAssistantAgent();
     db.run("DROP INDEX IF EXISTS idx_agents_assistant_work_dir");

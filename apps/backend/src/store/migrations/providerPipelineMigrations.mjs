@@ -102,9 +102,12 @@ export function ensureProviderEventPipelineTables({ db, ensureColumn }) {
       routing_version INTEGER NOT NULL,
       provider_id TEXT NOT NULL,
       provider_session_id TEXT NOT NULL,
+      -- Binary delivery state: accepted has a Provider turn/receipt,
+      -- failed has neither. The old delivery_unknown was a third state
+      -- that never settled and blocked Worktree sync forever; B3 removes it.
       status TEXT NOT NULL CHECK (status IN (
         'queued', 'dispatching', 'accepted', 'processing', 'completed',
-        'failed', 'cancelled', 'delivery_unknown'
+        'failed', 'cancelled'
       )),
       attempt_count INTEGER NOT NULL DEFAULT 0,
       provider_turn_id TEXT,

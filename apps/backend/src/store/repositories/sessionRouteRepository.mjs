@@ -1,4 +1,5 @@
 import { coordinationDelegation } from "../../domain/coordinationDelegation.mjs";
+import { ACTIVE_DELIVERY_STATUSES, ACTIVE_DELIVERY_STATUSES_WITH_QUEUED } from "../../domain/sessionActivityPolicy.mjs";
 import { randomUUID } from "node:crypto";
 import { normalizeSessionTitle } from "../../utils/sessionTitles.mjs";
 import { SESSION_KIND } from "../../utils/sessionKinds.mjs";
@@ -351,20 +352,34 @@ export class SessionRouteRepository {
 
   getSessionRuntimeBlocker(sessionId, { includeCount = true, includeQueued = true, includeDeliveries = true } = {}) {
     const id = requiredText(sessionId, "sessionId");
+    // A Turn is the durable authority for "still running". It is checked
+    // before, and independently of, the terminal-Session short circuit below:
+    // a Turn left running by a crash must still block even if the Session
+    // projection already says complete.
     const activeTurn = this.selectOne(
       `SELECT execution_status FROM session_turns
        WHERE session_id=? AND execution_status IN ('running','blocked') LIMIT 1`,
       [id]
     );
     if (activeTurn) return { reason: activeTurn.execution_status === "blocked" ? "WAITING_APPROVAL" : "ACTIVE_TURN" };
+
+    // Delivery states come from sessionActivityPolicy — the same vocabulary
+    // sessionHasActiveRun uses. `delivery_unknown` is deliberately absent: it
+    // means "outcome unresolved", not "still in flight", and is settled as
+    // failed by B3. A stale row therefore cannot block Worktree sync forever.
+    // Do NOT short-circuit on a terminal Session status here: persistence only
+    // stores settled statuses, so that would also release genuinely queued
+    // work. The Turn check above is the durable authority for "still running".
+    const deliveryStatuses = includeQueued ? ACTIVE_DELIVERY_STATUSES_WITH_QUEUED : ACTIVE_DELIVERY_STATUSES;
+    const statusList = deliveryStatuses.map((value) => `'${value}'`).join(",");
     const activeDelivery = includeDeliveries && this.selectOne(
       `SELECT 1 AS active FROM message_deliveries
-       WHERE session_id=? AND status IN (${includeQueued ? "'queued'," : ""}'dispatching','accepted','processing','delivery_unknown') LIMIT 1`,
+       WHERE session_id=? AND status IN (${statusList}) LIMIT 1`,
       [id]
     );
     if (activeDelivery) return { reason: "UNSETTLED_DELIVERY", ...(includeCount ? { count: Number(this.selectOne(
       `SELECT COUNT(*) AS count FROM message_deliveries
-       WHERE session_id=? AND status IN (${includeQueued ? "'queued'," : ""}'dispatching','accepted','processing','delivery_unknown')`, [id]
+       WHERE session_id=? AND status IN (${statusList})`, [id]
     ).count) } : {}) };
     const activeWork = this.selectOne(
       `SELECT 1 AS active FROM agent_operations

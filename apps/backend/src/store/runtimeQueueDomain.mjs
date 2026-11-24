@@ -93,7 +93,7 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
     store.scheduleSave();
     const delivery = store.getMessageDeliveryForMessage(task.source?.messageId ?? task.taskId);
     if (delivery?.sessionId === task.sessionId && ['queued', 'dispatching'].includes(delivery.status) && !delivery.providerTurnId && !delivery.providerAcknowledgedAt) {
-      store.updateMessageDelivery(delivery.deliveryId, { status: 'delivery_unknown', lastError: task.lastError });
+      store.updateMessageDelivery(delivery.deliveryId, { status: 'failed', lastError: task.lastError });
     }
     return block(task, dispatchBlocked('DISPATCH_OUTCOME_UNKNOWN', 'blocked', task.lastError));
   }

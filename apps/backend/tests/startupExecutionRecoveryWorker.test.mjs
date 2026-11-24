@@ -167,7 +167,7 @@ for (const phase of ["database-receipt", "provider-acknowledgement"]) {
     assert.equal(seed.getAgentTask("message:test").status, "running");
     assert.equal(seed.getAgentTask("message:test").executionEvidence.restartRecovery.state, "outcome_unknown");
     assert.equal(seed.getMessageDelivery("delivery:test").status,
-      phase === "database-receipt" ? "processing" : "delivery_unknown");
+      phase === "database-receipt" ? "processing" : "failed");
     const waiting = seed.getSessionItem("session:test", "message:test");
     assert.equal(waiting.executionBlock.code, "PROCESS_RESTART_DELIVERY_UNKNOWN");
     assert.equal(waiting.userMessageStatus, phase === "database-receipt" ? "processing" : "unknown");
@@ -218,7 +218,7 @@ test('restart restores direct user IDs but holds uncertain runtime intents and r
     await reconcileStartupQueue(store, (_session, id) => registered.push(id));
     assert.deepEqual(registered.sort(), ['desktop', 'remote']);
     assert.equal(store.getAgentTask('intent').executionEvidence.restartRecovery.state, 'outcome_unknown');
-    assert.equal(store.getMessageDelivery('delivery:intent').status, 'delivery_unknown');
+    assert.equal(store.getMessageDelivery('delivery:intent').status, 'failed');
     assert.equal(store.getAgentTask('automation').status, 'failed');
     assert.equal(store.getAgentTask('withdrawn').status, 'cancelled');
   }

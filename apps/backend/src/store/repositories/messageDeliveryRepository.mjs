@@ -51,10 +51,12 @@ export class MessageDeliveryRepository {
       `SELECT * FROM message_deliveries
        WHERE session_id = ? AND binding_id = ?
          AND provider_turn_id IS NULL AND (
-           status = 'dispatching' OR status = 'delivery_unknown' AND attempt_count > 0 AND EXISTS (
-             SELECT 1 FROM agent_operations op WHERE op.session_id=message_deliveries.session_id
-               AND (op.task_id=message_deliveries.message_id OR json_extract(op.source_json,'$.deliveryId')=message_deliveries.delivery_id)
-               AND json_extract(op.execution_evidence_json,'$.restartRecovery.state')='outcome_unknown'
+           status = 'dispatching'
+           OR status = 'failed' AND (
+             last_error IS NULL OR last_error = ''
+             OR instr(last_error,'PROVIDER_RECEIPT_MISSING') > 0
+             OR instr(last_error,'transport closed') > 0
+             OR instr(last_error,'unconfirmed after application restart') > 0
            ))
        ORDER BY last_attempt_at ASC, created_at ASC, delivery_id ASC
        LIMIT 2`,
@@ -73,7 +75,7 @@ export class MessageDeliveryRepository {
       providerAcknowledgedAt: acknowledgedAt,
       lastError: null,
       updatedAt: acknowledgedAt
-    });
+    }, { receiptReconciliation: true });
   }
 
   insertUserMessageDelivery({ deliveryId, messageId, sessionId, binding, source, createdAt }) {
@@ -107,13 +109,19 @@ export class MessageDeliveryRepository {
     return { inserted, delivery: existing };
   }
 
-  updateMessageDelivery(deliveryId, patch = {}) {
+  updateMessageDelivery(deliveryId, patch = {}, options = {}) {
     return this.runInTransaction(() => {
       const current = this.getMessageDelivery(deliveryId);
       if (!current) return null;
+      // A late Provider Turn can reconcile a receipt-missing `failed` Delivery
+      // into `processing` -- that is the original message being settled, not a
+      // retry. Only the explicit claim path opts into this; ordinary callers
+      // still cannot reopen a terminal Delivery.
+      const receiptReconciliation = options.receiptReconciliation === true
+        && current.status === "failed" && !current.providerTurnId && patch.status === "processing" && patch.providerTurnId;
       // Late lifecycle items and command acknowledgements may supplement the
       // correlation, but cannot reopen a settled Delivery or erase its failure.
-      if (terminalStatuses.has(current.status)) {
+      if (terminalStatuses.has(current.status) && !receiptReconciliation) {
         patch = { ...patch, status: current.status, lastError: current.lastError,
           attemptCount: current.attemptCount, lastAttemptAt: current.lastAttemptAt,
           providerTurnId: current.providerTurnId ?? patch.providerTurnId ?? null,
@@ -143,7 +151,7 @@ export class MessageDeliveryRepository {
           deliveryId
         ]
       );
-      const messageStatus = status === "delivery_unknown" ? "unknown" : status;
+      const messageStatus = status;
       this.db.run(
         `UPDATE session_items SET
            status = ?,
@@ -162,16 +170,14 @@ export class MessageDeliveryRepository {
       );
       const itemChanged = this.db.getRowsModified() > 0;
       // A late Provider fact resolves the restart-only waiting projection. Do
-      // not retain its unknown label after the authoritative delivery advances.
+      // not retain its stale label after the authoritative delivery advances.
       let recoveryProjectionChanged = false;
-      if (status !== "delivery_unknown") {
-        this.db.run(`UPDATE session_items SET raw_metadata_json=json_set(raw_metadata_json,
-            '$.userMessageStatus', ?, '$.processingError', ?, '$.executionBlock', NULL), turn_status=?
-          WHERE session_id=? AND id=? AND json_valid(raw_metadata_json)
-            AND json_extract(raw_metadata_json,'$.executionBlock.code')='PROCESS_RESTART_DELIVERY_UNKNOWN'`,
-        [messageStatus, value("lastError", current.lastError), messageStatus, current.sessionId, current.messageId]);
-        recoveryProjectionChanged = this.db.getRowsModified() > 0;
-      }
+      this.db.run(`UPDATE session_items SET raw_metadata_json=json_set(raw_metadata_json,
+          '$.userMessageStatus', ?, '$.processingError', ?, '$.executionBlock', NULL), turn_status=?
+        WHERE session_id=? AND id=? AND json_valid(raw_metadata_json)
+          AND json_extract(raw_metadata_json,'$.executionBlock.code')='PROCESS_RESTART_DELIVERY_UNKNOWN'`,
+      [messageStatus, value("lastError", current.lastError), messageStatus, current.sessionId, current.messageId]);
+      recoveryProjectionChanged = this.db.getRowsModified() > 0;
       if (itemChanged || recoveryProjectionChanged) this.notifyTimelineDirty(current.sessionId, {
         quickMessagesChanged: ["failed", "cancelled"].includes(current.status) !== ["failed", "cancelled"].includes(status)
       });

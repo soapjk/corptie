@@ -182,7 +182,7 @@ test('unknown runtime dispatch survives reopen and cannot be retried or overwrit
   assert.equal(prepared.prepared, true);
   const held = await store.settleRuntimeQueueDispatch(prepared.task, { state: 'unknown', message: 'Provider acknowledgement lost' });
   assert.equal(held.executionEvidence.restartRecovery.state, 'outcome_unknown');
-  assert.equal((await store.getMessageDelivery('delivery:queue')).status, 'delivery_unknown');
+  assert.equal((await store.getMessageDelivery('delivery:queue')).status, 'failed');
   await store.close();
   const reopened = await open();
   const after = await reopened.readRuntimeQueueSnapshot(task.sessionId, []);

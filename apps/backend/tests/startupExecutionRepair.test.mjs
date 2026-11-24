@@ -22,7 +22,7 @@ test("restart retains the original undelivered chat and never replays cancelled,
   add("current");add("mobile","remote-client");add("auto","scheduled_session_task");
   add("withdrawn");store.updateAgentTask("withdrawn",{status:"cancelled"});store.updateMessageDelivery("d:withdrawn",{status:"cancelled"});
   add("attempted");store.updateMessageDelivery("d:attempted",{attemptCount:1,lastAttemptAt:new Date().toISOString()});
-  add("unknown");store.updateMessageDelivery("d:unknown",{status:"delivery_unknown",providerTurnId:"turn:unknown"});
+  add("unknown");store.updateMessageDelivery("d:unknown",{status:"failed",providerTurnId:"turn:unknown"});
   add("running");store.updateAgentTask("running",{status:"running"});
   for (let boot=0;boot<2;boot++) {
     const { queued } = await recoverStartupExecutionOffMainThread({ dbPath, configPath, dataRoot: directory });
@@ -131,7 +131,7 @@ test("startup releases a legacy database admission timeout only without Provider
         dispatchBlock: { code: "DISPATCH_OUTCOME_UNKNOWN" } }, lastError: timeout });
       store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?",
         [JSON.stringify({ restartRecovery: { state: "outcome_unknown", reason: "DISPATCH_ACKNOWLEDGMENT_UNAVAILABLE" } }), id]);
-      store.updateMessageDelivery("d:" + id, { status: "delivery_unknown", attemptCount: attempts, lastError: timeout });
+      store.updateMessageDelivery("d:" + id, { status: "failed", attemptCount: attempts, lastError: timeout });
     }
     store.reconcileInterruptedSessionExecutionAtStartup();
     assert.equal(store.getAgentTask("message:0").status, "failed");

@@ -335,9 +335,9 @@ export function createWorktreeIntegrationServices({
           .filter(operation => ["session-initialization", "worktree-integration"].includes(operation.source?.type)).at(-1);
         const previousDelivery = previousInstruction?.source?.deliveryId
           ? (await store.getMessageDelivery?.(previousInstruction.source.deliveryId)) : null;
-        if (previousDelivery?.status === "delivery_unknown") {
-          throw Object.assign(new Error("The previous conflict instruction has an unknown delivery outcome. Verify its result before starting another attempt."), {
-            code: "CONFLICT_DELIVERY_OUTCOME_UNKNOWN", outcome: "unknown"
+        if (previousDelivery?.status === "failed" && !previousDelivery.providerTurnId && !previousDelivery.providerAcknowledgedAt) {
+          throw Object.assign(new Error("The previous conflict instruction was not acknowledged by the Provider. Verify its result before starting another attempt."), {
+            code: "CONFLICT_DELIVERY_RECEIPT_MISSING"
           });
         }
         const sessionCwd = existingSession.external?.cwd ?? existingSession.cwd ?? null;
