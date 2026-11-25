@@ -2360,7 +2360,7 @@ export class WorktreeIntegrationJobService {
                 });
                 return;
               }
-              if (error.code === "INTEGRATION_POSTCONDITION_DIRTY") throw error;
+              if (["INTEGRATION_POSTCONDITION_DIRTY", "UNTRACKED_MERGE_DECISION_REQUIRED"].includes(error.code)) throw error;
               if (!isRecoverableConflictFallbackError(error) || attempt + 1 >= this.maxConflictFallbackAttempts) {
                 throw conflictFallbackFailure(error, "merge_source", attempt + 1);
               }
@@ -3981,6 +3981,7 @@ function integrationFailureDiagnostic(job, error) {
   return { schemaVersion: 1, at: new Date().toISOString(),
     code: normalizedErrorCode(error?.code, "INTEGRATION_FAILED"),
     rootCauseCode: normalizedErrorCode(error?.rootCauseCode ?? error?.cause?.code ?? error?.code, "INTEGRATION_FAILED"),
+    ...(error.collisionReview && {collisionReview:error.collisionReview}),
     message: text(error?.message ?? "Integration failed."), stdout: text(error?.stdout), stderr: text(error?.stderr), causes,
     stage: error?.failureStage ?? error?.stage ?? job.phase,
     targetWorktreeId: plan.mainWorktreeId, targetPath: plan.executionPath ?? plan.mainPath,
@@ -4031,6 +4032,7 @@ export function presentJob(job) {
   ].join("\n")) : null;
   return {
     ...presented,
+    ...(job.status === "paused" && failure?.collisionReview && {collisionReview:failure.collisionReview}),
     ...(presented.commitPolicyBlocker ? {commitPolicyBlocker:{...presented.commitPolicyBlocker,
       files:presented.commitPolicyBlocker.files.map(file=>({...file,supportedActions:[...MARKDOWN_COMMIT_ACTIONS]}))}} : {}),
     ...(details.graphExecution ? { graphExecution: { phase: details.graphExecution.phase, index: details.graphExecution.index,

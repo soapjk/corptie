@@ -41,6 +41,7 @@ async function apply(manager,{path,base,ours,theirs,jobId,recovery=false}) {
     "-m",`Corptie snapshot integration ${jobId ?? ""}`]);
   // FF checks HEAD and refuses local overwrites. No reset/stash is used.
   if(await scalar(manager,path,["rev-parse","HEAD"])!==ours) throw coded("MAIN_HEAD_CHANGED");
+  await manager.prepareUntrackedMergeFiles(path,resultTree,ours,{resultTree:true});
   await manager.runGit(path,["merge","--autostash","--ff-only",head]);
   if(await scalar(manager,path,["rev-parse","HEAD"])!==head
     || await scalar(manager,path,["diff","--name-only","--diff-filter=U"])) throw coded("MERGE_CONFLICT");

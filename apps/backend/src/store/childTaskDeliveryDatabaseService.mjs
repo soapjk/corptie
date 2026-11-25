@@ -93,7 +93,7 @@ export class ChildTaskDeliveryDatabaseService {
     if(existing){
       const op=this.repository.getOperation(existing.operation_id);
       if(op.state==='blocked' && this.reviewMatchesLatestDispatch(review)
-        && (op.errorCode==='SHADOW_REVIEW_CHANGED' || (op.phase==='code' && op.errorCode==='CHILD_DELIVERY_GIT_PAUSED'))) this.retry(op.operationId);
+        && (op.errorCode==='SHADOW_REVIEW_CHANGED' || (op.phase==='code' && ["CHILD_DELIVERY_GIT_PAUSED","UNTRACKED_MERGE_DECISION_REQUIRED"].includes(op.errorCode)))) this.retry(op.operationId);
       else this.wake(op.operationId);
       return {existing:this.repository.getOperation(op.operationId)};
     }
@@ -231,7 +231,7 @@ export class ChildTaskDeliveryDatabaseService {
     if(stage==='blocked'){
       const rows=this.store.selectAll(`SELECT operation_id FROM child_task_delivery_operations
         WHERE operation_id>? AND state='blocked' AND (json_extract(actor_json,'$.type')='shadow_session'
-          OR (phase='code' AND error_code IN ('REPOSITORY_BUSY','CHILD_DELIVERY_GIT_PAUSED')))
+          OR (phase='code' AND error_code IN ('REPOSITORY_BUSY','CHILD_DELIVERY_GIT_PAUSED','UNTRACKED_MERGE_DECISION_REQUIRED')))
         ORDER BY operation_id LIMIT 100`,[after]);
       for(const row of rows){
       const blocked = this.repository.getOperation(row.operation_id);
@@ -239,7 +239,7 @@ export class ChildTaskDeliveryDatabaseService {
       if (blocked.phase === "code") {
         // Older hosts parked a temporary checkout or commit wait as a terminal failure.
         // Resume only the original delivery and its own recorded job.
-        const job = blocked.errorCode === "CHILD_DELIVERY_GIT_PAUSED" && blocked.progress.gitJobId
+        const job = ["CHILD_DELIVERY_GIT_PAUSED","UNTRACKED_MERGE_DECISION_REQUIRED"].includes(blocked.errorCode) && blocked.progress.gitJobId
           ? this.store.getWorktreeIntegrationJob(blocked.progress.gitJobId) : null;
         const linked = job && { ...job, ...job.details };
         if (blocked.errorCode === "REPOSITORY_BUSY" || (["paused","completed"].includes(linked?.status) && matchesDeliveryJob(linked, blocked.snapshot.git))) {
@@ -306,7 +306,7 @@ export class ChildTaskDeliveryDatabaseService {
       : type === "GitWorktreeChanged" ? worktreeId : null;
     if (changedTarget || job?.status === "completed") {
       for (const row of this.store.selectAll(`SELECT operation_id FROM child_task_delivery_operations
-        WHERE state='blocked' AND phase='code' AND error_code='CHILD_DELIVERY_GIT_PAUSED'
+        WHERE state='blocked' AND phase='code' AND error_code IN ('CHILD_DELIVERY_GIT_PAUSED','UNTRACKED_MERGE_DECISION_REQUIRED')
           AND (json_extract(progress_json,'$.gitJobId')=? OR json_extract(snapshot_json,'$.git.parentWorktreeId')=?)`, [job?.id ?? null,changedTarget ?? null])) {
         const operation = this.repository.getOperation(row.operation_id);
         if ((operation.snapshot.git?.parentWorktreeId === changedTarget || matchesDeliveryJob(job, operation.snapshot.git))

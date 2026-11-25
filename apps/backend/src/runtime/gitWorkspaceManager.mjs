@@ -5,7 +5,7 @@ import { worktreeProcesses } from "../utils/worktreeProcesses.mjs";
 import { deletionDirectoryIdentity, inspectTaskDeletionRecovery, resumeTaskDeletionCleanup } from "./taskDeletionRecovery.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { access, lstat, stat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, stat, mkdir, readFile, readlink, realpath, unlink, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { inspectArtifactDocumentEntry } from "./artifactMarkdownCommitGate.mjs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -1040,6 +1040,57 @@ export class GitWorkspaceManager {
       state:createHash("sha256").update(JSON.stringify([headOid,headRef,status,index,versions,ignoreContentHash])).digest("hex")};
   }
 
+  // Compare against the reviewed incoming tree before stashing any parent edits.
+  // Stage only the pinned incoming blobs. Git still owns the worktree update
+  // and its normal protection of local modifications during the merge.
+  async prepareUntrackedMergeFiles(path, source, targetHead, {resultTree = false} = {}) {
+    const added = (await this.gitOutput(path, ["diff", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=A", "-z", targetHead, source])).split("\0");
+    if (added.length < 2) return;
+    // A file deleted only on the target still exists in the source tree, but
+    // the merge will not reintroduce it when the source has not changed it.
+    const base = resultTree ? targetHead : (await this.gitOutput(path, ["merge-base",targetHead,source])).trim();
+    const sourceChanges = base === targetHead ? null : new Set(
+      (await this.gitOutput(path, ["diff","--name-only","--no-renames","-z",base,source])).split("\0")
+    );
+    const tracked = new Set((await this.gitOutput(path, ["ls-files", "--cached", "-z"])).split("\0"));
+    const root = await realpath(path);
+    const identical = [], different = [], regular = [];
+    for (let i = 0; i + 1 < added.length; i += 2) {
+      const name = added[i + 1];
+      if (tracked.has(name) || (sourceChanges && !sourceChanges.has(name))) continue;
+      const [, mode, , oid] = added[i].split(" ");
+      const absolute = resolve(root,name);
+      let file;
+      try {
+        if (await realpath(dirname(absolute)) !== dirname(absolute)) { different.push(name); continue; }
+        file = await lstat(absolute);
+      } catch (error) {
+        if (error.code === "ENOENT") continue;
+        if (error.code === "ENOTDIR") { different.push(name); continue; }
+        throw error;
+      }
+      if (file.isSymbolicLink() && mode === "120000") {
+        const link = await readlink(absolute, {encoding:"buffer"});
+        const hash = createHash(oid.length === 64 ? "sha256" : "sha1").update(`blob ${link.length}\0`).update(link).digest("hex");
+        (hash === oid ? identical : different).push(name);
+      } else if (!file.isFile() || (file.mode & 0o111 ? "100755" : "100644") !== mode) different.push(name);
+      else regular.push({name, oid});
+    }
+    for (let index = 0; index < regular.length; index += 64) {
+      const files = regular.slice(index, index + 64);
+      const hashes = (await this.gitOutput(path, ["hash-object", "--no-filters", "--", ...files.map(file => file.name)])).trim().split(/\s+/u);
+      files.forEach((file, i) => (hashes[i] === file.oid ? identical : different).push(file.name));
+    }
+    if (different.length) {
+      throw integrationGitError("UNTRACKED_MERGE_DECISION_REQUIRED",
+        `合并前发现 ${identical.length} 个同名文件内容一致，${different.length} 个内容或类型、权限不同。请在父会话逐文件比较并选择保留父版本、采用来源版本或合并两者，再重试原作业。\n目标：${path}\n来源：${source}\n${different.join("\n")}`,
+        {conflictFiles:different, collisionReview:{targetPath:path,source,identicalCount:identical.length,differentFiles:different}});
+    }
+    if (identical.length) {
+      await this.runGit(path, ["restore", "--staged", "--source=" + source, "--", ...identical.map(name => ":(literal)" + name)]);
+    }
+  }
+
   async mergeIntegrationSource(input) {
     return withWorktreeOperationLock(input.mainPath, async () => (await this.mergeIntegrationSourceLocked(input)));
   }
@@ -1108,6 +1159,7 @@ export class GitWorkspaceManager {
       return error;
     };
 
+    await this.prepareUntrackedMergeFiles(input.mainPath,input.sourceHead,mainHead);
     if (input.mergeStrategy === "ff-only") {
       // Fast-forward 不产生 merge commit，保留原有 autostash 语义。
       try {

@@ -30,6 +30,14 @@ struct CoordinationBlockerActions: View {
                     WorktreeErrorDetailsView(reason)
                 }
             }
+            if let job = gitJob, let review = job.collisionReview {
+                Button {
+                    copyResourceText("请处理 Git 作业 " + job.id + " 的同名未跟踪文件。目标工作树：" + review.targetPath
+                        + "，固定来源：" + review.source + "。逐文件比较以下差异，给出保留父版本、采用来源版本或合并两者的判断。保留双方原始内容，涉及取舍时让我决定。处理后重试原作业。\n"
+                        + review.differentFiles.joined(separator: "\n"))
+                    open(progress.parentSessionId)
+                } label: { Text("复制文件差异清单并打开父会话", bundle: .module) }
+            }
             if let job = gitJob, job.availableActions?.contains("retry") == true, let session = item.sessionId {
                 Button { Task { await retryGit(job.id, session: session) } } label: { Text("重试这个 Git 作业", bundle: .module) }
             }
