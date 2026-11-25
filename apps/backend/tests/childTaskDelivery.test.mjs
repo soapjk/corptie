@@ -531,6 +531,10 @@ test("resource release resumes only the bound Git job; queued child input surviv
     await assert.rejects((f.service.ensureCodeDelivered({...operation,progress})),
       error => error.code === "REPOSITORY_BUSY" && error.message.includes(sibling.id));
   }
+  job.status="queued";
+  await assert.rejects(f.service.ensureCodeDelivered(operation),
+    error=>error.code==="REPOSITORY_BUSY" && error.message.includes(sibling.id));
+  job.status="paused";
   assert.deepEqual(attempts, []);
   f.store.updateWorktreeIntegrationJob(sibling.id,{status:"completed"});
   f.service.hierarchy.assertIdle = () => { throw Object.assign(new Error("running"),{code:"TASK_HIERARCHY_BUSY"}); };

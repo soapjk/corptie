@@ -57,7 +57,7 @@ export function readChildOutlineActivity(selectAll, ids) {
   const unbound = selectAll(`SELECT d.parent_task_id,d.dispatch_id,d.status,d.error_code,d.error_message,
       json_extract(d.request_json,'$.creation.title') AS title FROM task_coordination_dispatches d
     WHERE d.parent_task_id IN (${params}) AND d.target_task_id IS NULL AND json_extract(d.request_json,'$.action')='create'
-      AND d.status NOT IN ('completed','cancelled')
+      AND d.status NOT IN ('completed','cancelled','failed')
       AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.created_by_session_id=d.source_session_id AND t.idempotency_key='coordination:'||d.dispatch_id)
     ORDER BY d.created_at,d.rowid`,ids);
   for (const row of unbound) {

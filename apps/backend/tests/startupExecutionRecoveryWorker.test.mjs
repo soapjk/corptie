@@ -12,7 +12,7 @@ import { createSessionMessageOperation } from "../src/application/sessionMessage
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { reconcileStartupExecution } from "../src/store/startupExecutionRepair.mjs";
 import { recoverStartupExecutionOffMainThread } from "../src/store/startupExecutionRecoveryRunner.mjs";
-import { reconcileStartupQueue } from "../src/application/backendStartupMaintenance.mjs";
+import { reconcileStartupQueue, scheduleBackendStartupMaintenance } from "../src/application/backendStartupMaintenance.mjs";
 import { rejectUnavailableStoreRequest } from "../src/application/backendHttpGuards.mjs";
 
 async function fixture(t, { dispatched = true, seedTurn = true } = {}) {
@@ -222,4 +222,22 @@ test('restart restores direct user IDs but holds uncertain runtime intents and r
     assert.equal(store.getAgentTask('automation').status, 'failed');
     assert.equal(store.getAgentTask('withdrawn').status, 'cancelled');
   }
+});
+
+test("child delivery recovery runs after an unrelated Git recovery failure", async () => {
+  const idle = async () => [];
+  let calls = 0;
+  const tracked = [];
+  scheduleBackendStartupMaintenance({
+    taskDeletionService:{recoverInterruptedDeletions:idle}, trackStartupMaintenance:work=>tracked.push(work),
+    runProviderStartupMaintenance:idle, reconcileEntityTasksAtStartup:idle, reconcileWorkChatsAtStartup:idle,
+    scheduledSessionTaskService:{start(){}},runtimeActivity:{startQueueTimer(){}},tickAgentWorkQueue:idle,
+    artifactService:{runStartupMaintenance:idle},worktreeIntegrationJobService:{recover:async()=>{throw new Error("archived task");}},
+    childTaskDeliveryService:{recover:async()=>{calls++;}},feishuGateway:{initialize:idle,status:()=>({})},
+    skillRegistryService:{repairLegacyRegistrations:async()=>({repaired:[],skipped:[]})},
+    legacySessionHistoryRepairService:{run:async()=>({})}
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  await Promise.all(tracked);
+  assert.equal(calls,1);
 });

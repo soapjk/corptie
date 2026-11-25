@@ -193,16 +193,17 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     if(await this.gitWorkspaces.gitSucceeds(path,["merge-base","--is-ancestor",git.headOid,"HEAD"])) return true;
 
     let job=operation.progress.gitJobId && (await this.jobs.get(operation.progress.gitJobId));
-    if(job && ["queued","running","cancellation_requested","replanning"].includes(job.status)) return false;
+    if(job && ["running","cancellation_requested","replanning"].includes(job.status)) return false;
     if(job?.status==="completed") {
       const source=job.plan?.items?.find(item=>item.worktreeId===git.worktreeId);
       if((source?.commitHead ?? source?.sourceHeadBefore)!==git.headOid) job=null;
     }
-    if (!job || waitingForDeliveryResource(job, git)) {
+    if (!job || job.status === "queued" || waitingForDeliveryResource(job, git)) {
       const owner = (await this.integrationOwners(git.repositoryId, git.parentWorktreeId))
         .find(other => other.id !== job?.id && unresolvedMergeTarget(other) === git.parentWorktreeId);
       if (owner) throw failure("REPOSITORY_BUSY", `父工作树正在处理合并冲突（作业 ${owner.id}）。该作业释放工作树后自动继续交付。`);
     }
+    if(job?.status === "queued") return false;
     if(!job) {
       (await this.assertAuthority(operation.operationId));
       (await this.hierarchy.assertIdle([git.worktreeId],true));

@@ -2008,7 +2008,12 @@ export class WorktreeIntegrationJobService {
           && !(["awaiting_integration_acceptance","recovery_required"].includes(job.phase) && job.details.plan.orchestration)
         || job.status==="canceled" && job.phase==="canceled_conflict_preserved"){
         await this.#update(job,{status:job.status,auditEvent:"dispatch_recovery_started"});
-        await this.reconcileDispatchSafety(id);
+        try {
+          await this.reconcileDispatchSafety(id);
+        } catch (error) {
+          if (error.code !== "TASK_PARENT_UNAVAILABLE") throw error;
+          console.warn(`[git-recovery] job=${id} code=${error.code} error=${redactInlineSecrets(error.message)}`);
+        }
         continue;
       }
       if(!["paused","queued","running","cancellation_requested","replanning"].includes(job.status)) continue;
