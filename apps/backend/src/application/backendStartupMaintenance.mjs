@@ -33,16 +33,22 @@ export function scheduleBackendStartupMaintenance({
     tickAgentWorkQueue().catch((error) => emitEvent("AgentWorkQueueError", { error: error.message }));
   });
   setImmediate(() => {
-    trackStartupMaintenance(Promise.all([artifactService.runStartupMaintenance(),worktreeIntegrationJobService.recover()])
-      .then(async ([recoveredArtifactContentOperations]) => {
-        if (recoveredArtifactContentOperations.length > 0) {
-          console.warn(`[artifact-recovery] ${JSON.stringify(recoveredArtifactContentOperations)}`);
+    trackStartupMaintenance((async () => {
+      const run = async (name, recover) => {
+        try { return await recover(); }
+        catch (error) {
+          console.warn(`[${name}-recovery] startup maintenance failed code=${error?.code ?? "unknown"} error=${error?.message ?? error}`);
         }
-        await childTaskDeliveryService?.recover();
-      })
-      .catch((error) => {
-        console.warn(`[artifact-recovery] startup maintenance failed code=${error?.code ?? "unknown"} error=${error?.message ?? error}`);
-      }));
+      };
+      await Promise.all([
+        run("artifact", async () => {
+          const recovered = await artifactService.runStartupMaintenance();
+          if (recovered.length) console.warn(`[artifact-recovery] ${JSON.stringify(recovered)}`);
+        }),
+        run("git", () => worktreeIntegrationJobService.recover())
+      ]);
+      await run("child-delivery", () => childTaskDeliveryService?.recover());
+    })());
   });
   // Provider callbacks converge truth into SQLite before wake publication.
   // There is intentionally no periodic read/repair loop here.
