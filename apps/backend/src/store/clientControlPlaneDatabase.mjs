@@ -94,7 +94,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
       }
       case "task": {
         const task = store.getTask(entityId);
-        return task && (task.creation_state ?? "ready") === "ready" && task.lifecycle_state !== "done" ? presentTaskForClient(task) : null;
+        return task && task.deletion_status !== "deleted" && (task.creation_state ?? "ready") === "ready" && task.lifecycle_state !== "done" ? presentTaskForClient(task) : null;
       }
       case "work": return store.getWork(entityId);
       case "agent": {

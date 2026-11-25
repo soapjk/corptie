@@ -113,7 +113,11 @@ export class CoordinationProgressService {
     const planId=facts.some(fact=>fact.reclamationRequested) ? null : this.checklists?.repository.planForBatch(batchId);
     if(batch.snapshot_json===JSON.stringify(snapshot)){
       if ((planId || !snapshot.total) && this.removeBatchCard(session.id,batch) && planId) this.refreshGroup(planId);
-      if(preparedChanged)this.store.scheduleSave();return snapshot;
+      if (preparedChanged) {
+        this.store.scheduleSave();
+        this.onChanged?.(batch.parent_task_id);
+      }
+      return snapshot;
     }
     snapshot.revision++;
     this.store.runInTransaction(()=>{
@@ -147,11 +151,11 @@ export class CoordinationProgressService {
       const childOperation=childRuntime?.operation_id&&this.store.getAgentTask(childRuntime.operation_id);
       const wait=waits.find(w=>w.stepId===step.stepId);
       const held=step.status!=='completed'&&manualChildHold(this.store,resolved.taskId);
-      const continuationState=held?'paused_user':childRuntime?.state==='running'&&childOperation?.status==='queued'?'queued':childRuntime?.state??(wait&&wait.kind!=='decision'?'waiting_dependency':null);
+      const continuationState=held?'paused_user':step.status==='blocked'?'needs_attention':childRuntime?.state==='running'&&childOperation?.status==='queued'?'queued':childRuntime?.state??(wait&&wait.kind!=='decision'?'waiting_dependency':null);
       const fallback={assignmentId:step.stepId,taskId:resolved.taskId,sessionId:resolved.sessionId,title:resolved.title==='关联任务不可用'?step.text:resolved.title,
-        dispatchState:step.status==='completed'?'completed':resolved.status??'queued',summary:step.reason??'',reason:'',updatedAt:plan.updatedAt,
+        dispatchState:step.status==='blocked'?'blocked':step.status==='completed'?'completed':resolved.status??'queued',summary:step.reason??'',reason:step.reason??'',updatedAt:plan.updatedAt,
         deliveryVerified:step.status==='completed',acceptanceVerified:false};
-      assignments.set(id,{...fallback,...fact,...(childOperation&&['queued','running'].includes(childOperation.status)?{dispatchState:childOperation.status,executionState:childOperation.status}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId,...(step.status==='completed'?{deliveryVerified:true}:{} )});
+      assignments.set(id,{...fallback,...fact,...(childOperation&&['queued','running'].includes(childOperation.status)?{dispatchState:childOperation.status,executionState:childOperation.status}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:step.status==='blocked' && step.reason?{reason:step.reason}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId,...(step.status==='completed'?{deliveryVerified:true}:{} )});
     }
     if(!assignments.size)return null;
     const runtime=repository.runtime(planId),report=this.store.selectOne("SELECT report_id,body FROM coordination_shadow_reports WHERE main_session_id=? AND source_turn_id=?",[plan.logicalSessionId,`summary-plan:${planId}`]);

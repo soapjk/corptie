@@ -7,6 +7,7 @@ import { validateTaskInput } from "../src/domain/workTaskValidation.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
 import { ClientDeviceGateway } from "../src/application/clientDeviceGateway.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
+import { readChildOutlineActivity } from "../src/store/repositories/childOutlineActivity.mjs";
 import { classifyTaskDeliveryParticipation, startupHasNoDeliveryResources } from "../src/store/repositories/taskHierarchyRepository.mjs";
 
 test("only a compensated child failure before parent-base capture proves no allocation",()=>{
@@ -186,4 +187,45 @@ test("Worktree inventory finds active and paused jobs despite a newer unrelated 
  store.updateWorktreeIntegrationJob(older.id,{status:"paused",details:{...old.details,dispatchSafety:{verifiedRevision:1,safeWorktrees:[{worktreeId:"wt:x"}],blockedWorktreeIds:[]}}});
  create("job:same-tree","wt:x");
  assert.deepEqual(new Set(store.listWorktreeIntegrationJobsForWorktree("repository:queue","wt:x").map(job=>job.id)),new Set(["job:older","job:same-tree"]));
+});
+
+test("sidebar follows creation before allocation, blocked recovery and purge through task deltas",async t=>{
+  const store=new CorptieStore({dbPath:":memory:",configPath:"/unused-outline",manageProcessEnvironment:false});
+  await store.initialize({resolveDataPath:false});
+  t.after(()=>store.close());
+  const agent=store.createAgent({name:"Outline",role:"independentContributor"});
+  const work=store.createWork({name:"Outline",contributorAgentIds:[agent.agentId]});
+  const root=store.createTask({workId:work.id,title:"Parent"});
+  const createChild=title=>store.createTask({workId:work.id,title,parentTaskId:root.id});
+  const summary=id=>store.hierarchySummaries([id]).get(id);
+  store.db.run(`INSERT INTO task_coordination_dispatches
+    (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,status,created_at,updated_at)
+    VALUES ('dispatch:create','source',?,'role','key','{"action":"create","creation":{"title":"New child"}}','{}',1,'accepted','now','now')`,[root.id]);
+  assert.equal(summary(root.id).pendingChildren[0].title,"New child");
+  const child=createChild("New_child");
+  store.db.run("UPDATE task_coordination_dispatches SET target_task_id=? WHERE dispatch_id='dispatch:create'",[child.id]);
+  assert.equal(summary(root.id).pendingChildren,undefined);
+  store.db.run("UPDATE tasks SET creation_state='failed',creation_error_code='WORKTREE_BUSY' WHERE id=?",[child.id]);
+  assert.equal(summary(root.id).pendingChildren[0].activity.reason,"WORKTREE_BUSY");
+  store.db.run("UPDATE tasks SET creation_state='ready',creation_error_code=NULL WHERE id=?",[child.id]);
+  const plans=[];
+  readChildOutlineActivity((sql,args)=>{
+    plans.push(...store.selectAll("EXPLAIN QUERY PLAN "+sql,args).map(row=>row.detail));
+    return store.selectAll(sql,args);
+  },[root.id,child.id]);
+  assert.ok(plans.some(line=>line.includes("progress_task_latest")));
+  assert.ok(plans.some(line=>line.includes("child_delivery_latest")));
+  assert.ok(plans.some(line=>line.includes("task_coordination_creation_source")));
+  const revision=store.stateRevision();
+  store.db.run(`INSERT INTO coordination_shadow_reclamation VALUES (?,'main','shadow','report','delivery','{}','REPOSITORY_BUSY','now','now')`,[child.id]);
+  assert.deepEqual(summary(child.id).activity,{phase:"delivery",state:"blocked",reason:"REPOSITORY_BUSY"});
+  assert.ok(store.selectOne("SELECT 1 FROM state_change_log WHERE entity_id=? AND revision>?",[child.id,revision]));
+  store.db.run("UPDATE tasks SET deletion_status='deleting' WHERE id=?",[child.id]);
+  store.db.run("UPDATE tasks SET deletion_status='deleted' WHERE id=?",[child.id]);
+  store.db.run("UPDATE coordination_shadow_reclamation SET phase='purge',last_error=NULL WHERE task_id=?",[child.id]);
+  assert.equal(summary(root.id).pendingChildren[0].activity.phase,"reclamation");
+  const beforePurge=store.stateRevision();
+  store.db.run("DELETE FROM coordination_shadow_reclamation WHERE task_id=?",[child.id]);
+  assert.equal(summary(root.id).pendingChildren,undefined);
+  assert.ok(store.selectOne("SELECT 1 FROM state_change_log WHERE entity_id=? AND revision>?",[root.id,beforePurge]));
 });

@@ -1,6 +1,7 @@
 import {enqueueCoordinationEffect} from "./coordinationEffects.mjs";
 import { assertChildAutomationAllowed } from "../application/manualChildStop.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
+import { DELIVERY_RECEIPT_MISSING } from "../domain/childDeliveryReceipt.mjs";
 import { ChildTaskDeliveryRepository } from "./repositories/childTaskDeliveryRepository.mjs";
 
 // These helpers compose with Task completion in its existing writer
@@ -29,7 +30,7 @@ export function presentChildDelivery(store, operation) {
       (pin.deliveryVersions ?? [{ version: pin.currentVersion,
         contentHash: pin.versions?.find(item => item.version === pin.currentVersion)?.contentHash }])
         .map(version => ({ artifactId: pin.artifactId, title: pin.title, ...version }))),
-    canRetry: operation.state === "blocked" || operation.state === "waiting" };
+    canRetry: operation.errorCode !== DELIVERY_RECEIPT_MISSING && ["blocked","waiting"].includes(operation.state) };
 }
 
 // Reused by Artifact ownership commits and delivery execution in the same

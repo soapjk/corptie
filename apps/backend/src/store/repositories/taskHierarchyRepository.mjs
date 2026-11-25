@@ -1,3 +1,4 @@
+import { readChildOutlineActivity } from "./childOutlineActivity.mjs";
 import { integrationBlocksWorkspaceCapture } from "../../domain/worktreeCreationScope.mjs";
 import { integrationRollbackTargets } from "../../domain/integrationRollbackPlan.mjs";
 import { createHash } from "node:crypto";
@@ -221,6 +222,7 @@ export class TaskHierarchyRepository {
     for (let offset = 0; offset < ids.length; offset += 400) {
       const batch = ids.slice(offset, offset + 400);
       const placeholders = batch.map(() => "?").join(",");
+      const outline = readChildOutlineActivity((sql,args) => this.selectAll(sql,args), batch);
       const receipts=new Map(this.selectAll(`SELECT a.*,s.payload_json,w.head_oid AS cached_head_oid,d.binding_revision AS current_binding_revision
         FROM task_integration_acceptances a JOIN task_integration_snapshots s ON s.snapshot_id=a.snapshot_id
         JOIN tasks t ON t.id=a.task_id LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
@@ -263,6 +265,8 @@ export class TaskHierarchyRepository {
           version: 1, rootTaskId: row.parent_task_id ?? row.id, depth: row.parent_task_id ? 1 : 0,
           revision: row.root_revision ?? row.hierarchy_revision,
           childCount: row.child_count, completedChildCount: row.completed_count,
+          ...(outline.byTask.has(row.id) ? {activity:outline.byTask.get(row.id)} : {}),
+          ...(outline.placeholders.has(row.id) ? {pendingChildren:outline.placeholders.get(row.id)} : {}),
           activeChildCount: row.child_count - row.completed_count,
           deliveryWorktreeId: row.delivery_worktree_id ?? null, bindingRevision: row.binding_revision ?? null,
           actions: { createChild: { available: !unavailable, reason: unavailable } },

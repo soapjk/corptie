@@ -51,7 +51,15 @@ public struct ClientCoordinationProgressReport: Decodable, Sendable {
     public let nextOffset: Int?
 }
 
+extension ClientCoordinationProgress {
+    public var stoppedCount: Int {
+        ["blocked", "needs_attention", "waiting_input", "paused"].reduce(0) { $0 + counts[$1, default: 0] }
+    }
+}
+
 extension ClientCoordinationProgressItem {
+    public var requiresAttention: Bool { ["blocked", "needs_attention", "waiting_input", "paused"].contains(state) }
+
     public var statusTitle: String {
         if reclamationRequested == true {
             switch state {
@@ -115,7 +123,7 @@ extension ClientCoordinationProgressItem {
     public var previewSummary: String {
         let summary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ["blocked", "waiting_input"].contains(state) && !reason.isEmpty ? reason : summary
+        return (requiresAttention || state == "waiting_dependency") && !reason.isEmpty ? reason : summary
     }
 }
 

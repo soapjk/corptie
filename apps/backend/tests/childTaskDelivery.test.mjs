@@ -394,11 +394,11 @@ test('unknown cleanup preserves its original receipt and never retries external 
  const f=await fixture(t);let attempts=0;
  f.deletion.deleteSession=async()=>{attempts++;throw Object.assign(new Error('lost external response'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown'});};
  const accepted=await f.accept(await f.issue('unknown-cleanup'));
- await assert.rejects(settled(f,accepted.childDelivery.operationId),{code:'CHILD_DELIVERY_CLEANUP_OUTCOME_UNKNOWN'});
+ await assert.rejects(settled(f,accepted.childDelivery.operationId),{code:'CHILD_DELIVERY_RECEIPT_MISSING'});
  const current=await f.service.getOperation(accepted.childDelivery.operationId);
- assert.equal(current.state,'running');assert.equal(attempts,1);
+ assert.equal(current.state,'blocked');assert.match(current.errorMessage,/清理会话.*lost external response/);assert.equal(attempts,1);
  await f.service.recover();await drainChildEffects(f.service);assert.equal(attempts,1);
- await assert.rejects(f.service.retry(current.operationId),{code:'CHILD_DELIVERY_OUTCOME_UNKNOWN'});
+ await assert.rejects(f.service.retry(current.operationId),{code:'CHILD_DELIVERY_RECEIPT_MISSING'});
  assert.ok(f.store.getTask(f.child.id));
 });
 

@@ -1,3 +1,5 @@
+import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
+import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import { snapshotBaseForWorktree } from "../runtime/workspaceSnapshotIntegration.mjs";
 import {AsyncCoordinationPort,installCoordinationMethods} from "./asyncCoordinationServices.mjs";
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
@@ -249,7 +251,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     await this.deletionService.resumeChildDeliveryDeletion(accepted.operation.operationId, operation.operationId);
     const result=(await this.deletionService.getOperation(accepted.operation.operationId));
     if(result.stage==='outcome_unknown'||/OUTCOME_UNKNOWN/.test(result.errorCode??''))throw Object.assign(
-      failure('CHILD_DELIVERY_CLEANUP_OUTCOME_UNKNOWN','资源清理结果尚未确认，保留原操作且不会再次执行。'),{outcome:'unknown'});
+      failure(DELIVERY_RECEIPT_MISSING,`清理作业 ${result.operationId}：${result.errorMessage || '缺少资源清理完成回执'}`),{outcome:'unknown'});
     if(result.state!=="succeeded") throw failure("CHILD_DELIVERY_CLEANUP_FAILED",result.errorMessage || "资源清理尚未完成。");
     return operation;
   }
@@ -298,7 +300,14 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
 
       return completed;
     } catch(error) {
-      if(error.outcome==='unknown'||/OUTCOME_UNKNOWN/.test(error.code??''))throw error;
+      if(error.outcome==='unknown'||/OUTCOME_UNKNOWN/.test(error.code??'')){
+        const current = await this.repository.getOperation(id);
+        if (current && !["superseded","completed"].includes(current.state)) {
+          const detail = redactInlineSecrets(String(error.message || error.code)).slice(0,800);
+          await this.advance(current,{state:"blocked",errorCode:DELIVERY_RECEIPT_MISSING,errorMessage:missingDeliveryReceipt(current,detail)});
+        }
+        throw error;
+      }
       operation=(await this.repository.getOperation(id));
       if (operation?.state === "superseded") return operation;
       const errorCode = error.waitingForDirectCommit ? COMMIT_WAIT : error.code ?? "CHILD_DELIVERY_FAILED";

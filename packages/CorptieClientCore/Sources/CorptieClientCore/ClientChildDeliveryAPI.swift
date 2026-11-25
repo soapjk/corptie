@@ -16,6 +16,8 @@ public struct ClientChildDelivery: Decodable, Sendable, Identifiable {
     public let state: String
     public let phase: String
     public let errorMessage: String?
+    public var errorCode: String? = nil
+    public var gitJobId: String? = nil
     public let canRetry: Bool
     public var cleanupPending: Bool? = nil
     public let artifacts: [Artifact]

@@ -15,6 +15,73 @@ public struct TaskHierarchyAction: Codable, Sendable, Hashable {
     public let reason: String?
 }
 
+public struct ChildOutlineActivity: Codable, Sendable, Hashable {
+    public let phase: String
+    public let state: String
+    public let reason: String
+
+    public var needsAttention: Bool { ["blocked", "needs_attention", "waiting_input"].contains(state) }
+    public var title: String {
+        if state == "paused" { return "已暂停" }
+        if state == "cancelled" { return "已取消" }
+        if state == "accepted" { return "已验收" }
+        if state == "delivered" { return phase == "reclamation_request" ? "已回收" : "已交付" }
+        switch (phase, state) {
+        case ("preparation", "waiting_dependency"): return "等待工作区"
+        case ("preparation", _): return needsAttention ? "创建受阻" : "创建中"
+        case ("reclamation_request", "queued"), ("reclamation_request", "preparing"): return "回收已排队"
+        case ("reclamation_request", _): return needsAttention ? "回收审核受阻" : "回收审核中"
+        case ("reclamation", _): return needsAttention ? "回收受阻" : "回收中"
+        case ("code_delivery", "waiting_dependency"): return "等待代码合入"
+        case ("code_delivery", _): return needsAttention ? "代码合入受阻" : "合入代码"
+        case ("artifact_delivery", _): return needsAttention ? "文件交付受阻" : "交付文件"
+        case ("delivery", "waiting_dependency"): return "交付等待中"
+        case ("delivery", _): return needsAttention ? "交付受阻" : "交付中"
+        default: break
+        }
+        switch state {
+        case "running": return "执行中"
+        case "queued", "continuation_queued": return "排队中"
+        case "waiting_input": return "等待输入"
+        case "paused": return "已暂停"
+        case "waiting_dependency": return "等待依赖"
+        case "needs_review": return "待审核"
+        case "delivered": return "已交付"
+        case "accepted": return "已验收"
+        case "cancelled": return "已取消"
+        default: return needsAttention ? "处理受阻" : "等待处理"
+        }
+    }
+
+    public var symbol: String {
+        if needsAttention { return "exclamationmark.triangle" }
+        if state == "paused" { return "pause.circle" }
+        if ["accepted","delivered"].contains(state) { return "checkmark.circle" }
+        if state == "cancelled" { return "xmark.circle" }
+        if state == "waiting_dependency" || state == "queued" { return "clock" }
+        switch phase {
+        case "preparation": return "plus.circle"
+        case "reclamation_request": return "doc.text.magnifyingglass"
+        case "reclamation": return "archivebox"
+        case "delivery", "code_delivery", "artifact_delivery": return "tray.and.arrow.up"
+        default: break
+        }
+        switch state {
+        case "running": return "play.circle"
+        case "paused": return "pause.circle"
+        case "needs_review": return "doc.text.magnifyingglass"
+        case "cancelled": return "xmark.circle"
+        default: return "clock"
+        }
+    }
+}
+
+public struct PendingOutlineChild: Codable, Identifiable, Sendable, Hashable {
+    public let id: String
+    public let title: String
+    public let activity: ChildOutlineActivity
+}
+
 public struct TaskHierarchySummary: Codable, Sendable, Hashable {
     public struct Actions: Codable, Sendable, Hashable {
         public let createChild: TaskHierarchyAction
@@ -35,6 +102,8 @@ public struct TaskHierarchySummary: Codable, Sendable, Hashable {
     public let activeChildCount: Int
     public let deliveryWorktreeId: String?
     public let bindingRevision: Int?
+    public var activity: ChildOutlineActivity? = nil
+    public var pendingChildren: [PendingOutlineChild]? = nil
     public let actions: Actions
     public let acceptance: Acceptance
 

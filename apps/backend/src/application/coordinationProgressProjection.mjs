@@ -3,11 +3,16 @@
 export const COORDINATION_PROGRESS_STATES = Object.freeze([
   'preparing', 'queued', 'running', 'waiting_input', 'blocked', 'needs_review', 'delivered', 'accepted', 'cancelled', 'waiting_dependency', 'continuation_queued', 'paused', 'needs_attention'
 ]);
-const rank = Object.freeze({ needs_attention:-1, waiting_dependency:1,continuation_queued:4,paused:5,waiting_input:0, blocked:1, running:2, preparing:3, queued:4, needs_review:5, delivered:6, accepted:7, cancelled:8 });
+const rank = Object.freeze({
+  needs_attention:0, waiting_input:1, blocked:2, paused:3, waiting_dependency:4,
+  running:5, preparing:6, queued:7, continuation_queued:7, needs_review:8,
+  delivered:9, accepted:10, cancelled:11
+});
 export function projectCoordinationAssignment(input) {
   let state, reason = input.reason ?? '';
   if (input.reclamationRequested && input.reclaimed) state = 'delivered';
   else if (input.mailboxFailed) state = 'blocked';
+  else if (input.reclamationError && input.deliveryVerified) state = 'blocked';
   else if (input.reclamationRequested && (input.deliveryVerified || input.acceptanceVerified)) state = 'needs_review';
   else if (input.acceptanceVerified === true) state = 'accepted';
   else if (input.deliveryVerified === true) state = 'delivered';
@@ -21,7 +26,11 @@ export function projectCoordinationAssignment(input) {
   else if (input.deliveryState === 'blocked' || input.reclamationError) state = 'blocked';
   else if (['delivery','reclamation'].includes(input.phase)) state = 'needs_review';
   else if (input.dispatchState === 'cancelled') state = 'cancelled';
-  else if (input.inconsistent === true || ['completed','unknown'].includes(input.dispatchState)) state = 'needs_review';
+  else if (input.inconsistent || input.dispatchState === 'unknown') {
+    state = 'needs_attention';
+    reason ||= input.inconsistent ? '子会话已经停止，派发记录仍显示运行中。' : '派发记录缺少执行回执，请核对原派发记录和子会话的执行记录。';
+  }
+  else if (input.dispatchState === 'completed') state = 'needs_review';
   else if (input.waitingInput === true) state = 'waiting_input';
   else if (input.dispatchState === 'blocked' || input.dispatchState === 'failed') state = 'blocked';
   else if (['accepted','preparing','waiting_workspace'].includes(input.dispatchState)) state = 'preparing';
@@ -29,8 +38,12 @@ export function projectCoordinationAssignment(input) {
   else if (input.executionState === 'running' || input.dispatchState === 'running') state = 'running';
   else state = 'needs_review';
   if (input.reclamationRequested && !input.reclaimed && !input.mailboxFailed && !input.deliveryState && !input.reclamationError
+      && !['paused','needs_attention','waiting_dependency','waiting_input','blocked','cancelled'].includes(state)
       && !['blocked','failed','unknown','cancelled'].includes(input.dispatchState)) {
-    if (input.mailboxWorkStatus === 'completed' && input.phase === 'shadow') {
+    if (input.mailboxWorkStatus === 'cancelled' && input.phase === 'shadow') {
+      state = 'blocked';
+      reason ||= '回收审核的投递已取消，未登记交付作业。';
+    } else if (input.mailboxWorkStatus === 'completed' && input.phase === 'shadow') {
       state = 'blocked';
       reason = '影子审核已结束，宿主仍未登记交付作业。';
     } else {

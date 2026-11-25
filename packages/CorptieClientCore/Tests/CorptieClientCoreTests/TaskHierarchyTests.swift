@@ -3,6 +3,16 @@ import Testing
 @testable import CorptieClientCore
 
 struct TaskHierarchyTests {
+    @Test func outlineSeparatesQueuedReviewFromActiveReclamation() {
+        let queued = ChildOutlineActivity(phase: "reclamation_request", state: "queued", reason: "")
+        let active = ChildOutlineActivity(phase: "reclamation", state: "needs_review", reason: "")
+        let failure = ChildOutlineActivity(phase: "reclamation", state: "blocked", reason: "REPOSITORY_BUSY")
+        #expect(queued.title == "回收已排队")
+        #expect(active.title == "回收中")
+        #expect(failure.title == "回收受阻")
+        #expect(Set([queued.symbol, active.symbol, failure.symbol]).count == 3)
+    }
+
     @Test func deletionProcessDetailsDecodeWithoutConfusingOrphanAndZombie() throws {
         let data = Data(#"{"code":"TASK_BACKGROUND_WORK_RUNNING","message":"running","processes":[{"pid":123,"state":"waiting","orphaned":true,"processName":"node","executablePath":"/opt/node","workingDirectory":"/work","canStop":true}]}"#.utf8)
         let risk = try JSONDecoder().decode(ClientTaskDeletionPlan.Risk.self, from: data)

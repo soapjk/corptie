@@ -217,3 +217,15 @@
 "没有成功证据，不能确认已完成" = "No evidence of success; cannot confirm complete";
 "确认失败并放行" = "Confirm failed & unblock";
 "在提交对话框人工核对后确认" = "Confirmed manually in the commit dialog";
+
+"有 %lld 项已停止推进" = "%lld items have stopped progressing";
+"任务计划等待处理" = "Plan needs attention";
+"重试这个 Git 作业" = "Retry this Git job";
+"去子会话补充输入" = "Reply in the child session";
+"重试这次启动" = "Retry this startup";
+"重试这项交付作业" = "Retry this delivery";
+"核对最新作业状态" = "Check current operation status";
+"查看暂停与恢复选项" = "View pause and resume options";
+"复制处理请求并打开父会话" = "Copy follow-up and open parent session";
+"复制阻塞详情" = "Copy blocker details";
+"尚未登记交付作业" = "No delivery operation has been recorded";

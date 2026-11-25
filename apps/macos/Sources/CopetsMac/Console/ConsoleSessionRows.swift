@@ -190,6 +190,19 @@ struct ConsoleWorkChatRowContent: View {
     }
 }
 
+struct OutlineActivityLabel: View {
+    let activity: ChildOutlineActivity
+    var body: some View {
+        Label(L10n(activity.title), systemImage: activity.symbol)
+            .font(.caption2)
+            .lineLimit(1)
+            .fixedSize()
+            .foregroundStyle(activity.needsAttention ? Color.orange : Color.secondary)
+            .help([L10n(activity.title), activity.reason].filter { !$0.isEmpty }.joined(separator: " · "))
+            .accessibilityHint(activity.reason)
+    }
+}
+
 struct ConsoleTaskRowContent: View {
     var showsHoverFeedback = true
     let task: CorptieTask
@@ -199,6 +212,14 @@ struct ConsoleTaskRowContent: View {
     let isUnread: Bool
     var isActive = true
     let onOpen: () -> Void
+
+    private var outlineActivity: ChildOutlineActivity? {
+        guard task.parentTaskId != nil, let activity = task.hierarchy?.activity else { return nil }
+        if ["preparation", "delivery", "code_delivery", "artifact_delivery", "reclamation", "reclamation_request"].contains(activity.phase) { return activity }
+        if [.processing, .failed, .waitingForInput, .paused].contains(sessionActivity),
+           !activity.needsAttention { return nil }
+        return activity
+    }
 
     var body: some View {
         Button(action: onOpen) {
@@ -213,11 +234,13 @@ struct ConsoleTaskRowContent: View {
                 }
                 Spacer(minLength: 0)
                 if session?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
-                if [.processing, .waitingForInput, .paused, .failed].contains(sessionActivity) {
+                if let outlineActivity {
+                    OutlineActivityLabel(activity: outlineActivity)
+                } else if task.parentTaskId != nil || [.processing, .waitingForInput, .paused, .failed].contains(sessionActivity) {
                     TaskActivityIndicator(activity: sessionActivity, lifecycleState: task.lifecycleState,
                         label: L10nFormat("Session: %@", sessionActivity.label), isActive: isActive)
                 }
-                if task.deletionStatus == "deleting" {
+                if task.deletionStatus == "deleting", outlineActivity == nil {
                     ProgressView()
                         .controlSize(.mini)
                         .accessibilityLabel(L10n("后台处理中"))
@@ -236,7 +259,7 @@ struct ConsoleTaskRowContent: View {
         .buttonStyle(SessionSelectionPressStyle())
         .consoleHoverFeedback(enabled: showsHoverFeedback)
         .disabled(task.deletionStatus == "deleting")
-        .help([task.title, sessionActivity.label, session?.external?.provider].compactMap { $0 }.joined(separator: " · "))
+        .help([task.title, outlineActivity.map { L10n($0.title) } ?? sessionActivity.label, outlineActivity.flatMap { $0.reason.isEmpty ? nil : $0.reason }, session?.external?.provider].compactMap { $0 }.joined(separator: " · "))
         .listRowBackground(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(isSelected ? Color.primary.opacity(0.055) : Color.clear)
