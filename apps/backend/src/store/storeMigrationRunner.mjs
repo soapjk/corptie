@@ -7,8 +7,7 @@ function runStoreWorker(options, operation) {
         dbPath: options.dbPath,
         configPath: options.configPath,
         dataRoot: options.dataRoot,
-        operation,
-        repairCoordinationSummaries: options.repairCoordinationSummaries === true
+        operation
       }
     });
     let settled = false;
@@ -41,4 +40,12 @@ export function migrateStoreOffMainThread(options) {
 
 export function optimizeStoreOffMainThread(options) {
   return runStoreWorker(options, "optimize");
+}
+
+// Duplicate coordination-summary cleanup is idempotent, bounded data repair.
+// It must never sit on the awaited startup path: on a large, slow database its
+// per-report lookups can take seconds and starve the domain worker's ready
+// handshake. Run it in its own Worker after startup instead.
+export function repairCoordinationSummariesOffMainThread(options) {
+  return runStoreWorker(options, "repair");
 }

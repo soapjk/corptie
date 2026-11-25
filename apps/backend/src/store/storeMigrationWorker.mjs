@@ -19,9 +19,14 @@ try {
     // may optimize only the tables SQLite already identified as useful.
     store.db.run("PRAGMA optimize");
     await store.close({ checkpoint: false });
+  } else if (workerData.operation === "repair") {
+    // Schema is already migrated by the awaited startup pass. Only the
+    // bounded duplicate-summary repair runs here, off the readiness path.
+    await store.initialize({ performMigrations: false, initializeRuntimeIndexes: false });
+    await repairDuplicateCoordinationSummaries(store);
+    await store.close({ checkpoint: false });
   } else {
     await store.initialize({ initializeRuntimeIndexes: false });
-    if (workerData.repairCoordinationSummaries) await repairDuplicateCoordinationSummaries(store);
     await store.close();
   }
   parentPort?.postMessage({ ok: true });
