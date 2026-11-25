@@ -48,7 +48,7 @@ export class TaskDeletionService {
       }
     }
     if (operation.snapshot?.version === 2) (await this.stageChildArtifacts(operation));
-    return (await this.request(operation.taskId,{mode:"safe",deleteWorktree:true,artifactDisposition:"retain",
+    return (await this.request(operation.taskId,{mode:"safe",deleteWorktree:!operation.progress.preserveStartup,artifactDisposition:"retain",
       idempotencyKey:`child-delivery:${operation.operationId}:cleanup:${operation.progress.cleanupAttempt ?? 0}`},
     {type:"child_delivery",id:operation.operationId}));
   }
@@ -261,10 +261,11 @@ export class TaskDeletionService {
     if (item.deletion_worktree_removed_at) {
       return deletionPlan(item, { status: "removed", worktree: null }, [], blockers, associatedSessionCount, artifacts);
     }
+    const preserve = actor?.type === "child_delivery" && await this.preservesUnboundStartup?.(taskId,actor.id);
     const [activeStart, sandboxStart, inspection] = await Promise.all([
       this.store.readTaskActiveStartup(taskId),
       this.store.readTaskActiveExecutionSpace(taskId),
-      this.inspectWorktree(taskId, currentOperation || previous || null, { task: item, sessions })
+      preserve ? {status:"none",worktree:null} : this.inspectWorktree(taskId, currentOperation || previous || null, { task: item, sessions })
     ]);
     if (activeStart || sandboxStart || item.creation_state === "pending") {
       blockers.push({ code: "START_IN_PROGRESS", message: "Task 正在启动，可选择中断启动后删除。", action: "cancelStartup" });

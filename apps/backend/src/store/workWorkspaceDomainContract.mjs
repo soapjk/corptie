@@ -130,6 +130,7 @@ const writes=[
   "recordStartupSessionCompensationFailure",
   "claimWorkspaceProviderEffect",
   "settleWorkspaceProviderEffect",
+  "recordChildStartupWorktreeIntent",
   "claimWorktreeForStartup",
   "transitionWorktreeIntegrationJob",
   "claimArchivedSessionRuntimeRelease",

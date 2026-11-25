@@ -248,10 +248,22 @@ public struct ClientWorktreeRollbackEnvelope: Decodable, Sendable {
 }
 
 public struct ClientWorktreeJob: Identifiable, Decodable, Equatable, Sendable {
+    public struct MergeText: Decodable, Equatable, Sendable {
+        public let parent: String
+        public let source: String
+        public let merged: String?
+    }
+    public var mergeText: MergeText? = nil
     public struct CollisionReview: Decodable, Equatable, Sendable {
+        public var fingerprint: String? = nil
         public let targetPath: String
         public let source: String
         public let identicalCount: Int
+        public var offset: Int? = nil
+        public var total: Int? = nil
+        public var selectedCount: Int? = nil
+        public var draftRevision: Int? = nil
+        public var selections: [String: String]? = nil
         public let differentFiles: [String]
     }
     public var collisionReview: CollisionReview? = nil

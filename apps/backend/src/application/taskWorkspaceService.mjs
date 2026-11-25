@@ -22,9 +22,9 @@ export class TaskWorkspaceService {
     }
   }
 
-  async ensure({ task, session = null, baseContext = null, startupTiming = null }) {
+  async ensure({ task, session = null, baseContext = null, startupTiming = null, startupOperationId = null }) {
     if (task.parent_task_id && !session?.id) {
-      return { ...(await this.ensureWorktree({ taskId: task.id, startupTiming })), requiresSessionTransition: false };
+      return { ...(await this.ensureWorktree({ taskId: task.id, startupTiming, ...(startupOperationId ? {startupOperationId} : {}) })), requiresSessionTransition: false };
     }
     const context = (await this.store.getTaskWorkspaceContext(task));
     if (!context?.workspace) throw workspaceRequiredError();

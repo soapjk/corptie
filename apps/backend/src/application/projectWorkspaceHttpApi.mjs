@@ -49,7 +49,7 @@ export function handleProjectWorkspaceHttpRequest({
     /^\/worktree-management\/jobs\/([^/]+)$/
   );
   const worktreeManagementJobActionMatch = url.pathname.match(
-    /^\/worktree-management\/jobs\/([^/]+)\/(confirm|retry|cancel|cancel-preview|rollback|resume|resolve-conflict|commit-policy-prepare|commit-policy-decisions|commit-policy-residue)$/
+    /^\/worktree-management\/jobs\/([^/]+)\/(confirm|retry|cancel|cancel-preview|rollback|resume|decide-collision|resolve-conflict|commit-policy-prepare|commit-policy-decisions|commit-policy-residue)$/
   );
   const projectWorkspaceActionMatch = url.pathname.match(
     /^\/projects\/([^/]+)\/workspaces\/([^/]+)\/actions\/([^/]+)$/
@@ -171,7 +171,7 @@ export function handleProjectWorkspaceHttpRequest({
     const action = worktreeManagementJobActionMatch[2];
     const knownActions = new Set([
       "confirm", "cancel", "commit-policy-prepare", "commit-policy-decisions", "commit-policy-residue",
-      "resolve-conflict", "retry", "cancel-preview", "rollback", "resume"
+      "decide-collision", "resolve-conflict", "retry", "cancel-preview", "rollback", "resume"
     ]);
     if (!knownActions.has(action)) {
       sendJson(response, 404, { error: `Unknown integration job action: ${action}`, code: "JOB_ACTION_NOT_FOUND" });
@@ -179,6 +179,7 @@ export function handleProjectWorkspaceHttpRequest({
     }
     readJson(request)
       .then((input) => action === "cancel-preview" ? worktreeIntegrationJobService.prepareRollback(jobId)
+        : action === "decide-collision" ? worktreeIntegrationJobService.decideCollision(jobId,input)
         : action === "resume" ? worktreeIntegrationJobService.resumeRollbackReview(jobId)
         : action === "rollback" ? worktreeIntegrationJobService.confirmRollback(jobId, input)
         : action === "confirm"

@@ -88,7 +88,9 @@ class WorkSessionStartupDatabase {
     const current=this.#current(operation);
     if(states[phase]!==current.state) throw coded("START_EFFECT_PHASE_INVALID","External operation does not match startup state.",409,false);
     if(this.pendingEffect(current)) throw coded("START_EFFECT_PENDING","Startup effect is still pending.",409,true);
-    const effect={startupOperationId:current.startup_operation_id,phase,attempt:current.attempt,claimId:`startup-effect:${randomUUID()}`,owner:this.leaseOwner};
+    if(!phase.startsWith('compensate_') && this.store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE task_id=?',[current.task_id]))
+      throw coded('CHILD_RECLAMATION_ACTIVE','父会话已发起回收，启动已停止。',409,false);
+    const effect={...(phase==='prepare_worktree'?{allocationIntentVersion:1}:{}),startupOperationId:current.startup_operation_id,phase,attempt:current.attempt,claimId:`startup-effect:${randomUUID()}`,owner:this.leaseOwner};
     this.#insertAudit(current,'startup.effect_claimed',current.resource_version,current.resource_version,effect);
     return effect;
   }

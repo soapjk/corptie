@@ -1,3 +1,4 @@
+import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import {usesCurrentGitBranch} from "../application/workWorkspaceOutcome.mjs";
 import {isDeepStrictEqual} from 'node:util';
 import {sessionHasActiveRun} from "../utils/sessionPresentation.mjs";
@@ -271,6 +272,13 @@ export const workWorkspaceDataHandlers={
   return {completed:true};
  },
 
+ recordChildStartupWorktreeIntent(store,{startupId,taskId,repositoryId,targetPath,branchName,parentPath}){
+  const startup=store.selectOne('SELECT state,task_id,repository_id FROM work_session_startup_operations WHERE startup_operation_id=?',[startupId]);
+  if(startup?.state!=='allocated'||startup.task_id!==taskId||startup.repository_id!==repositoryId)fail('START_READY_COMMIT_CONFLICT');
+  if(store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE task_id=?',[taskId]))fail('CHILD_RECLAMATION_ACTIVE');
+  store.db.run('INSERT INTO child_startup_worktree_intents VALUES(?,?,?,?,?)',[startupId,targetPath,branchName,parentPath,repositoryId]);
+  return true;
+ },
  claimWorktreeForStartup(store,operationId,worktreeId,repositoryId){
   const operation=store.selectOne('SELECT * FROM work_session_startup_operations WHERE startup_operation_id=?',[operationId]);
   const task=operation&&store.getTask(operation.task_id),tree=store.getGitWorktree(worktreeId);
@@ -387,6 +395,11 @@ export const workWorkspaceDataHandlers={
  beginAuthorizedTaskDeletion(store,taskId,input,key,options={}){
   if(!workWorkspaceDataHandlers.readTaskDeletionAuthorization(store,input.actor,taskId))fail('TASK_DELETE_FORBIDDEN');
   const task=store.getTask(taskId);
+  if (input.actor?.type==='child_delivery') {
+    const row=store.selectOne('SELECT progress_json FROM child_task_delivery_operations WHERE operation_id=?',[input.actor.id]);
+    const retained=row && JSON.parse(row.progress_json).preserveStartup;
+    if (retained && (input.deleteWorktree!==false || unboundStartupId(store,task)!==retained.startupId)) fail('STARTUP_CLEANUP_SCOPE_CHANGED');
+  }
   if(!options.retryFailed&&input.target?.taskResourceVersion!=null&&task.resource_version!==input.target.taskResourceVersion)fail('TASK_DELETE_STATE_CONFLICT');
   return store.beginTaskDeletionOperation(taskId,input,key,options);
  },

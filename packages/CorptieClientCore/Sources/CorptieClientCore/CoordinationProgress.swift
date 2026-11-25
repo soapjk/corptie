@@ -65,6 +65,7 @@ extension ClientCoordinationProgressItem {
             switch state {
             case "delivered": return "已回收"
             case "queued", "preparing": return "已受理，等待接手"
+            case "running" where phase == "reclamation": return "回收中"
             case "running": return "正在核对交付"
             case "needs_review" where phase == "shadow": return "等待交付记录"
             default: break

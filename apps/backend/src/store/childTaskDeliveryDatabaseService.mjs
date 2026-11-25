@@ -1,3 +1,5 @@
+import { unboundStartupId } from "./unboundStartupCleanup.mjs";
+import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import {isMainThread} from 'node:worker_threads';
 import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
 import { ChildTaskDeliveryRepository } from './repositories/childTaskDeliveryRepository.mjs';
@@ -53,7 +55,49 @@ export class ChildTaskDeliveryDatabaseService {
     }
     return intent;
   }
+  admitReclamation({taskId,parentId,actor,dispatchId=null}) {
+    const child = this.store.selectOne('SELECT * FROM tasks WHERE id=?',[taskId]);
+    const parent = this.store.getTask(parentId);
+    if (!parent || parent.archived || parent.deletion_status || child?.parent_task_id !== parent.id || child.work_id !== parent.work_id)
+      throw failure('TASK_PARENT_OUTSIDE_SCOPE','回收目标已离开父任务。');
+    const existing = this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
+    if (existing) {
+      if(child.deletion_status==='deleted' && !existing.completed_at){
+        const effect=this.reclaimChild(child.id);
+        if(effect?.phase==='rejected')coordinationEffectHandlers.retryRejectedCoordinationEffect(this.store,effect.effectId);
+      }
+      if (!existing.completed_at && (actor.type==='user' || dispatchId) && existing.dispatch_id) {
+        const original=this.store.selectOne("SELECT request_json FROM task_coordination_dispatches WHERE dispatch_id=?",[existing.dispatch_id]);
+        if(JSON.parse(original?.request_json??'{}').closeoutMode==='host_on_result' && existing.dispatch_id!==dispatchId){
+          this.store.db.run('UPDATE child_reclamation_receipts SET dispatch_id=?,session_id=?,native_user_id=? WHERE task_id=?',
+            [dispatchId,dispatchId?actor.id:null,dispatchId?null:actor.id,child.id]);
+          const op=this.getOperation(existing.operation_id);
+          if(op?.state==='blocked' && op.errorCode!==DELIVERY_RECEIPT_MISSING && !this.unknownDelivery(op.operationId))this.retry(op.operationId);
+        }
+      }
+      return this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
+    }
+    const prior = this.store.selectOne(`SELECT operation_id FROM child_task_delivery_operations
+      WHERE child_task_id=? AND state<>'superseded' ORDER BY created_at DESC,rowid DESC LIMIT 1`,[child.id]);
+    let op = prior && this.getOperation(prior.operation_id);
+    if (!op && child.deletion_status !== 'deleted') {
+      // The driver captures and validates the live inputs before any Git or Artifact mutation.
+      op = this.repository.createFromApproval({operationId:dispatchId ?? `native-reclamation:${taskId}`},{
+        version:2,taskId:child.id,parentTaskId:parent.id,workId:child.work_id,title:child.title,
+        taskRevision:child.revision,sessionIds:[],git:null,artifacts:[]
+      },actor);
+    }
+    this.store.db.run(`INSERT INTO child_reclamation_receipts(task_id,parent_task_id,session_id,native_user_id,dispatch_id,operation_id,phase)
+      VALUES(?,?,?,?,?,?,?)`,[child.id,parent.id,dispatchId ? actor.id : null,dispatchId ? null : actor.id,dispatchId,op?.operationId ?? null,
+      child.deletion_status==='deleted'?'purge':'delivery']);
+    if (child.deletion_status==='deleted') this.reclaimChild(child.id);
+    else if (op.state==='blocked' && op.errorCode!==DELIVERY_RECEIPT_MISSING && !this.unknownDelivery(op.operationId)) this.retry(op.operationId);
+    else this.wake(op.operationId);
+    return this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
+  }
   requestShadowDelivery(taskId){
+    const host = this.store.selectOne('SELECT operation_id FROM child_reclamation_receipts WHERE task_id=?',[taskId]);
+    if (host) return host.operation_id && this.getOperation(host.operation_id);
     const review=this.store.selectOne('SELECT * FROM coordination_shadow_reclamation WHERE task_id=?',[taskId]);
     const existing=review&&this.store.selectOne('SELECT operation_id FROM child_task_delivery_operations WHERE approval_operation_id=?',[`${review.report_id}:${taskId}`]);
     if(existing){this.prepareShadow(taskId);return this.repository.getOperation(existing.operation_id);}
@@ -68,7 +112,17 @@ export class ChildTaskDeliveryDatabaseService {
     if(!task||!parent||parent.work_id!==task.work_id||parent.archived||parent.deletion_status||task.archived||task.deletion_status)throw failure('CHILD_DELIVERY_SCOPE_INVALID','子任务或父任务已不可用。');
     const sessions=this.store.listSessionsByTask(taskId),sessionIds=sessions.flatMap(session=>[session.id,this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId]).filter(Boolean);
     const binding=this.store.getTaskDeliveryBinding(taskId),parentBinding=this.store.getTaskDeliveryBinding(parent.id);
-    return {task,parent,sessionIds,binding,parentBinding,tree:binding&&this.store.getGitWorktree(binding.worktree_id),workspace:this.store.getTaskWorkspaceContext(task)};
+    let failedStartup=null;
+    if(!binding && task.creation_state==='failed' && !sessions.length){
+      const startups=this.store.selectAll('SELECT startup_operation_id,state,worktree_id,error_code FROM work_session_startup_operations WHERE task_id=?',[taskId]);
+      const claims=this.store.selectAll(`SELECT a.startup_operation_id,json_extract(a.details_json,'$.allocationIntentVersion') AS format
+        FROM work_session_startup_audit a JOIN work_session_startup_operations s USING(startup_operation_id)
+        WHERE s.task_id=? AND a.event='startup.effect_claimed' AND json_extract(a.details_json,'$.phase')='prepare_worktree'`,[taskId]);
+      const intents=this.store.selectAll(`SELECT i.* FROM child_startup_worktree_intents i
+        JOIN work_session_startup_operations s ON s.startup_operation_id=i.startup_id WHERE s.task_id=?`,[taskId]);
+      failedStartup={startups,claims,intents,unboundStartupId:unboundStartupId(this.store,task)};
+    }
+    return {task,parent,sessionIds,binding,parentBinding,failedStartup,tree:binding&&this.store.getGitWorktree(binding.worktree_id),workspace:this.store.getTaskWorkspaceContext(task)};
   }
   validateCapture(expected){
     const current=this.prepareCapture(expected.task.id);
@@ -83,6 +137,8 @@ export class ChildTaskDeliveryDatabaseService {
   }
   artifactVersions(ids){return this.store.listArtifactVersionsByArtifactIds(ids);}
   prepareShadow(taskId){
+    const host=this.store.selectOne('SELECT operation_id FROM child_reclamation_receipts WHERE task_id=?',[taskId]);
+    if(host) return {existing:this.getOperation(host.operation_id) ?? {taskId,state:'completed'}};
     assertChildAutomationAllowed(this.store,taskId);
     const review=this.store.selectOne('SELECT * FROM coordination_shadow_reclamation WHERE task_id=?',[taskId]);
     if(!review||review.phase!=='delivery')throw failure('SHADOW_REVIEW_REQUIRED','缺少影子会话的技术验收记录。');
@@ -124,7 +180,7 @@ export class ChildTaskDeliveryDatabaseService {
     const parent=this.store.getTask(operation.parentTaskId);this.assertSnapshot(current);
     const progress={...operation.progress},moved=new Map((progress.artifacts??[]).map(item=>[item.artifactId,item]));
     for(const pin of operation.snapshot.artifacts){
-      const artifact=this.store.getArtifact(pin.artifactId),saved=this.store.selectOne('SELECT receipt_json FROM artifact_ownership_operations WHERE session_id=? AND idempotency_key=?',[operation.actor.type==='shadow_session'?operation.actor.id:`local-actor:${operation.actor.id}`,`child-delivery:${operation.operationId}:${pin.artifactId}`]);
+      const artifact=this.store.getArtifact(pin.artifactId),saved=this.store.selectOne('SELECT receipt_json FROM artifact_ownership_operations WHERE session_id=? AND idempotency_key=?',[isSessionDelivery(operation.actor)?operation.actor.id:`local-actor:${operation.actor.id}`,`child-delivery:${operation.operationId}:${pin.artifactId}`]);
       if(artifact?.boundTaskId===parent.id&&(moved.has(pin.artifactId)||saved)){
         if(!moved.has(pin.artifactId)){const receipt=JSON.parse(saved.receipt_json);moved.set(pin.artifactId,{artifactId:pin.artifactId,resourceVersion:receipt.resourceVersion});}
         const index=current.artifacts.findIndex(item=>item.artifactId===pin.artifactId);if(index>=0)current.artifacts[index]=pin;else current.artifacts.push(pin);
@@ -133,6 +189,7 @@ export class ChildTaskDeliveryDatabaseService {
     if(current.version>=2)current.artifacts.sort((a,b)=>a.artifactId.localeCompare(b.artifactId));
     progress.artifacts=[...moved.values()].filter(item=>current.artifacts.some(pin=>pin.artifactId===item.artifactId));
     const gitChanged=JSON.stringify(current.git)!==JSON.stringify(operation.snapshot.git),artifactsChanged=JSON.stringify(current.artifacts)!==JSON.stringify(operation.snapshot.artifacts);
+    if(!operation.snapshot.git && !current.git && operation.phase==='code')progress.codeDelivered=true;
     if(gitChanged)progress.codeDelivered=false;if(artifactsChanged)progress.artifactsDelivered=false;
     if(JSON.stringify(current)===JSON.stringify(operation.snapshot)&&JSON.stringify(progress)===JSON.stringify(operation.progress))return operation;
     return this.advance(operation,{snapshot:current,progress,phase:gitChanged?'code':artifactsChanged?'artifacts':operation.phase});
@@ -180,7 +237,10 @@ export class ChildTaskDeliveryDatabaseService {
     if(Object.keys(patch).some(key=>!['state','phase','snapshot','progress','errorCode','errorMessage'].includes(key)))throw failure('CHILD_DELIVERY_PATCH_INVALID','Invalid delivery transition.');
     if(!['blocked','waiting'].includes(patch.state)&&['running','waiting'].includes(current?.state))this.assertAuthority(operation.operationId);
     const next=this.repository.advanceOperation(operation,patch);
-    if(next.state==='completed'&&next.actor?.type==='shadow_session')this.reclaimChild(next.taskId);
+    if(next.state==='completed'){
+      this.store.db.run("UPDATE child_reclamation_receipts SET phase='purge' WHERE task_id=? AND completed_at IS NULL",[next.taskId]);
+      if(this.store.db.getRowsModified() || next.actor?.type==='shadow_session') this.reclaimChild(next.taskId);
+    }
     this.onEvent("TaskChanged",{action:"child-delivery-state",entity:this.store.getTask(operation.taskId)
       ?? {id:operation.taskId,parentTaskId:operation.parentTaskId,workId:operation.workId},delivery:this.present(next)});
     return next;
@@ -261,8 +321,10 @@ export class ChildTaskDeliveryDatabaseService {
       return finish(rows,'operation_id','deleted');
     }
     if(stage==='deleted'){
-      const rows=this.store.selectAll(`SELECT r.task_id FROM coordination_shadow_reclamation r
-        JOIN tasks t ON t.id=r.task_id WHERE r.task_id>? AND t.deletion_status='deleted' ORDER BY r.task_id LIMIT 100`,[after]);
+      const rows=this.store.selectAll(`SELECT t.id AS task_id FROM tasks t WHERE t.id>? AND t.deletion_status='deleted'
+        AND (EXISTS(SELECT 1 FROM coordination_shadow_reclamation r WHERE r.task_id=t.id)
+          OR EXISTS(SELECT 1 FROM child_reclamation_receipts r WHERE r.task_id=t.id AND r.completed_at IS NULL))
+        ORDER BY t.id LIMIT 100`,[after]);
       for(const row of rows)this.reclaimChild(row.task_id);
       return finish(rows,'task_id','reviews');
     }

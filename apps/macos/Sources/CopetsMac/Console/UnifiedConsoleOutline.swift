@@ -61,8 +61,8 @@ extension UnifiedConsoleView {
             case .task(let task):
                 hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)
                     .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id)
-            case .pendingChild(let child):
-                pendingChildRow(child)
+            case .pendingChild(let child, let parent):
+                pendingChildRow(child, parent: parent)
             case .empty(_, let title):
                 outlineGroupEmptyRow(title)
             case .more(let workID, let count):
@@ -117,7 +117,7 @@ extension UnifiedConsoleView {
                     guard !isShowingWorkerArchive, case .task(let task) = entry else { return [] }
                     let children = workRows.nativeChildren[task.id] ?? []
                     let ids = Set(children.map(\.id))
-                    return children.map { .task($0) } + (task.hierarchy?.pendingChildren ?? []).filter { !ids.contains($0.id) }.map { .pendingChild($0) }
+                    return children.map { .task($0) } + (task.hierarchy?.pendingChildren ?? []).filter { !ids.contains($0.id) }.map { .pendingChild($0, task) }
                 }, rowIsExpanded: { entry in
                     guard case .task(let task) = entry else { return false }
                     return queryIsActive || expandedParentTaskIDs.contains(task.id)
@@ -385,7 +385,7 @@ extension UnifiedConsoleView {
 enum ConsoleNativeOutlineEntry: Identifiable {
     case session(SessionRowModel)
     case task(CorptieTask)
-    case pendingChild(PendingOutlineChild)
+    case pendingChild(PendingOutlineChild, CorptieTask)
     case workChat(Work)
     case empty(String, String)
     case more(String, Int)
@@ -394,7 +394,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
     var id: String {
         switch self {
         case .session(let row): "session:" + row.id
-        case .pendingChild(let child): "pending:" + child.id
+        case .pendingChild(let child, _): "pending:" + child.id
         case .task(let task): "task:" + task.id
         case .workChat(let work): "work-chat:" + work.id
         case .empty(let id, _): "empty:" + id

@@ -1932,7 +1932,7 @@ const childTaskReclamationService = new ChildTaskReclamationService({ store: dom
   artifacts: artifactService, resources: chatResourceService,
   beforePurge: taskId => checklistContinuationService.recordDeliveredChild(taskId) });
 worktreeIntegrationJobService.authorizeShadowDelivery = async id => {
-  try { return (await childTaskDeliveryService.assertAuthority(id)).actor.type === "shadow_session"; }
+  try { await childTaskDeliveryService.assertAuthority(id); return true; }
   catch { return false; }
 };
 let coordinationEffects = null;
@@ -2564,8 +2564,8 @@ async function projectWorktreeStatus(sessionId, options) {
   return projectWorktreeStatusReader.projectWorktreeStatus(sessionId, options);
 }
 
-async function ensureTaskWorkspace({ task, session = null, baseContext = null, startupTiming = null }) {
-  return taskWorkspaceService.ensure({ task, session, baseContext, startupTiming });
+async function ensureTaskWorkspace(input) {
+  return taskWorkspaceService.ensure(input);
 }
 
 

@@ -86,7 +86,7 @@ extension UnifiedConsoleView {
                     hierarchyTaskRow(task)
                     if expandedParentTaskIDs.contains(task.id) {
                         ForEach((task.hierarchy?.pendingChildren ?? []).filter { !visibleIDs.contains($0.id) }) { child in
-                            pendingChildRow(child).padding(.leading, CGFloat((task.hierarchy?.depth ?? 0) + 1) * 24)
+                            pendingChildRow(child, parent: task).padding(.leading, CGFloat((task.hierarchy?.depth ?? 0) + 1) * 24)
                         }
                     }
                 }
@@ -100,12 +100,22 @@ extension UnifiedConsoleView {
         .contentMargins(.top, 40, for: .scrollContent)
     }
 
-    func pendingChildRow(_ child: PendingOutlineChild) -> some View {
-        HStack {
+    func pendingChildRow(_ child: PendingOutlineChild, parent: CorptieTask) -> some View {
+        Button {
+            if child.activity.phase == "preparation", !child.id.hasPrefix("dispatch:") {
+                taskStartupRecoveryTarget = .init(id: child.id, parentTaskId: parent.id, workId: parent.workId)
+            } else {
+                openTask(parent, session: workerSession(for: parent))
+            }
+        } label: {
+            HStack {
             Text(child.title).lineLimit(1)
             Spacer(minLength: 4)
-            OutlineActivityLabel(activity: child.activity)
+                OutlineActivityLabel(activity: child.activity)
+            }.contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityHint(child.activity.reason)
         .help([child.title, L10n(child.activity.title), child.activity.reason].filter { !$0.isEmpty }.joined(separator: " · "))
     }
 
@@ -242,7 +252,7 @@ extension UnifiedConsoleView {
         let currentSession = sessionIndexStore.taskSessionLookup.currentSession(for: task)
         TaskFixedDisplayMenuItem(task: task)
         if session == nil && task.deletionStatus == nil {
-            Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = task }
+            Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id, parentTaskId: task.parentTaskId, workId: task.workId) }
         }
         if task.hierarchy?.canCreateChild == true {
             Button(L10n("新建子任务"),systemImage:"plus") { taskCreationTarget=TaskCreationTarget(workID:task.workId,parentTaskId:task.id) }

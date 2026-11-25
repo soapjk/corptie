@@ -1,3 +1,4 @@
+import { inspectCollision, applyCollision, gitWithLiteralPaths } from "./untrackedMergeDecision.mjs";
 import {isWorkspaceOutcomeUnknown,usesCurrentGitBranch} from "../application/workWorkspaceOutcome.mjs";
 import {asyncMap,asyncFilter} from "../utils/asyncCollections.mjs";
 import { worktreeProcesses } from "../utils/worktreeProcesses.mjs";
@@ -1080,17 +1081,28 @@ export class GitWorkspaceManager {
       files.forEach((file, i) => (hashes[i] === file.oid ? identical : different).push(file.name));
     }
     if (different.length) {
+      const review=await inspectCollision(this,path,source,targetHead,different);
       throw integrationGitError("UNTRACKED_MERGE_DECISION_REQUIRED",
-        `合并前发现 ${identical.length} 个同名文件内容一致，${different.length} 个内容或类型、权限不同。请在父会话逐文件比较并选择保留父版本、采用来源版本或合并两者，再重试原作业。\n目标：${path}\n来源：${source}\n${different.join("\n")}`,
-        {conflictFiles:different, collisionReview:{targetPath:path,source,identicalCount:identical.length,differentFiles:different}});
+        `合并前发现 ${identical.length} 个同名文件内容一致，${different.length} 个内容或类型、权限不同。请在父会话逐文件比较并选择保留父版本、采用来源版本或合并两者，再重试原作业。\n目标：${path}\n来源：${source}\n${different.slice(0,20).join("\n")}`,
+        {conflictFiles:different, collisionReview:{targetPath:path,source,fingerprint:review?.fingerprint,parentEntries:review?.entries,identicalCount:identical.length,differentFiles:different}});
     }
     if (identical.length) {
-      await this.runGit(path, ["restore", "--staged", "--source=" + source, "--", ...identical.map(name => ":(literal)" + name)]);
+      await gitWithLiteralPaths(this,path,["restore","--staged","--source="+source],identical);
     }
   }
 
   async mergeIntegrationSource(input) {
-    return withWorktreeOperationLock(input.mainPath, async () => (await this.mergeIntegrationSourceLocked(input)));
+    return withWorktreeOperationLock(input.mainPath, async () => {
+      try { return await this.mergeIntegrationSourceLocked(input); }
+      catch(error){
+        if(error.code!=="UNTRACKED_MERGE_DECISION_REQUIRED" || !error.collisionReview?.fingerprint || !input.collisionDecision ||
+           error.collisionReview.fingerprint!==input.collisionDecision.fingerprint) throw error;
+        const sourceHead=await applyCollision(this,input,error.collisionReview,input.collisionDecision);
+        const result=await this.mergeIntegrationSourceLocked({...input,sourceHead});
+        if(result.snapshotReceipt) result.snapshotReceipt.childHead=input.sourceHead;
+        return result;
+      }
+    });
   }
 
   async mergeIntegrationSourceLocked(input) {
@@ -1877,6 +1889,9 @@ export class GitWorkspaceManager {
     const root = configured ? resolve(configured) : resolve(dirname(parentPath), ".corptie-children");
     const suffix = randomUUID(), branchName = `task/${suffix}`, targetPath = resolve(root, suffix);
     await mkdir(root, { recursive: true });
+    if(input.startupOperationId) await this.store.recordChildStartupWorktreeIntent({
+      startupId:input.startupOperationId,taskId:task.id,repositoryId:binding.repository_id,targetPath,branchName,parentPath
+    });
     const base = await new ProjectWorkspaceSnapshotService().createChildWorktree(parentPath, branchName, targetPath);
     // Git has already created the worktree. Read its .git marker for registration only.
     const identity = await inspectListedGitWorktreeFromMarker({ path: targetPath }, {

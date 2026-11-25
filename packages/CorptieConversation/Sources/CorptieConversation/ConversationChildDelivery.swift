@@ -13,6 +13,8 @@ public struct ConversationChildDelivery: View {
     @State private var busy = false
     @State private var error: String?
     @State private var intent: ClientChildCompletionIntent?
+    @State private var history: ClientReclamationHistory?
+    @State private var historyOpen = false
     @State private var previewOpen = false
     @State private var preview: ClientChildArtifactPreview?
     @State private var previewError: String?
@@ -24,14 +26,30 @@ public struct ConversationChildDelivery: View {
     public var body: some View {
         VStack(alignment:.leading,spacing:6) {
             if let status, status.parentTaskId != nil {
+                if let id = status.retryReviewId {
+                    Button("重试原任务的模型评审") {
+                        Task {
+                            do { try await api().retryReview(taskID:taskID,dispatchID:id); await load() }
+                            catch { self.error = error.localizedDescription }
+                        }
+                    }
+                }
                 if let operation=status.operation {
                     record(operation)
                     if operation.state == "blocked" {
-                        Text("若交付版本已变化，请重新验收；资源仍保留。")
+                        Text("请按原作业的阻塞原因处理，再继续交付。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if status.operation == nil || status.operation?.state == "blocked" {
+                    if let parent = status.parentTaskId {
+                        Button("请求宿主回收") {
+                            Task {
+                                do { try await api().reclaimFromHistory(taskID:taskID,parentID:parent); await load() }
+                                catch { self.error = error.localizedDescription }
+                            }
+                        }
+                    }
                     if status.canPreviewArtifacts == true {
                         DisclosureGroup(isExpanded: $previewOpen) {
                             if let preview {
@@ -62,6 +80,34 @@ public struct ConversationChildDelivery: View {
                 ForEach(records) { record($0) }
                 if cursor != nil { Button("加载更多") { Task { await load(more:true) } } }
             }
+            if status != nil {
+                DisclosureGroup("查看子任务回收记录", isExpanded: $historyOpen) {
+                    if let history {
+                        if history.items.isEmpty { Text("没有直属子任务") }
+                        let requests = history.items.filter { $0.disposition == "request_only" }.compactMap(\.requestId)
+                        if !requests.isEmpty {
+                            Button("接管本页已登记的回收请求（\(requests.count)）") {
+                                Task { await reconcile(requests) }
+                            }
+                        }
+                        ForEach(history.items) { item in
+                            HStack {
+                                Text(item.title)
+                                Text(historyLabel(item.disposition)).foregroundStyle(.secondary)
+                                if ["request_only","no_reclamation_request","purge_pending"].contains(item.disposition) {
+                                    Button("请求回收") { Task { await loadHistory(reclaim:item.taskId) } }
+                                }
+                            }
+                            if let id = item.gitJobId ?? item.operationId ?? item.mailboxId { Text(verbatim:id).textSelection(.enabled) }
+                            if let reason = item.reason { Text(reason).textSelection(.enabled) }
+                        }
+                        if let next = history.nextCursor { Button("下一页") { Task { await loadHistory(cursor:next) } } }
+                        Button("返回首页并刷新") { Task { await loadHistory() } }
+                    }
+                }.font(.caption).task(id:"\(taskID):\(historyOpen)") {
+                    if historyOpen { await loadHistory() }
+                }
+            }
             if status?.parentTaskId != nil || !records.isEmpty {
                 Button("刷新交付状态") { Task { await load() } }.font(.caption)
             }
@@ -74,6 +120,36 @@ public struct ConversationChildDelivery: View {
         }
         .disabled(busy)
         .task(id:"\(taskID):\(refreshID)") { await load() }
+    }
+    private func historyLabel(_ state: String) -> String {
+        switch state {
+        case "reclaimed": return "已回收"
+        case "purge_pending": return "删除已记录，待清理回执"
+        case "blocked": return "原作业受阻"
+        case "existing_operation": return "已登记交付作业"
+        case "request_only": return "已登记回收请求，缺少作业"
+        default: return "无正式回收请求"
+        }
+    }
+    @MainActor private func reconcile(_ ids: [String]) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let client = try await api()
+            let failures = try await client.reconcileHistory(taskID:taskID,requestIDs:ids)
+            history = try await client.reclamationHistory(taskID:taskID)
+            error = failures.isEmpty ? nil : failures.joined(separator:"\n")
+        } catch { self.error = error.localizedDescription }
+    }
+    @MainActor private func loadHistory(cursor: String? = nil, reclaim: String? = nil) async {
+        do {
+            let client = try await api()
+            if let reclaim { try await client.reclaimFromHistory(taskID:reclaim,parentID:taskID) }
+            let page = try await client.reclamationHistory(taskID:taskID,cursor:cursor)
+            try Task.checkCancellation()
+            history = page
+        } catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
     private func record(_ value: ClientChildDelivery) -> some View {
         VStack(alignment:.leading,spacing:3) {

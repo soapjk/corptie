@@ -451,7 +451,7 @@ export class SessionCollaborationDatabaseService {
 
   prepareCoordinationDispatch(scope, item, { replay = false } = {}) {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw coded("INVALID_DISPATCH", "Invalid dispatch.", 400);
-    assertKnown(item, ["action", "taskId", "text", "idempotencyKey", "creation", "requiredFileTypes", "conflictJobId"]);
+    assertKnown(item, ["action", "taskId", "text", "idempotencyKey", "creation", "requiredFileTypes", "conflictJobId","closeoutMode","reviewCriteria"]);
     const request = { action: item.action, taskId: item.taskId ?? null, text: required(item.text, "text"),
       idempotencyKey: required(item.idempotencyKey, "idempotencyKey"), creation: null };
     if (item.conflictJobId != null) {
@@ -459,6 +459,16 @@ export class SessionCollaborationDatabaseService {
       if (!replay && !ownedPausedConflictTarget(this.store, scope.parent.id, this.store.getWorktreeIntegrationJob(request.conflictJobId))) {
         throw coded("CONFLICT_TARGET_UNAVAILABLE", "此任务当前没有这条等待处理的合并冲突。", 409);
       }
+    }
+    if (item.closeoutMode!=null || item.reviewCriteria!=null) {
+      if(request.action==="request_reclamation" || !["host_on_result","model_review","user_signoff"].includes(item.closeoutMode))
+        throw coded("INVALID_CLOSEOUT_MODE","收尾策略必须随开发指令登记。",400);
+      if(item.closeoutMode==="model_review") {
+        if(typeof item.reviewCriteria!=="string" || !item.reviewCriteria.trim() || item.reviewCriteria.length>2000)
+          throw coded("REVIEW_CRITERIA_REQUIRED","请说明需要模型评审的具体标准。",400);
+        request.reviewCriteria=item.reviewCriteria.trim();
+      } else if(item.reviewCriteria!=null) throw coded("INVALID_CLOSEOUT_MODE","评审标准需要对应的模型评审策略。",400);
+      request.closeoutMode=item.closeoutMode;
     }
     if (item.requiredFileTypes != null) {
       if (!Array.isArray(item.requiredFileTypes) || !item.requiredFileTypes.every(type => typeof type === "string"

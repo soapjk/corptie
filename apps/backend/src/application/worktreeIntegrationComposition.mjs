@@ -1,3 +1,4 @@
+import { readMergeText } from "../runtime/untrackedMergeDecision.mjs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { createMarkdownArtifactDecision } from "./markdownCommitPolicyService.mjs";
@@ -152,6 +153,7 @@ export function createWorktreeIntegrationServices({
         neverRemind: input.neverRemindPrivateFiles === true
       })
     }),
+    readMergeText:(review,name)=>readMergeText(gitWorkspaces,review,name),
     mergeSource: (input) => gitWorkspaces.mergeIntegrationSource(input),
     abortMerge: (input) => gitWorkspaces.abortIntegrationMerge(input),
     inspectRollbackTarget: input => gitWorkspaces.inspectIntegrationRollbackTarget(input),
