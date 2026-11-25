@@ -5,7 +5,6 @@ export function handleSessionToolHttpRequest({
   request, response, url, toolHostService, readJson, sendJson, errorStatus
 }) {
   const credentials = () => ({
-    actorId: header(request, "x-corptie-agent-id"),
     evidence: {
       kind: "session-binding",
       sessionId: header(request, "x-corptie-session-id"),

@@ -1,3 +1,4 @@
+import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { withDetailScope, refreshDetailScope } from "./detailRequestScope.mjs";
 import { messageImageResponse } from "./messageImageResponse.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
@@ -131,7 +132,7 @@ export class ClientDeviceGateway {
     let worktreeDiagnosticAllowed = false;
     try {
       this.limit(request);
-      if (request.headers.origin || request.headers["x-corptie-agent-id"]) {
+      if (request.headers.origin || hasSessionRequestHeaders(request)) {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
       }
       const url = new URL(request.url, "https://client.invalid");

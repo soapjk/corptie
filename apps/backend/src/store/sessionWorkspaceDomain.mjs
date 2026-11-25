@@ -1,8 +1,8 @@
 import {randomUUID,createHash} from 'node:crypto';
-import {CollaborationCore} from '../collaboration/collaborationCore.mjs';
+import { createSessionToolBindingProjection } from '../application/sessionToolBindingProjection.mjs';
 import {isMainThread} from 'node:worker_threads';
 class SessionWorkspaceDatabase {
- constructor(store){if(isMainThread)throw new Error('Workspace scope requires the database Worker.');this.store=store;this.collaborationCore=new CollaborationCore(store,{initialize:false});}
+ constructor(store){if(isMainThread)throw new Error('Workspace scope requires the database Worker.');this.store=store;}
  scope(...args){return this.#scope(...args);}
  claim(metadata,actorId,key,fingerprint,path,input,expectedRoute){
    const scope=this.#scope(metadata,actorId,{mutation:true});
@@ -48,12 +48,12 @@ class SessionWorkspaceDatabase {
     const timestamp = now();
     this.store.db.run(
       `INSERT INTO workspace_creation_requests (
-        operation_id, idempotency_key, input_fingerprint, actor_agent_id,
+        operation_id, idempotency_key, input_fingerprint, source_role_id,
         source_session_id, logical_session_id, work_id, task_id,
         repository_id, target_path, status, failure_stage, request_json, result_json,
         error_code, error_message, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'workspace_creation', ?, NULL, NULL, NULL, ?, ?)`,
-      [operationId, idempotencyKey, fingerprint, actorId, scope.session.id,
+      [operationId, idempotencyKey, fingerprint, scope.session.agentId ?? null, scope.session.id,
         scope.logical.logicalSessionId, scope.session.workId, scope.session.taskId ?? null,
         scope.logical.repositoryId, targetPath, JSON.stringify(input), timestamp, timestamp]
     );
@@ -103,34 +103,17 @@ class SessionWorkspaceDatabase {
         "context_validation"
       );
     }
-    const bound = this.collaborationCore.getAgentForSession(session.id);
-    if (!bound || bound.agentId !== actorId) {
-      throw coded(
-        "WORKSPACE_ACTOR_FORBIDDEN",
-        `Agent ${actorId || "<missing>"} does not own source Session ${logical.logicalSessionId}.`,
-        403,
-        "authorization"
-      );
+    const binding = createSessionToolBindingProjection({store: this.store}).resolveToolHostBinding(logical.logicalSessionId, metadata.providerBindingId);
+    if (!binding || !binding.isCurrent || binding.state !== "active" || binding.tombstoned
+      || session.archived || logical.archived) {
+      throw coded("WORKSPACE_SESSION_ROUTE_STALE", "Workspace access requires the current Session binding.", 409, "route_validation");
     }
-    if (options.mutation && logical.activeBinding?.state !== "active") {
-      throw coded(
-        "WORKSPACE_SESSION_ROUTE_STALE",
-        `Source Session ${logical.logicalSessionId} has no active Provider route.`,
-        409,
-        "route_validation"
-      );
+    if (session.sessionKind === "worker" && (binding.taskSessionAuthorization !== "current" || this.store.getTask(session.taskId)?.work_id !== workId)) {
+      throw coded("WORKSPACE_SESSION_FORBIDDEN", "The Worker Session has no current Task authorization.", 403, "authorization");
     }
     const work = this.store.getWork(workId);
     if (!work) {
       throw coded("WORKSPACE_WORK_NOT_FOUND", `Work ${workId} was not found.`, 404, "context_validation");
-    }
-    if (!(work.contributorAgentIds ?? []).includes(actorId)) {
-      throw coded(
-        "WORKSPACE_WORK_ACCESS_DENIED",
-        `Agent ${actorId} is not a contributor to Work ${workId}.`,
-        403,
-        "authorization"
-      );
     }
     if (!logical.repositoryId || this.store.getGitRepositoryForWorkspace(work.workspaceId)?.id !== logical.repositoryId) {
       throw coded(

@@ -190,7 +190,7 @@ export class CoordinationShadowDatabaseService {
     return task?.logicalSessionId ? this.forShadow(task.logicalSessionId)?.main_session_id ?? null : null;
   }
   captureAutomationOwner(sessionId, actor) {
-    if (actor?.type !== "agent") return null;
+    if (actor?.type !== "session" || actor.id !== sessionId) return null;
     const shadow = this.forShadow(sessionId);
     if (shadow) return { childManagementMainSessionId: shadow.main_session_id };
     const logical = this.store.getLogicalSession(sessionId);
@@ -212,7 +212,7 @@ export class CoordinationShadowDatabaseService {
     const { task, session: main } = this.owner(row.main_session_id);
     const logical = this.store.getLogicalSession(shadowId), session = logical && this.store.getSession(logical.legacySessionId);
     if (!coordinationDelegation(this.store, shadowId) || !session || logical.archived || session.archived || session.deletedAt || logical.activeBinding?.state !== "active"
-      || session.taskId !== task.id || session.workId !== task.work_id || session.agentId !== main.agentId
+      || session.taskId !== task.id || session.workId !== task.work_id
       || capability && !JSON.parse(row.scope_json).includes(capability)) fail("SHADOW_DELEGATION_INVALID");
     return row;
   }

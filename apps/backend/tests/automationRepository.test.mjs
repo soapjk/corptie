@@ -22,7 +22,7 @@ test("Automation writes and lease claims participate in the Store transaction", 
     const input = {
       taskId: "automation:transaction", logicalSessionId: "logical:test",
       message: { text: "check" }, scheduleType: "once", timezone: "UTC",
-      missedPolicy: "coalesce_once", creatorType: "session", creatorId: "logical:test",
+      missedPolicy: "coalesce_once", sourceType: "session", sourceId: "logical:test",
       environment: "development", createdAt: "2026-01-01T00:00:00.000Z",
       nextRunAt: "2026-01-01T00:00:00.000Z", expiresAt: "2027-01-01T00:00:00.000Z"
     };

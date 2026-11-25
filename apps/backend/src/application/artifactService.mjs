@@ -156,7 +156,7 @@ export class ArtifactService {
       }
       return {
         kind: "platform_admin",
-        actorId: binding.agent.agentId,
+        actorId: binding.actorSessionId,
         workId,
         sessionId: binding.actorSessionId,
         taskId: null

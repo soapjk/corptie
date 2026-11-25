@@ -1,3 +1,6 @@
+import { requestRoleId } from "../utils/sessionRequestHeaders.mjs";
+import { desktopUserIdentity } from "../application/desktopChatCreationHttp.mjs";
+
 export function handleCollaborationHttpRequest({
   request,
   response,
@@ -32,8 +35,32 @@ export function handleCollaborationHttpRequest({
         return handleProductRequest({ request, response, url, core, sessionChannelService,
           onChannelRequestResolved, onChannelMessageCreated });
       }
-      const actorAgentId = (await requiredActor(request, core));
       const sessionMetadata = memoryMetadata(request);
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/dispatch") {
+        if (!sessionCollaborationService?.taskCoordinationService) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination is unavailable.", 503);
+        return sendJson(response, 202, (await sessionCollaborationService.taskCoordinationService.acceptDispatch(dispatchMetadata(request, sessionMetadata), await readJson(request))));
+      }
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/dispatch/retry") {
+        const input = await readJson(request);
+        if (!sessionCollaborationService?.taskCoordinationService) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);
+        return sendJson(response, 202, (await sessionCollaborationService.taskCoordinationService.retryDispatch(dispatchMetadata(request, sessionMetadata), input.dispatchId)));
+      }
+      if (request.method === "GET" && url.pathname === "/internal/collaboration/workspaces") {
+        if (!onListWorkspaces) throw apiError("WORKSPACE_TOOLS_UNAVAILABLE", "Workspace tools are unavailable.", 503);
+        return sendJson(response, 200, await onListWorkspaces(null, sessionMetadata));
+      }
+
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/worktrees") {
+        if (!onCreateWorktree) throw apiError("WORKSPACE_TOOLS_UNAVAILABLE", "Workspace tools are unavailable.", 503);
+        return sendJson(response, 201, await onCreateWorktree(null, await readJson(request), sessionMetadata));
+      }
+
+      if (request.method === "POST" && url.pathname === "/internal/collaboration/workspaces/switch") {
+        if (!onSwitchWorkspace) throw apiError("WORKSPACE_TOOLS_UNAVAILABLE", "Workspace tools are unavailable.", 503);
+        return sendJson(response, 202, await onSwitchWorkspace(null, await readJson(request), sessionMetadata));
+      }
+
+      const actorAgentId = (await requiredActor(request, core));
 
       if (request.method === "GET" && url.pathname === "/internal/collaboration/session-capabilities") {
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Session collaboration tools are unavailable.", 503);
@@ -71,25 +98,16 @@ export function handleCollaborationHttpRequest({
         )) });
       }
 
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/dispatch") {
-        if (!sessionCollaborationService?.taskCoordinationService) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination is unavailable.", 503);
-        return sendJson(response, 202, (await sessionCollaborationService.taskCoordinationService.acceptDispatch(sessionMetadata, actorAgentId, await readJson(request))));
-      }
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/dispatch/retry") {
-        const input = await readJson(request);
-        if (!sessionCollaborationService?.taskCoordinationService) throw apiError("CAPABILITY_UNAVAILABLE", "Coordination unavailable.", 503);
-        return sendJson(response, 202, (await sessionCollaborationService.taskCoordinationService.retryDispatch(sessionMetadata, actorAgentId, input.dispatchId)));
-      }
       // Retired clients may still attempt this URL. It can only stage a user
       // decision; no Agent-facing route can execute an unconfirmed deletion.
       if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/delete-child") {
         if (!sessionCollaborationService) throw apiError("CAPABILITY_UNAVAILABLE", "删除确认暂不可用。", 503);
-        return sendJson(response, 202, await sessionCollaborationService.requestChildDiscard(sessionMetadata, actorAgentId, await readJson(request)));
+        return sendJson(response, 202, await sessionCollaborationService.requestChildDiscard(dispatchMetadata(request, sessionMetadata), actorAgentId, await readJson(request)));
       }
       if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/batch") {
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Scoped Task tools are unavailable.", 503);
         return sendJson(response, 200, await sessionCollaborationService.createChildTasksBatch(
-          sessionMetadata, actorAgentId, await readJson(request)
+          { ...sessionMetadata, providerBindingId: headerText(request, "x-corptie-provider-binding-id") }, actorAgentId, await readJson(request)
         ));
       }
 
@@ -124,21 +142,6 @@ export function handleCollaborationHttpRequest({
         }
         const result = await sessionCollaborationService.startTask(sessionMetadata, actorAgentId, input);
         return sendJson(response, 200, result);
-      }
-
-      if (request.method === "GET" && url.pathname === "/internal/collaboration/workspaces") {
-        if (!onListWorkspaces) throw apiError("WORKSPACE_TOOLS_UNAVAILABLE", "Workspace tools are unavailable.", 503);
-        return sendJson(response, 200, await onListWorkspaces(actorAgentId, sessionMetadata));
-      }
-
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/worktrees") {
-        if (!onCreateWorktree) throw apiError("WORKSPACE_TOOLS_UNAVAILABLE", "Workspace tools are unavailable.", 503);
-        return sendJson(response, 201, await onCreateWorktree(actorAgentId, await readJson(request), sessionMetadata));
-      }
-
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/workspaces/switch") {
-        if (!onSwitchWorkspace) throw apiError("WORKSPACE_TOOLS_UNAVAILABLE", "Workspace tools are unavailable.", 503);
-        return sendJson(response, 202, await onSwitchWorkspace(actorAgentId, await readJson(request), sessionMetadata));
       }
 
       if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks/acceptance") {
@@ -234,7 +237,7 @@ export function handleCollaborationHttpRequest({
       if (request.method === "GET" && url.pathname === "/internal/collaboration/services") {
         return sendJson(response, 200, {
           services: (await core.listServices({
-            ownerAgentId: url.searchParams.get("ownerAgentId") || undefined,
+            roleId: url.searchParams.get("roleId") || undefined,
             status: url.searchParams.get("status") || undefined
           }))
         });
@@ -448,9 +451,16 @@ function safeCollaborationErrorDetails(error) {
   return error.details && typeof error.details === "object" ? error.details : null;
 }
 
+function dispatchMetadata(request, metadata) {
+  const providerBindingId = headerText(request, "x-corptie-provider-binding-id");
+  if (!providerBindingId) throw apiError("STALE_SESSION_ROUTE", "Dispatch requires the current Session binding.", 409);
+  return { ...metadata, providerBindingId };
+}
+
 function memoryMetadata(request) {
   return {
     sessionId: headerText(request, "x-corptie-session-id"),
+    providerBindingId: headerText(request, "x-corptie-provider-binding-id"),
     workId: headerText(request, "x-corptie-work-id"),
     taskId: headerText(request, "x-corptie-task-id")
   };
@@ -535,18 +545,18 @@ async function handleProductRequest({ request, response, url, core, sessionChann
   }
 
   if (request.method === "POST" && url.pathname === "/collaboration/services") {
+    desktopUserIdentity(request);
     const input = await readJson(request);
     return sendJson(response, 201, { service: (await core.registerService(input)) });
   }
 
   const serviceMatch = url.pathname.match(/^\/collaboration\/services\/([^/]+)$/);
   if (request.method === "PATCH" && serviceMatch) {
+    desktopUserIdentity(request);
     const input = await readJson(request);
     const serviceId = decodeURIComponent(serviceMatch[1]);
-    const service = (await core.getService(serviceId));
-    if (!service) throw apiError("SERVICE_NOT_FOUND", "Service was not found.", 404);
     return sendJson(response, 200, {
-      service: (await core.updateService(serviceId, service.ownerAgentId, input))
+      service: (await core.updateService(serviceId, input))
     });
   }
 
@@ -554,8 +564,8 @@ async function handleProductRequest({ request, response, url, core, sessionChann
 }
 
 async function requiredActor(request, core) {
-  const actorAgentId = String(request.headers["x-corptie-agent-id"] ?? "").trim();
-  if (!actorAgentId) throw apiError("AGENT_ID_REQUIRED", "x-corptie-agent-id is required.", 401);
+  const actorAgentId = requestRoleId(request);
+  if (!actorAgentId) throw apiError("ROLE_ID_REQUIRED", "A role resource reference is required.", 401);
   if (!(await core.getAgent(actorAgentId))) throw apiError("AGENT_NOT_FOUND", `Agent ${actorAgentId} was not found.`, 403);
   return actorAgentId;
 }

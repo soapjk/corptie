@@ -73,8 +73,8 @@ export class ScheduledSessionTaskService {
       ...normalized,
       policySpec: { ...normalized.policySpec, ...executionOwner },
       taskId: resolvedInput.taskId ?? `scheduled_task:${randomUUID()}`,
-      creatorType: actor.type,
-      creatorId: actor.id,
+      sourceType: actor.type,
+      sourceId: actor.id,
       workId: scope.workId ?? null,
       environment: this.environment,
       createdAt: now.toISOString()
@@ -185,20 +185,22 @@ export class ScheduledSessionTaskService {
     operationError("TASK_PAUSE_UNSUPPORTED", "Automations no longer have a paused state; cancel the Automation instead.");
   }
 
-  async resume(taskId, actor) {
+  async resume(taskId, actor, { takeover = false } = {}) {
     await this.#expireDueTasks(this.now());
     const task = await this.#task(taskId);
-    await this.#authorize(actor, task.logicalSessionId, "resume", task);
+    await this.#authorize(actor, task.logicalSessionId, takeover ? "takeover" : "resume", task);
+    if (takeover && (task.sourceType || actor.type !== "user")) operationError("TASK_NOT_RESUMABLE", "Only an unclaimed Automation can be taken over by a user.");
     if (task.status !== "error") operationError("TASK_NOT_RESUMABLE", `Task ${taskId} is ${task.status}.`);
     const now = this.now();
     const nextRunAt = task.nextRunAt ?? task.pendingScheduledFor ?? (task.scheduleType === "interval"
       ? new Date(now.getTime() + task.intervalSeconds * 1000).toISOString()
       : now.toISOString());
     const updated = await this.store.updateScheduledSessionTask(taskId, {
+      ...(takeover ? { sourceType: "user", sourceId: actor.id } : {}),
       status: "active", nextRunAt, pausedAt: null, retryCount: 0,
       lastErrorCode: null, lastErrorMessage: null, leaseOwner: null, leaseExpiresAt: null
     }, task.resourceVersion);
-    await this.#record("ScheduledSessionTaskResumed", updated, null, actor, {});
+    await this.#record(takeover ? "ScheduledSessionTaskTakenOver" : "ScheduledSessionTaskResumed", updated, null, actor, {});
     this.#requestTick("resume");
     return updated;
   }
@@ -388,7 +390,7 @@ export class ScheduledSessionTaskService {
     // A condition script is itself a side effect. Recheck the persisted,
     // host-derived creator before every execution, not only before delivery.
     await this.#authorize(
-      { type: task.creatorType, id: task.creatorId },
+      { type: task.sourceType, id: task.sourceId },
       task.logicalSessionId,
       "trigger",
       task
@@ -446,7 +448,7 @@ export class ScheduledSessionTaskService {
       // Persisted creator identity is host-derived at creation time; it is
       // never accepted from the scheduled message or model arguments.
       await this.#authorize(
-        { type: task.creatorType, id: task.creatorId },
+        { type: task.sourceType, id: task.sourceId },
         task.logicalSessionId,
         "trigger",
         task
@@ -851,7 +853,9 @@ export class ScheduledSessionTaskService {
   }
 
   async #authorize(actor, logicalSessionId, action, task = null) {
-    if (!actor?.type || !actor?.id) operationError("ACTOR_REQUIRED", "An authenticated actor is required.");
+    if (task && !task.sourceType && !["read","cancel"].includes(action) && !(action === "takeover" && actor?.type === "user"))
+      operationError("AUTOMATION_TAKEOVER_REQUIRED", "Select this Automation for user takeover before it can run.");
+    if (!["session","user"].includes(actor?.type) || !actor?.id) operationError("ACTOR_REQUIRED", "An authenticated actor is required.");
     return await this.authorize({ actor, logicalSessionId, action, task, environment: this.environment }) ?? {};
   }
 

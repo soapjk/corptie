@@ -73,7 +73,7 @@ export class SessionWorkspaceOperationService {
     }
     if (operation.replay) {
       this.#audit("workspace_creation_replayed", {operationId: operation.result.request.operationId,
-        ...context(scope), actorAgentId: actorId, targetPath, idempotencyKey});
+        ...context(scope), sourceRoleId: scope.session.agentId ?? null, targetPath, idempotencyKey});
       return operation.result;
     }
 
@@ -95,7 +95,7 @@ export class SessionWorkspaceOperationService {
         "authorization"
       );
     }
-    this.#audit("workspace_switch_requested", { ...context(scope), actorAgentId: actorId, targetWorktreeId });
+    this.#audit("workspace_switch_requested", { ...context(scope), sourceRoleId: scope.session.agentId ?? null, targetWorktreeId });
     try {
       const transition = await this.worktrees.switchWorkspace(
         scope.session.id,
@@ -103,7 +103,7 @@ export class SessionWorkspaceOperationService {
         input.continuation_checkpoint
       );
       this.#audit("workspace_switch_succeeded", {
-        ...context(scope), actorAgentId: actorId, targetWorktreeId, status: transition?.status ?? "completed"
+        ...context(scope), sourceRoleId: scope.session.agentId ?? null, targetWorktreeId, status: transition?.status ?? "completed"
       });
       return { ...transition, transition, sourceContext: context(scope) };
     } catch (error) {
@@ -111,7 +111,7 @@ export class SessionWorkspaceOperationService {
       error.code ??= "WORKSPACE_SWITCH_FAILED";
       error.stage ??= "workspace_transition";
       this.#audit("workspace_switch_failed", {
-        ...context(scope), actorAgentId: actorId, targetWorktreeId,
+        ...context(scope), sourceRoleId: scope.session.agentId ?? null, targetWorktreeId,
         failureStage: error.stage, errorCode: error.code, errorMessage: error.message
       });
       throw error;
@@ -122,7 +122,7 @@ export class SessionWorkspaceOperationService {
     this.#audit("workspace_creation_requested", {
       operationId: operation.operationId,
       ...context(scope),
-      actorAgentId: actorId,
+      sourceRoleId: scope.session.agentId ?? null,
       targetPath: operation.targetPath,
       idempotencyKey
     });
@@ -146,7 +146,7 @@ export class SessionWorkspaceOperationService {
       await this.store.recordSessionWorkspaceCreationResult(operation.operationId,result);
       this.#audit("workspace_creation_succeeded", {
         operationId: operation.operationId,
-        ...context(scope), actorAgentId: actorId,
+        ...context(scope), sourceRoleId: scope.session.agentId ?? null,
         targetPath: operation.targetPath,
         worktreeId: created.worktree?.worktreeId ?? created.worktree?.id ?? null,
         transitionStatus: created.transition?.status ?? (created.transition === null ? "not_requested" : "completed")
@@ -160,7 +160,7 @@ export class SessionWorkspaceOperationService {
       await this.store.recordSessionWorkspaceCreationFailure(operation.operationId,{stage:error.stage,code:error.code,message:error.message});
       this.#audit("workspace_creation_failed", {
         operationId: operation.operationId,
-        ...context(scope), actorAgentId: actorId, targetPath: operation.targetPath,
+        ...context(scope), sourceRoleId: scope.session.agentId ?? null, targetPath: operation.targetPath,
         failureStage: error.stage, errorCode: error.code, errorMessage: error.message
       });
       throw error;
@@ -168,12 +168,11 @@ export class SessionWorkspaceOperationService {
   }
 
   async #claim(scope,actorId,idempotencyKey,fingerprint,targetPath,input) {
-    return (await this.store.claimSessionWorkspaceCreation({sessionId:scope.session.id,workId:scope.session.workId,taskId:scope.session.taskId},actorId,idempotencyKey,fingerprint,targetPath,input,scope.logical));
+    return (await this.store.claimSessionWorkspaceCreation({sessionId:scope.session.id,workId:scope.session.workId,taskId:scope.session.taskId,providerBindingId:scope.logical.activeBinding.bindingId},actorId,idempotencyKey,fingerprint,targetPath,input,scope.logical));
   }
   async #scope(metadata,actorId,options={}) { return (await this.store.readSessionWorkspaceScope(metadata,actorId,options)); }
   #failureAudit(metadata, actorId, input, error) {
     this.#audit("workspace_creation_rejected", {
-      actorAgentId: actorId ?? null,
       sourceSessionId: metadata?.sessionId ?? null,
       workId: metadata?.workId ?? null,
       taskId: metadata?.taskId ?? null,

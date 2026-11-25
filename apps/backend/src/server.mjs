@@ -512,7 +512,7 @@ const sessionTitleReservations = createSessionTitleReservations({ store: domainS
 const { reserveSessionTitle } = sessionTitleReservations;
 const collaborationCore = new AsyncCollaborationCore({ store: domainStore });
 const {
-  workspaceInventory, requireAgentLogicalSession,
+  workspaceInventory,
   callWorkspaceDynamicTool
 } = createWorkspaceSessionToolAuthority({
   store: domainStore, collaborationCore,
@@ -792,8 +792,8 @@ const scheduledSessionTaskService = new ScheduledSessionTaskService({
   },
   authorize: authorizeScheduledSessionTask,
   resolveRoute: resolveScheduledSessionRoute,
-  resolveActorLogicalSessionId: async (actor) => actor?.type === "agent"
-    ? (await requireAgentLogicalSession(actor.id)).logical.logicalSessionId
+  resolveActorLogicalSessionId: async (actor) => actor?.type === "session"
+    ? actor.id
     : null,
   enqueue: enqueueScheduledSessionWork,
   activate: async (payload) => {

@@ -107,8 +107,8 @@ test('long external effects cannot occupy runtime wake capacity',async t=>{
 
 test('each admitted command carries current settings and default Provider into its Worker',async t=>{
   const f=await fixture(t),metadata={sessionId:'provider:one',providerBindingId:f.seed.getLogicalSession('logical:one').activeBinding.bindingId};
-  const scope=await f.port.query('sessionCollaborationCoordinationScope',[metadata,f.agent.agentId]);
-  const item=key=>({action:'create',text:'Implement child',idempotencyKey:key,creation:{title:`Child_${key}`,agentId:f.agent.agentId}});
+  const scope=await f.port.query('sessionCollaborationCoordinationScope',[metadata]);
+  const item=key=>({action:'create',text:'Implement child',idempotencyKey:key,creation:{title:`Child_${key}`,roleId:f.agent.agentId}});
   f.setRuntimeConfiguration({config:{...f.seed.config,newSessionDefaults:{taskCreation:{providerId:'claude-sdk',model:'model:first',reasoningLevel:'high'}}},defaultProviderId:'codex-app-server'});
   const first=await f.port.query('sessionCollaborationPrepareCoordinationDispatch',[scope,item('first')]);
   assert.deepEqual(first.runtime,{providerId:'claude-sdk',model:'model:first',reasoningLevel:'high'});

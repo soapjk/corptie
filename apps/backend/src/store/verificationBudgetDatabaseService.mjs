@@ -134,10 +134,10 @@ export class VerificationBudgetDatabaseService {
     }
   }
   captureAutomationOwner(sessionId, actor) {
-    if (actor?.type !== "agent") return null;
+    if (actor?.type !== "session" || actor.id !== sessionId) return null;
     const logical = this.store.getLogicalSession(sessionId);
     const session = logical && this.store.getSession(logical.legacySessionId);
-    if (!session || session.agentId !== actor.id) return null;
+    if (!session) return null;
     const operation = this.store.getRunningAgentTaskForSession(session.id);
     return operation ? { verificationOperationId: operation.taskId } : null;
   }

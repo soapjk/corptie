@@ -31,8 +31,9 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
   async createDispatchTask(row, request, metadata = null) {
     const runtime = JSON.parse(row.runtime_json);
     metadata ??= (await this.sourceContext(row)).metadata;
-    return this.collaboration.createTaskAndSession(metadata, row.source_role_id, {
-      ...request.creation, parentTaskId: row.parent_task_id, providerId: runtime.providerId,
+    const { roleId, ...creation } = request.creation;
+    return this.collaboration.createTaskAndSession({ ...metadata, coordinationDispatchId: row.dispatch_id }, null, {
+      ...creation, agentId: roleId, parentTaskId: row.parent_task_id, providerId: runtime.providerId,
       idempotencyKey: `coordination:${row.dispatch_id}`
     }, { runtimeConfiguration: runtime, retryStartupOperationId: request.retryStartupOperationId });
   }

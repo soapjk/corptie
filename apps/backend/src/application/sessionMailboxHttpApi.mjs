@@ -1,9 +1,10 @@
+import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 // Desktop mailbox access uses the same local-user boundary as Detail actions.
 export function handleSessionMailboxHttp({ request, response, url, service, sendJson, readJson, preview = false }) {
   const match = url.pathname.match(/^\/sessions\/([^/]+)\/mailbox(?:\/(settings|messages)(?:\/([^/]+)(?:\/(read|process|ignore))?)?)?$/);
   if (!match) return false;
   void Promise.resolve().then(async () => {
-    if (request.headers.origin || request.headers["x-corptie-agent-id"]
+    if (request.headers.origin || hasSessionRequestHeaders(request)
       || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress)) {
       throw Object.assign(new Error("LOCAL_USER_REQUIRED"), { statusCode: 403 });
     }

@@ -107,6 +107,7 @@ function addScopedSession(f, suffix, options = {}) {
     "UPDATE logical_sessions SET repository_id=?, active_workspace_id=? WHERE logical_session_id=?",
     [repositoryId, `worktree:${suffix}`, logicalSessionId]
   );
+  f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?", [providerSessionId, task.id]);
   f.core.bindSession({ agentId: agent.agentId, sessionId: providerSessionId });
   return {
     agentId: agent.agentId,
@@ -115,7 +116,7 @@ function addScopedSession(f, suffix, options = {}) {
     providerSessionId,
     logicalSessionId,
     repositoryId,
-    metadata: { sessionId: providerSessionId, workId: work.id, taskId: task.id }
+    metadata: { sessionId: providerSessionId, providerBindingId: f.store.getLogicalSession(logicalSessionId).activeBinding.bindingId, workId: work.id, taskId: task.id }
   };
 }
 
@@ -208,19 +209,20 @@ test("Workspace creation rejects missing, mismatched, and unauthorized Work cont
       { code: "WORKSPACE_WORK_CONTEXT_MISMATCH", stage: "context_validation" }
     );
     await assert.rejects(
-      () => f.service.createWorktree(scoped.metadata, "agent:other", { target_path: "/targets/forbidden" }),
-      { code: "WORKSPACE_ACTOR_FORBIDDEN", stage: "authorization" }
+      () => f.service.createWorktree({ ...scoped.metadata, providerBindingId: "retired" }, scoped.agentId, { target_path: "/targets/forbidden" }),
+      { code: "WORKSPACE_SESSION_ROUTE_STALE", stage: "route_validation" }
     );
-    // Simulate stale authorization data below the product write boundary; public
-    // Work updates correctly reject removing the final contributor.
+    f.store.db.run("DELETE FROM agent_sessions WHERE session_id=?", [scoped.providerSessionId]);
     f.store.db.run("DELETE FROM work_contributors WHERE work_id=?", [scoped.workId]);
+    assert.equal((await f.service.listWorkspaces(scoped.metadata, null)).sourceContext.workId, scoped.workId);
+    f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [scoped.taskId]);
     await assert.rejects(
       () => f.service.createWorktree(scoped.metadata, scoped.agentId, { target_path: "/targets/outside" }),
-      { code: "WORKSPACE_WORK_ACCESS_DENIED", stage: "authorization" }
+      { code: "WORKSPACE_SESSION_FORBIDDEN", stage: "authorization" }
     );
     assert.deepEqual(
       f.audit.filter((entry) => entry.event === "workspace_creation_rejected").map((entry) => entry.failureStage),
-      ["context_validation", "context_validation", "authorization", "authorization"]
+      ["context_validation", "context_validation", "route_validation", "authorization"]
     );
     assert.equal(f.creates.length, 0);
   } finally {

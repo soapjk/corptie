@@ -101,9 +101,9 @@ async function fixture(t, providerId = "codex-app-server") {
   };
   restoreDispatch();
   const item = { action: "create", idempotencyKey: "child", text: "Perform the original instruction once",
-    creation: { title: "Child", agentId: role.agentId } };
-  const accept = () => dispatch.acceptDispatch(metadata, role.agentId, { items: [item] });
-  const retry = id => dispatch.retryDispatch(metadata, role.agentId, id);
+    creation: { title: "Child", roleId: role.agentId } };
+  const accept = () => dispatch.acceptDispatch(metadata, { items: [item] });
+  const retry = id => dispatch.retryDispatch(metadata, id);
   return { store, work, parent, parentTree, role, main, manager, preparer, startup, application, metadata,
     collaboration, mailbox, repositoryId, accept, retry, restoreDispatch, dispatch };
 }

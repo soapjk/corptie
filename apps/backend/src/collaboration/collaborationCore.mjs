@@ -33,7 +33,7 @@ export class CollaborationCore {
   detachMissingSessionBindings(...args) { return this.agentDirectory.detachMissingSessionBindings(...args); }
 
   registerService(input) { return this.serviceDirectory.registerService(input); }
-  updateService(serviceId, actorAgentId, patch = {}) { return this.serviceDirectory.updateService(serviceId, actorAgentId, patch); }
+  updateService(serviceId, patch = {}) { return this.serviceDirectory.updateService(serviceId, patch); }
   getService(serviceId) { return this.serviceDirectory.getService(serviceId); }
   listServices(options = {}) { return this.serviceDirectory.listServices(options); }
   addServiceConsumer(serviceId, agentId) { return this.serviceDirectory.addServiceConsumer(serviceId, agentId); }

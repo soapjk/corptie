@@ -164,7 +164,7 @@ export class CoordinationRequestDatabaseService {
     if (!delegation) throw fault("REQUEST_SCOPE_INVALID");
     const main = this.owner(row), reference = this.resolveReference(id);
     const a = this.store.getSession(main.sessionId), b = this.store.getSession(reference.sessionId);
-    if (!b || b.taskId !== a.taskId || b.workId !== a.workId || b.agentId !== a.agentId) throw fault("REQUEST_SCOPE_INVALID");
+    if (!b || b.taskId !== a.taskId || b.workId !== a.workId) throw fault("REQUEST_SCOPE_INVALID");
     return row;
   }
   relate(id, relation, targetId) {

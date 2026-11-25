@@ -1,3 +1,4 @@
+import { readDispatchRequest } from "./storedDispatchRequest.mjs";
 import { isMainThread } from "node:worker_threads";
 import { coordinationProgressFor } from '../application/coordinationProgressService.mjs';
 import { randomUUID } from "node:crypto";
@@ -51,25 +52,25 @@ export class TaskCoordinationDatabaseService {
       errorCode: row.error_code, errorMessage: row.error_message,
       executionEvidence: row.operation_id ? this.store.getAgentTask(row.operation_id)?.executionEvidence ?? null : null };
   }
-  pendingCreation(parentTaskId, actorId, request, runtime) {
+  pendingCreation(parentTaskId, roleId, request, runtime) {
     if (request.action !== "create") return null;
     // Pending creation identity is scoped to the parent, contributor Role,
     // requested title, and Provider. A changed definition is explicitly reported,
     // never overwritten or silently treated as a delivered amendment.
     return this.store.selectAll(`SELECT * FROM task_coordination_dispatches
       WHERE parent_task_id=? AND source_role_id=? AND json_extract(request_json,'$.action')='create'
-      AND json_extract(request_json,'$.creation.title')=? AND json_extract(request_json,'$.creation.agentId')=?
+      AND json_extract(request_json,'$.creation.title')=? AND COALESCE(json_extract(request_json,'$.creation.roleId'),json_extract(request_json,'$.creation.agentId'))=?
       AND json_extract(runtime_json,'$.providerId')=?
       AND (status IN ('accepted','preparing','waiting_workspace','queued','running','waiting_dispatch','blocked','unknown')
         OR (target_task_id IS NOT NULL AND status IN ('completed','cancelled')))
-      ORDER BY created_at,dispatch_id`, [parentTaskId, actorId, request.creation.title, request.creation.agentId, runtime.providerId])
+      ORDER BY created_at,dispatch_id`, [parentTaskId, roleId, request.creation.title, request.creation.roleId, runtime.providerId])
       .find(row => !row.target_task_id || (() => {
         const task = this.store.getTask(row.target_task_id);
         return task && !task.archived && !task.deletion_status && task.lifecycle_state !== "done";
       })()) ?? null;
   }
   reuseNotice(row, request) {
-    const original = JSON.parse(row.request_json);
+    const original = readDispatchRequest(row);
     const originalText = original.text ?? (row.mailbox_message_id
       ? this.store.selectOne("SELECT body FROM session_mailbox_messages WHERE message_id=?", [row.mailbox_message_id])?.body : null);
     const definitionChanged = JSON.stringify(original.creation) !== JSON.stringify(request.creation) || originalText !== request.text
@@ -85,21 +86,22 @@ export class TaskCoordinationDatabaseService {
       error_message: `${notice.reuseMessage}原请求：${canonical.dispatch_id}` });
     this.scheduleReports();
   }
-  acceptDispatch(metadata, actorId, input, progressContext = {}) {
-    let scope = this.collaboration.coordinationScope(metadata, actorId);
+  acceptDispatch(metadata, input, progressContext = {}) {
+    let scope = this.collaboration.coordinationScope(metadata);
     const requestOwner = this.requests?.forShadow(scope.logicalSessionId);
     const executorSessionId = scope.logicalSessionId;
     if (requestOwner) {
       this.requests.assertDelegate(scope.logicalSessionId);
       const main = this.store.getLogicalSession(requestOwner.main_session_id);
-      scope = this.collaboration.coordinationScope({ sessionId: main.logicalSessionId, providerBindingId: main.activeBinding.bindingId }, actorId);
+      scope = this.collaboration.coordinationScope({ sessionId: main.logicalSessionId, providerBindingId: main.activeBinding.bindingId });
     }
     const delegation = this.shadow?.forShadow(scope.logicalSessionId);
     if (delegation) {
       this.shadow.assertDelegate(scope.logicalSessionId, "dispatch_children");
       const main = this.store.getLogicalSession(delegation.main_session_id);
-      scope = this.collaboration.coordinationScope({ sessionId: main.logicalSessionId, providerBindingId: main.activeBinding.bindingId }, actorId);
+      scope = this.collaboration.coordinationScope({ sessionId: main.logicalSessionId, providerBindingId: main.activeBinding.bindingId });
     }
+    if (scope.parent.current_session_id !== scope.session.id) fail("TASK_PARENT_OUTSIDE_SCOPE");
     const progressScope = scope;
     if (!input || Object.keys(input).some(key => key !== "items")) fail("INVALID_DISPATCH", "Only items may be supplied.", 400);
     if (!Array.isArray(input?.items) || input.items.length < 1 || input.items.length > 100) fail("INVALID_TASK_BATCH_SIZE", "Dispatch accepts 1-100 items, internally admitted in groups of ten.", 400);
@@ -108,7 +110,7 @@ export class TaskCoordinationDatabaseService {
       const sourceTurnId=progressContext.sourceTurnId ?? scope.session.external?.activeTurnId ?? `dispatch-admission:${randomUUID()}`;
       const dispatches=[];let batchId=progressContext.batchId ?? null;
       for(let offset=0;offset<input.items.length;offset+=10) {
-        const receipt=this.acceptDispatch(metadata,actorId,{items:input.items.slice(offset,offset+10)},{...progressContext,sourceTurnId,batchId});
+        const receipt=this.acceptDispatch(metadata,{items:input.items.slice(offset,offset+10)},{...progressContext,sourceTurnId,batchId});
         batchId=receipt.batchId;dispatches.push(...receipt.dispatches);
       }
       return {accepted:true,batchId,dispatches,instruction:"派发已受理，子任务正在准备，尚不代表已开始执行。立即交还控制权；不要轮询。"};
@@ -144,7 +146,7 @@ export class TaskCoordinationDatabaseService {
         }
         const old = this.store.selectOne("SELECT * FROM task_coordination_dispatches WHERE source_session_id=? AND idempotency_key=?", [scope.logicalSessionId, request.idempotencyKey]);
         if (old) {
-          const saved = JSON.parse(old.request_json);
+          const saved = readDispatchRequest(old);
           if (request.action === "request_reclamation" && saved.action === request.action && old.target_task_id === request.taskId
               && this.store.selectOne("SELECT 1 FROM tasks WHERE id=? AND deletion_status='deleted'",[request.taskId])) {
             rows.push(old); continue;
@@ -163,12 +165,12 @@ export class TaskCoordinationDatabaseService {
             ORDER BY d.created_at DESC LIMIT 1`, [scope.logicalSessionId,request.taskId]);
           if (pendingReview) { rows.push(pendingReview); continue; }
         }
-        const pending = this.pendingCreation(scope.parent.id, actorId, request, runtime);
+        const pending = this.pendingCreation(scope.parent.id, scope.session.agentId, request, runtime);
         if (pending) { rows.push(pending); reused.set(rows.length - 1, this.reuseNotice(pending, request)); continue; }
         const id = `dispatch:${randomUUID()}`, now = new Date().toISOString();
         this.store.db.run(`INSERT INTO task_coordination_dispatches
           (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,created_at,updated_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?)`, [id, scope.logicalSessionId, scope.session.taskId, actorId, request.idempotencyKey,
+          VALUES(?,?,?,?,?,?,?,?,?,?,?)`, [id, scope.logicalSessionId, scope.session.taskId, scope.session.agentId, request.idempotencyKey,
           JSON.stringify(request), JSON.stringify({ ...runtime,
             ...(this.verificationBudget?.operationForSession(executorSessionId)
               ? { verificationOperationId: this.verificationBudget.operationForSession(executorSessionId) } : {}) }),
@@ -217,7 +219,7 @@ export class TaskCoordinationDatabaseService {
     const logical = this.store.getLogicalSession(this.reportOwner(row));
     if (!logical || logical.archived || logical.activeBinding?.state !== "active") fail("SOURCE_SESSION_UNAVAILABLE");
     const metadata = { sessionId: logical.logicalSessionId, providerBindingId: logical.activeBinding.bindingId };
-    const scope = this.collaboration.coordinationScope(metadata, row.source_role_id);
+    const scope = this.collaboration.coordinationScope(metadata);
     if (scope.parent.id !== row.parent_task_id) fail("TASK_PARENT_OUTSIDE_SCOPE");
     return { metadata, scope };
   }
@@ -341,8 +343,8 @@ export class TaskCoordinationDatabaseService {
       : ["completed","failed","cancelled"].includes(status) ? status : "unknown",
       targetTurnId: message.adopted_turn_id };
   }
-  retryDispatch(metadata, actorId, id) {
-    const scope = this.collaboration.coordinationScope(metadata, actorId), row = this.get(id);
+  retryDispatch(metadata, id) {
+    const scope = this.collaboration.coordinationScope(metadata), row = this.get(id);
     if (!row || row.source_session_id !== scope.logicalSessionId || row.parent_task_id !== scope.parent.id) fail("TASK_PARENT_OUTSIDE_SCOPE");
     const managementMessage = row.mailbox_message_id && !row.operation_id
       ? this.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?", [row.mailbox_message_id]) : null;
@@ -394,7 +396,7 @@ export class TaskCoordinationDatabaseService {
       return {...this.receipt(this.get(id)),reused:true, retryAction:this.get(id).status === "queued" ? "requeue_unaccepted" : "reconcile_unknown", originalOperationId:operation.taskId, originalTurnId:null};
     }
     if(row.status!=="failed") return {...this.receipt(row),reused:true,retryAction:"reuse_existing",originalOperationId:row.operation_id};
-    const request = JSON.parse(row.request_json);
+    const request = readDispatchRequest(row);
     // A failed startup is terminal under its original idempotency key. Bind
     // this explicit retry to that attempt before asynchronous work begins.
     // The Task is not a dispatch target until its Session is actually ready.
@@ -428,7 +430,7 @@ export class TaskCoordinationDatabaseService {
       for (const row of this.store.selectAll("SELECT dispatch_id,request_json FROM task_coordination_dispatches WHERE status='waiting_workspace'")) {
         // Only an explicit pre-start workspace refusal can reach this state.
         // Consume the wait once so duplicate inventory events share an intent.
-        const request = JSON.parse(row.request_json);
+        const request = readDispatchRequest(row);
         request.executionGeneration = (request.executionGeneration ?? 0) + 1;
         this.update(row.dispatch_id, {status:"accepted", request_json:JSON.stringify(request)});
         this.runDispatch(row.dispatch_id);
@@ -655,7 +657,7 @@ export class TaskCoordinationDatabaseService {
   resumeManagement(mainId) {
     for (const row of this.store.selectAll(`SELECT d.* FROM task_coordination_dispatches d
       WHERE d.source_session_id=? AND d.status='waiting_dispatch' AND d.operation_id IS NULL AND d.mailbox_message_id IS NULL`, [mainId])) {
-      if (!["send","request_reclamation"].includes(JSON.parse(row.request_json).action)) continue;
+      if (!["send","request_reclamation"].includes(readDispatchRequest(row).action)) continue;
       this.update(row.dispatch_id, { status: "accepted", error_code: null, error_message: null });
       this.runDispatch(row.dispatch_id);
     }
