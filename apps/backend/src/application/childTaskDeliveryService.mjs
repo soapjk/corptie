@@ -192,7 +192,9 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     }
     if (["failed","canceled","paused"].includes(job.status)) {
       const detail = job.failureDiagnostic?.message || job.error || job.phase || job.status;
-      throw failure("CHILD_DELIVERY_GIT_PAUSED", `Git 作业 ${job.id} 暂停交付：${detail}`);
+      const code = job.failureDiagnostic?.code === "UNTRACKED_MERGE_DECISION_REQUIRED"
+        ? "UNTRACKED_MERGE_DECISION_REQUIRED" : "CHILD_DELIVERY_GIT_PAUSED";
+      throw failure(code, `Git 作业 ${job.id} 暂停交付：${detail}`);
     }
     if(job.status==="completed") {
       if(snapshotBase ? !await verifyReceipt(job) : !await this.gitWorkspaces.gitSucceeds(path,["merge-base","--is-ancestor",git.headOid,"HEAD"])) throw failure("CHILD_DELIVERY_GIT_UNPROVEN","Git 作业未证明子版本已进入父分支。");

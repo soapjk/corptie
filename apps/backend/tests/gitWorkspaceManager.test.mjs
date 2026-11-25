@@ -2034,6 +2034,60 @@ test("integration merge rejects a dirty target even when the source is already m
   }
 });
 
+for (const strategy of ["no-ff","ff-only"]) {
+  test(`untracked merge compares content and resumes the reviewed source (${strategy})`, async () => {
+    const f = await createFixture("untracked-merge-review", {activeFeatureWorktree:true});
+    const manager = new GitWorkspaceManager({store:workWorkspaceTestStore(f.store),transitions:{}});
+    try {
+      for (const file of ["same.txt","different.txt"]) {
+        await writeFile(join(f.activeWorktree,file),"incoming");
+        await writeFile(join(f.repository,file),file === "same.txt" ? "incoming" : "parent");
+      }
+      await git(["add","same.txt","different.txt"],f.activeWorktree);
+      await git(["commit","-m","add incoming files"],f.activeWorktree);
+      const sourceHead=(await gitOutput(["rev-parse","HEAD"],f.activeWorktree)).trim();
+      const expectedMainHead=(await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
+      const input={mainPath:f.repository,sourceHead,expectedMainHead,mergeStrategy:strategy,jobId:"job:collision"};
+      const before=await gitOutput(["status","--porcelain"],f.repository);
+      await assert.rejects(manager.mergeIntegrationSource(input),error=>{
+        assert.equal(error.code,"UNTRACKED_MERGE_DECISION_REQUIRED");
+        assert.deepEqual(error.collisionReview.differentFiles,["different.txt"]);
+        assert.equal(error.collisionReview.identicalCount,1);
+        return true;
+      });
+      assert.equal(await gitOutput(["status","--porcelain"],f.repository),before);
+      assert.equal(await readFile(join(f.repository,"different.txt"),"utf8"),"parent");
+      await writeFile(join(f.repository,"different.txt"),"incoming");
+      const result=await manager.mergeIntegrationSource(input);
+      assert.ok(result.merged);
+      assert.equal(await readFile(join(f.repository,"different.txt"),"utf8"),"incoming");
+      assert.equal((await gitOutput(["status","--porcelain"],f.repository)).trim(),"");
+    } finally { await f.close(); }
+  });
+}
+
+test("untracked parent file at a target-only deletion stays untracked", async () => {
+  const f = await createFixture("untracked-target-deletion", {activeFeatureWorktree:true});
+  const manager = new GitWorkspaceManager({store:workWorkspaceTestStore(f.store),transitions:{}});
+  try {
+    await writeFile(join(f.repository,"local.txt"),"base");
+    await git(["add","local.txt"],f.repository);
+    await git(["commit","-m","common file"],f.repository);
+    await git(["merge","--ff-only","main"],f.activeWorktree);
+    await git(["rm","local.txt"],f.repository);
+    await git(["commit","-m","remove file"],f.repository);
+    await writeFile(join(f.repository,"local.txt"),"private parent version");
+    await writeFile(join(f.activeWorktree,"incoming.txt"),"source");
+    await git(["add","incoming.txt"],f.activeWorktree);
+    await git(["commit","-m","unrelated incoming file"],f.activeWorktree);
+    const sourceHead=(await gitOutput(["rev-parse","HEAD"],f.activeWorktree)).trim();
+    const expectedMainHead=(await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
+    await manager.mergeIntegrationSource({mainPath:f.repository,sourceHead,expectedMainHead,jobId:"job:diverged"});
+    assert.equal(await readFile(join(f.repository,"local.txt"),"utf8"),"private parent version");
+    assert.match(await gitOutput(["status","--porcelain"],f.repository),/\?\? local.txt/);
+  } finally { await f.close(); }
+});
+
 test("integration merge keeps conflicts in main and safely finishes them on retry", async () => {
   const fixture = await createFixture("integration-conflict-preserved", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({

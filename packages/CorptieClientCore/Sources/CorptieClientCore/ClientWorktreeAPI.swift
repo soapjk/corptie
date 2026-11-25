@@ -248,6 +248,13 @@ public struct ClientWorktreeRollbackEnvelope: Decodable, Sendable {
 }
 
 public struct ClientWorktreeJob: Identifiable, Decodable, Equatable, Sendable {
+    public struct CollisionReview: Decodable, Equatable, Sendable {
+        public let targetPath: String
+        public let source: String
+        public let identicalCount: Int
+        public let differentFiles: [String]
+    }
+    public var collisionReview: CollisionReview? = nil
     public var commitPolicyBlocker: ClientWorktreeCommitPolicyBlocker? = nil
     public var commitPolicyResidue: ClientWorktreeCommitPolicyResidue? = nil
     public var graphExecution: ClientWorktreeGraphExecution? = nil

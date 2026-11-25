@@ -376,7 +376,7 @@ export class CoordinationShadowDatabaseService {
       errorCode: operation.error_code, errorMessage: operation.error_message };
     const git = JSON.parse(operation.snapshot_json).git;
     const jobId = JSON.parse(operation.progress_json).gitJobId;
-    if (!git || !jobId || operation.phase !== "code" || operation.error_code !== "CHILD_DELIVERY_GIT_PAUSED") return diagnostic;
+    if (!git || !jobId || operation.phase !== "code" || !["CHILD_DELIVERY_GIT_PAUSED","UNTRACKED_MERGE_DECISION_REQUIRED"].includes(operation.error_code)) return diagnostic;
     const job = this.store.getWorktreeIntegrationJob(jobId), plan = job?.details?.plan;
     if (job?.repositoryId !== git.repositoryId || plan?.targetWorktreeId !== git.parentWorktreeId
       || plan?.sourceWorktreeIds?.length !== 1 || plan.sourceWorktreeIds[0] !== git.worktreeId) return diagnostic;
@@ -385,6 +385,12 @@ export class CoordinationShadowDatabaseService {
     if (["queued","running","completed","replanning","cancellation_requested"].includes(job.status)
       || job.phase === "awaiting_repository_commit" || (job.phase === "awaiting_session_idle"
         && job.details.waitingForSession?.code === "TASK_HIERARCHY_BUSY")) return null;
+    const reviewFiles = job.details.failureDiagnostic?.collisionReview;
+    if (operation.error_code === "UNTRACKED_MERGE_DECISION_REQUIRED" && reviewFiles) {
+      return { ...diagnostic, gitJobId:job.id, gitStatus:job.status, gitPhase:job.phase,
+        collisionReview:reviewFiles, conflictFiles:reviewFiles.differentFiles,
+        recoveryAction:"把差异清单交给能读取目标工作树的会话，逐文件比较父版本与固定来源。明确可合并的改动由会话处理，涉及取舍时把具体差异和选择交给用户。保留原始版本，处理后重试同一个 Git 作业。" };
+    }
     return { ...diagnostic, gitJobId: job.id, gitStatus: job.status, gitPhase: job.phase,
       conflictFiles: item.conflictFiles ?? [], recoveryAction: job.phase === "conflict" && item.mergeStatus === "conflict"
         ? "在工作树管理中打开此集成作业，选择「在会话中解决冲突」，或手动解决后重试原作业。" : null };

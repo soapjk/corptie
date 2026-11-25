@@ -1743,6 +1743,27 @@ for (const provider of ["codex-app-server","claude-sdk","openclacky"]) {
   });
 }
 
+test("untracked collision routes pinned file choices and an owned target to the shadow", async t => {
+  const f = await blockedMergeFixture(t,"codex-app-server");
+  const code = "UNTRACKED_MERGE_DECISION_REQUIRED";
+  const collisionReview = {source:f.git.headOid,targetPath:"/repo/parent",identicalCount:3,differentFiles:["packages/data/api.ts"]};
+  f.operation.errorCode = code;
+  f.store.db.run("UPDATE child_task_delivery_operations SET error_code=? WHERE operation_id=?",[code,f.operation.operationId]);
+  const paused = f.store.updateWorktreeIntegrationJob(f.job.id,{phase:"failed",details:{...f.job.details,
+    failureDiagnostic:{code,sourceWorktreeId:f.git.worktreeId,targetWorktreeId:f.git.parentWorktreeId,collisionReview}}});
+  const {ownedPausedConflictTarget} = await import("../src/application/worktreeExecutionBarrier.mjs");
+  assert.equal(ownedPausedConflictTarget(f.store,f.parent.id,paused),f.git.parentWorktreeId);
+  const mail = await f.shadow.deliveryBlocked(f.operation,f.mailbox);
+  const row = await f.mailbox.raw(f.reference.logicalSessionId,mail.messageId);
+  let prompt;
+  await f.start(f.store.getAgentTask(row.operation_id), request=>{
+    prompt=JSON.parse(request.prompt);
+    return {text:JSON.stringify({kind:"discussion",items:[],reply:"请比较文件差异。"})};
+  });
+  assert.deepEqual(prompt.deliveryBlock.collisionReview,collisionReview);
+  assert.match(prompt.deliveryBlock.recoveryAction,/逐文件比较/);
+});
+
 test("a parent can grant a child its paused merge target and the grant expires with the job", async t => {
   const {assignedConflictTargets, ownedPausedConflictTarget} = await import("../src/application/worktreeExecutionBarrier.mjs");
   const f = await blockedMergeFixture(t);

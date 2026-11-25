@@ -525,6 +525,9 @@ test("resource release resumes only the bound Git job; queued child input surviv
   assert.equal(await f.service.ensureCodeDelivered(operation), false);
   job.phase = "conflict"; job.error = "Resolve file.js";
   await assert.rejects((f.service.ensureCodeDelivered(operation)), error => error.code === "CHILD_DELIVERY_GIT_PAUSED" && error.message.includes("file.js"));
+  job.failureDiagnostic = {code:"UNTRACKED_MERGE_DECISION_REQUIRED",message:"file.js 需要选择版本"};
+  await assert.rejects(f.service.ensureCodeDelivered(operation), {code:"UNTRACKED_MERGE_DECISION_REQUIRED"});
+  delete job.failureDiagnostic;
   job.phase = "awaiting_session_idle";job.plan.targetWorktreeId = "tree:other";
   job.waitingForSession = {code:"TASK_HIERARCHY_BUSY"};
   await assert.rejects((f.service.ensureCodeDelivered(operation)), {code:"CHILD_DELIVERY_GIT_PAUSED"});
