@@ -17,7 +17,7 @@ export function integrationRollbackTargets(job) {
     let group = groups.get(targetId);
     if (!group) {
       group = { worktreeId: targetId, path: path ?? target.path, branchName: target.branchName,
-        baselineHead: writes[0].snapshotReceipt?.parentBefore ?? target.commitHead ?? target.sourceHeadBefore ?? fallbackHead,
+        baselineHead: writes[0].snapshotReceipt?.parentBefore ?? target.sourceHeadBefore ?? fallbackHead,
         writes: [] };
       groups.set(targetId, group);
     }

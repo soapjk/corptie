@@ -2310,7 +2310,7 @@ export class WorktreeIntegrationJobService {
           && !allowRecordedMergeRecovery && !integrationRollbackTargets(job).some(target => target.worktreeId === targetId)) {
           const target = items.find(candidate => candidate.worktreeId === targetId);
           const checkpoint = await this.captureRollbackBaseline({ jobId, worktreeId: targetId,
-            path: target.path, branchName: target.branchName, expectedHead: target.commitHead ?? target.sourceHeadBefore });
+            path: target.path, branchName: target.branchName, expectedHead: target.sourceHeadBefore });
           job = await this.#update(job, { details: { ...job.details,
             rollbackBaselines: { ...job.details.rollbackBaselines, [targetId]: checkpoint } },
             auditEvent: "rollback_baseline_checked", auditData: { worktreeId: targetId, savedLocalChanges: Boolean(checkpoint) } });
