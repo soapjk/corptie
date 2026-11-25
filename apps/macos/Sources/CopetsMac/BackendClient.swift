@@ -825,9 +825,13 @@ final class BackendClient: ObservableObject {
             // A full snapshot is the only authority that also recovers the
             // case where the resident revision already equals the server's but
             // the stored items contain a newer terminal reply.
-            _ = await self.synchronizeStoredTimeline(
-                for: session, localRevision: localRevision, forceSnapshot: true
-            )
+            await SessionTerminalTimelineReconciliation.readSnapshot(isCurrent: {
+                self.sessionSelectionController.selectedSessionID == session.id
+            }, read: {
+                await self.synchronizeStoredTimeline(
+                    for: session, localRevision: localRevision, forceSnapshot: true
+                )
+            })
         }
     }
 

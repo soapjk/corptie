@@ -31,9 +31,10 @@ struct ConversationReplyProgressProjectionTests {
                 "turnId": "turn", "turnStatus": status, "userMessageStatus": status]
             return try JSONDecoder().decode(ClientMessage.self, from: JSONSerialization.data(withJSONObject: value))
         }
-        for state in ["queued", "preparing", "consumed", "failed", "cancelled"] {
+        for state in ["queued", "preparing", "failed", "cancelled"] {
             #expect(project([try user(state)]).entries.map(\.id) == ["message:user", "process:input:user"])
         }
+        #expect(project([try user("consumed")]).entries.map(\.id) == ["message:user"])
         let running = try user("processing")
         let waiting = project([running])
         #expect(waiting.entries.map(\.id) == ["message:user", "process:input:user"])
@@ -47,7 +48,8 @@ struct ConversationReplyProgressProjectionTests {
         #expect(started.entries.filter { $0.id == "process:input:user" }.count == 1)
         #expect(started.entries.last?.id == "message:commentary")
         let final = try message("final", role: "final_answer", status: "completed")
-        #expect(project([running, final]).entries.map(\.id) == ["message:user", "process:input:user", "message:final"])
+        #expect(project([running, final]).entries.map(\.id) == ["message:user", "message:final"])
+        #expect(project([running, step, final]).entries.map(\.id) == ["message:user", "process:input:user", "message:final"])
         #expect(ConversationReplyProgressProjection.entries(waiting.entries).map(\.id) == waiting.entries.map(\.id))
         let collaborationData: [String: Any] = ["id": "collaboration", "type": "userMessage", "text": "request",
             "turnId": "turn", "presentationRole": "collaboration", "userMessageStatus": "processing"]
