@@ -480,8 +480,9 @@ struct ConsoleWindowSplitViewTests {
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac/ConsoleWindowSplitView.swift"),
             encoding: .utf8)
-        #expect(source.contains("func sizeThatFits(_ proposal: ProposedViewSize, nsView: DetailRailSlideView<Content>, context: Context) -> CGSize?"))
-        #expect(source.contains("CGSize(width: DetailRailGeometry.viewportWidth,"))
+        let slide = try #require(source.components(separatedBy: "private final class DetailRailSlideView").last)
+        #expect(slide.contains("host.sizingOptions = []"))
+        #expect(!source.contains("nsView: DetailRailSlideView<Content>, context: Context) -> CGSize?"))
         #expect(!source.contains("nsView.sizeThatFits("),
             "Measuring the nested NSHostingView re-enters SwiftUI geometry")
         #expect(!source.contains("nsView.intrinsicContentSize"),

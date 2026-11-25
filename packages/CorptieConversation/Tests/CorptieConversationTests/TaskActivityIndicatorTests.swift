@@ -33,6 +33,25 @@ struct TaskActivityIndicatorTests {
         #expect(view.ring.animationKeys()?.isEmpty != false)
     }
 
+    @Test func reusedRowRepairsItsRingOnLayout() throws {
+        let view = TaskRunningRingView()
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.contentView = nil; window.close() }
+        view.ring.removeFromSuperlayer()
+        view.ring.removeAllAnimations()
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        #expect(view.ring.superlayer === view.layer)
+        #expect(view.ring.animation(forKey: "runningRotation") != nil)
+        view.animates = false
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        #expect(view.ring.animation(forKey: "runningRotation") == nil)
+    }
+
     @Test func inactiveAndDetachedRingsStopAndReattachRestarts() throws {
         let view = TaskRunningRingView()
         let window = NSWindow(contentRect: view.frame, styleMask: [.borderless],

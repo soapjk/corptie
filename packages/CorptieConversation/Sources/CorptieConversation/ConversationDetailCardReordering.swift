@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import CorptieClientCore
 import SwiftUI
 import Observation
 
@@ -39,8 +40,7 @@ struct DetailCardReorderDraft: Equatable {
 /// Cursor movement publishes only to Preview. Card content is invalidated only
 /// when the insertion slot changes. Native probes and timers are drag-scoped.
 @MainActor @Observable final class DetailCardReorderController {
-    struct Item: Equatable { let id: String; let size: DetailWidgetSize }
-    struct Input: Equatable { let scope: [String]; let enabled: Bool; let items: [Item] }
+    struct Input: Equatable { let scope: [String]; let enabled: Bool; let items: [String] }
     private(set) var draft: DetailCardReorderDraft?
     let preview = DetailCardReorderPreview()
     @ObservationIgnored private var input = Input(scope: [], enabled: false, items: [])
@@ -62,11 +62,11 @@ struct DetailCardReorderDraft: Equatable {
     func synchronize(_ value: Input, commit: @escaping (String, String?) -> Void) {
         if value.scope != input.scope || !value.enabled { cancel() }
         input = value; self.commit = commit
-        for case let id as NSString in cards.keyEnumerator().allObjects where !value.items.contains(where: { $0.id == id as String }) {
+        for case let id as NSString in cards.keyEnumerator().allObjects where !value.items.contains(id as String) {
             cards.removeObject(forKey: id)
         }
         if var draft {
-            if draft.reconcile(value.items.map(\.id)) { self.draft = draft }
+            if draft.reconcile(value.items) { self.draft = draft }
             else { cancel() }
         }
         if draft != nil { updateFrames() }
@@ -82,9 +82,11 @@ struct DetailCardReorderDraft: Equatable {
     }
     func register(_ view: NSView, id: String) { cards.setObject(view, forKey: id as NSString) }
 
-    func displayOrder(_ ids: [String]) -> [String] {
-        guard let draft else { return ids }
-        return draft.order.filter { ids.contains($0) } + ids.filter { !draft.order.contains($0) }
+    func displayOrder(_ cards: [ClientDetailBusinessCardState]) -> [ClientDetailBusinessCardState] {
+        guard let draft else { return cards }
+        var remaining = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+        let ordered = draft.order.compactMap { remaining.removeValue(forKey: $0) }
+        return ordered + cards.filter { remaining[$0.id] != nil }
     }
 
     private func updateFrames() {
@@ -92,12 +94,13 @@ struct DetailCardReorderDraft: Equatable {
         #if DEBUG
         frameCalculationCount += 1
         #endif
-        let ids = displayOrder(input.items.map(\.id))
-        let sizes = ids.compactMap { id in input.items.first { $0.id == id }?.size }
-        // Drag frames use the same published size directory as the grid.
-        // Native card bounds are never read back into layout.
-        let placement = DetailWidgetPlacement.make(width: container.bounds.width, widgets: sizes)
-        frames = Dictionary(uniqueKeysWithValues: zip(ids, placement.frames))
+        frames.removeAll(keepingCapacity: true)
+        for id in input.items {
+            guard let card = cards.object(forKey: id as NSString), card.window === container.window else { continue }
+            var rect = container.convert(card.bounds, from: card)
+            if !container.isFlipped { rect.origin.y = container.bounds.maxY - rect.maxY }
+            frames[id] = rect
+        }
     }
 
     func begin(_ id: String, at point: CGPoint) {
@@ -115,7 +118,7 @@ struct DetailCardReorderDraft: Equatable {
         let image = NSImage(size: frame.size); image.addRepresentation(bitmap)
         preview.image = image; preview.frame = frame
         pointerOffset = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
-        draft = .init(source: id, order: input.items.map(\.id))
+        draft = .init(source: id, order: input.items)
         epoch &+= 1
         lastRetarget = -Double.infinity
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -152,10 +155,10 @@ struct DetailCardReorderDraft: Equatable {
 
     func end(at point: CGPoint) {
         guard let draft, !settling else { return }
-        guard input.enabled, viewport.contains(point), input.items.contains(where: { $0.id == draft.source }) else { cancel(); return }
+        guard input.enabled, viewport.contains(point), input.items.contains(draft.source) else { cancel(); return }
         stopTracking(); settling = true
         let endingEpoch = epoch
-        if draft.order != input.items.map(\.id) { commit?(draft.source, draft.successor) }
+        if draft.order != input.items { commit?(draft.source, draft.successor) }
         let target = frames[draft.source] ?? preview.frame
         withAnimation(.easeOut(duration: 0.16)) { preview.frame = target } completion: { [weak self] in
             guard let self, self.epoch == endingEpoch else { return }

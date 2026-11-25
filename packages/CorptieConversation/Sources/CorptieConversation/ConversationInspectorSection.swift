@@ -91,27 +91,29 @@ public struct ConversationDetailContentSurface: ViewModifier {
 
 /// One static material and color surface per Detail module; no nested glass.
 public struct ConversationDetailModuleSurface: ViewModifier {
-    @Environment(\.detailWidgetSize) private var widgetSize
-    @Environment(\.detailPrefersNaturalContent) private var prefersNaturalContent
+    @Environment(\.detailCardViewport) private var viewport
 
     public init() {}
 
     public func body(content: Content) -> some View {
+        let padded = content.padding(16).frame(maxWidth: .infinity, alignment: .topLeading)
         Group {
-            if let widgetSize {
-                DetailWidgetViewport(size: widgetSize) {
-                    if prefersNaturalContent {
-                        ViewThatFits(in: .vertical) {
-                            padded(content, size: widgetSize).fixedSize(horizontal: false, vertical: true)
-                            scrollable(content, size: widgetSize)
-                        }
-                    } else { scrollable(content, size: widgetSize) }
+            switch viewport {
+            case .provider:
+                ConversationDetailBoundedScroll(maximumHeight: ConversationDetailWidgetMetrics.referenceUnit) { padded }
+                    .frame(height: ConversationDetailWidgetMetrics.referenceUnit, alignment: .top)
+            case .pagedCollection:
+                ScrollView(.vertical) {
+                    padded
+                        #if os(macOS)
+                        .modifier(DetailScrollOwnerRegistration())
+                        #endif
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            } else {
-                content
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 360)
+            case .content:
+                ConversationDetailBoundedScroll(maximumHeight: 360) { padded }
+            case nil:
+                padded
             }
         }
             .modifier(ConversationDetailContentSurface(cornerRadius: 18))
@@ -119,19 +121,6 @@ public struct ConversationDetailModuleSurface: ViewModifier {
             .modifier(DetailCardScrollActivation())
             #endif
     }
-    private func padded(_ content: Content, size: DetailWidgetSize) -> some View {
-        content.frame(maxWidth: .infinity, alignment: .topLeading)
-            .padding(size.columns == 1 || size == .strip ? 12 : 16)
-    }
-    private func scrollable(_ content: Content, size: DetailWidgetSize) -> some View {
-        ScrollView(.vertical) {
-            padded(content, size: size)
-                #if os(macOS)
-                .modifier(DetailScrollOwnerRegistration())
-                #endif
-        }
-    }
-
 }
 
 public struct ConversationDetailModuleCard<Content: View, HeaderActions: View>: View {
@@ -312,7 +301,6 @@ public struct ConversationDetailDisclosure<Header: View, Content: View>: View {
 
 /// Stable property columns in regular widgets, stacked values in compact ones.
 public struct ConversationDetailPropertyRow<Value: View>: View {
-    @Environment(\.detailWidgetSize) private var widgetSize
     private let title: String
     private let value: Value
 
@@ -322,19 +310,10 @@ public struct ConversationDetailPropertyRow<Value: View>: View {
     }
 
     public var body: some View {
-        Group {
-            if widgetSize?.columns == 1 {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).foregroundStyle(.secondary)
-                    value
-                }
-            } else {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(title).foregroundStyle(.secondary)
-                        .frame(width: 64, alignment: .leading)
-                    value.frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
+        HStack(alignment: .top, spacing: 8) {
+            Text(title).foregroundStyle(.secondary)
+                .frame(width: 64, alignment: .leading)
+            value.frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(WorkbenchTypography.font(for: .body))
         .frame(maxWidth: .infinity, alignment: .leading)

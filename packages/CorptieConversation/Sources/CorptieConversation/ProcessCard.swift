@@ -60,29 +60,30 @@ public enum ProcessCollapsePlacementPolicy {
     }
 }
 
-/// Measures only this card, using its actual scaled fonts and current summary.
-/// No preference round-trip, extra timer, or timeline-wide state invalidation.
-public struct ProcessCardLayout: Layout {
+/// SwiftUI chooses the intrinsic summary when it fits and wraps it at the lane boundary.
+public struct ProcessCardLayout<Content: View>: View {
     private let expanded: Bool
     private let laneWidth: CGFloat
+    private let content: Content
 
-    public init(expanded: Bool, laneWidth: CGFloat) {
+    public init(expanded: Bool, laneWidth: CGFloat, @ViewBuilder content: () -> Content) {
         self.expanded = expanded
         self.laneWidth = laneWidth
+        self.content = content()
     }
 
-    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let card = subviews.first else { return .zero }
-        let available = laneWidth > 0 ? laneWidth : (proposal.width ?? MessageBubbleWidthPolicy.maximumWidth)
-        let natural = expanded ? 0 : card.sizeThatFits(.unspecified).width
-        let width = MessageBubbleWidthPolicy.processCardLayoutWidth(
-            naturalWidth: natural, expanded: expanded, laneWidth: available)
-        return CGSize(width: width, height: card.sizeThatFits(.init(width: width, height: proposal.height)).height)
-    }
-
-    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
-            proposal: .init(width: bounds.width, height: bounds.height))
+    public var body: some View {
+        let limit = laneWidth > 0 ? max(0, laneWidth - 4) : MessageBubbleWidthPolicy.maximumWidth - 4
+        if expanded {
+            content.frame(width: min(limit, MessageBubbleWidthPolicy.maximumProcessWidth), alignment: .leading)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                content.frame(minWidth: min(limit, MessageBubbleWidthPolicy.minimumWidth)).fixedSize(horizontal: true, vertical: false)
+                content
+            }
+            .frame(maxWidth: limit, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
+        }
     }
 }
 

@@ -470,7 +470,10 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         label.textContainer?.maximumNumberOfLines = isCollaborationPreview ? 2 : 0
         label.textContainer?.lineBreakMode = isCollaborationPreview ? .byTruncatingTail : .byWordWrapping
         label.textStorage?.setAttributedString(layout.attributedText)
-        rawStatusTextView.string = row.rawStatusText
+        if rawStatusTextView.string != row.rawStatusText {
+            rawStatusTextView.string = row.rawStatusText
+            rawStatusScrollView.invalidateIntrinsicContentSize()
+        }
         apply(layout: layout)
         titleLabel.stringValue = row.title
         titleLabel.font = .systemFont(ofSize: 13, weight: .bold)
@@ -753,13 +756,10 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         rawStatusBottomConstraint.constant = -MessageCardMetrics.contentInset - bottomInset
         processButtonBottomConstraint.constant = -3 - bottomInset
         label.prepareIntrinsicWidth(max(20, layout.cardWidth - ChatBubbleWidthPolicy.horizontalPadding))
-        rawStatusScrollView.invalidateIntrinsicContentSize()
-        invalidateIntrinsicContentSize()
 
         labelTopToImagesConstraint.constant = (layout.attributedText.length > 0) ? MessageCardMetrics.contentSpacing : 0
         rawStatusScrollView.isHidden = renderedRow?.rawStatusText.isEmpty != false
         cardWidthConstraint.constant = layout.cardWidth
-        needsLayout = true
     }
 
     private func configureMemoryMarkers(_ row: AppKitChatTimelineRow) {

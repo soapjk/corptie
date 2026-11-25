@@ -116,9 +116,13 @@ final class TaskRunningRingView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if ring.superlayer !== layer {
+            layer?.addSublayer(ring)
+        }
         ring.frame = bounds
         ring.path = CGPath(ellipseIn: bounds.insetBy(dx: 1.75, dy: 1.75), transform: nil)
         CATransaction.commit()
+        synchronizeAnimation()
     }
 
     override func viewDidMoveToWindow() {
