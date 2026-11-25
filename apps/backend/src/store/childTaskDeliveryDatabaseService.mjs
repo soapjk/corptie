@@ -179,7 +179,7 @@ export class ChildTaskDeliveryDatabaseService {
     return next;
   }
   reviewMatchesLatestDispatch(review) {
-    const latest = this.store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? ORDER BY created_at DESC,dispatch_id DESC LIMIT 1", [review.task_id]);
+    const latest = this.store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? AND COALESCE(json_extract(request_json,'$.action'),'')<>'request_reclamation' ORDER BY created_at DESC,dispatch_id DESC LIMIT 1", [review.task_id]);
     return (JSON.parse(review.recovery_json).latestDispatchId ?? null) === (latest?.dispatch_id ?? null);
   }
   authorizesCleanup(taskId,id) {

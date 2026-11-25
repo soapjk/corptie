@@ -38,6 +38,19 @@ struct CoordinationProgressNativeTests {
 
 @Suite("Coordination stage presentation")
 struct CoordinationStageTests {
+    @Test func explicitReclamationTracksHostCleanup() throws {
+        for (state, phase, expected) in [
+            ("queued", "shadow", "已受理，等待接手"), ("running", "shadow", "正在核对交付"),
+            ("needs_review", "reclamation", "回收中"), ("blocked", "reclamation", "回收受阻"),
+            ("delivered", "reclamation", "已回收")
+        ] {
+            let item = ClientCoordinationProgressItem(reclamationRequested: true, assignmentId: "one",
+                taskId: "child", sessionId: nil, title: "子任务", state: state, phase: phase,
+                summary: "", reason: "", reportMessageId: nil, updatedAt: "now")
+            #expect(item.statusTitle == expected)
+        }
+    }
+
     @Test func followupBlockKeepsPreviousCompletionSeparate() throws {
         let data = Data(#"{"assignmentId":"one","taskId":"child","sessionId":"session","title":"模块","state":"blocked","phase":"shadow","previousExecutionStatus":"completed","summary":"","reason":"影子处理失败","reportMessageId":null,"updatedAt":"now"}"#.utf8)
         let item = try JSONDecoder().decode(ClientCoordinationProgressItem.self, from: data)

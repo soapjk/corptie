@@ -131,9 +131,9 @@ export class TaskCoordinationDatabaseService {
           const explicit = progressContext.managementDispatchId && this.get(progressContext.managementDispatchId);
           const management = explicit?.target_task_id === request.taskId ? explicit
             : this.store.selectOne(`SELECT * FROM task_coordination_dispatches WHERE parent_task_id=? AND target_task_id=?
-              AND (error_code='SHADOW_REVIEW_PENDING' OR json_extract(runtime_json,'$.managementAdmissionKey')=?)
+              AND json_extract(request_json,'$.action')='send' AND (error_code='SHADOW_REVIEW_PENDING' OR json_extract(runtime_json,'$.managementAdmissionKey')=?)
               ORDER BY created_at,dispatch_id LIMIT 1`, [scope.parent.id, request.taskId, request.idempotencyKey]);
-          if (management?.parent_task_id === scope.parent.id && (management.error_code === "SHADOW_REVIEW_PENDING"
+          if (management?.parent_task_id === scope.parent.id && JSON.parse(management.request_json).action === "send" && (management.error_code === "SHADOW_REVIEW_PENDING"
             || JSON.parse(management.runtime_json).managementExecutorSessionId)) {
             if (management.error_code === "SHADOW_REVIEW_PENDING") this.update(management.dispatch_id, {
               status: "accepted", error_code: null, error_message: null,
@@ -146,10 +146,23 @@ export class TaskCoordinationDatabaseService {
         const old = this.store.selectOne("SELECT * FROM task_coordination_dispatches WHERE source_session_id=? AND idempotency_key=?", [scope.logicalSessionId, request.idempotencyKey]);
         if (old) {
           const saved = JSON.parse(old.request_json);
+          if (request.action === "request_reclamation" && saved.action === request.action && old.target_task_id === request.taskId
+              && this.store.selectOne("SELECT 1 FROM tasks WHERE id=? AND deletion_status='deleted'",[request.taskId])) {
+            rows.push(old); continue;
+          }
           delete saved.retryStartupOperationId; // Internal recovery cursor is not user intent.
           if (saved.text === null && old.mailbox_message_id) saved.text = this.store.selectOne("SELECT body FROM session_mailbox_messages WHERE message_id=?", [old.mailbox_message_id])?.body;
           if (JSON.stringify(saved) !== JSON.stringify(request)) fail("IDEMPOTENCY_CONFLICT", "Use the original dispatch key only for the same instruction.");
           rows.push(old); continue;
+        }
+        if (request.action === "request_reclamation") {
+          const pendingReview = this.store.selectOne(`SELECT d.* FROM task_coordination_dispatches d
+            LEFT JOIN session_mailbox_messages m ON m.message_id=d.mailbox_message_id
+            LEFT JOIN agent_operations op ON op.task_id=m.operation_id
+            WHERE d.source_session_id=? AND d.target_task_id=? AND json_extract(d.request_json,'$.action')='request_reclamation'
+              AND (d.status IN ('accepted','preparing') OR (d.status='waiting_dispatch' AND (m.message_id IS NULL OR op.status IN ('queued','running'))))
+            ORDER BY d.created_at DESC LIMIT 1`, [scope.logicalSessionId,request.taskId]);
+          if (pendingReview) { rows.push(pendingReview); continue; }
         }
         const pending = this.pendingCreation(scope.parent.id, actorId, request, runtime);
         if (pending) { rows.push(pending); reused.set(rows.length - 1, this.reuseNotice(pending, request)); continue; }
@@ -327,7 +340,7 @@ export class TaskCoordinationDatabaseService {
       && ["waiting_dispatch", "blocked", "failed"].includes(row.status);
     const managementSettled = managementWork && ["failed", "cancelled"].includes(managementWork.status)
       && ["rejected", "settled"].includes(managementWork.source?.dispatchBlock?.kind);
-    if (managementMessage?.disposition === "pending" && awaitingSummary && managementSettled) {
+    if (managementMessage?.disposition === "pending" && awaitingSummary && managementSettled && !managementWork.targetTurnId && !managementWork.source?.mailboxDispatchAttempted && this.mailbox.resumeUnsentReceipt(managementWork)) {
       this.store.updateAgentTask(managementWork.taskId, { status: "queued", lastError: null,
         source: { ...managementWork.source, dispatchBlock: null } });
       this.update(id,{status:"waiting_dispatch",error_code:"SHADOW_REVIEW_PENDING",error_message:"正在恢复汇总处理，子任务尚未收到指令。"});
@@ -354,9 +367,10 @@ export class TaskCoordinationDatabaseService {
         this.mailbox.wake(operation.sessionId,operation.taskId);
         return {...this.receipt(this.get(id)),reused:true, retryAction:"reuse_queued", originalOperationId:operation.taskId, originalTurnId:null};
       }
-      const neverAttempted=operation.source?.mailboxDispatchAttempted!==true && !delivery;
+      const neverAttempted=operation.source?.mailboxDispatchAttempted!==true && this.mailbox.hasUnsentReceipt(operation);
       const rejected=delivery && ["rejected","not_sent"].includes(delivery.status) && !delivery.providerTurnId;
       if(message.disposition==="pending" && ["failed","cancelled"].includes(operation.status) && (neverAttempted || rejected)) {
+        if (neverAttempted) this.mailbox.resumeUnsentReceipt(operation);
         this.store.updateAgentTask(operation.taskId,{status:"queued",lastError:null});
         this.update(id,{status:"queued",error_code:null,error_message:null});
         this.mailbox.wake(operation.sessionId,operation.taskId);
@@ -648,7 +662,7 @@ export class TaskCoordinationDatabaseService {
   resumeManagement(mainId) {
     for (const row of this.store.selectAll(`SELECT d.* FROM task_coordination_dispatches d
       WHERE d.source_session_id=? AND d.status='waiting_dispatch' AND d.operation_id IS NULL AND d.mailbox_message_id IS NULL`, [mainId])) {
-      if (JSON.parse(row.request_json).action !== "send") continue;
+      if (!["send","request_reclamation"].includes(JSON.parse(row.request_json).action)) continue;
       this.update(row.dispatch_id, { status: "accepted", error_code: null, error_message: null });
       this.runDispatch(row.dispatch_id);
     }

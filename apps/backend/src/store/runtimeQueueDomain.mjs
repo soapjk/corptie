@@ -77,6 +77,8 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
   }
   function markDispatchIntent(task) {
     mailbox?.validateOperation(task);
+    // Pre-upgrade queued mail may have the mailbox ID but no dispatch receipt.
+    if (task.source?.mailboxMessageId) mailbox.ensureMailboxDelivery(task, mailbox.logical(task.sessionId));
     noteContinuation('assertWorkspaceContinuationTarget', task);
     const { dispatchBlock, ...source } = task.source ?? {};
     task = store.updateAgentTask(task.taskId, { source: { ...source, runtimeDispatchAttempted: true,

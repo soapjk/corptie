@@ -121,6 +121,16 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   Object.assign(progress, { checklists, decisions });
   Object.assign(collaboration, { taskCoordinationService: dispatch });
   Object.assign(dispatch, { verificationBudget: budget });
+  dispatch.childDelivery = childDelivery;
+  childReclamation.onPurged = taskId => progress.scheduleTask(taskId);
+  mailbox.onDispatchFailure = operation => {
+    const id = operation.source?.coordinationDispatchId;
+    if (!id || operation.status !== "failed" || operation.targetTurnId) return;
+    const row = dispatch.get(id);
+    if (!row || row.mailbox_message_id !== operation.source.mailboxMessageId) return;
+    dispatch.update(id,{status:"failed",error_code:operation.source.dispatchBlock?.code ?? "DISPATCH_FAILED",
+      error_message:operation.lastError ?? "消息投递失败，任务未启动。"});
+  };
   mailbox.verificationBudget = budget;
   checklists.instructionRoot = id => budget.operationRoot(store.selectOne("SELECT * FROM agent_operations WHERE task_id=?", [id]));
 

@@ -44,12 +44,15 @@ export class ChildTaskReclamationDatabaseService {
       this.store.db.run("DELETE FROM execution_checklist_plans WHERE task_id=?",[taskId]);
       this.store.db.run("DELETE FROM execution_checklists WHERE task_id=?", [taskId]);
       this.store.db.run("UPDATE tasks SET title='' WHERE id=?", [taskId]);
-      this.store.db.run("UPDATE task_coordination_dispatches SET request_json='{}',runtime_json='{}',error_message=NULL WHERE target_task_id=? OR parent_task_id=?", [taskId, taskId]);
+      this.store.db.run(`UPDATE task_coordination_dispatches SET
+        request_json=CASE WHEN target_task_id=? AND json_extract(request_json,'$.action')='request_reclamation'
+          THEN '{"action":"request_reclamation"}' ELSE '{}' END,
+        runtime_json='{}',error_message=NULL WHERE target_task_id=? OR parent_task_id=?`, [taskId, taskId, taskId]);
       // Delivery operations contain pinned inputs and temporary recovery state;
       // the user-facing result has already been copied to the main timeline.
       this.store.db.run("DELETE FROM child_task_delivery_operations WHERE child_task_id=?", [taskId]);
       this.store.db.run("DELETE FROM task_deletion_operations WHERE task_id=?", [taskId]);
       this.store.db.run("DELETE FROM coordination_shadow_reclamation WHERE task_id=?", [taskId]);
-    this.store.scheduleSave();return {pending:false};
+    this.store.scheduleSave();this.onPurged?.(taskId);return {pending:false};
   }
 }

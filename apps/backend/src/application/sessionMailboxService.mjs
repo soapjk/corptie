@@ -162,6 +162,7 @@ export class SessionMailboxService {
             agentId: this.store.getSession(logical.legacySessionId).agentId ?? this.resolveActor?.(logical.legacySessionId), sessionId: logical.legacySessionId,
             kind: "user", priority: 50, text: row.body,
             source: { type: "mailbox_event", mailboxMessageId: messageId, deliveryId: messageId }, createdAt: this.clock() });
+          this.ensureMailboxDelivery(operation, logical);
           this.store.db.run("UPDATE session_mailbox_messages SET operation_id=? WHERE message_id=?", [operation.taskId, messageId]);
         }
         const queuedWork = row.operation_id ? this.store.getAgentTask(row.operation_id)
@@ -199,6 +200,8 @@ export class SessionMailboxService {
     const work = row.operation_id ? this.store.getAgentTask(row.operation_id)
       : row.channel_delivery_id ? this.store.getAgentTaskForDelivery(row.channel_delivery_id) : null;
     if (work?.status === "queued") {
+      const receipt = work.source?.mailboxMessageId && this.store.getMessageDelivery(work.source.deliveryId);
+      if (receipt?.status === "queued" && !receipt.attemptCount) this.store.updateMessageDelivery(receipt.deliveryId, {status:"cancelled"});
       const cancelled = this.store.updateAgentTask(work.taskId, { status: "cancelled", cancellation: { actor: "mailbox", reason },
         source: { ...work.source, mailboxDisposition: reason } });
       return cancelled;
@@ -231,6 +234,13 @@ export class SessionMailboxService {
       const auth = { ...decode(row.authorization_json), ...authorization, ownerLogicalSessionId: logical.logicalSessionId };
       operation = row.operation_id ? this.store.getAgentTask(row.operation_id) : this.store.getAgentTaskForDelivery(row.channel_delivery_id);
       previousSessionId = operation.sessionId;
+      const receipt = operation.source?.deliveryId && this.store.getMessageDelivery(operation.source.deliveryId);
+      if (receipt && operation.kind === "user") {
+        if (receipt.status !== "queued" || receipt.attemptCount || receipt.providerTurnId) return;
+        const binding = logical.activeBinding;
+        this.store.db.run(`UPDATE message_deliveries SET session_id=?,binding_id=?,routing_version=?,provider_id=?,provider_session_id=?
+          WHERE delivery_id=?`, [logical.legacySessionId,binding.bindingId,binding.routingVersion,binding.providerId,binding.providerSessionId,receipt.deliveryId]);
+      }
       if (previousId === logical.logicalSessionId && operation.sessionId === logical.legacySessionId
         && JSON.stringify(auth) === row.authorization_json && operation.status === "queued") { operation = null; return; }
       this.store.db.run("UPDATE session_mailbox_messages SET recipient_session_id=?,authorization_json=?,updated_at=? WHERE message_id=?",
@@ -297,6 +307,7 @@ export class SessionMailboxService {
     if(operation?.source?.dispatchBlock?.code==='VERIFICATION_BUDGET_EXHAUSTED') {
       this.verificationBudget?.notifyOperationPaused(operation);
     }
+    if (operation?.status === "failed") this.onDispatchFailure?.(operation);
     // Dispatch telemetry already lives on the original operation. It is not
     // a question or a result and must never create a parent mailbox operation.
   }
@@ -362,6 +373,35 @@ export class SessionMailboxService {
     this.validate(row);
   }
 
+  hasUnsentReceipt(work) {
+    const deliveryId = work?.source?.deliveryId;
+    const receipt = deliveryId && this.store.getMessageDelivery(deliveryId);
+    return !receipt || (receipt.messageId === work.taskId && receipt.sessionId === work.sessionId
+      && ["queued","failed"].includes(receipt.status) && !receipt.attemptCount
+      && !receipt.lastAttemptAt && !receipt.providerTurnId && !receipt.providerAcknowledgedAt);
+  }
+
+  resumeUnsentReceipt(work) {
+    if (!this.hasUnsentReceipt(work)) return false;
+    this.store.db.run(`UPDATE message_deliveries SET status='queued',last_error=NULL,updated_at=?
+      WHERE delivery_id=? AND message_id=? AND session_id=? AND status='failed'
+        AND attempt_count=0 AND last_attempt_at IS NULL AND provider_turn_id IS NULL AND provider_acknowledged_at IS NULL`,
+      [this.clock(),work.source?.deliveryId ?? null,work.taskId,work.sessionId]);
+    return true;
+  }
+
+  ensureMailboxDelivery(operation, logical) {
+    const source = operation.source;
+    // Channel deliveries have their own envelope. Only the unified sender uses this receipt.
+    if (operation.kind !== "user" || !source?.mailboxMessageId || !logical.activeBinding) return;
+    const deliveryId = source.deliveryId;
+    if (!deliveryId || this.store.getMessageDelivery(deliveryId)) return;
+    this.store.messageDeliveryRepository.insertUserMessageDelivery({
+      deliveryId, messageId: operation.taskId, sessionId: logical.legacySessionId,
+      binding: logical.activeBinding, source, createdAt: operation.createdAt
+    });
+  }
+
   enqueueExternalOperation(input, { sourceType = "automation", authorization = {}, intent = "action_required" } = {}) {
     const logical = this.logical(input.sessionId);
     const messageId = `mailbox:${input.taskId}`;
@@ -369,6 +409,7 @@ export class SessionMailboxService {
     this.store.runInTransaction(() => {
       result = this.store.enqueueAgentTaskWithResult({ ...input,
         source: { ...input.source, deliveryId: input.source?.deliveryId ?? messageId, mailboxMessageId: messageId } });
+      this.ensureMailboxDelivery(result.task, logical);
       if (!result.task.source.mailboxMessageId) result.task = this.store.updateAgentTask(result.task.taskId, {
         source: { ...result.task.source, mailboxMessageId: messageId }
       });

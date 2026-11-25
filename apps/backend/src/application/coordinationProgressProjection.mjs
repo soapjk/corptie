@@ -5,8 +5,11 @@ export const COORDINATION_PROGRESS_STATES = Object.freeze([
 ]);
 const rank = Object.freeze({ needs_attention:-1, waiting_dependency:1,continuation_queued:4,paused:5,waiting_input:0, blocked:1, running:2, preparing:3, queued:4, needs_review:5, delivered:6, accepted:7, cancelled:8 });
 export function projectCoordinationAssignment(input) {
-  let state;
-  if (input.acceptanceVerified === true) state = 'accepted';
+  let state, reason = input.reason ?? '';
+  if (input.reclamationRequested && input.reclaimed) state = 'delivered';
+  else if (input.mailboxFailed) state = 'blocked';
+  else if (input.reclamationRequested && (input.deliveryVerified || input.acceptanceVerified)) state = 'needs_review';
+  else if (input.acceptanceVerified === true) state = 'accepted';
   else if (input.deliveryVerified === true) state = 'delivered';
   else if(['paused_user','paused_budget'].includes(input.continuationState))state='paused';
   else if(input.continuationState==='needs_attention')state='needs_attention';
@@ -25,8 +28,17 @@ export function projectCoordinationAssignment(input) {
   else if (['queued','waiting_dispatch'].includes(input.dispatchState)) state = 'queued';
   else if (input.executionState === 'running' || input.dispatchState === 'running') state = 'running';
   else state = 'needs_review';
-  return { assignmentId:input.assignmentId, taskId:input.taskId ?? null, sessionId:input.sessionId ?? null,
-    title:input.title, state, phase:input.phase ?? null, previousExecutionStatus:input.previousExecutionStatus ?? null, summary:input.summary ?? '', reason:input.reason ?? '',
+  if (input.reclamationRequested && !input.reclaimed && !input.mailboxFailed && !input.deliveryState && !input.reclamationError
+      && !['blocked','failed','unknown','cancelled'].includes(input.dispatchState)) {
+    if (input.mailboxWorkStatus === 'completed' && input.phase === 'shadow') {
+      state = 'blocked';
+      reason = '影子审核已结束，宿主仍未登记交付作业。';
+    } else {
+      state = input.mailboxWorkStatus === 'running' ? 'running' : 'queued';
+    }
+  }
+  return { ...(input.reclamationRequested ? {reclamationRequested:true} : {}), assignmentId:input.assignmentId, taskId:input.taskId ?? null, sessionId:input.sessionId ?? null,
+    title:input.title, state, phase:input.phase ?? null, previousExecutionStatus:input.previousExecutionStatus ?? null, summary:input.summary ?? '', reason,
     ...(input.deliverables?.length ? { deliverables: input.deliverables } : {}),
     reportMessageId:input.reportMessageId ?? null, updatedAt:input.updatedAt };
 }
@@ -39,7 +51,7 @@ export function projectCoordinationProgress({ batchId, parentSessionId, revision
     ids.add(input.assignmentId);
     const row = projectCoordinationAssignment(input); counts[row.state]++; return row;
   }).sort((a,b) => rank[a.state] - rank[b.state] || a.assignmentId.localeCompare(b.assignmentId));
-  return { version:1, batchId, parentSessionId, revision, updatedAt, counts, total:items.length,
+  return { ...(items.length && items.every(item=>item.reclamationRequested) ? {reclamationRequested:true} : {}), version:1, batchId, parentSessionId, revision, updatedAt, counts, total:items.length,
     items:items.slice(0,3), hasMore:items.length>3, focus, decision };
 }
 
@@ -47,11 +59,11 @@ const string={type:'string',maxLength:1000};
 const nullableId={type:['string','null'],maxLength:512};
 export const coordinationProgressSchema={type:'object',additionalProperties:false,
  required:['version','batchId','parentSessionId','revision','updatedAt','counts','total','items','hasMore','focus','decision'],properties:{
- groupId:nullableId,planId:nullableId,overallState:{type:'string',maxLength:64},nextAction:{type:'string',maxLength:2000},finalized:{type:'boolean'},pendingDecisionIds:{type:'array',maxItems:200,items:nullableId},reportMessageId:nullableId,summary:{type:'string',maxLength:240},
+ reclamationRequested:{type:'boolean'},groupId:nullableId,planId:nullableId,overallState:{type:'string',maxLength:64},nextAction:{type:'string',maxLength:2000},finalized:{type:'boolean'},pendingDecisionIds:{type:'array',maxItems:200,items:nullableId},reportMessageId:nullableId,summary:{type:'string',maxLength:240},
  version:{const:1},batchId:{type:'string',maxLength:512},parentSessionId:{type:'string',maxLength:512},revision:{type:'integer',minimum:0},updatedAt:string,
  counts:{type:'object',additionalProperties:{type:'integer',minimum:0},maxProperties:13},total:{type:'integer',minimum:0,maximum:10000},
  items:{type:'array',maxItems:3,items:{type:'object',additionalProperties:false,
  required:['assignmentId','taskId','sessionId','title','state','summary','reason','reportMessageId','updatedAt'],properties:{
- deliverables:{type:'array',items:{type:'object',additionalProperties:false,required:['artifactId','title','version','contentHash'],
+ reclamationRequested:{type:'boolean'}, deliverables:{type:'array',items:{type:'object',additionalProperties:false,required:['artifactId','title','version','contentHash'],
    properties:{artifactId:{type:'string'},title:{type:'string'},version:{type:'integer',minimum:1},contentHash:{type:'string',pattern:'^[a-f0-9]{64}$'}}}},
  assignmentId:{type:'string',maxLength:512},taskId:nullableId,sessionId:nullableId,title:string,phase:{type:['string','null'],enum:['preparation','dispatch','execution','shadow','delivery','reclamation',null]},previousExecutionStatus:{type:['string','null'],maxLength:64},state:{enum:COORDINATION_PROGRESS_STATES},summary:string,reason:{type:'string',maxLength:2000},reportMessageId:nullableId,updatedAt:string}}},hasMore:{type:'boolean'},focus:string,decision:string}};

@@ -64,7 +64,7 @@ export function assertChildDeliveryAuthority(store,id,{expectedSnapshot=null,req
     const review=store.selectOne(`SELECT r.* FROM coordination_shadow_reclamation r
       JOIN coordination_shadow_reports report ON report.report_id=r.report_id AND report.shadow_session_id=r.shadow_session_id AND report.main_session_id=r.main_session_id
       WHERE r.task_id=? AND r.shadow_session_id=? AND r.main_session_id=?`,[child.id,operation.actor.id,delegation.mainSessionId]);
-    const latest=store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? ORDER BY created_at DESC,dispatch_id DESC LIMIT 1",[child.id]);
+    const latest=store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? AND COALESCE(json_extract(request_json,'$.action'),'')<>'request_reclamation' ORDER BY created_at DESC,dispatch_id DESC LIMIT 1",[child.id]);
     if(!review||`${review.report_id}:${child.id}`!==operation.approvalOperationId||(JSON.parse(review.recovery_json).latestDispatchId??null)!==(latest?.dispatch_id??null))fail("SHADOW_REVIEW_CHANGED","影子验收依据已变化，等待重新核对。");
   }else{
     const approval=store.getTaskCompletionOperation(operation.approvalOperationId);

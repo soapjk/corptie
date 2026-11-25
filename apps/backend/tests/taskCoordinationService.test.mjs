@@ -308,11 +308,12 @@ async function fixture(t, providerId = "codex-app-server", durable = false) {
     return { sessionId: id, providerBindingId: store.getLogicalSessionByLegacySessionId(id).activeBinding.bindingId };
   };
   const source = open("parent", parent.id);
-  let unblock = null, failure = null;
+  let unblock = null, failure = null, onStart = null;
   const starts = [], proofs = new Map();
   const starter = {
     async start(command) {
       starts.push(command);
+      onStart?.();
       if (unblock) await unblock;
       if (failure) throw Object.assign(new Error("prepare failed"), { code: failure });
       const meta = open(`child${starts.length}`, command.taskId);
@@ -349,7 +350,7 @@ async function fixture(t, providerId = "codex-app-server", durable = false) {
     'shadow.deliver_child':({taskId})=>coordinator.shadow.deliverChild?.(taskId)
   });
   return { store, role, core, workService, parent, work, source, open, starts, collaboration, mailbox, coordinator, item, child,shadow,drainEffects,drainEvents,
-    hold(promise) { unblock = promise; }, fail(code) { failure = code; } };
+    hold(promise, started) { unblock = promise; onStart = started; }, fail(code) { failure = code; } };
 }
 
 test("ordinary coordination context exposes useful children without an extra planning phase or an empty index", () => {
@@ -468,7 +469,8 @@ test("parent CAS after Task persistence never restarts or delivers an instructio
 test("admission returns before startup, freezes defaults, and mailbox owns one instruction on every Provider", async t => {
   for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) await t.test(providerId, async t => {
     const f = await fixture(t, providerId);
-    let release; const gate = new Promise(resolve => { release = resolve; }); f.hold(gate);
+    let release, signalStart; const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => { signalStart = resolve; }); f.hold(gate, signalStart);
     await f.store.updateSettings({ newSessionDefaults: { taskCreation: { providerId, model: "frozen-model", reasoningLevel: "high" } } });
     const input = { items: [f.item()] };
     const receipt = (await f.coordinator.acceptDispatch(f.source, f.role.agentId, input));
@@ -479,9 +481,10 @@ test("admission returns before startup, freezes defaults, and mailbox owns one i
     await f.store.updateSettings({ newSessionDefaults: { taskCreation: { providerId, model: "later-model", reasoningLevel: "low" } } });
     const repeated = (await f.coordinator.acceptDispatch(f.source, f.role.agentId, input));
     assert.equal(repeated.dispatches[0].dispatchId, id);
-    await nextTick();
+    const execution = f.coordinator.runDispatch(id);
+    await started;
     assert.equal((await f.coordinator.get(id)).status, "preparing");
-    release(); await f.coordinator.runDispatch(id);
+    release(); await execution;
     const row = (await f.coordinator.get(id));
     assert.equal(row.status, "queued");
     assert.equal(f.starts.length, 1);
@@ -492,6 +495,16 @@ test("admission returns before startup, freezes defaults, and mailbox owns one i
     const target = f.store.getTask(row.target_task_id), logical = f.store.getLogicalSessionByLegacySessionId(target.current_session_id);
     const message = (await f.mailbox.get(logical.logicalSessionId, row.mailbox_message_id));
     assert.equal(message.body, input.items[0].text);
+    const delivery = f.store.getMessageDelivery(row.mailbox_message_id);
+    assert.equal(delivery.sessionId, target.current_session_id);
+    assert.equal(delivery.messageId, row.operation_id);
+    assert.equal(delivery.status, "queued");
+    f.store.db.run("UPDATE sessions SET status='idle' WHERE id=?", [target.current_session_id]);
+    const claim = await workWorkspaceTestStore(f.store).beginMessageDispatch({
+      sessionId:target.current_session_id,deliveryId:delivery.deliveryId,
+      reference:logical.activeBinding,startedAt:new Date().toISOString()
+    });
+    assert.equal(claim.allowed,true,JSON.stringify(claim));
     assert.equal(message.senderSessionId, "logical:parent");
     assert.equal(f.store.getAgentTask(row.operation_id).source.coordinationPurpose, "child_instruction");
     (await f.coordinator.acceptDispatch(f.source, f.role.agentId, input));
@@ -2768,7 +2781,7 @@ test("turning mode off during summary creation keeps its child-management execut
   let release; const gate = new Promise(resolve => { release = resolve; });
   const create = f.shadow.createSession;
   f.shadow.createSession = async (...args) => { await gate; return create(...args); };
-  const flight = (await f.shadow.ensure("logical:parent"));
+  const flight = f.shadow.ensure("logical:parent");
   (await f.workService.updateTask(f.parent.id, { coordinationEnabled: false })); release();
   await flight;
   assert.equal((await f.shadow.resolveRecipient("logical:parent")).sessionId, "logical:recovery_2");
@@ -3094,10 +3107,10 @@ test("summary admits multiple amendments without replacing their original reques
 test("request-planned follow-up reaches child without another summary decision", async t => {
   const f=await requestFixture(t);
   const child=f.child("Direct_request_child");f.open("direct_request_child",child.id);
-  let release;const gate=new Promise(resolve=>{release=resolve;});
-  f.setPlanner(async()=>{await gate;return {text:JSON.stringify({kind:"discussion",reply:"ok",items:[]})};});
+  let release, enter;const entered=new Promise(resolve=>{enter=resolve;});const gate=new Promise(resolve=>{release=resolve;});
+  f.setPlanner(async()=>{enter();await gate;return {text:JSON.stringify({kind:"discussion",reply:"ok",items:[]})};});
   const request=(await f.admit("new instruction"));
-  await nextTick();await nextTick();
+  await entered;
   const shadow=(await f.requests.get(request.request_id)).shadow_session_id;
   assert.ok(shadow);
   const reference=f.reference(shadow);
@@ -3107,6 +3120,12 @@ test("request-planned follow-up reaches child without another summary decision",
   await f.coordinator.runDispatch(id);
   assert.equal((await f.coordinator.get(id)).status,"queued");
   assert.notEqual((await f.coordinator.get(id)).error_code,"SHADOW_REVIEW_PENDING");
+  const reclaim = await f.coordinator.acceptDispatch({sessionId:shadow,providerBindingId:reference.bindingId},f.role.agentId,
+    {items:[{action:"request_reclamation",taskId:child.id,text:"回收",idempotencyKey:"reclaim-from-request"}]});
+  await f.coordinator.runDispatch(reclaim.dispatches[0].dispatchId);
+  const forwarded = await f.coordinator.get(reclaim.dispatches[0].dispatchId);
+  assert.equal(forwarded.error_code,"SHADOW_REVIEW_PENDING");
+  assert.equal(forwarded.operation_id,null);
   release();await f.requests.running.get(request.request_id);
   await f.drainEffects();
 });
@@ -3778,3 +3797,45 @@ function coordinationEventView(store){
 function coordinationTerminalView(store){
   return new Proxy([],{get(_target,key){const values=store.selectAll("SELECT payload_json FROM event_outbox WHERE topic='coordination-effects:v1' AND event_type='coordination.turn_terminal' ORDER BY rowid").map(row=>JSON.parse(row.payload_json).input);const value=Reflect.get(values,key);return typeof value==='function'?value.bind(values):value;}});
 }
+
+test("seven formal reclamation requests reach only the summary and expose individual receipt states", async t => {
+  const f = await recoveryFixture(t);
+  const children = Array.from({length:7}, (_, i) => f.child(`Reclaim_${i}`));
+  for (const [i, child] of children.entries()) f.open(`reclaim_child_${i}`,child.id);
+  const originalChild = f.store.getTask(children[0].id);
+  historyItem(f,originalChild.current_session_id,"preserved-child-result","Completed original assignment");
+  const failed = f.store.enqueueAgentTask({taskId:"failed-legacy-reclaim",sessionId:originalChild.current_session_id,
+    agentId:f.role.agentId,kind:"user",priority:50,text:"recover",source:{type:"mailbox_event",deliveryId:"missing-legacy-delivery"}});
+  f.store.updateAgentTask(failed.taskId,{status:"failed",source:{...failed.source,dispatchBlock:{code:"MESSAGE_DELIVERY_NOT_FOUND"}}});
+  f.store.db.run(`INSERT INTO task_coordination_dispatches
+    (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,operation_id,status,created_at,updated_at)
+    VALUES('dispatch:failed-legacy','logical:parent',?,?,'old-reclaim','{"action":"send"}','{}',1,?,?,'queued',?,?)`,
+    [f.parent.id,f.role.agentId,originalChild.id,failed.taskId,new Date().toISOString(),new Date().toISOString()]);
+  const submit = prefix => f.coordinator.acceptDispatch(f.source,f.role.agentId,{items:children.map(child=>({
+    action:"request_reclamation", taskId:child.id, text:"回收", idempotencyKey:prefix+child.id
+  }))});
+  const batch = await submit("first-");
+  for (const accepted of batch.dispatches) {
+    await f.coordinator.runDispatch(accepted.dispatchId);
+    const row = await f.coordinator.get(accepted.dispatchId);
+    const mail = f.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?", [row.mailbox_message_id]);
+    assert.equal(mail.recipient_session_id,f.original.shadow_session_id);
+    assert.equal(JSON.parse(mail.authorization_json).purpose,"shadow_requirement");
+    assert.equal(f.store.getMessageDelivery(mail.message_id).status,"queued");
+    assert.equal(row.operation_id,null);
+  }
+  assert.deepEqual(await f.shadow.deliveryEvidence(originalChild.id),["preserved-child-result"]);
+  const duplicate = await submit("second-");
+  assert.deepEqual(duplicate.dispatches.map(d=>d.dispatchId),batch.dispatches.map(d=>d.dispatchId));
+  const snapshot = await f.coordinator.progress.refresh(batch.batchId);
+  assert.equal(snapshot.reclamationRequested,true);
+  assert.equal(snapshot.counts.queued,7);
+  assert.equal(snapshot.hasMore,true);
+  const first = await f.coordinator.get(batch.dispatches[0].dispatchId);
+  const mail = f.store.selectOne("SELECT operation_id FROM session_mailbox_messages WHERE message_id=?", [first.mailbox_message_id]);
+  f.store.updateAgentTask(mail.operation_id,{status:"failed",lastError:"MESSAGE_DELIVERY_NOT_FOUND"});
+  const blocked = await f.coordinator.progress.refresh(batch.batchId);
+  assert.equal(blocked.counts.blocked,1);
+  assert.equal(blocked.counts.queued,6);
+  assert.equal(blocked.items[0].reason,"MESSAGE_DELIVERY_NOT_FOUND");
+});

@@ -17,11 +17,16 @@ public struct CoordinationProgressCard: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text(progress.groupId == nil ? "子任务进展" : "任务进展", bundle: .module).font(.headline)
+                Text(progress.reclamationRequested == true ? "子任务回收" : progress.groupId == nil ? "子任务进展" : "任务进展", bundle: .module).font(.headline)
                 Spacer(minLength: 8)
+                if progress.reclamationRequested == true {
+                    Text("已回收 \(progress.counts["delivered", default: 0])/\(progress.total)", bundle: .module)
+                        .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                } else {
                 Text("已交付 \(progress.counts["delivered", default: 0] + progress.counts["accepted", default: 0])/\(progress.total)", bundle: .module)
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     .accessibilityLabel(Text("已交付或验收 \(progress.counts["delivered", default: 0] + progress.counts["accepted", default: 0]) 项，共 \(progress.total) 项", bundle: .module))
+                }
             }
             if let summary = progress.summary, !summary.isEmpty {
                 Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(3)
@@ -37,7 +42,7 @@ public struct CoordinationProgressCard: View {
                     .buttonStyle(.plain)
                     .accessibilityHint(Text("查看任务详情", bundle: .module))
             }
-            if progress.total > 0, progress.counts["delivered", default: 0] + progress.counts["accepted", default: 0] == progress.total {
+            if progress.reclamationRequested != true, progress.total > 0, progress.counts["delivered", default: 0] + progress.counts["accepted", default: 0] == progress.total {
                 Text("本批已交付，整体验收以集成结果为准。", bundle: .module)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -155,6 +160,11 @@ private struct CoordinationProgressItemDetail: View {
                         .font(.caption).foregroundStyle(.secondary).fixedSize()
                     Button { dismiss() } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain).accessibilityLabel(Text("关闭", bundle: .module))
+                }
+                if item.reclamationRequested == true,
+                   let updated = try? Date(item.updatedAt, strategy: .iso8601.time(includingFractionalSeconds: true)) {
+                    Text("最近更新 \(updated.formatted(date: .abbreviated, time: .standard))", bundle: .module)
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if let previous = item.previousExecutionTitle { Text(LocalizedStringKey(previous), bundle: .module).font(.caption).foregroundStyle(.secondary) }
                 if !item.previewSummary.isEmpty { Text(item.previewSummary).font(.callout).textSelection(.enabled) }

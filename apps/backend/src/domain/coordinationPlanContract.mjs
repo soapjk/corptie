@@ -19,7 +19,7 @@ export const COORDINATION_PLAN_SCHEMA = {
     queries: { type:"array",maxItems:3,items:COORDINATION_READ_QUERY_SCHEMA },
     items: { type: "array", maxItems: 10, items: {
       type: "object", additionalProperties: false, required: ["action", "taskId", "title", "text", "agentId", "evidence", "requiredFileTypes"], properties: {
-        action: { enum: ["create", "send", "deliver"] }, taskId: { type: ["string", "null"], maxLength: 512 },
+        action: { enum: ["create", "send", "request_reclamation", "deliver"] }, taskId: { type: ["string", "null"], maxLength: 512 },
         title: { type: "string", maxLength: 120 }, text, agentId: { type: "string", maxLength: 512 },
         requiredFileTypes: { type: ["array","null"], items: { type: "string" } },
         evidence: { type: ["array", "null"], minItems: 1, maxItems: 20, items: { type: "string", maxLength: 512 } }
