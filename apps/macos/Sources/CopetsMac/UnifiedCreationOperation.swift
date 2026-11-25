@@ -13,7 +13,6 @@ struct UnifiedCreationSubmission {
     let imageURLs: [URL]
     let workID: String?
     let parentTaskID: String?
-    let sourceSessionID: String?
     let roleID: String
     let providerID: String
     let modelID: String
@@ -137,22 +136,19 @@ final class UnifiedCreationService: UnifiedCreationServing {
     func create(_ input: UnifiedCreationSubmission, progress: @escaping (UnifiedCreationStage) -> Void) async throws -> TaskSession {
         let data: Data
         if let workID = input.workID {
-            guard let source = input.sourceSessionID else {
-                throw BackendError.message(L10n("所属 Work 没有可用于创建 CorptieTask 的 Session。"))
-            }
             let observation = UnifiedCreationProgressEvents.updates
                 .filter { $0.taskID == "task:\(input.requestID)" }
                 .sink { progress($0.stage) }
             defer { observation.cancel() }
-            if taskCreationAttempted { try await recoverTaskIfSafe(input, source: source) }
+            if taskCreationAttempted { try await recoverTaskIfSafe(input) }
             taskCreationAttempted = true
             var fields: [String: Any] = ["id": "task:\(input.requestID)", "workId": workID,
                 "title": "新任务_\(input.requestID.prefix(6))", "mainAgentId": input.roleID,
-                "providerId": input.providerID, "sourceSessionId": source, "idempotencyKey": "task:\(input.requestID)"]
+                "providerId": input.providerID, "idempotencyKey": "task:\(input.requestID)"]
             if !input.modelID.isEmpty { fields["model"] = input.modelID }
             if let parent = input.parentTaskID { fields["parentTaskId"] = parent }
-            data = try await post("tasks", fields: fields, headers: [
-                "X-Corptie-Logical-Session-Id": source, "X-Corptie-Operation-Id": "task:\(input.requestID)"
+            data = try await post("desktop/tasks/create", fields: fields, headers: [
+                "X-Corptie-Operation-Id": "task:\(input.requestID)"
             ])
             // The response already contains the committed Session. Waiting for
             // a full application snapshot here added a needless serial round trip.
@@ -210,19 +206,18 @@ final class UnifiedCreationService: UnifiedCreationServing {
 
     /// Only an explicit retry enters recovery. Reuse the existing compensation
     /// and exact-operation gate; a lost recovery response retains its identity.
-    private func recoverTaskIfSafe(_ input: UnifiedCreationSubmission, source: String) async throws {
-        let path = "tasks/task:\(input.requestID)/startup-recovery"
-        let headers = ["X-Corptie-Logical-Session-Id": source]
+    private func recoverTaskIfSafe(_ input: UnifiedCreationSubmission) async throws {
+        let path = "desktop/tasks/task:\(input.requestID)/startup-recovery"
         if recoveryOperationID == nil {
             // Creation may have failed before persistence. In that case replay
             // the original create command, which revalidates its authorization.
-            if let data = try? await request(path, fields: nil, headers: headers),
+            if let data = try? await request(path, fields: nil, headers: [:]),
                let state = try? JSONDecoder().decode(TaskRecovery.self, from: data), state.canRetry {
                 recoveryOperationID = state.startupOperationId
             }
         }
         guard let operationID = recoveryOperationID else { return }
-        let data = try await post(path, fields: ["startupOperationId": operationID], headers: headers)
+        let data = try await post(path, fields: ["startupOperationId": operationID])
         let state = try JSONDecoder().decode(TaskRecovery.self, from: data)
         if state.status == "ready" {
             recoveryOperationID = nil

@@ -1,3 +1,6 @@
+// Stored in the startup journal's historical source_session_id column.
+export const DESKTOP_TASK_CREATOR = "user:local-macos";
+
 export const WORK_SESSION_START_FIELDS = Object.freeze([
   "taskId", "assigneeAgentId", "expectedTaskVersion", "providerId", "title",
   "idempotencyKey", "sourceSessionId", "dispatchInitialTurn", "initialPrompt", "model", "reasoningLevel"
@@ -32,7 +35,7 @@ export function decodeWorkSessionStartCommand(input = {}) {
     throw startContractError("TASK_VERSION_CONFLICT", "expectedTaskVersion must be a positive integer.");
   }
   const sourceSessionId = text(input.sourceSessionId);
-  if (!sourceSessionId || (!sourceSessionId.startsWith("session:") && !sourceSessionId.startsWith("logical:"))) {
+  if (!sourceSessionId || (!sourceSessionId.startsWith("session:") && !sourceSessionId.startsWith("logical:") && sourceSessionId !== DESKTOP_TASK_CREATOR)) {
     throw startContractError("SOURCE_SESSION_NOT_FOUND", "sourceSessionId must identify an authenticated logical Session.");
   }
   if (input.dispatchInitialTurn != null && typeof input.dispatchInitialTurn !== "boolean") {

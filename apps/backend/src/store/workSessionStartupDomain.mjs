@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { decodeWorkSessionStartCommand } from "../contracts/workSessionStartCommand.mjs";
+import { decodeWorkSessionStartCommand, DESKTOP_TASK_CREATOR } from "../contracts/workSessionStartCommand.mjs";
 import { isMainThread } from "node:worker_threads";
 
 const ACTIVE_STATES = new Set([
@@ -990,15 +990,9 @@ export const workSessionStartupDomainHandlers = Object.freeze({
 
 export function authorizeStartupDatabase(store,input) {
     const command = decodeWorkSessionStartCommand(input);
-    const source = resolveSourceSession(store, command.sourceSessionId);
-    if (!source || source.logical?.archived || source.logical?.activeBinding?.state !== "active") {
-      throw startContractError("SOURCE_SESSION_NOT_FOUND", "The authenticated source Session is not active.");
-    }
     const task = store.getTask(command.taskId);
     if (!task) throw startContractError("TASK_NOT_FOUND", "Task was not found.");
-    if (!source.session?.workId || source.session.workId !== task.work_id) {
-      throw startContractError("TASK_OUTSIDE_WORK", "Task is outside the source Session Work scope.");
-    }
+    authorizeTaskSource(store, task, command.sourceSessionId);
     const existing = store.selectOne(
       `SELECT expected_task_version FROM work_session_startup_operations
        WHERE task_id=? AND idempotency_key=?`,
@@ -1018,7 +1012,6 @@ export function authorizeStartupDatabase(store,input) {
         `Expected Task version ${command.expectedTaskVersion}, current version is ${task.resource_version ?? 1}.`
       );
     }
-    if(source.session.sessionKind==='worker' && ![task.id,task.parent_task_id].includes(source.session.taskId))throw startContractError('TASK_OUTSIDE_WORK','A Worker Session may only start its own Task or a direct child.');
     const work = store.getWork(task.work_id);
     if (!work) throw startContractError("TASK_OUTSIDE_WORK", "Task Work was not found.");
     const agent = store.getAgent(command.assigneeAgentId);
@@ -1049,17 +1042,22 @@ function resolveSourceSession(store, sourceSessionId) {
   return session && resolvedLogical ? { session, logical: resolvedLogical } : null;
 }
 
-function readRecoveryScope(store, taskId, sourceSessionId) {
-    const task = store.getTask(taskId);
+function authorizeTaskSource(store, task, sourceSessionId) {
+    if (sourceSessionId === DESKTOP_TASK_CREATOR) return;
     const source = resolveSourceSession(store, sourceSessionId);
     if (!source || source.logical.archived || source.logical.activeBinding?.state !== "active") {
       throw startContractError("SOURCE_SESSION_NOT_FOUND", "The source Session is not active.");
     }
-    if (!task || task.work_id !== source.session.workId
+    if (task.work_id !== source.session.workId
       || source.session.sessionKind === "worker" && ![task.id, task.parent_task_id].includes(source.session.taskId)) {
       throw startContractError("TASK_OUTSIDE_WORK", "Task is outside the source Session scope.");
     }
-    const work = store.getWork(task.work_id);
+}
+
+function readRecoveryScope(store, taskId, sourceSessionId) {
+    const task = store.getTask(taskId);
+    if (!task) throw startContractError("TASK_NOT_FOUND", "Task was not found.");
+    authorizeTaskSource(store, task, sourceSessionId);
     const operation = store.selectOne(`SELECT * FROM work_session_startup_operations
       WHERE task_id=? ORDER BY rowid DESC LIMIT 1`, [taskId]);
     return { task, operation };

@@ -1,3 +1,5 @@
+import { desktopUserIdentity } from "./desktopChatCreationHttp.mjs";
+import { DESKTOP_TASK_CREATOR } from "../contracts/workSessionStartCommand.mjs";
 import { knowledgeCommand } from "./knowledgeCommandPort.mjs";
 import { builtinRoleAvatarId, validateRoleAvatarReference } from "../domain/builtinRoleAvatar.mjs";
 import { legacyAgentToRole, roleToLegacyAgentWire } from "../store/repositories/roleRepository.mjs";
@@ -174,7 +176,9 @@ export function handleEntityHttpRequest({
     return skillIds;
   };
 
-  const isEntityApi =
+  const desktopCreate = path === "/desktop/tasks/create";
+  const desktopRecovery = path.match(/^\/desktop\/tasks\/([^/]+)\/startup-recovery$/);
+  const isEntityApi = desktopCreate || desktopRecovery ||
     path === "/works" || path.startsWith("/works/") ||
     path === "/tasks" || path.startsWith("/tasks/") ||
     path.startsWith("/task-completion-operations/") ||
@@ -876,7 +880,8 @@ export function handleEntityHttpRequest({
       if (request.method === "GET" && hierarchyMatch) {
         return sendJson(response, 200, await workService.store.readEntityTaskHierarchyPage(decodeURIComponent(hierarchyMatch[1]), [...url.searchParams]));
       }
-      if (request.method === "POST" && path === "/tasks") {
+      if (request.method === "POST" && (path === "/tasks" || desktopCreate)) {
+        if (desktopCreate) desktopUserIdentity(request);
         const timing = beginTaskTiming("task.create");
         let phaseStartedAt = performance.now();
         const input = await readJson(request);
@@ -885,8 +890,9 @@ export function handleEntityHttpRequest({
         timing.phases.requestParseMs = roundedMilliseconds(performance.now() - phaseStartedAt);
         phaseStartedAt = performance.now();
         const authenticatedSourceSessionId = boundedHeaderText(request, "x-corptie-logical-session-id") || null;
-        const sourceSessionId = input.sourceSessionId ?? authenticatedSourceSessionId;
-        if (sourceSessionId !== authenticatedSourceSessionId) {
+        const sourceSessionId = desktopCreate ? DESKTOP_TASK_CREATOR : input.sourceSessionId ?? authenticatedSourceSessionId;
+        if (desktopCreate ? (input.sourceSessionId != null || authenticatedSourceSessionId != null)
+          : sourceSessionId !== authenticatedSourceSessionId) {
           throw apiError("SOURCE_SESSION_ACTOR_MISMATCH", "Task creation source does not match the authenticated Session.", 403);
         }
         const providerId = input.providerId
@@ -900,7 +906,7 @@ export function handleEntityHttpRequest({
           workService,
           startWorkSession,
           taskInput,
-          creationOrigin: {
+          creationOrigin: desktopCreate ? { originType: "direct_user", operationId: idempotencyKey } : {
             originType: "session",
             creatorSessionId: sourceSessionId,
             operationId: idempotencyKey
@@ -1137,10 +1143,11 @@ export function handleEntityHttpRequest({
         return sendJson(response, 200, { sessions: await workService.store.listSessionsByTask(id) });
       }
 
-      const taskRecoveryMatch = path.match(/^\/tasks\/([^/]+)\/startup-recovery$/);
+      const taskRecoveryMatch = desktopRecovery ?? path.match(/^\/tasks\/([^/]+)\/startup-recovery$/);
       if (taskRecoveryMatch && ["GET", "POST"].includes(request.method)) {
         if (!taskStartupRecovery) throw apiError("CAPABILITY_UNAVAILABLE", "Startup recovery is unavailable.", 503);
-        const sourceSessionId = boundedHeaderText(request, "x-corptie-logical-session-id");
+        if (desktopRecovery) desktopUserIdentity(request);
+        const sourceSessionId = desktopRecovery ? DESKTOP_TASK_CREATOR : boundedHeaderText(request, "x-corptie-logical-session-id");
         const input = request.method === "POST" ? await readJson(request) : {};
         rejectUnknownFields(input, new Set(["startupOperationId"]));
         return sendJson(response, 200, await taskStartupRecovery({ taskId: decodeURIComponent(taskRecoveryMatch[1]),
@@ -1504,6 +1511,9 @@ function headerText(request, name) {
 
 function boundedHeaderText(request, name, maxLength = 200) {
   const value = headerText(request, name);
+  if (name === "x-corptie-logical-session-id" && value === DESKTOP_TASK_CREATOR) {
+    throw apiError("SOURCE_SESSION_ACTOR_MISMATCH", "Expected a Session identity.", 403);
+  }
   if (value && value.length > maxLength) {
     throw apiError("INVALID_INPUT", `${name} must not exceed ${maxLength} characters.`, 400);
   }

@@ -203,7 +203,7 @@ struct UnifiedConsoleView: View {
         }
         .onReceive(archivedSessionState.$sessions) { sessions in
             archivedSessionIndexStore.replaceAll(with: sessions)
-            guard sidebarState.isSelected, router.pendingSessionId == nil,
+            guard !showNewSessionCreation, sidebarState.isSelected, router.pendingSessionId == nil,
                   isShowingWorkerArchive else { return }
             restoreSelection(for: .worker)
         }
@@ -535,7 +535,7 @@ struct UnifiedConsoleView: View {
 
 
     func restoreConsoleSpaceIfNeeded() {
-        guard sidebarState.isSelected, router.pendingSessionId == nil else { return }
+        guard !showNewSessionCreation, sidebarState.isSelected, router.pendingSessionId == nil else { return }
         if let session = backendClient.selectedSession {
             synchronizeConsoleSelection(with: session)
             return
@@ -553,7 +553,7 @@ struct UnifiedConsoleView: View {
     }
 
     private func restoreInitialSessionIfAvailable(_ sessions: [TaskSession]) {
-        guard !didResolveInitialSession, !sessions.isEmpty else { return }
+        guard !showNewSessionCreation, !didResolveInitialSession, !sessions.isEmpty else { return }
         didResolveInitialSession = true
         guard router.pendingSessionId == nil, selectionController.selectedSessionID == nil else { return }
         // Restore the existing recent-selection history before any default or
@@ -620,7 +620,7 @@ struct UnifiedConsoleView: View {
     }
 
     func restoreConsoleContentIfNeeded() {
-        guard sidebarState.isSelected, router.pendingSessionId == nil else { return }
+        guard !showNewSessionCreation, sidebarState.isSelected, router.pendingSessionId == nil else { return }
         // A committed Session selection wins over stale page-local Task state.
         // Only attach a newly created Session when no Session is selected.
         if let session = backendClient.selectedSession {
@@ -948,8 +948,14 @@ struct UnifiedConsoleView: View {
 
     var outlineCreationMenu: some View {
         Button {
+            guard !showNewSessionCreation else { return }
             creationDraft.prepare(.resolve(session: backendClient.selectedSession, workID: selectedWorkId, chatSpace: selectedCategory == .assistant))
             showNewSessionCreation = true
+            pendingSelectionTask?.cancel()
+            pendingSelectionTask = nil
+            pagePresentation.cancel()
+            selectedTaskId = nil
+            backendClient.closeDetail()
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "square.and.pencil").font(.system(size: 13))

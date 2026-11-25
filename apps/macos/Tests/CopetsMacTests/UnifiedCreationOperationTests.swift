@@ -9,7 +9,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
     private func input(work: String? = "work:one") -> UnifiedCreationSubmission {
         .init(requestID: "stable-request", messageID: "message:stable", deliveryID: "delivery:stable",
             text: "First message retained while preparing", imageURLs: [], workID: work, parentTaskID: nil,
-            sourceSessionID: "session:source", roleID: "agent:one", providerID: "provider:fixture", modelID: "model:one",
+            roleID: "agent:one", providerID: "provider:fixture", modelID: "model:one",
             permission: .init(sandbox: "read-only", approval: "on-request"), serviceTier: "priority",
             supportsPermissions: true, supportsServiceTier: true)
     }
@@ -72,7 +72,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
                 XCTAssertEqual(retried.deliveryID, intent.deliveryID)
                 XCTAssertEqual(retried.text, intent.text)
                 XCTAssertEqual(retried.workID, intent.workID)
-                XCTAssertEqual(retried.sourceSessionID, intent.sourceSessionID)
+                XCTAssertEqual(retried.parentTaskID, intent.parentTaskID)
                 XCTAssertEqual(retried.providerID, intent.providerID)
             }
             if failed == "send" {
@@ -120,11 +120,11 @@ final class UnifiedCreationOperationTests: XCTestCase {
         let session = makeTransport()
         defer { session.invalidateAndCancel(); CreationURLProtocol.handler = nil }
         CreationURLProtocol.handler = { request in
-            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id"), "session:source")
+            XCTAssertNil(request.value(forHTTPHeaderField: "X-Corptie-Logical-Session-Id"))
             defer { step += 1 }
             switch step {
             case 0, 4:
-                XCTAssertEqual(request.url?.path, "/tasks")
+                XCTAssertEqual(request.url?.path, "/desktop/tasks/create")
                 creationBodies.append(try CreationURLProtocol.body(request) as NSDictionary)
                 if step == 0 { return (503, #"{"error":"Workspace preparation failed"}"#) }
                 return (200, "{\"session\":\(creationSessionJSON)}")
@@ -154,6 +154,8 @@ final class UnifiedCreationOperationTests: XCTestCase {
         XCTAssertEqual(step, 5)
         XCTAssertEqual(recoveryIDs, ["startup:failed", "startup:failed"])
         XCTAssertEqual(creationBodies.count, 2)
+        XCTAssertNil(creationBodies.first?["parentTaskId"])
+        XCTAssertNil(creationBodies.first?["sourceSessionId"])
         XCTAssertEqual(creationBodies.first, creationBodies.last)
         XCTAssertEqual(creationBodies.first?["id"] as? String, "task:stable-request")
         UnifiedCreationProgressEvents.publish(taskID: "task:stable-request", action: "startup-worktree_prepared")
