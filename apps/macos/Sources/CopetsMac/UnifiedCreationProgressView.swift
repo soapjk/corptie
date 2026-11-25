@@ -24,9 +24,11 @@ struct UnifiedCreationProgressView<Footer: View>: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .accessibilityIdentifier("creation-pending-first-message")
-                    Label(L10n(draft.stage.title), systemImage: draft.stage == .completed ? "checkmark.circle" : "clock")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("creation-pending-stage")
+                    if draft.error == nil {
+                        Label(L10n(draft.stage.title), systemImage: draft.stage == .completed ? "checkmark.circle" : "clock")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("creation-pending-stage")
+                    }
                     if let error = draft.error {
                         Text(error).foregroundStyle(.red).textSelection(.enabled)
                             .accessibilityIdentifier("creation-pending-error")

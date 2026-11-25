@@ -424,13 +424,9 @@ struct UnifiedConversationCreateView: View {
         }
         guard !busy, !draftState.importingLocalImages, validation == nil, let roleID,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !imageURLs.isEmpty else { return }
-        let source = workID.flatMap { work in
-            CorptieTaskSessionSourcePolicy.resolve(workId: work, preferred: backend.selectedSession, sessions: backend.sessions)
-                .flatMap(CorptieTaskSessionSourcePolicy.sourceSessionId)
-        }
         draftState.start(UnifiedCreationSubmission(requestID: requestID, messageID: messageID, deliveryID: deliveryID,
             text: prompt, imageURLs: imageURLs, workID: workID, parentTaskID: parentTaskID,
-            sourceSessionID: source, roleID: roleID, providerID: providerID, modelID: modelID,
+            roleID: roleID, providerID: providerID, modelID: modelID,
             permission: draftState.permission, serviceTier: draftState.serviceTier,
             supportsPermissions: selectedProvider?.supports("configuration.permissions.update") == true,
             supportsServiceTier: selectedProvider?.supports("configuration.serviceTier.switch") == true), service: service)

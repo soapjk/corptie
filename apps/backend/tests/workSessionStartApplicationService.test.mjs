@@ -193,3 +193,51 @@ test("non-Git Workspace selects managed Sandbox without requiring Provider Workt
     assert.equal(managedCalls[0].authorization.workspaceRootPath, f.directory);
   } finally { await cleanup(f); }
 });
+
+test("desktop manual startup and recovery use the target Task without a selected Session", async () => {
+  const f = await fixture();
+  try {
+    await f.service.start(command({ sourceSessionId: "user:local-macos", dispatchInitialTurn: false }));
+    const result = await f.service.taskStartup({ taskId: f.task.id, sourceSessionId: "user:local-macos" });
+    assert.equal(result.workId, f.work.id);
+    assert.equal(result.parentTaskId, null);
+    assert.equal(f.calls[0].taskId, f.task.id);
+    assert.equal(f.calls[0].dispatchInitialTurn, false);
+  } finally { await cleanup(f); }
+});
+
+test("desktop create retries the same failed root Task without a Session header", async () => {
+  const { handleEntityHttpRequest } = await import("../src/application/entityHttpApi.mjs");
+  const f = await fixture();
+  try {
+    const id = "task:desktop-retry";
+    let starts = 0;
+    const post = (headers = {}) => new Promise(resolve => {
+      const body = { id, workId: f.work.id, title: "Manual", mainAgentId: f.worker.agentId,
+        idempotencyKey: id, providerId: "codex-app-server" };
+      handleEntityHttpRequest({
+        request: { method: "POST", headers, socket: { remoteAddress: "127.0.0.1" },
+          async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)); } },
+        url: new URL("http://localhost/desktop/tasks/create"),
+        response: { writeHead(status) { this.status = status; }, end(json) { resolve({ status: this.status, body: JSON.parse(json) }); } },
+        readSettings: () => ({}), workService: f.workService,
+        startWorkSession: async command => {
+          await f.service.authorize(command);
+          if (++starts === 1) throw Object.assign(new Error("Simulated startup failure"), { code: "START_FAILED" });
+          const session = f.store.createSession({ id: "provider:manual", title: "Manual", provider: command.providerId,
+            agentId: f.worker.agentId, sessionKind: "worker", workId: f.work.id, taskId: id });
+          f.store.bindSessionToTask(session.id, id, f.work.id);
+          return { status: "ready", session };
+        }
+      });
+    });
+    assert.equal((await post({ origin: "https://example.invalid" })).status, 403);
+    assert.equal((await post()).body.code, "START_FAILED");
+    assert.equal(f.store.getTask(id).creation_state, "failed");
+    assert.equal((await post()).status, 200);
+    assert.equal((await post()).status, 200);
+    assert.equal(starts, 2);
+    assert.equal(f.store.getTask(id).parent_task_id, null);
+    assert.equal(f.store.listSessionsByTask(id).length, 1);
+  } finally { await cleanup(f); }
+});
