@@ -1521,6 +1521,19 @@ test("unauthenticated installs persist a disabled, resumable resource without cr
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
+test("declared LLMay bearer endpoint is saved before any handshake", async () => {
+  const { directory, store, service } = await fixture();
+  service.verify = async () => { throw Error("unexpected network probe"); };
+  try {
+    const pending = await service.register({ name: "LLMay", transport: "http", url: "https://example.test/mcp", authentication: "bearer" });
+    assert.equal(pending.lastCheckStatus, "authentication_required");
+    assert.equal(pending.verifiedAt, "");
+    assert.equal(pending.lastCheckedAt, null);
+    assert.equal(pending.lastErrorCode, null);
+    assert.equal((await service.get(pending.serverId)).url, "https://example.test/mcp");
+  } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
 test("unknown installation failures do not create authentication placeholders", async () => {
   const { directory, store, service } = await fixture();
   service.verify = async () => { throw Object.assign(Error('network'), { code: 'MCP_CONNECTION_FAILED' }); };

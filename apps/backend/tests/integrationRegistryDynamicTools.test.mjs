@@ -87,7 +87,14 @@ test("model registration uses real MCP and Skill installers, persists results an
     const updated = await call("corptie_skill_update", { skillId: skill.skill.skillId, name: "Renamed" });
     assert.equal(updated.skill.skillId, skill.skill.skillId);
     assert.equal(updated.skill.name, "Renamed");
-    assert.equal(events.at(-1).payload.action, "updated");
+    const pending = await call("corptie_mcp_register", { name: "LLMay", transport: "http",
+      url: "https://example.test/mcp", authentication: "bearer", installRequestId: randomUUID() });
+    assert.equal(pending.installationStatus, "authentication_required");
+    assert.equal(pending.server.toolCount, 0);
+    const saved = await call("corptie_integration_list", {});
+    assert.ok(saved.skills.some(s => s.skillId === skill.skill.skillId));
+    assert.ok(saved.servers.some(s => s.serverId === pending.server.serverId));
+    assert.ok(events.some(event => event.payload.action === "updated"));
     await assert.rejects(call("corptie_mcp_register", { ...input, headers: { Authorization: "secret" } }));
   } finally {
     await store.close();
@@ -135,6 +142,6 @@ test("authentication-required registration returns a native-form next action wit
   assert.equal(result.installationStatus, 'authentication_required');
   assert.equal(result.sessionActivation, 'unchanged');
   assert.equal(result.assigned, undefined);
-  assert.match(result.nextAction, /native MCP form/);
-  assert.match(result.nextAction, /Do not ask for a Key in chat/);
+  assert.match(result.nextAction, /MCP 管理 → 对应服务 → 填写凭证/);
+  assert.match(result.nextAction, /不要在聊天中索取 Key/);
 });
