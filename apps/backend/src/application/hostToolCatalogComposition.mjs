@@ -78,7 +78,7 @@ export function createHostToolCatalog({
       authorize: authorizeCollaborationTool,
       execute: (input) => {
         const client = new CollaborationHttpClient({
-          agentId: input.actorId,
+          roleId: input.actorId,
           baseUrl: `http://127.0.0.1:${port}`,
           sessionScope: {
             sessionId: input.metadata?.sessionId,
@@ -98,7 +98,7 @@ export function createHostToolCatalog({
     {
       id: "scheduled-tasks",
       tools: scheduledSessionTaskDynamicTools,
-      authorize: ({ actorId }) => Boolean(actorId),
+      authorize: ({ metadata }) => Boolean(metadata?.logicalSessionId && metadata.providerBindingId),
       execute: (input) => callScheduledSessionTaskDynamicTool(scheduledSessionTaskService, input)
     },
     {

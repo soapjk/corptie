@@ -1,3 +1,4 @@
+import { createSessionToolBindingProjection } from "../application/sessionToolBindingProjection.mjs";
 import { createCoordinationDeliveryDomain } from "./coordinationDeliveryDomain.mjs";
 import {ChildTaskDeliveryDatabaseService} from "./childTaskDeliveryDatabaseService.mjs";
 import {ChildTaskReclamationDatabaseService} from "./childTaskReclamationDatabaseService.mjs";
@@ -355,9 +356,11 @@ function validateExternal(store, { core, budget, continuations, decisions, shado
     const route = store.getLogicalSession(task.logicalSessionId);
     const session = route?.legacySessionId && store.getSession(route.legacySessionId);
     if (!session) fail("SESSION_NOT_FOUND", 404);
-    if (task.creatorType === "user" && (task.creatorId === "user:local-macos" || task.creatorId?.startsWith("user:paired-device:"))) return;
-    const actor = task.creatorType === "agent" && store.getAgent(task.creatorId);
-    if (!actor || core.getAgentForSession(session.id)?.agentId !== actor.agentId) fail("AUTHORIZATION_REVOKED", 403);
+    if (task.sourceType === "user" && (task.sourceId === "user:local-macos" || task.sourceId?.startsWith("user:paired-device:"))) return;
+    const binding = createSessionToolBindingProjection({store}).resolveToolHostBinding(route.logicalSessionId, route.activeBinding?.bindingId);
+    if (task.sourceType !== "session" || task.sourceId !== route.logicalSessionId || session.archived || route.archived
+      || !binding?.isCurrent || binding.tombstoned || binding.state !== "active"
+      || (session.sessionKind === "worker" && !binding.taskSessionAuthorization)) fail("AUTHORIZATION_REVOKED", 403);
     return;
   }
   if (authorization.ownerLogicalSessionId !== row.recipient_session_id || authorization.sourceId !== row.source_id) fail("MAILBOX_EVENT_SCOPE_REQUIRED");

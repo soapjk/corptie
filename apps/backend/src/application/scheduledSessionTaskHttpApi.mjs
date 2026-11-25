@@ -16,7 +16,7 @@ export function handleScheduledSessionTaskHttpRequest({
   if (!basePath) return false;
 
   Promise.resolve().then(async () => {
-    const actor = resolveActor(request);
+    const actor = await resolveActor(request);
     if (request.method === "GET" && path === basePath) {
       const requestId = randomUUID();
       const startedAt = performance.now();
@@ -65,11 +65,11 @@ export function handleScheduledSessionTaskHttpRequest({
     }
 
     const relativePath = path.slice(basePath.length);
-    const actionMatch = relativePath.match(/^\/([^/]+)\/(pause|resume|cancel|run)$/);
+    const actionMatch = relativePath.match(/^\/([^/]+)\/(pause|resume|cancel|run|takeover)$/);
     if (request.method === "POST" && actionMatch) {
       const taskId = decodeURIComponent(actionMatch[1]);
       const action = actionMatch[2];
-      const result = action === "pause"
+      const result = action === "takeover" ? await service.resume(taskId, actor, { takeover: true }) : action === "pause"
         ? await service.pause(taskId, actor)
         : action === "resume"
           ? await service.resume(taskId, actor)
@@ -119,7 +119,7 @@ async function readJson(request) {
 }
 
 function statusFor(error) {
-  if (["ACTOR_REQUIRED", "AGENT_TOOL_FORBIDDEN", "AUTHORIZATION_REVOKED"].includes(error.code)) return 403;
+  if (["ACTOR_REQUIRED", "SESSION_TOOL_SCOPE_REQUIRED", "SESSION_TOOL_EXECUTION_FORBIDDEN", "AUTOMATION_TAKEOVER_REQUIRED", "AUTHORIZATION_REVOKED"].includes(error.code)) return 403;
   if (["SCHEDULED_TASK_NOT_FOUND", "SESSION_NOT_FOUND"].includes(error.code)) return 404;
   if (["RESOURCE_VERSION_CONFLICT", "TASK_NOT_MUTABLE", "TASK_NOT_RESUMABLE", "TASK_CANCELLED"].includes(error.code)) return 409;
   if (error.code === "REQUEST_TOO_LARGE") return 413;

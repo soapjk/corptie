@@ -1,9 +1,9 @@
 // Schema text is ordered by migrations/index.mjs; execution remains owned by CorptieStore.
-export const collaborationSchemaSql = `      CREATE TABLE IF NOT EXISTS services (
+export const serviceSchemaSql = `CREATE TABLE IF NOT EXISTS services (
         service_id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
-        owner_agent_id TEXT NOT NULL,
+        role_id TEXT,
         current_version TEXT,
         status TEXT NOT NULL DEFAULT 'unknown'
           CHECK (status IN ('unknown', 'stopped', 'starting', 'running', 'degraded', 'failed', 'inactive')),
@@ -12,9 +12,10 @@ export const collaborationSchemaSql = `      CREATE TABLE IF NOT EXISTS services
         metadata_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        FOREIGN KEY (owner_agent_id) REFERENCES agents(agent_id) ON DELETE RESTRICT
-      );
+        FOREIGN KEY (role_id) REFERENCES agents(agent_id) ON DELETE SET NULL
+      );`;
 
+export const collaborationSchemaSql = `${serviceSchemaSql}
       CREATE TABLE IF NOT EXISTS service_consumers (
         service_id TEXT NOT NULL,
         agent_id TEXT NOT NULL,

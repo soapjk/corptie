@@ -1,22 +1,22 @@
 import { createHash } from "node:crypto";
 
-export function collaborationMcpServerName(agentId) {
-  const identity = String(agentId ?? "").trim();
+export function collaborationMcpServerName(roleId) {
+  const identity = String(roleId ?? "").trim();
   const suffix = createHash("sha256").update(identity || "anonymous").digest("hex").slice(0, 12);
   // Codex prefixes and normalizes MCP names before registering them as tools.
-  // Keep the per-Agent isolation suffix, but leave ample room below the
+  // Keep the per-role isolation suffix, but leave ample room below the
   // Responses API's 64-character function-name limit for the actual tool name.
   return `ctc-${suffix}`;
 }
 
 export function collaborationMcpEnvironment({
-  agentId,
+  roleId,
   backendUrl,
   environmentName,
   metadata = null
 }) {
   return {
-    CORPTIE_AGENT_ID: String(agentId ?? "").trim(),
+    CORPTIE_ROLE_ID: String(roleId ?? "").trim(),
     CORPTIE_BACKEND_URL: backendUrl,
     CORPTIE_ENV: environmentName,
     CORPTIE_SESSION_ID: metadata?.sessionId ?? "",

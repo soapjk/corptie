@@ -21,7 +21,7 @@ test("Host Tool contract injects the runtime actor and never accepts an actor fr
   }]);
   const definition = catalog.definitions({
     actorId: "agent:runtime",
-    metadata: { sessionId: "session:runtime" }
+    metadata: { sessionId: "session:runtime", logicalSessionId: "logical:runtime", providerBindingId: "binding:runtime" }
   }).find((tool) => tool.name === "corptie_scheduled_tasks_manage");
   assert.equal(definition.name, "corptie_scheduled_tasks_manage");
   assert.match(definition.description, /计划任务/);
@@ -38,7 +38,7 @@ test("Host Tool contract injects the runtime actor and never accepts an actor fr
 
   await catalog.execute({
     actorId: "agent:runtime",
-    metadata: { sessionId: "session:runtime" },
+    metadata: { sessionId: "session:runtime", logicalSessionId: "logical:runtime", providerBindingId: "binding:runtime" },
     tool: definition.name,
     arguments: {
       action: "create",
@@ -50,11 +50,11 @@ test("Host Tool contract injects the runtime actor and never accepts an actor fr
       expires_at: "2026-08-23T12:00:00Z"
     }
   });
-  assert.deepEqual(calls[0].actor, { type: "agent", id: "agent:runtime" });
+  assert.deepEqual(calls[0].actor, { type: "session", id: "logical:runtime", providerBindingId: "binding:runtime" });
   assert.equal(calls[0].input.logicalSessionId, "logical:target");
   await catalog.execute({
     actorId: "agent:runtime",
-    metadata: { sessionId: "session:runtime" },
+    metadata: { sessionId: "session:runtime", logicalSessionId: "logical:runtime", providerBindingId: "binding:runtime" },
     tool: definition.name,
     arguments: {
       action: "create",
@@ -79,7 +79,7 @@ test("Host Tool contract injects the runtime actor and never accepts an actor fr
   });
   await assert.rejects(() => catalog.execute({
     actorId: "agent:runtime",
-    metadata: { sessionId: "session:runtime" },
+    metadata: { sessionId: "session:runtime", logicalSessionId: "logical:runtime", providerBindingId: "binding:runtime" },
     tool: definition.name,
     arguments: {
       action: "create", name: "Missing expiration", schedule_type: "after",
@@ -90,7 +90,7 @@ test("Host Tool contract injects the runtime actor and never accepts an actor fr
     && error.issues.some((issue) => issue.path === "$.expires_after_seconds"));
   await assert.rejects(() => catalog.execute({
     actorId: "agent:forged",
-    metadata: { sessionId: "session:runtime" },
+    metadata: { sessionId: "session:runtime", logicalSessionId: "logical:runtime", providerBindingId: "binding:runtime" },
     tool: definition.name,
     arguments: { action: "list" }
   }), (error) => error.code === "SESSION_TOOL_FORBIDDEN");
@@ -124,7 +124,7 @@ test("provider-neutral Automation aliases dispatch with the finalized logical Se
   const runtime = {
     actorId: "agent:runtime",
     metadata: {
-      sessionId: "session:runtime",
+      sessionId: "session:runtime", providerBindingId: "binding:runtime",
       logicalSessionId: "logical:runtime"
     }
   };
@@ -151,9 +151,9 @@ test("provider-neutral Automation aliases dispatch with the finalized logical Se
 
   assert.equal(calls[0][1].logicalSessionId, "logical:runtime");
   assert.equal(Object.hasOwn(calls[0][1], "message"), false);
-  assert.deepEqual(calls[0][2], { type: "agent", id: "agent:runtime" });
+  assert.deepEqual(calls[0][2], { type: "session", id: "logical:runtime", providerBindingId: "binding:runtime" });
   assert.deepEqual(calls[1][1], { logicalSessionId: "logical:runtime", status: undefined });
-  assert.deepEqual(calls[2], ["run", "task:one", { type: "agent", id: "agent:runtime" }]);
+  assert.deepEqual(calls[2], ["run", "task:one", { type: "session", id: "logical:runtime", providerBindingId: "binding:runtime" }]);
 });
 
 test("canonical Automation schema uses message as the only Session-delivery parameter", async () => {

@@ -145,10 +145,10 @@ export class SessionCollaborationDatabaseService {
       keys.add(key);
     }
     if(dispatchWorkers && this.taskCoordinationService && scope.session.sessionKind==="worker") {
-      const receipt=this.taskCoordinationService.acceptDispatch(metadata,actorId,{items:input.items.map(item=>({
+      const receipt=this.taskCoordinationService.acceptDispatch(metadata,{items:input.items.map(item=>({
         action:"create",text:`执行子任务：${item.title}`,
         idempotencyKey:item.idempotencyKey,
-        creation:Object.fromEntries(Object.entries(item).filter(([key])=>key!=="idempotencyKey"))
+        creation:Object.fromEntries(Object.entries(item).filter(([key])=>key!=="idempotencyKey").map(([key,value])=>[key==="agentId"?"roleId":key,value]))
       }))});
       return {...receipt,parentTaskId,total:input.items.length,status:"accepted",results:receipt.dispatches};
     }
@@ -410,7 +410,7 @@ export class SessionCollaborationDatabaseService {
     }
     assertKnown(input, ["artifactId", "relation", "required", "versionPolicy", "version"]);
     return this.artifactService.prepareTaskCreationReference({
-      actorId: scope.agent.agentId,
+      actorId: scope.session.agentId,
       sessionId: scope.session.id,
       workId: scope.session.workId,
       taskId: scope.session.taskId
@@ -429,8 +429,8 @@ export class SessionCollaborationDatabaseService {
     return {canonicalPath:proof.canonicalPath,workspaceRoot:proof.workspaceRoot,displayName:basename(proof.canonicalPath),relation,required:input.required===true,byteLength:proof.byteLength,modifiedAt:proof.modifiedAt};
   }
 
-  coordinationScope(metadata, actorId) {
-    return coordinationScope(this.store, this.collaborationCore, metadata, actorId);
+  coordinationScope(metadata) {
+    return coordinationScope(this.store, metadata);
   }
 
   assertDirectChild(scope, child) {
@@ -465,16 +465,16 @@ export class SessionCollaborationDatabaseService {
     } else if (request.action === "create") {
       if (request.taskId !== null) throw coded("INVALID_DISPATCH", "create cannot target an existing Task.", 400);
       const creation = item.creation ?? {};
-      assertKnown(creation, ["title", "priority", "agentId", "providerId", "artifactReference", "fileReference"]);
-      required(creation.agentId, "agentId");
-      if (!replay) this.#requireContributor(scope.session.workId, creation.agentId);
-      const normalized = validateTaskInput({ title: creation.title, workId: scope.parent.work_id, mainAgentId: creation.agentId,
+      assertKnown(creation, ["title", "priority", "roleId", "providerId", "artifactReference", "fileReference"]);
+      required(creation.roleId, "roleId");
+      if (!replay) this.#requireContributor(scope.session.workId, creation.roleId);
+      const normalized = validateTaskInput({ title: creation.title, workId: scope.parent.work_id, mainAgentId: creation.roleId,
            priority: creation.priority ?? "medium" });
       if (!replay && creation.artifactReference != null) this.#prepareArtifactReference(scope, creation.artifactReference);
       if (!replay && creation.fileReference != null) this.#prepareFileReference(scope, creation.fileReference);
       if (creation.artifactReference && creation.fileReference) throw coded("TASK_REFERENCE_CONFLICT", "Choose one reference.", 400);
       request.creation = { title: normalized.title,
-         priority: normalized.priority, agentId: creation.agentId,
+         priority: normalized.priority, roleId: creation.roleId,
         ...(creation.providerId ? { providerId: creation.providerId } : {}),
         ...(creation.artifactReference ? { artifactReference: creation.artifactReference } : {}),
         ...(creation.fileReference ? { fileReference: creation.fileReference } : {}) };
@@ -587,6 +587,15 @@ export class SessionCollaborationDatabaseService {
   }
 
   #scope(metadata, actorId, options = {}) {
+    if (metadata?.coordinationDispatchId) {
+      const scope = this.coordinationScope(metadata);
+      const row = this.taskCoordinationService?.get(metadata.coordinationDispatchId);
+      if (!row || row.parent_task_id !== scope.parent.id ||
+          this.taskCoordinationService.reportOwner(row) !== scope.logicalSessionId) {
+        throw coded("TASK_PARENT_OUTSIDE_SCOPE", "The dispatch belongs to another parent Session.", 403);
+      }
+      return scope;
+    }
     return collaborationScope(this.store, this.collaborationCore, metadata, actorId, options);
   }
 

@@ -1,5 +1,6 @@
+import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 export function desktopUserIdentity(request) {
-  if (request.headers.origin || request.headers['x-corptie-agent-id']
+  if (request.headers.origin || hasSessionRequestHeaders(request)
     || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress)) {
     throw Object.assign(new Error('LOCAL_USER_REQUIRED'), { code: 'LOCAL_USER_REQUIRED', status: 403, statusCode: 403 });
   }

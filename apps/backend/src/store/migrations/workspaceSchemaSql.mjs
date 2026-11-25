@@ -114,7 +114,7 @@ export const workspaceSchemaSql = `      CREATE TABLE IF NOT EXISTS workspaces (
         operation_id TEXT PRIMARY KEY,
         idempotency_key TEXT NOT NULL,
         input_fingerprint TEXT NOT NULL,
-        actor_agent_id TEXT NOT NULL,
+        source_role_id TEXT,
         source_session_id TEXT NOT NULL,
         logical_session_id TEXT NOT NULL,
         work_id TEXT NOT NULL,

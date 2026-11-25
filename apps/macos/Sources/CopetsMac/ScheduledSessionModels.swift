@@ -28,6 +28,7 @@ enum ScheduledSessionTaskAction: String, CaseIterable, Sendable {
     case cancel
     case runNow = "run"
     case retry
+    case takeover
 }
 
 enum ScheduledSessionAPIContract {

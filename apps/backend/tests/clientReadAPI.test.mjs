@@ -105,7 +105,7 @@ test('real Worker device inventory projects task deletion flags and authoritativ
  const row=(await api.list('sessions',new URLSearchParams())).items[0];
  assert.equal(row.lastAgentMessageSequence,cursor.lastAgentMessageSequence);assert.equal(row.lastReadMessageSequence,cursor.lastReadMessageSequence);
  assert.equal(row.lastMessageAt,'2026-09-30T10:00:00Z');
- f.seed.createScheduledSessionTask({taskId:'scheduled:projection',logicalSessionId:`logical:${session.id}`,message:{type:'text',text:'Wake'},scheduleType:'once',runAt:'2027-09-06T00:00:00.000Z',nextRunAt:'2027-09-06T00:00:00.000Z',expiresAt:'2027-09-07T00:00:00.000Z',intervalSeconds:null,timezone:'UTC',missedPolicy:'coalesce_once',creatorType:'agent',creatorId:f.agent.agentId,environment:environmentName});
+ f.seed.createScheduledSessionTask({taskId:'scheduled:projection',logicalSessionId:`logical:${session.id}`,message:{type:'text',text:'Wake'},scheduleType:'once',runAt:'2027-09-06T00:00:00.000Z',nextRunAt:'2027-09-06T00:00:00.000Z',expiresAt:'2027-09-07T00:00:00.000Z',intervalSeconds:null,timezone:'UTC',missedPolicy:'coalesce_once',sourceType:'session',sourceId:`logical:${session.id}`,environment:environmentName});
 
  for(const status of ['deleting','delete_failed',null]){
   f.seed.db.run('UPDATE tasks SET deletion_status=? WHERE id=?',[status,f.task.id]);

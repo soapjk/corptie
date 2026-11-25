@@ -49,7 +49,7 @@ async function fixture(options = {}) {
     leaseOwner: options.leaseOwner ?? "scheduler:test",
     leaseMs: options.leaseMs,
     authorize: ({ actor, logicalSessionId }) => {
-      if (!authorizationActive || actor.id !== "agent:owner" || logicalSessionId !== "logical:stable") {
+      if (!authorizationActive || !["logical:stable","user:local-macos"].includes(actor.id) || logicalSessionId !== "logical:stable") {
         const error = new Error("forbidden");
         error.code = "AUTHORIZATION_REVOKED";
         throw error;
@@ -80,7 +80,7 @@ async function fixture(options = {}) {
   );
   return {
     directory, dbPath, store, core, service, queued,
-    actor: { type: "agent", id: "agent:owner" },
+    actor: { type: "session", id: "logical:stable" },
     setNow(value) { current = new Date(value); },
     advance(ms) { current = new Date(current.getTime() + ms); },
     revokeAuthorization() { authorizationActive = false; },
@@ -184,7 +184,7 @@ test("validates time zones, schedule fields, authorization, and full lifecycle o
       message: "check",
       scheduleType: "interval",
       intervalSeconds: 60
-    }, { type: "agent", id: "agent:other" }), (error) => error.code === "AUTHORIZATION_REVOKED");
+    }, { type: "session", id: "logical:other" }), (error) => error.code === "AUTHORIZATION_REVOKED");
 
     const created = await f.service.create({
       logicalSessionId: "logical:stable",
@@ -654,7 +654,7 @@ test("atomic leases prevent concurrent ticks and cancellation wins the pre-deliv
     const due = f.store.createScheduledSessionTask({
       taskId: "scheduled_task:lease", logicalSessionId: "logical:stable", message: { text: "lease" },
       scheduleType: "once", runAt: f.service.now().toISOString(), nextRunAt: f.service.now().toISOString(),
-      timezone: "UTC", missedPolicy: "coalesce_once", creatorType: "agent", creatorId: "agent:owner",
+      timezone: "UTC", missedPolicy: "coalesce_once", sourceType: "session", sourceId: "logical:stable",
       environment: "development", expiresAt: "2026-08-23T12:00:00.000Z"
     });
     const claimAt = f.service.now().toISOString();
@@ -1381,5 +1381,26 @@ test("schedule admission rechecks revoked authorization after asynchronous execu
     await assert.rejects(f.service.create({ logicalSessionId: "logical:stable", name: "Revoked", scheduleType: "once",
       runAt: "2026-08-22T12:01:00.000Z", message: { text: "do not admit" } }, f.actor), { code: "AUTHORIZATION_REVOKED" });
     assert.deepEqual(f.store.listScheduledSessionTasks({}), []);
+  } finally { await cleanup(f); }
+});
+
+
+test("only explicit user takeover reactivates the selected sourceless Automation", async () => {
+  const f = await fixture();
+  try {
+    const create = () => f.service.create({ logicalSessionId: "logical:stable", scheduleType: "once",
+      runAt: "2026-08-22T12:10:00Z", message: "wake" }, f.actor);
+    const first = await create(), second = await create();
+    f.store.db.run("UPDATE scheduled_session_tasks SET status='error', source_type=NULL, source_id=NULL, last_error_code='AUTOMATION_TAKEOVER_REQUIRED'");
+    const user = {type: "user", id: "user:local-macos"};
+    for (const operation of [() => f.service.runNow(first.taskId, user), () => f.service.resume(first.taskId, user),
+      () => f.service.resume(first.taskId, f.actor, { takeover: true }), () => f.service.update(first.taskId, {}, user)]) {
+      await assert.rejects(operation, {code: "AUTOMATION_TAKEOVER_REQUIRED"});
+    }
+    const claimed = await f.service.resume(first.taskId, user, {takeover:true});
+    assert.equal(claimed.sourceType, "user");
+    assert.equal(claimed.sourceId, user.id);
+    assert.equal(claimed.status, "active");
+    assert.equal(f.store.getScheduledSessionTask(second.taskId).status, "error");
   } finally { await cleanup(f); }
 });

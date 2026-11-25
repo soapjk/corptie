@@ -221,7 +221,7 @@ export async function callScheduledSessionTaskDynamicTool(service, input = {}) {
     task_id: rawArgs.task_id ?? rawArgs.automation_id,
     logical_session_id: rawArgs.logical_session_id ?? input.metadata?.logicalSessionId
   };
-  const actor = { type: "agent", id: input.actorId };
+  const actor = { type: "session", id: input.metadata?.logicalSessionId, providerBindingId: input.metadata?.providerBindingId };
   switch (args.action) {
     case "create": return service.create(toTaskInput(args), actor);
     case "get": return service.get(required(args.task_id, "task_id"), actor);

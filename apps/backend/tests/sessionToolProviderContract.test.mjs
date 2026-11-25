@@ -1,23 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
 import { HostToolCatalog, TOOL_RESTRICTED_GATEWAY } from "../src/application/hostToolCatalog.mjs";
 import { ToolHostService } from "../src/application/toolHostService.mjs";
 import { createProjectCodeHostNamespace } from "../src/project-code/projectCodeDynamicTools.mjs";
 import { createWorkspaceSessionToolAuthority } from "../src/application/workspaceSessionToolAuthority.mjs";
 import { workspaceDynamicTools } from "../src/runtime/workspaceDynamicTools.mjs";
-import { ExecutionChecklistService } from "../src/application/executionChecklistService.mjs";
 import { executionChecklistDynamicTools, callExecutionChecklistTool } from "../src/application/executionChecklistDynamicTools.mjs";
 import { handleSessionToolHttpRequest } from "../src/application/sessionToolHttpApi.mjs";
 import { sessionToolTestAuthority } from "./helpers/sessionToolTestAuthority.mjs";
 
 async function fixture(t, providerId) {
-  const store = new CorptieStore({ dbPath: ":memory:", configPath: "/unused-tool-contract", manageProcessEnvironment: false });
+  const dir = await mkdtemp(join(tmpdir(), "session-tool-contract-"));
+  const store = new CorptieStore({ dataRoot: dir, dbPath: join(dir, "test.sqlite"), configPath: join(dir, "config.json"), manageProcessEnvironment: false });
   await store.initialize({ resolveDataPath: false });
-  t.after(() => store.close());
+  t.after(async () => { await store.close(); await rm(dir, { recursive: true, force: true }); });
   const agent = store.createAgent({ name: "ContractWorker" });
-  const work = new WorkApplicationService({ store }).createWork({ name: "Contracts", contributorAgentIds: [agent.agentId] });
+  const work = store.createWork({ name: "Contracts", contributorAgentIds: [agent.agentId] });
   const task = store.createTask({ workId: work.id, title: "Tool_contract", mainAgentId: agent.agentId });
   const sessionId = "session:contract";
   store.createSession({ id: sessionId, agentId: agent.agentId, title: "Contract", provider: providerId,
@@ -26,7 +29,7 @@ async function fixture(t, providerId) {
     providerThreadId: "thread:contract", providerSessionId: "native:contract", providerId, boundCwd: "/tmp", sessionName: "Contract" });
   const logical = store.getLogicalSession("logical:contract");
   const bindingId = logical.activeBinding.bindingId;
-  const checklist = new ExecutionChecklistService({ store });
+  const checklist = { store: workWorkspaceTestStore(store) };
   const workspace = createWorkspaceSessionToolAuthority({ store, collaborationCore: {}, getSessionWorkspaceOperations: () => ({
     listWorkspaces: metadata => ({ logicalSessionId: metadata.logicalSessionId, taskId: metadata.taskId })
   }) });
@@ -78,11 +81,11 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     assert.equal(gateway.logicalSessionId, "logical:contract");
     assert.equal(f.domainCalls(), 2);
     await assert.rejects(f.invoke("corptie_project_code_search", { query: 42 }), { code: "TOOL_ARGUMENT_SCHEMA_INVALID" });
-    await assert.rejects(f.invoke("corptie_project_code_snapshot", {}, { actorId: "foreign" }), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
-    assert.equal(f.domainCalls(), 2);
+    assert.equal((await f.invoke("corptie_project_code_snapshot", {}, { actorId: "foreign" })).logicalSessionId, "logical:contract");
+    assert.equal(f.domainCalls(), 3);
     f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [f.task.id]);
     await assert.rejects(f.invoke("corptie_project_code_snapshot"), { code: "SESSION_TOOL_EXECUTION_FORBIDDEN" });
-    assert.equal(f.domainCalls(), 2);
+    assert.equal(f.domainCalls(), 3);
   });
 
   for (const boundary of ["Provider observation", "Skill definitions"]) {
@@ -114,10 +117,10 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
     const input = { actorId: f.agent.agentId, evidence: {
       kind: "session-binding", sessionId: f.sessionId, providerBindingId: f.bindingId
     }, metadata: { logicalSessionId: "forged", providerBindingId: f.bindingId } };
-    assert.equal(typeof f.host.catalogRevision(input), "string");
+    assert.equal(typeof (await f.host.catalogRevision(input)), "string");
     f.store.db.run("UPDATE provider_thread_bindings SET state='invalid' WHERE binding_id=?", [f.bindingId]);
-    assert.throws(() => f.host.catalogRevision(input), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
-    assert.throws(() => f.host.appliedDefinitions(input), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
+    await assert.rejects(f.host.catalogRevision(input), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
+    await assert.rejects(f.host.appliedDefinitions(input), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
     await assert.rejects(f.host.observeGeneratedMcpToolsList(input), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
     await assert.rejects(f.invoke("corptie_project_code_snapshot"), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
     assert.equal(f.domainCalls(), 0);

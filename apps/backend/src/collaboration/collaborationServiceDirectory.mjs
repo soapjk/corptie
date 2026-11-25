@@ -10,22 +10,21 @@ export class CollaborationServiceDirectory {
 
   registerService(input) {
     const serviceId = requiredId(input.serviceId, "serviceId");
-    const owner = this.requireAgent(input.ownerAgentId);
     const timestamp = this.clock();
     const existing = this.getService(serviceId);
-    if (existing && existing.ownerAgentId !== owner.agentId) {
-      throw domainError("SERVICE_OWNER_MISMATCH", "Service ownership transfer requires a separate explicit workflow.");
-    }
+    const roleId = input.roleId === undefined ? existing?.roleId ?? null : input.roleId;
+    if (roleId !== null) this.requireAgent(requiredId(roleId, "roleId"));
     const status = input.status ?? existing?.status ?? "unknown";
     if (!["unknown", "stopped", "starting", "running", "degraded", "failed", "inactive"].includes(status)) {
       throw domainError("INVALID_SERVICE_STATUS", `Unsupported service status: ${status}`);
     }
     this.store.db.run(
       `INSERT INTO services (
-        service_id, name, description, owner_agent_id, current_version, status, endpoint,
+        service_id, name, description, role_id, current_version, status, endpoint,
         repository_root, metadata_json, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(service_id) DO UPDATE SET
+        role_id = excluded.role_id,
         name = excluded.name,
         description = excluded.description,
         current_version = excluded.current_version,
@@ -38,7 +37,7 @@ export class CollaborationServiceDirectory {
         serviceId,
         requiredText(input.name, "name"),
         optionalText(input.description) ?? "",
-        owner.agentId,
+        roleId,
         optionalText(input.currentVersion),
         status,
         optionalText(input.endpoint),
@@ -52,14 +51,11 @@ export class CollaborationServiceDirectory {
     return this.getService(serviceId);
   }
 
-  updateService(serviceId, actorAgentId, patch = {}) {
+  updateService(serviceId, patch = {}) {
     const service = this.#requireService(serviceId);
-    if (service.ownerAgentId !== actorAgentId) {
-      throw domainError("SERVICE_OWNER_REQUIRED", `Only ${service.ownerAgentId} may update service ${serviceId}.`);
-    }
     return this.registerService({
       serviceId,
-      ownerAgentId: service.ownerAgentId,
+      roleId: patch.roleId,
       name: patch.name ?? service.name,
       description: patch.description ?? service.description,
       currentVersion: patch.currentVersion ?? service.currentVersion,
@@ -78,9 +74,9 @@ export class CollaborationServiceDirectory {
   listServices(options = {}) {
     const conditions = [];
     const params = [];
-    if (options.ownerAgentId) {
-      conditions.push("owner_agent_id = ?");
-      params.push(options.ownerAgentId);
+    if (options.roleId) {
+      conditions.push("role_id = ?");
+      params.push(options.roleId);
     }
     if (options.status) {
       conditions.push("status = ?");
@@ -90,12 +86,12 @@ export class CollaborationServiceDirectory {
     return this.store.selectAll(`SELECT * FROM services ${where} ORDER BY name ASC`, params).map(serviceFromRow);
   }
 
-  addServiceConsumer(serviceId, agentId) {
+  addServiceConsumer(serviceId, roleId) {
     this.#requireService(serviceId);
-    this.requireAgent(agentId);
+    this.requireAgent(roleId);
     this.store.db.run(
       "INSERT OR IGNORE INTO service_consumers (service_id, agent_id, created_at) VALUES (?, ?, ?)",
-      [serviceId, agentId, this.clock()]
+      [serviceId, roleId, this.clock()]
     );
     this.store.scheduleSave();
     return this.listServiceConsumers(serviceId);

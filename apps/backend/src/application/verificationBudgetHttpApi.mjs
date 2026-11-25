@@ -1,9 +1,10 @@
+import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 export function handleVerificationBudgetHttp({ request, response, url, service, sendJson, readJson, preview }) {
   const match = url.pathname.match(/^\/tasks\/([^/]+)\/verification-budgets(?:\/([^/]+)\/(extend|stop))?$/);
   const defaults = url.pathname === "/settings/verification-budget";
   if (!match && !defaults) return false;
   void Promise.resolve().then(async () => {
-    if (request.headers.origin || request.headers["x-corptie-agent-id"]
+    if (request.headers.origin || hasSessionRequestHeaders(request)
       || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress)) {
       throw Object.assign(new Error("LOCAL_USER_REQUIRED"), { statusCode: 403 });
     }

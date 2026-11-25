@@ -426,7 +426,9 @@ private struct AutomationCard: View {
                 compactActionButton(L10n("Edit"), systemImage: "pencil", action: edit)
                     .disabled(!automation.status.permitsEditing
                         || ![ScheduledSessionScheduleType.once, .interval].contains(automation.scheduleType))
-                if automation.status.permitsResume {
+                if automation.lastErrorCode == "AUTOMATION_TAKEOVER_REQUIRED" && automation.status.permitsResume {
+                    Button(L10n("接管并恢复")) { perform(.takeover) }
+                } else if automation.status.permitsResume {
                     compactActionButton(L10n("Retry"), systemImage: "arrow.clockwise") { perform(.retry) }
                 }
                 compactActionButton(L10n("Run Now"), systemImage: "play.fill") { perform(.runNow) }
@@ -492,7 +494,9 @@ private struct AutomationCard: View {
             Menu {
                 Button(L10n("Edit"), action: edit)
                     .disabled(!automation.status.permitsEditing || ![ScheduledSessionScheduleType.once, .interval].contains(automation.scheduleType))
-                if automation.status.permitsResume { Button(L10n("Retry")) { perform(.retry) } }
+                if automation.lastErrorCode == "AUTOMATION_TAKEOVER_REQUIRED" && automation.status.permitsResume {
+                    Button(L10n("接管并恢复")) { perform(.takeover) }
+                } else if automation.status.permitsResume { Button(L10n("Retry")) { perform(.retry) } }
                 Button(L10n("Run Now")) { perform(.runNow) }.disabled(!automation.status.permitsRunNow)
                 Button(L10n("Cancel"), role: .destructive) { perform(.cancel) }.disabled(!automation.status.permitsCancel)
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 24) }

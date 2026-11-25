@@ -9,11 +9,14 @@ function fixture() {
   let allowed = true;
   const boundary = createScheduledSessionBoundary({
     store: {
-      getSessionReferenceData: id => id === "logical" ? { logical: {logicalSessionId: id}, session } : null,
+      getSessionReferenceData: id => id === "logical" ? { logical: {logicalSessionId: id, activeBinding: {bindingId: "current"}}, session } : null,
       getLogicalSession: (id) => id === "logical" ? { logicalSessionId: "logical", legacySessionId: "session" } : null,
       getLogicalSessionByLegacySessionId: () => ({ logicalSessionId: "logical" }),
       getSession: () => session,
-      getAgent: (id) => ({ agentId: id }),
+      async readSessionToolInvocation({evidence}) {
+        if (evidence.sessionId !== session.id || evidence.providerBindingId !== "current") throw Object.assign(new Error("stale"), {code:"SESSION_TOOL_SCOPE_REQUIRED"});
+        return {metadata:{logicalSessionId:"logical"}};
+      },
       enqueueAgentTaskWithResult: (input) => ({ task: { taskId: "queued", source: input.source }, inserted })
     },
     environmentName: "development",
@@ -65,4 +68,16 @@ test("HTTP identity retains loopback admission and resolves session scope", asyn
   assert.equal(await f.boundary.scheduledSessionHttpLogicalSessionId({
     headers: { "x-corptie-session-id": " logical " }
   }), "logical");
+});
+
+test("Session automation uses the transport binding and rejects a different target or retired binding", async () => {
+  const {boundary} = fixture();
+  const scope = {logicalSessionId:"logical", environment:"development"};
+  const request = {headers:{"x-corptie-session-id":"session","x-corptie-provider-binding-id":"current","x-corptie-role-id":"irrelevant"}};
+  const actor = await boundary.scheduledSessionHttpActor(request);
+  assert.equal(actor.id, "logical");
+  assert.equal((await boundary.authorizeScheduledSessionTask({...scope, actor})).workId, "work");
+  await assert.rejects(boundary.authorizeScheduledSessionTask({...scope, actor:{...actor,id:"other"}}), {code:"AUTHORIZATION_REVOKED"});
+  await assert.rejects(boundary.authorizeScheduledSessionTask({...scope, actor:{...actor,providerBindingId:"retired"}}), {code:"SESSION_TOOL_SCOPE_REQUIRED"});
+  await assert.rejects(boundary.scheduledSessionHttpActor({headers:{"x-corptie-agent-id":"old-role"}}), {code:"SESSION_TOOL_SCOPE_REQUIRED"});
 });

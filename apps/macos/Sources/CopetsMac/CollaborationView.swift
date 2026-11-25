@@ -284,7 +284,9 @@ private struct CollaborationServiceList: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack { Text(service.name).font(.headline); Spacer(); CollaborationStatusBadge(status: service.status) }
                 Text(service.description).foregroundStyle(.secondary)
-                Text(roles.first(where: { $0.roleId == service.ownerRoleId })?.name ?? service.ownerRoleId).font(.caption)
+                if let roleId = service.roleId {
+                    Text(roles.first(where: { $0.roleId == roleId })?.name ?? roleId).font(.caption)
+                }
             }.padding(.vertical, 5)
         }
     }

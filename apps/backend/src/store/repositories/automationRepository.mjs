@@ -19,13 +19,14 @@ export class AutomationRepository {
   }
 
   createScheduledSessionTask(input) {
+    if (!["user", "session"].includes(input.sourceType) || !input.sourceId) throw new TypeError("Automation source must be a user or Session.");
     const timestamp = createdAtFromOrNow(input.createdAt);
     this.db.run(
       `INSERT INTO scheduled_session_tasks (
         task_id, logical_session_id, message_json, schedule_type, run_at, next_run_at,
         interval_seconds, timezone, status, missed_policy, condition_spec_json,
         condition_state_json, process_spec_json, process_state_json,
-        creator_type, creator_id, work_id, environment,
+        source_type, source_id, work_id, environment,
         max_retries, name, trigger_spec_json, condition_specs_json, actions_json,
         policy_spec_json, risk_json, max_concurrent_runs, timeout_seconds, backpressure_limit, expires_at,
         created_at, updated_at
@@ -44,8 +45,8 @@ export class AutomationRepository {
         input.conditionState ? JSON.stringify(input.conditionState) : null,
         input.processSpec ? JSON.stringify(input.processSpec) : null,
         input.processState ? JSON.stringify(input.processState) : null,
-        input.creatorType,
-        input.creatorId,
+        input.sourceType,
+        input.sourceId,
         input.workId ?? null,
         input.environment,
         input.maxRetries ?? 5,
@@ -165,7 +166,7 @@ export class AutomationRepository {
     const timestamp = new Date().toISOString();
     this.db.run(
       `UPDATE scheduled_session_tasks SET
-         name = ?, message_json = ?, trigger_spec_json = ?, condition_specs_json = ?, actions_json = ?,
+         source_type = ?, source_id = ?, name = ?, message_json = ?, trigger_spec_json = ?, condition_specs_json = ?, actions_json = ?,
          policy_spec_json = ?, risk_json = ?, run_at = ?, next_run_at = ?, interval_seconds = ?, timezone = ?,
          status = ?, missed_policy = ?, condition_spec_json = ?, condition_state_json = ?,
          process_spec_json = ?, process_state_json = ?,
@@ -176,6 +177,7 @@ export class AutomationRepository {
          paused_at = ?, cancelled_at = ?, completed_at = ?, updated_at = ?
        WHERE task_id = ?`,
       [
+        value("sourceType", task.sourceType), value("sourceId", task.sourceId),
         value("name", task.name),
         JSON.stringify(value("message", task.message)),
         value("triggerSpec", task.triggerSpec) ? JSON.stringify(value("triggerSpec", task.triggerSpec)) : null,
@@ -479,8 +481,8 @@ function scheduledSessionTaskFromRow(row) {
     conditionState: parseJson(row.condition_state_json, null),
     processSpec: parseJson(row.process_spec_json, null),
     processState: parseJson(row.process_state_json, null),
-    creatorType: row.creator_type,
-    creatorId: row.creator_id,
+    sourceType: row.source_type,
+    sourceId: row.source_id,
     workId: row.work_id,
     environment: row.environment,
     pendingScheduledFor: row.pending_scheduled_for,

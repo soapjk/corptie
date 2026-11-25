@@ -174,7 +174,7 @@ export function createAsyncSessionToolBindingProjection({ store, prepareDesiredR
 }
 
 function isPlatformSession(store, session) {
-  if (!session?.agentId || !session?.id) return false;
-  try { resolvePlatformAdminSession(store, {actorId:session.agentId, sessionId:session.id}); return true; }
+  if (!session?.id) return false;
+  try { resolvePlatformAdminSession(store, {sessionId:session.id}); return true; }
   catch { return false; }
 }

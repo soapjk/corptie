@@ -66,7 +66,7 @@ test("collaboration wrapping preserves response semantics and logs original caus
   const underlying = Object.assign(new Error("connect refused"), { code: "ECONNREFUSED", syscall: "connect" });
   const failure = new TypeError("fetch failed", { cause: underlying });
   try {
-    const client = new CollaborationHttpClient({ agentId: "fixture", baseUrl: "http://127.0.0.1:1", fetch: async () => { throw failure; } });
+    const client = new CollaborationHttpClient({ roleId: "fixture", baseUrl: "http://127.0.0.1:1", fetch: async () => { throw failure; } });
     await assert.rejects(client.get("/fixture"), error => {
       assert.equal(error.message, "Corptie backend is unavailable at http://127.0.0.1:1: fetch failed");
       assert.equal(error.code, "BACKEND_UNAVAILABLE");

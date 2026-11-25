@@ -903,7 +903,7 @@ test("mailbox tools revalidate exact Session actor and active Provider binding",
       tool: "corptie_mailbox_list", arguments: {} };
     const service = { store: workWorkspaceTestStore(f.store) };
     assert.equal((await callSessionMailboxTool(service, resolve(input))).pendingCount, 1);
-    assert.throws(() => resolve({ ...input, actorId: "agent:a" }), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
+    assert.equal(resolve({ ...input, actorId: "agent:a" }).metadata.roleId, "agent:b");
     assert.throws(() => resolve({ ...input, evidence: { ...input.evidence, providerBindingId: "stale" } }), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
     await assert.rejects(() => callSessionMailboxTool(service, resolve({ ...input, tool: "corptie_mailbox_get", arguments: { messageId: "missing" } })), { code: "MAILBOX_MESSAGE_NOT_FOUND" });
   } finally { await f.close(); }

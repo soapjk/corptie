@@ -37,7 +37,7 @@ export function serviceFromRow(row) {
     serviceId: row.service_id,
     name: row.name,
     description: row.description,
-    ownerAgentId: row.owner_agent_id,
+    roleId: row.role_id,
     currentVersion: row.current_version || null,
     status: row.status,
     endpoint: row.endpoint || null,

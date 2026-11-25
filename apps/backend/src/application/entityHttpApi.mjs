@@ -1,3 +1,4 @@
+import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { desktopUserIdentity } from "./desktopChatCreationHttp.mjs";
 import { DESKTOP_TASK_CREATOR } from "../contracts/workSessionStartCommand.mjs";
 import { knowledgeCommand } from "./knowledgeCommandPort.mjs";
@@ -364,7 +365,7 @@ export function handleEntityHttpRequest({
           throw apiError("IDEMPOTENCY_KEY_REQUIRED", "Idempotency-Key header is required.", 400);
         }
         const deviceId = boundedHeaderText(request, "x-corptie-device-id");
-        const actorId = boundedHeaderText(request, "x-corptie-agent-id");
+        const actorId = boundedHeaderText(request, "x-corptie-session-id");
         const agentInput = {
           name,
           description: input.description ?? "",
@@ -864,7 +865,7 @@ export function handleEntityHttpRequest({
       const userApprovalMatch = path.match(/^\/tasks\/([^/]+)\/integration-acceptance-(intents|confirmations)$/);
       if (userApprovalMatch && request.method === "POST") {
         // These product routes intentionally never accept an Agent-reported actor.
-        if (headerText(request,"origin") || headerText(request,"x-corptie-agent-id") || headerText(request,"x-corptie-logical-session-id")) throw apiError("DIRECT_USER_INTENT_REQUIRED","Use the native user acceptance action.",403);
+        if (headerText(request,"origin") || hasSessionRequestHeaders(request)) throw apiError("DIRECT_USER_INTENT_REQUIRED","Use the native user acceptance action.",403);
         const id=decodeURIComponent(userApprovalMatch[1]), input=await readJson(request);
         const service=workService.integrationAcceptance;
         const result=userApprovalMatch[2]==="intents"

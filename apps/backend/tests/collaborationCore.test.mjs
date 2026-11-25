@@ -33,7 +33,7 @@ function seedAgentsAndService(core) {
   core.registerService({
     serviceId: "investment-journal",
     name: "Investment Journal",
-    ownerAgentId: "journal-agent",
+    roleId: "journal-agent",
     currentVersion: "1.3.0",
     status: "running",
     endpoint: "local://investment-journal"
@@ -50,6 +50,17 @@ async function withFixture(run) {
     await rm(fixture.directory, { recursive: true, force: true });
   }
 }
+
+test("service role references are optional and do not control registration updates", async () => {
+  await withFixture(async ({ core }) => {
+    seedAgentsAndService(core);
+    const service = core.updateService("investment-journal", { roleId: "research-agent" });
+    assert.equal(service.roleId, "research-agent");
+    assert.equal(core.listServices({ roleId: "research-agent" })[0].serviceId, service.serviceId);
+    assert.equal(core.updateService(service.serviceId, { roleId: null }).roleId, null);
+    assert.equal(core.registerService({ serviceId: "standalone", name: "Standalone" }).roleId, null);
+  });
+});
 
 test("Session names resolve to stable IDs and renames replace old names", async () => {
   await withFixture(async ({ core, store, directory }) => {
