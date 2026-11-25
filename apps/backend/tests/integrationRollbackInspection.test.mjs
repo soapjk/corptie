@@ -1,3 +1,4 @@
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -34,7 +35,7 @@ async function fixture(t) {
   const resultA = await git("rev-parse", "HEAD");
   await assert.rejects(git("merge", "--no-ff", "feature-b", "-m", "second integration"));
   const identity = await inspectGitWorkspace(path);
-  const manager = new GitWorkspaceManager({ store: {} });
+  const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore({}) });
   const target = { worktreeId: identity.worktreeId, path, branchName: "main", baselineHead: before,
     writes: [{ sourceHead: sourceA, resultHead: resultA, status: "completed" },
       { sourceHead: sourceB, resultHead: null, status: "conflict" }] };

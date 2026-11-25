@@ -109,6 +109,7 @@ export async function inspectCheckpoint(manager, target, head, operation, otherP
   const check = async name => {
     const file = files.get(name);
     if (!file) {
+      if (parents.has(name)) { collisions.push(name); return; }
       for (let dir = dirname(name); dir !== "."; dir = dirname(dir)) if (files.has(dir)) { collisions.push(name); break; }
       return;
     }
@@ -126,7 +127,8 @@ export async function inspectCheckpoint(manager, target, head, operation, otherP
     const name = entry.replace(/\/$/u, "");
     if (entry.endsWith("/") && parents.has(name)) {
       const children = (await manager.gitOutput(path, ["--literal-pathspecs", "ls-files", "--others", "-z", "--", name])).split("\0").filter(Boolean);
-      for (const child of children) await check(child);
+      if (children.some(child => child.endsWith("/"))) collisions.push(name);
+      else for (const child of children) await check(child);
     } else await check(name);
   }
   return { restored: false, collisions };
