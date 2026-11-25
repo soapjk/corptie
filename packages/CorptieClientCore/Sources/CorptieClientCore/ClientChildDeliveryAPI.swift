@@ -16,6 +16,9 @@ public struct ClientChildDelivery: Decodable, Sendable, Identifiable {
     public let state: String
     public let phase: String
     public let errorMessage: String?
+    public var errorCode: String? = nil
+    public var preservableStartupId: String? = nil
+    public var gitJobId: String? = nil
     public let canRetry: Bool
     public var cleanupPending: Bool? = nil
     public let artifacts: [Artifact]
@@ -30,6 +33,7 @@ public struct ClientChildDeliveryStatus: Decodable, Sendable {
     public let title: String
     public let parentTaskId: String?
     public let operation: ClientChildDelivery?
+    public var retryReviewId: String? = nil
     public var canPreviewArtifacts: Bool? = nil
     public init(taskId: String,title: String,parentTaskId: String?,operation: ClientChildDelivery?) {
         self.taskId=taskId; self.title=title; self.parentTaskId=parentTaskId; self.operation=operation
@@ -45,7 +49,48 @@ public struct ClientChildCompletionIntent: Codable, Sendable {
     public let taskId: String
 }
 
+public struct ClientReclamationHistory: Decodable, Sendable {
+    public struct Item: Decodable, Sendable, Identifiable {
+        public let taskId: String
+        public let title: String
+        public let disposition: String
+        public let operationId: String?
+        public let requestId: String?
+        public let gitJobId: String?
+        public let mailboxId: String?
+        public let reason: String?
+        public var id: String { taskId }
+    }
+    public let items: [Item]
+    public let nextCursor: String?
+}
+
 extension ClientTaskHierarchyAPI {
+    public func reclamationHistory(taskID: String, cursor: String? = nil) async throws -> ClientReclamationHistory {
+        var query = [URLQueryItem(name:"preview",value:"history")]
+        if let cursor { query.append(.init(name:"cursor",value:cursor)) }
+        return try await deliveryRequest(path:["tasks",taskID,"child-deliveries"],query:query)
+    }
+    public func reconcileHistory(taskID:String,requestIDs:[String]) async throws -> [String] {
+        struct Request: Encodable { let action: String; let requestIds:[String] }
+        struct Response: Decodable {
+            struct Item: Decodable { let id:String; let handled:Bool; let reason:String? }
+            let results:[Item]
+        }
+        let result:Response = try await deliveryRequest(path:["tasks",taskID,"child-deliveries"],
+            body:JSONEncoder().encode(Request(action:"reconcile_history",requestIds:requestIDs)))
+        return result.results.filter { !$0.handled }.map { [$0.id,$0.reason].compactMap { $0 }.joined(separator:" · ") }
+    }
+    public func retryReview(taskID: String,dispatchID: String) async throws {
+        struct Receipt: Decodable { let taskId: String }
+        let _: Receipt = try await deliveryRequest(path:["tasks",taskID,"child-delivery"],
+            body:JSONEncoder().encode(["action":"retry_review","dispatchId":dispatchID]))
+    }
+    public func reclaimFromHistory(taskID: String,parentID:String) async throws {
+        struct Receipt: Decodable { let taskId: String }
+        let _: Receipt = try await deliveryRequest(path:["tasks",taskID,"child-delivery"],
+            body:JSONEncoder().encode(["action":"request_reclamation","parentTaskId":parentID]))
+    }
     public func childArtifactPreview(taskID: String) async throws -> ClientChildArtifactPreview {
         try await deliveryRequest(path: ["tasks", taskID, "child-delivery"], query: [.init(name: "preview", value: "artifacts")])
     }

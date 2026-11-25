@@ -63,6 +63,7 @@ struct ConsoleOutlineProjection {
 struct ConsoleOutlineTaskRecord: Equatable, Sendable {
     let id: String, workID: String, parentID: String?, title: String, updatedAt: String
     let archived: Bool, done: Bool
+    var pendingChildIDs: [String] = []
 }
 
 struct ConsoleOutlineGroupSource: Equatable, Sendable {
@@ -107,7 +108,8 @@ struct ConsoleOutlineSnapshot: Sendable {
         self.tasks = tasks.map {
             ConsoleOutlineTaskRecord(id: $0.id, workID: $0.workId, parentID: $0.parentTaskId,
                 title: searching || key.sort == .name ? $0.title : "",
-                updatedAt: key.sort == .updated ? $0.updatedAt : "", archived: $0.archived == true, done: $0.lifecycleState == "done")
+                updatedAt: key.sort == .updated ? $0.updatedAt : "", archived: $0.archived == true, done: $0.lifecycleState == "done",
+                pendingChildIDs: $0.hierarchy?.pendingChildren?.map(\.id) ?? [])
         }
         self.works = works.map { WorkRecord(id: $0.id) }
         self.sessions = key.sort == .updated ? sessions : []

@@ -81,7 +81,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) test(`o
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM session_mailbox_messages WHERE recipient_session_id='logical:parent'").n, 0);
 });
 
-test("ordinary direct children are adopted on recovery and each reviewed child starts delivery immediately", async t => {
+test("ordinary children recovered without a review contract keep their results until reclamation is requested", async t => {
   const f = await recoveryFixture(t);
   (await f.remove()); f.store.db.run("DELETE FROM coordination_shadow_sessions WHERE main_session_id='logical:parent'");
   (await f.workService.updateTask(f.parent.id, { coordinationEnabled: false }));
@@ -93,9 +93,9 @@ test("ordinary direct children are adopted on recovery and each reviewed child s
   const report = (await f.shadow.publish({ shadowId, turnId: "ordinary-review", revision: 0, body: "Verified and ready for delivery" }));
   const delivered = [];
   f.shadow.deliverChild = async taskId => { delivered.push(taskId); return { operationId: "delivery:reviewed" }; };
-  await f.shadow.deliver({ shadowId, taskId: child.id, reportId: report.report_id, evidence: ["ready-evidence"] });
-  assert.deepEqual(delivered, [child.id]);
-  assert.equal(f.store.selectOne("SELECT phase FROM coordination_shadow_reclamation WHERE task_id=?", [child.id]).phase, "delivery");
+  await assert.rejects(f.shadow.deliver({shadowId,taskId:child.id,reportId:report.report_id,evidence:["ready-evidence"]}),{code:"CHILD_MODEL_REVIEW_NOT_REQUESTED"});
+  assert.deepEqual(delivered,[]);
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM coordination_shadow_reclamation WHERE task_id=?",[child.id]).n,0);
   assert.equal(f.store.listAgentTasksForSession(f.source.sessionId).length, 0);
 });
 
@@ -1667,7 +1667,7 @@ test('repeated unchanged reads do not generate an endless chain of continuation 
 
 async function shadowReviewTimeoutFixture(t, provider = "codex-app-server") {
   const f = await recoveryFixture(t, provider, true);
-  const id = await f.finish("review_timeout");
+  const id = await f.finish("review_timeout",{closeoutMode:"model_review",reviewCriteria:"检查原派发的固定成果"});
   (await f.coordinator.flushReports());
   const dispatch = (await f.coordinator.get(id));
   const logical = f.store.getLogicalSession(f.original.shadow_session_id);
@@ -1746,6 +1746,27 @@ for (const provider of ["codex-app-server","claude-sdk","openclacky"]) {
   });
 }
 
+test("untracked collision routes pinned file choices and an owned target to the shadow", async t => {
+  const f = await blockedMergeFixture(t,"codex-app-server");
+  const code = "UNTRACKED_MERGE_DECISION_REQUIRED";
+  const collisionReview = {source:f.git.headOid,targetPath:"/repo/parent",identicalCount:3,differentFiles:["packages/data/api.ts"]};
+  f.operation.errorCode = code;
+  f.store.db.run("UPDATE child_task_delivery_operations SET error_code=? WHERE operation_id=?",[code,f.operation.operationId]);
+  const paused = f.store.updateWorktreeIntegrationJob(f.job.id,{phase:"failed",details:{...f.job.details,
+    failureDiagnostic:{code,sourceWorktreeId:f.git.worktreeId,targetWorktreeId:f.git.parentWorktreeId,collisionReview}}});
+  const {ownedPausedConflictTarget} = await import("../src/application/worktreeExecutionBarrier.mjs");
+  assert.equal(ownedPausedConflictTarget(f.store,f.parent.id,paused),f.git.parentWorktreeId);
+  const mail = await f.shadow.deliveryBlocked(f.operation,f.mailbox);
+  const row = await f.mailbox.raw(f.reference.logicalSessionId,mail.messageId);
+  let prompt;
+  await f.start(f.store.getAgentTask(row.operation_id), request=>{
+    prompt=JSON.parse(request.prompt);
+    return {text:JSON.stringify({kind:"discussion",items:[],reply:"请比较文件差异。"})};
+  });
+  assert.deepEqual(prompt.deliveryBlock.collisionReview,collisionReview);
+  assert.match(prompt.deliveryBlock.recoveryAction,/逐文件比较/);
+});
+
 test("a parent can grant a child its paused merge target and the grant expires with the job", async t => {
   const {assignedConflictTargets, ownedPausedConflictTarget} = await import("../src/application/worktreeExecutionBarrier.mjs");
   const f = await blockedMergeFixture(t);
@@ -1795,7 +1816,7 @@ test("restart restores the original unsent conflict notice once, including one c
   f.store.reconcileInterruptedSessionExecutionAtStartup();
   await f.shadow.deliveryBlocked(op,f.mailbox);
   assert.equal(f.store.getAgentTask(id).status,"queued");
-  assert.equal(f.store.getAgentTask(id).executionEvidence.restartRecovery.state,"outcome_unknown");
+  assert.equal(f.store.getAgentTask(id).executionEvidence.restartRecovery.state,"awaiting_provider_receipt");
   assert.equal(wakeCount(),beforeWake + 1);
   // A legacy writer's failed status and old restart suffix cannot override the
   // durable uncertainty, even if its stale source omits the dispatch flag.
@@ -2677,8 +2698,8 @@ async function recoveryFixture(t, provider = "codex-app-server", durable = false
     const id = f.store.getLogicalSession((await shadow.forMain("logical:parent")).shadow_session_id).legacySessionId;
     f.store.deleteSession(id); f.store.deleteLogicalSessionByLegacySessionId(id);
   };
-  const finish = async key => {
-    const receipt = (await f.coordinator.acceptDispatch(f.source, { items: [f.item(key)] }));
+  const finish = async (key, policy = {}) => {
+    const receipt = (await f.coordinator.acceptDispatch(f.source, { items: [{ ...f.item(key), ...policy }] }));
     const id = receipt.dispatches[0].dispatchId;
     await f.coordinator.runDispatch(id);
     const operation = f.store.updateAgentTask((await f.coordinator.get(id)).operation_id, { status: "completed", targetTurnId: `turn:${key}` });
@@ -3105,16 +3126,31 @@ test("request-planned follow-up reaches child without another summary decision",
   const reclaim = await f.coordinator.acceptDispatch({sessionId:shadow,providerBindingId:reference.bindingId},{items:[{action:"request_reclamation",taskId:child.id,text:"回收",idempotencyKey:"reclaim-from-request"}]});
   await f.coordinator.runDispatch(reclaim.dispatches[0].dispatchId);
   const forwarded = await f.coordinator.get(reclaim.dispatches[0].dispatchId);
-  assert.equal(forwarded.error_code,"SHADOW_REVIEW_PENDING");
+  assert.equal(forwarded.error_code,null);
+  assert.ok(reclaim.dispatches[0].reclamation.operationId);
   assert.equal(forwarded.operation_id,null);
   release();await f.requests.running.get(request.request_id);
   await f.drainEffects();
 });
 
+async function legacySummaryDispatch(f, child, id) {
+  const now = new Date().toISOString(), recipient = f.original.shadow_session_id;
+  const request = { action: "send", taskId: child.id, text: "review", idempotencyKey: id };
+  f.store.db.run(`INSERT INTO task_coordination_dispatches
+    (dispatch_id,source_session_id,parent_task_id,source_role_id,idempotency_key,request_json,runtime_json,
+     mode_at_admission,target_task_id,status,created_at,updated_at)
+    VALUES(?,'logical:parent',?,?,?,?, '{}',1,?,'waiting_dispatch',?,?)`,
+    [id, f.parent.id, f.role.agentId, id, JSON.stringify(request), child.id, now, now]);
+  const message = await f.mailbox.receiveEvent({ recipientSessionId: recipient, sourceType: "background", sourceId: id,
+    body: request.text, intent: "action_required", idempotencyKey: "management:" + id,
+    authorization: { ownerLogicalSessionId: recipient, sourceId: id, coordinationDispatchId: id, purpose: "shadow_requirement" } });
+  await f.coordinator.update(id, { mailbox_message_id: message.messageId, error_code: "SHADOW_REVIEW_PENDING" });
+  return id;
+}
+
 test("failed summary delivery updates original dispatch and retries only original mailbox", async t => {
   const f=await recoveryFixture(t),child=f.child("Failed_summary_child");f.open("failed_summary_child",child.id);
-  const receipt=(await f.coordinator.acceptDispatch(f.source,{items:[{action:"request_reclamation",taskId:child.id,text:"review",idempotencyKey:"summary-failure"}]}));
-  const id=receipt.dispatches[0].dispatchId;await f.coordinator.runDispatch(id);
+  const id = await legacySummaryDispatch(f, child, "summary-failure");
   const row=(await f.coordinator.get(id));
   const message=f.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?",[row.mailbox_message_id]);
   const work=f.store.getAgentTask(message.operation_id);
@@ -3138,8 +3174,7 @@ test("failed summary delivery updates original dispatch and retries only origina
 test("summary retry does not revive unrelated or consumed management work", async t => {
   for (const invalid of ["purpose", "dispatch", "adopted", "completed_dispatch"]) await t.test(invalid, async t => {
     const f=await recoveryFixture(t),child=f.child(`Retry_boundary_${invalid}`);f.open(`retry_boundary_${invalid}`,child.id);
-    const receipt=(await f.coordinator.acceptDispatch(f.source,{items:[{action:"request_reclamation",taskId:child.id,text:"review",idempotencyKey:`boundary:${invalid}`}]}));
-    const id=receipt.dispatches[0].dispatchId;await f.coordinator.runDispatch(id);
+    const id = await legacySummaryDispatch(f, child, `boundary:${invalid}`);
     const row=(await f.coordinator.get(id));
     const message=f.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?",[row.mailbox_message_id]);
     const work=f.store.getAgentTask(message.operation_id);
@@ -3484,7 +3519,7 @@ test('ordinary queue busy telemetry never schedules a summary inspection',async 
  }
 });
 
-for(const provider of ['codex-app-server','claude-sdk']) test(`ready outcomes start independent delivery without an explicit deliver plan (${provider})`,async t=>{
+for(const provider of ['codex-app-server','claude-sdk']) test(`unrequested ready opinions cannot authorize automatic child delivery (${provider})`,async t=>{
  const f=await restrictedFixture(t,provider);
  const shadow=new ShadowSessionService({store:workWorkspaceTestStore(f.store),createSession:async()=>f.store.getSession(f.open('outcome_shadow',f.parent.id,{deferTaskProjection:true,status:'idle'}).sessionId)});
  f.coordinator.shadow=shadow;const delegation=await shadow.ensure('logical:parent');
@@ -3497,8 +3532,8 @@ for(const provider of ['codex-app-server','claude-sdk']) test(`ready outcomes st
  f.output({kind:'discussion',reply:'两个独立模块已完成',items:[],progressUpdates:[...children.map(child=>({taskId:child.id,summary:'业务结果已检查',outcome:'ready'})),{taskId:unfinished.id,summary:'尚有实现工作',outcome:'needs_work'}]});
  f.turns.resolveReference=id=>id===ref.logicalSessionId||id===ref.sessionId?ref:f.reference();
  await f.turns.send(ref,'检查停止的子任务',{source:{type:'mailbox_event'}});await nextTick();
- assert.deepEqual(new Set(started),new Set(children.map(child=>child.id)));
- assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM coordination_shadow_reclamation WHERE phase='delivery'").n,2);
+ assert.deepEqual(started,[]);
+ assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM coordination_shadow_reclamation WHERE phase='delivery'").n,0);
  assert.equal(f.store.listAgentTasksForSession(f.source.sessionId).length,0);
 });
 
@@ -3779,7 +3814,7 @@ function coordinationTerminalView(store){
   return new Proxy([],{get(_target,key){const values=store.selectAll("SELECT payload_json FROM event_outbox WHERE topic='coordination-effects:v1' AND event_type='coordination.turn_terminal' ORDER BY rowid").map(row=>JSON.parse(row.payload_json).input);const value=Reflect.get(values,key);return typeof value==='function'?value.bind(values):value;}});
 }
 
-test("seven formal reclamation requests reach only the summary and expose individual receipt states", async t => {
+test("seven formal reclamation requests create host operations without a summary and expose individual receipt states", async t => {
   const f = await recoveryFixture(t);
   const children = Array.from({length:7}, (_, i) => f.child(`Reclaim_${i}`));
   for (const [i, child] of children.entries()) f.open(`reclaim_child_${i}`,child.id);
@@ -3799,10 +3834,9 @@ test("seven formal reclamation requests reach only the summary and expose indivi
   for (const accepted of batch.dispatches) {
     await f.coordinator.runDispatch(accepted.dispatchId);
     const row = await f.coordinator.get(accepted.dispatchId);
-    const mail = f.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?", [row.mailbox_message_id]);
-    assert.equal(mail.recipient_session_id,f.original.shadow_session_id);
-    assert.equal(JSON.parse(mail.authorization_json).purpose,"shadow_requirement");
-    assert.equal(f.store.getMessageDelivery(mail.message_id).status,"queued");
+    assert.equal(row.mailbox_message_id,null);
+    assert.ok(accepted.reclamation.operationId);
+    assert.equal(accepted.reclamation.state,"queued");
     assert.equal(row.operation_id,null);
   }
   assert.deepEqual(await f.shadow.deliveryEvidence(originalChild.id),["preserved-child-result"]);
@@ -3812,11 +3846,71 @@ test("seven formal reclamation requests reach only the summary and expose indivi
   assert.equal(snapshot.reclamationRequested,true);
   assert.equal(snapshot.counts.queued,7);
   assert.equal(snapshot.hasMore,true);
-  const first = await f.coordinator.get(batch.dispatches[0].dispatchId);
-  const mail = f.store.selectOne("SELECT operation_id FROM session_mailbox_messages WHERE message_id=?", [first.mailbox_message_id]);
-  f.store.updateAgentTask(mail.operation_id,{status:"failed",lastError:"MESSAGE_DELIVERY_NOT_FOUND"});
+  f.store.db.run("UPDATE child_task_delivery_operations SET state='blocked',error_code='GIT_OPERATION_IN_PROGRESS',error_message='Git 操作未结束' WHERE operation_id=?",[batch.dispatches[0].reclamation.operationId]);
   const blocked = await f.coordinator.progress.refresh(batch.batchId);
   assert.equal(blocked.counts.blocked,1);
   assert.equal(blocked.counts.queued,6);
-  assert.equal(blocked.items[0].reason,"MESSAGE_DELIVERY_NOT_FOUND");
+  assert.equal(blocked.items[0].reason,"Git 操作未结束");
+  const active=()=>f.store.selectAll("SELECT * FROM child_progress_attention WHERE owner_id=?",[batch.dispatches[0].reclamation.operationId]);
+  assert.equal(active().length,1);
+  const notice=active()[0].notice_id;
+  await f.coordinator.progress.refresh(batch.batchId);
+  assert.equal(active()[0].notice_id,notice);
+  f.store.db.run("UPDATE child_task_delivery_operations SET state='queued',error_code=NULL,error_message=NULL WHERE operation_id=?",[batch.dispatches[0].reclamation.operationId]);
+  await f.coordinator.progress.refresh(batch.batchId);
+  assert.deepEqual(active(),[]);
+  const notices=await workWorkspaceTestStore(f.store).readChildDiscardNotices();
+  assert.ok(notices.some(entry=>entry.id===notice && entry.resolved===true));
+
+});
+
+for(const provider of ["codex-app-server","claude-sdk"])test(`host closeout consumes a scoped final result without a model review (${provider})`,async t=>{
+  const f=await fixture(t,provider);
+  const batch=await f.coordinator.acceptDispatch(f.source,{items:[{...f.item('automatic'),closeoutMode:'host_on_result'}]});
+  const id=batch.dispatches[0].dispatchId;
+  await f.coordinator.runDispatch(id);
+  const row=await f.coordinator.get(id);
+  const work=f.store.updateAgentTask(row.operation_id,{status:'completed',targetTurnId:'turn:automatic'});
+  historyItem(f,work.sessionId,'automatic','Completed scoped output');
+  await f.coordinator.update(id,{status:'completed'});
+  await f.coordinator.flushReports();
+  const receipt=f.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[row.target_task_id]);
+  assert.ok(receipt?.operation_id);
+  assert.equal(receipt.dispatch_id,id);
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM coordination_shadow_reports").n,0);
+});
+
+test("history preview is read-only and reconciles only a still-authorized original request",async t=>{
+  const f=await fixture(t);
+  const child=f.child('HistoryChild'),other=f.child('OrdinaryChild');
+  const store=workWorkspaceTestStore(f.store);
+  const now=new Date().toISOString();
+  for(const [id,task,action] of [['dispatch:history',child,'request_reclamation'],['dispatch:ordinary',other,'send']]){
+    f.store.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,
+      idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,status,created_at,updated_at)
+      VALUES(?,'logical:parent',?,?,?,?, '{}',0,?,'completed',?,?)`,[id,f.parent.id,f.role.agentId,id,JSON.stringify({action}),task.id,now,now]);
+  }
+  const before=await store.query('previewChildReclamationHistory',[f.parent.id,'']);
+  assert.equal(before.items.find(row=>row.taskId===child.id).disposition,'request_only');
+  assert.equal(f.store.selectOne('SELECT count(*) n FROM child_reclamation_receipts').n,0);
+  const run=()=>store.command('reconcileChildReclamationHistory',[f.parent.id,['dispatch:history','dispatch:ordinary'],{type:'user',id:'user:local-macos'}]);
+  assert.deepEqual((await run()).results.map(row=>row.handled),[true,false]);
+  await run();
+  assert.equal(f.store.selectOne('SELECT count(*) n FROM child_reclamation_receipts').n,1);
+});
+
+test("a failed opt-in review can be retried on its original child without resending development work",async t=>{
+  const f=await shadowReviewTimeoutFixture(t);
+  const first=await f.start(f.root,f.timeout);
+  const resumed=f.store.getAgentTask(first.continuation.operationId);
+  await f.start(resumed,f.timeout);
+  const port=workWorkspaceTestStore(f.store);
+  const status=await port.query('readChildDeliveryTaskStatus',[f.dispatch.target_task_id]);
+  assert.equal(status.retryReviewId,f.dispatch.dispatch_id);
+  await port.command('retryChildModelReview',[status.taskId,status.retryReviewId,{type:'user',id:'user:local-macos'}]);
+  await f.coordinator.flushReports();
+  const row=await f.coordinator.get(status.retryReviewId);
+  assert.equal(row.operation_id,f.dispatch.operation_id);
+  assert.notEqual(row.report_message_id,f.dispatch.report_message_id);
+  assert.ok(row.report_message_id);
 });

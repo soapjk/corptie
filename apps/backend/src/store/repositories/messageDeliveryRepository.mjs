@@ -132,7 +132,7 @@ export class MessageDeliveryRepository {
       if (["status", "attemptCount", "providerTurnId", "lastAttemptAt", "providerAcknowledgedAt", "lastError"]
         .every(key => value(key, current[key]) === current[key]) && !this.selectOne(`SELECT 1 FROM session_items
           WHERE session_id=? AND id=? AND json_valid(raw_metadata_json)
-            AND json_extract(raw_metadata_json,'$.executionBlock.code')='PROCESS_RESTART_DELIVERY_UNKNOWN'`,
+            AND json_extract(raw_metadata_json,'$.executionBlock.code') IN ('PROCESS_RESTART_DELIVERY_UNKNOWN','PROVIDER_RECEIPT_PENDING_AFTER_RESTART')`,
           [current.sessionId, current.messageId])) return current;
       const updatedAt = value("updatedAt", createdAtFromOrNow());
       this.db.run(
@@ -175,7 +175,7 @@ export class MessageDeliveryRepository {
       this.db.run(`UPDATE session_items SET raw_metadata_json=json_set(raw_metadata_json,
           '$.userMessageStatus', ?, '$.processingError', ?, '$.executionBlock', NULL), turn_status=?
         WHERE session_id=? AND id=? AND json_valid(raw_metadata_json)
-          AND json_extract(raw_metadata_json,'$.executionBlock.code')='PROCESS_RESTART_DELIVERY_UNKNOWN'`,
+          AND json_extract(raw_metadata_json,'$.executionBlock.code') IN ('PROCESS_RESTART_DELIVERY_UNKNOWN','PROVIDER_RECEIPT_PENDING_AFTER_RESTART')`,
       [messageStatus, value("lastError", current.lastError), messageStatus, current.sessionId, current.messageId]);
       recoveryProjectionChanged = this.db.getRowsModified() > 0;
       if (itemChanged || recoveryProjectionChanged) this.notifyTimelineDirty(current.sessionId, {

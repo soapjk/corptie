@@ -11,11 +11,21 @@ export function unresolvedMergeTarget(job) {
   return item?.mergeStatus === "conflict" ? plan.targetWorktreeId ?? plan.mainWorktreeId : null;
 }
 
+function pausedReviewTarget(job) {
+  if (job?.status !== "paused") return null;
+  if (job.phase === "conflict") return unresolvedMergeTarget(job);
+  const {failureDiagnostic, plan, currentWorktreeId} = job.details ?? {};
+  if (failureDiagnostic?.code !== "UNTRACKED_MERGE_DECISION_REQUIRED" || !failureDiagnostic.collisionReview
+      || failureDiagnostic.sourceWorktreeId !== currentWorktreeId || !plan?.sourceWorktreeIds?.includes(currentWorktreeId)) return null;
+  const target = plan.targetWorktreeId ?? plan.mainWorktreeId;
+  return failureDiagnostic.targetWorktreeId === target ? target : null;
+}
+
 // A parent can delegate only its paused merge target. Derive the path from
 // the recorded Git job, rechecking it on every turn of the assigned child.
 export function ownedPausedConflictTarget(store, taskId, job) {
-  const target = unresolvedMergeTarget(job);
-  if (!target || job.status !== "paused" || job.phase !== "conflict" ||
+  const target = pausedReviewTarget(job);
+  if (!target ||
       job.details.conflictResolution?.status === "running") return null;
   const owned = job.details.plan.taskScope?.rootTaskId === taskId
     || store.getTaskDeliveryBinding?.(taskId)?.worktree_id === target
@@ -65,8 +75,7 @@ export function worktreeDispatchBlocker(store, reference, {inspectOwnedConflict 
 
 function integrationDispatchBlocker(store,logical,workspaceId,job,inspectOwnedConflict,userTurn) {
   const plan = job.details?.plan;
-  if (!inspectOwnedConflict && job.status === "paused" && job.phase === "conflict"
-    && unresolvedMergeTarget(job) === workspaceId && job.details.conflictResolution?.status !== "running") {
+  if (!inspectOwnedConflict && pausedReviewTarget(job) === workspaceId && job.details.conflictResolution?.status !== "running") {
     const owner = logical.taskId ?? store.getSession?.(logical.legacySessionId)?.taskId;
     const current = owner && store.getTask?.(owner)?.current_session_id;
     const authorized = current && (current === logical.legacySessionId ? userTurn

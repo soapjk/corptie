@@ -9,6 +9,36 @@ export function migrateChildTaskDelivery({ db, selectOne, runDataMigrationOnce }
     db.run("DROP TABLE task_completion_intents_legacy_native");
     db.run("CREATE UNIQUE INDEX idx_task_completion_intent_request ON task_completion_intents(source_type,request_id)");
   });
+  db.run(`CREATE TABLE IF NOT EXISTS child_startup_worktree_intents (
+    startup_id TEXT NOT NULL, target_path TEXT NOT NULL, branch_name TEXT NOT NULL,
+    parent_path TEXT NOT NULL, repository_id TEXT NOT NULL,
+    PRIMARY KEY(startup_id,target_path)
+  )`);
+  db.run(`CREATE TABLE IF NOT EXISTS child_progress_attention (
+    owner_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, reason TEXT NOT NULL,
+    state TEXT NOT NULL, notice_id TEXT NOT NULL, title TEXT NOT NULL, occurred_at TEXT NOT NULL
+  ); CREATE INDEX IF NOT EXISTS child_attention_recent ON child_progress_attention(occurred_at)`);
+  db.run(`CREATE TABLE IF NOT EXISTS child_progress_resolved_notices (
+    notice_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, resolved_at TEXT NOT NULL
+  ); CREATE INDEX IF NOT EXISTS child_resolved_recent ON child_progress_resolved_notices(resolved_at)`);
+  runDataMigrationOnce("child-attention-initial-projection-v1",()=>{
+    if(selectOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='coordination_progress_assignments'")) {
+      db.run(`UPDATE coordination_progress_assignments SET state_json=json_remove(state_json,'$.state')
+        WHERE json_extract(state_json,'$.state') IN ('blocked','needs_attention','waiting_input')`);
+    }
+  });
+  const legacyReceipt = selectOne("SELECT sql FROM sqlite_master WHERE type='table' AND name='child_reclamation_receipts'")?.sql;
+  if(legacyReceipt && !legacyReceipt.includes("native_user_id")) db.run("ALTER TABLE child_reclamation_receipts RENAME TO child_reclamation_receipts_legacy");
+  db.run(`CREATE TABLE IF NOT EXISTS child_reclamation_receipts (
+    task_id TEXT PRIMARY KEY, parent_task_id TEXT NOT NULL, dispatch_id TEXT UNIQUE, native_user_id TEXT,
+    session_id TEXT, operation_id TEXT, phase TEXT NOT NULL DEFAULT 'delivery',
+    error_message TEXT, completed_at TEXT
+  )`);
+  if(legacyReceipt && !legacyReceipt.includes("native_user_id")) {
+    const columns="task_id,parent_task_id,dispatch_id,session_id,operation_id,phase,error_message,completed_at";
+    db.run(`INSERT INTO child_reclamation_receipts(${columns}) SELECT ${columns} FROM child_reclamation_receipts_legacy`);
+    db.run("DROP TABLE child_reclamation_receipts_legacy");
+  }
   db.run(`CREATE TABLE IF NOT EXISTS child_task_delivery_operations (
     operation_id TEXT PRIMARY KEY, child_task_id TEXT NOT NULL REFERENCES tasks(id),
     parent_task_id TEXT NOT NULL REFERENCES tasks(id), work_id TEXT NOT NULL,

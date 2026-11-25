@@ -19,6 +19,7 @@ export class TaskCoordinationDatabaseService {
     Object.assign(this, { store, collaboration, mailbox, shadow, changed });
     this.progress = coordinationProgressFor(store);
     this.progress.onChanged = taskId => this.changed(taskId);
+    this.progress.publishAttention = (sessionId,notice) => emitEvent("ChildTaskAttentionRequired",{notice},{sessionId});
     this.progress.publishMilestone = (sessionId,item) => emitEvent("SessionCoordinationMilestone",{turnId:item.turnId,item,hasAgentMessage:true},{sessionId});
     this.running = new Map();
     this.creationChains = new Map();
@@ -44,10 +45,25 @@ export class TaskCoordinationDatabaseService {
     if (request) this.requests.wakeDependents(request.request_id);
     this.changed(this.get(id)?.parent_task_id);
   }
+  blockReviewedResult(id,mailId,code,message) {
+    // The child's result is still current. Preserve its report generation so
+    // the original review can recover; a newer dispatch invalidates it normally.
+    this.store.db.run(`UPDATE task_coordination_dispatches SET status='blocked',error_code=?,error_message=?,updated_at=?
+      WHERE dispatch_id=? AND report_message_id=?`,[code,message,new Date().toISOString(),id,mailId]);
+    if(this.store.db.getRowsModified()){
+      this.progress.scheduleDispatch(id);
+      this.changed(this.get(id).parent_task_id);
+    }
+  }
   receipt(row) {
     const task = row.target_task_id && this.store.getTask(row.target_task_id);
     const session = task?.current_session_id && this.store.getSession(task.current_session_id);
-    return { dispatchId: row.dispatch_id, targetTaskId: row.target_task_id, mailboxMessageId: row.mailbox_message_id,
+    const reclaim = JSON.parse(row.request_json).action === 'request_reclamation' && this.store.selectOne(
+      'SELECT * FROM child_reclamation_receipts WHERE task_id=? AND parent_task_id=?',[row.target_task_id,row.parent_task_id]);
+    const op = reclaim?.operation_id && this.childDelivery.getOperation(reclaim.operation_id);
+    return { ...(reclaim ? {reclamation:{operationId:reclaim.operation_id,phase:reclaim.phase==='delivery'?op?.phase:reclaim.phase,
+      state:reclaim.completed_at?'completed':reclaim.error_message?'blocked':reclaim.phase==='purge'?'running':op?.state,
+      revision:op?.revision,errorCode:op?.errorCode,errorMessage:reclaim.error_message??op?.errorMessage}} : {}), dispatchId: row.dispatch_id, targetTaskId: row.target_task_id, mailboxMessageId: row.mailbox_message_id,
       deliveryId: row.operation_id, status: row.status === "running" && session?.status === "blocked" ? "blocked" : row.status,
       errorCode: row.error_code, errorMessage: row.error_message,
       executionEvidence: row.operation_id ? this.store.getAgentTask(row.operation_id)?.executionEvidence ?? null : null };
@@ -74,7 +90,7 @@ export class TaskCoordinationDatabaseService {
     const originalText = original.text ?? (row.mailbox_message_id
       ? this.store.selectOne("SELECT body FROM session_mailbox_messages WHERE message_id=?", [row.mailbox_message_id])?.body : null);
     const definitionChanged = JSON.stringify(original.creation) !== JSON.stringify(request.creation) || originalText !== request.text
-      || original.conflictJobId !== request.conflictJobId || JSON.stringify(original.requiredFileTypes) !== JSON.stringify(request.requiredFileTypes);
+      || original.closeoutMode!==request.closeoutMode || original.reviewCriteria!==request.reviewCriteria || original.conflictJobId !== request.conflictJobId || JSON.stringify(original.requiredFileTypes) !== JSON.stringify(request.requiredFileTypes);
     return { ...this.receipt(row), reused: true, definitionChanged,
       reuseMessage: definitionChanged
         ? "已有同名同角色的创建请求，本次未重复创建；新定义与原请求不同，未覆盖或投递新增要求，请核对原请求后补充指令。"
@@ -120,7 +136,7 @@ export class TaskCoordinationDatabaseService {
     }));
     if (new Set(prepared.map(item => item.request.idempotencyKey)).size !== prepared.length) fail("DUPLICATE_TASK_BATCH_KEY");
     const rows = [], reused = new Map(), amendments = [];
-    const shadowOwner = this.shadow && !delegation
+    const shadowOwner = prepared.some(({request})=>request.action!=="request_reclamation") && this.shadow && !delegation
       ? this.shadow.reserve(scope.logicalSessionId) : null;
     const sourceTurnId = progressContext.sourceTurnId ?? scope.session.external?.activeTurnId ?? `dispatch-admission:${randomUUID()}`;
     let batch;
@@ -157,13 +173,10 @@ export class TaskCoordinationDatabaseService {
           rows.push(old); continue;
         }
         if (request.action === "request_reclamation") {
-          const pendingReview = this.store.selectOne(`SELECT d.* FROM task_coordination_dispatches d
-            LEFT JOIN session_mailbox_messages m ON m.message_id=d.mailbox_message_id
-            LEFT JOIN agent_operations op ON op.task_id=m.operation_id
-            WHERE d.source_session_id=? AND d.target_task_id=? AND json_extract(d.request_json,'$.action')='request_reclamation'
-              AND (d.status IN ('accepted','preparing') OR (d.status='waiting_dispatch' AND (m.message_id IS NULL OR op.status IN ('queued','running'))))
-            ORDER BY d.created_at DESC LIMIT 1`, [scope.logicalSessionId,request.taskId]);
-          if (pendingReview) { rows.push(pendingReview); continue; }
+          const original = this.store.selectOne(`SELECT d.* FROM child_reclamation_receipts r
+            JOIN task_coordination_dispatches d ON d.dispatch_id=r.dispatch_id
+            WHERE r.session_id=? AND r.task_id=? AND json_extract(d.request_json,'$.action')='request_reclamation'`,[scope.logicalSessionId,request.taskId]);
+          if (original) { rows.push(original); continue; }
         }
         const pending = this.pendingCreation(scope.parent.id, scope.session.agentId, request, runtime);
         if (pending) { rows.push(pending); reused.set(rows.length - 1, this.reuseNotice(pending, request)); continue; }
@@ -179,6 +192,10 @@ export class TaskCoordinationDatabaseService {
         if (request.action === "send") this.deliverChildInstruction(scope, this.get(id), request);
         rows.push(this.get(id));
         if (request.action === "send") amendments.push({ id, taskId: request.taskId, text: request.text.slice(0, 2400) });
+      }
+      for (let index=0; index<rows.length; index++) {
+        const row=rows[index];
+        if(JSON.parse(row.request_json).action==="request_reclamation") rows[index]=this.handoffReclamation(row);
       }
       const allReused = rows.length && rows.every((row,index)=>reused.has(index)||row.progress_batch_id);
       const candidate = allReused && rows[0].progress_batch_id ? this.progress.batch(rows[0].progress_batch_id) : null;
@@ -205,6 +222,14 @@ export class TaskCoordinationDatabaseService {
         coordinationDispatchId: id, sourceSessionId: row.source_session_id, purpose: "child_instruction" } });
     this.update(id, { mailbox_message_id: message.messageId, operation_id: message.operationId,
       status: "queued", request_json: JSON.stringify({ ...request, text: null }) });
+  }
+  handoffReclamation(row) {
+    this.childDelivery.admitReclamation({taskId:row.target_task_id,parentId:row.parent_task_id,
+      dispatchId:row.dispatch_id,actor:{type:'parent_session',id:row.source_session_id}});
+    if(row.status!=='completed' || row.error_code) this.update(row.dispatch_id,{
+      status:'completed',error_code:null,error_message:null
+    });
+    return this.get(row.dispatch_id);
   }
   reportOwner(row) {
     return this.shadow?.forShadow(row.source_session_id)?.main_session_id
@@ -346,6 +371,10 @@ export class TaskCoordinationDatabaseService {
   retryDispatch(metadata, id) {
     const scope = this.collaboration.coordinationScope(metadata), row = this.get(id);
     if (!row || row.source_session_id !== scope.logicalSessionId || row.parent_task_id !== scope.parent.id) fail("TASK_PARENT_OUTSIDE_SCOPE");
+    if (JSON.parse(row.request_json).action==='request_reclamation') {
+      const receipt=this.store.runInTransaction(()=>this.handoffReclamation(row));
+      return {...this.receipt(receipt ?? this.get(id)),reused:true,retryAction:'inspect_delivery'};
+    }
     const managementMessage = row.mailbox_message_id && !row.operation_id
       ? this.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?", [row.mailbox_message_id]) : null;
     const managementWork = managementMessage?.operation_id && this.store.getAgentTask(managementMessage.operation_id);
@@ -511,6 +540,7 @@ export class TaskCoordinationDatabaseService {
     const work = this.adoptedExecution(operation);
     const session = this.store.getSession(work.sessionId), child = session?.taskId && this.store.getTask(session.taskId);
     if (child?.current_session_id !== session?.id || !child?.parent_task_id || child.archived || child.deletion_status || !inspectable.has(work.status)) return;
+    if (manualChildHold(this.store, child.id) || this.store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE task_id=?',[child.id])) return;
     if (this.store.selectOne("SELECT 1 FROM task_coordination_dispatches WHERE operation_id=? LIMIT 1", [work.taskId])) return;
     // Ignore an obsolete execution if another operation now owns this child.
     const latest = this.store.selectOne("SELECT task_id FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1", [work.sessionId]);
@@ -544,7 +574,10 @@ export class TaskCoordinationDatabaseService {
   flushReports() {
     const cursor = this.reportCursor;
     const rows = this.store.selectAll(`SELECT d.* FROM task_coordination_dispatches d
+      JOIN tasks parent ON parent.id=d.parent_task_id JOIN sessions s ON s.id=parent.current_session_id
       WHERE d.status IN ('completed','failed','cancelled','unknown','blocked','waiting_input') AND d.report_message_id IS NULL
+      AND s.archived=0 AND s.deleted_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.task_id=d.target_task_id)
       ${cursor ? "AND (d.created_at>? OR (d.created_at=? AND d.dispatch_id>?))" : ""}
       ORDER BY d.created_at,d.dispatch_id LIMIT 100`, cursor ? [cursor.created_at, cursor.created_at, cursor.dispatch_id] : []);
     this.reportCursor = rows.length === 100 ? rows.at(-1) : null;
@@ -559,7 +592,47 @@ export class TaskCoordinationDatabaseService {
         [work.sessionId, work.targetTurnId]))) continue;
       if (row.status === "blocked" && (row.error_code === "MAILBOX_PAUSED" || work?.source?.dispatchBlock?.kind === "waiting")) continue;
       if (!terminal.has(row.status) && ["SESSION_BUSY", "CHANNEL_BATCH_WAIT", "SESSION_RECOVERING"].includes(row.error_code)) continue;
-      if (terminal.has(row.status) && this.reconcileReportedResult(row)) continue;
+      if (row.status==="completed" && work?.targetTurnId && row.target_task_id) {
+        const contract=JSON.parse(row.request_json);
+        if(contract.closeoutMode==="host_on_result") {
+          const child=this.store.getTask(row.target_task_id);
+          const final=child?.current_session_id===work.sessionId && work.status==="completed" && this.store.selectOne(
+            "SELECT id FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage' AND presentation_role='final_answer' LIMIT 1",
+            [work.sessionId,work.targetTurnId]);
+          const newer=this.store.selectOne("SELECT 1 FROM task_coordination_dispatches WHERE target_task_id=? AND rowid>(SELECT rowid FROM task_coordination_dispatches WHERE dispatch_id=?) LIMIT 1",[row.target_task_id,row.dispatch_id]);
+          if(final && !newer && !child.archived && !child.deletion_status) {
+            const parentSession=this.store.getLogicalSession(row.source_session_id);
+            if(parentSession && !parentSession.archived && this.store.getSession(parentSession.legacySessionId)?.taskId===row.parent_task_id) {
+              this.store.runInTransaction(()=>this.childDelivery.admitReclamation({taskId:child.id,parentId:row.parent_task_id,
+                actor:{type:'parent_session',id:row.source_session_id},dispatchId:row.dispatch_id}));
+              this.progress.scheduleDispatch(row.dispatch_id);
+              continue;
+            }
+          }
+        }
+        if(!contract.closeoutMode && !contract.conflictJobId) {
+          const reply=this.store.selectOne("SELECT id,substr(text,1,1200) excerpt FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage' AND presentation_role='final_answer' ORDER BY created_at DESC,id DESC LIMIT 1",[work.sessionId,work.targetTurnId]);
+          if(reply){
+            const owner=this.reportOwner(row),target=this.shadow?.resolveRecipient(owner);
+            const recipient=target?.status==="ready"?target.sessionId:owner;
+            const result={childSessionId:work.sessionId,turnId:work.targetTurnId,finalMessageId:reply.id};
+            this.store.runInTransaction(()=>{
+              const receipt=this.mailbox.receiveEvent({recipientSessionId:recipient,sourceType:"background",sourceId:row.dispatch_id,
+                intent:"acknowledgement",body:JSON.stringify({...result,resultExcerpt:reply.excerpt}),idempotencyKey:"child-final:"+reply.id,
+                authorization:{ownerLogicalSessionId:recipient,sourceId:row.dispatch_id,purpose:"child_result_receipt"}});
+              this.recordResultReceipt(row,result,receipt.messageId);
+              this.update(row.dispatch_id,{report_message_id:receipt.messageId});
+            });
+            continue;
+          }
+        }
+        if(contract.closeoutMode==="user_signoff") {
+          this.update(row.dispatch_id,{status:"blocked",error_code:"CHILD_SIGNOFF_REQUIRED",error_message:"已收到执行结果，等待用户签收或主动回收。"});
+          continue;
+        }
+      }
+      if(["CHILD_SIGNOFF_REQUIRED","CHILD_REVIEW_FAILED","CHILD_REVIEW_NEEDS_ACTION","CHILD_CLOSEOUT_CHOICE_REQUIRED"].includes(row.error_code))continue;
+      if (terminal.has(row.status) && !JSON.parse(row.runtime_json).retryReview && this.reconcileReportedResult(row)) continue;
       const key = this.reportOwner(row);
       const group = groups.get(key) ?? [];
       if (group.length < 8) group.push(row); else capacitySkipped = true;
@@ -592,7 +665,7 @@ export class TaskCoordinationDatabaseService {
         for (const row of group) {
           const result = results.find(result => result.dispatchId === row.dispatch_id);
           this.recordResultReceipt(row, result, message.messageId);
-          this.update(row.dispatch_id, { report_message_id: message.messageId });
+          this.update(row.dispatch_id, { report_message_id: message.messageId,runtime_json:JSON.stringify({...JSON.parse(row.runtime_json),retryReview:false}) });
           this.progress.correlateReports(row.dispatch_id,result?.finalMessageId??null);
         }
       });
@@ -679,7 +752,22 @@ export class TaskCoordinationDatabaseService {
         JOIN logical_sessions l ON l.logical_session_id=b.source_session_id JOIN sessions s ON s.id=l.legacy_session_id
         WHERE b.batch_id>? AND s.archived=0 AND s.deleted_at IS NULL ORDER BY b.batch_id LIMIT 100`,[after]);
       for(const row of rows)this.progress.schedule(row.batch_id);
-      return finish(rows,'batch_id','dispatches');
+      return finish(rows,'batch_id','reclamations');
+    }
+    if(stage==='reclamations'){
+      const rows=this.store.selectAll(`SELECT d.* FROM task_coordination_dispatches d
+        JOIN tasks t ON t.id=d.target_task_id AND t.parent_task_id=d.parent_task_id
+        WHERE d.dispatch_id>? AND json_extract(d.request_json,'$.action')='request_reclamation'
+          AND d.status<>'cancelled' AND NOT EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.task_id=t.id)
+          AND NOT EXISTS (SELECT 1 FROM task_coordination_dispatches later WHERE later.target_task_id=t.id
+            AND later.rowid>d.rowid AND json_extract(later.request_json,'$.action') IN ('send','create'))
+        ORDER BY d.dispatch_id LIMIT 100`,[after]);
+      for(const row of rows){
+        try { this.sourceContext(row); }
+        catch(error){this.update(row.dispatch_id,{status:'blocked',error_code:error.code,error_message:error.message});continue;}
+        this.handoffReclamation(row);
+      }
+      return finish(rows,'dispatch_id','dispatches');
     }
     if(stage==='dispatches'){
       const rows=this.store.selectAll("SELECT * FROM task_coordination_dispatches WHERE dispatch_id>? AND status NOT IN ('completed','failed','cancelled','unknown') ORDER BY dispatch_id LIMIT 100",[after]);

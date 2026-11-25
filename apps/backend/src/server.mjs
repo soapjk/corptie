@@ -123,7 +123,7 @@ import { createWorkSessionStartupComposition } from "./application/workSessionSt
 import { WorkspaceContinuationCoordinator } from "./application/workspaceContinuationCoordinator.mjs";
 import { AsyncArtifactService } from "./application/asyncArtifactService.mjs";
 import { ChatResourceService } from "./application/chatResourceService.mjs";
-import { migrateStoreOffMainThread } from "./store/storeMigrationRunner.mjs";
+import { migrateStoreOffMainThread, repairCoordinationSummariesOffMainThread } from "./store/storeMigrationRunner.mjs";
 import { createSessionTimelineReader } from "./application/sessionTimelineReader.mjs";
 import { AsyncContextReadService } from "./application/asyncContextReadService.mjs";
 import { createBenchmarkControlPlaneComposition } from "./application/benchmarkControlPlaneComposition.mjs";
@@ -1921,7 +1921,7 @@ const childTaskReclamationService = new ChildTaskReclamationService({ store: dom
   artifacts: artifactService, resources: chatResourceService,
   beforePurge: taskId => checklistContinuationService.recordDeliveredChild(taskId) });
 worktreeIntegrationJobService.authorizeShadowDelivery = async id => {
-  try { return (await childTaskDeliveryService.assertAuthority(id)).actor.type === "shadow_session"; }
+  try { await childTaskDeliveryService.assertAuthority(id); return true; }
   catch { return false; }
 };
 let coordinationEffects = null;
@@ -2545,8 +2545,8 @@ async function projectWorktreeStatus(sessionId, options) {
   return projectWorktreeStatusReader.projectWorktreeStatus(sessionId, options);
 }
 
-async function ensureTaskWorkspace({ task, session = null, baseContext = null, startupTiming = null }) {
-  return taskWorkspaceService.ensure({ task, session, baseContext, startupTiming });
+async function ensureTaskWorkspace(input) {
+  return taskWorkspaceService.ensure(input);
 }
 
 
@@ -2849,7 +2849,6 @@ const backendDataRootOwnership = await BackendDataRootOwnership.acquire({
 });
 startupStage("ownership");
 await migrateStoreOffMainThread({
-  repairCoordinationSummaries: !developmentPreview,
   dbPath: dataLocation.dbPath,
   configPath: dataLocation.configPath,
   dataRoot: dataLocation.dataRoot
@@ -2861,6 +2860,18 @@ await domainStore.initializeReliableMessageSchema();
 if (!developmentPreview) await dataRootMigrationCoordinator.initialize();
 historyReadable = true;
 startupStage("historyReadable");
+// Bounded duplicate-summary repair is idempotent data cleanup. It used to run
+// inside the awaited migration pass, where its per-report lookups could hold
+// the startup path for tens of seconds on a large/slow database and starve the
+// domain worker's 10s ready handshake. Run it only after readiness, on its own
+// Worker, fully detached from startup.
+if (!developmentPreview) {
+  void repairCoordinationSummariesOffMainThread({
+    dbPath: dataLocation.dbPath,
+    configPath: dataLocation.configPath,
+    dataRoot: dataLocation.dataRoot
+  }).catch(error => logError("coordination.repair", error, { stage: "startup" }));
+}
 // Reconcile exact, durably queued package/Keychain cleanup after a prior crash.
 void mcpRegistryService.initializeCredentials().then(() => mcpRegistryService.drainCleanup()).catch(() => {});
 const mcpCleanupInterval = setInterval(() => {

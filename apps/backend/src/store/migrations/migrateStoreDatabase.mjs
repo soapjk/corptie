@@ -13,7 +13,7 @@ import { migrateArtifactTaxonomy } from "./artifactTaxonomyMigrations.mjs";
 import { migrateStartupOperations } from "./startupOperationMigrations.mjs";
 import { migrateTaskHierarchy } from "./taskHierarchyMigrations.mjs";
 import { migrateChildTaskDelivery } from "./childTaskDeliveryMigrations.mjs";
-import { migrateTaskCoordination, repairCompletedDispatchTurns } from "./taskCoordinationMigrations.mjs";
+import { migrateChildOutlineActivity, migrateTaskCoordination, repairCompletedDispatchTurns } from "./taskCoordinationMigrations.mjs";
 import { migrateTaskCreationState } from "./taskCreationStateMigrations.mjs";
 import { migrateSessionEventStorage } from "./sessionEventEvolutionMigrations.mjs";
 import { ensureMemoryFoundationTables, migrateMemoryMessageSources, quarantineLegacyExtractionNoise,
@@ -326,7 +326,19 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     migrateChildTaskDelivery({ db, selectOne, runDataMigrationOnce });
     migrateTaskCoordination({ db, ensureColumn });
     migrateMailboxTimeline({ db, selectAll, selectOne, runDataMigrationOnce });
+    runDataMigrationOnce("retire-git-command-effects-v1", () => {
+      db.run("DELETE FROM event_outbox WHERE topic='work-workspace-effects' AND event_type='git-command'");
+    });
+    runDataMigrationOnce("retire-worktree-git-observations-v1", () => {
+      db.run(`UPDATE git_worktrees SET head_oid=NULL, branch_ref=NULL, branch_name=NULL,
+        detached=0, locked=0, lock_reason=NULL, prunable=0, prune_reason=NULL, raw_json='{}'`);
+    });
+    runDataMigrationOnce("retire-git-outcome-marker-v1", () => {
+      db.run(`UPDATE worktree_integration_jobs SET details_json=json_remove(details_json,'$.operationOutcome')
+        WHERE json_valid(details_json) AND json_type(details_json,'$.operationOutcome') IS NOT NULL`);
+    });
     migrateDispatchReadIndexes(db);
+    migrateChildOutlineActivity(db);
     migrateMemoryMessageSources({ db, ensureColumn, runDataMigrationOnce });
     migrateAgentClaimReceipts(db);
     db.run("CREATE INDEX IF NOT EXISTS idx_child_discard_approvals ON session_items(status,created_at DESC,session_id,id) WHERE type='choice' AND id GLOB 'child-discard:*'");

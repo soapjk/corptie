@@ -44,6 +44,23 @@ public struct ClientTaskStartupAPI: Sendable {
     public func status(taskId: String) async throws -> ClientTaskStartup {
         try await request(taskId: taskId, operation: nil)
     }
+    public func deliveryStatus(taskId: String) async throws -> ClientChildDeliveryStatus {
+        let prefix = route == .desktop ? [] : ["client","v1"]
+        let request = try transport.endpoint.request(path: prefix + ["tasks",taskId,"child-delivery"])
+        let (data, _) = try await transport.data(for: request)
+        return try JSONDecoder().decode(ClientChildDeliveryStatus.self, from: data)
+    }
+    public func requestReclamation(taskId: String, preserving startup: (id: String, operation: String)? = nil) async throws -> String {
+        let prefix = route == .desktop ? [] : ["client","v1"]
+        var request = try transport.endpoint.request(path: prefix + ["tasks",taskId,"child-delivery"])
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(startup.map { ["action":"preserve_worktrees","startupId":$0.id,"operationId":$0.operation] } ?? ["action":"request_reclamation"])
+        let (data, _) = try await transport.data(for: request)
+        struct Receipt: Decodable { let batchId: String?; let operationId: String?; let taskId: String }
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        return receipt.batchId ?? receipt.operationId ?? receipt.taskId
+    }
     public func retry(taskId: String, startupOperationId: String) async throws -> ClientTaskStartup {
         try await request(taskId: taskId, operation: startupOperationId)
     }

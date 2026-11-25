@@ -678,6 +678,52 @@ test("canceling an in-flight Git step drains it and waits for rollback review", 
   assert.equal(worktrees[0].headOid, "main:1");
 });
 
+test("stale rollback_running gives a new read-only preview without restarting canceled merge steps", async () => {
+  const { service, store, worktrees } = enableRollback(memoryFixture({ featureDirty: false, conflictOnce: true }));
+  const plan = await service.preflight("repository:1");
+  await service.confirm(plan.id, { confirmed: true, planFingerprint: plan.planFingerprint });
+  await waitForJob(service, plan.id, "paused");
+  store.updateWorktreeIntegrationJob(plan.id, { status: "cancellation_requested", phase: "rollback_running" });
+  worktrees[0].headOid = "retained-main";
+  const preview = await service.prepareRollback(plan.id);
+  assert.equal(preview.rollbackState, "reviewing");
+  assert.equal(preview.job.phase, "rollback_review");
+  assert.ok(preview.job.audit.some(event => event.event === "rollback_interrupted"));
+  assert.equal(worktrees[0].headOid, "retained-main");
+  assert.ok(!preview.job.availableActions.includes("resume"));
+  await assert.rejects(service.resumeRollbackReview(plan.id), { code: "JOB_ACTION_UNAVAILABLE" });
+  const done = await service.confirmRollback(plan.id, { confirmed: true, reviewId: preview.rollback.id });
+  assert.equal(done.phase, "canceled_rolled_back");
+  assert.ok(done.audit.some(event => event.event === "rollback_confirmed"));
+});
+
+test("lost Git rollback receipt leaves a named blocked target and a fresh preview", async () => {
+  const { service, worktrees } = enableRollback(memoryFixture({ featureDirty: false, conflictOnce: true }));
+  const plan = await service.preflight("repository:1");
+  await service.confirm(plan.id, { confirmed: true, planFingerprint: plan.planFingerprint });
+  await waitForJob(service, plan.id, "paused");
+  const before = worktrees[0].headOid;
+  const review = await service.prepareRollback(plan.id);
+  let release, enter;
+  const entered = new Promise(resolve => { enter = resolve; });
+  service.rollbackTarget = async () => {
+    enter();
+    await new Promise(resolve => { release = resolve; });
+    throw Object.assign(new Error("Git receipt unavailable"), { code: "WORKSPACE_EFFECT_OUTCOME_UNKNOWN", outcome: "unknown" });
+  };
+  const completion = service.confirmRollback(plan.id, { confirmed: true, reviewId: review.rollback.id });
+  await entered;
+  assert.equal((await service.prepareRollback(plan.id)).rollbackState, "rolling_back");
+  release();
+  const failed = await completion;
+  assert.equal(failed.phase, "cancellation_cleanup_failed");
+  assert.equal(failed.cleanupResult.targetPath, "/repo");
+  const retry = await service.prepareRollback(plan.id);
+  assert.equal(retry.rollbackState, "reviewing");
+  assert.equal(retry.job.rollbackConfirmation.reviewId, review.rollback.id);
+  assert.equal(worktrees[0].headOid, before);
+});
+
 test("dispatch safety coalesces inspections, fails closed and discards stale lifecycle results", async () => {
   const { service, store, worktrees } = memoryFixture({ featureDirty: false });
   const plan = await service.preflight("repository:1");
@@ -694,6 +740,32 @@ test("dispatch safety coalesces inspections, fails closed and discards stale lif
   finish({ worktrees: structuredClone(worktrees) });
   await Promise.all([first, second]);
   assert.equal((await service.get(plan.id)).dispatchSafety, undefined);
+});
+
+test("startup and manual retry inspect an interrupted merge before executing its step", async () => {
+  const { service, store, calls } = memoryFixture({ featureDirty: false });
+  const plan = await service.preflight("repository:1");
+  const job = store.getWorktreeIntegrationJob(plan.id);
+  store.updateWorktreeIntegrationJob(plan.id, { status: "running", phase: "merging", details: {
+    ...job.details, currentWorktreeId: "wt:feature", plan: { ...job.details.plan,
+      items: job.details.plan.items.map(item => item.isMain ? item : { ...item, mergeStatus: "running" }) }
+  } });
+  service.reconcileMergeEffect = async () => { throw Object.assign(new Error("dirty: user-file"), { code: "INTEGRATION_RECOVERY_BLOCKED" }); };
+  await service.recover();
+  const blocked = await service.get(plan.id);
+  assert.equal(blocked.phase, "outcome_unknown");
+  assert.deepEqual(blocked.availableActions, ["retry", "cancel"]);
+  await assert.rejects(service.retry(plan.id), /dirty: user-file/);
+  assert.ok(!calls.some(call => call.startsWith("merge:")));
+  service.reconcileMergeEffect = async input => {
+    assert.equal(input.jobId, plan.id);
+    assert.equal(input.expectedMainHead, "main:1");
+    return "clean_baseline";
+  };
+  await service.retry(plan.id);
+  const done = await waitForJob(service, plan.id, "completed");
+  assert.ok(done.audit.some(entry => entry.event === "merge_effect_reconciled"));
+  assert.equal(calls.filter(call => call.startsWith("merge:")).length, 1);
 });
 
 test("startup reconciles legacy paused reservations without replaying their Git operations", async () => {
@@ -2690,7 +2762,7 @@ test("an uncertain worktree outcome can still be explicitly canceled without ret
   const current = fixture.store.getWorktreeIntegrationJob(plan.id);
   fixture.store.updateWorktreeIntegrationJob(plan.id, {
     status: "paused", phase: "outcome_unknown", error: "Git 或 Provider 操作结果待确认，系统不会自动重放。",
-    details: { ...current.details, operationOutcome: "unknown" }
+    details: { ...current.details }
   });
   const fenced = fixture.store.getWorktreeIntegrationJob(plan.id);
   assert.deepEqual(presentJob(fenced).availableActions, ["cancel"]);
@@ -2702,15 +2774,7 @@ test("an uncertain worktree outcome can still be explicitly canceled without ret
   assert.equal(fixture.store.getWorktreeIntegrationJob(plan.id).details.operationOutcome, undefined);
   assert.equal(canceled.plan.items.filter(item => item.mergeStatus === "completed").length, 3);
 
-  // Automatic/retry state transitions stay fenced while the marker is present.
-  fixture.store.updateWorktreeIntegrationJob(plan.id, {
-    status: "paused", phase: "outcome_unknown", details: { ...fenced.details, operationOutcome: "unknown" }
-  });
-  const stillUnknown = fixture.store.getWorktreeIntegrationJob(plan.id);
-  assert.throws(() => workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(fixture.store, stillUnknown, {
-    status: "queued", phase: "retry_queued", auditEvent: "retry_requested",
-    details: { ...stillUnknown.details }
-  }), { code: "WORKSPACE_EFFECT_OUTCOME_UNKNOWN" });
+
 });
 
 test("cancel merges a concurrent progress update and audit without validating an obsolete graph", () => {
@@ -2749,4 +2813,22 @@ test("startup reconciles only the unconfirmed items of a legacy paused sync", as
   await fixture.service.recover();
   assert.deepEqual(inspected,ids);
   assert.equal(fixture.store.getWorktreeIntegrationJob(plan.id).status,"completed");
+});
+
+test("collision pages retain partial decisions and reject concurrent stale edits", async () => {
+  const {store,service}=memoryFixture();
+  const paths=Array.from({length:4201},(_,n)=>`file-${n}`);
+  const job=store.createWorktreeIntegrationJob({repositoryId:"repo",status:"paused",phase:"conflict",
+    details:{plan:{items:[]},audit:[],failureDiagnostic:{collisionReview:{source:"head",targetPath:"/repo",fingerprint:"same",differentFiles:paths}}}});
+  const decide=input=>service.decideCollision(job.id,{fingerprint:"same",...input});
+  const first=await decide({mode:"page",offset:0});
+  assert.equal(first.collisionReview.total,4201);
+  assert.equal(first.collisionReview.differentFiles.length,100);
+  const saved=await decide({mode:"save",offset:4200,draftRevision:0,files:[{path:"file-0",choice:"parent"}]});
+  assert.equal(saved.status,"paused");
+  assert.deepEqual(saved.collisionReview.differentFiles,["file-4200"]);
+  const restored=await decide({mode:"page"});
+  assert.deepEqual(restored.collisionReview.selections,{"file-0":"parent"});
+  await assert.rejects(decide({mode:"save",draftRevision:0,files:[]}),{code:"COLLISION_DRAFT_CHANGED"});
+  await assert.rejects(decide({mode:"apply",draftRevision:1,files:[]}),{code:"COLLISION_DECISIONS_REQUIRED"});
 });

@@ -1,3 +1,4 @@
+import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import { createSessionToolBindingProjection } from "../application/sessionToolBindingProjection.mjs";
 import { createCoordinationDeliveryDomain } from "./coordinationDeliveryDomain.mjs";
 import {ChildTaskDeliveryDatabaseService} from "./childTaskDeliveryDatabaseService.mjs";
@@ -245,10 +246,92 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     if(!item||item.turnId)return false;
     store.removeItem(sessionId,itemId);return true;
   };
+  handlers.requestNativeChildReclamation=(taskId,actor,preserve=null,expectedParentId=null)=>{
+    if(actor?.type!=='user' || !(actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(actor.id)))fail('TASK_DELETE_FORBIDDEN',403);
+    return store.runInTransaction(()=>{
+      const child=store.selectOne('SELECT parent_task_id FROM tasks WHERE id=?',[taskId]);
+      const parent=child?.parent_task_id && store.getTask(child.parent_task_id);
+      if(!parent || expectedParentId && parent.id!==expectedParentId)fail('CHILD_DELIVERY_SCOPE_INVALID');
+      const receipt=childDelivery.admitReclamation({taskId,parentId:parent.id,actor});
+      if (preserve) {
+        const op=childDelivery.getOperation(receipt.operation_id);
+        if (op?.operationId !== preserve.operationId || unboundStartupId(store,store.getTask(taskId)) !== preserve.startupId)
+          fail('STARTUP_CLEANUP_SCOPE_CHANGED');
+        if (!op.progress.preserveStartup) {
+          if (op.state !== 'blocked' || op.errorCode !== 'STARTUP_ALLOCATION_PATH_MISSING') fail('STARTUP_CLEANUP_SCOPE_CHANGED');
+          childDelivery.advance(op,{progress:{...op.progress,preserveStartup:{startupId:preserve.startupId,userId:actor.id}}});
+          childDelivery.retry(op.operationId);
+        }
+      }
+      // The parent timeline is an optional destination for progress, independent of user authorization.
+      const route=parent.current_session_id && store.getLogicalSessionByLegacySessionId(parent.current_session_id);
+      let batchId=null;
+      if(route && !route.archived){
+        const batch=progress.ensure({parent,logicalSessionId:route.logicalSessionId},`native-reclamation:${taskId}`);
+        store.db.run(`INSERT OR IGNORE INTO coordination_progress_assignments(batch_id,assignment_id,task_id,created_at,state_json)
+          VALUES(?,?,?,?,?)`,[batch.batch_id,taskId,taskId,batch.created_at,JSON.stringify({reclamationRequested:true})]);
+        progress.schedule(batch.batch_id);
+        batchId=batch.batch_id;
+      }
+      return {operationId:receipt.operation_id,batchId,taskId};
+    });
+  };
+  handlers.retryChildModelReview=(taskId,dispatchId,actor)=>{
+    if(actor?.type!=='user' || !(actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(actor.id)))fail('TASK_DELETE_FORBIDDEN',403);
+    return store.runInTransaction(()=>{
+      const row=dispatch.get(dispatchId),child=store.getTask(taskId);
+      if(!child || child.deletion_status || row?.target_task_id!==taskId || row.parent_task_id!==child.parent_task_id
+        || !['CHILD_REVIEW_FAILED','CHILD_REVIEW_NEEDS_ACTION'].includes(row.error_code) || !shadow.allowsModelReview(taskId)
+        || store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE task_id=?',[taskId])
+        || store.selectOne('SELECT 1 FROM task_coordination_dispatches WHERE target_task_id=? AND rowid>(SELECT rowid FROM task_coordination_dispatches WHERE dispatch_id=?) LIMIT 1',[taskId,dispatchId]))
+        fail('CHILD_REVIEW_CHANGED');
+      store.db.run("UPDATE task_coordination_dispatches SET report_generation=report_generation+1 WHERE dispatch_id=?",[dispatchId]);
+      dispatch.update(dispatchId,{status:'completed',error_code:null,error_message:null,report_message_id:null,
+        runtime_json:JSON.stringify({...JSON.parse(row.runtime_json),retryReview:true})});
+      dispatch.scheduleReports();
+      return {taskId};
+    });
+  };
+  handlers.reconcileChildReclamationHistory=(parentId,requests,actor)=>{
+    if(actor?.type!=='user' || !(actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(actor.id)))fail('TASK_DELETE_FORBIDDEN',403);
+    if(!Array.isArray(requests)||requests.length>50||!requests.length||requests.some(id=>typeof id!=="string"))fail("INVALID_INPUT",400);
+    const results=[];
+    for(const id of new Set(requests)){
+      try {
+        const row=dispatch.get(id);
+        if(row?.parent_task_id!==parentId || JSON.parse(row.request_json).action!=="request_reclamation"
+          || row.status==="cancelled" || store.selectOne("SELECT 1 FROM task_coordination_dispatches newer WHERE newer.target_task_id=? AND newer.rowid>(SELECT rowid FROM task_coordination_dispatches WHERE dispatch_id=?) AND json_extract(newer.request_json,'$.action') IN ('send','create') LIMIT 1",[row.target_task_id,id]))fail("CHILD_REQUEST_SUPERSEDED");
+        dispatch.sourceContext(row);
+        store.runInTransaction(()=>dispatch.handoffReclamation(row));
+        dispatch.progress.scheduleDispatch(id);
+        results.push({id,handled:true});
+      }catch(error){results.push({id,handled:false,reason:error.code??error.message});}
+    }
+    return {results};
+  };
+  handlers.previewChildReclamationHistory=(parentId,after="")=>{
+    if(!store.getTask(parentId))fail("TASK_NOT_FOUND",404);
+    const rows=store.selectAll(`SELECT t.id taskId,t.title,t.deletion_status,r.phase,r.completed_at completedAt,
+      d.operation_id operationId,d.state,COALESCE(r.error_message,d.error_message) reason,json_extract(d.progress_json,'$.gitJobId') gitJobId,
+      (SELECT x.mailbox_message_id FROM task_coordination_dispatches x WHERE x.target_task_id=t.id AND x.parent_task_id=t.parent_task_id ORDER BY x.rowid DESC LIMIT 1) mailboxId,
+      (SELECT x.dispatch_id FROM task_coordination_dispatches x WHERE x.target_task_id=t.id
+        AND x.parent_task_id=t.parent_task_id AND json_extract(x.request_json,'$.action')='request_reclamation'
+        ORDER BY x.rowid DESC LIMIT 1) requestId
+      FROM tasks t LEFT JOIN child_reclamation_receipts r ON r.task_id=t.id
+      LEFT JOIN child_task_delivery_operations d ON d.rowid=(SELECT o.rowid FROM child_task_delivery_operations o
+        WHERE o.child_task_id=t.id AND o.state<>'superseded' ORDER BY o.rowid DESC LIMIT 1)
+      WHERE t.parent_task_id=? AND t.id>? ORDER BY t.id LIMIT 51`,[parentId,after]);
+    return {items:rows.slice(0,50).map(row=>({...row,title:row.title||row.taskId,
+      disposition:row.completedAt?'reclaimed':row.deletion_status==='deleted'?'purge_pending':
+        row.state==='blocked'?'blocked':row.operationId?'existing_operation':row.requestId?'request_only':'no_reclamation_request'})),
+      nextCursor:rows.length>50?rows[49].taskId:null};
+  };
   handlers.readChildDeliveryTaskStatus=taskId=>{
     const task=store.getTask(taskId);if(!task)fail('TASK_NOT_FOUND',404);
     const latest=store.selectOne('SELECT operation_id FROM child_task_delivery_operations WHERE child_task_id=? ORDER BY rowid DESC LIMIT 1',[taskId]);
+    const lastDispatch=store.selectOne("SELECT dispatch_id,error_code FROM task_coordination_dispatches WHERE target_task_id=? ORDER BY rowid DESC LIMIT 1",[task.id]);
     return {taskId:task.id,title:task.title,parentTaskId:task.parent_task_id??null,
+      retryReviewId:["CHILD_REVIEW_FAILED","CHILD_REVIEW_NEEDS_ACTION"].includes(lastDispatch?.error_code)?lastDispatch.dispatch_id:null,
       canPreviewArtifacts:Boolean(task.parent_task_id&&!task.deletion_status),operation:latest?childDelivery.read(latest.operation_id):null};
   };
   handlers.childDeliveryNotifyShadowBlocked=(id,revision)=>{const operation=childDelivery.getOperation(id);if(operation?.state==='blocked'&&operation.revision===revision)return childDelivery.onShadowBlocked(operation);return null;};

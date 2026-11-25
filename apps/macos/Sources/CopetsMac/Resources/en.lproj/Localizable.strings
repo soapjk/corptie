@@ -2374,3 +2374,26 @@
 "Provider switch queued. Select the model after this reply." = "Provider switch queued. Select the model after this reply.";
 
 "Choose provider and model" = "Choose provider and model";
+"等待工作区" = "Waiting for workspace";
+"创建受阻" = "Creation blocked";
+"创建中" = "Creating";
+"回收已排队" = "Reclamation queued";
+"回收审核受阻" = "Reclamation review blocked";
+"回收审核中" = "Reviewing reclamation";
+"回收受阻" = "Reclamation blocked";
+"回收中" = "Reclaiming";
+"交付等待中" = "Delivery waiting";
+"交付受阻" = "Delivery blocked";
+"交付中" = "Delivering";
+"等待输入" = "Waiting for input";
+"已暂停" = "Paused";
+"等待依赖" = "Waiting for dependency";
+"已交付" = "Delivered";
+"已验收" = "Accepted";
+"处理受阻" = "Blocked";
+"已回收" = "Reclaimed";
+"等待代码合入" = "Waiting for integration";
+"代码合入受阻" = "Integration blocked";
+"合入代码" = "Integrating code";
+"文件交付受阻" = "File delivery blocked";
+"交付文件" = "Delivering files";

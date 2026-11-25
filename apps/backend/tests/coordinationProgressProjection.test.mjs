@@ -13,10 +13,11 @@ test('delivery contention waits without displaying a failed task or a user decis
   assert.equal(projectCoordinationAssignment(row('a','completed',{reclamationError:'GIT_ARTIFACT_POLICY_REJECTED · nested/README.md'})).state, 'blocked');
 });
 test('finished model executions and unknown data never imply delivery or acceptance',()=>{
- for(const state of ['completed','unknown','future-status'])assert.equal(projectCoordinationAssignment(row('a',state)).state,'needs_review');
+ for(const state of ['completed','future-status'])assert.equal(projectCoordinationAssignment(row('a',state)).state,'needs_review');
  assert.equal(projectCoordinationAssignment(row('a','completed',{deliveryVerified:true})).state,'delivered');
  assert.equal(projectCoordinationAssignment(row('a','completed',{acceptanceVerified:true})).state,'accepted');
- assert.equal(projectCoordinationAssignment(row('a','running',{inconsistent:true})).state,'needs_review');
+ assert.equal(projectCoordinationAssignment(row('a','running',{inconsistent:true})).state,'needs_attention');
+ assert.equal(projectCoordinationAssignment(row('a','unknown')).state,'needs_attention');
 });
 test('prepared preview prioritizes blockers and counts all assignments without rendering the entire list',()=>{
  const result=batch([row('a','completed',{deliveryVerified:true}),row('b','running'),row('c','failed'),
@@ -51,4 +52,14 @@ test('continuation states are distinct from user questions and included in count
   const result=batch([row('a','completed',{continuationState})]);assert.equal(result.items[0].state,state);assert.equal(result.counts[state],1);
   assert.ok(new Ajv({strict:false}).compile(coordinationProgressSchema)(result));
  }
+});
+
+test('a reclamation request keeps pauses and exposes a cancelled review',()=>{
+  const base={reclamationRequested:true,phase:'shadow'};
+  assert.equal(projectCoordinationAssignment(row('a','queued',{...base,continuationState:'paused_user'})).state,'paused');
+  const cancelled=projectCoordinationAssignment(row('b','waiting_dispatch',{...base,mailboxWorkStatus:'cancelled'}));
+  assert.equal(cancelled.state,'blocked');
+  assert.match(cancelled.reason,/已取消/);
+  const failedCleanup=projectCoordinationAssignment(row('c','completed',{...base,deliveryVerified:true,reclamationError:'PURGE_FAILED'}));
+  assert.equal(failedCleanup.state,'blocked');
 });

@@ -66,13 +66,14 @@ export class McpRegistryDatabase {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [serverId, verified.name, verified.url ?? "", verified.transport, verified.command ?? null,
       JSON.stringify(verified.args ?? []), verified.cwd ?? null, metadata.authorizationRequired ? 0 : 1,
-      verified.toolCount, metadata.authorizationRequired ? "" : now, now,
+      verified.toolCount, metadata.authorizationRequired ? "" : now,
+      metadata.authorizationRequired && !metadata.observedAuthFailure ? null : now,
       metadata.authorizationRequired ? "authentication_required" : "available",
       JSON.stringify(verified.toolNames), metadata.sourceKind ?? "direct", metadata.sourceLocator ?? null,
       metadata.sourceRevision ?? null, metadata.packageRoot ?? null, metadata.packageHash ?? null,
       metadata.descriptorPath ?? null, metadata.credentialRef ?? null,
       JSON.stringify(metadata.credentialNames ?? []), metadata.installRequestId ?? null, now, now, verified.runtimeProfile ?? null,
-      metadata.authorizationRequired ? "MCP_AUTHENTICATION_REQUIRED" : null]);
+      metadata.observedAuthFailure ? "MCP_AUTHENTICATION_REQUIRED" : null]);
     this.store.scheduleSave();
     if (!metadata.authorizationRequired) this.#recordRuntimeEventBestEffort({ serverId, stage: "tools-list", status: "success",
       toolCount: verified.toolCount });

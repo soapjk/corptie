@@ -199,7 +199,11 @@ struct ConversationDetailComponentView: View {
 /// their natural height; long content scrolls without growing the Detail column.
 struct ConversationDetailBoundedScroll<Content: View>: View {
     private let content: Content
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    private let maximumHeight: CGFloat
+    init(maximumHeight: CGFloat = 320, @ViewBuilder content: () -> Content) {
+        self.maximumHeight = maximumHeight
+        self.content = content()
+    }
     var body: some View {
         ViewThatFits(in: .vertical) {
             content.frame(maxWidth: .infinity, alignment: .leading)
@@ -209,8 +213,8 @@ struct ConversationDetailBoundedScroll<Content: View>: View {
                     #if os(macOS)
                     .modifier(DetailScrollOwnerRegistration())
                     #endif
-            }.frame(height: 320)
-        }.frame(maxHeight: 320, alignment: .top)
+            }.frame(height: maximumHeight)
+        }.frame(maxHeight: maximumHeight, alignment: .top)
     }
 }
 

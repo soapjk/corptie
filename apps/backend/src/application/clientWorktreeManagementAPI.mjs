@@ -5,7 +5,7 @@ const WORKSPACE_ACTIONS = new Set([
 ]);
 const SERVICE_ACTIONS = new Set(["initialize", "update", "profile", "start", "restart", "stop"]);
 const JOB_ACTIONS = new Set([
-  "cancel", "confirm", "resolve-conflict", "retry", "commit-policy-prepare", "commit-policy-decisions",
+  "cancel", "confirm", "decide-collision", "resolve-conflict", "retry", "commit-policy-prepare", "commit-policy-decisions",
   "commit-policy-residue", "cancel-preview", "rollback", "resume"
 ]);
 
@@ -99,7 +99,8 @@ export class ClientWorktreeManagementAPI {
     jobId = validId(jobId, "INVALID_JOB_ID");
     if (!JOB_ACTIONS.has(action)) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
     if (action === "cancel-preview") return this.worktrees.prepareRollback(jobId);
-    const job = action === "resume" ? this.worktrees.resumeRollbackReview(jobId)
+    const job = action === "decide-collision" ? await this.worktrees.decideCollision(jobId,input)
+      : action === "resume" ? await this.worktrees.resumeRollbackReview(jobId)
       : action === "rollback" ? await this.worktrees.confirmRollback(jobId, input) : action === "confirm"
       ? await this.worktrees.confirm(jobId, input)
       : action === "cancel"

@@ -3,7 +3,6 @@ import CorptieClientCore
 
 struct ConversationNativeBusinessDetail: View {
     @Environment(\.detailFixedContentWidth) private var fixedContentWidth
-    @State private var fallbackSizes: [String: DetailWidgetSize] = [:]
     let store: ClientDetailBusinessStore
     var commandStore: ClientDetailBusinessStore? = nil
     private var operationStore: ClientDetailBusinessStore { commandStore ?? store }
@@ -22,8 +21,12 @@ struct ConversationNativeBusinessDetail: View {
     @State private var cardReorder = DetailCardReorderController()
     #endif
     private var cards: [ClientDetailBusinessCardState] {
+        Self.cards(store: store, context: context, arrangement: arrangement, includesProvider: adapters.configuration != nil)
+    }
+    private static func cards(store: ClientDetailBusinessStore, context: ClientDetailContext,
+                              arrangement: ConversationDetailCardArrangement, includesProvider: Bool) -> [ClientDetailBusinessCardState] {
         let ordered = arrangement.ordered(ClientDetailCardPolicy.orderedCards(in: store, context: context))
-        return adapters.configuration == nil ? ordered.filter { $0.card.kind != "provider" } : ordered
+        return includesProvider ? ordered : ordered.filter { $0.card.kind != "provider" }
     }
     private var canReorder: Bool {
         store.isCurrent && !handle.retired && (activity?.allows(generation: activity?.generation ?? 0) ?? true)
@@ -32,31 +35,22 @@ struct ConversationNativeBusinessDetail: View {
         let scope = handle.scope
         return [scope.serverID, scope.ownerID, scope.principalID, scope.sessionID, scope.taskID ?? "", scope.workID ?? ""]
     }
-    private struct SizedCard: Identifiable {
-        let state: ClientDetailBusinessCardState
-        let size: DetailWidgetSize
-        let id: String
-    }
     var body: some View {
-        let source = cards
-        let sizes = renderState?.widgetSizes ?? fallbackSizes
-        let snapshot = source.map { SizedCard(state: $0, size: sizes[$0.id] ?? .medium, id: $0.id) }
-        let sizingInput = renderState == nil ? source.map(\.card) : nil
+        let snapshot = cards
         Group {
         #if os(macOS)
         let input = DetailCardReorderController.Input(scope: reorderScope, enabled: canReorder,
-            items: snapshot.map { .init(id: $0.id, size: $0.size) })
+            items: snapshot.map(\.id))
         let generation = activity?.generation ?? 0
-        let states = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.id, $0) })
-        grid(cardReorder.displayOrder(snapshot.map(\.id)).compactMap { states[$0] })
+        grid(cardReorder.displayOrder(snapshot))
             .environment(\.detailCardReorderController, cardReorder)
             .background(DetailCardReorderContainerProbe(controller: cardReorder))
             .overlay(alignment: .topLeading) { DetailCardReorderOverlay(preview: cardReorder.preview) }
             .coordinateSpace(name: ObjectIdentifier(cardReorder))
             .onChange(of: input, initial: true) { _, value in
-                cardReorder.synchronize(value) { [store, handle, activity, arrangement] source, destination in
+                cardReorder.synchronize(value) { [store, handle, activity, arrangement, context, includesProvider = adapters.configuration != nil] source, destination in
                     guard store.isCurrent, !handle.retired, activity?.allows(generation: generation) ?? true else { return }
-                    let current = cards
+                    let current = Self.cards(store: store, context: context, arrangement: arrangement, includesProvider: includesProvider)
                     arrangement.move([source], before: destination, cards: current)
                 }
             }
@@ -65,17 +59,11 @@ struct ConversationNativeBusinessDetail: View {
         grid(snapshot)
         #endif
         }
-        .onChange(of: sizingInput, initial: true) { old, next in
-            guard let next else { return }
-            let prepared = DetailWidgetSizing.prepare(previous: old ?? [], current: next, cached: fallbackSizes)
-            if fallbackSizes != prepared.sizes { fallbackSizes = prepared.sizes }
-        }
     }
 
-    private func grid(_ snapshot: [SizedCard]) -> some View {
-        DetailWidgetLayout(sizes: snapshot.map(\.size), fixedWidth: fixedContentWidth) {
-            ForEach(snapshot) { sized in
-                let state = sized.state
+    private func grid(_ snapshot: [ClientDetailBusinessCardState]) -> some View {
+        VStack(alignment: .leading, spacing: ConversationDetailWidgetMetrics.spacing) {
+            ForEach(snapshot, id: \.id) { state in
                 Group {
                     if state.card.loadState == "error" {
                         NativeBusinessCard(state: state, api: api, store: store, commandStore: operationStore, activity: activity, actions: actions, references: adapters.referenceManagement, openArtifact: adapters.openArtifact, workID: context.workID,
@@ -88,9 +76,7 @@ struct ConversationNativeBusinessDetail: View {
                 #if os(macOS)
                 .opacity(cardReorder.draft?.source == state.id ? 0 : 1)
                 #endif
-                .detailWidget(sized.size)
-                .environment(\.detailPrefersNaturalContent,
-                    state.card.kind == "taskInfo" || state.card.kind == "provider" || state.card.kind == "turnMetrics" || state.card.loadState == "error")
+                .environment(\.detailCardViewport, viewport(for: state.card))
                 .environment(\.detailCardDrag, canReorder ? .init(scope: reorderScope, cardID: state.id) : nil)
                 .modifier(ConversationDetailCardDropTarget(enabled: canReorder) { payload, after in
                     guard canReorder else { return false }
@@ -100,6 +86,11 @@ struct ConversationNativeBusinessDetail: View {
         }
         .frame(width: fixedContentWidth)
     }
+    private func viewport(for card: ClientDetailBusinessCard) -> DetailCardViewport {
+        if case .hits(let list) = card.payload, list.items.count > 4 { return .pagedCollection }
+        return card.kind == "provider" ? .provider : .content
+    }
+
     @ViewBuilder private func sharedCard(_ state: ClientDetailBusinessCardState) -> some View {
         switch state.card.payload {
         case .coordinationProgress(let value):
@@ -139,8 +130,29 @@ struct ConversationNativeBusinessDetail: View {
     }
 }
 
+private struct CollectionPagingVisibility: ViewModifier {
+    let enabled: Bool
+    @Binding var nearEnd: Bool
+    @Binding var visible: Bool
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15, iOS 18, *), enabled {
+            content
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    // Lazy rows refine the document extent as they appear.
+                    // Prefetch within one viewport, once per approach.
+                    geometry.containerSize.height > 0 && geometry.contentSize.height > 0
+                        && geometry.visibleRect.maxY >= geometry.contentSize.height - geometry.containerSize.height
+                } action: { _, atEnd in nearEnd = atEnd }
+                .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        } else {
+            content
+        }
+    }
+}
+
 private struct NativeBusinessCard: View {
-    @Environment(\.detailWidgetSize) private var widgetSize
+    @Environment(\.detailCardViewport) private var viewport
     @Bindable var state: ClientDetailBusinessCardState
     let api: ClientDetailAPI?
     let store: ClientDetailBusinessStore
@@ -163,6 +175,15 @@ private struct NativeBusinessCard: View {
         var nearViewport = false
     }
     @State private var pageTailVisibility = PageTailVisibility()
+    @State private var nearCollectionEnd = false
+    @State private var collectionVisible = false
+    private var usesScrollMetrics: Bool {
+        if #available(macOS 15, iOS 18, *) { return viewport == .pagedCollection }
+        return false
+    }
+    private var eligiblePageTail: PageTailVisibility {
+        usesScrollMetrics ? .init(cursor: card.nextCursor, nearViewport: nearCollectionEnd && collectionVisible) : pageTailVisibility
+    }
     @State private var automaticPageConsumed = false
     @State private var automaticPageTask: Task<Void, Never>?
     @State private var runningAutomaticRequest: AutomaticPageRequest?
@@ -174,10 +195,10 @@ private struct NativeBusinessCard: View {
         let cursor: String
     }
     private var automaticPageRequest: AutomaticPageRequest? {
-        guard card.kind == "memoryHits", pageTailVisibility.nearViewport, !automaticPageConsumed,
+        guard card.kind == "memoryHits", eligiblePageTail.nearViewport, !automaticPageConsumed,
               state.pageError == nil, store.isCurrent, api != nil,
               activity?.isActive ?? true, let cursor = card.nextCursor,
-              pageTailVisibility.cursor == cursor else { return nil }
+              eligiblePageTail.cursor == cursor else { return nil }
         return .init(sessionID: store.sessionID, generation: store.generation,
                      activityGeneration: activity?.generation ?? 0, revision: card.revision, cursor: cursor)
     }
@@ -224,6 +245,8 @@ private struct NativeBusinessCard: View {
                 }
             }
         }
+        .modifier(CollectionPagingVisibility(enabled: usesScrollMetrics,
+            nearEnd: $nearCollectionEnd, visible: $collectionVisible))
         .sheet(item: $artifactSelection) { selection in
             if let api {
             ConversationNativeArtifactReader(title: selection.row.title, artifactID: selection.row.id,
@@ -237,7 +260,7 @@ private struct NativeBusinessCard: View {
         // Keep request ownership outside the lazy tail: realizing/recycling a
         // prefetched row must not start and cancel network tasks.
         .onChange(of: automaticPageRequest, initial: true) { _, request in startAutomaticPage(request) }
-        .onChange(of: pageTailVisibility.nearViewport) { _, near in
+        .onChange(of: eligiblePageTail.nearViewport) { _, near in
             if !near, runningAutomaticRequest == nil { automaticPageConsumed = false }
         }
         .onChange(of: activity?.generation) { _, _ in resetAutomaticPage() }
@@ -277,7 +300,7 @@ private struct NativeBusinessCard: View {
             runningAutomaticRequest = nil; automaticPageTask = nil
             // One read per approach to the bottom, including when SwiftUI
             // anchors the appended tail in place or evicts rows at the cap.
-            if !pageTailVisibility.nearViewport { automaticPageConsumed = false }
+            if !eligiblePageTail.nearViewport { automaticPageConsumed = false }
         }
     }
     @ViewBuilder private var content: some View {
@@ -430,7 +453,7 @@ private struct NativeBusinessCard: View {
         if count == 0 {
             Text("暂无内容").font(.caption).foregroundStyle(.secondary)
             pageTail
-        } else if widgetSize != nil {
+        } else if viewport != nil {
             LazyVStack(alignment: .leading, spacing: 12) { windowNotice; rows(); pageTail }
         } else if count > 4 || card.nextCursor != nil || longContent {
             ScrollView(.vertical) {
@@ -451,22 +474,27 @@ private struct NativeBusinessCard: View {
             let cursor = card.nextCursor
             // Geometry is reduced to one local Boolean. It never changes card
             // measurements or publishes a scroll offset to the dashboard.
-            HStack(spacing: 6) {
+            let indicator = HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
                 Text("正在加载…").font(.caption).foregroundStyle(.secondary)
             }
             .opacity(state.loading ? 1 : 0)
             .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             .accessibilityHidden(!state.loading)
-            .onGeometryChange(for: PageTailVisibility.self) { proxy in
-                let marker = CGRect(origin: .zero, size: proxy.size)
-                guard let viewport = proxy.bounds(of: .scrollView), viewport.height > 0,
-                      viewport.insetBy(dx: 0, dy: -64).intersects(marker) else { return .init(cursor: cursor) }
-                // Also respect the outer rail, so a card below its viewport
-                // cannot prefetch merely because its own content is short.
-                return .init(cursor: cursor,
-                    nearViewport: proxy.bounds(of: .named("conversation.detail.rail"))?.intersects(marker) ?? true)
-            } action: { pageTailVisibility = $0 }
+            if usesScrollMetrics {
+                indicator
+            } else {
+                indicator
+                    .onGeometryChange(for: PageTailVisibility.self) { proxy in
+                        let marker = CGRect(origin: .zero, size: proxy.size)
+                        guard let viewport = proxy.bounds(of: .scrollView), viewport.height > 0,
+                              viewport.insetBy(dx: 0, dy: -64).intersects(marker) else { return .init(cursor: cursor) }
+                        // Also respect the outer rail, so a card below its viewport
+                        // cannot prefetch merely because its own content is short.
+                        return .init(cursor: cursor,
+                            nearViewport: proxy.bounds(of: .named("conversation.detail.rail"))?.intersects(marker) ?? true)
+                    } action: { pageTailVisibility = $0 }
+            }
         } else if card.nextCursor != nil {
             // A task on a lazy tail can repeatedly appear/cancel at the viewport
             // boundary, invalidating layout even when loadMore returns early.

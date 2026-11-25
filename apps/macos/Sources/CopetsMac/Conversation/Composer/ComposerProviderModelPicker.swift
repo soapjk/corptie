@@ -88,7 +88,15 @@ struct ComposerProviderModelPicker<Options: View>: View {
                 }
                 if current { options() }
                 if let message = note ?? loadError { Text(message).font(.caption).textSelection(.enabled) }
-                Button(L10n("Reload models")) { reload += 1 }
+                Button { reload += 1 } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n("Reload models"))
+                .help(L10n("Reload models"))
             }.padding(10).frame(width: 240)
         }
         .frame(height: 285)

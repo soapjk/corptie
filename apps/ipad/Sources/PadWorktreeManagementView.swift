@@ -77,6 +77,8 @@ struct PadWorktreeManagementView: View {
     @State private var pendingGitOperation: PadPendingGitOperation?
     @State private var pendingSync: ClientManagedWorktree?
     @State private var pendingCleanup: [ClientManagedWorktree] = []
+    @State private var scannedMainProject: ClientManagedGitProject?
+    @State private var scanningMainProject = false
     @State private var planScope: PadWorktreePlanScope?
     @State private var showingJobReview = false
     @State private var planSheetDismissed = true
@@ -129,7 +131,7 @@ struct PadWorktreeManagementView: View {
             PadWorktreeMarkdownSheet(jobID: target.id, manager: manager, connection: connection)
         }
         .sheet(item: $rollbackJob) { selected in
-            WorktreeRollbackReviewView(prepare: {
+            WorktreeRollbackReviewView(phase: manager.visibleJob?.id == selected.id ? manager.visibleJob?.phase : nil, prepare: {
                 try await manager.prepareRollback(jobID: selected.id, connection: connection)
             }, confirm: { reviewID, discardChanges, includeAdditional in
                 try await manager.confirmRollback(jobID: selected.id, reviewID: reviewID,
@@ -157,13 +159,14 @@ struct PadWorktreeManagementView: View {
                 : "请先解决并暂存所有冲突。完成后可回到集成任务继续验证。"))
         }
         .sheet(item: $planScope, onDismiss: {
+            scannedMainProject = nil
             planSheetDismissed = true
             if reviewAfterPlanDismissal {
                 reviewAfterPlanDismissal = false
                 showingJobReview = true
             }
         }) { scope in
-            if let project = manager.detail?.project {
+            if let project = scope == .main ? scannedMainProject : manager.detail?.project {
                 PadWorktreePlanSheet(project: project, scope: scope) { operation, sources, target in
                     Task {
                         let previousJobID = manager.visibleJob?.id
@@ -342,12 +345,24 @@ struct PadWorktreeManagementView: View {
 
     private func integrationActions(_ project: ClientManagedGitProject) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button { planScope = .main } label: {
-                Label("一键合并至 main", systemImage: "arrow.triangle.merge")
+            Button {
+                scanningMainProject = true
+                Task {
+                    defer { scanningMainProject = false }
+                    do {
+                        let api = ClientWorktreeAPI(transport: try await connection.transport())
+                        let scanned = try await api.repository(repository.id, forceFresh: true)
+                        guard manager.detail?.repository.id == scanned.repository.id else { return }
+                        scannedMainProject = scanned.project
+                        planScope = .main
+                    } catch { manager.errorMessage = error.localizedDescription }
+                }
+            } label: {
+                Label(scanningMainProject ? "正在扫描工作树…" : "一键合并至 main", systemImage: "arrow.triangle.merge")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(manager.planning || manager.jobBusy
+            .disabled(scanningMainProject || manager.planning || manager.jobBusy
                 || ["queued", "running", "paused", "cancellation_requested", "replanning"].contains(manager.visibleJob?.status ?? ""))
             .accessibilityIdentifier("worktree.integrate.preflight")
 
@@ -799,7 +814,7 @@ enum PadWorktreePlanScope: String, Identifiable {
     var id: Self { self }
 
     func candidates(in project: ClientManagedGitProject) -> [ClientManagedWorktree] {
-        project.worktrees.filter { self == .main ? !$0.isMain : PadWorktreePlanDefaults.eligible($0) }
+        project.worktrees.filter { self == .main ? !$0.isMain && $0.availability == "available" && !$0.isDetached && $0.branchName != nil : PadWorktreePlanDefaults.eligible($0) }
     }
 }
 

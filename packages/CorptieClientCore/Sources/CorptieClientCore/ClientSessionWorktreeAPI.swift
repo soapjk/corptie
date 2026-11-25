@@ -274,6 +274,22 @@ public struct ClientSessionWorktreeAPI: Sendable {
     public func job(_ id: String) async throws -> ClientWorktreeJob {
         let result: Envelope = try await request(root + ["jobs", id]); try validateJobBinding(result.job); return result.job
     }
+    public func decideCollision(jobID: String, fingerprint: String, choices: [String: String], mode: String = "apply", offset: Int = 0, draftRevision: Int? = nil, path: String? = nil, mergedText: String? = nil) async throws -> ClientWorktreeJob {
+        struct FileDecision: Encodable { let path: String; let choice: String; let text: String? }
+        struct Body: Encodable { let fingerprint: String; let files: [FileDecision]; let mode: String; let offset: Int; let draftRevision: Int?; let path: String? }
+        let current = try await job(jobID)
+        guard current.collisionReview?.fingerprint == fingerprint else {
+            throw ClientServiceFailure(statusCode: 409, code: "COLLISION_DECISION_STALE")
+        }
+        let actionPath: [String]
+        switch route {
+        case .desktop: actionPath = root + ["jobs", jobID, "decide-collision"]
+        case .pairedDevice: actionPath = root + ["jobs", jobID, "actions", "decide-collision"]
+        }
+        let body = Body(fingerprint: fingerprint, files: choices.map { FileDecision(path: $0.key, choice: $0.value, text: $0.key == path ? mergedText : nil) }, mode: mode, offset: offset, draftRevision: draftRevision, path: path)
+        let envelope: Envelope = try await request(actionPath, body: JSONEncoder().encode(body))
+        return envelope.job
+    }
     public func jobAction(_ id: String, action: String, sessionID: String? = nil) async throws -> ClientWorktreeJob {
         guard ["cancel", "retry"].contains(action) else { throw ClientConnectionError.invalidEndpoint }
         if expectedWorktreeID != nil || sessionID != nil {

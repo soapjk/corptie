@@ -126,7 +126,7 @@ export function createProductEventPublisher({
       }
       if (type === "SessionAbilitiesChanged") notify("inspector invalidate",
         () => gateway?.inspectorEvents.invalidate([sessionId, requestedSessionId].filter(Boolean)), type);
-      if (type === "ChildTaskDiscardConfirmationRequested" && payload?.notice) notify("user decision",
+      if (["ChildTaskDiscardConfirmationRequested","ChildTaskAttentionRequired"].includes(type) && payload?.notice) notify("user decision",
         () => gateway?.events.publishUserDecisionNotice?.(payload.notice), type);
       if (type === "VerificationBudgetChanged") {
         notify("inventory invalidate", () => gateway?.events.invalidate({ inventory: true }), type);

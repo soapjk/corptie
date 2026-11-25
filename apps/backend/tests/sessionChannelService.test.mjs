@@ -1130,3 +1130,77 @@ test("a paused parent with no active Provider receives both Channel messages in 
   assert.equal(mailbox.get("session:a",rows[0].messageId).body, "second");
   assert.equal(mailbox.get("session:a",rows[1].messageId).read, false);
 });
+
+test("channel dispatch admits the receipt required by the unified sender before any Provider call", async () => {
+  const f = await mailboxFixture();
+  try {
+    const { createCoordinationDeliveryDomain } = await import("../src/store/coordinationDeliveryDomain.mjs");
+    const { messageDomainHandlers } = await import("../src/store/messageDomainCommands.mjs");
+    const domain = createCoordinationDeliveryDomain(f.store, { channels: f.service, channelMailbox: f.mailbox });
+    f.store.upsertSession({ ...f.store.getSession("provider:b"), status: "complete" });
+    f.store.claimAgentTask(f.enqueue().taskId);
+    const route = f.service.resolveDeliveryRoute(f.head.deliveryId);
+    const dispatch = domain.prepareSessionChannelDeliveryDispatch(f.head.deliveryId, route);
+    const delivery = f.store.getMessageDelivery(dispatch.metadata.deliveryId);
+    assert.equal(delivery.messageId, dispatch.metadata.messageId);
+    assert.equal(delivery.attemptCount, 0);
+    const claim = () => messageDomainHandlers.beginMessageDispatch(f.store, {
+      sessionId: route.providerSessionId, deliveryId: delivery.deliveryId, reference: route, startedAt: f.service.clock()
+    });
+    assert.equal(claim().allowed, true);
+    assert.equal(claim().code, "MESSAGE_DELIVERY_ALREADY_CLAIMED");
+  } finally { await f.close(); }
+});
+
+test("restart closes only a channel batch with a recorded pre-Provider rejection and frees its session", async () => {
+  const f = await mailboxFixture();
+  try {
+    const { enqueueCoordinationEffect, coordinationEffectHandlers } = await import("../src/store/coordinationEffects.mjs");
+    const work = f.enqueue();
+    f.store.claimAgentTask(work.taskId);
+    const batch = f.mailbox.prepareBatch(f.head.deliveryId, work.taskId);
+    f.mailbox.mark(batch.batch_id, "unknown");
+    const route = f.service.resolveDeliveryRoute(f.head.deliveryId);
+    const effect = enqueueCoordinationEffect(f.store, "channel.delivery",
+      { deliveryId: f.head.deliveryId, route, batchId: batch.batch_id }, { deliveryId: f.head.deliveryId });
+    const claim = coordinationEffectHandlers.claimCoordinationEffect(f.store, effect.effectId);
+    coordinationEffectHandlers.settleCoordinationEffect(f.store, effect.effectId,
+      { claimId: claim.claimId, outcome: "unknown", errorCode: "TRANSPORT_CLOSED" });
+    f.mailbox.recoverInterruptedBatches();
+    assert.equal(f.store.getAgentTask(work.taskId).status, "running");
+    f.store.db.run("UPDATE event_outbox SET last_error='MESSAGE_DELIVERY_NOT_FOUND' WHERE outbox_id=?", [effect.effectId]);
+    f.mailbox.recoverInterruptedBatches();
+    f.mailbox.recoverInterruptedBatches();
+    assert.equal(f.store.getRunningAgentTaskForSession(work.sessionId), null);
+    assert.equal(f.store.getAgentTask(work.taskId).executionEvidence.restartRecovery.state, "not_sent");
+    assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId).status, "failed");
+    assert.equal(f.service.getDelivery(f.head.deliveryId).status, "failed");
+    assert.equal(f.mailbox.listWakeDeliveries(100, 3).length, 0);
+    const next = f.store.enqueueAgentTask({ taskId:"next", agentId:work.agentId, sessionId:work.sessionId,
+      kind:"user", priority:0, text:"next", source:{type:"remote-client"} });
+    assert.equal(f.store.claimAgentTask(next.taskId).status, "running");
+  } finally { await f.close(); }
+});
+
+test("channel sender propagates a definite pre-send refusal without retrying the batch", async () => {
+  const f = await mailboxFixture();
+  try {
+    const { createCoordinationDeliveryDomain } = await import("../src/store/coordinationDeliveryDomain.mjs");
+    const { createSessionChannelDeliveryOperation } = await import("../src/application/sessionChannelDeliveryOperation.mjs");
+    const domain = createCoordinationDeliveryDomain(f.store, { channels:f.service, channelMailbox:f.mailbox });
+    f.store.claimAgentTask(f.enqueue().taskId);
+    let calls = 0;
+    const operation = createSessionChannelDeliveryOperation({
+      store: {query:(name,args)=>domain[name](...args), command:(name,args)=>domain[name](...args)},
+      sessionChannelService:f.service, now:f.service.clock,
+      sendMessage:async () => {
+        calls++;
+        throw Object.assign(new Error("Rejected before Provider call"), {code:"STALE_WORKSPACE_ROUTE",dispatchState:"not_sent"});
+      }
+    });
+    assert.equal((await operation.dispatchSessionChannelDelivery(f.head.deliveryId)).status, "failed");
+    assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId).status, "failed");
+    assert.equal(f.mailbox.listWakeDeliveries(100, 3).length, 0);
+    assert.equal(calls, 1);
+  } finally { await f.close(); }
+});

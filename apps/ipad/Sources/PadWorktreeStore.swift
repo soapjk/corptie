@@ -517,7 +517,7 @@ final class PadWorktreeStore {
         }
     }
 
-    func prepareRollback(jobID: String, connection: PadConnection) async throws -> (ClientWorktreeRollbackPreview?, Bool) {
+    func prepareRollback(jobID: String, connection: PadConnection) async throws -> ClientWorktreeRollbackState {
         let token = operationScope
         guard let current = job, current.id == jobID, !jobBusy, !planning,
               current.status != "awaiting_confirmation",
@@ -538,7 +538,9 @@ final class PadWorktreeStore {
             }
             replaceJob(result.job)
             rollbackReview = result.rollback
-            return (result.rollback, !["completed", "canceled"].contains(result.job.status))
+            return ClientWorktreeRollbackState(reported: result.rollbackState, status: result.job.status,
+                phase: result.job.phase, preview: result.rollback, canResume: result.job.supports("resume"),
+                diagnostic: result.job.error ?? result.job.diagnosticText)
         } catch { ClientFailureDiagnostics.log(error, operation: "PadWorktreeStore.prepareRollback"); throw rollbackFailure(PadWorktreeFailure.describe(error, stage: "读取回滚范围")) }
     }
 
@@ -550,7 +552,7 @@ final class PadWorktreeStore {
               let review = rollbackReview, review.id == reviewID, review.jobId == jobID else {
             throw rollbackFailure("任务已变化，请刷新回滚范围。")
         }
-        guard !review.targets.contains(where: { ["resolve_git_operation", "review_diverged_history"].contains($0.mode) }),
+        guard !review.targets.contains(where: { ["resolve_git_operation", "review_diverged_history", "resolve_untracked_collision"].contains($0.mode) }),
               discardChanges || !review.targets.contains(where: \.requiresPreservation),
               includeAdditionalCommits || !review.targets.contains(where: { !$0.additionalCommits.isEmpty || $0.published }) else {
             throw rollbackFailure("请先处理 Git 状态，并明确确认当前回滚范围中的修改和额外提交。")

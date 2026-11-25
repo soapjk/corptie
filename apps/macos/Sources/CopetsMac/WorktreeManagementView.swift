@@ -303,7 +303,10 @@ struct WorktreeManagementView: View {
     @State private var pendingGitOperationAction: PendingGitOperationAction?
     @State private var pendingIntegrationCancellationJobID: String?
     @State private var pendingRollbackJob: WorktreeIntegrationJob?
+    @State private var stopAfterRollbackDismissal: String?
     @State private var showingIntegrationSelection = false
+    @State private var scannedIntegrationProject: ManagedGitProject?
+    @State private var scanningIntegrationSources = false
     @State private var integrationSources: [String]?
 
     @State private var layoutMode: WorktreeLayoutMode = .threeColumns
@@ -410,12 +413,14 @@ struct WorktreeManagementView: View {
             WorktreeIntegrationFlowSheet(client: client, isPresented: $showingPlan)
         }
         .sheet(isPresented: $showingIntegrationSelection, onDismiss: {
-            guard let sources = integrationSources else { return }
+            let repositoryID = scannedIntegrationProject?.repositoryId
+            scannedIntegrationProject = nil
+            guard let sources = integrationSources, client.selection.repositoryId == repositoryID else { return }
             integrationSources = nil
             showingPlan = true
             Task { await client.prepareMainIntegration(sourceWorktreeIds: sources) }
         }) {
-            WorktreeMainIntegrationSelection(worktrees: client.detail?.project.worktrees ?? []) { sources in
+            WorktreeMainIntegrationSelection(worktrees: scannedIntegrationProject?.worktrees ?? []) { sources in
                 integrationSources = sources
             }
         }
@@ -493,15 +498,22 @@ struct WorktreeManagementView: View {
         .modifier(WorktreeIntegrationCancellationDialog(jobID: $pendingIntegrationCancellationJobID) { jobID in
             Task { await client.cancelIntegration(expectedJobID: jobID) }
         })
-        .sheet(item: $pendingRollbackJob) { selected in
-            WorktreeRollbackReviewView(prepare: {
+        .sheet(item: $pendingRollbackJob, onDismiss: {
+            if let jobID = stopAfterRollbackDismissal {
+                stopAfterRollbackDismissal = nil
+                pendingIntegrationCancellationJobID = jobID
+            }
+        }) { selected in
+            WorktreeRollbackReviewView(phase: client.job?.id == selected.id ? client.job?.phase : nil, prepare: {
                 try await client.prepareRollbackReview(expectedJobID: selected.id)
             }, confirm: { reviewID, discardChanges, includeAdditional in
                 try await client.confirmRollback(expectedJobID: selected.id, reviewID: reviewID,
                     discardChanges: discardChanges, includeAdditionalCommits: includeAdditional)
             }, resume: {
                 try await client.resumeRollbackReview(expectedJobID: selected.id)
-            })
+            }, requestStop: client.job?.id == selected.id && client.job?.canCancel == true && client.job?.status == "paused" ? {
+                stopAfterRollbackDismissal = selected.id
+            } : nil)
             .frame(minWidth: 640, minHeight: 420)
         }
         .sheet(item: $pendingDeletion) { review in
@@ -1169,13 +1181,22 @@ struct WorktreeManagementView: View {
             HStack(spacing: 8) {
                 Button {
                     integrationSources = nil
-                    showingIntegrationSelection = true
+                    selectionNotice = nil
+                    scanningIntegrationSources = true
+                    Task {
+                        defer { scanningIntegrationSources = false }
+                        do {
+                            scannedIntegrationProject = try await client.scanMainIntegrationSources(repositoryID: project.repositoryId)
+                            showingIntegrationSelection = true
+                        } catch is CancellationError { }
+                        catch { if client.selection.repositoryId == project.repositoryId { selectionNotice = error.localizedDescription } }
+                    }
                 } label: {
-                    Label(L10n("Merge All into main"), systemImage: "arrow.triangle.merge")
+                    Label(scanningIntegrationSources ? L10n("Scanning Worktrees…") : L10n("Merge All into main"), systemImage: "arrow.triangle.merge")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(client.isMutating || client.isPreparingPlan || client.visibleJob?.isActive == true || client.visibleJob?.status == "paused")
+                .disabled(scanningIntegrationSources || client.isMutating || client.isPreparingPlan || client.visibleJob?.isActive == true || client.visibleJob?.status == "paused")
                 .accessibilityIdentifier("worktree.integrate.preflight")
 
                 Menu {
@@ -1336,7 +1357,7 @@ struct WorktreeManagementView: View {
                     .accessibilityIdentifier("worktree.integrate.resolve-with-agent")
                     manualConflictRetryButton()
                 } else if job.supports("retry") {
-                    Button(job.stagedTreeBlocker == nil ? L10n("Retry") : L10n("Revalidate and Continue")) {
+                    Button(job.phase == "outcome_unknown" || job.stagedTreeBlocker != nil ? L10n("Revalidate and Continue") : L10n("Retry")) {
                         Task { await client.retryJob() }
                     }
                         .controlSize(.small)
@@ -1354,16 +1375,19 @@ struct WorktreeManagementView: View {
                     }.controlSize(.small).disabled(client.isMutating)
                 }
                 if job.canCancel {
-                    Button(L10n(job.supports("rollback") ? "查看回滚范围" : "Cancel"), role: .destructive) {
-                        if job.plan.operationType == "sync" || job.status == "awaiting_confirmation" {
-                            pendingIntegrationCancellationJobID = job.id
-                        } else {
-                            pendingRollbackJob = job
-                        }
+                    let runningMerge = job.plan.operationType != "sync" && job.status != "awaiting_confirmation"
+                    Button(L10n(runningMerge ? "Stop Task and Keep Merges" : "Cancel")) {
+                        pendingIntegrationCancellationJobID = job.id
                     }
                     .controlSize(.small)
-                    .disabled(client.isMutating)
+                    .disabled(client.isMutating || job.phase == "rollback_running")
                     .accessibilityIdentifier("worktree.integrate.cancel")
+                    if runningMerge {
+                        Button(L10n("查看回滚范围"), role: .destructive) { pendingRollbackJob = job }
+                            .controlSize(.small)
+                            .disabled(client.isMutating)
+                            .accessibilityIdentifier("worktree.integrate.review-rollback")
+                    }
                 }
             }
             ProgressView(value: job.progress.fraction)
@@ -3193,7 +3217,7 @@ private struct WorktreeIntegrationCancellationDialog: ViewModifier {
 
     func body(content: Content) -> some View {
         content.confirmationDialog(
-            L10n("Cancel this Work merge?"),
+            L10n("Stop this task and keep completed merges?"),
             isPresented: Binding(
                 get: { jobID != nil },
                 set: { if !$0 { jobID = nil } }
@@ -3201,11 +3225,11 @@ private struct WorktreeIntegrationCancellationDialog: ViewModifier {
             titleVisibility: .visible,
             presenting: jobID
         ) { selectedJobID in
-            Button(L10n("Cancel Work Merge"), role: .destructive) {
+            Button(L10n("Stop Task"), role: .destructive) {
                 jobID = nil
                 confirm(selectedJobID)
             }
-            Button(L10n("Keep Running"), role: .cancel) {}
+            Button(L10n("Cancel"), role: .cancel) {}
         } message: { _ in
             Text(L10n("Corptie will stop at a safe boundary and preserve completed commits and unresolved repository state. You can refresh and start a new merge plan afterward."))
         }

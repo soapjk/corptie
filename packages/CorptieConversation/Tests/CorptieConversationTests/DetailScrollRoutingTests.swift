@@ -21,7 +21,7 @@ import Testing
             let host = NSHostingView(rootView: ConversationDetailDashboard {
                 ConversationDetailModuleCard(title: "Session", systemImage: "info.circle") {
                     Text(long ? String(repeating: "Long property\n", count: 40) : "Short property")
-                }.detailWidget(.medium).environment(\.detailPrefersNaturalContent, true)
+                }.environment(\.detailCardViewport, .content)
             })
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 324, height: 500),
                 styleMask: [.borderless], backing: .buffered, defer: false)

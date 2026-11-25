@@ -86,5 +86,5 @@ test("real unrelated Git operations have a recovery action, and conflict edits r
 
 test("already restored and diverged histories are distinguished without comparing only expected HEAD", () => {
   assert.equal(classifyIntegrationRollback(scope, { head: "before" }).mode, "already_restored");
-  assert.equal(classifyIntegrationRollback(scope, { head: "unrelated", baselineIsAncestor: false }).mode, "restore_diverged_baseline");
+  assert.equal(classifyIntegrationRollback(scope, { head: "unrelated", baselineIsAncestor: false }).mode, "review_diverged_history");
 });

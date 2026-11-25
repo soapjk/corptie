@@ -19,6 +19,12 @@ public struct ClientDetailAPI: Sendable {
         var current = negotiating(selected.negotiation)
         current.writesAvailable = selected.writesAvailable; current.paginationAvailable = selected.paginationAvailable; return current
     }
+    public var coordinationWorktrees: ClientSessionWorktreeAPI {
+        .init(transport: transport, route: route == .desktop ? .desktop : .pairedDevice)
+    }
+    public func coordinationStartup(sessionID: String) -> ClientTaskStartupAPI {
+        .init(transport: transport, route: route == .desktop ? .desktop : .paired, sourceSessionId: sessionID)
+    }
     public var actionTransport: ClientDetailActionAPI {
         ClientDetailActionAPI(transport: transport, route: route, negotiation: negotiation)
     }

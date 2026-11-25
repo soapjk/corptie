@@ -1,3 +1,4 @@
+import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import { createArtifactSearchBodyDomain } from "./artifactSearchBodyDomain.mjs";
 import { assertChildDeliveryAuthority } from "./childTaskDeliveryDomainCommands.mjs";
 import { createArtifactMaintenanceDomain } from "./artifactMaintenanceDomain.mjs";
@@ -50,7 +51,7 @@ export function createArtifactDomain(store) {
       if (!stored || value.contentHash && stored.contentHash !== value.contentHash) throw Object.assign(new Error("Delivery version is unavailable."), { code: "CHILD_ARTIFACT_VERSION_UNAVAILABLE" });
       return stored;
     });
-    const context = { kind: operation.actor.type === "shadow_session" ? "child_delivery" : "local_user",
+    const context = { kind: isSessionDelivery(operation.actor) ? "child_delivery" : "local_user",
       actorId: operation.actor.id, workId: operation.workId, childDeliveryOperationId: operation.operationId,
       childDeliverySnapshot: operation.snapshot };
     return { operation, pin, versions, context };

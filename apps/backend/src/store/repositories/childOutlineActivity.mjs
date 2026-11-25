@@ -1,0 +1,66 @@
+// Only lifecycle fields leave the database. Mailbox contents, saved reports and
+// Git snapshots do not belong in the resident task inventory.
+export function readChildOutlineActivity(selectAll, ids) {
+  const byTask = new Map(), placeholders = new Map();
+  const params = ids.map(() => "?").join(",");
+  function placeholder(parent, id, title, activity) {
+    if (!placeholders.has(parent)) placeholders.set(parent, []);
+    placeholders.get(parent).push({id, title, activity});
+  }
+  const rows = selectAll(`SELECT t.id,t.title,t.parent_task_id,t.creation_state,t.creation_error_code,t.lifecycle_state,
+      t.deletion_status,t.deletion_error,CASE WHEN cr.task_id IS NOT NULL THEN NULLIF(cr.phase,'completed') ELSE r.phase END AS recovery_phase,
+      CASE WHEN cr.task_id IS NOT NULL THEN cr.error_message ELSE r.last_error END AS last_error,
+      op.phase AS delivery_phase,op.state AS delivery_state,COALESCE(op.error_message,op.error_code) AS delivery_error,
+      json_extract(a.state_json,'$.phase') AS assignment_phase,json_extract(a.state_json,'$.state') AS assignment_state,
+      json_extract(a.state_json,'$.reclamationRequested') AS reclaim_requested,substr(json_extract(a.state_json,'$.reason'),1,512) AS assignment_reason
+    FROM tasks t LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
+    LEFT JOIN child_task_delivery_operations op ON op.rowid=(SELECT rowid FROM child_task_delivery_operations
+      WHERE child_task_id=t.id ORDER BY created_at DESC,rowid DESC LIMIT 1)
+    LEFT JOIN coordination_progress_assignments a ON a.rowid=(SELECT rowid FROM coordination_progress_assignments
+      WHERE task_id=t.id AND state_json IS NOT NULL ORDER BY created_at DESC,rowid DESC LIMIT 1)
+    WHERE t.parent_task_id IS NOT NULL AND (t.id IN (${params}) OR
+      (t.parent_task_id IN (${params}) AND (t.creation_state<>'ready' OR t.lifecycle_state='done' OR t.deletion_status IS NOT NULL)))
+      AND (t.deletion_status IS NOT 'deleted' OR r.task_id IS NOT NULL OR cr.phase='purge')`,
+    [...ids,...ids]);
+  for (const row of rows) {
+    let phase, state, reason;
+    if (row.creation_state !== "ready" && !row.delivery_state && !row.recovery_phase && !row.deletion_status) {
+      phase = "preparation";
+      state = row.creation_state === "failed" ? "blocked" : "preparing";
+      reason = row.creation_error_code;
+    } else if (row.recovery_phase || row.deletion_status || (row.delivery_state && row.delivery_state !== "completed")) {
+      phase = row.recovery_phase === "purge" || row.deletion_status || row.delivery_phase === "cleanup" ? "reclamation" : "delivery";
+      if (phase === "delivery" && row.delivery_phase === "code") phase = "code_delivery";
+      if (phase === "delivery" && row.delivery_phase === "artifacts") phase = "artifact_delivery";
+      reason = row.last_error || row.deletion_error || row.delivery_error;
+      if (row.delivery_state === "waiting" && !row.last_error && !row.deletion_error) state = "waiting_dependency";
+      else if (reason || ["blocked","failed"].includes(row.delivery_state) || row.deletion_status === "delete_failed") state = "blocked";
+      else state = row.delivery_state === "queued" ? "queued" : "running";
+    } else if (row.assignment_state) {
+      // A manual child can have a progress assignment without a dispatch target.
+      // The task creation receipt is authoritative once it is ready.
+      phase = row.assignment_phase === "preparation" ? "execution" : row.assignment_phase;
+      state = row.assignment_state;
+      reason = row.assignment_reason;
+      if (row.reclaim_requested && !["delivery","reclamation"].includes(phase)) phase = "reclamation_request";
+    } else continue;
+    const activity = {phase:phase || "execution",state,reason:String(reason || "").slice(0,512)};
+    byTask.set(row.id,activity);
+    if (row.creation_state !== "ready" || row.deletion_status === "deleted" ||
+        (row.lifecycle_state === "done" && (row.recovery_phase || row.reclaim_requested || row.delivery_state && row.delivery_state !== "completed"))) {
+      placeholder(row.parent_task_id,row.id,row.title,activity);
+    }
+  }
+  const unbound = selectAll(`SELECT d.parent_task_id,d.dispatch_id,d.status,d.error_code,d.error_message,
+      json_extract(d.request_json,'$.creation.title') AS title FROM task_coordination_dispatches d
+    WHERE d.parent_task_id IN (${params}) AND d.target_task_id IS NULL AND json_extract(d.request_json,'$.action')='create'
+      AND d.status NOT IN ('completed','cancelled')
+      AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.created_by_session_id=d.source_session_id AND t.idempotency_key='coordination:'||d.dispatch_id)
+    ORDER BY d.created_at,d.rowid`,ids);
+  for (const row of unbound) {
+    const state = ["blocked","failed","unknown"].includes(row.status) ? "blocked" : row.status === "waiting_workspace" ? "waiting_dependency" : "preparing";
+    placeholder(row.parent_task_id,row.dispatch_id,row.title || "子任务",
+      {phase:"preparation",state,reason:String(row.error_message || row.error_code || "").slice(0,512)});
+  }
+  return {byTask,placeholders};
+}

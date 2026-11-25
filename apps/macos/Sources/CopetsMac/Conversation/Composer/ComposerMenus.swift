@@ -126,8 +126,11 @@ struct SessionModelMenuSurface: View {
                     }
                 }
             } label: {
-                Label(L10nFormat("Reasoning: %@", reasoningLabel(currentReasoningLevel)), systemImage: "brain")
+                Text(L10nFormat("Reasoning: %@", reasoningLabel(currentReasoningLevel)))
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.visible)
+            .fixedSize()
             .disabled(currentReasoningLevels.isEmpty || switchingReasoning)
         }
 

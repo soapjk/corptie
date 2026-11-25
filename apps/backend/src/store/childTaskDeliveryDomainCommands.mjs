@@ -1,6 +1,8 @@
+import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import {enqueueCoordinationEffect} from "./coordinationEffects.mjs";
 import { assertChildAutomationAllowed } from "../application/manualChildStop.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
+import { DELIVERY_RECEIPT_MISSING } from "../domain/childDeliveryReceipt.mjs";
 import { ChildTaskDeliveryRepository } from "./repositories/childTaskDeliveryRepository.mjs";
 
 // These helpers compose with Task completion in its existing writer
@@ -17,19 +19,21 @@ export function presentChildDelivery(store, operation) {
     SELECT 1 FROM child_artifact_cleanup_files WHERE task_id=?
     UNION ALL SELECT 1 FROM child_artifact_lifecycle l JOIN child_artifact_sweep q USING(artifact_id)
       WHERE l.retired_task_id=?
+    UNION ALL SELECT 1 FROM child_reclamation_receipts WHERE task_id=? AND completed_at IS NULL
     UNION ALL SELECT 1 FROM coordination_shadow_reclamation WHERE task_id=? AND ?='shadow_session' LIMIT 1`,
-  [operation.taskId, operation.taskId, operation.taskId, operation.actor?.type ?? ""]));
+  [operation.taskId, operation.taskId, operation.taskId, operation.taskId, operation.actor?.type ?? ""]));
   return { operationId: operation.operationId, taskId: operation.taskId, parentTaskId: operation.parentTaskId,
     title: operation.snapshot.title, state: operation.state, phase: operation.phase,
     errorCode: operation.errorCode, errorMessage: operation.errorMessage,
     createdAt: operation.createdAt, updatedAt: operation.updatedAt, cleanupPending,
+    preservableStartupId: operation.errorCode === "STARTUP_ALLOCATION_PATH_MISSING" ? unboundStartupId(store,store.getTask(operation.taskId)) : null,
     gitJobId: operation.progress.gitJobId ?? null,
     acceptedHeadOid: store.getTaskCompletionOperation(operation.approvalOperationId)?.details?.childDelivery?.git?.headOid ?? null,
     artifacts: operation.snapshot.artifacts.filter(pin => pin.disposition !== "legacy").flatMap(pin =>
       (pin.deliveryVersions ?? [{ version: pin.currentVersion,
         contentHash: pin.versions?.find(item => item.version === pin.currentVersion)?.contentHash }])
         .map(version => ({ artifactId: pin.artifactId, title: pin.title, ...version }))),
-    canRetry: operation.state === "blocked" || operation.state === "waiting" };
+    canRetry: operation.errorCode !== DELIVERY_RECEIPT_MISSING && ["blocked","waiting"].includes(operation.state) };
 }
 
 // Reused by Artifact ownership commits and delivery execution in the same
@@ -48,9 +52,28 @@ export function assertChildDeliveryAuthority(store,id,{expectedSnapshot=null,req
   }
   if(!child||!parent||child.parent_task_id!==parent.id||child.work_id!==operation.workId||parent.work_id!==operation.workId||parent.archived||parent.deletion_status)
     fail("CHILD_DELIVERY_SCOPE_INVALID","父子任务已不在当前交付范围。");
+  const retained = operation.progress.preserveStartup;
+  if (retained && child.deletion_status !== 'deleted' && unboundStartupId(store,child) !== retained.startupId)
+    fail('STARTUP_CLEANUP_SCOPE_CHANGED','启动记录或任务绑定已改变，请重新核对。');
   if(requiredPhase&&operation.phase!==requiredPhase)fail("CHILD_DELIVERY_PHASE_CHANGED","交付阶段已变化。");
   if(expectedSnapshot&&JSON.stringify(operation.snapshot)!==JSON.stringify(expectedSnapshot))fail("CHILD_DELIVERY_VERSION_CHANGED","交付版本已变化。");
-  if(operation.actor?.type==="shadow_session"){
+  const receipt=store.selectOne(`SELECT r.session_id FROM child_reclamation_receipts r
+    JOIN task_coordination_dispatches d ON d.dispatch_id=r.dispatch_id AND d.target_task_id=r.task_id
+      AND d.parent_task_id=r.parent_task_id AND d.source_session_id=r.session_id
+    WHERE r.operation_id=? AND r.task_id=? AND r.parent_task_id=? AND r.completed_at IS NULL
+      AND (json_extract(d.request_json,'$.action')='request_reclamation' OR
+        (json_extract(d.request_json,'$.closeoutMode')='host_on_result' AND d.status='completed'
+          AND NOT EXISTS (SELECT 1 FROM task_coordination_dispatches newer WHERE newer.target_task_id=d.target_task_id
+            AND newer.rowid>d.rowid AND json_extract(newer.request_json,'$.action') IN ('send','create'))))`,[id,child.id,parent.id]);
+  const native=store.selectOne('SELECT native_user_id FROM child_reclamation_receipts WHERE operation_id=? AND task_id=? AND parent_task_id=? AND native_user_id IS NOT NULL AND completed_at IS NULL',[id,child.id,parent.id]);
+  if(native){
+    assertChildAutomationAllowed(store,child.id);
+  }else if(receipt){
+    const logical=store.getLogicalSession(receipt.session_id);
+    if(!logical || logical.archived || store.getSession(logical.legacySessionId)?.taskId!==parent.id)
+      fail("CHILD_DELIVERY_SCOPE_INVALID","发起回收的父会话已离开任务。");
+    assertChildAutomationAllowed(store,child.id);
+  }else if(operation.actor?.type==="shadow_session"){
     assertChildAutomationAllowed(store,operation.taskId);
     const delegation=coordinationDelegation(store,operation.actor.id);
     if(delegation?.kind!=="summary-shadow"||delegation.taskId!==operation.parentTaskId)fail("SHADOW_REVIEW_CHANGED","汇总会话授权或绑定已变化。");
