@@ -63,6 +63,7 @@ extension UnifiedConsoleView {
                     .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id)
             case .pendingChild(let child):
                 pendingChildRow(child)
+                    .consoleOutlineRowSurface(isSelected: false)
             case .empty(_, let title):
                 outlineGroupEmptyRow(title)
             case .more(let workID, let count):
