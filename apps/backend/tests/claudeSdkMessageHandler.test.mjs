@@ -130,3 +130,15 @@ test("Claude system status and stream metadata publish throttled Provider activi
   assert.equal(events[0].activityKind, "requesting");
   assert.equal(session.turnState, "running");
 });
+
+test("Claude overload preserves the actual attempt and wait in the shared event", async () => {
+  const {mapClaudeProviderEvent} = await import("../src/application/providerEventEnvelope.mjs");
+  const { handler, session, events } = fixture();
+  await handler.handleSdkMessage(session, {type:"system", subtype:"api_retry", attempt:2, max_retries:5,
+    retry_delay_ms:12000, error_status:529, error:"overloaded"});
+  const receivedAt = "2026-11-25T09:00:00.000Z";
+  const envelope = mapClaudeProviderEvent({event:events.at(-1), receivedAt,
+    binding:{providerId:"claude",providerSessionId:"sdk-session",bindingId:"binding",routingVersion:1}});
+  assert.equal(envelope.payload.error.code, "MODEL_AT_CAPACITY");
+  assert.deepEqual(envelope.payload.capacityRetry, {attempt:2, maximum:5, retryAt:"2026-11-25T09:00:12.000Z"});
+});

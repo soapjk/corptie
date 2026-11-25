@@ -1,6 +1,8 @@
 import { codexNoToolsConfig } from "./codexNoToolsPolicy.mjs";
 import { codexMcpRequestMetadata } from "./codexMcpRequestMetadata.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
+import { join } from "node:path";
+import { runCodexStateOperation } from "../runtime/codexStateWorkerRunner.mjs";
 import { spawn } from "node:child_process";
 import { executeCodexSlashCommand } from "./codexSlashCommands.mjs";
 import { createHash, randomUUID } from "node:crypto";
@@ -195,7 +197,15 @@ export class CodexAppServerClient {
   async probeTurnExecution(threadId, turnId, missing) {
     await this.initialize();
     const { probeCodexTurnExecution } = await import("./codexTurnExecutionProbe.mjs");
-    return probeCodexTurnExecution((method, params) => this.request(method, params), threadId, turnId, missing);
+    const result = await probeCodexTurnExecution((method, params) => this.request(method, params), threadId, turnId, missing);
+    if (result.state !== "running") return result;
+    const env = this.transport.env;
+    const home = (typeof env === "function" ? env() : env)?.CODEX_HOME;
+    if (home) {
+      result.capacityRetry = await runCodexStateOperation({ operation: "readCapacityRetry",
+        runtimeHome: home, statePath: join(home, "logs_2.sqlite"), threadId, turnId }).catch(() => null);
+    }
+    return result;
   }
 
   async readThreadStoragePath(threadId) {

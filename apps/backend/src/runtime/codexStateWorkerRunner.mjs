@@ -1,7 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { resolve } from "node:path";
 
-const OPERATIONS = new Set(["repairRelocatedRollouts", "repairMigratedRollouts"]);
+const OPERATIONS = new Set(["readCapacityRetry", "repairRelocatedRollouts", "repairMigratedRollouts"]);
 const MAX_ACTIVE = 2;
 const MAX_QUEUED = 32;
 const queue = [];
@@ -19,6 +19,7 @@ export function runCodexStateOperation(input, options = {}) {
   }
   if (closing) return Promise.reject(failure("CODEX_STATE_WORKER_CLOSED", "Codex state maintenance is closed.", "not_submitted"));
   const command = { operation: input.operation, statePath: resolve(input.statePath), runtimeHome: resolve(input.runtimeHome) };
+  if (input.operation === "readCapacityRetry") Object.assign(command, { threadId: input.threadId, turnId: input.turnId });
   const key = JSON.stringify(command);
   if (pending.has(key)) return pending.get(key).promise;
   if (queue.length >= MAX_QUEUED) return Promise.reject(failure("CODEX_STATE_QUEUE_FULL", "Codex state maintenance queue is full.", "not_submitted"));
@@ -71,6 +72,7 @@ function drain() {
       // The Worker sends its receipt only after closing its SQLite connection.
       if (pending.get(job.key) === job) pending.delete(job.key);
       if (message?.ok && message.result && typeof message.result === "object") job.finish(null, message.result);
+      else if (message?.ok === true && job.command.operation === "readCapacityRetry" && message.result === null) job.finish(null, null);
       else if (message?.ok === false && typeof message.error?.code === "string") {
         job.finish(Object.assign(new Error(message.error.message), message.error));
       } else job.finish(unknown("Codex state maintenance returned an invalid completion receipt."));

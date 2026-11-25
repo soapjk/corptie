@@ -71,6 +71,26 @@ export async function repairMigratedRollouts({statePath,runtimeHome}) {
   } finally { database?.close(); }
 }
 
+// The retry schedule is currently available only in the managed runtime's diagnostic store.
+export function readCapacityRetry({statePath, threadId, turnId}) {
+  requireWorker();
+  let db;
+  try {
+    db = new DatabaseSync(statePath, {readOnly: true});
+    const row = db.prepare(`SELECT ts, substr(feedback_log_body,-600) AS detail FROM logs
+      WHERE thread_id=? AND ts>=? AND target='codex_core::responses_retry' AND level='WARN'
+      ORDER BY ts DESC, ts_nanos DESC, id DESC LIMIT 1`).get(threadId, Math.floor(Date.now()/1000)-3600);
+    if (!row) return null;
+    const match = row.detail.match(/retrying sampling request \((\d+)\/(\d+) in ([\d.]+)s\).*?turn_id=([^ ]+).*?sampling_error=Selected model is at capacity/i);
+    if (!match || match[4] !== turnId) return null;
+    const retryAt = row.ts * 1000 + Number(match[3]) * 1000;
+    if (!Number.isFinite(retryAt) || retryAt <= Date.now()) return null;
+    return { attempt: Number(match[1]), maximum: Number(match[2]), retryAt: new Date(retryAt).toISOString() };
+  } catch {
+    return null; // Older runtimes may omit or rotate this optional log.
+  } finally { db?.close(); }
+}
+
 function open(path,readOnly) {
   const database = new DatabaseSync(path,{readOnly});
   database.exec("PRAGMA busy_timeout=5000");

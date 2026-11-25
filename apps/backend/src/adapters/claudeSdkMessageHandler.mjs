@@ -399,7 +399,8 @@ function claudeRetryError(message) {
   const httpStatus = Number.isInteger(status) && status >= 100 ? status : null;
   const raw = providerSafeToolText(String(message?.error ?? "")).slice(0, 2_000);
   const quotaExhausted = httpStatus === 429 && /quota|credit|balance|额度|余额/i.test(raw);
-  const code = quotaExhausted ? "PROVIDER_QUOTA_EXHAUSTED"
+  const code = httpStatus === 529 || /model is at capacity/i.test(raw) ? "MODEL_AT_CAPACITY"
+    : quotaExhausted ? "PROVIDER_QUOTA_EXHAUSTED"
     : httpStatus === 429 ? "PROVIDER_RATE_LIMITED"
       : httpStatus === 401 ? "PROVIDER_AUTHENTICATION_FAILED"
         : httpStatus === 403 ? "PROVIDER_PERMISSION_DENIED"
