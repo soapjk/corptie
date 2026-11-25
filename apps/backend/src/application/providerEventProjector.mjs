@@ -620,9 +620,9 @@ function connectionStatusProjection(event, existing, id) {
   try { previous = JSON.parse(existing?.rawMetadataJSON ?? "{}").connectionRetry ?? {}; } catch {}
   const delayed = error.code === "PROVIDER_RESPONSE_DELAYED";
   const match = String(error.message ?? "").match(/reconnecting[^\d]*(\d+)\s*\/\s*(\d+)/i);
-  const attempt = match ? Math.min(1000, Number(match[1]))
-    : isFailure && !delayed && event.payload?.willRetry === true ? (previous.attempt ?? 0) + 1 : previous.attempt ?? 0;
-  const maximum = match ? Math.min(1000, Number(match[2])) : previous.maximum;
+  const attempt = event.payload?.capacityRetry?.attempt ?? (match ? Math.min(1000, Number(match[1]))
+    : isFailure && !delayed && event.payload?.willRetry === true ? (previous.attempt ?? 0) + 1 : previous.attempt ?? 0);
+  const maximum = event.payload?.capacityRetry?.maximum ?? (match ? Math.min(1000, Number(match[2])) : previous.maximum);
   const retrying = isFailure && event.payload?.willRetry === true;
   const kind = isFailure
     ? (delayed ? "awaitingModel" : retrying ? "reconnecting" : "connectionFailed")
@@ -631,8 +631,8 @@ function connectionStatusProjection(event, existing, id) {
     : terminal === "failed" ? "connectionLost"
       : terminal === "cancelled" ? "connectionStopped" : "connectionRestored";
   const notice = timelineNotice({
-    kind,
-    ...(isFailure && !delayed ? { text: connectionFailureText(error) } : {}),
+    kind: event.payload?.capacityRetry ? "modelAtCapacity" : kind,
+    ...(isFailure && !delayed ? { text: capacityActivity(event) ?? connectionFailureText(error) } : {}),
     attempt,
     maximum
   });
@@ -659,8 +659,19 @@ function latestAgentItemFromPayload(payload) {
   ) ?? null;
 }
 
+function capacityActivity(event) {
+  const retry = event.payload?.capacityRetry;
+  if (!retry || event.payload?.error?.code !== "MODEL_AT_CAPACITY") return null;
+  const parts = ["模型容量已满"];
+  if (retry.attempt > 0) parts.push(`第 ${retry.attempt}${retry.maximum > 0 ? "/" + retry.maximum : ""} 次重试`);
+  const time = Date.parse(retry.retryAt);
+  if (Number.isFinite(time)) parts.push(`预计 ${new Date(time).toLocaleTimeString("en-GB", {timeZoneName:"short"})}`);
+  return parts.join(" · ");
+}
+
 function activityForEvent(event) {
   if (event.type === "provider.error") {
+    if (event.payload?.capacityRetry) return capacityActivity(event);
     if (event.payload?.error?.code === "PROVIDER_RESPONSE_DELAYED") return "Waiting for model response";
     return event.payload?.willRetry ? "Reconnecting" : null;
   }

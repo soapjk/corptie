@@ -152,6 +152,11 @@ export function mapClaudeProviderEvent({ event, binding, receivedAt }) {
       attempt: event.attempt,
       maxAttempts: event.maxAttempts,
       retryAfterMs: event.retryAfterMs,
+      ...(event.error?.code === "MODEL_AT_CAPACITY" && event.willRetry ? { capacityRetry: {
+        attempt: event.attempt, maximum: event.maxAttempts,
+        retryAt: Number.isFinite(event.retryAfterMs) && Number.isFinite(Date.parse(receivedAt))
+          ? new Date(Date.parse(receivedAt) + event.retryAfterMs).toISOString() : null
+      } } : {}),
       httpStatus: event.httpStatus,
       activityKind: event.activityKind,
       connectionStatus: event.connectionStatus,

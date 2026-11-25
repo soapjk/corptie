@@ -1,6 +1,8 @@
 import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createProductEventPublisher } from "../src/application/productEventPublisher.mjs";
+import { setTimeout as delay } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -264,4 +266,43 @@ test("final answer recovery updates one placeholder and survives a store restart
   assert.equal(read.text, "original");
   assert.equal(read.turnStatus, "completed");
   assert.equal(read.createdAt, item.createdAt);
+});
+
+test("committed queue and terminal events advance the parent dispatch and retry a failed receipt in-process", { timeout: 20000 }, async t => {
+  let publisher, rejectCompletion = true, attempts = 0;
+  const broadcasts = [];
+  const {store, paths} = await fixture(t, {onQueueProductEvents: ids => publisher.publishPendingIds(ids)});
+  publisher = createProductEventPublisher({ store, now: () => new Date().toISOString(), retryDelayMs: 25,
+    eventLog: {append: event => { broadcasts.push(event); return event; }}, sseClients: [],
+    reconcileDispatch: async (type, payload) => {
+      if (type === "AgentWorkCompleted") {
+        attempts++;
+        if (rejectCompletion) throw new Error("injected coordination failure");
+      }
+      await store.taskCoordinationOnRuntimeEvent(type, payload);
+    }
+  });
+  await fixtureAction(paths, "queue");
+  const work = await fixtureAction(paths, "attachDispatch");
+  async function waitFor(predicate) {
+    for (let i=0; i<200; i++) { if (await predicate()) return; await delay(10); }
+    assert.fail("dispatch publication did not settle");
+  }
+  const status = async () => (await store.taskCoordinationGet("dispatch:test")).status;
+  const claim = await store.claimRuntimeQueueOperation(work);
+  const before = await store.readRuntimeQueueSnapshot(work.sessionId, []);
+  const prepared = await store.prepareRuntimeQueueDispatch(claim, {observedRun:before.runIdentity});
+  await store.settleRuntimeQueueDispatch(prepared.task, {state:"started", turnId:"turn:one"});
+  await waitFor(async () => await status() === "running");
+  await store.ingestProviderEvent(event("turn.started"));
+  await store.ingestProviderEvent(event("turn.completed","original-completion"));
+  await waitFor(() => attempts > 0);
+  const pending = await store.readPendingProductEventOutbox(100);
+  const completion = pending.find(record => record.type === "AgentWorkCompleted" && record.payload.task.taskId === work.taskId);
+  assert.ok(completion);
+  assert.equal(await status(), "running");
+  rejectCompletion = false;
+  await waitFor(async () => await status() === "completed" && !(await store.readPendingProductEvent(completion.outboxId)));
+  assert.equal(broadcasts.filter(event => event.eventId === completion.eventId).length, 1);
+  assert.equal((await store.getAgentTask(work.taskId)).targetTurnId, "turn:one");
 });

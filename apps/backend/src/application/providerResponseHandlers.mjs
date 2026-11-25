@@ -38,6 +38,7 @@ export function createProviderResponseHandlers({
   }
 
   async function handleProviderResponseDelayed(entry) {
+    if (entry.lastProviderError?.code === "MODEL_AT_CAPACITY") return;
     if (!(await store.readProviderTurnContext(providerExecutionIdentity(entry))).isCurrent) return;
     await providerEventIngestion.ingestObservation(entry, providerResponseWatchdogEnvelope(entry, {
       type: "provider.error",

@@ -49,6 +49,15 @@ try {
     store.createUserMessageDelivery({ deliveryId: "delivery:queue", messageId: "message:queue", sessionId,
       binding: route.activeBinding, agentId: "agent:events", text: "queued work", source: { type: "desktop" } });
     value = store.getAgentTask("message:queue");
+  } else if (workerData.action === "attachDispatch") {
+    const work = store.getAgentTask("message:queue");
+    store.updateAgentTask(work.taskId, {source:{...work.source, coordinationDispatchId:"dispatch:test"}});
+    const parent = store.createTask({id:"task:parent", workId:"work:one", title:"Parent", mainAgentId:"agent:events"});
+    store.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,
+      idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,operation_id,status,created_at,updated_at)
+      VALUES('dispatch:test','logical:parent',?,'agent:events','once','{}','{}',0,'task:one',?,'queued',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,
+      [parent.id,work.taskId]);
+    value = store.getAgentTask(work.taskId);
   } else if (workerData.action === "queueTerminal") {
     store.upsertSessionTurn({ sessionId: "session:one", bindingId: "binding:one", routingVersion: 1,
       turnId: "turn:queue", executionStatus: "completed", startedAt: new Date().toISOString(), endedAt: new Date().toISOString() });

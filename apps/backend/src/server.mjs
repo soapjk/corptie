@@ -35,7 +35,7 @@ import { parseDetailWebCards } from "./application/detailWebPresentation.mjs";
 import { createLocalDetailBusinessActionService } from "./application/detailBusinessActionComposition.mjs";
 import { ClientSessionAPI } from "./application/clientSessionAPI.mjs";
 import { createDetailBusinessReadPorts } from "./application/detailBusinessReadPorts.mjs";
-import { createProductEventPublisher } from "./application/productEventPublisher.mjs";
+import { createProductEventPublisher, isDispatchExecutionEvent } from "./application/productEventPublisher.mjs";
 import { createStartupRecoveryOperations } from "./application/startupRecoveryOperations.mjs";
 import {
   createAsyncSessionToolBindingProjection, desiredToolDomainIds
@@ -418,7 +418,13 @@ const storeSettings = new StoreSettings({
   writeConfig: () => dataLocation.writeConfig(),
   environmentName
 });
-const domainStore = new AsyncCorptieStore({ maintainQuickMessageIndex: true });
+const domainStore = new AsyncCorptieStore({ maintainQuickMessageIndex: true,
+  onQueueProductEvents: ids => {
+    if (developmentPreview) return;
+    if (ids) return getProductEventPublisher().publishPendingIds(ids);
+    return replayPendingProductEvents();
+  }
+});
 const detailMigration = { databaseStore:domainStore, ...detailMigrationConfiguration({ developmentPreview,
   webCardIDs: parseDetailWebCards(process.env.CORPTIE_DETAIL_WEB_CARDS) }) };
 const {
@@ -2141,9 +2147,11 @@ function getProductEventPublisher() {
   productEventPublisher ??= createProductEventPublisher({
     getStore: () => domainStore,
     eventLog, sseClients, now,
+    reconcileDispatch: (type, payload) => taskCoordinationService.onRuntimeEvent(type, payload),
     onCommittedEvent: (type, payload, options = {}) => {
       const runtimePayload = options.sessionId ? { ...payload, sessionId: options.sessionId } : payload;
       for (const service of [verificationBudgetService, checklistContinuationService, childTaskDeliveryService, taskCoordinationService]) {
+        if (service === taskCoordinationService && isDispatchExecutionEvent(type, payload)) continue;
         try { Promise.resolve(service?.onRuntimeEvent(type, runtimePayload)).catch(error => logError("product-event.followup", error, { type })); }
         catch (error) { logError("product-event.followup", error, { type }); }
       }
@@ -2944,11 +2952,13 @@ await activateStartupSessions({
 });
 
 async function replayPendingProductEvents() {
-  // Replay bounded committed pages. Never issue the original business command.
+  let cursor = 0;
   for (;;) {
-    const result = await getProductEventPublisher().replayPending({ limit: 100 });
-    if (!result.hasMore) break;
-    await new Promise(resolve => setImmediate(resolve));
+    const rows = await domainStore.query("readPendingProductEventIds", [cursor]);
+    if (!rows.length) break;
+    await getProductEventPublisher().publishPendingIds(rows.map(row => row.outboxId));
+    cursor = rows.at(-1).cursor;
+    if (rows.length < 100) break;
   }
 }
 

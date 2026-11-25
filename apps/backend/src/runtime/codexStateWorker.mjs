@@ -1,9 +1,9 @@
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
-import { repairRelocatedRollouts, repairMigratedRollouts } from "./codexStateWorkerOperations.mjs";
+import { readCapacityRetry, repairRelocatedRollouts, repairMigratedRollouts } from "./codexStateWorkerOperations.mjs";
 
 if (isMainThread || !parentPort) throw new Error("Codex state maintenance requires its database Worker.");
 try {
-  const handlers = { repairRelocatedRollouts, repairMigratedRollouts };
+  const handlers = { readCapacityRetry, repairRelocatedRollouts, repairMigratedRollouts };
   if (!Object.hasOwn(handlers, workerData?.operation)) {
     throw Object.assign(new Error("Unsupported Codex state operation."), { code:"CODEX_STATE_OPERATION_INVALID", outcome:"not_submitted" });
   }

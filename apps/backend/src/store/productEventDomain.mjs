@@ -94,13 +94,26 @@ export function createProductEventDomain(store) {
   function readPendingProductEventOutbox(limit = 100) {
     const count = Math.max(1, Math.min(200, Math.trunc(Number(limit)) || 100));
     return store.selectAll(`SELECT outbox_id, session_id, payload_json FROM event_outbox
-      WHERE topic='product-events' AND status='pending' ORDER BY created_at, outbox_id LIMIT ?`, [count]).map(row => {
-      const envelope = JSON.parse(row.payload_json);
-      const eventId = row.outbox_id.slice("product-event:".length);
-      const stored = store.selectOne("SELECT * FROM session_events WHERE event_id = ?", [eventId]);
-      return { ...envelope, eventId, outboxId: row.outbox_id, sessionId: row.session_id,
-        requestedSessionId: envelope.options?.sessionId ?? row.session_id, sessionEvent: stored ? sessionEventFromRow(stored) : null };
-    });
+      WHERE topic='product-events' AND status='pending' ORDER BY created_at, outbox_id LIMIT ?`, [count]).map(decodePending);
+  }
+
+  function readPendingProductEventIds(cursor) {
+    return store.selectAll(`SELECT rowid AS cursor, outbox_id AS outboxId FROM event_outbox
+      WHERE topic='product-events' AND status='pending' AND rowid>? ORDER BY rowid LIMIT 100`, [cursor]);
+  }
+
+  function readPendingProductEvent(id) {
+    const row = store.selectOne(`SELECT outbox_id, session_id, payload_json FROM event_outbox
+      WHERE outbox_id=? AND topic='product-events' AND status='pending'`, [id]);
+    return row ? decodePending(row) : null;
+  }
+
+  function decodePending(row) {
+    const envelope = JSON.parse(row.payload_json);
+    const eventId = row.outbox_id.slice("product-event:".length);
+    const stored = store.selectOne("SELECT * FROM session_events WHERE event_id = ?", [eventId]);
+    return { ...envelope, eventId, outboxId: row.outbox_id, sessionId: row.session_id,
+      requestedSessionId: envelope.options?.sessionId ?? row.session_id, sessionEvent: stored ? sessionEventFromRow(stored) : null };
   }
 
   function productTimelineItemsForEvent(type, payload, sessionEvent, sessionId) {
@@ -152,5 +165,5 @@ export function createProductEventDomain(store) {
     });
   }
 
-  return Object.freeze({ recordProductEvent, markProductEventPublished, readPendingProductEventOutbox });
+  return Object.freeze({ recordProductEvent, markProductEventPublished, readPendingProductEventOutbox, readPendingProductEvent, readPendingProductEventIds });
 }

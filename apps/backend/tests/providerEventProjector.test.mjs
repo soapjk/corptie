@@ -1240,3 +1240,20 @@ test("a late execution item cannot reopen a settled Turn as active", async () =>
     assert.equal(store.getSession(binding.sessionId).status, "complete");
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test("capacity retry shows the provider schedule and clears on resumed output", async () => {
+  const { directory, store, projector } = await fixture();
+  const send = (type, payload = {}) => projector.project({ event: event(type, { payload }), binding });
+  try {
+    send("turn.started");
+    send("provider.error", {willRetry:true, failureScope:"turn", error:{code:"MODEL_AT_CAPACITY",message:"capacity"},
+      capacityRetry:{attempt:2,maximum:5,retryAt:"2026-11-25T09:34:40Z"}});
+    const row = store.getItems(binding.sessionId).find(x => x.id.startsWith("connection-status:"));
+    assert.equal(row.title, "模型容量已满");
+    assert.match(row.text, /2\/5.*:34:40/);
+    assert.equal(store.getSession(binding.sessionId).activityStatus, row.text);
+    send("assistant.message.delta", {item:{id:"answer", turnId:"turn:one", type:"agentMessage", text:"resumed", status:"streaming"}});
+    assert.equal(store.getItems(binding.sessionId).find(x => x.id === row.id).status, "completed");
+    assert.equal(store.getSession(binding.sessionId).activityStatus, "Responding");
+  } finally { await store.close(); await rm(directory, {recursive:true, force:true}); }
+});

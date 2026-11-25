@@ -5,16 +5,47 @@ import { randomUUID } from "node:crypto";
 // Persistence runs on the central Store writer. This port owns only publication
 // of committed events and asynchronous host follow-ups. afterCommit is a
 // temporary adapter for callers still inside a legacy synchronous transaction.
+export function isDispatchExecutionEvent(type, payload) {
+  return Boolean(payload?.task?.source?.coordinationDispatchId)
+    && ["AgentWorkStarted", "AgentWorkCompleted", "AgentWorkFailed"].includes(type);
+}
+
 export function createProductEventPublisher({
   store, getStore = () => store, afterCommit = callback => callback(),
   eventLog, sseClients, now,
   getClientDeviceGateway, scheduleStateSyncPublish, requestTaskSummary,
   notifySessionEventListeners, publishDshSessionEvent, handleScheduledWorkEvent,
-  reconcileConflictResolutionSession,
+  reconcileConflictResolutionSession, reconcileDispatch, retryDelayMs = 2000,
   logger = console, defer = setImmediate, invalidateDetail, onCommittedEvent
 }) {
   const publishing = new Map();
   const published = new Map();
+  const retryIds = new Set();
+  let retryTimer;
+
+  function retryLater(id) {
+    retryIds.add(id);
+    if (retryTimer) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      const ids = [...retryIds];
+      retryIds.clear();
+      void publishPendingIds(ids);
+    }, retryDelayMs);
+    retryTimer.unref?.();
+  }
+
+  async function publishPendingIds(ids) {
+    for (const id of ids) {
+      try {
+        const record = await storage().query("readPendingProductEvent", [id]);
+        if (record) await publishRecorded(record);
+      } catch (error) {
+        report("pending publication", error, id);
+        retryLater(id);
+      }
+    }
+  }
 
   function report(stage, error, type) {
     try { logger.error(`[product-events] ${stage} failed type=${type ?? "unknown"} code=${error?.code ?? "unknown"}: ${error?.message ?? error}`); }
@@ -63,19 +94,21 @@ export function createProductEventPublisher({
   function publishRecorded(record) {
     const existing = publishing.get(record.outboxId);
     if (existing) return existing;
-    const operation = publishCommitted(record).finally(() => publishing.delete(record.outboxId));
+    const operation = publishCommitted(record).catch(error => { retryLater(record.outboxId); throw error; }).finally(() => publishing.delete(record.outboxId));
     publishing.set(record.outboxId, operation);
     return operation;
   }
 
   async function publishCommitted(record) {
     const { type, payload, createdAt, eventId, sessionId, requestedSessionId, sessionEvent, outboxId, options = {} } = record;
-    let event = published.get(outboxId);
+    let broadcast = published.get(outboxId);
+    let event = broadcast?.event;
     if (!event) {
       event = eventLog.append({ type, payload, createdAt, eventId });
       // A lost ACK response must not replay SSE in the same process. A restart
       // can safely replay the durable event with its original eventId.
-      published.set(outboxId, event);
+      broadcast = { event, dispatchReconciled: false };
+      published.set(outboxId, broadcast);
       if (published.size > 4096) published.delete(published.keys().next().value);
       notify("committed domain follow-ups", onCommittedEvent, type, type, payload, options);
       const frame = `id: ${event.id}\nevent: ${event.type}\ndata: ${clientSafeJSONStringify(event)}\n\n`;
@@ -119,6 +152,10 @@ export function createProductEventPublisher({
         defer(() => notify("conflict reconciliation", reconcileConflictResolutionSession, type, sessionId));
       }
     }
+    if (!broadcast.dispatchReconciled && isDispatchExecutionEvent(type, payload)) {
+      await reconcileDispatch(type, payload);
+      broadcast.dispatchReconciled = true;
+    }
     await storage().command("markProductEventPublished", [outboxId, now()]);
     return event;
   }
@@ -133,5 +170,5 @@ export function createProductEventPublisher({
     return observe(replay, "outbox replay");
   }
 
-  return { emitEvent, replayPending };
+  return { emitEvent, replayPending, publishPendingIds };
 }

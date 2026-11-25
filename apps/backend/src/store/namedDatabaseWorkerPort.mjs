@@ -236,7 +236,7 @@ export class NamedDatabaseQueue {
           return;
         }
         request.finish(null, value);
-        notify(this.options.committed, { stateDirty: true, timelines: [] });
+        notify(this.options.committed, { stateDirty: true, timelines: [], recoverProductEvents: true });
         return;
       }
       // A write queue usually cannot read its own receipt back while another
@@ -256,18 +256,18 @@ export class NamedDatabaseQueue {
       }
       if (!receipt.resultJson) {
         request.finish(committedResultUnavailable("The write committed but its stored result is unavailable."));
-        notify(this.options.committed, { stateDirty: true, timelines: [] });
+        notify(this.options.committed, { stateDirty: true, timelines: [], recoverProductEvents: true });
         return;
       }
       let value;
       try { value = JSON.parse(receipt.resultJson).value; }
       catch {
         request.finish(committedResultUnavailable("The committed write receipt holds an unreadable result."));
-        notify(this.options.committed, { stateDirty: true, timelines: [] });
+        notify(this.options.committed, { stateDirty: true, timelines: [], recoverProductEvents: true });
         return;
       }
       request.finish(null, value);
-      notify(this.options.committed, { stateDirty: true, timelines: [] });
+      notify(this.options.committed, { stateDirty: true, timelines: [], recoverProductEvents: true });
     } catch (error) {
       // The receipt cannot be read because the database itself is unavailable.
       // That is a service-wide failure, not an undecided mutation: fail closed
