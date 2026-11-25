@@ -43,44 +43,22 @@ export class SessionRouteRepository {
     const bindingId = requiredText(input?.bindingId ?? `binding:${randomUUID()}`, "bindingId");
     const boundCwd = requiredText(input?.boundCwd, "boundCwd");
     const timestamp = input.createdAt || new Date().toISOString();
-    const sessionName = requiredText(input.sessionName ?? input.title ?? logicalSessionId, "sessionName");
-    const sessionNameKey = normalizeSessionTitle(sessionName);
-    // Deleted routes keep their immutable IDs for audit, but names are not
-    // identities and must be immediately reusable.
-    this.db.run(
-      "UPDATE logical_sessions SET session_name_key = NULL WHERE session_name_key = ? AND deleted_at IS NOT NULL",
-      [sessionNameKey]
-    );
-    const nameOwner = this.selectOne(
-      "SELECT logical_session_id FROM logical_sessions WHERE session_name_key = ? AND deleted_at IS NULL LIMIT 1",
-      [sessionNameKey]
-    );
-    if (nameOwner && nameOwner.logical_session_id !== logicalSessionId) {
-      const error = new Error(`A session named "${sessionName}" already exists.`);
-      error.code = "SESSION_TITLE_CONFLICT";
-      error.statusCode = 409;
-      error.conflictingSessionId = nameOwner.logical_session_id;
-      throw error;
-    }
     this.runInTransaction(() => {
       this.db.run(
         `INSERT INTO logical_sessions (
           logical_session_id, legacy_session_id, active_thread_id, active_workspace_id,
-          repository_id, routing_version, transition_state, title, pinned,
-          archived, created_at, updated_at, session_name, session_name_key
-        ) VALUES (?, ?, NULL, ?, ?, 1, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+          repository_id, routing_version, transition_state, pinned,
+          archived, created_at, updated_at
+        ) VALUES (?, ?, NULL, ?, ?, 1, NULL, ?, ?, ?, ?)`,
         [
           logicalSessionId,
           input.legacySessionId || null,
           input.worktreeId || null,
           input.repositoryId || null,
-          input.title || null,
           input.pinned ? 1 : 0,
           input.archived ? 1 : 0,
           timestamp,
-          timestamp,
-          sessionName,
-          sessionNameKey
+          timestamp
         ]
       );
       this.db.run(
@@ -122,10 +100,8 @@ export class SessionRouteRepository {
       [logicalSessionId]
     );
     if (!row) return null;
-    // Worker and Work Chat names are projections of their owning resources.
-    // Only standalone Chat sessions own a mutable Session name.
     const projectedSession = row.legacy_session_id ? this.getSession(row.legacy_session_id) : null;
-    const sessionName = projectedSession?.title || row.session_name || row.title || row.logical_session_id;
+    const title = projectedSession?.title ?? row.logical_session_id;
     return {
       logicalSessionId: row.logical_session_id,
       legacySessionId: row.legacy_session_id,
@@ -134,8 +110,8 @@ export class SessionRouteRepository {
       repositoryId: row.repository_id,
       routingVersion: Number(row.routing_version),
       transitionState: row.transition_state,
-      sessionName,
-      title: sessionName,
+      sessionName: title, // Compatibility field for existing clients.
+      title,
       pinned: Boolean(row.pinned),
       archived: Boolean(row.archived),
       createdAt: row.created_at,
@@ -207,12 +183,11 @@ export class SessionRouteRepository {
          WHERE logical_session_id=?`,
         [timestamp, row.logical_session_id]
       );
-      this.db.run("DELETE FROM session_name_aliases WHERE logical_session_id=?", [row.logical_session_id]);
       this.db.run(
         `UPDATE logical_sessions
          SET active_thread_id=NULL, active_workspace_id=NULL,
              transition_state=NULL, pinned=0, archived=1,
-             session_name_key=NULL, deleted_at=?, updated_at=?
+             deleted_at=?, updated_at=?
          WHERE logical_session_id=? AND deleted_at IS NULL`,
         [timestamp, timestamp, row.logical_session_id]
       );

@@ -439,13 +439,15 @@ function assertMarkdownCommitWritable(store,context) {
       if(sessionHasActiveRun(store.getSession(logical.legacySessionId)) || store.hasUnsettledSessionRuntimeWork?.(logical.legacySessionId))
         fail("REPOSITORY_BUSY","A Session is executing in this Worktree. Wait for it to settle before committing.");
     }
-    const jobs=store.selectAll(`SELECT details_json FROM worktree_integration_jobs WHERE repository_id=?
-      AND status IN ('queued','running','paused','cancellation_requested','replanning')`,[context.project.id]);
-    const busy=jobs.some(row=>{
+    const jobs=store.selectAll(`SELECT id,status,phase,details_json FROM worktree_integration_jobs WHERE repository_id=?
+      AND status IN ('queued','running','paused','cancellation_requested','replanning')
+      AND NOT (status='paused' AND phase='rollback_review')`,[context.project.id]);
+    const busy=jobs.find(row=>{
       let details;try {details=JSON.parse(row.details_json);} catch {return true;}
-      return !details?.plan?.reservedWorktreeIds || details.plan.reservedWorktreeIds.includes(context.workspace.worktreeId);
+      const ids=details?.plan?.reservedWorktreeIds ?? details?.plan?.items?.map(item=>item.worktreeId);
+      return !ids || ids.includes(context.workspace.worktreeId);
     });
-    if(busy) fail("REPOSITORY_BUSY","An integration already owns this Worktree. Continue or cancel it before committing.");
+    if(busy) fail("REPOSITORY_BUSY",`此工作树由集成任务 ${busy.id} 占用（${busy.phase}）。请在执行记录中查看该任务。`);
   }
 
 function readWorkspaceSnapshotBase(store, worktreeId) {

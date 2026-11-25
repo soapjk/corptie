@@ -245,14 +245,7 @@ export function createSessionApplicationComposition({
       const bound = await store.commitCreatedSessionReservation(reference, creationScope(context));
       return { ...reference, session: bound ?? created };
     },
-    persistRenamedSession: async ({ reference, title, providerSession }) => {
-      const stored = await store.renameSession(reference.sessionId, title);
-      return stored ? {
-        ...providerSession,
-        ...stored,
-        external: providerSession?.external ?? stored.external
-      } : providerSession;
-    },
+    persistRenamedSession: ({ reference, title }) => store.renameSession(reference.sessionId, title),
     persistModelSelection: input => store.persistSessionModelConfiguration({ ...input, reference: referenceIdentity(input.reference) }),
     removeSessionBinding: ({ reference }) => store.removeSessionApplicationBinding(referenceIdentity(reference))
   });

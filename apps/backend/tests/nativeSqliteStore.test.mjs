@@ -1706,7 +1706,7 @@ test("standalone Chat rename replaces its name without preserving aliases", asyn
   }
 });
 
-test("Worker and Work Chat names are live projections of Task and Work", async () => {
+test("Worker and Work Chat titles survive resource renames and Provider refreshes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-derived-session-names-"));
   const store = new CorptieStore({
     dbPath: join(directory, "corptie.sqlite"),
@@ -1740,33 +1740,15 @@ test("Worker and Work Chat names are live projections of Task and Work", async (
       workId: "work:derived"
     });
 
-    assert.equal(store.getSession("session:worker-derived").title, "InitialTask");
-    assert.equal(store.getLogicalSession("logical:worker-derived").sessionName, "InitialTask");
-    assert.equal(store.getSession("session:work-chat-derived").title, "InitialWork · 讨论");
-
-    const taskRenameRevision = store.stateRevision();
+    store.renameSession("logical:worker-derived", "IndependentName");
+    store.renameSession("session:work-chat-derived", "Discussion");
     store.updateTask("task:derived", { title: "RenamedTask" });
-    const taskRenameChanges = store.stateChangesAfter(taskRenameRevision);
-    assert.ok(taskRenameChanges.some((change) =>
-      change.entityType === "session" && change.entityId === "session:worker-derived"
-    ));
-
-    const workRenameRevision = store.stateRevision();
     store.updateWork("work:derived", { name: "RenamedWork" });
-    const workRenameChanges = store.stateChangesAfter(workRenameRevision);
-    assert.ok(workRenameChanges.some((change) =>
-      change.entityType === "session" && change.entityId === "session:work-chat-derived"
-    ));
-
-    assert.equal(store.getSession("session:worker-derived").title, "RenamedTask");
-    assert.equal(store.getLogicalSession("logical:worker-derived").sessionName, "RenamedTask");
-    assert.equal(store.getLogicalSessionByName("RenamedTask").logicalSessionId, "logical:worker-derived");
-    assert.equal(store.getLogicalSessionByName("InitialTask"), null);
-    assert.equal(store.getSession("session:work-chat-derived").title, "RenamedWork · 讨论");
-    assert.throws(
-      () => store.renameSession("session:worker-derived", "IndependentName"),
-      (error) => error?.code === "SESSION_TITLE_DERIVED"
-    );
+    store.upsertSession({id:"session:worker-derived", title:"Old provider title", provider:"codex-app-server", status:"complete"});
+    assert.equal(store.getSession("session:worker-derived").title, "IndependentName");
+    assert.equal(store.getLogicalSessionByName("IndependentName").logicalSessionId, "logical:worker-derived");
+    assert.equal(store.getLogicalSessionByName("RenamedTask"), null);
+    assert.equal(store.getSession("session:work-chat-derived").title, "Discussion");
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });

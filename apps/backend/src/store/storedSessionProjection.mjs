@@ -1,10 +1,8 @@
-import { inferSessionKind } from "../utils/sessionKinds.mjs";
 import { parseJson } from "./storedJson.mjs";
 
 export function sessionProjectionSelectSQL() {
   return `SELECT sessions.*,
     projection_logical.logical_session_id AS projection_logical_session_id,
-    projection_logical.session_name AS projection_session_name,
     projection_logical.transition_state AS projection_transition_state,
     projection_logical.routing_version AS projection_routing_version,
     projection_logical.active_workspace_id AS projection_active_workspace_id,
@@ -54,15 +52,6 @@ export function sessionProjectionSelectSQL() {
     (SELECT tasks.lifecycle_state FROM tasks
      WHERE tasks.id = sessions.task_id
      LIMIT 1) AS projection_task_status,
-    (SELECT tasks.title FROM tasks
-     WHERE tasks.id = sessions.task_id
-     LIMIT 1) AS projection_task_title,
-    (SELECT tasks.archived FROM tasks
-     WHERE tasks.id = sessions.task_id
-     LIMIT 1) AS projection_task_archived,
-    (SELECT works.name FROM works
-     WHERE works.id = sessions.work_id
-     LIMIT 1) AS projection_work_name,
     (SELECT cursors.sync_health
      FROM logical_sessions logical
      JOIN provider_thread_bindings bindings
@@ -81,20 +70,7 @@ export function sessionProjectionSelectSQL() {
 }
 
 export function sessionPresentationTitle(row) {
-  const kind = inferSessionKind({
-    sessionKind: row.session_kind,
-    workId: row.work_id,
-    taskId: row.task_id
-  });
-  if (kind === "worker") {
-    const taskTitle = String(row.projection_task_title ?? "").trim();
-    if (taskTitle) return taskTitle;
-  }
-  if (kind === "workChat") {
-    const workName = String(row.projection_work_name ?? "").trim();
-    if (workName) return `${workName} · 讨论`;
-  }
-  return String(row.projection_session_name ?? row.title ?? row.id).trim();
+  return row.title ?? row.id;
 }
 
 export function effectiveSessionArchivedSQL() {

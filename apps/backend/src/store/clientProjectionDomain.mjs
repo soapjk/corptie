@@ -1,4 +1,3 @@
-import {loadStartupSessionInventory} from "../application/startupSessionInventory.mjs";
 import {ClientResourceDatabase} from "./clientResourceDatabase.mjs";
 import {isMainThread} from 'node:worker_threads';
 import {createClientControlPlaneDatabase} from './clientControlPlaneDatabase.mjs';
@@ -85,7 +84,6 @@ export function createClientProjectionDomain(store) {
   readClientInventoryPage(kind,parameters){const budget=new VerificationBudgetDatabaseService({store});return new ClientInventoryDatabase(store,{readVerificationPause:id=>budget.pausedForSession(id)}).list(kind,new URLSearchParams(parameters));},
   readClientMemorySourceSession(id) { return resolveMemorySourceSession(store, id); },
   prepareStartupSessionInventory() {
-    store.runDataMigrationOnce("startup-duplicate-session-titles-v1", () => loadStartupSessionInventory(store, id => id));
     const rows = store.selectAll(`SELECT DISTINCT w.worktree_id FROM logical_sessions l
       JOIN git_worktrees w ON w.worktree_id=l.active_workspace_id
       LEFT JOIN provider_thread_bindings b ON b.provider_thread_id=l.active_thread_id

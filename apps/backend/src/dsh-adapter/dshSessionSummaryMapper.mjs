@@ -20,8 +20,7 @@ function toEpochMs(iso) {
  * key 为 "title" 的值（前端 ProjectionValueStore 按 higher-seq-wins 规则合并，
  * displayTitleOf 优先读 title，回退 cwd 目录名，再回退 sessionId）。
  *
- * Corptie 侧标题的真实来源是 session.title（rowToSession 里已优先取 logical session
- * 的 session_name）。这里把它映射进 projections.values.title，并复用 updatedAt 的
+ * Corptie 侧标题的真实来源是 session.title。这里把它映射进 projections.values.title，并复用 updatedAt 的
  * epoch 毫秒作为 asOfSeq（每次 rename 都会刷新 updated_at，毫秒级单调递增，满足
  * 投影值「更高 seq 胜出」的版本语义）。
  *

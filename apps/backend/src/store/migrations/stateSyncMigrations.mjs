@@ -130,30 +130,16 @@ export function ensureStateSyncTables({ db }) {
   db.run("DROP TRIGGER IF EXISTS state_sync_worker_archive_dependency_update");
   db.run(`
     CREATE TRIGGER state_sync_worker_archive_dependency_update
-    AFTER UPDATE OF title, lifecycle_state, archived ON tasks
+    AFTER UPDATE OF lifecycle_state, archived ON tasks
     WHEN (OLD.lifecycle_state = 'done') IS NOT (NEW.lifecycle_state = 'done')
       OR OLD.archived IS NOT NEW.archived
-      OR OLD.title IS NOT NEW.title
     BEGIN
       UPDATE sessions
       SET archive_dependency_version = archive_dependency_version + 1
       WHERE session_kind = 'worker' AND task_id = NEW.id;
     END
   `);
-  // Work Chat presentation is derived from its Work name. Reuse the same
-  // generic projection dependency counter (its legacy name predates this
-  // broader role) so incremental clients receive the renamed Session.
   db.run("DROP TRIGGER IF EXISTS state_sync_work_chat_presentation_dependency_update");
-  db.run(`
-    CREATE TRIGGER state_sync_work_chat_presentation_dependency_update
-    AFTER UPDATE OF name ON works
-    WHEN OLD.name IS NOT NEW.name
-    BEGIN
-      UPDATE sessions
-      SET archive_dependency_version = archive_dependency_version + 1
-      WHERE session_kind = 'workChat' AND work_id = NEW.id;
-    END
-  `);
   // A scheduled wake is projected on its owning Corptie Task row. Keep that
   // derived UI state on the ordinary Task change stream instead of adding a
   // second collection for every client to join. Only fields that can change

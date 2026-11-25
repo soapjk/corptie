@@ -1080,25 +1080,29 @@ test("sync runs at most three sources concurrently, persists independent results
   assert.deepEqual(completed.syncExecution.runningWorktreeIds, []);
 });
 
-test("sync conflict stops dispatch, drains in-flight sources, preserves successes and retries remaining items", async () => {
+test("sync defers a running Session and a conflict, drains other sources and retries only outstanding items", async () => {
   const fixture = concurrentSyncFixture();
+  fixture.worktrees[2].sessions = [{sessionId: "session:active"}];
   const gates = [];
   const started = [];
   fixture.service.rebaseSource = async input => {
     started.push(input.path);
-    await new Promise(resolve => gates.push({ path: input.path, resolve }));
+    if (started.length <= 3) await new Promise(resolve => gates.push({ path: input.path, resolve }));
     if (input.path === "/sync-0") throw Object.assign(new Error("conflict"), { code: "REBASE_CONFLICT", conflictFiles: ["shared.txt"] });
     return { headOid: "resolved" };
   };
   const plan = await fixture.start();
   await waitForJobWhere(fixture.service, plan.id, job => job.syncExecution.runningWorktreeIds.length === 3);
   gates.find(gate => gate.path === "/sync-0").resolve();
-  await waitForJobWhere(fixture.service, plan.id, job => job.syncExecution.blockedWorktreeIds.length === 1);
+  await waitForJobWhere(fixture.service, plan.id, job => job.syncExecution.blockedWorktreeIds.length === 2);
   assert.equal((await fixture.service.get(plan.id)).status, "running");
   gates.forEach(gate => gate.resolve());
   const paused = await waitForJob(fixture.service, plan.id, "paused");
-  assert.equal(started.length, 3);
-  assert.equal(paused.plan.items.filter(item => item.mergeStatus === "completed").length, 2);
+  assert.equal(started.length, 6);
+  assert.match(paused.error, /feature\/sync-0/);
+  assert.match(paused.error, /feature\/sync-1/);
+  fixture.worktrees[2].sessions = [];
+  assert.equal(paused.plan.items.filter(item => item.mergeStatus === "completed").length, 5);
   fixture.service.rebaseSource = async input => { started.push(input.path); return { headOid: "resolved" }; };
   await fixture.service.retry(plan.id);
   await waitForJob(fixture.service, plan.id, "completed");
@@ -1162,6 +1166,31 @@ test("automatic sync requires a persisted grant and checks it again at execution
   assert.deepEqual(calls, ["rebase:/repo-feature:main:1"]);
 });
 
+test("sync consults executing turns and ignores the delivery queue", async () => {
+  for (const automatic of [false, true]) {
+    for (const dispatched of [false, true]) {
+      const { service, store, calls, worktrees } = memoryFixture({ featureDirty: false });
+      const plan = await service.preflight("repository:1", {
+        operationType: "one_way_sync", sourceWorktreeIds: ["wt:feature"], targetWorktreeId: "wt:main"
+      });
+      service.authorizeAutomaticFollow = () => true;
+      worktrees[1].sessions = [{sessionId: "session:idle"}];
+      let checks = 0;
+      store.getSessionRuntimeBlocker = () => assert.fail("sync must not consult delivery state");
+      store.listUnsettledSessionTurns = id => {
+        assert.equal(id, "session:idle");
+        checks++;
+        return dispatched ? [{execution_status:"running"}] : [];
+      };
+      await service.confirm(plan.id, { confirmed: true, planFingerprint: plan.planFingerprint,
+        ...(automatic && { automaticFollow: { worktreeId: "wt:feature", revision: 1 } }) });
+      await waitForJob(service, plan.id, dispatched ? "paused" : "completed");
+      assert.ok(checks > 0);
+      assert.deepEqual(calls, dispatched ? [] : ["rebase:/repo-feature:main:1"]);
+    }
+  }
+});
+
 test("automatic sync preserves dirty inputs while active Session writes still wait", async () => {
   for (const kind of ["dirty-source", "busy-source", "dirty-target"]) {
     const { service, calls, worktrees } = memoryFixture({ featureDirty: false });
@@ -1175,7 +1204,7 @@ test("automatic sync preserves dirty inputs while active Session writes still wa
     if(kind==="dirty-target") worktrees[0].dirty=true;
     if(kind==="busy-source") worktrees[1].sessions=[{sessionId:"session:active",logicalSessionId:"logical:active"}];
     const result=await waitForJob(service,plan.id,kind==="busy-source" ? "paused" : "completed");
-    if(kind==="busy-source") {assert.match(result.error,/Session|active|idle/i);assert.deepEqual(calls,[]);}
+    if(kind==="busy-source") {assert.match(result.error,/会话正在执行/);assert.deepEqual(calls,[]);}
     else {assert.ok(calls.some(call=>call.startsWith("rebase:/repo-feature:")));assert.ok(!calls.includes("commit:/repo-main"));}
   }
 });
