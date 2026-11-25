@@ -75,13 +75,10 @@ const reads=[
   "readTaskCreationPair",
   "readTaskDeletionAutomations",
   "readWorktreeIntegrationAncestors",
-  "readGitMutationScope",
-  "readGitWorkspaceEffect", "readUnresolvedGitWorkspaceEffects",
   "assertChildDeliveryCommitScope",
   "readWorkForWorkspace",
   "readTaskIntegrationGroupOrder",
   "assertTaskIntegrationGraphFresh",
-  "readUncertainWorktreeIntegrationEffect",
   "readTaskDeletionAuthorization"
 ];
 const writes=[
@@ -121,9 +118,6 @@ const writes=[
   "commitTaskCreationReady",
   "recordTaskCreationFailure",
   "cancelTaskDeletionWakeups",
-  "claimGitWorkspaceEffect",
-  "settleGitWorkspaceEffect",
-  "resolveGitWorkspaceEffect",
   "recordTaskDeletionTarget",
   "markWorkInitializationWorkspaceOwned",
   "rollbackWorkInitializationResources",

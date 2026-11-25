@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { parseGitWorktreePorcelain } from "../../utils/gitWorktreeInventory.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
@@ -36,9 +38,7 @@ export class WorkspaceRepository {
     );
     if (!snapshot.partial && existingRepo?.common_git_dir === repository.commonGitDirCanonicalPath
       && gitWorkspaceSnapshotPersistenceMatches(snapshot, existingWorktrees)) {
-      return existingWorktrees
-        .sort(compareGitWorktreeRows)
-        .map(presentGitWorktreeRow);
+      return snapshot.worktrees;
     }
     this.runInTransaction(() => {
       const rootPath = snapshot.worktrees?.find((entry) => entry.isMain)?.canonicalPath
@@ -102,23 +102,14 @@ export class WorkspaceRepository {
         this.db.run(
           `INSERT INTO git_worktrees (
             worktree_id, repository_id, path, canonical_path, git_dir, is_main,
-            availability, head_oid, branch_ref, branch_name, detached, locked,
-            lock_reason, prunable, prune_reason, inventory_version, observed_at, raw_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            availability, inventory_version, observed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(worktree_id) DO UPDATE SET
             path=excluded.path,
             canonical_path=excluded.canonical_path,
             git_dir=excluded.git_dir,
             is_main=excluded.is_main,
             availability=excluded.availability,
-            head_oid=excluded.head_oid,
-            branch_ref=excluded.branch_ref,
-            branch_name=excluded.branch_name,
-            detached=excluded.detached,
-            locked=excluded.locked,
-            lock_reason=excluded.lock_reason,
-            prunable=excluded.prunable,
-            prune_reason=excluded.prune_reason,
             inventory_version=excluded.inventory_version,
             observed_at=excluded.observed_at,
             dedicated=CASE
@@ -137,8 +128,7 @@ export class WorkspaceRepository {
                     AND startup.state IN ('failed_compensated','failed_manual_cleanup')
                 )
               THEN NULL ELSE git_worktrees.created_by_startup_operation_id END,
-            resource_version=git_worktrees.resource_version+1,
-            raw_json=excluded.raw_json`,
+            resource_version=git_worktrees.resource_version+1`,
           [
             worktreeId,
             repository.id,
@@ -147,23 +137,14 @@ export class WorkspaceRepository {
             worktree.gitDirCanonicalPath,
             worktree.isMain ? 1 : 0,
             worktree.availability,
-            worktree.headOid,
-            worktree.branchRef,
-            worktree.branchName,
-            worktree.isDetached ? 1 : 0,
-            worktree.isLocked ? 1 : 0,
-            worktree.lockReason,
-            worktree.isPrunable ? 1 : 0,
-            worktree.pruneReason,
             snapshot.inventoryVersion,
-            worktree.observedAt || observedAt,
-            JSON.stringify(worktree)
+            worktree.observedAt || observedAt
           ]
         );
       }
     });
     this.scheduleSave();
-    return snapshot.partial ? snapshot.worktrees : this.listGitWorktrees(repository.id);
+    return snapshot.worktrees;
   }
 
   listGitRepositories() {
@@ -277,45 +258,44 @@ export class WorkspaceRepository {
   }
 
   listGitWorktrees(repositoryId) {
-    return this.selectAll(
+    const rows = this.selectAll(
       "SELECT * FROM git_worktrees WHERE repository_id = ? ORDER BY is_main DESC, path ASC",
       [repositoryId]
-    ).map(presentGitWorktreeRow);
+    );
+    return this.presentWorktreeRegistrations(rows);
   }
 
   listAllGitWorktrees() {
-    return this.selectAll(
-      "SELECT worktree_id FROM git_worktrees ORDER BY availability ASC, path ASC"
-    ).map((row) => this.getGitWorktree(row.worktree_id));
+    return this.presentWorktreeRegistrations(this.selectAll("SELECT * FROM git_worktrees ORDER BY availability, path"));
   }
 
   getGitWorktree(worktreeId) {
-    const row = this.selectOne(
-      "SELECT * FROM git_worktrees WHERE worktree_id = ?",
-      [worktreeId]
-    );
-    return row ? {
-      worktreeId: row.worktree_id,
-      repositoryId: row.repository_id,
-      path: row.path,
-      canonicalPath: row.canonical_path,
-      gitDirCanonicalPath: row.git_dir,
-      isMain: Boolean(row.is_main),
-      availability: row.availability,
-      headOid: row.head_oid,
-      branchRef: row.branch_ref,
-      branchName: row.branch_name,
-      isDetached: Boolean(row.detached),
-      isLocked: Boolean(row.locked),
-      lockReason: row.lock_reason,
-      isPrunable: Boolean(row.prunable),
-      pruneReason: row.prune_reason,
-      inventoryVersion: row.inventory_version,
-      dedicated: Boolean(row.dedicated),
-      createdByStartupOperationId: row.created_by_startup_operation_id ?? null,
-      resourceVersion: Number(row.resource_version ?? 1),
-      observedAt: row.observed_at
-    } : null;
+    const row = this.selectOne("SELECT * FROM git_worktrees WHERE worktree_id = ?", [worktreeId]);
+    return row ? this.presentWorktreeRegistrations([row])[0] : null;
+  }
+
+  presentWorktreeRegistrations(rows) {
+    // One porcelain read per repository per response, only when a consumer
+    // requests Git fields. Identity-only lookups need no filesystem access.
+    const lists = new Map();
+    const current = row => {
+      if (!lists.has(row.repository_id)) {
+        const repo = this.selectOne("SELECT common_git_dir FROM git_repositories WHERE repository_id=?", [row.repository_id]);
+        let records = [];
+        if (repo) {
+          try {
+            const output = execFileSync("git", ["--git-dir", repo.common_git_dir, "worktree", "list", "--porcelain", "-z"], {
+              stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024, timeout: 5000
+            });
+            records = parseGitWorktreePorcelain(output);
+          } catch { /* The registered repository can be offline. */ }
+        }
+        lists.set(row.repository_id, new Map(records.map(record => [record.path, record])));
+      }
+      const list = lists.get(row.repository_id);
+      return list.get(row.canonical_path) ?? list.get(row.path);
+    };
+    return rows.map(row => presentGitWorktreeRow(row, () => current(row)));
   }
 }
 
@@ -350,25 +330,11 @@ function gitWorkspaceSnapshotPersistenceMatches(snapshot, rows) {
       && row.canonical_path === (worktree.canonicalPath ?? null)
       && row.git_dir === (worktree.gitDirCanonicalPath ?? null)
       && Number(row.is_main) === (worktree.isMain ? 1 : 0)
-      && row.availability === worktree.availability
-      && row.head_oid === (worktree.headOid ?? null)
-      && row.branch_ref === (worktree.branchRef ?? null)
-      && row.branch_name === (worktree.branchName ?? null)
-      && Number(row.detached) === (worktree.isDetached ? 1 : 0)
-      && Number(row.locked) === (worktree.isLocked ? 1 : 0)
-      && row.lock_reason === (worktree.lockReason ?? null)
-      && Number(row.prunable) === (worktree.isPrunable ? 1 : 0)
-      && row.prune_reason === (worktree.pruneReason ?? null)
-      && row.inventory_version === snapshot.inventoryVersion;
+      && row.availability === worktree.availability;
   });
 }
 
-function compareGitWorktreeRows(left, right) {
-  if (Boolean(left.is_main) !== Boolean(right.is_main)) return left.is_main ? -1 : 1;
-  return String(left.path).localeCompare(String(right.path));
-}
-
-function presentGitWorktreeRow(row) {
+function presentGitWorktreeRow(row, current) {
   return {
     worktreeId: row.worktree_id,
     repositoryId: row.repository_id,
@@ -377,14 +343,14 @@ function presentGitWorktreeRow(row) {
     gitDirCanonicalPath: row.git_dir,
     isMain: Boolean(row.is_main),
     availability: row.availability,
-    headOid: row.head_oid,
-    branchRef: row.branch_ref,
-    branchName: row.branch_name,
-    isDetached: Boolean(row.detached),
-    isLocked: Boolean(row.locked),
-    lockReason: row.lock_reason,
-    isPrunable: Boolean(row.prunable),
-    pruneReason: row.prune_reason,
+    get headOid() { return current()?.headOid ?? null; },
+    get branchRef() { return current()?.branchRef ?? null; },
+    get branchName() { return current()?.branchName ?? null; },
+    get isDetached() { return current()?.isDetached ?? false; },
+    get isLocked() { return current()?.isLocked ?? false; },
+    get lockReason() { return current()?.lockReason ?? null; },
+    get isPrunable() { return current()?.isPrunable ?? false; },
+    get pruneReason() { return current()?.pruneReason ?? null; },
     inventoryVersion: row.inventory_version,
     dedicated: Boolean(row.dedicated),
     createdByStartupOperationId: row.created_by_startup_operation_id ?? null,

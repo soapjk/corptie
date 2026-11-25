@@ -1,6 +1,6 @@
 import {asyncMap,asyncSome} from "../utils/asyncCollections.mjs";
 import {withWorktreeOperationLock} from "../runtime/worktreeOperationLock.mjs";
-import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import { snapshotBaseForWorktree } from "../runtime/workspaceSnapshotIntegration.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
@@ -1993,37 +1993,26 @@ export class WorktreeIntegrationJobService {
     const { plan } = job.details;
     if (plan.operationType === "sync") return job;
     const mainPath = plan.executionPath ?? plan.mainPath;
-    const paths = [...new Set([mainPath, ...plan.items.map(item => item.path)])];
-    let effect = await this.store.readUncertainWorktreeIntegrationEffect(job.repositoryId, paths);
-    if (!effect && job.details.operationOutcome === "unknown" && job.details.failureDiagnostic?.effectId) {
-      // Settlement is durable even if the process died before publishing Job progress.
-      const prior = await this.store.readGitWorkspaceEffect(job.details.failureDiagnostic.effectId);
-      if (prior.status === "published" && prior.result?.mergeJobId === job.id) effect = prior;
-    }
-    if (!effect && job.details.operationOutcome !== "unknown") return job;
     const item = plan.items.find(candidate => candidate.worktreeId === job.details.currentWorktreeId);
-    if (!this.reconcileMergeEffect || !effect || !item || item.isMain) {
+    const uncertain = job.phase === "outcome_unknown";
+    if (!uncertain && !(job.status === "running" && item?.mergeStatus === "running")) return job;
+    if (!item || item.isMain || !this.reconcileMergeEffect) {
+      if (!uncertain) return job;
       throw new WorktreeIntegrationJobError("INTEGRATION_RECOVERY_BLOCKED",
-        "The interrupted Git operation has no verifiable merge checkpoint. Inspect the recorded operation before retrying.", 409);
+        "The interrupted step has no identifiable merge target. Review the current worktree before continuing.", 409);
     }
     const sourceHead = item.resolutionHead ?? item.commitHead ?? item.sourceHeadBefore;
     const expectedMainHead = expectedMainHeadBefore(plan, item.worktreeId);
     const input = {
       jobId: job.id, repositoryId: job.repositoryId, mainPath, sourceHead, expectedMainHead,
-      branchName: plan.targetBranchName ?? plan.items.find(candidate => candidate.isMain)?.branchName, effect
+      branchName: plan.targetBranchName ?? plan.items.find(candidate => candidate.isMain)?.branchName, targetWorktreeId: plan.mainWorktreeId
     };
-    let evidence;
-    try {
-      evidence = await this.reconcileMergeEffect(input);
-    } catch (error) {
-      error.effectId = effect.effectId;
-      throw error;
-    }
+    const evidence = await this.reconcileMergeEffect(input);
     const details = { ...job.details, interruptedMerge: { worktreeId: item.worktreeId, sourceHead, expectedMainHead, evidence } };
     delete details.operationOutcome;
     delete details.failureDiagnostic;
     return this.#update(job, { details, error: null, auditEvent: "merge_effect_reconciled",
-      auditData: { worktreeId: item.worktreeId, effectId: effect.effectId, evidence } });
+      auditData: { worktreeId: item.worktreeId, evidence } });
   }
 
   async #recoverUnknownSync(job) {
@@ -2032,7 +2021,6 @@ export class WorktreeIntegrationJobService {
         || job.details.graphExecution || !this.verifySyncResult) return;
     const pending = plan.items.filter(item => !item.isMain && !["completed","already_integrated","recovered"].includes(item.mergeStatus));
     if (!pending.length || pending.some(item => !["running","outcome_unknown"].includes(item.mergeStatus) || item.snapshotBase)) return;
-    if (await this.store.readUncertainWorktreeIntegrationEffect(job.repositoryId,pending.map(item=>item.path))) return;
     const verified = new Map();
     for (const item of pending) {
       const head = await this.verifySyncResult({repositoryId:job.repositoryId,item,targetHead:plan.mainHeadBefore});
@@ -2345,6 +2333,7 @@ export class WorktreeIntegrationJobService {
                 mergeStrategy:job.details.plan.mergeStrategy,
                 expectedMainHead,
                 strictExpectedMain: recoveringStep,
+                verifyRecoveredContainment: recoveringStep && recovered.evidence === "merge_commit",
                 verifyRecoveredIndex: recoveringStep && recovered.evidence === "merge_index",
                 allowRecordedMergeRecovery,
                 jobId
@@ -2743,12 +2732,6 @@ export class WorktreeIntegrationJobService {
         if (latest.status === "cancellation_requested" || failures.length) return;
         const itemStartedAt = performance.now();
         try {
-          if (recoveryIndex >= 0) {
-            const effect = await this.store.readUncertainWorktreeIntegrationEffect(latest.repositoryId,[recorded.path]);
-            if (effect) throw Object.assign(workspaceOutcomeUnknown("An earlier Git command on this Worktree has no receipt."), {
-              effectId:effect.effectId,commandStarted:false
-            });
-          }
           if (latest.details.automaticFollow) {
             // Automatic follow currently owns exactly one source. Retain its
             // persisted grant and comprehensive safety checks.
@@ -4066,7 +4049,7 @@ function integrationJobAvailableActions(job) {
   }
   if (job.status !== "paused") return [];
   if (job.phase === "rollback_review") return job.rollbackConfirmation ? ["rollback", "cancel"] : ["rollback", "resume", "cancel"];
-  if ((job.details ?? job).operationOutcome === "unknown" && job.phase === "outcome_unknown") {
+  if (job.phase === "outcome_unknown") {
     return job.plan?.operationType === "sync" ? ["cancel"] : ["retry", "cancel"];
   }
   if (job.phase === "cancellation_cleanup_failed") return ["rollback", "cancel"];

@@ -1,28 +1,10 @@
-import {usesCurrentGitBranch} from "../application/workWorkspaceOutcome.mjs";
 import {isDeepStrictEqual} from 'node:util';
 import {sessionHasActiveRun} from "../utils/sessionPresentation.mjs";
 import * as queries from './workWorkspaceDataQueries.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 const fail=(code,message=code)=>{throw Object.assign(new Error(message),{code,statusCode:409});};
 const topic='work-workspace-effects';
-const gitCommands=new Set(['add','commit','merge','cherry-pick','rebase','am','reset','checkout','switch','branch','worktree','update-ref','clean','restore','stash','config','rm','mv','revert','init']);
 const presentEffect=row=>row?{effectId:row.outbox_id,status:row.status,...JSON.parse(row.payload_json)}:null;
-// Only stable binding identity belongs here. inventoryVersion/resourceVersion are
-// observation cursors that advance on every inventory refresh; comparing them
-// turned a successful Git command into a false "unknown" and fenced the repository.
-const gitMutationIdentity=scope=>scope?JSON.stringify({repositoryId:scope.repositoryId??null,path:scope.path??null,workspaceId:scope.workspaceId??null,worktreeId:scope.worktreeId??null}):'null';
-// Evidence summary for an unresolved Git effect. commandSucceeded is the gate for
-// resolving to 'completed': a bare 'executing' claim with no observed head/result
-// (process died before the command ran) must never be confirmed as complete.
-const gitEffectInspection=value=>{
-  const commandFailed=Boolean(value.errorCode)&&value.outcome!=='completed';
-  const commandSucceeded=value?.result?.exitCode===0||value.outcome==='completed';
-  return {outcome:value.outcome??null,args:value.args??null,expectedHead:value.expectedHead??null,
-    observedHead:value.observedHead??null,errorCode:value.errorCode??null,result:value.result??null,
-    commandSucceeded,commandFailed,headObserved:Boolean(value.observedHead),
-    resolvable:(value.outcome==='executing'||value.outcome==='unknown')};
-};
-
 // Apply the caller's detail changes to the current job inside the writer transaction.
 function mergeJobDetails(previous, proposed, current) {
   const merged = { ...current };
@@ -145,63 +127,6 @@ export const workWorkspaceDataHandlers={
  readWorktreeIntegrationAncestors(store,ids){if(!Array.isArray(ids)||ids.length>500)fail('INVALID_WORKTREE_IDS');if(!ids.length)return[];
   return store.selectAll(`WITH RECURSIVE ancestors(id,parent_task_id) AS (SELECT t.id,t.parent_task_id FROM tasks t JOIN task_delivery_worktrees d ON d.task_id=t.id WHERE d.worktree_id IN (${ids.map(()=>'?').join(',')}) UNION SELECT t.id,t.parent_task_id FROM tasks t JOIN ancestors a ON t.id=a.parent_task_id) SELECT d.worktree_id FROM ancestors a JOIN task_delivery_worktrees d ON d.task_id=a.id`,ids);
  },
- readGitMutationScope(store,repositoryId,path){
-  const repository=store.getGitRepository(repositoryId);
-  const tree=store.listGitWorktrees(repositoryId).find(t=>(t.canonicalPath||t.path)===path);
-  return {repositoryId,path,workspaceId:repository?.workspaceId??null,worktreeId:tree?.worktreeId??null,
-    resourceVersion:tree?.resourceVersion??null,inventoryVersion:tree?.inventoryVersion??null};
- },
- claimGitWorkspaceEffect(store,{scope,args,expectedHead,branch=null,mergeCheckpoint=null}){
-  if(!gitCommands.has(args?.[0]))fail('GIT_EFFECT_KIND_INVALID');
-  const current=workWorkspaceDataHandlers.readGitMutationScope(store,scope.repositoryId,scope.path);
-  if(gitMutationIdentity(current)!==gitMutationIdentity(scope))fail('WORKTREE_STATE_CHANGED');
-  const owner=`repository:${scope.repositoryId||scope.path}`;
-  const pending=workWorkspaceDataHandlers.readUnresolvedGitWorkspaceEffects(store,owner);
-  const localBranch=usesCurrentGitBranch(args) && branch?.startsWith('refs/heads/') ? branch : null;
-  const blocker=pending.find(effect=>!localBranch || !effect.localBranch || effect.scope.path===scope.path || effect.localBranch===localBranch);
-  if(blocker)throw Object.assign(new Error('A previous Git operation has an unresolved outcome; inspect its existing result with readGitWorkspaceEffect before another write.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',effectId:blocker.effectId,statusCode:409});
-  const effectId=`workspace-effect:${randomUUID()}`,claimId=randomUUID();
-  store.enqueueEventOutbox({outboxId:effectId,topic,eventType:'git-command',createdAt:new Date().toISOString(),payload:{owner,kind:'git-command',scope,args,expectedHead,localBranch,claimId,...(mergeCheckpoint && {mergeCheckpoint}),outcome:'executing'}});
-  return {effectId,claimId,scope};
- },
- settleGitWorkspaceEffect(store,claim,{outcome,observedHead,result=null,errorCode=null}){
-  if(!['completed','rejected','unknown'].includes(outcome))fail('GIT_EFFECT_OUTCOME_INVALID');
-  const row=store.selectOne('SELECT * FROM event_outbox WHERE topic=? AND outbox_id=?',[topic,claim.effectId]);
-  const value=presentEffect(row);
-  if(!value||value.claimId!==claim.claimId)fail('GIT_EFFECT_CLAIM_CHANGED');
-  const inspectedMerge = ['merge','commit'].includes(value.args?.[0]) && value.outcome === 'unknown'
-    && ['clean_baseline','conflict','merge_index','merge_commit'].includes(result?.mergeEvidence);
-  if(value.outcome!=='executing' && !inspectedMerge){if(value.outcome===outcome)return value;fail('GIT_EFFECT_CLAIM_CHANGED');}
-  const current=workWorkspaceDataHandlers.readGitMutationScope(store,value.scope.repositoryId,value.scope.path);
-  if(gitMutationIdentity(current)!==gitMutationIdentity(value.scope))outcome='unknown';
-  const payload={...JSON.parse(row.payload_json),outcome,observedHead,result,errorCode};
-  store.db.run('UPDATE event_outbox SET payload_json=?,status=?,published_at=?,last_error=? WHERE topic=? AND outbox_id=?',[JSON.stringify(payload),outcome==='unknown'?'failed':'published',new Date().toISOString(),errorCode,topic,claim.effectId]);
-  return {...payload,effectId:claim.effectId,status:outcome==='unknown'?'failed':'published'};
- },
- readGitWorkspaceEffect(store,effectId){
-  if(typeof effectId!=='string'||!effectId)fail('GIT_EFFECT_ID_INVALID');
-  const row=store.selectOne('SELECT * FROM event_outbox WHERE topic=? AND outbox_id=?',[topic,effectId]);
-  const value=presentEffect(row);
-  if(!value||value.kind!=='git-command')fail('GIT_EFFECT_NOT_FOUND');
-  return {...value,inspection:gitEffectInspection(value)};
- },
- readUnresolvedGitWorkspaceEffects(store,owner){
-  return store.selectAll(`SELECT * FROM event_outbox WHERE topic=? AND status<>'published' AND json_extract(payload_json,'$.owner')=? AND json_extract(payload_json,'$.kind')='git-command' AND json_extract(payload_json,'$.outcome') IN ('executing','unknown') ORDER BY created_at,outbox_id`,[topic,owner])
-    .map(row=>presentEffect(row)).map(value=>({...value,inspection:gitEffectInspection(value)}));
- },
- resolveGitWorkspaceEffect(store,{effectId,decision,observedHead,reason}){
-  if(!['completed','rejected'].includes(decision))fail('GIT_EFFECT_DECISION_INVALID');
-  const row=store.selectOne('SELECT * FROM event_outbox WHERE topic=? AND outbox_id=?',[topic,effectId]);
-  const value=presentEffect(row);
-  if(!value||value.kind!=='git-command')fail('GIT_EFFECT_NOT_FOUND');
-  if(value.outcome!=='executing'&&value.outcome!=='unknown')fail('GIT_EFFECT_NOT_RESOLVABLE');
-  const inspection=gitEffectInspection(value);
-  if(decision==='completed'&&!inspection.commandSucceeded)fail('GIT_EFFECT_UNPROVEN');
-  const resolvedAt=new Date().toISOString();
-  const payload={...JSON.parse(row.payload_json),outcome:decision,observedHead:observedHead??value.observedHead??null,resolution:{decision,reason:reason??null,resolvedAt,resolvedFrom:value.outcome}};
-  store.db.run('UPDATE event_outbox SET payload_json=?,status=?,published_at=? WHERE topic=? AND outbox_id=?',[JSON.stringify(payload),'published',resolvedAt,topic,effectId]);
-  return {...payload,effectId,status:'published',inspection:gitEffectInspection({...value,...payload})};
- },
  assertChildDeliveryCommitScope(store,input){
   const task=store.getTask(input.taskId),parent=store.getTask(input.parentTaskId),binding=store.getTaskDeliveryBinding(input.taskId),tree=store.getGitWorktree(input.worktreeId);
   if(!task||!parent||task.deletion_status||task.archived||parent.deletion_status||parent.archived||task.parent_task_id!==parent.id||task.work_id!==parent.work_id||tree?.isMain||binding?.repository_id!==input.repositoryId||binding.worktree_id!==input.worktreeId||binding.binding_revision!==input.bindingRevision||(tree?.canonicalPath||tree?.path)!==input.path)fail('TASK_DELIVERY_BINDING_CHANGED');
@@ -293,23 +218,6 @@ export const workWorkspaceDataHandlers={
       || current.details.dispatchRevision !== expected.details.dispatchRevision)))
     fail('INTEGRATION_JOB_STATE_CHANGED','The integration step is no longer current.');
   if (patch.details) patch = { ...patch, details: mergeJobDetails(expected.details, patch.details, current.details) };
-  // Explicit cancellation is a terminal bookkeeping write: it stops the Job and
-  // leaves every completed Worktree as-is. It never replays a Git/Provider write,
-  // so an unresolved operation outcome must not fence it. Automatic advancement,
-  // retry and Git-touching cleanup remain fenced.
-  const explicitCancel = patch.auditEvent === 'cancellation_requested'
-    || (patch.auditEvent === 'execution_canceled' && patch.status === 'canceled');
-  const reconciledEffect = patch.auditEvent === 'merge_effect_reconciled' && presentEffect(
-    store.selectOne('SELECT * FROM event_outbox WHERE topic=? AND outbox_id=?',[topic,patch.auditData?.effectId]));
-  const mergeVerified = reconciledEffect?.status === 'published' && reconciledEffect.result?.mergeJobId === current.id
-    && reconciledEffect.result.mergeEvidence === patch.auditData?.evidence;
-  if(current.details?.operationOutcome==='unknown' && !explicitCancel && !mergeVerified && !reviewingRollback && !(current.phase==='outcome_unknown' && current.details.plan.operationType==='sync' && patch.status==='completed' && patch.auditEvent==='sync_result_verified'))throw Object.assign(new Error('Integration outcome is unknown; automatic state transitions are held.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
-  // A user-directed stop settles the unknown: cancel is final, so keeping the
-  // marker would strand the Job in a state where nothing may ever advance.
-  if (explicitCancel && patch.details?.operationOutcome === 'unknown') {
-    const { operationOutcome: _settled, ...details } = patch.details;
-    patch = { ...patch, details };
-  }
   const transitions={awaiting_confirmation:['queued','completed','canceled'],queued:['running','paused','cancellation_requested','canceled','replanning','completed'],running:['queued','paused','cancellation_requested','completed','failed','canceled','replanning'],paused:['queued','running','cancellation_requested','canceled','replanning','completed'],cancellation_requested:['paused','canceled','completed'],replanning:['queued','paused','canceled','completed'],failed:['queued','paused','replanning'],completed:[],canceled:[]};
   if(patch.status&&patch.status!==current.status&&!transitions[current.status]?.includes(patch.status))fail('INTEGRATION_JOB_TRANSITION_INVALID');
   const canceling = stopping || reviewingRollback || patch.auditEvent === 'rollback_confirmed' || current.status === 'cancellation_requested' || patch.status === 'canceled'
@@ -374,13 +282,8 @@ export const workWorkspaceDataHandlers={
  },
  holdWorktreeIntegrationOutcome(store,id,diagnostic=null){
   const job=store.getWorktreeIntegrationJob(id);if(!job||['completed','canceled'].includes(job.status))return job;
-  return store.updateWorktreeIntegrationJob(id,{status:'paused',phase:'outcome_unknown',error:diagnostic?.message ?? 'Git 或 Provider 操作结果待确认，系统不会自动重放。',details:{...job.details,operationOutcome:'unknown',...(diagnostic && {failureDiagnostic:diagnostic})}});
+  return store.updateWorktreeIntegrationJob(id,{status:'paused',phase:'outcome_unknown',error:diagnostic?.message ?? 'Git 或 Provider 操作结果待确认，系统不会自动重放。',details:{...job.details,...(diagnostic && {failureDiagnostic:diagnostic})}});
  },
- readUncertainWorktreeIntegrationEffect(store,repositoryId,paths){
-  const pending=workWorkspaceDataHandlers.readUnresolvedGitWorkspaceEffects(store,`repository:${repositoryId}`);
-  return pending.find(effect=>!paths || !effect.scope?.path || paths.includes(effect.scope.path)) ?? null;
- },
-
  readTaskDeletionAuthorization(store,actor,taskId){
   const task=store.getTask(taskId);if(!task)return false;
   if(actor?.type==='user')return actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(String(actor.id??''));

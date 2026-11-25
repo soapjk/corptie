@@ -750,9 +750,6 @@ test("startup and manual retry inspect an interrupted merge before executing its
     ...job.details, currentWorktreeId: "wt:feature", plan: { ...job.details.plan,
       items: job.details.plan.items.map(item => item.isMain ? item : { ...item, mergeStatus: "running" }) }
   } });
-  const effect = { effectId: "effect:one" };
-  let pending = true;
-  store.readUncertainWorktreeIntegrationEffect = async () => pending ? effect : null;
   service.reconcileMergeEffect = async () => { throw Object.assign(new Error("dirty: user-file"), { code: "INTEGRATION_RECOVERY_BLOCKED" }); };
   await service.recover();
   const blocked = await service.get(plan.id);
@@ -763,7 +760,6 @@ test("startup and manual retry inspect an interrupted merge before executing its
   service.reconcileMergeEffect = async input => {
     assert.equal(input.jobId, plan.id);
     assert.equal(input.expectedMainHead, "main:1");
-    pending = false;
     return "clean_baseline";
   };
   await service.retry(plan.id);
@@ -2766,7 +2762,7 @@ test("an uncertain worktree outcome can still be explicitly canceled without ret
   const current = fixture.store.getWorktreeIntegrationJob(plan.id);
   fixture.store.updateWorktreeIntegrationJob(plan.id, {
     status: "paused", phase: "outcome_unknown", error: "Git 或 Provider 操作结果待确认，系统不会自动重放。",
-    details: { ...current.details, operationOutcome: "unknown" }
+    details: { ...current.details }
   });
   const fenced = fixture.store.getWorktreeIntegrationJob(plan.id);
   assert.deepEqual(presentJob(fenced).availableActions, ["cancel"]);
@@ -2778,15 +2774,7 @@ test("an uncertain worktree outcome can still be explicitly canceled without ret
   assert.equal(fixture.store.getWorktreeIntegrationJob(plan.id).details.operationOutcome, undefined);
   assert.equal(canceled.plan.items.filter(item => item.mergeStatus === "completed").length, 3);
 
-  // Automatic/retry state transitions stay fenced while the marker is present.
-  fixture.store.updateWorktreeIntegrationJob(plan.id, {
-    status: "paused", phase: "outcome_unknown", details: { ...fenced.details, operationOutcome: "unknown" }
-  });
-  const stillUnknown = fixture.store.getWorktreeIntegrationJob(plan.id);
-  assert.throws(() => workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(fixture.store, stillUnknown, {
-    status: "queued", phase: "retry_queued", auditEvent: "retry_requested",
-    details: { ...stillUnknown.details }
-  }), { code: "WORKSPACE_EFFECT_OUTCOME_UNKNOWN" });
+
 });
 
 test("cancel merges a concurrent progress update and audit without validating an obsolete graph", () => {
