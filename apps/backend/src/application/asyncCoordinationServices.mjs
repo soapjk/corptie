@@ -21,7 +21,12 @@ export class AsyncCoordinationPort {
 }
 
 export class AsyncCollaborationCore extends AsyncCoordinationPort {}
-export class AsyncSessionChannelService extends AsyncCoordinationPort {}
+export class AsyncSessionChannelService extends AsyncCoordinationPort {
+  failRequest(requestId, error) {
+    const failure = { code: error?.code ?? "CHANNEL_TARGET_PREPARATION_FAILED", message: error?.message ?? String(error) };
+    return this.invoke(coordinationDomainOperations.sessionChannelFailRequest, [requestId, failure]);
+  }
+}
 export class AsyncSessionChannelMailboxService extends AsyncCoordinationPort {}
 export class AsyncExecutionChecklistRepository extends AsyncCoordinationPort {}
 export class AsyncExecutionChecklistService extends AsyncCoordinationPort {

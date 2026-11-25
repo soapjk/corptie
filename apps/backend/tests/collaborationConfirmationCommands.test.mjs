@@ -6,23 +6,23 @@ function fixture() {
   const calls = [];
   const request = { requestingSessionId: "source", status: "pending" };
   const preparation = {
-    prepareChannelRequestTarget: async () => { calls.push("prepare"); return { sessionId: "target" }; },
+    prepareChannelRequestTarget: async before => { assert.equal(before, request); calls.push("prepare"); return { sessionId: "target" }; },
     prepareTaskConfirmationTarget: async () => { calls.push("prepareTask"); return { sessionId: "target" }; }
   };
   const commands = createCollaborationConfirmationCommands({
     collaborationCore: {
-      getTaskConfirmation: () => ({ sourceSessionId: "source" }),
-      confirmTaskConfirmation: () => { calls.push("confirmTask"); return { sourceSessionId: "source" }; },
-      rejectTaskConfirmation: () => { calls.push("rejectTask"); return { sourceSessionId: "source" }; }
+      getTaskConfirmation: async () => ({ sourceSessionId: "source" }),
+      confirmTaskConfirmation: async () => { calls.push("confirmTask"); return { sourceSessionId: "source" }; },
+      rejectTaskConfirmation: async () => { calls.push("rejectTask"); return { sourceSessionId: "source" }; }
     },
     sessionChannelService: {
-      getRequest: () => request,
-      rejectRequest: () => { calls.push("reject"); return request; },
-      confirmRequest: () => { calls.push("confirm"); return request; },
-      failRequest: () => { calls.push("fail"); return { ...request, status: "failed" }; }
+      getRequest: async () => request,
+      rejectRequest: async () => { calls.push("reject"); return request; },
+      confirmRequest: async () => { calls.push("confirm"); return { ...request, status: "confirmed" }; },
+      failRequest: async () => { calls.push("fail"); return { ...request, status: "failed" }; }
     },
     sessionCollaborationService: preparation,
-    emitEvent: () => calls.push("event"),
+    emitEvent: (_, event) => { assert.equal(event.sessionId, "source"); calls.push("event"); },
     syncCollaborationDeliveriesIntoAgentWorkQueue: async () => calls.push("taskDelivery"),
     syncSessionChannelDeliveriesIntoAgentWorkQueue: async () => calls.push("channelDelivery")
   });
@@ -51,8 +51,8 @@ test("a blocked delivery scan cannot delay the durable approval acknowledgement"
   let started = false;
   const commands = createCollaborationConfirmationCommands({
     sessionChannelService: {
-      getRequest: () => ({ requestingSessionId: "source", status: "pending" }),
-      confirmRequest: () => ({ status: "confirmed", firstMessageId: "message:one", channelId: "channel:one" })
+      getRequest: async () => ({ requestingSessionId: "source", status: "pending" }),
+      confirmRequest: async () => ({ status: "confirmed", firstMessageId: "message:one", channelId: "channel:one" })
     },
     sessionCollaborationService: { prepareChannelRequestTarget: async () => ({ recipientSessionId: "target" }) },
     emitEvent: () => {},
@@ -71,7 +71,7 @@ test("legacy confirmed replay does not prepare the target again", async () => {
   let prepared = 0;
   const before = { status: "confirmed", taskId: "task:one" };
   const commands = createCollaborationConfirmationCommands({
-    collaborationCore: { getTaskConfirmation: () => before },
+    collaborationCore: { getTaskConfirmation: async () => before },
     sessionCollaborationService: { prepareTaskConfirmationTarget: async () => { prepared++; } },
     syncCollaborationDeliveriesIntoAgentWorkQueue: async () => {}
   });

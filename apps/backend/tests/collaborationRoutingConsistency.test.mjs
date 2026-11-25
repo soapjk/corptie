@@ -1,3 +1,4 @@
+import { createCollaborationConfirmationCommands } from "../src/collaboration/collaborationConfirmationCommands.mjs";
 import { seedCoordinationStartupReceipt } from "./helpers/coordinationStartupTestReceipt.mjs";
 import { AsyncCollaborationCore, AsyncSessionChannelService } from "../src/application/asyncCoordinationServices.mjs";
 import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
@@ -61,6 +62,10 @@ test("Channel HTTP routing opens a request to an exact peer Work Chat Session", 
     const channels = new AsyncSessionChannelService({
       store: workWorkspaceTestStore(store), collaborationCore: core, idFactory: deterministicIds()
     });
+    const { resolveSessionChannelRequest } = createCollaborationConfirmationCommands({
+      sessionChannelService: channels, sessionCollaborationService: collaboration, collaborationCore: core,
+      emitEvent() {}, syncSessionChannelDeliveriesIntoAgentWorkQueue: async () => {}
+    });
     const staged = [];
     server = http.createServer(async (request, response) => {
       const url = new URL(request.url, `http://${request.headers.host}`);
@@ -68,6 +73,7 @@ test("Channel HTTP routing opens a request to an exact peer Work Chat Session", 
         request, response, url, core,
         sessionCollaborationService: collaboration,
         sessionChannelService: channels,
+        onChannelRequestResolved: resolveSessionChannelRequest,
         onChannelRequestStaged: async (channelRequest) => staged.push(channelRequest)
       })) response.writeHead(404).end();
     });
@@ -92,6 +98,29 @@ test("Channel HTTP routing opens a request to an exact peer Work Chat Session", 
     assert.equal(result.request.status, "pending");
     assert.equal(result.request.requestedRecipientSessionId, "logical:channel-target");
     assert.equal(staged.length, 1);
+    const failing = await channels.requestChannel({
+      requestingSessionId: "logical:channel-source", recipientSessionId: "logical:channel-target",
+      body: "Second pending request", idempotencyKey: "channel:failure-test"
+    });
+    const failingCommands = createCollaborationConfirmationCommands({
+      sessionChannelService: channels, emitEvent() {},
+      sessionCollaborationService: { prepareChannelRequestTarget: async () => {
+        throw Object.assign(new Error("Target unavailable"), {code:"RECIPIENT_SESSION_UNAVAILABLE"});
+      } }
+    });
+    await assert.rejects(failingCommands.resolveSessionChannelRequest(failing.requestId,true),
+      {code:"RECIPIENT_SESSION_UNAVAILABLE"});
+    const failure = await channels.getRequest(failing.requestId);
+    assert.equal(failure.status,"failed");
+    assert.equal(failure.failure.message,"Target unavailable");
+    assert.equal(failure.firstMessageId,null);
+    const confirm = () => client.post(`/collaboration/confirmations/${result.request.requestId}/confirm`, {});
+    const receipts = await Promise.all([confirm(),confirm()]);
+    assert.equal(receipts[0].request.status,"confirmed");
+    assert.ok(receipts[0].request.firstMessageId);
+    assert.equal(receipts[0].request.firstMessageId,receipts[1].request.firstMessageId);
+    assert.equal((await confirm()).request.firstMessageId,receipts[0].request.firstMessageId);
+
     assert.equal(store.listTasksByWork(targetWork.id).length, 0);
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
@@ -373,14 +402,13 @@ test("legacy Agent discovery delegates to the authoritative runtime binding and 
       body: "Establish the exact pair", idempotencyKey: "channel:pair"
     }));
     const authorized = (await channels.confirmRequest(channelRequest.requestId));
-    const grant = core.hasConfirmedSessionRoute.bind(core);
-    core.hasConfirmedSessionRoute = () => false;
+    Object.defineProperty(core, "hasConfirmedSessionRoute", { configurable: true, value: async () => false });
     const channelFollowup = await authoritative.post("/internal/collaboration/task-confirmations", {
       recipientSessionId: task.recipientSessionId, type: "question", title: "Use Channel authorization",
       summary: "No extra confirmation", idempotencyKey: "channel:followup"
     });
     assert.equal(channelFollowup.confirmation.status, "confirmed");
-    core.hasConfirmedSessionRoute = grant;
+    delete core.hasConfirmedSessionRoute;
     (await channels.revokeChannel(authorized.channelId, "session:authoritative", "User revoked"));
     const revokedFollowup = await authoritative.post("/internal/collaboration/task-confirmations", {
       recipientSessionId: task.recipientSessionId, type: "question", title: "Do not revive revoked permission",
