@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { reconcileIntegrationMergeEffect } from "../src/runtime/integrationMergeRecovery.mjs";
 import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
 import {
   conflictResolutionWritableRoots,
@@ -2458,6 +2459,49 @@ test("Git failure keeps complete diagnostics beyond the old limit while removing
       return error.code === "MERGE_FAILED";
     });
   } finally { await f.close(); }
+});
+
+test("reconciles interrupted merges against a real branch, index, merge parents and dirty legacy files", async () => {
+  const f = await createFixture("merge-recovery");
+  try {
+    const path = await realpath(f.repository);
+    const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store) });
+    const oid = async () => (await manager.gitOutput(path, ["rev-parse", "HEAD"])).trim();
+    const expectedMainHead = await oid();
+    await git(["checkout", "-b", "source"], path);
+    await writeFile(join(path, "source.txt"), "source\n");
+    await git(["add", "source.txt"], path);
+    await git(["commit", "-m", "source"], path);
+    const sourceHead = await oid();
+    await git(["checkout", "main"], path);
+    const jobId = "integration:recovery";
+    const scope = await manager.store.readGitMutationScope(f.repositoryId, path);
+    const begin = async (args, checkpoint) => {
+      const claim = await manager.store.claimGitWorkspaceEffect({ scope, expectedHead: expectedMainHead,
+        branch: "refs/heads/main", args, mergeCheckpoint: checkpoint });
+      const effect = await manager.store.readGitWorkspaceEffect(claim.effectId);
+      return () => reconcileIntegrationMergeEffect(manager, {
+        effect, jobId, repositoryId: f.repositoryId, mainPath: path, branchName: "main", sourceHead, expectedMainHead
+      });
+    };
+    const merge = ["merge", "--no-commit", "--no-ff", sourceHead];
+    const replay = await begin(merge, { jobId, ownerPid: process.pid, cleanBefore: true });
+    assert.equal(await replay(), "clean_baseline");
+    const legacy = await begin(merge);
+    await assert.rejects(legacy, { code: "INTEGRATION_RECOVERY_BLOCKED" });
+    await writeFile(join(path, "user-file"), "preserve");
+    await assert.rejects(legacy, /user-file/);
+    await rm(join(path, "user-file"));
+    await git(merge, path);
+    assert.equal(await legacy(), "merge_index");
+    assert.equal(await oid(), expectedMainHead);
+    const commit = await begin(["commit", "--no-edit"], { jobId, ownerPid: process.pid });
+    await git(["commit", "--no-edit"], path);
+    assert.equal(await commit(), "merge_commit");
+    assert.equal((await manager.gitOutput(path, ["show", "-s", "--format=%P", "HEAD"])).trim(), expectedMainHead + " " + sourceHead);
+  } finally {
+    await f.close();
+  }
 });
 
 async function createFixture(label, options = {}) {

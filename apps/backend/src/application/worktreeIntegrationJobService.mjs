@@ -53,10 +53,13 @@ export class WorktreeIntegrationJobService {
     this.resolveCommitPolicyResidueFile = options.resolveCommitPolicyResidueFile ?? null;
     this.inspectCommitProtection = options.inspectCommitProtection;
     this.mergeSource = options.mergeSource;
+    this.reconcileMergeEffect = options.reconcileMergeEffect;
     this.abortMerge = options.abortMerge;
+    this.captureRollbackBaseline = options.captureRollbackBaseline;
     this.inspectRollbackTarget = options.inspectRollbackTarget ?? null;
     this.rollbackTarget = options.rollbackTarget ?? null;
     this.rollbackReviews = new Map();
+    this.activeRollbacks = new Set();
     this.verifySyncResult = options.verifySyncResult;
     this.rebaseSource = options.rebaseSource ?? null;
     this.inspectSyncWorktree = options.inspectSyncWorktree ?? null;
@@ -383,6 +386,7 @@ export class WorktreeIntegrationJobService {
       status: built.noWorkRequired ? "completed" : "awaiting_confirmation",
       phase: built.noWorkRequired ? "completed" : "preflight_complete",
       details: {
+        rollbackBaselines: {},
         plan: built.plan,
         ...(options.automaticFollow ? { automaticFollow: options.automaticFollow } : {}),
         currentWorktreeId: null,
@@ -738,6 +742,7 @@ export class WorktreeIntegrationJobService {
       confirmedAt: now,
       completedAt: noWorkRequired ? now : null,
       details: {
+        rollbackBaselines: {},
         plan: built.plan,
         currentWorktreeId: null,
         progress: progressFor(built.plan.items),
@@ -1016,35 +1021,42 @@ export class WorktreeIntegrationJobService {
 
   async prepareRollback(jobId) {
     let job = (await this.#requireJob(jobId));
-    const preparingConflict = this.activeConflictResolutions.get(jobId);
-    if (preparingConflict) {
-      await preparingConflict.catch(() => {});
-      job = (await this.#requireJob(jobId));
+    if (["completed", "canceled"].includes(job.status)) {
+      return { job: presentJob(job), rollback: null, rollbackState: "finished" };
     }
-    if (["completed", "canceled"].includes(job.status)) return { job: presentJob(job), rollback: null };
     if (!this.inspectRollbackTarget || !this.rollbackTarget) throw new WorktreeIntegrationJobError(
       "ROLLBACK_UNAVAILABLE", "This backend does not support merge rollback. Update the backend before continuing.", 503);
-    if (job.details.plan.operationType === "sync") return { job: await this.cancel(jobId), rollback: null };
-    if (job.phase === "rollback_running") return { job: presentJob(job), rollback: null };
-    if (this.activeJobs.has(jobId) || job.status === "running") {
-      if (job.phase !== "rollback_stopping") job = (await this.#update(job, { status: "cancellation_requested", phase: "rollback_stopping", error: null,
-        auditEvent: "cancellation_requested" }));
-      return { job: presentJob(job), rollback: null };
+    if (job.details.plan.operationType === "sync") {
+      const stopped = await this.cancel(jobId);
+      return { job: stopped, rollback: null, rollbackState: stopped.status === "canceled" ? "finished" : "stopping" };
     }
-    // Stop scheduling first. No Git reset is performed until this exact review
-    // is confirmed. Existing Job status/phase provide the restart boundary.
-    if (job.phase !== "rollback_review") job = (await this.#update(job, { status: "paused", phase: "rollback_review", error: null,
-      auditEvent: "cancellation_requested" }));
+    if (this.activeRollbacks.has(jobId)) return { job: presentJob(job), rollback: null, rollbackState: "rolling_back" };
+    if (this.activeConflictResolutions.has(jobId)) throw new WorktreeIntegrationJobError(
+      "CONFLICT_SESSION_STARTING", "The conflict Session is being prepared. Refresh the rollback preview once it has started.", 409);
+    if (this.activeJobs.has(jobId)) {
+      if (job.phase !== "rollback_stopping") job = await this.#update(job, {
+        status: "cancellation_requested", phase: "rollback_stopping", error: null, auditEvent: "rollback_stop_requested"
+      });
+      return { job: presentJob(job), rollback: null, rollbackState: "stopping" };
+    }
+    // A persisted running phase can outlive its executor. Preserve confirmed
+    // intent, pause scheduling, and inspect Git before offering another write.
+    if (job.phase !== "rollback_review") job = await this.#pauseForRollbackReview(job);
     const targets = [];
     for (const target of integrationRollbackTargets(job)) {
       targets.push(await this.inspectRollbackTarget({ repositoryId: job.repositoryId, target }));
+    }
+    const observed = await this.#requireJob(jobId);
+    if (observed.phase !== "rollback_review" || observed.status !== "paused"
+      || observed.details.dispatchRevision !== job.details.dispatchRevision) {
+      throw new WorktreeIntegrationJobError("ROLLBACK_REVIEW_REQUIRED", "The job changed during inspection. Refresh the preview.", 409);
     }
     const review = { id: randomUUID(), jobId, targets };
     for (const [id, entry] of this.rollbackReviews) if (entry.jobId === jobId) this.rollbackReviews.delete(id);
     if (this.rollbackReviews.size >= MAX_CACHED_CANDIDATES) this.rollbackReviews.delete(this.rollbackReviews.keys().next().value);
     this.rollbackReviews.set(review.id, review);
-    return { job: presentJob((await this.#requireJob(jobId))), rollback: { id: review.id, jobId,
-      targets: targets.map(({ reviewState, ...target }) => target) } };
+    return { job: presentJob(observed), rollbackState: "reviewing", rollback: { id: review.id, jobId,
+      targets: targets.map(({ reviewState, checkpoint, ...target }) => ({ ...target, restoresLocalChanges: Boolean(checkpoint) })) } };
   }
 
   async confirmRollback(jobId, input = {}) {
@@ -1055,13 +1067,18 @@ export class WorktreeIntegrationJobService {
       || job.status !== "paused" || job.phase !== "rollback_review" || this.activeJobs.has(jobId)) {
       throw new WorktreeIntegrationJobError("ROLLBACK_REVIEW_REQUIRED", "Read and confirm a fresh rollback preview before restoring these branches.", 409);
     }
+    job = await this.#reconcileInterruptedMerge(job);
     // Validate every target before changing any of them. The Git writer also
     // checks again under its per-Worktree lock immediately before resetting.
     for (const target of review.targets) {
       const current = await this.inspectRollbackTarget({ repositoryId: job.repositoryId, target });
       if (JSON.stringify(current.reviewState) !== JSON.stringify(target.reviewState)) throw new WorktreeIntegrationJobError(
         "ROLLBACK_REVIEW_REQUIRED", "Repository contents changed after the preview. Refresh the rollback preview to see the current impact.", 409);
-      if (["resolve_git_operation", "review_diverged_history"].includes(target.mode)) throw new WorktreeIntegrationJobError(
+      if (current.mode === "resolve_untracked_collision") throw new WorktreeIntegrationJobError(
+        "ROLLBACK_UNTRACKED_COLLISION", `Rollback would overwrite untracked paths: ${current.blockingPaths.join(", ")}.`, 409);
+      if (current.requiresPreservation && input.discardChanges !== true) throw new WorktreeIntegrationJobError(
+        "ROLLBACK_EDITS_REQUIRE_CONFIRMATION", "Preserve the listed local changes or explicitly confirm discarding them.", 409);
+      if (["resolve_git_operation", "review_diverged_history"].includes(current.mode)) throw new WorktreeIntegrationJobError(
         "ROLLBACK_GIT_RECOVERY_REQUIRED", "Finish or abort the named Git operation, or restore the target's branch history, then refresh this rollback preview.", 409);
       if ((target.additionalCommits.length || target.published) && input.includeAdditionalCommits !== true) throw new WorktreeIntegrationJobError(
         "ROLLBACK_ADDITIONAL_COMMITS", "The preview lists additional or published commits. Confirm the listed branch-history impact before restoring the baseline.", 409);
@@ -1071,10 +1088,12 @@ export class WorktreeIntegrationJobService {
       "ROLLBACK_REVIEW_REQUIRED", "The task is already changing. Refresh its current state before confirming rollback.", 409);
     if(!this.#claimExecution(admitted,this.#writeScope(admitted))) throw new WorktreeIntegrationJobError(
       "ROLLBACK_REVIEW_REQUIRED","Another operation is writing a reviewed Worktree.",409);
+    this.activeRollbacks.add(jobId);
     let activeTarget;
     try {
-      job = await this.#update(job, { status: "cancellation_requested", phase: "rollback_running", error: null,
-        auditEvent: "cancellation_requested" });
+      job = await this.#update(admitted, { status: "cancellation_requested", phase: "rollback_running", error: null,
+        details: { ...admitted.details, rollbackConfirmation: { reviewId: review.id, at: new Date().toISOString() } },
+        auditEvent: "rollback_confirmed" });
       for (const target of review.targets) {
         activeTarget = target;
         const result = await this.rollbackTarget({ repositoryId: job.repositoryId, jobId, target,
@@ -1089,18 +1108,23 @@ export class WorktreeIntegrationJobService {
       return presentJob((await this.#update(job, { status: "canceled", phase: "canceled_rolled_back", error: null,
         currentWorktreeId: null, completedAt: new Date().toISOString(), auditEvent: "execution_canceled" })));
     } catch (error) {
-      if(isWorkspaceOutcomeUnknown(error))throw error;
-      const diagnosticJob = activeTarget ? { ...job, details: { ...job.details,
-        plan: { ...job.details.plan, mainPath: activeTarget.path, executionPath: activeTarget.path,
-          mainWorktreeId: activeTarget.worktreeId, targetBranchName: activeTarget.branchName } } } : job;
-      return presentJob((await this.#update((await this.#requireJob(jobId)), { status: "paused", phase: "cancellation_cleanup_failed",
-        error: error.message, details: { ...(await this.#requireJob(jobId)).details,
+      // Lost Git receipts leave the target untouched by this catch. Expose a
+      // fresh review instead of leaving a dead executor marked as running.
+      if (!activeTarget) throw error;
+      const latest = await this.#requireJob(jobId);
+      if (latest.status === "canceled") return presentJob(latest);
+      const diagnosticJob = { ...latest, details: { ...latest.details,
+        plan: { ...latest.details.plan, mainPath: activeTarget.path, executionPath: activeTarget.path,
+          mainWorktreeId: activeTarget.worktreeId, targetBranchName: activeTarget.branchName } } };
+      return presentJob((await this.#update(latest, { status: "paused", phase: "cancellation_cleanup_failed",
+        error: error.message, details: { ...latest.details,
           cleanupResult: { schemaVersion: 1, status: "blocked", at: new Date().toISOString(),
             targetWorktreeId: activeTarget?.worktreeId, targetPath: activeTarget?.path,
             failureCode: error.code ?? "MERGE_CLEANUP_FAILED" },
           failureDiagnostic: integrationFailureDiagnostic(diagnosticJob, error) },
         auditEvent: "conflict_merge_cleanup_failed", auditData: { code: error.code ?? "MERGE_CLEANUP_FAILED" } })));
     } finally {
+      this.activeRollbacks.delete(jobId);
       await this.#releaseExecution(admitted);
       this.rollbackReviews.delete(review.id);
       await this.reconcileDispatchSafety(jobId);
@@ -1108,9 +1132,10 @@ export class WorktreeIntegrationJobService {
   }
 
   async resumeRollbackReview(jobId) {
-    const job = (await this.#requireJob(jobId));
-    if (job.status !== "paused" || job.phase !== "rollback_review") throw new WorktreeIntegrationJobError(
+    let job = await this.#requireJob(jobId);
+    if (job.status !== "paused" || job.phase !== "rollback_review" || job.details.rollbackConfirmation) throw new WorktreeIntegrationJobError(
       "JOB_ACTION_UNAVAILABLE", "Only a rollback review can return to integration. Refresh the task before continuing.", 409);
+    job = await this.#reconcileInterruptedMerge(job);
     const resolving = job.details.conflictResolution?.status === "running";
     const updated = (await this.#update(job, { status: resolving ? "paused" : "queued",
       phase: resolving ? "conflict" : "retry_queued", error: null, auditEvent: "retry_requested" }));
@@ -1118,10 +1143,19 @@ export class WorktreeIntegrationJobService {
     return presentJob((await this.#reconcileConflictResolution(updated)));
   }
 
+  async #pauseForRollbackReview(job) {
+    const interrupted = job.phase === "rollback_running";
+    return this.#update(job, {
+      status: "paused", phase: "rollback_review", error: null,
+      ...(interrupted && !job.details.rollbackConfirmation && {
+        details: { ...job.details, rollbackConfirmation: { interrupted: true } }
+      }),
+      auditEvent: interrupted ? "rollback_interrupted" : "rollback_review_opened"
+    });
+  }
+
   async #finishCancellation(job, { replan = false, conflictPreserved = false } = {}) {
-    if (["rollback_stopping", "rollback_running"].includes(job.phase)) return (await this.#update(job, {
-      status: "paused", phase: "rollback_review", error: null, auditEvent: "cancellation_requested"
-    }));
+    if (["rollback_stopping", "rollback_running"].includes(job.phase)) return this.#pauseForRollbackReview(job);
     const conflictItem = job.details.plan.items.find((candidate) =>
       candidate.worktreeId === job.details.currentWorktreeId);
     const isSync = job.details.plan.operationType === "sync";
@@ -1278,7 +1312,7 @@ export class WorktreeIntegrationJobService {
   }
 
   async retry(jobId) {
-    const job = (await this.#reconcileConflictResolution((await this.#requireJob(jobId))));
+    let job = (await this.#reconcileConflictResolution((await this.#requireJob(jobId))));
     if (job.phase.startsWith("rollback_")) throw new WorktreeIntegrationJobError(
       "JOB_ACTION_UNAVAILABLE", "Review the rollback or explicitly return to integration before retrying.", 409);
     if (job.status !== "paused") {
@@ -1298,6 +1332,7 @@ export class WorktreeIntegrationJobService {
         409
       );
     }
+    job = await this.#reconcileInterruptedMerge(job);
     const updated = (await this.#update(job, {
       status: "queued", phase: "retry_queued", error: null,
       details: { ...job.details, stagedTreeBlocker: null, automaticFollow: null, resumeRequiresReplan: false },
@@ -1905,9 +1940,16 @@ export class WorktreeIntegrationJobService {
     } while(page.length===128);
     let count=0;
     for(const id of ids){
-      const job=await this.#requireJob(id);
-      if(job.phase==="outcome_unknown"){ await this.#recoverUnknownSync(job); continue; }
-      if(job.status==="paused" && job.details.conflictAutomation?.status!=="running"
+      let job=await this.#requireJob(id);
+      if (job.status === "cancellation_requested" && ["rollback_stopping", "rollback_running"].includes(job.phase)) {
+        await this.#finishCancellation(job);
+        continue;
+      }
+      if (job.status === "paused" && ["rollback_review", "cancellation_cleanup_failed"].includes(job.phase)) continue;
+      if(job.phase==="outcome_unknown" && job.details.plan.operationType === "sync"){
+        await this.#recoverUnknownSync(job); continue;
+      }
+      if(job.status==="paused" && job.phase !== "outcome_unknown" && job.details.conflictAutomation?.status!=="running"
           && !(["awaiting_integration_acceptance","recovery_required"].includes(job.phase) && job.details.plan.orchestration)
         || job.status==="canceled" && job.phase==="canceled_conflict_preserved"){
         await this.#update(job,{status:job.status,auditEvent:"dispatch_recovery_started"});
@@ -1916,8 +1958,15 @@ export class WorktreeIntegrationJobService {
       }
       if(!["paused","queued","running","cancellation_requested","replanning"].includes(job.status)) continue;
       count++;
-      if(job.details?.operationOutcome==='unknown'|| (job.details.plan.operationType !== 'sync' && await this.store.readUncertainWorktreeIntegrationEffect(job.repositoryId,job.details.plan.items.map(item=>item.path)))){
-        await this.store.holdWorktreeIntegrationOutcome(job.id);continue;
+      try {
+        job = await this.#reconcileInterruptedMerge(job);
+      } catch (error) {
+        const paused = await this.store.holdWorktreeIntegrationOutcome(job.id, {
+          code: error.code ?? "INTEGRATION_RECOVERY_BLOCKED", message: redactInlineSecrets(error.message),
+          effectId: error.effectId ?? null, worktreeId: job.details.currentWorktreeId, at: new Date().toISOString()
+        });
+        this.onEvent("WorktreeIntegrationJobChanged", { job: presentJob(paused) });
+        continue;
       }
       if (["cancellation_requested", "replanning"].includes(job.status)) {
         await this.#finishCancellation(job, { replan: job.details.replanAfterCancel === true });
@@ -1938,6 +1987,43 @@ export class WorktreeIntegrationJobService {
       this.#schedule(job.id);
     }
     return count;
+  }
+
+  async #reconcileInterruptedMerge(job) {
+    const { plan } = job.details;
+    if (plan.operationType === "sync") return job;
+    const mainPath = plan.executionPath ?? plan.mainPath;
+    const paths = [...new Set([mainPath, ...plan.items.map(item => item.path)])];
+    let effect = await this.store.readUncertainWorktreeIntegrationEffect(job.repositoryId, paths);
+    if (!effect && job.details.operationOutcome === "unknown" && job.details.failureDiagnostic?.effectId) {
+      // Settlement is durable even if the process died before publishing Job progress.
+      const prior = await this.store.readGitWorkspaceEffect(job.details.failureDiagnostic.effectId);
+      if (prior.status === "published" && prior.result?.mergeJobId === job.id) effect = prior;
+    }
+    if (!effect && job.details.operationOutcome !== "unknown") return job;
+    const item = plan.items.find(candidate => candidate.worktreeId === job.details.currentWorktreeId);
+    if (!this.reconcileMergeEffect || !effect || !item || item.isMain) {
+      throw new WorktreeIntegrationJobError("INTEGRATION_RECOVERY_BLOCKED",
+        "The interrupted Git operation has no verifiable merge checkpoint. Inspect the recorded operation before retrying.", 409);
+    }
+    const sourceHead = item.resolutionHead ?? item.commitHead ?? item.sourceHeadBefore;
+    const expectedMainHead = expectedMainHeadBefore(plan, item.worktreeId);
+    const input = {
+      jobId: job.id, repositoryId: job.repositoryId, mainPath, sourceHead, expectedMainHead,
+      branchName: plan.targetBranchName ?? plan.items.find(candidate => candidate.isMain)?.branchName, effect
+    };
+    let evidence;
+    try {
+      evidence = await this.reconcileMergeEffect(input);
+    } catch (error) {
+      error.effectId = effect.effectId;
+      throw error;
+    }
+    const details = { ...job.details, interruptedMerge: { worktreeId: item.worktreeId, sourceHead, expectedMainHead, evidence } };
+    delete details.operationOutcome;
+    delete details.failureDiagnostic;
+    return this.#update(job, { details, error: null, auditEvent: "merge_effect_reconciled",
+      auditData: { worktreeId: item.worktreeId, effectId: effect.effectId, evidence } });
   }
 
   async #recoverUnknownSync(job) {
@@ -1969,6 +2055,11 @@ export class WorktreeIntegrationJobService {
         const diagnostic={code:error.code ?? "WORKSPACE_EFFECT_OUTCOME_UNKNOWN",message:redactInlineSecrets(error.message),
           worktreeId:error.worktreeId ?? null,effectId:error.effectId ?? null,commandStarted:error.commandStarted ?? null,at:new Date().toISOString()};
         console.warn("[worktree-integration] outcome unknown", {jobId,...diagnostic});
+        const current = await this.#requireJob(jobId);
+        if (current.status === "cancellation_requested" && current.phase === "rollback_stopping") {
+          await this.#finishCancellation(current);
+          return;
+        }
         const paused=await this.store.holdWorktreeIntegrationOutcome(jobId,diagnostic);
         this.onEvent("WorktreeIntegrationJobChanged",{job:presentJob(paused)});
         return;
@@ -2211,6 +2302,19 @@ export class WorktreeIntegrationJobService {
         }
         await this.#assertWorktreeIdle(job.repositoryId, item.worktreeId);
         const allowRecordedMergeRecovery = ["running", "conflict", "failed"].includes(item.mergeStatus);
+        const targetId = job.details.plan.mainWorktreeId;
+        // Capture only at the first write to this target. A legacy interrupted
+        // merge lacks an authorized original workspace and cannot be backfilled.
+        if (this.captureRollbackBaseline && job.details.rollbackBaselines && job.details.plan.operationType !== "converge"
+          && !Object.hasOwn(job.details.rollbackBaselines ?? {}, targetId)
+          && !allowRecordedMergeRecovery && !integrationRollbackTargets(job).some(target => target.worktreeId === targetId)) {
+          const target = items.find(candidate => candidate.worktreeId === targetId);
+          const checkpoint = await this.captureRollbackBaseline({ jobId, worktreeId: targetId,
+            path: target.path, branchName: target.branchName, expectedHead: target.commitHead ?? target.sourceHeadBefore });
+          job = await this.#update(job, { details: { ...job.details,
+            rollbackBaselines: { ...job.details.rollbackBaselines, [targetId]: checkpoint } },
+            auditEvent: "rollback_baseline_checked", auditData: { worktreeId: targetId, savedLocalChanges: Boolean(checkpoint) } });
+        }
         job = (await this.#item(
           job,
           item.worktreeId,
@@ -2227,7 +2331,12 @@ export class WorktreeIntegrationJobService {
               const live=await this.inspectRepository(job.repositoryId,{forceFresh:true,worktreeIds:[job.details.plan.mainWorktreeId,item.worktreeId]});
               const target=live.worktrees.find(tree=>tree.worktreeId===job.details.plan.mainWorktreeId);
               if(!target || target.availability!=="available") throw new WorktreeIntegrationJobError("WORKTREE_NOT_FOUND","Integration target is unavailable.",404);
-              expectedMainHead=target.headOid;
+              const recovered = job.details.interruptedMerge;
+              const recoveringStep = recovered?.worktreeId === item.worktreeId && recovered.sourceHead === sourceHead;
+              if (recovered?.worktreeId === item.worktreeId && !recoveringStep && !item.resolutionHead) {
+                throw new WorktreeIntegrationJobError("WORKTREE_STATE_CHANGED", "Source changed after the interrupted merge was reviewed.", 409);
+              }
+              expectedMainHead = recoveringStep ? recovered.expectedMainHead : target.headOid;
               result = await this.mergeSource({
                 mainPath: job.details.plan.executionPath ?? job.details.plan.mainPath,
                 sourceHead,
@@ -2235,7 +2344,8 @@ export class WorktreeIntegrationJobService {
                 snapshotBase: item.resolutionHead ? null : item.snapshotBase ?? null,
                 mergeStrategy:job.details.plan.mergeStrategy,
                 expectedMainHead,
-                strictExpectedMain:false,
+                strictExpectedMain: recoveringStep,
+                verifyRecoveredIndex: recoveringStep && recovered.evidence === "merge_index",
                 allowRecordedMergeRecovery,
                 jobId
               });
@@ -2778,6 +2888,10 @@ export class WorktreeIntegrationJobService {
       );
       error.recoverable = false;
       throw error;
+    }
+    if (job.details.interruptedMerge?.worktreeId === worktreeId
+        && (current.dirty || current.headOid !== (recorded.commitHead ?? recorded.sourceHeadBefore))) {
+      throw new WorktreeIntegrationJobError("WORKTREE_STATE_CHANGED", "The source changed after this interrupted merge was reviewed.", 409);
     }
     if (requireClean && current.dirty === true) {
       const prepared=await this.commitChanges({path:current.path,expectedHead:current.headOid,
@@ -3951,10 +4065,10 @@ function integrationJobAvailableActions(job) {
     return ["cancel"];
   }
   if (job.status !== "paused") return [];
-  // An unresolved external effect may not be replayed; the only meaningful
-  // explicit action is to stop the Job, which never touches Git.
-  if ((job.details ?? job).operationOutcome === "unknown") return ["cancel"];
-  if (job.phase === "rollback_review") return ["rollback", "resume", "cancel"];
+  if (job.phase === "rollback_review") return job.rollbackConfirmation ? ["rollback", "cancel"] : ["rollback", "resume", "cancel"];
+  if ((job.details ?? job).operationOutcome === "unknown" && job.phase === "outcome_unknown") {
+    return job.plan?.operationType === "sync" ? ["cancel"] : ["retry", "cancel"];
+  }
   if (job.phase === "cancellation_cleanup_failed") return ["rollback", "cancel"];
   const latestCode = [...(job.audit ?? [])].reverse().find(event => event.code)?.code;
   const failureCode = job.failureDiagnostic && job.failureDiagnostic.code === latestCode

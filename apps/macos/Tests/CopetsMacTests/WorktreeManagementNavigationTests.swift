@@ -555,7 +555,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertTrue(view.contains("finalWorktreeStatuses(job)"))
         XCTAssertFalse(view.contains("resolution.status != \"ready\""))
         XCTAssertFalse(view.contains("if let sessionId = await client.resolveConflictWithAgent()"))
-        XCTAssertTrue(view.contains("client.job?.shouldPoll == true"))
+        XCTAssertFalse(view.contains("await client.pollJob()"))
         XCTAssertTrue(client.contains("worktree-management/jobs/\\(job.id)/resolve-conflict"))
         XCTAssertTrue(client.contains("func resolveConflictWithAgent() async"))
         XCTAssertTrue(client.contains("await AppStateSyncController.shared.refreshSnapshot()"))
@@ -734,7 +734,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertTrue(client.contains("force: true"))
     }
 
-    func testPollingRestartsAfterPausedJobResumesWithoutCancellingCompletionRefresh() throws {
+    func testJobEventsRefreshCompletionWithoutStartingAViewPollingLoop() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -748,11 +748,10 @@ final class WorktreeManagementNavigationTests: XCTestCase {
             encoding: .utf8
         )
 
-        XCTAssertTrue(view.contains(".task(id: client.jobPollingTaskID)"))
-        XCTAssertTrue(client.contains("job?.shouldPoll != true"))
-        XCTAssertTrue(client.contains("jobPollingGeneration &+= 1"))
-        XCTAssertFalse(view.contains("\\($0.id):\\($0.shouldPoll)"))
-        XCTAssertTrue(view.contains("client.job?.status == \"completed\""))
+        XCTAssertFalse(view.contains(".task(id: client.jobPollingTaskID)"))
+        XCTAssertTrue(client.contains("if becameTerminal, detail != nil"))
+        XCTAssertTrue(client.contains("loadRepository(next.repositoryId, force: true, presentsLoadingState: false)"))
+        XCTAssertTrue(view.contains("client.visibleJob?.status == \"completed\""))
         XCTAssertTrue(view.contains("mergeStatus == \"completed\""))
     }
 

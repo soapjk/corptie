@@ -1,3 +1,4 @@
+import { matchesRecoveredMergeIndex } from "./integrationMergeRecovery.mjs";
 import {isWorkspaceOutcomeUnknown,usesCurrentGitBranch} from "../application/workWorkspaceOutcome.mjs";
 import {asyncMap,asyncFilter} from "../utils/asyncCollections.mjs";
 import { worktreeProcesses } from "../utils/worktreeProcesses.mjs";
@@ -23,6 +24,7 @@ import { ProjectWorkspaceSnapshotService } from "../application/projectWorkspace
 import { migrateRepositoryGitState, ownerStatePath, readRepositoryPrivateState, publishRepositoryPrivateState } from "./repositoryPrivateState.mjs";
 import { TaskWorktreeHierarchyService } from "../application/taskWorktreeHierarchyService.mjs";
 import { staleRegistrationAction } from "./staleWorktreeRegistration.mjs";
+import { captureIntegrationRollbackCheckpoint, inspectCheckpoint, restoreCheckpoint } from "./integrationRollbackCheckpoint.mjs";
 import { classifyIntegrationRollback } from "../domain/integrationRollbackPlan.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -1075,8 +1077,11 @@ export class GitWorkspaceManager {
         error.conflictFiles = conflicts;
         throw error;
       }
+      if (input.verifyRecoveredIndex && !await matchesRecoveredMergeIndex(this, input.mainPath, input.expectedMainHead, input.sourceHead)) {
+        throw integrationGitError("INTEGRATION_RECOVERY_BLOCKED", "The target index changed after merge recovery. Review its staged changes before continuing.");
+      }
       try {
-        await this.runGit(input.mainPath, ["commit", "--no-edit"]);
+        await this.runGit(input.mainPath, ["commit", "--no-edit"], input.jobId);
       } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
         throw integrationGitError("MERGE_COMMIT_FAILED", safeGitError(error, "Could not finish the resolved merge"));
@@ -1142,7 +1147,7 @@ export class GitWorkspaceManager {
     }
 
     try {
-      await this.runGit(input.mainPath, ["merge", "--no-commit", "--no-ff", input.sourceHead]);
+      await this.runGit(input.mainPath, ["merge", "--no-commit", "--no-ff", input.sourceHead], input.jobId);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       const conflicts = await unmergedPaths();
@@ -1183,7 +1188,7 @@ export class GitWorkspaceManager {
         restoredConflicts, null);
     }
     try {
-      await this.runGit(input.mainPath, ["commit", "--no-edit"]);
+      await this.runGit(input.mainPath, ["commit", "--no-edit"], input.jobId);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       throw integrationGitError("MERGE_COMMIT_FAILED", safeGitError(error, "Could not finish the resolved merge"), { cause: error });
@@ -1380,6 +1385,10 @@ export class GitWorkspaceManager {
     return { headOid: updatedHead };
   }
 
+  captureRollbackBaseline(input) {
+    return withWorktreeOperationLock(input.path, () => captureIntegrationRollbackCheckpoint(this, input));
+  }
+
   async inspectIntegrationRollbackTarget(input) {
     return withWorktreeOperationLock(input.target.path, async () => {
       const { target } = input;
@@ -1414,9 +1423,42 @@ export class GitWorkspaceManager {
           published = true; break;
         }
       }
-      const diff = await this.gitOutput(target.path, ["diff", "HEAD", "--binary"]);
-      return { ...classifyIntegrationRollback(target, { ...observation, published }), published,
-        reviewState: { head: head.trim(), branch: branch.trim(), operation, mergeHead, status, diff } };
+      const [diff, index, baselineEntries, others] = await Promise.all([
+        this.gitOutput(target.path, ["diff", "--no-ext-diff", "--binary", "HEAD"]),
+        this.gitOutput(target.path, ["ls-files", "--stage", "-z"]),
+        this.gitOutput(target.path, ["ls-tree", "-rz", "--name-only", target.baselineHead]),
+        // Include ignored and opaque directories: reset --hard may remove them
+        // when an older tracked path replaces a directory or its ancestor.
+        this.gitOutput(target.path, ["ls-files", "--others", "--directory", "--no-empty-directory", "-z"])
+      ]);
+      const baseline = new Set(baselineEntries.split("\0").filter(Boolean));
+      const baselineParents = new Set();
+      for (const name of baseline) {
+        for (let parent = dirname(name); parent !== "." && !baselineParents.has(parent); parent = dirname(parent)) {
+          baselineParents.add(parent);
+        }
+      }
+      const blockingPaths = others.split("\0").filter(Boolean).filter(entry => {
+        const name = entry.replace(/\/$/u, "");
+        if (baselineParents.has(name)) return true;
+        for (let path = name; path !== "."; path = dirname(path)) if (baseline.has(path)) return true;
+        return false;
+      });
+      const rollback = classifyIntegrationRollback(target, { ...observation, published });
+      if (target.checkpoint) {
+        const saved = await inspectCheckpoint(this, target, head.trim(), operation, others.split("\0").filter(Boolean));
+        if (saved.restored) {
+          rollback.mode = "already_restored";
+          rollback.requiresPreservation = false;
+        } else if (rollback.mode === "already_restored") {
+          rollback.mode = "restore_baseline";
+        }
+        blockingPaths.push(...saved.collisions.filter(path => !blockingPaths.includes(path)));
+      }
+      const stateHash = createHash("sha256").update(diff).update("\0").update(index).digest("hex");
+      return { ...rollback, ...(blockingPaths.length && rollback.mode !== "already_restored"
+        ? { mode: "resolve_untracked_collision", blockingPaths } : {}), published,
+        reviewState: { head: head.trim(), branch: branch.trim(), operation, mergeHead, status, stateHash, published, blockingPaths } };
     });
   }
 
@@ -1427,6 +1469,10 @@ export class GitWorkspaceManager {
       if (current.mode === "already_restored") return { mainHead: target.baselineHead, aborted: false };
       if (JSON.stringify(current.reviewState) !== JSON.stringify(target.reviewState)) throw integrationGitError(
         "ROLLBACK_REVIEW_REQUIRED", "The target changed after the rollback review. Refresh the preview before continuing.");
+      if (current.mode === "resolve_untracked_collision") throw integrationGitError(
+        "ROLLBACK_UNTRACKED_COLLISION", `Rollback would overwrite untracked paths: ${current.blockingPaths.join(", ")}. Preserve them before continuing.`);
+      if (current.mode === "review_diverged_history") throw integrationGitError(
+        "ROLLBACK_GIT_RECOVERY_REQUIRED", "The target diverged from the reviewed baseline. Inspect its history before rolling back.");
       if (current.operation && !current.operationOwned) throw integrationGitError(
         "ROLLBACK_GIT_RECOVERY_REQUIRED", `Finish or abort the ${current.operation} in ${target.path}, then refresh the rollback preview.`);
       if ((current.additionalCommits.length || current.published) && input.includeAdditionalCommits !== true) throw integrationGitError(
@@ -1437,6 +1483,7 @@ export class GitWorkspaceManager {
       this.invalidateInspectionCache(input.repositoryId, "integration_rollback");
       try {
         await this.runGit(target.path, ["reset", input.discardChanges === true ? "--hard" : "--merge", target.baselineHead]);
+        if (target.checkpoint) await restoreCheckpoint(this, target);
         const head = (await this.gitOutput(target.path, ["rev-parse", "HEAD"])).trim();
         const conflicts = (await this.gitOutput(target.path, ["diff", "--name-only", "--diff-filter=U"])).trim();
         if (head !== target.baselineHead || await this.integrationOperationState(target.path) || conflicts) throw integrationGitError(
@@ -2762,12 +2809,12 @@ export class GitWorkspaceManager {
     return ref;
   }
 
-  async runGit(cwd, arguments_) {
-    if (gitArgumentsMutateWorkspace(arguments_)) return withWorktreeOperationLock(cwd,async ()=>(await this.runGitLocked(cwd,arguments_)));
+  async runGit(cwd, arguments_, mergeJobId) {
+    if (gitArgumentsMutateWorkspace(arguments_)) return withWorktreeOperationLock(cwd,async ()=>(await this.runGitLocked(cwd,arguments_,mergeJobId)));
     return (await this.runGitLocked(cwd,arguments_));
   }
 
-  async runGitLocked(cwd,arguments_) {
+  async runGitLocked(cwd,arguments_,mergeJobId) {
     if(["commit","merge","cherry-pick","rebase","am"].includes(arguments_?.[0]))await this.ensureCommitGate?.(cwd,arguments_);
     const mutates=gitArgumentsMutateWorkspace(arguments_);
     const repositoryId=mutates?await this.#repositoryIdForPath(cwd):null;
@@ -2779,11 +2826,11 @@ export class GitWorkspaceManager {
         if (result?.stdout?.trim().startsWith("refs/heads/")) branch=result.stdout.trim();
       } catch { /* Detached or unreadable HEAD uses the exclusive claim. */ }
     }
-    const execute = () => this.executeClaimedGit(cwd, arguments_, repositoryId, mutates, branch);
+    const execute = () => this.executeClaimedGit(cwd, arguments_, repositoryId, mutates, branch, mergeJobId);
     return mutates ? withGitWriteResources(repositoryId ?? cwd, cwd, branch, execute) : execute();
   }
 
-  async executeClaimedGit(cwd, arguments_, repositoryId, mutates, branch) {
+  async executeClaimedGit(cwd, arguments_, repositoryId, mutates, branch, mergeJobId) {
     const readHead=async()=>{try{return String((await this.execFile("git",["-C",cwd,"rev-parse","--verify","HEAD"],{encoding:"utf8",maxBuffer:1024})).stdout).trim();}catch{return null;}};
     let claim=null;
     let originalDirectory;
@@ -2792,7 +2839,11 @@ export class GitWorkspaceManager {
       const scope=await this.store.readGitMutationScope(repositoryId,resolve(cwd));
       const expectedHead=await readHead();
       try {
-        claim=await this.store.claimGitWorkspaceEffect({scope,args:arguments_,expectedHead,branch});
+        const mergeCheckpoint = mergeJobId ? {
+          jobId: mergeJobId, ownerPid: process.pid,
+          cleanBefore: !(await this.gitOutput(cwd, ["status", "--porcelain=v1", "--untracked-files=all"])).trim()
+        } : null;
+        claim=await this.store.claimGitWorkspaceEffect({scope,args:arguments_,expectedHead,branch,...(mergeCheckpoint && {mergeCheckpoint})});
       } catch (error) {
         error.commandStarted=false;
         throw error;

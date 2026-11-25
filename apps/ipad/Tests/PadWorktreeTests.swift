@@ -118,7 +118,7 @@ struct PadWorktreeTests {
         #expect(WorktreeStateProtocol.calls.isEmpty)
     }
 
-    @Test func nullRollbackPreviewWaitsWithoutInventingAReview() async throws {
+    @Test func nullRollbackPreviewRequiresRecheckWithoutInventingAReview() async throws {
         let (store, connection) = try fixture()
         try rollbackFixture(store)
         let reviewJob = try #require(store.job)
@@ -126,9 +126,8 @@ struct PadWorktreeTests {
             .replacingOccurrences(of: "\"phase\":\"plan\"", with: "\"phase\":\"rollback_review\"")
             .replacingOccurrences(of: "[\"confirm\",\"cancel\"]", with: "[\"rollback\",\"resume\",\"cancel\"]")
         WorktreeStateProtocol.response = { _ in (200, "{\"job\":\(json),\"rollback\":null}") }
-        let (preview, waiting) = try await store.prepareRollback(jobID: reviewJob.id, connection: connection)
-        #expect(preview == nil)
-        #expect(waiting)
+        let state = try await store.prepareRollback(jobID: reviewJob.id, connection: connection)
+        guard case .blocked = state else { Issue.record("Invalid rollback preview must expose recheck"); return }
         #expect(!store.jobBusy)
         WorktreeStateProtocol.calls = []
         do { try await store.confirmRollback(jobID: reviewJob.id, reviewID: "invented", discardChanges: true,

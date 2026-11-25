@@ -41,6 +41,20 @@ import Testing
         try await api.delete(repositoryId: "repo", worktreeId: "stale", registrationOnly: true)
     }
 
+    @Test func rollbackPhasesWithoutPreviewHaveDistinctFiniteStates() {
+        func state(_ reported: String?, _ phase: String, status: String = "cancellation_requested") -> ClientWorktreeRollbackState {
+            ClientWorktreeRollbackState(reported: reported, status: status, phase: phase, preview: nil,
+                                        canResume: true, diagnostic: "Inspect main")
+        }
+        #expect(state("stopping", "rollback_stopping") == .stopping)
+        #expect(state("rolling_back", "rollback_running") == .rollingBack)
+        #expect(state(nil, "rollback_running") == .rollingBack)
+        #expect(state("blocked", "rollback_running") == .blocked("Inspect main"))
+        #expect(state("reviewing", "rollback_review", status: "paused") == .blocked("Inspect main"))
+        #expect(state(nil, "outcome_unknown", status: "paused") == .blocked("Inspect main"))
+        #expect(state(nil, "canceled_rolled_back", status: "canceled") == .finished)
+    }
+
     @Test func rollbackPreviewAndConfirmationRetainExactJobReviewAndImpactChoices() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [WorktreeProtocol.self]
@@ -50,10 +64,11 @@ import Testing
         let preview = #"{"id":"review:exact","jobId":"job:rollback","targets":[{"worktreeId":"main","path":"/repo","branchName":"main","baselineHead":"before","currentHead":"after","operation":null,"changedFiles":[" M shared.txt"],"ownedCommits":["merged"],"additionalCommits":["extra"],"requiresPreservation":true,"published":false,"mode":"review_additional_history"}]}"#
         WorktreeProtocol.handler = { request in
             #expect(request.url?.path == "/client/v1/worktrees/jobs/job:rollback/actions/cancel-preview")
-            return "{\"job\":\(job),\"rollback\":\(preview)}"
+            return "{\"job\":\(job),\"rollbackState\":\"reviewing\",\"rollback\":\(preview)}"
         }
         let prepared = try await api.prepareRollback(jobId: "job:rollback")
         let review = try #require(prepared.rollback)
+        #expect(prepared.rollbackState == "reviewing")
         #expect(review.targets[0].additionalCommits == ["extra"])
         #expect(prepared.job.supports("resume"))
         WorktreeProtocol.handler = { request in
