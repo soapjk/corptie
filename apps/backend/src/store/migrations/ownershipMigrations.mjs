@@ -4,7 +4,7 @@ export function migrateWorkspaceCreationRequestAuditReferences({ selectOne, sele
   const table = selectOne(
     "SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_creation_requests'"
   );
-  if (!table || selectAll("PRAGMA foreign_key_list(workspace_creation_requests)").length === 0) return;
+  if (!table || !selectAll("PRAGMA table_info(workspace_creation_requests)").some(column => column.name === "actor_agent_id")) return;
   // Audit rows retain the identities observed at request time. They must not
   // own or block deletion of live Agent/Session/Work/Workspace records.
   db.run("PRAGMA foreign_keys = OFF");
@@ -15,7 +15,7 @@ export function migrateWorkspaceCreationRequestAuditReferences({ selectOne, sele
         operation_id TEXT PRIMARY KEY,
         idempotency_key TEXT NOT NULL,
         input_fingerprint TEXT NOT NULL,
-        actor_agent_id TEXT NOT NULL,
+        source_role_id TEXT,
         source_session_id TEXT NOT NULL,
         logical_session_id TEXT NOT NULL,
         work_id TEXT NOT NULL,

@@ -989,7 +989,7 @@ struct CollaborationService: Identifiable, Decodable, Equatable {
     let serviceId: String
     let name: String
     let description: String
-    let ownerRoleId: String
+    let roleId: String?
     let currentVersion: String?
     let status: String
     let endpoint: String?
@@ -1002,7 +1002,7 @@ struct CollaborationService: Identifiable, Decodable, Equatable {
         case serviceId
         case name
         case description
-        case ownerRoleId = "ownerAgentId"
+        case roleId
         case currentVersion
         case status
         case endpoint

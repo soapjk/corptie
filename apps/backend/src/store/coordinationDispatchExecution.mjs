@@ -1,11 +1,12 @@
 import { assertChildAutomationAllowed } from "../application/manualChildStop.mjs";
+import { readDispatchRequest } from "./storedDispatchRequest.mjs";
 
 const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 409 }); };
 export function createCoordinationDispatchExecution(store, dispatch) {
   function prepare(id) {
     const row = dispatch.get(id);
     if (!row || !["accepted", "preparing", "waiting_workspace"].includes(row.status)) return null;
-    const { metadata, scope } = dispatch.sourceContext(row), request = JSON.parse(row.request_json);
+    const { metadata, scope } = dispatch.sourceContext(row), request = readDispatchRequest(row);
     const runtime = JSON.parse(row.runtime_json);
     const canonical = !row.target_task_id && dispatch.pendingCreation(row.parent_task_id, row.source_role_id, request, runtime);
     if (canonical && canonical.dispatch_id !== id) { dispatch.retireDuplicateCreation(row, canonical, request); return null; }
@@ -52,7 +53,7 @@ export function createCoordinationDispatchExecution(store, dispatch) {
           error_message: "操作结果尚未确认；请读取原始回执，不会自动重发。" });
       } else {
         const waiting = error.code === "TASK_HIERARCHY_BUSY" && !row.target_task_id && !error.creationRecovery?.taskId;
-        const awaitingShadow = ["send","request_reclamation"].includes(JSON.parse(row.request_json).action) && !row.operation_id
+        const awaitingShadow = ["send","request_reclamation"].includes(readDispatchRequest(row).action) && !row.operation_id
           && /^(SHADOW_|PROVIDER_|ETIMEDOUT|ECONN)/.test(String(error.code));
         dispatch.update(id, { status: awaitingShadow ? "waiting_dispatch" : error.creationPending ? "preparing" : waiting ? "waiting_workspace" : "failed",
           error_code: error.code ?? "DISPATCH_FAILED", error_message: String(error.message ?? error.code ?? "DISPATCH_FAILED").slice(0, 2000) });

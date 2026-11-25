@@ -1,3 +1,4 @@
+import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 // Scheduler authorization and queue handoff; all binding checks are performed
 // against current persisted state on each call, including paired-device grants.
 export function createScheduledSessionBoundary({
@@ -31,13 +32,13 @@ export function createScheduledSessionBoundary({
         && await canDeliverScheduledMessage(actor.id.slice("user:paired-device:".length))) {
       return { workId: session.workId ?? null, session };
     }
-    const actorAgent = actor.type === "agent" ? await store.getAgent(actor.id) : null;
-    const boundAgent = await collaborationCore.getAgentForSession(session.id);
-    if (!actorAgent || boundAgent?.agentId !== actorAgent.agentId) {
+    if (actor.type !== "session" || actor.id !== logicalSessionId) {
       const error = new Error(`Actor ${actor.id} is not authorized for logical Session ${logicalSessionId}.`);
       error.code = "AUTHORIZATION_REVOKED";
       throw error;
     }
+    await store.readSessionToolInvocation({ evidence: { kind: "session-binding", sessionId: session.id,
+      providerBindingId: actor.providerBindingId ?? reference.logical.activeBinding?.bindingId } });
     return { workId: session.workId ?? null, session };
   }
 
@@ -66,15 +67,17 @@ export function createScheduledSessionBoundary({
   }
 
   function scheduledSessionHttpActor(request) {
-    const agentId = typeof request.headers["x-corptie-agent-id"] === "string"
-      ? request.headers["x-corptie-agent-id"].trim()
-      : "";
-    if (agentId) return { type: "agent", id: agentId };
+    if (hasSessionRequestHeaders(request)) {
+      const sessionId = request.headers["x-corptie-session-id"];
+      const providerBindingId = request.headers["x-corptie-provider-binding-id"];
+      return store.readSessionToolInvocation({ evidence: { kind: "session-binding", sessionId, providerBindingId } })
+        .then(({metadata}) => ({type: "session", id: metadata.logicalSessionId, providerBindingId}));
+    }
     const address = request.socket?.remoteAddress ?? "";
     if (["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(address)) {
       return { type: "user", id: "user:local-macos" };
     }
-    const error = new Error("计划任务 API requires an authenticated local client or Agent identity.");
+    const error = new Error("计划任务 API requires an authenticated local client or authenticated Session.");
     error.code = "ACTOR_REQUIRED";
     throw error;
   }

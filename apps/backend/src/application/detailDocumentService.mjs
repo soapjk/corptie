@@ -1,3 +1,4 @@
+import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { readDetailDocumentScope } from "./detailDocumentScope.mjs";
 import { currentDetailScope, refreshDetailScope, withDetailScope } from "./detailRequestScope.mjs";
 import { randomUUID, createHash } from "node:crypto";
@@ -891,7 +892,7 @@ export function handleDesktopDetail({ request, response, url, store, sendJson, s
   const match = /^\/sessions\/([^/]+)\/detail(?:\/(events|capabilities))?$/.exec(url.pathname);
   if (!match) return false;
   const authenticate = () => {
-    if (request.headers.origin || request.headers["x-corptie-agent-id"] ||
+    if (request.headers.origin || hasSessionRequestHeaders(request) ||
         !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress)) throw failure("LOCAL_USER_REQUIRED", 403);
     return { principalId: "local-user" };
   };
@@ -940,7 +941,7 @@ export function handleDesktopDetailSync({ request, response, url, store, sendJso
   const match = /^\/sessions\/([^/]+)\/detail\/sync$/.exec(url.pathname);
   if (!match) return false;
   const authenticate = () => {
-    if (request.headers.origin || request.headers["x-corptie-agent-id"] ||
+    if (request.headers.origin || hasSessionRequestHeaders(request) ||
         !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress)) throw failure("LOCAL_USER_REQUIRED", 403);
     return { principalId: "local-user" };
   };

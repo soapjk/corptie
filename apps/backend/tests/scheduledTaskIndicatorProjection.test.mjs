@@ -59,8 +59,8 @@ function createSchedule(store, overrides = {}) {
     intervalSeconds: null,
     timezone: "UTC",
     missedPolicy: "coalesce_once",
-    creatorType: "agent",
-    creatorId: "agent:owner",
+    sourceType: "session",
+    sourceId: "logical:one",
     environment: "development",
     ...overrides
   });

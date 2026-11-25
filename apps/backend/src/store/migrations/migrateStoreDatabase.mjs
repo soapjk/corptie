@@ -1,3 +1,4 @@
+import { migrateAutomationSources } from "./automationMigrations.mjs";
 import { repairDeliveredUserInputCards } from "./deliveredUserInputCards.mjs";
 import { artifactRetentionTriggers } from "./artifactSchemaSql.mjs";
 import { migrateAgentClaimReceipts } from "../agentClaimOperation.mjs";
@@ -17,7 +18,7 @@ import { migrateTaskCreationState } from "./taskCreationStateMigrations.mjs";
 import { migrateSessionEventStorage } from "./sessionEventEvolutionMigrations.mjs";
 import { ensureMemoryFoundationTables, migrateMemoryMessageSources, quarantineLegacyExtractionNoise,
   quarantinePreModelExtractionCandidates, migrateLegacyMemoryTopics } from "./memoryFoundationMigrations.mjs";
-import { ensureCollaborationDirectoryTables } from "./collaborationDirectoryMigrations.mjs";
+import { ensureCollaborationDirectoryTables, migrateServiceRoleReference } from "./collaborationDirectoryMigrations.mjs";
 import { ensureHubFoundationTables } from "./hubFoundationMigrations.mjs";
 import { migrateSessionAssociationGuards } from "./sessionAssociationMigrations.mjs";
 import { sessionRuntimeSchemaSql, workDomainSchemaSql } from "./index.mjs";
@@ -51,6 +52,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_read_receipts'"
     ));
     db.run(sessionRuntimeSchemaSql);
+    migrateServiceRoleReference(db, selectAll);
     migrateStoreWriteReceipts(db);
 
     // --- 实体层：Work / Task / 依赖 DAG（净新增，见 15 Phase 1） ---
@@ -89,6 +91,9 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     steps.migrateAutomationCompletedStatusV1();
     steps.migrateScheduledSessionTaskReadIndexes();
     steps.migrateAutomationTitlesV1();
+    runDataMigrationOnce("automation-session-user-source-v1", () => {
+      migrateAutomationSources(db);
+    });
 
     ensureHubFoundationTables({ db: db });
 

@@ -34,13 +34,14 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
   });
 }
 
-test("all evidence surfaces reject wrong actor, stale route and missing scope", () => {
+test("all evidence surfaces derive role configuration from the Session and reject stale or missing routes", () => {
   const f = fixture("codex-app-server");
   const thread = { kind: "provider-thread", providerId: "codex-app-server", threadId: "thread" };
   const native = { kind: "provider-session", providerId: "codex-app-server", providerSessionId: "native" };
   for (const evidence of [f.input.evidence, thread, native]) {
     assert.equal(f.resolve({ ...f.input, evidence }).metadata.sessionId, "session");
-    assert.throws(() => f.resolve({ ...f.input, actorId: "other", evidence }), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
+    assert.equal(f.resolve({ actorId: "other", evidence }).metadata.roleId, "agent");
+    assert.equal(f.resolve({ evidence }).metadata.roleId, "agent");
   }
   for (const evidence of [undefined, {}, { ...thread, threadId: "old" }, { ...native, providerId: "other" },
     { ...f.input.evidence, providerBindingId: "old" }]) {

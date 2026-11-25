@@ -55,15 +55,14 @@ test("Session tool dispatch keeps trimmed credentials and metadata", async () =>
   const response = f.dispatch("/internal/session/tool", { body: { tool: "test.tool" } });
   assert.equal(response.handled, true);
   assert.deepEqual(await response.result, { status: 200, body: { ok: true } });
-  assert.deepEqual(f.calls, [{ actorId: "agent", tool: "test.tool", arguments: {}, evidence: f.evidence }]);
+  assert.deepEqual(f.calls, [{ tool: "test.tool", arguments: {}, evidence: f.evidence }]);
 });
 
 test("Session tool requests reject stale bindings and untrusted header shapes before execution", async () => {
   for (const headers of [
     { "x-corptie-provider-binding-id": "stale" },
-    { "x-corptie-agent-id": "other" },
     { "x-corptie-session-id": "missing" },
-    { "x-corptie-agent-id": ["agent"] }
+    { "x-corptie-session-id": ["session"] }
   ]) {
     for (const [path, method] of [["/internal/session/tool", "POST"], ["/internal/session/tool/catalog", "GET"]]) {
       const f = fixture();
@@ -81,7 +80,7 @@ test("catalog revision and generated list preserve distinct response contracts",
     { status: 200, body: { revision: "revision" } });
   assert.deepEqual(await f.dispatch("/internal/session/tool/catalog?desiredVersion=v2&observationId=probe", { method: "GET" }).result,
     { status: 200, body: { tools: [] } });
-  assert.deepEqual(f.calls[1], { actorId: "agent", evidence: f.evidence, desiredVersion: "v2", observationId: "probe" });
+  assert.deepEqual(f.calls[1], { evidence: f.evidence, desiredVersion: "v2", observationId: "probe" });
 });
 
 test("tool body and execution failures preserve status and fallback error codes", async () => {
@@ -98,13 +97,13 @@ test("tool body and execution failures preserve status and fallback error codes"
   assert.equal((await f.dispatch("/internal/session/tool/catalog/revision", { method: "GET" }).result).body.code, "SESSION_TOOL_CATALOG_FAILED");
 });
 
-test("Work Chat uses exact binding and checks matching work and actor", async () => {
+test("Work Chat uses exact binding and checks matching Work", async () => {
   const f = fixture();
   assert.equal((await f.dispatch("/internal/work-chat/tool", { body: { workId: "work", tool: "test.tool" } }).result).status, 200);
   assert.equal(f.calls.length, 1);
   for (const input of [
     { body: { workId: "other" } },
-    { body: { workId: "work" }, headers: { "x-corptie-agent-id": "other" } }
+    { body: { workId: "work" }, headers: { "x-corptie-provider-binding-id": "other" } }
   ]) {
     const result = await f.dispatch("/internal/work-chat/tool", input).result;
     assert.equal(result.status, 403);

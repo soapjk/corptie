@@ -2,7 +2,7 @@ import { logError } from "../utils/errorDiagnostics.mjs";
 export class CollaborationHttpClient {
   constructor(options = {}) {
     this.baseUrl = String(options.baseUrl ?? defaultBackendUrl()).replace(/\/$/, "");
-    this.agentId = required(options.agentId, "agentId");
+    this.roleId = options.roleId ?? null;
     this.fetch = options.fetch ?? globalThis.fetch;
     this.sessionScope = options.sessionScope ?? {};
   }
@@ -83,7 +83,7 @@ export class CollaborationHttpClient {
         ...init,
         headers: {
           ...init.headers,
-          "x-corptie-agent-id": this.agentId,
+          ...(this.roleId ? { "x-corptie-role-id": this.roleId } : {}),
           ...(this.sessionScope.sessionId ? { "x-corptie-session-id": this.sessionScope.sessionId } : {}),
           ...(this.sessionScope.providerBindingId ? { "x-corptie-provider-binding-id": this.sessionScope.providerBindingId } : {}),
           ...(this.sessionScope.workId ? { "x-corptie-work-id": this.sessionScope.workId } : {}),
@@ -125,9 +125,4 @@ function defaultBackendUrl() {
   const environment = String(process.env.CORPTIE_ENV ?? "production").trim().toLowerCase();
   const port = process.env.CORPTIE_BACKEND_PORT ?? (environment === "development" ? "47322" : "47321");
   return process.env.CORPTIE_BACKEND_URL ?? `http://127.0.0.1:${port}`;
-}
-
-function required(value, field) {
-  if (typeof value !== "string" || !value.trim()) throw new Error(`${field} is required.`);
-  return value.trim();
 }

@@ -291,3 +291,17 @@ export function migrateAutomationTitlesV1({ selectOne, runInTransaction, db }) {
     );
   });
 }
+
+export function migrateAutomationSources(db) {
+  db.run("ALTER TABLE scheduled_session_tasks ADD COLUMN source_type TEXT CHECK(source_type IN ('user','session'))");
+  db.run("ALTER TABLE scheduled_session_tasks ADD COLUMN source_id TEXT CHECK ((source_type IS NULL AND source_id IS NULL) OR (source_type IS NOT NULL AND source_id IS NOT NULL AND length(source_id)>0))");
+  db.run("UPDATE scheduled_session_tasks SET source_type=creator_type, source_id=creator_id WHERE creator_type IN ('user','session') AND length(creator_id)>0");
+  db.run(`UPDATE scheduled_session_runs SET status='cancelled' WHERE status IN ('claimed','retry_wait','queued','running')
+    AND task_id IN (SELECT task_id FROM scheduled_session_tasks WHERE source_type IS NULL)`);
+  db.run(`UPDATE scheduled_session_tasks SET status='error', last_error_code='AUTOMATION_TAKEOVER_REQUIRED',
+    last_error_message='请选择并接管此自动化后再运行。', next_run_at=NULL, pending_scheduled_for=NULL,
+    lease_owner=NULL, lease_expires_at=NULL, resource_version=resource_version+1
+    WHERE source_type IS NULL AND status IN ('active','error')`);
+  db.run("ALTER TABLE scheduled_session_tasks DROP COLUMN creator_type");
+  db.run("ALTER TABLE scheduled_session_tasks DROP COLUMN creator_id");
+}

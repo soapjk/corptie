@@ -2,7 +2,7 @@ import { legacyAgentToRole, roleToLegacyAgentWire } from "../store/repositories/
 import { agentFromRow as legacyAgentFromRow } from "./collaborationRecordProjection.mjs";
 import { requiredId, requiredText, optionalText, stringList, domainError } from "./collaborationValidation.mjs";
 
-// Agent resources and their Session bindings share the product Store. Channel
+// Role resources and their Session bindings share the product Store. Channel
 // invalidation participates in the same transaction when a Session is detached.
 export class CollaborationRoleDirectory {
   constructor({ store, clock, idFactory, requireAgent, transaction }) {
@@ -12,10 +12,10 @@ export class CollaborationRoleDirectory {
   requireRole(id) { return legacyAgentToRole(this.requireAgent(id)); }
 
   registerRole(input) {
-    const agentId = requiredId(input.roleId, "roleId");
+    const roleId = requiredId(input.roleId, "roleId");
     const name = requiredText(input.name, "name");
     const timestamp = this.clock();
-    const existing = this.getRole(agentId);
+    const existing = this.getRole(roleId);
     this.store.db.run(
       `INSERT INTO agents (
         agent_id, name, description, status, capabilities_json, current_session_id, created_at, updated_at
@@ -27,7 +27,7 @@ export class CollaborationRoleDirectory {
         capabilities_json = excluded.capabilities_json,
         updated_at = excluded.updated_at`,
       [
-        agentId,
+        roleId,
         name,
         optionalText(input.description) ?? "",
         "available",
@@ -37,11 +37,11 @@ export class CollaborationRoleDirectory {
       ]
     );
     this.store.scheduleSave();
-    return this.getRole(agentId);
+    return this.getRole(roleId);
   }
 
-  getRole(agentId) {
-    const row = this.store.selectOne("SELECT * FROM agents WHERE agent_id = ?", [agentId]);
+  getRole(roleId) {
+    const row = this.store.selectOne("SELECT * FROM agents WHERE agent_id = ?", [roleId]);
     return row ? roleFromRow(row, this.store) : null;
   }
 
@@ -129,8 +129,8 @@ export class CollaborationRoleDirectory {
     return this.getRole(agent.roleId);
   }
 
-  unbindRoleSession(agentId) {
-    const agent = this.requireRole(agentId);
+  unbindRoleSession(roleId) {
+    const agent = this.requireRole(roleId);
     if (!agent.currentSessionId) return agent;
     const timestamp = this.clock();
     this.transaction(() => {

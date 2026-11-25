@@ -35,6 +35,21 @@ async function fixture(t,name="state_5.sqlite") {
   return {root,runtimeHome,statePath,database,originals,targets,paths};
 }
 
+test("capacity retry is scoped to the native thread, turn and pending retry time", async t => {
+  const f = await fixture(t, "logs_2.sqlite");
+  f.database.exec("CREATE TABLE logs(id INTEGER PRIMARY KEY, ts INTEGER, ts_nanos INTEGER, thread_id TEXT, target TEXT, level TEXT, feedback_log_body TEXT)");
+  const ts = Math.floor(Date.now()/1000);
+  const insert = f.database.prepare("INSERT INTO logs(ts,ts_nanos,thread_id,target,level,feedback_log_body) VALUES(?,0,'thread','codex_core::responses_retry','WARN',?)");
+  const read = turnId => runCodexStateOperation({ operation: "readCapacityRetry", statePath: f.statePath,
+    runtimeHome: f.runtimeHome, threadId: "thread", turnId });
+  const detail = "retrying sampling request (2/5 in 364.993s)... turn_id=turn retries=2 max_retries=5 sampling_error=Selected model is at capacity.";
+  insert.run(ts-400, detail);
+  assert.equal(await read("turn"), null);
+  insert.run(ts, detail);
+  assert.deepEqual(await read("turn"), {attempt:2, maximum:5, retryAt:new Date(ts*1000+364993).toISOString()});
+  assert.equal(await read("other"), null);
+});
+
 test("Codex maintenance rejects main-thread execution and unsupported commands",async () => {
   await assert.rejects(repairRelocatedRollouts({statePath:"unused",runtimeHome:"unused"}),{code:"DATABASE_WORKER_REQUIRED"});
   await assert.rejects(runCodexStateOperation({operation:"exec",statePath:"unused",runtimeHome:"unused"}),

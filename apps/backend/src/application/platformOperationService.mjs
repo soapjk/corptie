@@ -55,8 +55,8 @@ export class PlatformOperationService {
 
   emitEntityChanged(type, entity, action) { this.onEntityChanged?.(type, { action, entity }); return entity; }
   capabilities() { return { operations: Object.entries(PLATFORM_OPERATIONS).map(([tool, actions]) => ({ tool, actions: [...actions] })), domains: PLATFORM_DOMAIN_COVERAGE }; }
-  canAccess({ actorId, metadata } = {}) {
-    return allowsPlatformCatalog(actorId, metadata);
+  canAccess({ metadata } = {}) {
+    return allowsPlatformCatalog(metadata);
   }
 
   async execute(input = {}) {
@@ -69,7 +69,7 @@ export class PlatformOperationService {
   }
 
   async executeOperation(input = {}) {
-    const binding = await this.store.readPlatformAdminSession({ actorId: input.actorId, sessionId: input.sessionId });
+    const binding = await this.store.readPlatformAdminSession({ sessionId: input.sessionId });
     const args = plainObject(input.arguments ?? {}, "arguments");
     if (input.tool === "corptie_platform_capabilities") assertKnown(args, []);
     const action = input.tool === "corptie_platform_capabilities" ? "list" : required(args.action, "action");
@@ -100,7 +100,7 @@ export class PlatformOperationService {
       return this.#works(args, async value => {
         // Initialization can await filesystem/Provider work. Recheck the exact
         // Session grant before committing its receipt, including revocation.
-        await this.store.readPlatformAdminSession({ actorId: input.actorId, sessionId: input.sessionId });
+        await this.store.readPlatformAdminSession({ sessionId: input.sessionId });
         return this.recordOperation(input, binding, args, requestDigest, idempotencyKey, value);
       });
     }
@@ -202,7 +202,7 @@ export class PlatformOperationService {
     assertKnown(args, ["action", "session_id", "agent_id", "provider_id", "task_id", "resource_version", "title", "prompt", "archived", "pinned", "include_archived", "approval", "turn_id", "change_action", "model_id", "reasoning_level", "permissions", "idempotency_key"]);
     const context = {
       source: "platform-assistant",
-      actorId: binding.agent.agentId,
+      actorId: binding.actorSessionId,
       actorSessionId: binding.actorSessionId,
       idempotencyKey: optional(args.idempotency_key)
     };
@@ -251,7 +251,7 @@ export class PlatformOperationService {
     assertKnown(args, ["action", "work_id", "artifact_id", "reference_id", "title", "summary", "content", "query", "limit", "offset", "version", "visibility", "scope", "kind", "category_path", "tags", "aliases", "keywords", "kinds", "category_prefix", "bound_task_id", "bound_session_id", "repository_locator", "mime_type", "approval_status", "task_id", "session_id", "relation", "required", "version_policy", "reason", "source_path", "destination_path", "confirmation_id", "confirmed_repository_write", "confirmed_overwrite", "include_revoked", "idempotency_key"]);
     if (!this.artifactService) throw coded("PLATFORM_ARTIFACTS_UNAVAILABLE", "Artifact platform service is unavailable.");
     const workId = required(args.work_id, "work_id");
-    const context = { kind: "platform_admin", actorId: binding.agent.agentId, sessionId: binding.actorSessionId, workId };
+    const context = { kind: "platform_admin", actorId: binding.actorSessionId, sessionId: binding.actorSessionId, workId };
     const action = required(args.action, "action");
     if (CONFIRMED_ARTIFACT_ACTIONS.has(action) || (action === "create" && args.visibility === "repository_tracked")) {
       if (!this.confirmationService) throw coded("PLATFORM_CONFIRMATION_UNAVAILABLE", "Server confirmation service is unavailable.");

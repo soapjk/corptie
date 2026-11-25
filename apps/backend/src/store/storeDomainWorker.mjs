@@ -70,12 +70,25 @@ try {
     initializeRuntimeIndexes: false, readOnly: workerData.kind === "read" });
 const abilityHandlers = createSessionAbilityDomain(store);
 const productEvents = createProductEventDomain(store);
+const workProductEvents = {
+  recordProductEvent(input) {
+    const result = productEvents.recordProductEvent(input);
+    if (result.outboxId) notifications.productEvents.push(result.outboxId);
+    return result;
+  }
+};
 const knowledge = createKnowledgeDomainBundle(store);
 let terminal;
-const coordination = createCoordinationDatabaseDomain(store, { productEvents, artifactDomain: knowledge.artifactDomain,
+const coordination = createCoordinationDatabaseDomain(store, { productEvents: {
+  recordProductEvent(input) {
+    const isDispatchProgress = input.type === "TaskChanged" && input.payload?.action === "coordination-state"
+      || input.type === "SessionCoordinationMilestone";
+    return (isDispatchProgress ? workProductEvents : productEvents).recordProductEvent(input);
+  }
+}, artifactDomain: knowledge.artifactDomain,
   settleTerminal: args => terminal.settleProviderTerminal(args),
   defaultProviderId: workerData.defaultProviderId });
-terminal = createProviderTerminalDomain(store, { productEvents, mailbox: coordination.services.mailbox });
+terminal = createProviderTerminalDomain(store, { productEvents: workProductEvents, mailbox: coordination.services.mailbox });
 refreshRuntimeConfiguration = input => {
   if (!input || typeof input !== "object" || Array.isArray(input)
       || !input.config || typeof input.config !== "object" || Array.isArray(input.config)
@@ -149,7 +162,7 @@ handlers = {
   ...knowledge.handlers,
   ...createMemoryUserDomain(store),
   ...createSessionApplicationDomain(store, { core: coordination.services.core, productEvents }),
-  ...createRuntimeQueueDomain(store, { core: coordination.services.core, mailbox: coordination.services.mailbox, productEvents }),
+  ...createRuntimeQueueDomain(store, { core: coordination.services.core, mailbox: coordination.services.mailbox, productEvents: workProductEvents }),
   ...createClientProjectionDomain(store),
   ...createClientInspectorDatabase(store, (sessionId, logicalSessionId) =>
     coordination.handlers.coordinationTurnState({ sessionId, logicalSessionId })),
@@ -304,7 +317,7 @@ handlers = {
 if (initialized) parentPort.on("message", message => {
   if (message?.type !== "execute" || typeof message.requestId !== "string") return;
   let committed = false;
-  notifications = { stateDirty: false, timelines: new Map() };
+  notifications = { stateDirty: false, timelines: new Map(), productEvents: [] };
   try {
     const operation = requireStoreDomainOperation(message.method,
       // Receipt lookup must be serviceable by the writer that just lost its
@@ -398,5 +411,5 @@ function assertMessageAdmission(input) {
 }
 
 function committedNotifications() {
-  return { stateDirty: true, timelines: [...notifications.timelines.values()] };
+  return { stateDirty: true, timelines: [...notifications.timelines.values()], productEvents: notifications.productEvents };
 }

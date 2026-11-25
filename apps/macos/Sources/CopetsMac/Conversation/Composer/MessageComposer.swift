@@ -117,6 +117,9 @@ struct SessionMessageComposerSurface: View {
     let hasUnreadMessagesBelow: Bool
     @State private var editorController: ComposerEditorController
     @State private var hasSendableText: Bool
+    @State private var capacityPickerSessionID: String?
+    @State private var stoppingCapacityWait = false
+    @State private var capacityStopError: String?
     @State private var isShowingScheduleSheet = false
     @State private var scheduleSubmission: ComposerDraftBuffer.Submission?
     @State private var attachedImages: [ComposerDraftImage] = []
@@ -188,6 +191,28 @@ struct SessionMessageComposerSurface: View {
 
     private var composerLayout: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if let session, session.executionTaskStatus == .running,
+               let activity = session.activityStatus, activity.hasPrefix("模型容量已满") {
+                HStack {
+                    Text(activity).font(.callout)
+                    if allowsModelSwitch && session.canInterruptNow &&
+                        (session.capabilities?.canSwitchModel == true || session.canSwitchModelNow) {
+                        Button("停止等待并切换模型") {
+                            guard allowsActions, !stoppingCapacityWait else { return }
+                            stoppingCapacityWait = true
+                            Task { @MainActor in
+                                defer { stoppingCapacityWait = false }
+                                let client = EntityAPIClient.shared
+                                let stopped = await client.interruptSession(sessionId: session.id, surface: .sessionDetailComposerControl)
+                                guard acceptsPresentationUpdates, allowsActions, backendClient.selectedSession?.id == session.id else { return }
+                                if stopped { capacityPickerSessionID = session.id }
+                                else { capacityStopError = client.errorMessage }
+                            }
+                        }
+                        .disabled(!online || stoppingCapacityWait)
+                    }
+                }
+            }
             if !compact && quickMessagePresentation == nil && (showsQuickMessages || onJumpToLatest != nil) {
                 ComposerQuickMessagesBar(backendClient: backendClient, sessionId: sessionId,
                     taskID: session?.taskId, online: online,
@@ -250,6 +275,17 @@ struct SessionMessageComposerSurface: View {
         .onChange(of: attachedImages) { _, images in
             if acceptsPresentationUpdates { editorController.draft.images = images }
         }
+        .popover(isPresented: Binding(get: { capacityPickerSessionID == sessionId }, set: { if !$0 { capacityPickerSessionID = nil } })) {
+            if let session, capacityPickerSessionID == session.id {
+                ComposerProviderModelPicker(session: session, activeModels: modelCatalog.models(for: session.external?.provider),
+                    activeModelID: session.external?.currentModel ?? "", catalog: modelCatalog, backend: backendClient,
+                    canAct: { allowsActions && backendClient.selectedSession?.id == session.id }) { EmptyView() }
+                    .disabled(session.executionTaskStatus == .running)
+            }
+        }
+        .alert("停止等待失败", isPresented: Binding(get: { capacityStopError != nil }, set: { if !$0 { capacityStopError = nil } })) {
+            Button(L10n("OK")) { capacityStopError = nil }
+        } message: { Text(capacityStopError ?? "") }
         .onAppear { synchronizePresentation() }
         .onDisappear { imageImportState.invalidate() }
         .photosPicker(
@@ -291,6 +327,7 @@ struct SessionMessageComposerSurface: View {
             imageImportState.activate()
         } else {
             imageImportState.invalidate()
+            capacityPickerSessionID = nil
             isShowingPhotoPicker = false
             isShowingScheduleSheet = false
         }

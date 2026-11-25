@@ -6,7 +6,7 @@ export const AGENT_KIND = Object.freeze({
 });
 
 export const PLATFORM_ASSISTANT_MANIFEST = Object.freeze({
-  agentId: PLATFORM_ASSISTANT_ID,
+  roleId: PLATFORM_ASSISTANT_ID,
   defaultName: "Corptie",
   description: "Corptie 平台助手：代用户管理角色（Role）、Work、Task、Session 与其他 Corptie 产品能力。",
   capabilities: Object.freeze([]),
@@ -29,14 +29,9 @@ export function isPlatformAssistant(agentOrId) {
 }
 
 export function resolvePlatformAdminSession(store, input = {}) {
-  const actorId = text(input.actorId);
   const sessionId = text(input.sessionId);
-  const agent = actorId ? store?.getAgent(actorId) : null;
   const session = sessionId ? store?.getSession(sessionId) : null;
-  const sessionAgentId = session?.agentId ?? session?.agent_id ?? null;
-  if (!agent
-    || !session
-    || sessionAgentId !== agent.agentId
+  if (!session || session.archived
     || session.deletedAt
     || session.deleted_at
     || !store.sessionHasCapability(session.id, "platform.manage")) {
@@ -51,7 +46,6 @@ export function resolvePlatformAdminSession(store, input = {}) {
     throw error;
   }
   return Object.freeze({
-    agent,
     session,
     actorSessionId: session.id,
     logicalSessionId: logical.logicalSessionId

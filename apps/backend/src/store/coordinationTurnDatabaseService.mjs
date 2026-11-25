@@ -485,10 +485,11 @@ export class CoordinationTurnDatabaseService {
         this.assertCurrent(reference, task);
         admissionStarted = true;
         const admitted = this.dispatch.acceptDispatch({ sessionId: reference.logicalSessionId ?? reference.sessionId,
-          providerBindingId: reference.bindingId }, session.agentId, { items: plan.items.map((item, index) => ({
-            action: item.action, text: item.text, ...(item.closeoutMode?{closeoutMode:item.closeoutMode,reviewCriteria:item.reviewCriteria}:{}), ...(item.requiredFileTypes ? { requiredFileTypes: item.requiredFileTypes } : {}), idempotencyKey: `${rootTurnId}:${index}`,
+          providerBindingId: reference.bindingId }, { items: plan.items.map((item, index) => ({
+            action: item.action, text: item.text,
+            ...(item.closeoutMode ? { closeoutMode: item.closeoutMode, reviewCriteria: item.reviewCriteria } : {}), ...(item.requiredFileTypes ? { requiredFileTypes: item.requiredFileTypes } : {}), idempotencyKey: `${rootTurnId}:${index}`,
             ...(item.action !== "create" ? { taskId: item.taskId } : {
-              creation: { title: item.title, agentId: item.agentId }
+              creation: { title: item.title, roleId: item.agentId }
             })
           })) }, {sourceTurnId:rootTurnId,batchId:progressBatchId, managementDispatchId: originalSource?.coordinationPurpose === "shadow_requirement" ? originalSource.coordinationDispatchId : null});
         progressBatchId = admitted.batchId;

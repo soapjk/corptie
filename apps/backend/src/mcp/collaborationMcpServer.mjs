@@ -9,7 +9,7 @@ export const createCollaborationMcpServer = createCatalogBackedMcpServer;
 
 async function main() {
   const client = new CollaborationHttpClient({
-    agentId: required(process.env.CORPTIE_AGENT_ID, "CORPTIE_AGENT_ID"),
+    roleId: process.env.CORPTIE_ROLE_ID,
     sessionScope: {
       sessionId: required(process.env.CORPTIE_SESSION_ID, "CORPTIE_SESSION_ID"),
       providerBindingId: required(process.env.CORPTIE_PROVIDER_BINDING_ID, "CORPTIE_PROVIDER_BINDING_ID"),

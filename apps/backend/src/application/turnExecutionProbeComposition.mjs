@@ -22,7 +22,21 @@ export function createTurnExecutionProbe({ store, registry, ingestion, onTermina
     onResult: async (entry, result) => {
       if (!await isCurrent(entry)) return;
       console.info(`[turn-probe] session=${entry.sessionId} binding=${entry.bindingId} turn=${entry.turnId} state=${result.state} code=${result.reasonCode} confirmed=${result.confirmed}`);
-      if (result.state === "running") await onRunning(entry);
+      if (result.state === "running") {
+        await onRunning(entry);
+        const retry = result.capacityRetry;
+        if (retry && retry.retryAt !== entry.lastCapacityRetryAt) {
+          const timestamp = now();
+          const receipt = await ingestion.ingestObservation(entry, { schemaVersion: 1,
+            providerId: entry.providerId, providerSessionId: entry.providerSessionId, bindingId: entry.bindingId,
+            logicalSessionId: entry.logicalSessionId, routingVersion: entry.routingVersion, turnId: entry.turnId,
+            providerEventId: `capacity:${entry.bindingId}:${entry.turnId}:${retry.retryAt}`, providerSequence: null,
+            type: "provider.error", occurredAt: timestamp, receivedAt: timestamp,
+            payload: { error: { code: "MODEL_AT_CAPACITY", message: "模型容量已满" },
+              capacityRetry: retry, willRetry: true, failureScope: "turn" }, rawPayload: { source: "turn_execution_probe" } });
+          if (["applied", "duplicate"].includes(receipt.status)) entry.lastCapacityRetryAt = retry.retryAt;
+        }
+      }
       const observationKey = `${result.state}:${result.reasonCode}`;
       if (result.state === "unknown" && entry.lastProbeObservation !== observationKey) {
         await onUncertain({ ...entry, probeReasonCode: result.reasonCode });

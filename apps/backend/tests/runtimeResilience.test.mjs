@@ -18,7 +18,7 @@ test("collaboration MCP names are stable and isolated per Agent", () => {
 
 test("collaboration MCP environment preserves authenticated Session scope", () => {
   assert.deepEqual(collaborationMcpEnvironment({
-    agentId: "agent:owner",
+    roleId: "agent:owner",
     backendUrl: "http://127.0.0.1:47321",
     environmentName: "production",
     metadata: {
@@ -29,7 +29,7 @@ test("collaboration MCP environment preserves authenticated Session scope", () =
       taskId: null
     }
   }), {
-    CORPTIE_AGENT_ID: "agent:owner",
+    CORPTIE_ROLE_ID: "agent:owner",
     CORPTIE_BACKEND_URL: "http://127.0.0.1:47321",
     CORPTIE_ENV: "production",
     CORPTIE_SESSION_ID: "codex:thread-one",

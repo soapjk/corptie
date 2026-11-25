@@ -60,7 +60,7 @@ test("platform administration is granted to and revoked from the exact Session",
     assert.equal(resolvePlatformAdminSession(f.store, { actorId: "assistant", sessionId: "provider:platform" }).actorSessionId, "provider:platform");
     assert.throws(() => resolvePlatformAdminSession(f.store, { actorId: "assistant", sessionId: "provider:ordinary", agentKind: "platformAssistant" }), { code: "PLATFORM_ADMIN_SESSION_REQUIRED" });
     f.store.grantSessionCapability("provider:ordinary", "platform.manage", "provider:platform");
-    assert.equal(resolvePlatformAdminSession(f.store, { actorId: ordinary.agentId, sessionId: "provider:ordinary" }).actorSessionId, "provider:ordinary");
+    assert.equal(resolvePlatformAdminSession(f.store, { sessionId: "provider:ordinary" }).actorSessionId, "provider:ordinary");
     f.store.revokeSessionCapability("provider:ordinary", "platform.manage");
     assert.throws(() => resolvePlatformAdminSession(f.store, { actorId: ordinary.agentId, sessionId: "provider:ordinary" }), { code: "PLATFORM_ADMIN_SESSION_REQUIRED" });
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }

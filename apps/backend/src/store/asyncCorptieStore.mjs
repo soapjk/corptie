@@ -157,6 +157,8 @@ export class AsyncCorptieStore {
   }
 
   #committed(notifications) {
+    if (notifications?.productEvents?.length) this.#notify(this.#options.onQueueProductEvents, notifications.productEvents);
+    if (notifications?.recoverProductEvents) this.#notify(this.#options.onQueueProductEvents, null);
     if (notifications?.stateDirty) this.#notify(this.#stateListener);
     for (const change of notifications?.timelines ?? []) this.#notify(this.#timelineListener, change);
   }

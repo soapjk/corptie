@@ -78,8 +78,8 @@ export const collaborationDynamicTools = Object.freeze([
         creation: { type: "object", additionalProperties: false, properties: { title: { type: "string", minLength: 1 },
 
            priority: taskFieldsSchema.priority,
-          agent_id: agentIdSchema, provider_id: { type: "string", minLength: 1 },
-          artifact_reference: artifactReferenceSchema, file_reference: fileReferenceSchema }, required: ["title", "agent_id"] } },
+          role_id: agentIdSchema, provider_id: { type: "string", minLength: 1 },
+          artifact_reference: artifactReferenceSchema, file_reference: fileReferenceSchema }, required: ["title", "role_id"] } },
       required: ["action", "text", "idempotency_key"],
       allOf: [{ if: { properties: { action: { const: "create" } } }, then: { required: ["creation"] }, else: { required: ["task_id"] } }] } }
   }, ["items"]),
@@ -145,7 +145,7 @@ export const collaborationDynamicTools = Object.freeze([
     agent_id: { type: "string", minLength: 1 }
   }, ["agent_id"]),
   tool("corptie_services_list", "List services and identify their owning Agents.", {
-    owner_agent_id: { type: "string", minLength: 1 },
+    role_id: { type: "string", minLength: 1 },
     status: { type: "string", enum: ["unknown", "stopped", "starting", "running", "degraded", "failed", "inactive"] }
   }),
   tool("corptie_services_describe", "Describe a service, its owner, endpoint, version, metadata, and consumers.", {
@@ -204,8 +204,8 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
     corptie_collaboration_tasks_list: () => client.get("/internal/collaboration/tasks"),
     corptie_collaboration_tasks_get: () => client.get(`/internal/collaboration/tasks/${encodeURIComponent(input.task_id)}`),
     corptie_task_dispatch: () => client.post("/internal/collaboration/tasks/dispatch", { items: input.items?.map(item => compact({
-      action: item.action, taskId: item.task_id, text: item.text, closeoutMode:item.closeout_mode, reviewCriteria:item.review_criteria, requiredFileTypes: item.required_file_types, conflictJobId: item.conflict_job_id, idempotencyKey: item.idempotency_key,
-      creation: item.creation ? taskCreationBody(item.creation) : undefined
+      action: item.action, taskId: item.task_id, text: item.text, closeoutMode: item.closeout_mode, reviewCriteria: item.review_criteria, requiredFileTypes: item.required_file_types, conflictJobId: item.conflict_job_id, idempotencyKey: item.idempotency_key,
+      creation: item.creation ? { ...taskCreationBody(item.creation), roleId: item.creation.role_id } : undefined
     })) }),
     corptie_task_dispatch_retry: () => client.post("/internal/collaboration/tasks/dispatch/retry", { dispatchId: input.dispatch_id }),
     corptie_collaboration_tasks_create: () => client.post("/internal/collaboration/tasks", taskCreationBody(input)),
@@ -231,7 +231,7 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
     corptie_agents_discover: () => client.get("/internal/collaboration/agents", { status: input.status }),
     corptie_agents_get: () => client.get(`/internal/collaboration/agents/${encodeURIComponent(input.agent_id)}`),
     corptie_services_list: () => client.get("/internal/collaboration/services", {
-      ownerAgentId: input.owner_agent_id,
+      roleId: input.role_id,
       status: input.status
     }),
     corptie_services_describe: () => client.get(`/internal/collaboration/services/${encodeURIComponent(input.service_id)}`),

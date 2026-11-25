@@ -1,11 +1,10 @@
 import { catalogPermission } from "./platformCatalogPermission.mjs";
 // Transport evidence is supplied by the adapter, never by tool arguments.
 // Resolve it afresh for each invocation; attachment metadata is not authority.
-export function createSessionToolContextResolver({ store, collaborationCore, resolveToolHostBinding }) {
+export function createSessionToolContextResolver({ store, resolveToolHostBinding }) {
   return function resolveSessionToolContext(input = {}) {
-    const actorId = normalizedText(input.actorId);
     const evidence = Object.freeze({ ...input.evidence });
-    const credentials = { actorId, evidence };
+    const credentials = { evidence };
     let logical;
     if (evidence.kind === "provider-thread") {
       const threadId = normalizedText(evidence.threadId);
@@ -28,10 +27,8 @@ export function createSessionToolContextResolver({ store, collaborationCore, res
     }
     const session = logical.legacySessionId ? store.getSession(logical.legacySessionId) : null;
     const binding = resolveToolHostBinding(logical.logicalSessionId, logical.activeBinding?.bindingId);
-    const boundAgent = session ? collaborationCore.getAgentForSession(session.id) : null;
-    if (!actorId || !session || !binding || binding.state !== "active" || !binding.isCurrent
-      || binding.tombstoned || session.deletedAt
-      || (session.agentId !== actorId && boundAgent?.agentId !== actorId)) scopeRequired();
+    if (!session || !binding || binding.state !== "active" || !binding.isCurrent
+      || binding.tombstoned || session.deletedAt || session.archived || logical.archived) scopeRequired();
     if (evidence.sessionKind && (session.sessionKind !== evidence.sessionKind || session.workId !== evidence.workId)) {
       scopeRequired();
     }
@@ -40,19 +37,21 @@ export function createSessionToolContextResolver({ store, collaborationCore, res
         code: "SESSION_TOOL_EXECUTION_FORBIDDEN", statusCode: 403, stage: "session_authorization"
       });
     }
+    // Older domain ports take the configured role as actorId. Always derive it from the verified Session.
+    const roleId = session.agentId ?? null;
     const turnId = session.external?.activeTurnId ?? session.rawStatus?.activeTurnId
       ?? store.listUnsettledSessionTurns?.(session.id).at(-1)?.turn_id ?? null;
     const metadata = Object.freeze({
-      purpose: "session", sessionKind: session.sessionKind ?? "legacy", turnId,
+      purpose: "session", roleId, sessionKind: session.sessionKind ?? "legacy", turnId,
       sessionId: session.id, logicalSessionId: logical.logicalSessionId,
       workId: session.workId ?? null, taskId: session.taskId ?? null,
       providerBindingId: binding.providerBindingId, providerId: binding.providerId,
       providerSessionId: binding.providerSessionId
     });
     return {
-      ...input, actorId, providerId: binding.providerId, metadata,
+      ...input, actorId: roleId, providerId: binding.providerId, metadata,
       context: Object.freeze({
-        actorId, metadata, binding: Object.freeze({ ...binding,
+        actorId: roleId, metadata, binding: Object.freeze({ ...binding,
           ...(binding.delegation ? { delegation: Object.freeze({ ...binding.delegation }) } : {})
         }),
         revalidate: () => {
@@ -79,7 +78,7 @@ function normalizedText(value) {
 
 export function createAsyncSessionToolContextResolver(store) {
   return async input => {
-    const credentials = { actorId: input.actorId ?? null, evidence: { ...input.evidence } };
+    const credentials = { evidence: { ...input.evidence } };
     const read = async () => {
       const result = await store.readSessionToolInvocation(credentials);
       return {...result, metadata: Object.freeze({...result.metadata, ...catalogPermission(result.binding)})};

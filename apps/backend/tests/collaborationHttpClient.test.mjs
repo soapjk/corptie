@@ -10,7 +10,7 @@ test("catalog change subscription filters Agent events and observes Skill events
     ["SkillChanged", { payload: { entity: { skillId: "skill:1" } } }]
   ].map(([type, data]) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`).join("");
   const client = new CollaborationHttpClient({
-    agentId: "agent:mine",
+    roleId: "agent:mine",
     baseUrl: "http://127.0.0.1:1",
     fetch: async () => new Response(new ReadableStream({
       start(controller) {

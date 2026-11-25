@@ -9,7 +9,7 @@ test("notification feed is transactional, stable, bounded, environment scoped an
   const now = new Date("2026-10-31T12:00:00Z");
   const task = store.createScheduledSessionTask({ taskId: "auto:test", logicalSessionId: "logical:test", name: "Check",
     message: { text: "private prompt" }, scheduleType: "interval", intervalSeconds: 60, timezone: "UTC",
-    missedPolicy: "coalesce_once", creatorType: "session", creatorId: "logical:test", environment: "development",
+    missedPolicy: "coalesce_once", sourceType: "session", sourceId: "logical:test", environment: "development",
     expiresAt: "2027-01-01T00:00:00Z" });
   const emit = (type = "ScheduledSessionRunCompleted", payload = {}, createdAt = now.toISOString(), environment = "development") =>
     store.recordScheduledSessionEvent({ taskId: task.taskId, type, payload, environment, createdAt });

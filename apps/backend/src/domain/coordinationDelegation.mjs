@@ -14,8 +14,7 @@ export function coordinationDelegation(store, logicalSessionId, { includeRetired
     || owner.archived || owner.deletedAt || session.archived || session.deletedAt
     || main.archived || target.archived || main.activeBinding?.state !== "active" || target.activeBinding?.state !== "active"
     || task.current_session_id !== owner.id || owner.taskId !== task.id || session.taskId !== task.id
-    || owner.workId !== task.work_id || session.workId !== task.work_id
-    || session.agentId !== owner.agentId || task.main_agent_id && session.agentId !== task.main_agent_id) return null;
+    || owner.workId !== task.work_id || session.workId !== task.work_id) return null;
   return { kind: request ? "request-shadow" : "summary-shadow", mainSessionId: main.logicalSessionId,
     requestId: request?.request_id ?? null, executionPolicy: "delegated-session", taskId: task.id };
 }
