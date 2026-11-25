@@ -561,6 +561,24 @@ test("resource release resumes only the bound Git job; queued child input surviv
   job.failureDiagnostic = {code:"UNTRACKED_MERGE_DECISION_REQUIRED",message:"file.js 需要选择版本"};
   await assert.rejects(f.service.ensureCodeDelivered(operation), {code:"UNTRACKED_MERGE_DECISION_REQUIRED"});
   delete job.failureDiagnostic;
+  Object.assign(job.plan.items[0],{mergeStatus:"conflict",conflictFiles:["file.js"]});
+  let launches = 0;
+  override(f.service,"advance",(_op, patch) => Object.assign(operation,patch));
+  f.service.jobs.resolveConflictWithAgent = async id => {
+    assert.equal(id, job.id);
+    launches++;
+    job.phase = "conflict_resolution_running";
+    job.conflictResolution = {sessionId:"session:resolver",status:"running"};
+    return job;
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(f.service.ensureCodeDelivered(operation),error =>
+      error.code === "CHILD_DELIVERY_RESOLVING_CONFLICT" && error.message.includes("session:resolver"));
+  }
+  job.conflictAutomation = {status:"blocked",failureReason:"resolution timed out"};
+  await assert.rejects(f.service.ensureCodeDelivered(operation),error =>
+    error.code === "CHILD_DELIVERY_CONFLICT_FAILED" && error.message.includes("timed out"));
+  assert.equal(launches,1);
   job.phase = "awaiting_session_idle";job.plan.targetWorktreeId = "tree:other";
   job.waitingForSession = {code:"TASK_HIERARCHY_BUSY"};
   await assert.rejects((f.service.ensureCodeDelivered(operation)), {code:"CHILD_DELIVERY_GIT_PAUSED"});

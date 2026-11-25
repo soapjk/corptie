@@ -8,7 +8,7 @@ import {MANUAL_CHILD_STOP} from "./manualChildStop.mjs";
 import { unresolvedMergeTarget } from "./worktreeExecutionBarrier.mjs";
 
 const COMMIT_WAIT = "REPOSITORY_COMMIT_IN_PROGRESS";
-const deliveryWaits = new Set([COMMIT_WAIT, "REPOSITORY_BUSY", "TASK_HIERARCHY_BUSY", MANUAL_CHILD_STOP]);
+const deliveryWaits = new Set(["CHILD_DELIVERY_RESOLVING_CONFLICT", COMMIT_WAIT, "REPOSITORY_BUSY", "TASK_HIERARCHY_BUSY", MANUAL_CHILD_STOP]);
 
 function matchesDeliveryJob(job, git) {
   if (!job || !git || job.repositoryId !== git.repositoryId || job.plan?.targetWorktreeId !== git.parentWorktreeId
@@ -218,6 +218,48 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       await this.advance(operation,{progress:{...operation.progress,collisionRechecked:true}});
       await this.jobs.retry(job.id);
       return false;
+    }
+    if (job?.status === "paused" && matchesDeliveryJob(job, git)) {
+      const item = job.plan.items.find(entry => entry.worktreeId === git.worktreeId);
+      if (["conflict","conflict_resolution_preparing","conflict_resolution_running"].includes(job.phase) && item.mergeStatus === "conflict"
+          && job.failureDiagnostic?.code !== "UNTRACKED_MERGE_DECISION_REQUIRED") {
+        await this.assertAuthority(operation.operationId);
+        const automation = job.conflictAutomation;
+        const resolution = job.conflictResolution;
+        const generation = operation.progress.retryGeneration ?? 0;
+        const failed = automation?.status === "blocked" || resolution?.status === "failed";
+        if (failed && operation.progress.conflictAttemptGeneration === generation) {
+          throw failure("CHILD_DELIVERY_CONFLICT_FAILED", `Git 作业 ${job.id} 冲突处理停止：${automation?.failureReason || resolution?.failureReason || job.error}。可在原作业重试或手动解决。`);
+        }
+        if (!resolution?.sessionId || failed) {
+          if (operation.progress.conflictAttemptGeneration !== generation) {
+            await this.advance(operation, {progress:{...operation.progress, conflictAttemptGeneration:generation}});
+          }
+          try {
+            job = await this.jobs.resolveConflictWithAgent(job.id);
+          } catch (error) {
+            if (error.outcome === "unknown" || /OUTCOME_UNKNOWN/.test(error.code ?? "")) throw error;
+            throw failure("CHILD_DELIVERY_CONFLICT_FAILED", `Git 作业 ${job.id} 启动冲突处理失败（${error.code ?? "CONFLICT_AGENT_FAILED"}）：${error.message}。可在原作业重试。`);
+          }
+        }
+        if (job.status !== "paused") return false;
+        const session = job.conflictResolution?.sessionId ?? job.conflictAutomation?.sessionId;
+        const progress = session ? `处理会话 ${session}` : "正在准备冲突工作区";
+        throw failure("CHILD_DELIVERY_RESOLVING_CONFLICT", `Git 作业 ${job.id} 有 ${item.conflictFiles?.length ?? 0} 个冲突文件，${progress}。`);
+      }
+      const review = job.failureDiagnostic?.collisionReview;
+      if (job.failureDiagnostic?.code === "UNTRACKED_MERGE_DECISION_REQUIRED" && review) {
+        const head = (await this.gitWorkspaces.gitOutput(path, ["rev-parse","HEAD"])).trim();
+        if (head !== (review.targetHead ?? job.failureDiagnostic.expectedHead) && head !== operation.progress.collisionRecheckedHead) {
+          const owner = (await this.integrationOwners(git.repositoryId, git.parentWorktreeId))
+            .find(other => other.id !== job.id && unresolvedMergeTarget(other) === git.parentWorktreeId);
+          if (owner) throw failure("REPOSITORY_BUSY", `等待冲突作业 ${owner.id} 释放父工作树后重新比较文件。`);
+          await this.assertAuthority(operation.operationId);
+          await this.advance(operation,{progress:{...operation.progress,collisionRecheckedHead:head}});
+          await this.jobs.retry(job.id);
+          return false;
+        }
+      }
     }
     if (waitingForDeliveryResource(job, git)) {
       if (this.gitWorkspaces.directCommitRepositories?.has(git.repositoryId)) {
