@@ -230,9 +230,8 @@ test("real domain Worker performs SQLite reads and transactions without a parent
     assert.equal((await store.getTask(task.id)).current_session_id, null);
     assert.equal((await store.bindSessionToTask(created.id, task.id, work.id)).taskId, task.id);
     assert.equal((await store.getTask(task.id)).current_session_id, created.id);
-    const beforeRenameRefusal = committed;
-    await assert.rejects(store.renameSession(created.id, "Forbidden"), { code: "SESSION_TITLE_DERIVED" });
-    assert.equal(committed, beforeRenameRefusal);
+    await store.renameSession(created.id, "WorkerName");
+    assert.equal((await store.getSession(created.id)).title, "WorkerName");
     assert.equal((await store.pinSession(created.id, true)).pinned, true);
   } finally { await store?.close(); await rm(directory, { recursive: true, force: true }); }
 });

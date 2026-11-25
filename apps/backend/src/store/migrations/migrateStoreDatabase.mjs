@@ -157,15 +157,11 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     // avatar columns without touching agents.avatar_path.
     dropColumnIfExists("sessions", "avatar_path");
     dropColumnIfExists("logical_sessions", "avatar_path");
-    ensureColumn("logical_sessions", "session_name", "TEXT");
-    ensureColumn("logical_sessions", "session_name_key", "TEXT");
     // Logical Session routing is also an audit identity. Startup and recovery
     // receipts may retain RESTRICT references after the live Session is gone,
     // so deletion tombstones the route instead of removing that identity.
     ensureColumn("logical_sessions", "deleted_at", "TEXT");
-    steps.migrateCanonicalSessionNames();
-    db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_logical_sessions_session_name
-      ON logical_sessions(session_name_key) WHERE session_name_key IS NOT NULL`);
+    runDataMigrationOnce("single-session-title-v1", () => steps.migrateCanonicalSessionNames());
     ensureColumn("provider_thread_bindings", "routing_version", "INTEGER NOT NULL DEFAULT 1");
     ensureColumn("provider_thread_bindings", "binding_id", "TEXT");
     ensureColumn("provider_thread_bindings", "provider_id", "TEXT");

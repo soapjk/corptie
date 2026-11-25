@@ -36,6 +36,25 @@ async function fixture(t,{owner=true}={}) {
   return {directory,root,git,store,manager,service,artifactService,context,prepare,commit};
 }
 
+test("rollback review allows a main commit while a rollback writer or Git merge still blocks it",async t=>{
+  const f=await fixture(t);
+  const job=f.store.createWorktreeIntegrationJob({repositoryId:f.context.project.id,status:"cancellation_requested",
+    phase:"rollback_running",planFingerprint:"test",details:{plan:{reservedWorktreeIds:[f.context.workspace.worktreeId]}}});
+  await writeFile(join(f.root,"code.js"),"changed");
+  let review=await f.prepare();
+  await assert.rejects(f.commit(review.reviewId,[]),error=>error.code==="REPOSITORY_BUSY" && error.message.includes(job.id));
+  f.store.updateWorktreeIntegrationJob(job.id,{status:"paused",phase:"rollback_review"});
+  f.git("branch","side"); f.git("switch","side");
+  await writeFile(join(f.root,"side.txt"),"side"); f.git("add","side.txt"); f.git("commit","-m","side");
+  f.git("switch","main"); f.git("merge","--no-ff","--no-commit","side");
+  review=await f.prepare();
+  await assert.rejects(f.commit(review.reviewId,[]),{code:"GIT_OPERATION_IN_PROGRESS"});
+  f.git("merge","--abort");
+  review=await f.prepare();
+  assert.equal((await f.commit(review.reviewId,[])).committed,true);
+  assert.equal(f.store.getWorktreeIntegrationJob(job.id).phase,"rollback_review");
+});
+
 test("one main commit applies four different Markdown decisions, with the managed Git gate and exact receipts",async t=>{
   const f=await fixture(t);
   for(const name of ["track.md","ignore.md","delete.md","artifact.md"]) await writeFile(join(f.root,name),`${name}\n`);

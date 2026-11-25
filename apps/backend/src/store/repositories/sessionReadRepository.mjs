@@ -254,14 +254,13 @@ export class SessionReadRepository {
     const logicalIdentity = Object.hasOwn(row, "projection_logical_session_id")
       ? {
           logical_session_id: row.projection_logical_session_id,
-          session_name: row.projection_session_name,
           transition_state: row.projection_transition_state,
           routing_version: row.projection_routing_version,
           active_workspace_id: row.projection_active_workspace_id,
           repository_id: row.projection_repository_id
         }
       : this.selectOne(
-        `SELECT logical_session_id, session_name, transition_state, routing_version,
+        `SELECT logical_session_id, transition_state, routing_version,
                 active_workspace_id, repository_id
          FROM logical_sessions WHERE legacy_session_id = ?`,
         [row.id]

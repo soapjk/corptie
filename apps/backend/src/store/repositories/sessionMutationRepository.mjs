@@ -2,7 +2,6 @@ import { retireArtifactReferenceTarget } from "../../application/artifactRetenti
 import { randomUUID } from "node:crypto";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { inferSessionKind, assertExplicitSessionKind, SESSION_KIND } from "../../utils/sessionKinds.mjs";
-import { normalizeSessionTitle } from "../../utils/sessionTitles.mjs";
 import { assertManualSessionArchiveAllowed } from "../../domain/sessionArchivePolicy.mjs";
 import { requiredText } from "../validation.mjs";
 import { serializeActiveChoicePrompt, toSessionSummary, toRawStatus } from "../storedSessionInput.mjs";
@@ -102,6 +101,7 @@ export class SessionMutationRepository {
       // Fields omitted by Provider polling retain their persisted storage
       // identity/order. Generating a fresh fallback here turns every poll into
       // a semantic UPDATE even though the visible Session is unchanged.
+      values[1] = existing.title;
       values[11] = existing.created_at;
       if (!Number.isFinite(session.sortOrder)) values[15] = existing.sort_order;
       if (session.workId == null) values[18] = existing.work_id;
@@ -138,7 +138,6 @@ export class SessionMutationRepository {
         id, title, agent, provider, command, args_json, cwd, status, progress, summary, accent, created_at, updated_at, archived, pinned, sort_order, active_choice_json, raw_json, work_id, task_id, session_kind, agent_id
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
-        title=excluded.title,
         agent=excluded.agent,
         provider=excluded.provider,
         command=excluded.command,
@@ -280,43 +279,10 @@ export class SessionMutationRepository {
   renameSession(id, title) {
     return this.runInTransaction(() => {
       const sessionName = requiredText(title, "title");
-      const sessionNameKey = normalizeSessionTitle(sessionName);
-      const updatedAt = new Date().toISOString();
       const logical = this.getLogicalSessionByLegacySessionId(id) ?? this.getLogicalSession(id);
       const storageSessionId = logical?.legacySessionId ?? id;
-      const currentSession = this.getSession(storageSessionId);
-      if (currentSession && ["worker", "workChat"].includes(currentSession.sessionKind)) {
-        const error = new Error("Task and Work Chat Session names are derived from their owning resource.");
-        error.code = "SESSION_TITLE_DERIVED";
-        error.statusCode = 409;
-        throw error;
-      }
-      if (logical) {
-        const conflict = this.selectOne(
-          `SELECT logical_session_id FROM logical_sessions
-           WHERE session_name_key = ? AND logical_session_id <> ?`,
-          [sessionNameKey, logical.logicalSessionId]
-        );
-        if (conflict) {
-          const error = new Error(`A session named "${sessionName}" already exists.`);
-          error.code = "SESSION_TITLE_CONFLICT";
-          error.statusCode = 409;
-          error.conflictingSessionId = conflict.logical_session_id;
-          throw error;
-        }
-      }
-      this.db.run("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?", [sessionName, updatedAt, storageSessionId]);
-      if (logical) {
-        // Renaming is replacement, not an alias operation. Stable IDs are the
-        // only supported long-lived route; old names stop resolving.
-        this.db.run("DELETE FROM session_name_aliases WHERE logical_session_id = ?", [logical.logicalSessionId]);
-        this.db.run(
-          `UPDATE logical_sessions
-           SET session_name = ?, session_name_key = ?, title = ?, updated_at = ?
-           WHERE logical_session_id = ?`,
-          [sessionName, sessionNameKey, sessionName, updatedAt, logical.logicalSessionId]
-        );
-      }
+      this.db.run("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+        [sessionName, new Date().toISOString(), storageSessionId]);
       this.scheduleSave();
       return this.getSession(storageSessionId);
     });

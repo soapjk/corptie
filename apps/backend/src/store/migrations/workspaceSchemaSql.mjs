@@ -100,7 +100,6 @@ export const workspaceSchemaSql = `      CREATE TABLE IF NOT EXISTS workspaces (
         repository_id TEXT,
         routing_version INTEGER NOT NULL DEFAULT 1,
         transition_state TEXT,
-        title TEXT,
         pinned INTEGER NOT NULL DEFAULT 0,
         archived INTEGER NOT NULL DEFAULT 0,
         deleted_at TEXT,
@@ -134,14 +133,6 @@ export const workspaceSchemaSql = `      CREATE TABLE IF NOT EXISTS workspaces (
 
       CREATE INDEX IF NOT EXISTS idx_workspace_creation_requests_context
       ON workspace_creation_requests(work_id, source_session_id, created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS session_name_aliases (
-        alias_key TEXT PRIMARY KEY,
-        alias TEXT NOT NULL,
-        logical_session_id TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (logical_session_id) REFERENCES logical_sessions(logical_session_id) ON DELETE CASCADE
-      );
 
       CREATE TABLE IF NOT EXISTS provider_thread_bindings (
         provider_thread_id TEXT PRIMARY KEY,

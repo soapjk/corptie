@@ -577,7 +577,7 @@ export class WorktreeIntegrationJobService {
           message: `Local Agent configuration links cannot be committed: ${commitProtection.localSymlinkPaths.join(", ")}.`
         });
       }
-      blockingRisks.push(...risks.map((risk) => ({ worktreeId: worktree.worktreeId, ...risk })));
+      if (operation.type !== "sync" || isTarget) blockingRisks.push(...risks.map((risk) => ({ worktreeId: worktree.worktreeId, ...risk })));
       const label = worktree.branchName ?? worktree.path.split("/").filter(Boolean).at(-1) ?? "Worktree";
       items.push({
         ordinal: isTarget ? 0 : index,
@@ -728,7 +728,7 @@ export class WorktreeIntegrationJobService {
     this.#assertNoActiveJob(repository.id, null, false, built.plan);
     // No await between this check and admission of the queued job. A message
     // claimed before admission must finish; later messages wait behind the job.
-    (await this.hierarchy.assertIdle(built.plan.reservedWorktreeIds ?? built.plan.items.map(item => item.worktreeId), true));
+    if (built.plan.operationType !== "sync") await this.hierarchy.assertIdle(built.plan.reservedWorktreeIds ?? built.plan.items.map(item => item.worktreeId), true);
 
     const now = new Date(this.now()).toISOString();
     const noWorkRequired = built.noWorkRequired;
@@ -941,7 +941,7 @@ export class WorktreeIntegrationJobService {
     assertCommitProtectionDecisions(job.details.plan, boundCommitProtectionDecisions);
     await this.#assertIntegrationScopeFresh(job);
     this.#assertNoActiveJob(job.repositoryId, job.id, false, job.details.plan);
-    (await this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds ?? job.details.plan.items.map(item => item.worktreeId), true));
+    if (job.details.plan.operationType !== "sync") await this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds ?? job.details.plan.items.map(item => item.worktreeId), true);
     let updated;
     try {
       updated = (await this.#update(job, {
@@ -2643,8 +2643,8 @@ export class WorktreeIntegrationJobService {
     this.assertRepositoryWritable(job.repositoryId);
     const graph = job.details.plan.orchestration;
     if (!graph) {
-      (await this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds ?? job.details.plan.items.map(item => item.worktreeId),
-        job.status === "awaiting_confirmation"));
+      if (job.details.plan.operationType !== "sync") await this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds ?? job.details.plan.items.map(item => item.worktreeId),
+        job.status === "awaiting_confirmation");
       return (await this.hierarchy.assertOperationFresh(job.details.plan, job.id));
     }
     await this.integrationGraph.assertFresh(graph);
@@ -2777,10 +2777,10 @@ export class WorktreeIntegrationJobService {
     let cursor = 0;
     const startedAt = performance.now();
     const worker = async () => {
-      while (cursor < pending.length && failures.length === 0) {
+      while (cursor < pending.length) {
         const recorded = pending[cursor++];
         let latest = await this.#requireJob(jobId);
-        if (latest.status === "cancellation_requested" || failures.length) return;
+        if (latest.status === "cancellation_requested") return;
         const itemStartedAt = performance.now();
         try {
           if (latest.details.automaticFollow) {
@@ -2797,14 +2797,21 @@ export class WorktreeIntegrationJobService {
             throw new WorktreeIntegrationJobError("WORKTREE_RECHECK_UNSAFE", "The source Worktree identity changed before synchronization.", 409);
           }
           if(!current.operationState) recorded.sourceHeadBefore=current.headOid;
-          const associated = (await this.#associate({ worktrees: [current] })).worktrees[0];
-          if ((await asyncSome(associated.associations ?? [],async binding => binding.active
-            || (await this.store.hasUnsettledSessionRuntimeWork?.(binding.sessionId))))) {
-            throw new WorktreeIntegrationJobError("ACTIVE_SESSION_IN_PROGRESS", "Stop the active Session before synchronizing this Worktree.", 409);
-          }
           await withWorktreeOperationLock(recorded.path, async () => {
-            latest = (await this.#requireJob(jobId));
-            if (failures.length || latest.status === "cancellation_requested") return;
+            latest = await this.#requireJob(jobId);
+            if (latest.status === "cancellation_requested") return;
+            if (current.isLocked || current.isPrunable || !current.branchName
+                || (!current.operationState && current.conflictFiles?.length)) {
+              throw new WorktreeIntegrationJobError("WORKTREE_RECHECK_UNSAFE", "The source Worktree cannot be synchronized in its current Git state.", 409);
+            }
+            const executing = await asyncSome(current.sessions ?? [], async binding => {
+              if (!binding.sessionId) return false;
+              const session = await this.store.getSession(binding.sessionId);
+              if (session?.status === "running") return true;
+              const turns = await this.store.listUnsettledSessionTurns?.(binding.sessionId) ?? [];
+              return turns.some(turn => turn.execution_status === "running");
+            });
+            if (executing) throw new WorktreeIntegrationJobError("ACTIVE_SESSION_IN_PROGRESS", "此 Worktree 的会话正在执行，已暂缓同步。", 409);
             (await this.#item(latest, recorded.worktreeId, {
               mergeStatus: "running", rebaseStarted: true, error: null, startedAt: new Date().toISOString(), completedAt: null
             }, "rebasing", "rebase_started", { auditData: {
@@ -2845,7 +2852,7 @@ export class WorktreeIntegrationJobService {
       }
     };
     // Drain every started worker before cancellation or a terminal Job write.
-    const settled = await Promise.allSettled(Array.from({ length: Math.min(initial.details.plan.taskScope ? 1 : this.syncConcurrency, pending.length) }, worker));
+    const settled = await Promise.allSettled(Array.from({ length: Math.min(this.syncConcurrency, pending.length) }, worker));
     const unexpectedFailure = settled.find(result => result.status === "rejected");
     if (uncertain.length) throw uncertain[0];
     if (unexpectedFailure) throw unexpectedFailure.reason;
@@ -2858,7 +2865,9 @@ export class WorktreeIntegrationJobService {
     if (failures.length) {
       const first = failures[0];
       latest = (await this.#update(latest, { currentWorktreeId: first.worktreeId }));
-      (await this.#pause(latest, first.error));
+      const blocked = latest.details.plan.items.filter(item => ["failed", "conflict"].includes(item.mergeStatus));
+      const summary = blocked.map(item => `${item.branchName ?? item.path}（${item.error}）`).join("、");
+      await this.#pause(latest, { ...first.error, message: `本轮有 ${blocked.length} 个 Worktree 待处理：${summary}` });
       return false;
     }
     return true;
@@ -2887,9 +2896,7 @@ export class WorktreeIntegrationJobService {
       const current = inspection.worktrees.find(item => item.worktreeId === recorded.worktreeId);
       if (!current || current.availability !== "available"
           || current.operationState || current.isDetached || current.conflictFiles?.length
-          || current.path !== recorded.path || current.branchName !== recorded.branchName
-          || (await asyncSome(current.associations,async association => association.active
-            || (await this.store.hasUnsettledSessionRuntimeWork?.(association.sessionId))))) {
+          || current.path !== recorded.path || current.branchName !== recorded.branchName) {
         throw new WorktreeIntegrationJobError("AUTO_FOLLOW_UNSAFE", "Automatic synchronization is waiting for the selected Worktree, active Session or Git operation.", 409);
       }
     }
@@ -3495,7 +3502,7 @@ function risksFor(worktree) {
 }
 
 function risksForBranchOperation(worktree, { isTarget, operationType }) {
-  const risks = risksFor({ ...worktree, isMain: false });
+  const risks = risksFor({ ...worktree, isMain: false, associations: operationType === "sync" ? [] : worktree.associations });
   if (operationType === "sync" && isTarget && worktree.headOid == null) {
     risks.push({ code: "TARGET_HEAD_MISSING", message: "The synchronization target has no commit." });
   }

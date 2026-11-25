@@ -13,12 +13,10 @@ struct SessionContextMenuContent: View {
     var isRestartPending = false
 
     var body: some View {
-        if session.allowsManualRename {
-            Button {
-                isRenaming = true
-            } label: {
-                Label(L10n("Rename"), systemImage: "pencil")
-            }
+        Button {
+            isRenaming = true
+        } label: {
+            Label(L10n("Rename"), systemImage: "pencil")
         }
 
         Button {

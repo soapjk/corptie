@@ -37,7 +37,6 @@ export class ChildTaskReclamationDatabaseService {
             this.store.db.run(`DELETE FROM ${table} WHERE session_id=?`, [sessionId]);
           }
           this.store.db.run("UPDATE session_recovery_attempts SET snapshot_json='{}',manifest_json=NULL,replacement_json=NULL,metrics_json='{}',error_message=NULL WHERE logical_session_id=?", [sessionId]);
-          this.store.db.run("UPDATE logical_sessions SET session_name='',session_name_key=NULL WHERE logical_session_id=?", [sessionId]);
           this.store.db.run("DELETE FROM session_context_references WHERE owner_session_id=?", [sessionId]);
           this.store.db.run("DELETE FROM coordination_result_receipts WHERE execution_session_id=? OR recipient_session_id=?", [sessionId, sessionId]);
         }

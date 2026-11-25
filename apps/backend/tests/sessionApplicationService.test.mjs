@@ -423,14 +423,13 @@ test("Session application service owns Provider-neutral lifecycle and stable ide
     "resumeSession",
     "restartSession",
     "disconnectSession",
-    "renameSession",
     "persistRenamedSession",
     "deleteSession",
     "removeSessionBinding"
   ]);
 });
 
-test("derived Session titles reject rename before invoking the Provider", async () => {
+test("worker Sessions support rename through the same lifecycle entry point", async () => {
   const calls = [];
   const service = new SessionApplicationService({
     registry: {
@@ -447,11 +446,8 @@ test("derived Session titles reject rename before invoking the Provider", async 
     })
   });
 
-  await assert.rejects(
-    service.renameSession("session:worker", "IndependentName"),
-    { code: "SESSION_TITLE_DERIVED", statusCode: 409 }
-  );
-  assert.deepEqual(calls, []);
+  await service.renameSession("session:worker", "IndependentName");
+  assert.deepEqual(calls, ["provider-invoked"]);
 });
 
 test("Session restart audit records the provider-neutral caller source and stable route", async () => {

@@ -107,7 +107,7 @@ export class TaskWorktreeHierarchyService {
       syncStrategy=published.some(Boolean) ? "merge" : "rebase";
     }
     const reservedWorktreeIds=[...new Set(ids)];
-    (await this.assertIdle(reservedWorktreeIds,true));
+    if (!isSync) await this.assertIdle(reservedWorktreeIds,true);
     return {taskScope:{...scope,expectedHierarchyRevision:root.task.hierarchy_revision,expectedBindingRevision:root.binding.binding_revision},hierarchyDigest:hierarchyDigest([root.task.id,root.task.hierarchy_revision,root.binding,children]),
       baseHeadOid:inspection.worktrees.find(w=>w.worktreeId===targetId)?.headOid,
       syncStrategy:isSync ? syncStrategy : null,mergeStrategy:"merge",
@@ -118,7 +118,7 @@ export class TaskWorktreeHierarchyService {
   async assertOperationFresh(plan,jobId) {
     if(!plan.taskScope) { (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:plan.items.map(w=>w.worktreeId)}));return; }
     const scope=plan.taskScope,root=(await this.resolveTaskDelivery(scope.rootTaskId));
-    (await this.assertIdle(plan.reservedWorktreeIds ?? [],(await this.store.getWorktreeIntegrationJob?.(jobId))?.status==="awaiting_confirmation"));
+    if (plan.operationType !== "sync") await this.assertIdle(plan.reservedWorktreeIds ?? [],(await this.store.getWorktreeIntegrationJob?.(jobId))?.status==="awaiting_confirmation");
     if(root.task.archived || root.task.deletion_status) throw error("TASK_PARENT_UNAVAILABLE");
     if(root.binding.repository_id!==plan.repositoryId) throw error("TASK_PARENT_INVALID");
     const children=new Set((await this.deliveryChildren(root.task.id)).map(child=>child.worktree_id));

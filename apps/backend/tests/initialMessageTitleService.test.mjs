@@ -82,7 +82,7 @@ async function workerFixture(t, { rejectProjection = false, fault = false, stand
     boundCwd: directory, sessionName: standalone ? '新对话_abc123' : '新任务_abc123' });
   seed.createUserMessageDelivery({ deliveryId: 'delivery:m', messageId: 'm', sessionId: 's', binding: route.activeBinding,
     agentId: 'agent:title', text: '请修复消息布局', content: { text: '请修复消息布局', images: [] }, source: { type: 'desktop' } });
-  if (rejectProjection) seed.db.run(`CREATE TRIGGER reject_initial_title BEFORE UPDATE OF session_name ON logical_sessions
+  if (rejectProjection) seed.db.run(`CREATE TRIGGER reject_initial_title BEFORE UPDATE OF title ON sessions
     BEGIN SELECT RAISE(ABORT, 'title projection fault'); END;`);
   await seed.close();
   const open = async (injectFault = false) => {
@@ -127,7 +127,7 @@ test('a manual Session rename wins the real writer CAS while background generati
   assert.equal((await f.store.getSession('s')).title, '用户标题');
 });
 
-test('a late route-title failure rolls back Task and Session title changes and publishes no success', { timeout: 40000 }, async t => {
+test('a late Session title write failure rolls back Task and Session title changes and publishes no success', { timeout: 40000 }, async t => {
   const f = await workerFixture(t, { rejectProjection: true }), events = [];
   const before = await f.store.getTask('t');
   const service = new InitialMessageTitleService({ store: f.store,
@@ -139,11 +139,10 @@ test('a late route-title failure rolls back Task and Session title changes and p
   const remaining = await f.store.readInitialMessageTitleSnapshot(envelope);
   assert.ok(remaining, 'a rolled-back write has no success receipt');
   assert.equal(remaining.expected.storedTitle, before.title, 'the stored Session row also rolls back');
-  assert.equal(remaining.expected.logical.session_name, before.title, 'the stored route name also rolls back');
   assert.deepEqual(events, []);
 });
 
-test('lost title COMMIT acknowledgement publishes no success and a restart does not regenerate or overwrite', { timeout: 40000 }, async t => {
+test('a lost title acknowledgement is recovered from its commit receipt and published only once', { timeout: 40000 }, async t => {
   const f = await workerFixture(t, { fault: true }), events = [];
   let generations = 0;
   const service = new InitialMessageTitleService({ store: f.store,
@@ -152,11 +151,11 @@ test('lost title COMMIT acknowledgement publishes no success and a restart does 
   await service.generate(envelope);
   assert.equal((await f.store.getTask('t')).title, '已持久保存');
   assert.equal((await f.store.getSession('s')).title, '已持久保存');
-  assert.deepEqual(events, [], 'an unknown commit never emits an acknowledged success');
+  assert.deepEqual(events.map(([type]) => type), ['TaskChanged', 'SessionRenamed']);
   const version = (await f.store.getTask('t')).resource_version;
   service.store = await f.reopen();
   await service.generate(envelope);
   assert.equal(generations, 1);
   assert.equal((await f.store.getTask('t')).resource_version, version);
-  assert.deepEqual(events, []);
+  assert.deepEqual(events.map(([type]) => type), ['TaskChanged', 'SessionRenamed']);
 });

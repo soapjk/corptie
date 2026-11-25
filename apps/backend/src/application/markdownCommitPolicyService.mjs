@@ -1,7 +1,7 @@
 import {isWorkspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
+import { withWorktreeOperationLock } from "../runtime/worktreeOperationLock.mjs";
 
 const fail=(code,message)=>Object.assign(new Error(message),{code,statusCode:409});
 export const MARKDOWN_COMMIT_ACTIONS=Object.freeze(["ignore","delete","artifact","track"]);
@@ -80,7 +80,9 @@ export class MarkdownCommitPolicyService {
     this.reviews.set(review.id,review);
     return this.preparation(review);
   }
-  async assertWritable(context) { return this.store.assertMarkdownCommitWritable(context); }
+  async assertWritable({project,workspace}) {
+    return this.store.assertMarkdownCommitWritable({project:{id:project.id},workspace:{worktreeId:workspace.worktreeId}});
+  }
   async assertReviewFresh(review,context) {
     const current=await this.inspect(context);
     if(current.state!==review.inspection.state || current.repositoryRoot!==review.path)
@@ -120,7 +122,7 @@ export class MarkdownCommitPolicyService {
     if(this.inFlight.has(review.id)) return this.inFlight.get(review.id);
     if(this.gitWorkspaces.directCommitRepositories.has(context.project.id)) throw fail("REPOSITORY_BUSY","Another commit is already running.");
     review.inFlightKey=requestKey;
-    const promise=this.execute(context,review,input,prepareProtection).finally(()=>{
+    const promise=withWorktreeOperationLock(review.path, () => this.execute(context,review,input,prepareProtection)).finally(()=>{
       this.inFlight.delete(review.id);
       delete review.inFlightKey;
       this.gitWorkspaces.releaseDirectCommit(context.project.id, review.result ? review.worktreeId : null);
@@ -131,6 +133,8 @@ export class MarkdownCommitPolicyService {
   async execute(context,review,input,prepareProtection) {
     try {
       await this.assertWritable(context);
+      const operation = await this.gitWorkspaces.integrationOperationState(review.path);
+      if (operation) throw fail("GIT_OPERATION_IN_PROGRESS", `此工作树正在执行 Git ${operation}，请先完成该操作再提交。`);
       await this.assertReviewFresh(review,context);
       if(review.files.length) {
         if(!input.decisions) throw fail("GIT_ARTIFACT_POLICY_REJECTED","Choose an action for each new Markdown file before committing.");
