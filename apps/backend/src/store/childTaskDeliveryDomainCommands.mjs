@@ -1,6 +1,5 @@
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import {enqueueCoordinationEffect} from "./coordinationEffects.mjs";
-import { assertChildAutomationAllowed } from "../application/manualChildStop.mjs";
 import { coordinationDelegation } from "../domain/coordinationDelegation.mjs";
 import { DELIVERY_RECEIPT_MISSING } from "../domain/childDeliveryReceipt.mjs";
 import { ChildTaskDeliveryRepository } from "./repositories/childTaskDeliveryRepository.mjs";
@@ -57,7 +56,7 @@ export function assertChildDeliveryAuthority(store,id,{expectedSnapshot=null,req
     fail('STARTUP_CLEANUP_SCOPE_CHANGED','启动记录或任务绑定已改变，请重新核对。');
   if(requiredPhase&&operation.phase!==requiredPhase)fail("CHILD_DELIVERY_PHASE_CHANGED","交付阶段已变化。");
   if(expectedSnapshot&&JSON.stringify(operation.snapshot)!==JSON.stringify(expectedSnapshot))fail("CHILD_DELIVERY_VERSION_CHANGED","交付版本已变化。");
-  const receipt=store.selectOne(`SELECT r.session_id FROM child_reclamation_receipts r
+  const receipt=store.selectOne(`SELECT r.session_id,json_extract(d.request_json,'$.action') AS action FROM child_reclamation_receipts r
     JOIN task_coordination_dispatches d ON d.dispatch_id=r.dispatch_id AND d.target_task_id=r.task_id
       AND d.parent_task_id=r.parent_task_id AND d.source_session_id=r.session_id
     WHERE r.operation_id=? AND r.task_id=? AND r.parent_task_id=? AND r.completed_at IS NULL
@@ -66,15 +65,14 @@ export function assertChildDeliveryAuthority(store,id,{expectedSnapshot=null,req
           AND NOT EXISTS (SELECT 1 FROM task_coordination_dispatches newer WHERE newer.target_task_id=d.target_task_id
             AND newer.rowid>d.rowid AND json_extract(newer.request_json,'$.action') IN ('send','create'))))`,[id,child.id,parent.id]);
   const native=store.selectOne('SELECT native_user_id FROM child_reclamation_receipts WHERE operation_id=? AND task_id=? AND parent_task_id=? AND native_user_id IS NOT NULL AND completed_at IS NULL',[id,child.id,parent.id]);
-  if(native){
-    assertChildAutomationAllowed(store,child.id);
-  }else if(receipt){
+  if (native) return operation;
+  if(receipt){
     const logical=store.getLogicalSession(receipt.session_id);
     if(!logical || logical.archived || store.getSession(logical.legacySessionId)?.taskId!==parent.id)
       fail("CHILD_DELIVERY_SCOPE_INVALID","发起回收的父会话已离开任务。");
-    assertChildAutomationAllowed(store,child.id);
+
   }else if(operation.actor?.type==="shadow_session"){
-    assertChildAutomationAllowed(store,operation.taskId);
+
     const delegation=coordinationDelegation(store,operation.actor.id);
     if(delegation?.kind!=="summary-shadow"||delegation.taskId!==operation.parentTaskId)fail("SHADOW_REVIEW_CHANGED","汇总会话授权或绑定已变化。");
     const amendment=store.selectOne(`SELECT pending.request_id FROM coordination_requests pending

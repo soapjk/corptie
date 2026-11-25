@@ -18,12 +18,12 @@ export const COORDINATION_PLAN_SCHEMA = {
       properties:{taskId:{type:"string",maxLength:512},summary:{type:"string",maxLength:240},outcome:{enum:["ready","needs_work","needs_input",null]}}}},
     queries: { type:"array",maxItems:3,items:COORDINATION_READ_QUERY_SCHEMA },
     items: { type: "array", maxItems: 10, items: {
-      type: "object", additionalProperties: false, required: ["action", "taskId", "title", "text", "agentId", "evidence", "requiredFileTypes","closeoutMode","reviewCriteria"], properties: {
+      type: "object", additionalProperties: false, required: ["action", "taskId", "title", "text", "agentId", "evidence", "closeoutMode","reviewCriteria"], properties: {
         action: { enum: ["create", "send", "request_reclamation", "deliver"] }, taskId: { type: ["string", "null"], maxLength: 512 },
         title: { type: "string", maxLength: 120 }, text, agentId: { type: "string", maxLength: 512 },
         closeoutMode:{enum:[null,"host_on_result","model_review","user_signoff"]},
         reviewCriteria:{type:["string","null"],maxLength:2000},
-        requiredFileTypes: { type: ["array","null"], items: { type: "string" } },
+
         evidence: { type: ["array", "null"], minItems: 1, maxItems: 20, items: { type: "string", maxLength: 512 } }
       }
     } }

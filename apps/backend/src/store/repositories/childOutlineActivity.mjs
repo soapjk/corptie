@@ -10,7 +10,7 @@ export function readChildOutlineActivity(selectAll, ids) {
   const rows = selectAll(`SELECT t.id,t.title,t.parent_task_id,t.creation_state,t.creation_error_code,t.lifecycle_state,
       t.deletion_status,t.deletion_error,CASE WHEN cr.task_id IS NOT NULL THEN NULLIF(cr.phase,'completed') ELSE r.phase END AS recovery_phase,
       CASE WHEN cr.task_id IS NOT NULL THEN cr.error_message ELSE r.last_error END AS last_error,
-      op.phase AS delivery_phase,op.state AS delivery_state,COALESCE(op.error_message,op.error_code) AS delivery_error,
+      op.phase AS delivery_phase,op.state AS delivery_state,op.error_code AS delivery_error_code,COALESCE(op.error_message,op.error_code) AS delivery_error,
       json_extract(a.state_json,'$.phase') AS assignment_phase,json_extract(a.state_json,'$.state') AS assignment_state,
       json_extract(a.state_json,'$.reclamationRequested') AS reclaim_requested,substr(json_extract(a.state_json,'$.reason'),1,512) AS assignment_reason
     FROM tasks t LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
@@ -33,7 +33,10 @@ export function readChildOutlineActivity(selectAll, ids) {
       if (phase === "delivery" && row.delivery_phase === "code") phase = "code_delivery";
       if (phase === "delivery" && row.delivery_phase === "artifacts") phase = "artifact_delivery";
       reason = row.last_error || row.deletion_error || row.delivery_error;
-      if (row.delivery_state === "waiting" && !row.last_error && !row.deletion_error) state = "waiting_dependency";
+      if (row.delivery_state === "waiting" && row.delivery_error_code === "CHILD_PAUSED_BY_USER" && !row.deletion_error) {
+        state = "paused";
+        reason = row.delivery_error;
+      } else if (row.delivery_state === "waiting" && !row.last_error && !row.deletion_error) state = "waiting_dependency";
       else if (reason || ["blocked","failed"].includes(row.delivery_state) || row.deletion_status === "delete_failed") state = "blocked";
       else state = row.delivery_state === "queued" ? "queued" : "running";
     } else if (row.assignment_state) {

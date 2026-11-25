@@ -18,7 +18,7 @@ export class ChildArtifactCleanup {
   }
 
   stage(operation) {
-    if (operation.snapshot.version !== 2) return;
+    if (operation.snapshot.version < 2) return;
     const store = this.store;
     store.runInTransaction(() => {
       store.db.run(`UPDATE child_artifact_lifecycle SET retired_task_id=? WHERE artifact_id IN (

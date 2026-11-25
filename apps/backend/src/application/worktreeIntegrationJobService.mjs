@@ -6,7 +6,7 @@ import { snapshotBaseForWorktree } from "../runtime/workspaceSnapshotIntegration
 import { createHash, randomUUID } from "node:crypto";
 import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
 import { ensureProjectLocalState, inspectProjectLocalState, rollbackProjectLocalState, verifyProjectLocalState } from "../runtime/projectLocalStateDirectory.mjs";
-import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
+import { deliveryMergeTarget, TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 import { WorktreeIntegrationGraph } from "./worktreeIntegrationGraph.mjs";
 import { unresolvedMergeTarget } from "./worktreeExecutionBarrier.mjs";
 import { MARKDOWN_COMMIT_ACTIONS, validateDecisions } from "./markdownCommitPolicyService.mjs";
@@ -644,11 +644,13 @@ export class WorktreeIntegrationJobService {
     const options={operationType:"merge",sourceWorktreeIds:[snapshot.git.worktreeId],targetWorktreeId:binding.worktree_id,
       taskScope:{version:1,rootTaskId:root.id,action:"merge_children",expectedHierarchyRevision:root.hierarchy_revision,
         expectedBindingRevision:binding.binding_revision}};
+    return deliveryMergeTarget.run(binding.worktree_id, async()=>{
     const candidate=await this.createCandidate(snapshot.git.repositoryId,options);
     const source=candidate.plan.items.find(item=>item.worktreeId===snapshot.git.worktreeId);
     if(source?.sourceHeadBefore!==snapshot.git.headOid || source.dirty) throw new WorktreeIntegrationJobError("CHILD_DELIVERY_VERSION_CHANGED","The accepted source version changed.");
     return (await this.startCandidate(snapshot.git.repositoryId,{...options,candidateId:candidate.id,
       candidateFingerprint:candidate.planFingerprint,idempotencyKey:key}));
+    });
   }
 
   async createCandidate(repositoryId, options = {}) {
@@ -1362,7 +1364,10 @@ export class WorktreeIntegrationJobService {
   }
 
   async retry(jobId) {
-    let job = (await this.#reconcileConflictResolution((await this.#requireJob(jobId))));
+    return this.#withDeliveryTarget(await this.#requireJob(jobId), () => this.#retryJob(jobId));
+  }
+  async #retryJob(jobId) {
+    let job = await this.#reconcileConflictResolution(await this.#requireJob(jobId));
     if (job.phase.startsWith("rollback_")) throw new WorktreeIntegrationJobError(
       "JOB_ACTION_UNAVAILABLE", "Review the rollback or explicitly return to integration before retrying.", 409);
     if (job.status !== "paused") {
@@ -2110,6 +2115,21 @@ export class WorktreeIntegrationJobService {
   }
 
   async #run(jobId) {
+    const job = await this.#requireJob(jobId);
+    return this.#withDeliveryTarget(job,()=>this.#executeJob(jobId));
+  }
+
+  async #withDeliveryTarget(job, execute) {
+    const match = /^child-delivery:(.+):merge:([a-f0-9]+)$/.exec(job.idempotencyKey ?? "");
+    if (!match) return deliveryMergeTarget.run(undefined,execute);
+    const row = await this.store.readApprovedChildDeliveryRow(match[1]);
+    const git = row && JSON.parse(row.snapshot_json).git;
+    if (!git || git.headOid !== match[2] || git.parentWorktreeId !== job.details.plan.targetWorktreeId ||
+        git.worktreeId !== job.details.plan.sourceWorktreeIds?.[0] || job.details.plan.sourceWorktreeIds.length !== 1) return deliveryMergeTarget.run(undefined,execute);
+    return deliveryMergeTarget.run(git.parentWorktreeId,execute);
+  }
+
+  async #executeJob(jobId) {
     if (this.activeJobs.has(jobId)) return;
     const admitted=(await this.#requireJob(jobId)),scope=this.#writeScope(admitted);
     const delivery = admitted.idempotencyKey?.startsWith("child-delivery:") && ["queued","running"].includes(admitted.status);
@@ -2906,7 +2926,7 @@ export class WorktreeIntegrationJobService {
     const inspection = (await this.#associate(await this.inspectRepository(repositoryId, { worktreeIds: [worktreeId] })));
     const worktree = inspection.worktrees.find((candidate) => candidate.worktreeId === worktreeId);
     (await this.hierarchy.assertIdle([worktreeId], false));
-    const activeSessions = (worktree?.associations ?? []).filter((association) => association.active === true);
+    const activeSessions = (worktree?.associations ?? []).filter((association) => worktreeId !== deliveryMergeTarget.getStore() && association.active === true);
     if (activeSessions.length === 0) return;
     throw new WorktreeIntegrationJobError(
       "ACTIVE_SESSION_IN_PROGRESS",
@@ -3490,7 +3510,7 @@ function risksFor(worktree) {
     risks.push({ code: "WORKTREE_BRANCH_AMBIGUOUS", message: "A non-main Worktree must have an attributable branch." });
   }
   if ((worktree.conflictFiles ?? []).length > 0) risks.push({ code: "UNRESOLVED_CONFLICTS", message: "Worktree has unresolved conflict files." });
-  const activeSessions = (worktree.associations ?? []).filter((association) => association.active === true);
+  const activeSessions = (worktree.associations ?? []).filter((association) => worktree.worktreeId !== deliveryMergeTarget.getStore() && association.active === true);
   if (activeSessions.length > 0) {
     const labels = activeSessions.map((association) => association.title ?? association.sessionId ?? association.logicalSessionId);
     risks.push({

@@ -27,6 +27,18 @@ export function createArtifactDomain(store) {
       if (name === "createPreparedTaskReference") {
         if (!args[0]?.authorizationInput) throw Object.assign(new Error("Prepared Artifact authority is required."), { code: "ARTIFACT_WRITE_FORBIDDEN" });
         args[0] = { ...args[0], authorizationInput: authority(args[0].authorizationInput) };
+      } else if (name === "commitTaskDisposalDatabase" && args[0]?.childDeliveryOperationId) {
+        const [context, taskId, disposition] = args;
+        const revalidateUser = () => {
+          const operation = assertChildDeliveryAuthority(store, context.childDeliveryOperationId, {requiredPhase: "cleanup"});
+          if (operation.taskId !== taskId || disposition !== "retain" ||
+              !operation.progress.codeDelivered || !operation.progress.artifactsDelivered) {
+            throw Object.assign(new Error("清理只能保留当前交付子任务的 Artifact。"), {code: "ARTIFACT_WRITE_FORBIDDEN"});
+          }
+          return operation;
+        };
+        revalidateUser();
+        args[0] = {...context, revalidateUser};
       } else if (!noAuthority.has(name)) args[0] = authority(args[0]);
       if (name === "indexForSession") args[0] = store.getSession(args[0]?.id);
       if (name === "present") args[0] = store.getArtifact(args[0]?.artifactId);

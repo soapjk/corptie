@@ -52,10 +52,15 @@ export class ChildTaskReclamationDatabaseService {
         runtime_json='{}',error_message=NULL WHERE target_task_id=? OR parent_task_id=?`, [taskId, taskId, taskId]);
       // Delivery operations contain pinned inputs and temporary recovery state;
       // the user-facing result has already been copied to the main timeline.
-      this.store.db.run("UPDATE child_reclamation_receipts SET phase='completed',completed_at=?,error_message=NULL WHERE task_id=?",[new Date().toISOString(),taskId]);
+
       this.store.db.run("DELETE FROM child_task_delivery_operations WHERE child_task_id=?", [taskId]);
       this.store.db.run("DELETE FROM task_deletion_operations WHERE task_id=?", [taskId]);
       this.store.db.run("DELETE FROM coordination_shadow_reclamation WHERE task_id=?", [taskId]);
+    // The final page and the completion receipt commit in the same Worker command.
+    return this.recordCompletion(taskId);
+  }
+  recordCompletion(taskId) {
+    this.store.db.run("UPDATE child_reclamation_receipts SET phase='completed',completed_at=?,error_message=NULL WHERE task_id=? AND completed_at IS NULL",[new Date().toISOString(),taskId]);
     this.store.scheduleSave();this.onPurged?.(taskId);return {pending:false};
   }
 }
