@@ -17,10 +17,10 @@ import AppKit
         for expected in 1...2 {
             try harness.scrollToBottom()
             for _ in 0..<6 { harness.host.layoutSubtreeIfNeeded() }
-            await harness.settle()
+            await harness.waitForRows(20 * (expected + 1))
             let cursors = await fixture.cursors
             #expect(cursors == (1...expected).map(String.init), "requested cursors: \(cursors)")
-            #expect(harness.rowCount == 20 * (expected + 1))
+            #expect(harness.rowCount == 20 * (expected + 1), "Scroll bounds: \(harness.scrollBoundsDescription)")
             // Remaining at the previous boundary must not drain another page.
             await harness.settle()
             #expect(await fixture.cursors.count == expected)
@@ -185,6 +185,11 @@ private actor HitPageFixture {
     var loadMoreButtons: [NSButton] { descendants(host, as: NSButton.self).filter { $0.title == "加载更多" } }
     private func innerScroll() throws -> NSScrollView {
         try #require(descendants(host, as: NSScrollView.self).first { $0.bounds.height < host.bounds.height - 40 && $0.documentView != nil })
+    }
+    var scrollBoundsDescription: String {
+        descendants(host, as: NSScrollView.self).map {
+            "visible=\($0.contentView.bounds), document=\($0.documentView?.bounds ?? .zero)"
+        }.joined(separator: ", ")
     }
     func scrollToBottom() throws {
         let scroll = try innerScroll()

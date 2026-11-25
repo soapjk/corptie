@@ -1,4 +1,7 @@
-import Foundation
+import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 import Testing
 @testable import CorptieConversation
 
@@ -57,14 +60,19 @@ struct MessageBubbleWidthPolicyTests {
         #expect(summary.contains(".fixedSize(horizontal: false, vertical: true)"))
     }
 
-    @Test("Intrinsic process width follows current content, not a future clock reserve")
-    func intrinsicProcessWidth() {
-        #expect(MessageBubbleWidthPolicy.processCardLayoutWidth(naturalWidth: 120, expanded: false, laneWidth: 700) == 120)
-        #expect(MessageBubbleWidthPolicy.processCardLayoutWidth(naturalWidth: 140, expanded: false, laneWidth: 700) == 140)
-        #expect(MessageBubbleWidthPolicy.processCardLayoutWidth(naturalWidth: 900, expanded: false, laneWidth: 320) == 316)
-        #expect(MessageBubbleWidthPolicy.processCardLayoutWidth(naturalWidth: 120, expanded: true, laneWidth: 700) == 480)
-        #expect(MessageBubbleWidthPolicy.processCardLayoutWidth(naturalWidth: 120, expanded: true, laneWidth: 320) == 316)
+    #if os(macOS)
+    @Test @MainActor func processCardNativeFittingWidth() {
+        for (natural, expanded, lane, expected): (CGFloat, Bool, CGFloat, CGFloat) in [
+            (120, false, 700, 120), (140, false, 700, 140), (900, false, 320, 316),
+            (120, true, 700, 480), (120, true, 320, 316)
+        ] {
+            let host = NSHostingView(rootView: ProcessCardLayout(expanded: expanded, laneWidth: lane) {
+                Color.clear.frame(idealWidth: natural).frame(height: 24)
+            })
+            #expect(abs(host.fittingSize.width - expected) < 1)
+        }
     }
+    #endif
 
     @Test("Collapsed process cards fit their summary without filling the lane")
     func collapsedProcessCard() {

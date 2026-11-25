@@ -30,10 +30,10 @@ import CorptieClientCore
         try await fixture.settle()
         let controller = try fixture.controller()
         let provider = try #require(fixture.views(DetailCardProbe.View.self).first {
-            abs($0.bounds.size.width - 300) <= 1 && abs($0.bounds.height - DetailWidgetSize.medium.height) <= 1
+            abs($0.bounds.size.width - 300) <= 1 && abs($0.bounds.height - ConversationDetailWidgetMetrics.referenceUnit) <= 1
         })
         let height = provider.bounds.height
-        #expect(abs(height - DetailWidgetSize.medium.height) <= 1)
+        #expect(abs(height - ConversationDetailWidgetMetrics.referenceUnit) <= 1)
         controller.begin("provider", at: CGPoint(x: 40, y: 250))
         #expect(controller.draft?.source == "provider")
         #expect(abs(controller.preview.frame.height - height) <= 1)
@@ -67,7 +67,7 @@ import CorptieClientCore
         // Provider is the full-width published-size card; the old 144pt
         // half-cell selector no longer identifies any card in this fixture.
         let target = try #require(fixture.views(DetailCardProbe.View.self).first {
-            abs($0.bounds.size.width - 300) <= 1 && abs($0.bounds.height - DetailWidgetSize.medium.height) <= 1
+            abs($0.bounds.size.width - 300) <= 1 && abs($0.bounds.height - ConversationDetailWidgetMetrics.referenceUnit) <= 1
         })
         let container = try #require(fixture.views(DetailCardReorderContainerProbe.View.self).first)
         let nativePoint = target.convert(CGPoint(x: target.bounds.midX,
@@ -80,8 +80,8 @@ import CorptieClientCore
         #expect(fixture.defaults.object(forKey: "corptie.detail.cardKindOrder.v1") == nil)
         let cells = fixture.views(DetailCardProbe.View.self)
         #expect(cells.count == 3)
-        #expect(cells.contains { abs($0.bounds.width - 300) <= 1 && abs($0.bounds.height - DetailWidgetSize.medium.height) <= 1 })
-        #expect(cells.map { $0.bounds.size }.contains(CGSize(width: 300, height: 84)))
+        #expect(cells.contains { abs($0.bounds.width - 300) <= 1 && abs($0.bounds.height - ConversationDetailWidgetMetrics.referenceUnit) <= 1 })
+        #expect(cells.allSatisfy { $0.bounds.width == 300 && $0.bounds.height > 0 })
         controller.end(at: dropPoint)
         for _ in 0..<50 {
             if controller.draft == nil { break }
@@ -163,7 +163,7 @@ import CorptieClientCore
         controller.begin("summary", at: CGPoint(x: 50, y: 20))
         controller.move(to: CGPoint(x: 50, y: 160))
         controller.synchronize(.init(scope: ["another-session"], enabled: true,
-            items: fixture.handle.store.orderedCards.map { .init(id: $0.id, size: DetailWidgetSizing.preferredSize(for: $0.card)) })) { _, _ in
+            items: fixture.handle.store.orderedCards.map(\.id))) { _, _ in
                 Issue.record("An old drag committed into a new Session")
             }
         controller.end(at: CGPoint(x: 50, y: 160))

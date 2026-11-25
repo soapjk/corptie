@@ -17,10 +17,10 @@ import AppKit
         var body: some View {
             let provider = ClientDetailConfiguration.Selection(id: "provider", title: "Provider", choices: [], canSelect: false)
             let model = ClientDetailConfiguration.Selection(id: "model", title: state.modelTitle, choices: [], canSelect: false)
-            DetailWidgetLayout(sizes: [.medium]) {
+            VStack {
                 ConversationDetailProviderCard(configuration: .init(provider: provider, model: model, reasoning: provider,
                     busy: state.busy, error: state.error), scope: "test", select: { _, _ in }, reload: {})
-                    .detailWidget(.medium)
+                    .environment(\.detailCardViewport, .provider)
             }.frame(width: 220).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -40,7 +40,7 @@ import AppKit
             return host.fittingSize.height
         }
         let baseline = try await height()
-        #expect(abs(baseline - DetailWidgetSize.medium.height) <= 1)
+        #expect(abs(baseline - ConversationDetailWidgetMetrics.referenceUnit) <= 1)
         state.modelTitle = "Example Model With A Long Fully Visible Name And Extended Context Window"
         #expect(abs(try await height() - baseline) <= 1)
         state.modelTitle = "Model"
@@ -63,7 +63,7 @@ import AppKit
             let host = NSHostingView(rootView: ConversationDetailProviderCard(
                 configuration: .init(provider: provider, model: selection, reasoning: provider),
                 scope: "test", select: { _, _ in Issue.record("Layout must not select a configuration") }, reload: {})
-                .detailWidget(.medium)
+                .environment(\.detailCardViewport, .provider)
                 .frame(width: width).fixedSize(horizontal: false, vertical: true))
             host.layoutSubtreeIfNeeded()
             return host.fittingSize.height
@@ -73,8 +73,8 @@ import AppKit
             for canSelect in [false, true] {
                 let short = height(model: "Model", width: width, canSelect: canSelect)
                 let long = height(model: longName, width: width, canSelect: canSelect)
-                #expect(abs(short - DetailWidgetSize.medium.height) <= 1)
-                #expect(abs(long - DetailWidgetSize.medium.height) <= 1)
+                #expect(abs(short - ConversationDetailWidgetMetrics.referenceUnit) <= 1)
+                #expect(abs(long - ConversationDetailWidgetMetrics.referenceUnit) <= 1)
             }
         }
     }
