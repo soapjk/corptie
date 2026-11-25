@@ -2732,3 +2732,5 @@
 "Provider switch queued. Select the model after this reply." = "已排队切换 Provider。请在本轮回复结束后选择模型。";
 
 "Choose provider and model" = "选择 Provider 和模型";
+
+"Scanning Worktrees…" = "正在扫描工作树…";

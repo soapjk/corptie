@@ -128,3 +128,70 @@ test("extra local history is listed and only reset when its impact is explicitly
   await f.manager.rollbackIntegrationTarget({ repositoryId: f.identity.repositoryId, target: preview, includeAdditionalCommits: true });
   assert.equal(await f.git("rev-parse", "HEAD"), f.target.baselineHead);
 });
+
+test("rollback refuses an ignored file that reset --hard would overwrite", async t => {
+  const f = await fixture(t);
+  await f.commit("shared.txt", "resolved\n");
+  await f.git("rm", "shared.txt");
+  await f.commit(".gitignore", "/shared.txt\n");
+  await writeFile(join(f.path, "shared.txt"), "local ignored contents\n");
+  const preview = await f.inspect();
+  assert.equal(preview.mode, "resolve_untracked_collision");
+  assert.deepEqual(preview.blockingPaths, ["shared.txt"]);
+  const before = await f.git("rev-parse", "HEAD");
+  await assert.rejects(f.manager.rollbackIntegrationTarget({
+    repositoryId: f.identity.repositoryId, target: preview, discardChanges: true, includeAdditionalCommits: true
+  }), { code: "ROLLBACK_UNTRACKED_COLLISION" });
+  assert.equal(await f.git("rev-parse", "HEAD"), before);
+});
+
+test("a staged-only change to an already dirty path invalidates the review", async t => {
+  const f = await fixture(t);
+  await f.commit("shared.txt", "resolved\n");
+  const file = join(f.path, "shared.txt");
+  await writeFile(file, "first staged\n");
+  await f.git("add", "shared.txt");
+  await writeFile(file, "unstaged contents\n");
+  const preview = await f.inspect();
+  await writeFile(file, "different staged\n");
+  await f.git("add", "shared.txt");
+  await writeFile(file, "unstaged contents\n");
+  await assert.rejects(f.manager.rollbackIntegrationTarget({
+    repositoryId: f.identity.repositoryId, target: preview, discardChanges: true
+  }), { code: "ROLLBACK_REVIEW_REQUIRED" });
+});
+
+test("a rollback restores the original index, working changes and untracked files after an interrupted reset", async t => {
+  const f = await fixture(t);
+  await f.git("merge", "--abort");
+  await f.git("reset", "--hard", f.target.baselineHead);
+  await writeFile(join(f.path, "shared.txt"), "original staged\n");
+  await f.git("add", "shared.txt");
+  await writeFile(join(f.path, "shared.txt"), "original unstaged\n");
+  const name = "- original [local].txt";
+  await writeFile(join(f.path, name), "original untracked\n");
+  const jobId = "partial-staging";
+  const checkpoint = await f.manager.captureRollbackBaseline({
+    jobId, worktreeId: f.identity.worktreeId, path: f.path, branchName: "main", expectedHead: f.target.baselineHead
+  });
+  const staged = await f.git("diff", "--cached");
+  const unstaged = await f.git("diff");
+  await f.git("reset", "--hard", f.resultA);
+  await rm(join(f.path, name));
+  await writeFile(join(f.path, "later.txt"), "preserve this too\n");
+  f.target.checkpoint = checkpoint;
+  const preview = await f.inspect();
+  assert.equal(preview.mode, "restore_baseline");
+  // A previous executor finished the ref reset, then stopped before restoring files.
+  await f.git("reset", "--hard", f.target.baselineHead);
+  const interrupted = await f.inspect();
+  assert.equal(interrupted.mode, "restore_baseline");
+  await f.manager.rollbackIntegrationTarget({
+    repositoryId: f.identity.repositoryId, jobId, target: interrupted, discardChanges: true
+  });
+  assert.equal(await f.git("diff", "--cached"), staged);
+  assert.equal(await f.git("diff"), unstaged);
+  assert.equal(await f.git("hash-object", "--", name), await f.git("rev-parse", checkpoint.workingTree + ":" + name));
+  assert.match(await f.git("ls-files", "--others"), /later\.txt/);
+  assert.equal((await f.inspect()).mode, "already_restored");
+});

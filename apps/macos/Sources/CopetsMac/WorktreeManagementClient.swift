@@ -613,6 +613,17 @@ final class WorktreeManagementClient: ObservableObject {
         }
     }
 
+    func scanMainIntegrationSources(repositoryID: String) async throws -> ManagedGitProject {
+        let result: ManagedRepositoryDetail = try await get(
+            "worktree-management/repositories/\(repositoryID)",
+            queryItems: [URLQueryItem(name: "forceFresh", value: "true")]
+        )
+        guard selection.repositoryId == repositoryID, result.repository.id == repositoryID else {
+            throw CancellationError()
+        }
+        return result.project
+    }
+
     func prepareFreshPlan() async {
         guard let project = detail?.project else { await prepareCandidate(body: [:]); return }
         let sources = project.worktrees.filter { !$0.isMain && ($0.pendingIntegration == true || $0.hierarchy != nil) }.map(\.worktreeId)
@@ -799,18 +810,22 @@ final class WorktreeManagementClient: ObservableObject {
         candidateReview = review
     }
 
-    func prepareRollbackReview(expectedJobID: String) async throws -> (ClientWorktreeRollbackPreview?, Bool) {
+    func prepareRollbackReview(expectedJobID: String) async throws -> ClientWorktreeRollbackState {
         guard let current = job, current.id == expectedJobID else {
             throw WorktreeManagementClientError(message: "任务已变化，请返回当前任务。", code: "JOB_STATE_CHANGED")
         }
-        struct Envelope: Decodable { let job: WorktreeIntegrationJob; let rollback: ClientWorktreeRollbackPreview? }
+        struct Envelope: Decodable { let job: WorktreeIntegrationJob; let rollback: ClientWorktreeRollbackPreview?; let rollbackState: String? }
         let result: Envelope = try await post("worktree-management/jobs/\(expectedJobID)/cancel-preview", body: [:])
-        guard selection.repositoryId == current.repositoryId, job?.id == expectedJobID else {
+        guard selection.repositoryId == current.repositoryId, job?.id == expectedJobID,
+              result.job.id == expectedJobID, result.job.repositoryId == current.repositoryId,
+              result.rollback == nil || result.rollback?.jobId == expectedJobID else {
             throw WorktreeManagementClientError(message: "仓库或任务已变化，请返回当前任务。", code: "JOB_STATE_CHANGED")
         }
         detailCache.removeValue(forKey: current.repositoryId)
         applyJob(result.job)
-        return (result.rollback, !["completed", "canceled"].contains(result.job.status))
+        return ClientWorktreeRollbackState(reported: result.rollbackState, status: result.job.status,
+            phase: result.job.phase, preview: result.rollback, canResume: result.job.supports("resume"),
+            diagnostic: result.job.error ?? result.job.diagnosticText)
     }
 
     func resumeRollbackReview(expectedJobID: String) async throws {

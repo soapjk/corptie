@@ -151,7 +151,7 @@ export const workWorkspaceDataHandlers={
   return {repositoryId,path,workspaceId:repository?.workspaceId??null,worktreeId:tree?.worktreeId??null,
     resourceVersion:tree?.resourceVersion??null,inventoryVersion:tree?.inventoryVersion??null};
  },
- claimGitWorkspaceEffect(store,{scope,args,expectedHead,branch=null}){
+ claimGitWorkspaceEffect(store,{scope,args,expectedHead,branch=null,mergeCheckpoint=null}){
   if(!gitCommands.has(args?.[0]))fail('GIT_EFFECT_KIND_INVALID');
   const current=workWorkspaceDataHandlers.readGitMutationScope(store,scope.repositoryId,scope.path);
   if(gitMutationIdentity(current)!==gitMutationIdentity(scope))fail('WORKTREE_STATE_CHANGED');
@@ -161,7 +161,7 @@ export const workWorkspaceDataHandlers={
   const blocker=pending.find(effect=>!localBranch || !effect.localBranch || effect.scope.path===scope.path || effect.localBranch===localBranch);
   if(blocker)throw Object.assign(new Error('A previous Git operation has an unresolved outcome; inspect its existing result with readGitWorkspaceEffect before another write.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',effectId:blocker.effectId,statusCode:409});
   const effectId=`workspace-effect:${randomUUID()}`,claimId=randomUUID();
-  store.enqueueEventOutbox({outboxId:effectId,topic,eventType:'git-command',createdAt:new Date().toISOString(),payload:{owner,kind:'git-command',scope,args,expectedHead,localBranch,claimId,outcome:'executing'}});
+  store.enqueueEventOutbox({outboxId:effectId,topic,eventType:'git-command',createdAt:new Date().toISOString(),payload:{owner,kind:'git-command',scope,args,expectedHead,localBranch,claimId,...(mergeCheckpoint && {mergeCheckpoint}),outcome:'executing'}});
   return {effectId,claimId,scope};
  },
  settleGitWorkspaceEffect(store,claim,{outcome,observedHead,result=null,errorCode=null}){
@@ -169,7 +169,9 @@ export const workWorkspaceDataHandlers={
   const row=store.selectOne('SELECT * FROM event_outbox WHERE topic=? AND outbox_id=?',[topic,claim.effectId]);
   const value=presentEffect(row);
   if(!value||value.claimId!==claim.claimId)fail('GIT_EFFECT_CLAIM_CHANGED');
-  if(value.outcome!=='executing'){if(value.outcome===outcome)return value;fail('GIT_EFFECT_CLAIM_CHANGED');}
+  const inspectedMerge = ['merge','commit'].includes(value.args?.[0]) && value.outcome === 'unknown'
+    && ['clean_baseline','conflict','merge_index','merge_commit'].includes(result?.mergeEvidence);
+  if(value.outcome!=='executing' && !inspectedMerge){if(value.outcome===outcome)return value;fail('GIT_EFFECT_CLAIM_CHANGED');}
   const current=workWorkspaceDataHandlers.readGitMutationScope(store,value.scope.repositoryId,value.scope.path);
   if(gitMutationIdentity(current)!==gitMutationIdentity(value.scope))outcome='unknown';
   const payload={...JSON.parse(row.payload_json),outcome,observedHead,result,errorCode};
@@ -283,7 +285,9 @@ export const workWorkspaceDataHandlers={
 
  transitionWorktreeIntegrationJob(store,expected,patch){
   const current=store.getWorktreeIntegrationJob(expected.id);
-  const stopping = patch.status === 'cancellation_requested' || patch.auditEvent === 'cancellation_requested';
+  const reviewingRollback = ['rollback_stop_requested','rollback_review_opened','rollback_interrupted'].includes(patch.auditEvent);
+  const stopping = (patch.status === 'cancellation_requested' && patch.phase !== 'rollback_running')
+    || patch.auditEvent === 'cancellation_requested';
   if (!current || current.status !== expected.status || (!stopping && (current.phase !== expected.phase
       || current.details.currentWorktreeId !== expected.details.currentWorktreeId
       || current.details.dispatchRevision !== expected.details.dispatchRevision)))
@@ -295,7 +299,11 @@ export const workWorkspaceDataHandlers={
   // retry and Git-touching cleanup remain fenced.
   const explicitCancel = patch.auditEvent === 'cancellation_requested'
     || (patch.auditEvent === 'execution_canceled' && patch.status === 'canceled');
-  if(current.details?.operationOutcome==='unknown' && !explicitCancel && !(current.phase==='outcome_unknown' && current.details.plan.operationType==='sync' && patch.status==='completed' && patch.auditEvent==='sync_result_verified'))throw Object.assign(new Error('Integration outcome is unknown; automatic state transitions are held.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
+  const reconciledEffect = patch.auditEvent === 'merge_effect_reconciled' && presentEffect(
+    store.selectOne('SELECT * FROM event_outbox WHERE topic=? AND outbox_id=?',[topic,patch.auditData?.effectId]));
+  const mergeVerified = reconciledEffect?.status === 'published' && reconciledEffect.result?.mergeJobId === current.id
+    && reconciledEffect.result.mergeEvidence === patch.auditData?.evidence;
+  if(current.details?.operationOutcome==='unknown' && !explicitCancel && !mergeVerified && !reviewingRollback && !(current.phase==='outcome_unknown' && current.details.plan.operationType==='sync' && patch.status==='completed' && patch.auditEvent==='sync_result_verified'))throw Object.assign(new Error('Integration outcome is unknown; automatic state transitions are held.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
   // A user-directed stop settles the unknown: cancel is final, so keeping the
   // marker would strand the Job in a state where nothing may ever advance.
   if (explicitCancel && patch.details?.operationOutcome === 'unknown') {
@@ -304,7 +312,7 @@ export const workWorkspaceDataHandlers={
   }
   const transitions={awaiting_confirmation:['queued','completed','canceled'],queued:['running','paused','cancellation_requested','canceled','replanning','completed'],running:['queued','paused','cancellation_requested','completed','failed','canceled','replanning'],paused:['queued','running','cancellation_requested','canceled','replanning','completed'],cancellation_requested:['paused','canceled','completed'],replanning:['queued','paused','canceled','completed'],failed:['queued','paused','replanning'],completed:[],canceled:[]};
   if(patch.status&&patch.status!==current.status&&!transitions[current.status]?.includes(patch.status))fail('INTEGRATION_JOB_TRANSITION_INVALID');
-  const canceling = stopping || current.status === 'cancellation_requested' || patch.status === 'canceled'
+  const canceling = stopping || reviewingRollback || patch.auditEvent === 'rollback_confirmed' || current.status === 'cancellation_requested' || patch.status === 'canceled'
     || patch.auditEvent === 'execution_canceled' || patch.phase === 'cancellation_cleanup_failed';
   const plan=canceling ? null : (patch.details?.plan??current.details?.plan);
   if(plan?.orchestration)workWorkspaceDataHandlers.assertTaskIntegrationGraphFresh(store,plan.orchestration);

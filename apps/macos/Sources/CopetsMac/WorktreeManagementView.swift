@@ -304,6 +304,8 @@ struct WorktreeManagementView: View {
     @State private var pendingIntegrationCancellationJobID: String?
     @State private var pendingRollbackJob: WorktreeIntegrationJob?
     @State private var showingIntegrationSelection = false
+    @State private var scannedIntegrationProject: ManagedGitProject?
+    @State private var scanningIntegrationSources = false
     @State private var integrationSources: [String]?
 
     @State private var layoutMode: WorktreeLayoutMode = .threeColumns
@@ -410,12 +412,14 @@ struct WorktreeManagementView: View {
             WorktreeIntegrationFlowSheet(client: client, isPresented: $showingPlan)
         }
         .sheet(isPresented: $showingIntegrationSelection, onDismiss: {
-            guard let sources = integrationSources else { return }
+            let repositoryID = scannedIntegrationProject?.repositoryId
+            scannedIntegrationProject = nil
+            guard let sources = integrationSources, client.selection.repositoryId == repositoryID else { return }
             integrationSources = nil
             showingPlan = true
             Task { await client.prepareMainIntegration(sourceWorktreeIds: sources) }
         }) {
-            WorktreeMainIntegrationSelection(worktrees: client.detail?.project.worktrees ?? []) { sources in
+            WorktreeMainIntegrationSelection(worktrees: scannedIntegrationProject?.worktrees ?? []) { sources in
                 integrationSources = sources
             }
         }
@@ -494,7 +498,7 @@ struct WorktreeManagementView: View {
             Task { await client.cancelIntegration(expectedJobID: jobID) }
         })
         .sheet(item: $pendingRollbackJob) { selected in
-            WorktreeRollbackReviewView(prepare: {
+            WorktreeRollbackReviewView(phase: client.job?.id == selected.id ? client.job?.phase : nil, prepare: {
                 try await client.prepareRollbackReview(expectedJobID: selected.id)
             }, confirm: { reviewID, discardChanges, includeAdditional in
                 try await client.confirmRollback(expectedJobID: selected.id, reviewID: reviewID,
@@ -1169,13 +1173,22 @@ struct WorktreeManagementView: View {
             HStack(spacing: 8) {
                 Button {
                     integrationSources = nil
-                    showingIntegrationSelection = true
+                    selectionNotice = nil
+                    scanningIntegrationSources = true
+                    Task {
+                        defer { scanningIntegrationSources = false }
+                        do {
+                            scannedIntegrationProject = try await client.scanMainIntegrationSources(repositoryID: project.repositoryId)
+                            showingIntegrationSelection = true
+                        } catch is CancellationError { }
+                        catch { if client.selection.repositoryId == project.repositoryId { selectionNotice = error.localizedDescription } }
+                    }
                 } label: {
-                    Label(L10n("Merge All into main"), systemImage: "arrow.triangle.merge")
+                    Label(scanningIntegrationSources ? L10n("Scanning Worktrees…") : L10n("Merge All into main"), systemImage: "arrow.triangle.merge")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(client.isMutating || client.isPreparingPlan || client.visibleJob?.isActive == true || client.visibleJob?.status == "paused")
+                .disabled(scanningIntegrationSources || client.isMutating || client.isPreparingPlan || client.visibleJob?.isActive == true || client.visibleJob?.status == "paused")
                 .accessibilityIdentifier("worktree.integrate.preflight")
 
                 Menu {
@@ -1336,7 +1349,7 @@ struct WorktreeManagementView: View {
                     .accessibilityIdentifier("worktree.integrate.resolve-with-agent")
                     manualConflictRetryButton()
                 } else if job.supports("retry") {
-                    Button(job.stagedTreeBlocker == nil ? L10n("Retry") : L10n("Revalidate and Continue")) {
+                    Button(job.phase == "outcome_unknown" || job.stagedTreeBlocker != nil ? L10n("Revalidate and Continue") : L10n("Retry")) {
                         Task { await client.retryJob() }
                     }
                         .controlSize(.small)
