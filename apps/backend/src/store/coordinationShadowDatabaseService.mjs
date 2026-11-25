@@ -220,7 +220,18 @@ export class CoordinationShadowDatabaseService {
     return this.forMain(mainId).requirement_revision;
   }
   deliveryEvidence(taskId) {
-    const dispatch=this.store.selectOne("SELECT operation_id FROM task_coordination_dispatches WHERE target_task_id=? ORDER BY created_at DESC,dispatch_id DESC LIMIT 1",[taskId]);
+    const latest = this.store.selectOne(`SELECT json_extract(request_json,'$.action') AS action
+      FROM task_coordination_dispatches WHERE target_task_id=? ORDER BY created_at DESC,dispatch_id DESC LIMIT 1`,[taskId]);
+    // A rejected pre-Provider handoff produced no new child output. During an
+    // explicit review, anchor evidence to the latest instruction that could run.
+    const dispatch=this.store.selectOne(`SELECT d.operation_id FROM task_coordination_dispatches d
+      WHERE d.target_task_id=? AND COALESCE(json_extract(d.request_json,'$.action'),'')<>'request_reclamation'
+        AND NOT (?=1 AND EXISTS (SELECT 1 FROM agent_operations op
+          WHERE op.task_id=d.operation_id AND op.status='failed' AND op.target_turn_id IS NULL
+            AND json_extract(op.source_json,'$.dispatchBlock.code')='MESSAGE_DELIVERY_NOT_FOUND'
+            AND NOT EXISTS (SELECT 1 FROM message_deliveries md
+              WHERE md.delivery_id=json_extract(op.source_json,'$.deliveryId'))))
+      ORDER BY d.created_at DESC,d.dispatch_id DESC LIMIT 1`,[taskId,latest?.action==="request_reclamation"?1:0]);
     const work=dispatch?.operation_id && this.store.getAgentTask(dispatch.operation_id);
     if(!dispatch) {
       const final=this.store.selectOne(`SELECT i.id FROM session_items i JOIN sessions s ON s.id=i.session_id
@@ -249,7 +260,7 @@ export class CoordinationShadowDatabaseService {
       if (!found) fail("SHADOW_REVIEW_EVIDENCE_INVALID");
     }
     const now = new Date().toISOString();
-    const latestDispatchId = this.store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? ORDER BY created_at DESC,dispatch_id DESC LIMIT 1", [taskId])?.dispatch_id ?? null;
+    const latestDispatchId = this.store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? AND COALESCE(json_extract(request_json,'$.action'),'')<>'request_reclamation' ORDER BY created_at DESC,dispatch_id DESC LIMIT 1", [taskId])?.dispatch_id ?? null;
     this.store.db.run(`INSERT INTO coordination_shadow_reclamation
       (task_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)
       ON CONFLICT(task_id) DO UPDATE SET report_id=excluded.report_id,recovery_json=excluded.recovery_json,updated_at=excluded.updated_at
@@ -343,7 +354,7 @@ export class CoordinationShadowDatabaseService {
       || work.executionEvidence?.cancellation
       || work.executionEvidence?.restartRecovery && work.executionEvidence.restartRecovery.state !== "not_sent"
       || !work.lastError?.endsWith(RESTART_INTERRUPTION)
-      || this.store.getMessageDelivery(source.deliveryId ?? row.message_id)) return;
+      || !mailbox.resumeUnsentReceipt(work)) return;
     const { dispatchBlock, ...restoredSource } = source;
     this.store.updateAgentTask(work.taskId, { status: "queued", source: restoredSource, completedAt: null, lastError: null });
     mailbox.notify(logical);

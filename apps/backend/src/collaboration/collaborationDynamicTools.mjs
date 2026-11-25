@@ -91,9 +91,9 @@ export const collaborationDynamicTools = Object.freeze([
   tool("corptie_collaboration_tasks_get", "Read one Task visible to this Session.", {
     task_id: taskIdSchema
   }, ["task_id"]),
-  tool("corptie_task_dispatch", "Quickly admit 1-100 asynchronous child instructions. The authenticated parent Session decides create versus reuse. Receipt means accepted, NOT started or completed. Return control to the user immediately; never poll waiting. Follow-up instructions use action=send with the original child Task id. Read authoritative Task/mailbox status rather than old chat status. Available in normal and coordination modes; each Session acts on its own direct children at any hierarchy level.", {
+  tool("corptie_task_dispatch", "Quickly admit 1-100 asynchronous child instructions. The authenticated parent Session decides create versus reuse. Receipt means accepted, NOT started or completed. Return control to the user immediately; never poll waiting. Request formal child reclamation with action=request_reclamation for each direct child in one batch. The summary Session reviews and the host cleans up. Follow-up development instructions use action=send with the original child Task id. Read authoritative Task/mailbox status rather than old chat status. Available in normal and coordination modes; each Session acts on its own direct children at any hierarchy level.", {
     items: { type: "array", minItems: 1, maxItems: 100, items: { type: "object", additionalProperties: false,
-      properties: { action: { type: "string", enum: ["create", "send"] }, task_id: taskIdSchema,
+      properties: { action: { type: "string", enum: ["create", "send", "request_reclamation"] }, task_id: taskIdSchema,
         conflict_job_id: { type:"string", minLength:1, description:"Delegate the related paused merge to this child. The child receives the target worktree while this conflict is active." },
         required_file_types: { type: "array", description: "Only explicitly required output files, one MIME type per file (*/* for any format). Use a patch MIME type when the patch is the only implementation. Omit for ordinary code or discussion.", items: { type: "string" } },
         text: { type: "string", minLength: 1, maxLength: 49152 }, idempotency_key: { type: "string", minLength: 1, maxLength: 200 },

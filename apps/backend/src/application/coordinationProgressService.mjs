@@ -43,7 +43,8 @@ export class CoordinationProgressService {
   scheduleDispatch(id){for(const row of this.store.selectAll('SELECT batch_id FROM coordination_progress_assignments WHERE dispatch_id=?',[id]))this.schedule(row.batch_id);}
   schedule(batchId){if(this.pending.has(batchId))return;this.pending.add(batchId);setImmediate(()=>{this.pending.delete(batchId);if(!this.store.db)return;try{this.refresh(batchId);}catch(error){console.warn('[coordination-progress]',error.code??error.message);}});}
   facts(batch,offset=null){
-    return this.store.selectAll(`SELECT a.*,d.status AS dispatch_state,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
+    return this.store.selectAll(`SELECT a.*,json_extract(d.request_json,'$.action') AS request_action,op.status AS mailbox_work_status,
+      op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,d.status AS dispatch_state,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
       t.title,t.current_session_id,t.lifecycle_state,t.deletion_status,s.status AS session_status,
       CASE WHEN t.deletion_status='deleted' OR delivery.state='completed' THEN (
         SELECT json_group_array(json_object('artifactId',p.artifact_id,'title',file.title,'version',p.version,'contentHash',p.content_hash))
@@ -52,17 +53,22 @@ export class CoordinationProgressService {
       json_extract(d.request_json,'$.creation.title') AS requested_title,
       delivery.state AS delivery_state,delivery.phase AS delivery_phase,delivery.error_code AS delivery_error_code,delivery.error_message AS delivery_error,delivery.updated_at AS delivery_updated_at,
       json_extract(mm.authorization_json,'$.purpose') AS mailbox_purpose,
-      r.phase AS reclamation_phase,r.last_error AS reclamation_error,
+      r.updated_at AS reclamation_updated_at,r.phase AS reclamation_phase,r.last_error AS reclamation_error,
       CASE WHEN d.operation_id IS NULL AND (json_extract(mm.authorization_json,'$.purpose')='shadow_requirement'
         OR json_extract(d.runtime_json,'$.managementExecutorSessionId') IS NOT NULL OR d.error_code='SHADOW_REVIEW_PENDING')
         THEN (SELECT op.status FROM agent_operations op WHERE op.session_id=t.current_session_id ORDER BY op.created_at DESC,op.rowid DESC LIMIT 1) ELSE NULL END AS latest_execution_status
       FROM coordination_progress_assignments a LEFT JOIN task_coordination_dispatches d ON d.dispatch_id=a.dispatch_id
       LEFT JOIN tasks t ON t.id=COALESCE(d.target_task_id,a.task_id) LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
       LEFT JOIN session_mailbox_messages mm ON mm.message_id=d.mailbox_message_id
+      LEFT JOIN agent_operations op ON op.task_id=mm.operation_id
       LEFT JOIN child_task_delivery_operations delivery ON delivery.rowid=(SELECT recent.rowid FROM child_task_delivery_operations recent
-        WHERE recent.child_task_id=COALESCE(d.target_task_id,a.task_id) AND recent.created_at>=COALESCE(d.created_at,a.created_at)
+        WHERE recent.child_task_id=COALESCE(d.target_task_id,a.task_id) AND (recent.created_at>=COALESCE(d.created_at,a.created_at) OR json_extract(d.request_json,'$.action')='request_reclamation')
         ORDER BY recent.created_at DESC,recent.rowid DESC LIMIT 1)
-      WHERE a.batch_id=? AND (COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`,[batch.batch_id,offset===null?10001:21,offset??0]).map(row=>({
+      WHERE a.batch_id=? AND (json_extract(d.request_json,'$.action')='request_reclamation' OR json_extract(a.state_json,'$.reclamationRequested')=1 OR COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`,[batch.batch_id,offset===null?10001:21,offset??0]).map(row=>({
+      reclamationRequested:row.request_action==='request_reclamation'||JSON.parse(row.state_json||'{}')?.reclamationRequested===true,
+      reclaimed:row.deletion_status==='deleted' && !row.reclamation_phase,
+      mailboxFailed:row.mailbox_work_status==='failed',
+      mailboxWorkStatus:row.mailbox_work_status,
       preparedState:row.state_json,assignmentId:row.assignment_id,taskId:row.target_task_id??row.task_id,sessionId:row.current_session_id,
       title:row.title || row.requested_title || JSON.parse(row.state_json || '{}')?.title || '准备子任务',
       ...(row.files_json && row.files_json !== '[]' ? {deliverables: JSON.parse(row.files_json)} : {}),
@@ -77,10 +83,10 @@ export class CoordinationProgressService {
       continuationState:row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_task_id??row.task_id)?'paused_user':null,
       inconsistent:row.dispatch_state==='running' && ['complete','completed','failed','cancelled'].includes(row.session_status),
       deliveryVerified:row.delivery_state==='completed'||(row.deletion_status==='deleted' && row.files_json!=='[]' && !!row.files_json),acceptanceVerified:row.delivery_state==='completed'&&row.lifecycle_state==='done',
-      summary:row.summary,reason:row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_task_id && !row.operation_id
+      summary:row.summary,reason:(row.mailbox_work_status==='failed' ? row.mailbox_error : null)??row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_task_id && !row.operation_id
         ? preparationFailureReason(row)
         : ['completed','queued','running'].includes(row.dispatch_state)?'':row.error_message??''),
-      reportMessageId:row.report_message_id,updatedAt:row.delivery_updated_at??row.updated_at??row.created_at
+      reportMessageId:row.report_message_id,updatedAt:[row.delivery_updated_at,row.reclamation_updated_at,row.mailbox_updated_at,row.updated_at,row.created_at].filter(Boolean).sort().at(-1)
     }));
   }
   removeBatchCard(sessionId,batch) {
@@ -104,7 +110,7 @@ export class CoordinationProgressService {
     let preparedChanged=false;
     for(const fact of facts){const data=JSON.stringify(projectCoordinationAssignment(fact));if(data!==fact.preparedState){
       this.store.db.run('UPDATE coordination_progress_assignments SET state_json=?,task_id=COALESCE(task_id,?) WHERE batch_id=? AND assignment_id=?',[data,fact.taskId,batchId,fact.assignmentId]);preparedChanged=true;}}
-    const planId=this.checklists?.repository.planForBatch(batchId);
+    const planId=facts.some(fact=>fact.reclamationRequested) ? null : this.checklists?.repository.planForBatch(batchId);
     if(batch.snapshot_json===JSON.stringify(snapshot)){
       if ((planId || !snapshot.total) && this.removeBatchCard(session.id,batch) && planId) this.refreshGroup(planId);
       if(preparedChanged)this.store.scheduleSave();return snapshot;
@@ -119,7 +125,7 @@ export class CoordinationProgressService {
     });
     const stage=snapshot.total>0&&snapshot.counts.accepted===snapshot.total?'accepted'
       :snapshot.total>0&&snapshot.counts.delivered+snapshot.counts.accepted===snapshot.total?'delivered':null;
-    if(stage)this.milestone(batchId,stage,stage==='accepted'?'本批子任务已有验收依据；父任务整体状态以集成验收为准。':'本批子任务已交付，可以安排整体集成验证；交付不代表整体验收通过。');
+    if(stage)this.milestone(batchId,stage,snapshot.reclamationRequested?'本批子任务已回收。':stage==='accepted'?'本批子任务已有验收依据；父任务整体状态以集成验收为准。':'本批子任务已交付，可以安排整体集成验证；交付不代表整体验收通过。');
     if(planId)this.refreshGroup(planId);
     if(planId||!snapshot.total)this.removeBatchCard(session.id,batch);
     this.store.touchSessionProjectionDependency?.(session.id);this.store.scheduleSave();this.onChanged?.(batch.parent_task_id);return snapshot;

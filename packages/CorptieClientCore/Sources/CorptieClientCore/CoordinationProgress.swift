@@ -2,6 +2,7 @@ import Foundation
 
 /// Provider-neutral presentation facts. A completed model turn is never acceptance.
 public struct ClientCoordinationProgress: Codable, Equatable, Sendable {
+    public var reclamationRequested: Bool? = nil
     public let version: Int
     public let batchId: String
     public let parentSessionId: String
@@ -25,6 +26,7 @@ public struct ClientCoordinationProgress: Codable, Equatable, Sendable {
 
 public struct ClientCoordinationProgressItem: Codable, Equatable, Identifiable, Sendable {
     public var id: String { assignmentId }
+    public var reclamationRequested: Bool? = nil
     public let assignmentId: String
     public let taskId: String?
     public let sessionId: String?
@@ -51,6 +53,15 @@ public struct ClientCoordinationProgressReport: Decodable, Sendable {
 
 extension ClientCoordinationProgressItem {
     public var statusTitle: String {
+        if reclamationRequested == true {
+            switch state {
+            case "delivered": return "已回收"
+            case "queued", "preparing": return "已受理，等待接手"
+            case "running": return "正在核对交付"
+            case "needs_review" where phase == "shadow": return "等待交付记录"
+            default: break
+            }
+        }
         if state == "blocked" {
             switch phase {
             case "preparation": return "准备受阻"

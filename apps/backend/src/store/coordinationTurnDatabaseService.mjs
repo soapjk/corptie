@@ -452,6 +452,14 @@ export class CoordinationTurnDatabaseService {
     if(!validateCoordinationPlan(validated))throw failure('COORDINATION_PLAN_INVALID','协调计划不符合执行合同。');
     this.live(execution);
     const {reference,task,request,shadow,ownerId,originalSource,rootTurnId,turnId,receipt,isProgressReport}=execution;
+    const management = originalSource?.coordinationPurpose === "shadow_requirement"
+      ? this.dispatch.get(originalSource.coordinationDispatchId) : null;
+    if (management && JSON.parse(management.request_json).action === "request_reclamation") {
+      if (plan.kind === "dispatch" || plan.items.some(item => item.taskId !== management.target_task_id)
+          || plan.progressUpdates.some(update => update.taskId !== management.target_task_id)) {
+        throw failure("RECLAMATION_SCOPE_INVALID","回收审核只可处理指定子任务的已有结果。");
+      }
+    }
     const session=this.store.getSession(reference.sessionId);
     let progressBatchId=execution.reportBatchId,admissionStarted=false,admissionReceipt=null;
     const saveCheckpoint=phase=>this.saveCheckpoint(execution,{...checkpoint,phase});
@@ -479,7 +487,7 @@ export class CoordinationTurnDatabaseService {
         const admitted = this.dispatch.acceptDispatch({ sessionId: reference.logicalSessionId ?? reference.sessionId,
           providerBindingId: reference.bindingId }, session.agentId, { items: plan.items.map((item, index) => ({
             action: item.action, text: item.text, ...(item.requiredFileTypes ? { requiredFileTypes: item.requiredFileTypes } : {}), idempotencyKey: `${rootTurnId}:${index}`,
-            ...(item.action === "send" ? { taskId: item.taskId } : {
+            ...(item.action !== "create" ? { taskId: item.taskId } : {
               creation: { title: item.title, agentId: item.agentId }
             })
           })) }, {sourceTurnId:rootTurnId,batchId:progressBatchId, managementDispatchId: originalSource?.coordinationPurpose === "shadow_requirement" ? originalSource.coordinationDispatchId : null});
