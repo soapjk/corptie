@@ -1788,7 +1788,7 @@ test("restart restores the original unsent conflict notice once, including one c
   f.store.reconcileInterruptedSessionExecutionAtStartup();
   await f.shadow.deliveryBlocked(op,f.mailbox);
   assert.equal(f.store.getAgentTask(id).status,"queued");
-  assert.equal(f.store.getAgentTask(id).executionEvidence.restartRecovery.state,"outcome_unknown");
+  assert.equal(f.store.getAgentTask(id).executionEvidence.restartRecovery.state,"awaiting_provider_receipt");
   assert.equal(wakeCount(),beforeWake + 1);
   // A legacy writer's failed status and old restart suffix cannot override the
   // durable uncertainty, even if its stale source omits the dispatch flag.

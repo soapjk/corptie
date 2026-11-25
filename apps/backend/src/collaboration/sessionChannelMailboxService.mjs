@@ -15,6 +15,7 @@ export class SessionChannelMailboxService {
   }
 
   recoverInterruptedBatches() {
+    this.repairRejectedDispatchClaims();
     const batches = this.store.selectAll("SELECT * FROM session_collaboration_batches WHERE status IN ('prepared','dispatching')");
     for (const batch of batches) {
       const operation = this.store.getAgentTask(batch.operation_id);
@@ -35,6 +36,39 @@ export class SessionChannelMailboxService {
         }
       }
     }
+  }
+
+  // Previous releases recorded a missing local admission row as an ambiguous
+  // external effect. Only the durable pre-send rejection proves it safe to close.
+  repairRejectedDispatchClaims() {
+    this.store.runInTransaction(() => {
+      const rows = this.store.selectAll(`SELECT b.batch_id, b.operation_id, e.outbox_id
+        FROM event_outbox e JOIN session_collaboration_batches b
+          ON b.batch_id=json_extract(e.payload_json,'$.input.batchId')
+        JOIN agent_operations op ON op.task_id=b.operation_id
+        WHERE e.topic='coordination-effects:v1' AND e.event_type='channel.delivery'
+          AND e.status='failed' AND e.last_error='MESSAGE_DELIVERY_NOT_FOUND'
+          AND json_extract(e.payload_json,'$.phase')='unknown'
+          AND json_extract(e.payload_json,'$.input.deliveryId')=op.channel_delivery_id
+          AND json_extract(e.payload_json,'$.input.route.providerSessionId')=op.session_id
+          AND json_extract(op.source_json,'$.batchId')=b.batch_id
+          AND b.status='unknown' AND b.target_turn_id IS NULL
+          AND op.status IN ('running','failed') AND op.target_turn_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM message_deliveries WHERE delivery_id=op.channel_delivery_id)
+          AND NOT EXISTS (SELECT 1 FROM session_collaboration_batch_items i
+            JOIN session_collaboration_deliveries d ON d.delivery_id=i.delivery_id
+            WHERE i.batch_id=b.batch_id AND (d.target_turn_id IS NOT NULL OR d.status='delivered'))`);
+      for (const row of rows) {
+        const error = 'MESSAGE_DELIVERY_NOT_FOUND';
+        this.mark(row.batch_id, 'failed', { error });
+        this.store.db.run(`UPDATE event_outbox SET payload_json=json_set(payload_json,'$.phase','rejected')
+          WHERE outbox_id=?`, [row.outbox_id]);
+        this.store.db.run(`UPDATE agent_operations SET execution_evidence_json=json_set(
+          COALESCE(execution_evidence_json,'{}'),'$.restartRecovery.state','not_sent'),
+          source_json=json_remove(source_json,'$.dispatchBlock') WHERE task_id=?`, [row.operation_id]);
+        this.store.updateAgentTask(row.operation_id, { status:'failed', lastError:error });
+      }
+    });
   }
 
   reconcileUncertainBatches() {
@@ -264,7 +298,7 @@ export class SessionChannelMailboxService {
       }
       for (const item of this.getItems(batchId)) {
         this.service.updateDelivery(item.delivery.deliveryId, {
-          status: status === "accepted" ? "delivered" : status === "prepared" ? "queued" : "delivering",
+          status: status === "accepted" ? "delivered" : status === "prepared" ? "queued" : status === "failed" ? "failed" : "delivering",
           targetTurnId: turnId, lastError: error,
           ...(status === "accepted" ? { deliveredAt: timestamp } : {})
         });

@@ -25,7 +25,7 @@ function fixture(overrides = {}) {
   const copy = value => value == null ? value : structuredClone(value);
   const writeTask = (id, patch) => { const value={...tasks.get(id),...patch};tasks.set(id,value);return copy(value); };
   const emit = (type, task, extra={}) => events.push([type,{sessionId:task.sessionId,task:copy(task),...extra}]);
-  const markUnknown = task => writeTask(task.taskId,{executionEvidence:{...task.executionEvidence,restartRecovery:{state:'outcome_unknown'}}});
+  const holdForReceipt = task => writeTask(task.taskId,{executionEvidence:{...task.executionEvidence,restartRecovery:{state:'awaiting_provider_receipt'}}});
   const store = {
     async readRuntimeQueueSnapshot(sessionId, ids) {
       reads.push({sessionId,limit:ids.length});
@@ -69,7 +69,7 @@ function fixture(overrides = {}) {
     async settleRuntimeQueueDispatch(task,outcome) {
       const live=tasks.get(task.taskId);
       if(live?.status!=='running')return null;
-      if(outcome.state==='unknown')return markUnknown(live);
+      if(outcome.state==='unknown')return holdForReceipt(live);
       if(outcome.state==='started'){
         const value=writeTask(task.taskId,{targetTurnId:outcome.turnId});emit('AgentWorkStarted',value);settled.push(['started',value]);return value;
       }
@@ -82,7 +82,7 @@ function fixture(overrides = {}) {
       if(live?.status!=='running')return null;
       const terminal=state.terminal(live);
       if(terminal){const value=writeTask(task.taskId,{status:terminal.status,lastError:terminal.failure?.message??null});emit('AgentWorkCompleted',value);settled.push(['settled',value]);return value;}
-      if(live.targetTurnId||live.source.runtimeDispatchAttempted||live.executionEvidence?.restartRecovery?.state==='outcome_unknown')return markUnknown(live);
+      if(live.targetTurnId||live.source.runtimeDispatchAttempted||live.executionEvidence?.restartRecovery?.state==='awaiting_provider_receipt')return holdForReceipt(live);
       const value=writeTask(task.taskId,{status:'queued'});settled.push(['requeued',value]);return value;
     },
     async rerouteRuntimeQueueOperation(task,route){return writeTask(task.taskId,{sessionId:route.providerSessionId,source:{...task.source,recipientSessionId:route.sessionId}});}
@@ -260,27 +260,27 @@ test("already dispatched work is not retried and runtime instances do not share 
     sendUnifiedSessionMessage: async () => { throw Object.assign(new Error("busy"), { code: "SESSION_BUSY" }); }
   });
   f.add("work", { targetTurnId: "existing-turn" });
-  f.state.decision=()=>({allowed:false,code:"DISPATCH_OUTCOME_UNKNOWN",kind:"blocked",message:"The previous dispatch is unresolved."});
+  f.state.decision=()=>({allowed:false,code:"PROVIDER_RECEIPT_PENDING",kind:"blocked",message:"The previous dispatch is unresolved."});
   const other = createRuntimeAgentWorkQueue(f.deps);
   await other.tickAgentWorkQueue();
   assert.equal(f.tasks.get("work").status, "queued");
   await f.queue.drainAgentWork("session");
   await f.queue.drainAgentWork("session");
   assert.equal(f.tasks.get("work").status, "queued");
-  assert.equal(f.tasks.get("work").source.dispatchBlock.code,"DISPATCH_OUTCOME_UNKNOWN");
+  assert.equal(f.tasks.get("work").source.dispatchBlock.code,"PROVIDER_RECEIPT_PENDING");
   assert.equal(f.sends.length,0);
   assert.equal((await f.queue.runtimeQueuePosition("session", "work")), 1);
 });
 
 test("unknown delivery and invalid send receipts never requeue or announce running execution", async () => {
-  for (const code of ["DELIVERY_UNKNOWN", "PROVIDER_SEND_RECEIPT_INVALID", "PROVIDER_SEND_RECEIPT_CORRELATION_CONFLICT"]) {
+  for (const code of ["MESSAGE_DELIVERY_ALREADY_CLAIMED", "PROVIDER_SEND_RECEIPT_INVALID", "PROVIDER_SEND_RECEIPT_CORRELATION_CONFLICT"]) {
     let sends = 0;
     const failure = Object.assign(new Error("uncertain dispatch"), { code, dispatchState: "unknown" });
     const f = fixture({ sendUnifiedSessionMessage: async () => { sends++; throw failure; } });
     f.add("work");
     await assert.rejects(f.queue.drainAgentWork("session"), error => error === failure);
     assert.equal(f.tasks.get("work").status, "running");
-    assert.equal(f.tasks.get("work").executionEvidence.restartRecovery.state,"outcome_unknown");
+    assert.equal(f.tasks.get("work").executionEvidence.restartRecovery.state,"awaiting_provider_receipt");
     assert.equal(f.events.some(([type]) => type === "AgentWorkStarted"), false);
     await f.queue.drainAgentWork("session");
     assert.equal(sends, 1);
@@ -292,7 +292,7 @@ test("orphaned dispatched work retains an unknown outcome without resending", as
   f.add("work", { status: "running", targetTurnId: "existing-turn" }, false);
   await f.queue.drainAgentWork("session");
   assert.equal(f.tasks.get("work").status, "running");
-  assert.equal(f.tasks.get("work").executionEvidence.restartRecovery.state,"outcome_unknown");
+  assert.equal(f.tasks.get("work").executionEvidence.restartRecovery.state,"awaiting_provider_receipt");
   assert.equal(f.sends.length, 0);
   assert.equal(f.events.some(([type])=>type==="AgentWorkCompleted"),false);
   assert.equal(f.settled.length,0);
@@ -515,7 +515,7 @@ test('a lost real preparation ACK is decided by its receipt and dispatches exact
   await f.queue.tickAgentWorkQueue();
   const held = await store.getAgentTask(task.taskId);
   assert.equal(held.status, 'running');
-  assert.equal(held.executionEvidence.restartRecovery.state, 'outcome_unknown');
+  assert.equal(held.executionEvidence.restartRecovery.state, 'awaiting_provider_receipt');
   assert.equal((await store.getMessageDelivery('delivery:queue')).status, 'failed');
   assert.equal(await f.queue.runtimeQueuePosition(task.sessionId, task.taskId), 0);
   assert.equal(f.sends.length, 1, 'the confirmed dispatch is never resubmitted');
