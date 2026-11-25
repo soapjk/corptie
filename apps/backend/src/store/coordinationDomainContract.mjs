@@ -2,12 +2,12 @@
 export const coordinationDomainServices = Object.freeze({
   core: Object.freeze({
     prefix: "CoordinationCore",
-    read: Object.freeze(['getRole', 'getRoleForSession', 'resolveRoleBySessionName', 'listRoles', 'getAgent', 'getAgentForSession', 'resolveAgentBySessionName', 'listAgents', 'getService', 'listServices', 'listServiceConsumers', 'getTaskConfirmation', 'hasConfirmedSessionRoute', 'listTaskConfirmationsForSession', 'pendingTaskConfirmationForSession', 'getTask', 'getTaskForTask', 'hasTask', 'getChannel', 'resolveDirectReplyRoute', 'listInbox', 'listOutbox', 'listTasks', 'listMessages', 'listArtifacts', 'listEvents', 'getDelivery', 'listDeliveriesForTask', 'getDeliveryEnvelope', 'listPendingDeliveries', 'listQueuedDeliveriesForAgent', 'listQueuedDeliveries']),
-    write: Object.freeze(['initialize', 'registerRole', 'registerAgent', 'bindSession', 'unbindSession', 'detachSession', 'detachMissingSessionBindings', 'registerService', 'updateService', 'addServiceConsumer', 'createTask', 'proposeTask', 'discardPendingTaskConfirmation', 'confirmTaskConfirmation', 'rejectTaskConfirmation', 'rerouteTaskRecipient', 'accept', 'reject', 'startWorking', 'askForInformation', 'replyWithInformation', 'reply', 'submitResult', 'beginVerification', 'complete', 'requestRevision', 'cancel', 'cancelByUser', 'retryDeliveryByUser', 'retryDeliveryAfterInfrastructureRepair', 'claimDelivery', 'recoverInterruptedDeliveries', 'reconcileCompletedAgentWork', 'updateDelivery', 'recordDeliveryEvent'])
+    read: Object.freeze(['getRole', 'getRoleForSession', 'resolveRoleBySessionName', 'listRoles', 'getAgent', 'getAgentForSession', 'resolveAgentBySessionName', 'listAgents', 'getService', 'listServices', 'listServiceConsumers']),
+    write: Object.freeze(['registerRole', 'registerAgent', 'bindSession', 'unbindSession', 'detachSession', 'detachMissingSessionBindings', 'registerService', 'updateService', 'addServiceConsumer'])
   }),
   channels: Object.freeze({
     prefix: "SessionChannel",
-    read: Object.freeze(['resolveParentChildAuthorization', 'taskLineage', 'assertDirectRoute', 'resolveTaskFamilyAuthorization', 'resolveAutomaticAuthorization', 'getRequest', 'pendingRequestForSession', 'findActiveChannel', 'hasChannelHistory', 'getChannel', 'listChannels', 'upwardReportReceipt', 'listMessages', 'listMessagePage', 'listPendingDeliveries', 'listQueuedDeliveries', 'getDelivery', 'getDeliveryByMessage', 'getDeliveryEnvelope']),
+    read: Object.freeze(['resolveParentChildAuthorization', 'taskLineage', 'resolveTaskFamilyAuthorization', 'resolveAutomaticAuthorization', 'getRequest', 'pendingRequestForSession', 'findActiveChannel', 'hasChannelHistory', 'getChannel', 'listChannels', 'listMessages', 'listMessagePage', 'listPendingDeliveries', 'listQueuedDeliveries', 'getDelivery', 'getDeliveryByMessage', 'getDeliveryEnvelope']),
     write: Object.freeze(['requestChannel', 'tryConfirmPendingPolicyRequest', 'authorizedSendReceipt', 'confirmRequest', 'rejectRequest', 'failRequest', 'sendMessage', 'revokeChannel', 'updateDelivery', 'claimDelivery', 'resolveDeliveryRoute'])
   }),
   channelMailbox: Object.freeze({
@@ -63,7 +63,7 @@ export const coordinationDomainServices = Object.freeze({
   collaboration:Object.freeze({
     prefix:"SessionCollaboration",
     read:Object.freeze(['capabilities','discoverSessions','getSession','listTasks','getTask','coordinationScope','assertDirectChild','prepareCoordinationDispatch','readCreationFileAuthority','readTaskCreationPreflight','taskCreationRecovery','prepareChildDiscard','prepareTaskStart']),
-    write:Object.freeze(['createTask','relateTasks','shareArtifact','prepareChildTasksBatch','prepareTaskCreation','completeTaskCreation','completeTaskStart','prepareChannelRequestTarget','prepareTaskConfirmationTarget','ensureTaskRecipientSession'])
+    write:Object.freeze(['createTask','relateTasks','shareArtifact','prepareChildTasksBatch','prepareTaskCreation','completeTaskCreation','completeTaskStart','prepareChannelRequestTarget'])
   }),
   requests:Object.freeze({prefix:"CoordinationRequest",
     read:Object.freeze(['get','forShadow','accepts','owner','index','dependency','dispatches','supplementPending','assertDelegate','retryable','reclaimAuthority']),
@@ -93,17 +93,12 @@ export const coordinationDomainContract = Object.freeze({
   recoverCoordinationShadowReviews:{method:"recoverCoordinationShadowReviews",kind:"write"},
   readChildDeliveryTaskStatus:{method:"readChildDeliveryTaskStatus",kind:"read"},
   readCoordinationStartupPage: {method:"readCoordinationStartupPage",kind:"read"},
-  failCoordinationDeliveryRoute: {method:"failCoordinationDeliveryRoute",kind:"write"},
   removeUnstartedCoordinationMessage: {method:"removeUnstartedCoordinationMessage",kind:"write"},
   scheduleSessionMailboxWake: {method:"scheduleSessionMailboxWake",kind:"write"},
   notifySessionMailbox: {method:"notifySessionMailbox",kind:"write"},
 
-  readCollaborationDeliveryRoute: {method:"readCollaborationDeliveryRoute",kind:"read"},
-  assertCollaborationDeliveryRoute: {method:"assertCollaborationDeliveryRoute",kind:"read"},
   inspectCollaborationDeliverySession: {method:"inspectCollaborationDeliverySession",kind:"read"},
-  enqueueCollaborationDelivery: {method:"enqueueCollaborationDelivery",kind:"write"},
   synchronizeChannelDeliveryQueue: {method:"synchronizeChannelDeliveryQueue",kind:"write"},
-  prepareCollaborationDeliveryDispatch: {method:"prepareCollaborationDeliveryDispatch",kind:"write"},
   prepareSessionChannelDeliveryDispatch: {method:"prepareSessionChannelDeliveryDispatch",kind:"write"},
   settleCoordinationDeliveryDispatch: {method:"settleCoordinationDeliveryDispatch",kind:"write"},
 
@@ -113,8 +108,6 @@ export const coordinationDomainContract = Object.freeze({
   readVerificationBudgetTool:{method:"readVerificationBudgetTool",kind:"read"},
   readSessionMailboxTool:{method:"readSessionMailboxTool",kind:"read"},
   mutateSessionMailboxTool:{method:"mutateSessionMailboxTool",kind:"write"},
-  performCoordinationTaskAction:{method:"performCoordinationTaskAction",kind:"write"},
-  readCoordinationParticipantTask:{method:"readCoordinationParticipantTask",kind:"read"},
   readCollaborationOverview:{method:"readCollaborationOverview",kind:"read"},
   readCoordinationRecipientAlias:{method:"readCoordinationRecipientAlias",kind:"read"},
   readCoordinationSessionByName:{method:"readCoordinationSessionByName",kind:"read"},

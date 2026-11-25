@@ -5,10 +5,14 @@ export class AsyncMemoryOperationService {
   constructor({ store, hubService, recallService }) {
     this.store = requireKnowledgeStore(store); this.hubService = hubService; this.recallService = recallService;
   }
-  async execute(input = {}) {
+  async execute({ tool, actorId, agentId, metadata, arguments: args = {} } = {}) {
+    // Host callbacks stay in this process. Only memory operation data crosses the Worker boundary.
+    const input = {
+      tool, actorId: actorId ?? agentId, arguments: args,
+      metadata: { sessionId: metadata?.sessionId, workId: metadata?.workId, taskId: metadata?.taskId }
+    };
     if (["corptie_memory_search", "corptie.memory.search"].includes(input.tool)) {
       const { scopes } = await this.store.readMemoryToolContext(input);
-      const args = input.arguments ?? {};
       const recall = this.recallService ? await this.recallService.explicitSearch(String(args.intent ?? ""), scopes,
         { deepRecall: args.deep_recall === true }) : null;
       const memories = recall?.memories ?? await this.hubService.retrieveMemory(String(args.intent ?? ""), scopes,

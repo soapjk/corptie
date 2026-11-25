@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agentFromRow, taskFromRow, taskConfirmationFromRow, deliveryFromRow, parseJson } from "../src/collaboration/collaborationRecordProjection.mjs";
+import { agentFromRow } from "../src/collaboration/collaborationRecordProjection.mjs";
 
 function store() {
   return {
@@ -20,28 +20,4 @@ test("Agent projection keeps selected logical Session separate from provider ide
   assert.equal(value.sessionName, "Current title");
   assert.equal(value.currentTaskId, "task");
   assert.deepEqual(value.workIds, ["work"]);
-});
-
-test("Task projection resolves current names without replacing stored participant identities", () => {
-  const value = taskFromRow({ initiator_session_id: "logical", initiator_name_at_send: "Old title",
-    recipient_session_id: "missing", recipient_name_at_send: "Retained title", acceptance_criteria_json: "invalid" }, store());
-  assert.equal(value.initiatorSessionId, "logical");
-  assert.equal(value.initiatorNameAtSend, "Current title");
-  assert.equal(value.recipientNameAtSend, "Retained title");
-  assert.deepEqual(value.acceptanceCriteria, []);
-});
-
-test("unresolved confirmation does not infer a recipient Session from its Agent", () => {
-  const value = taskConfirmationFromRow({ request_json: JSON.stringify({ routingIntent: "new-task" }) }, {
-    store: store(), getAgent: () => ({ sessionId: "logical", name: "Agent" })
-  });
-  assert.equal(value.recipientSessionId, null);
-  assert.equal(value.initiatorSessionId, "logical");
-});
-
-test("delivery projection retains legacy recipient fallback and safe JSON defaults", () => {
-  const value = deliveryFromRow({ message_recipient_session_id: "logical", attempt_count: "2" });
-  assert.equal(value.recipientSessionId, "logical");
-  assert.equal(value.attemptCount, 2);
-  assert.deepEqual(parseJson("broken", []), []);
 });

@@ -149,7 +149,7 @@ export const platformDynamicTools = Object.freeze([
       action: {
         type: "string",
         enum: [
-          "list", "get", "create", "send", "interrupt", "resume", "disconnect", "rename", "archive", "pin",
+          "list", "get", "create", "interrupt", "resume", "disconnect", "rename", "archive", "pin",
           "delete", "clear", "restart", "respond_to_approval", "manage_turn_changes", "list_models",
           "read_account_usage", "read_session_usage", "switch_model", "switch_reasoning", "update_permissions"
         ]
@@ -160,7 +160,6 @@ export const platformDynamicTools = Object.freeze([
       task_id: id("Optional Task for a new Worker Session."),
       title: { type: "string" },
       prompt: { type: "string" },
-      message: { type: "string", minLength: 1 },
       archived: { type: "boolean" },
       pinned: { type: "boolean" },
       include_archived: { type: "boolean" },
@@ -201,19 +200,18 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_collaboration_manage",
-    "Discover exact Session actors, create a target Task with its Worker Session, and stage formal Session-to-Session collaboration for real user confirmation. create_task requires authoritative current direct-user turn evidence.",
+    "Discover exact Session actors, create a target Task with its Worker Session. create_task requires authoritative current direct-user turn evidence.",
     {
-      action: { type: "string", enum: ["discover_sessions", "get_session", "create_task", "start_worker", "request"] },
+      action: { type: "string", enum: ["discover_sessions", "get_session", "create_task", "start_worker"] },
       session_id: id("Exact logical or Provider Session id."), work_id: id("Explicit target Work id."),
       agent_id: id("Role resource used to configure a Worker Session; never a message recipient."),
       task_id: id("Target Task id."), title: { type: "string", minLength: 1 },
-      acceptance_criteria: { type: "array", items: { type: "string" }, description: "Only for a collaboration request; Task creation does not accept criteria." }, priority: { type: "string", enum: ["low", "medium", "high", "urgent"] },
-      provider_id: id("Provider resource for Worker Session creation."), summary: { type: "string", minLength: 1 },
+      priority: { type: "string", enum: ["low", "medium", "high", "urgent"] },
+      provider_id: id("Provider resource for Worker Session creation."),
       logical_session_id: id("Authoritative logical Session from the current direct-user evidence block."),
       user_message_event_id: id("Authoritative direct-user message event id from the current turn."),
       user_message_sequence: { type: "integer", minimum: 1 },
       turn_id: id("Authoritative current delivery/turn id from the direct-user evidence block."),
-      type: { type: "string", enum: ["question", "change_request"] }, max_iterations: { type: "integer", minimum: 1 },
       idempotency_key: { type: "string", minLength: 1, maxLength: 200 }
     },
     ["action"],

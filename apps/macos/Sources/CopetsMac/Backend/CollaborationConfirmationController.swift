@@ -135,6 +135,7 @@ final class CollaborationConfirmationController: ObservableObject {
         let items = detail.items
         guard let index = items.indices.last(where: {
             items[$0].type == "collaborationConfirmation"
+                && items[$0].collaborationAuthorizationKind == "session_channel"
                 && (items[$0].collaborationConfirmationStatus ?? items[$0].status ?? "pending").lowercased() == "pending"
         }) else { return nil }
         let item = items[index]
@@ -160,8 +161,7 @@ final class CollaborationConfirmationController: ObservableObject {
             routeStatus: item.collaborationRouteStatus,
             routingVersion: item.collaborationRoutingVersion,
             taskTitle: item.collaborationTaskTitle ?? "Cross-session collaboration",
-            summary: item.presentationText ?? item.text,
-            acceptanceCriteria: item.collaborationAcceptanceCriteria ?? []
+            summary: item.presentationText ?? item.text
         )
     }
 
@@ -174,7 +174,7 @@ final class CollaborationConfirmationController: ObservableObject {
     ) async throws -> String {
         let action = approve ? "confirm" : "reject"
         var request = URLRequest(
-            url: baseURL.appending(path: "collaboration/confirmations/\(confirmationId)/\(action)")
+            url: baseURL.appending(path: "collaboration/channel-requests/\(confirmationId)/\(action)")
         )
         request.httpMethod = "POST"
         let (data, response) = try await urlSession.data(for: request)
@@ -186,7 +186,7 @@ final class CollaborationConfirmationController: ObservableObject {
             )
         }
         let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let resolution = (payload?["request"] ?? payload?["confirmation"]) as? [String: Any]
+        let resolution = payload?["request"] as? [String: Any]
         guard let status = resolution?["status"] as? String,
               status == (approve ? "confirmed" : "rejected") else {
             throw BackendError.message("协作确认结果无效，请刷新后重试。")

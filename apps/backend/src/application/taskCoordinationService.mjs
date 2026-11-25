@@ -39,12 +39,6 @@ export class TaskCoordinationService extends AsyncCoordinationPort {
   async execute(id) {
     let prepared = await this.store.command("prepareCoordinationDispatchExecution", [id]);
     if (!prepared) return;
-    if (prepared.mode === "management") {
-      await this.shadow.readyRecipient(prepared.ownerId);
-      return this.store.command("commitCoordinationDispatchExecution", [id, {
-        expectedSourceBindingId: prepared.expectedSourceBindingId
-      }]);
-    }
     let created = null;
     if (prepared.mode === "create") {
       const parentId = prepared.row.parent_task_id;

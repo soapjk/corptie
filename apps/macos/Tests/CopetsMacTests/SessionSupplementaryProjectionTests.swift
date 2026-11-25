@@ -34,7 +34,7 @@ struct SessionSupplementaryProjectionTests {
         item.collaborationRecipientAgentId = "agent:recipient"
         item.collaborationRecipientName = "Recipient"
         item.collaborationTaskTitle = "Migration review"
-        item.collaborationAcceptanceCriteria = ["No duplicate messages"]
+        item.collaborationAuthorizationKind = "session_channel"
 
         let detail = CodexThreadDetail(
             id: "session:one",
@@ -59,7 +59,6 @@ struct SessionSupplementaryProjectionTests {
         #expect(confirmation?.confirmationId == "confirmation:one")
         #expect(confirmation?.recipientName == "Recipient")
         #expect(confirmation?.summary == "Review the migration")
-        #expect(confirmation?.acceptanceCriteria == ["No duplicate messages"])
 
         item.collaborationConfirmationStatus = "confirmed"
         let resolved = CodexThreadDetail(

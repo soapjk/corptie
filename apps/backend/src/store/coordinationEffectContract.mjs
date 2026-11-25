@@ -1,6 +1,5 @@
 export const COORDINATION_EFFECT_TOPIC = "coordination-effects:v1";
 export const COORDINATION_EFFECT_KINDS = Object.freeze({
-  "collaboration.delivery": { replay: false },
   "channel.delivery": { replay: false },
   "queue.wake": { replay: true },
   "queue.move": { replay: true },

@@ -34,7 +34,6 @@ import {
 } from "./migrations/ownershipMigrations.mjs";
 import {
   migrateCanonicalSessionNames,
-  migrateCollaborationSessionIdentities,
   migrateSessionProviderBindings,
   migrateWorkspaceTransitionsForDirectoryTargets
 } from "./migrations/sessionRoutingMigrations.mjs";
@@ -413,7 +412,6 @@ export class CorptieStore {
         migrateScheduledSessionTaskReadIndexes: (...args) => this.migrateScheduledSessionTaskReadIndexes(...args),
         migrateAutomationTitlesV1: (...args) => this.migrateAutomationTitlesV1(...args),
         migrateCanonicalSessionNames: (...args) => this.migrateCanonicalSessionNames(...args),
-        migrateCollaborationSessionIdentities: (...args) => this.migrateCollaborationSessionIdentities(...args),
         migrateSessionRecoverySchema: (...args) => this.migrateSessionRecoverySchema(...args),
         migrateSessionProviderBindings: (...args) => this.migrateSessionProviderBindings(...args),
         migrateWorkspaceTransitionsForDirectoryTargets: (...args) => this.migrateWorkspaceTransitionsForDirectoryTargets(...args),
@@ -542,12 +540,6 @@ export class CorptieStore {
   migrateCanonicalSessionNames() {
     return migrateCanonicalSessionNames({
       selectAll: (...args) => this.selectAll(...args),
-      db: this.db
-    });
-  }
-
-  migrateCollaborationSessionIdentities() {
-    return migrateCollaborationSessionIdentities({
       db: this.db
     });
   }

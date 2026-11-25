@@ -1127,7 +1127,7 @@ private struct DetachedCollaborationConfirmationCard: View {
             HStack(spacing: 7) {
                 Image(systemName: "paperplane.fill")
                     .foregroundStyle(CorptiePalette.softBlue)
-                Text(L10n("确认发送协作任务"))
+                Text(L10n("首次授权并发送"))
                     .font(.system(size: 11, weight: .bold))
                 Spacer(minLength: 4)
                 Text(L10n("等待确认"))
@@ -1171,17 +1171,6 @@ private struct DetachedCollaborationConfirmationCard: View {
                         ))
                     }
                     confirmationField("消息", value: confirmation.summary)
-                    if !confirmation.acceptanceCriteria.isEmpty {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(L10n("验收标准"))
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(CorptiePalette.secondaryText)
-                            ForEach(confirmation.acceptanceCriteria, id: \.self) { criterion in
-                                Label(criterion, systemImage: "checkmark.circle")
-                                    .font(.system(size: 9.5, weight: .medium))
-                            }
-                        }
-                    }
                 }
             }
             .frame(maxHeight: 150)
@@ -1238,7 +1227,7 @@ private struct DetachedCollaborationConfirmationCard: View {
         let title = readableName(
             confirmation.taskTitle,
             id: confirmation.recipientCorptieTaskId,
-            fallback: L10n("未命名协作任务")
+            fallback: L10n("目标 Task")
         )
         guard confirmation.recipientCorptieTaskId == nil else { return title }
         return "\(title) · \(L10n("确认后在目标 Work 下新建"))"

@@ -156,7 +156,6 @@
 "Add Folder…" = "添加文件夹…";
 "Back to task list" = "返回任务列表";
 "Cancel" = "取消";
-"Cancel this collaboration task?" = "取消这个协作任务？";
 "Choose data directory" = "选择数据目录";
 "Choose how Corptie parses terminal choice prompts" = "选择 Corptie 解析终端选项提示的方式";
 "Choose how new Codex sessions are created. App Server uses Codex JSON-RPC; PTY Legacy drives the terminal UI." = "选择新 Codex 会话的创建方式。App Server 使用 Codex JSON-RPC；PTY 兼容模式驱动终端界面。";
@@ -198,7 +197,6 @@
 "Save" = "保存";
 "Save name" = "保存名称";
 "Search" = "搜索";
-"Select a collaboration task" = "选择一个协作任务";
 "Send reply" = "发送回复";
 "Stop current run" = "停止当前运行";
 "Test" = "测试";
@@ -1121,7 +1119,6 @@
 "当前角色" = "当前角色";
 "当前 Session" = "当前 Session";
 "未知 Session" = "未知 Session";
-"未命名协作任务" = "未命名协作任务";
 "协作消息正文不可用" = "协作消息正文不可用";
 "来自会话" = "来自会话";
 "发送至角色" = "发送至角色";

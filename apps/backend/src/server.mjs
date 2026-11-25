@@ -163,10 +163,7 @@ import {
 import { createProviderRuntimeRegistryComposition } from "./agent-provider/bootstrap/providerRuntimeRegistryComposition.mjs";
 import { FeishuGatewayManager } from "./feishu/feishuGatewayManager.mjs";
 import { handleFeishuHttpRequest } from "./feishu/feishuHttpApi.mjs";
-import { CollaborationDeliveryDispatcher } from "./collaboration/collaborationDeliveryDispatcher.mjs";
-import { CollaborationDeliveryRouteResolver } from "./collaboration/collaborationDeliveryRouteResolver.mjs";
 import { createSessionChannelDeliveryOperation } from "./application/sessionChannelDeliveryOperation.mjs";
-import { createCollaborationDeliveryQueue } from "./collaboration/collaborationDeliveryQueue.mjs";
 import { createCollaborationHttpRoutes } from "./application/collaborationHttpComposition.mjs";
 import { WorkApplicationService } from "./application/workApplicationService.mjs";
 import { createTaskAndSession } from "./application/taskCreationApplicationService.mjs";
@@ -580,8 +577,7 @@ verificationBudgetService = new VerificationBudgetService({ store: domainStore,
   interrupt: sessionId => interruptUnifiedSession(sessionId, { type: "verification_budget" }, { reason: "verification_budget_exhausted" })
 });
 const {
-  dispatchSessionChannelDelivery, inspectCollaborationSession,
-  resumeCollaborationSession, startCollaborationTurn
+  dispatchSessionChannelDelivery, inspectCollaborationSession
 } = createSessionChannelDeliveryOperation({
   store: domainStore, sessionChannelService, now, channelMailbox,
   resumeSession: (sessionId, context) => sessionApplicationService.resumeSession(sessionId, context),
@@ -772,19 +768,6 @@ const mcpSessionAvailabilityService = new McpSessionAvailabilityService({
 agentContextService.resolveAgentSkills = (agentId, scope) => {
   return skillRegistryService.skillsForAgent(agentId, scope?.logicalSessionId ?? scope?.sessionId);
 };
-const collaborationDeliveryRouteResolver = new CollaborationDeliveryRouteResolver({
-  core: collaborationCore,
-  ensureRecipientSession: (task, options) => sessionCollaborationService.ensureTaskRecipientSession(task, options)
-});
-const collaborationDispatcher = new CollaborationDeliveryDispatcher({
-  core: collaborationCore,
-  runtime: {
-    inspect: inspectCollaborationSession,
-    resume: resumeCollaborationSession,
-    startTurn: startCollaborationTurn
-  },
-  routeResolver: collaborationDeliveryRouteResolver
-});
 const resolveScheduledSessionRoute = createScheduledSessionRouteResolver({ store: domainStore, collaborationCore });
 const {
   authorizeScheduledSessionTask, enqueueScheduledSessionWork,
@@ -1807,8 +1790,8 @@ scheduledSessionTaskService.executionOwner = async (id, actor) => ({
 scheduledSessionTaskService.resolveRoute = async (id, task) => {
   const ownerId = await shadowSessionService.automationOwner(task);
   if (!ownerId) return resolveScheduledSessionRoute(id);
-  const target = await shadowSessionService.readyRecipient(ownerId);
-  return resolveScheduledSessionRoute(target.sessionId);
+  const delegation = await shadowSessionService.forMain(ownerId);
+  return resolveScheduledSessionRoute(delegation?.shadow_session_id ?? ownerId);
 };
 taskCoordinationService = new TaskCoordinationService({ store: domainStore,
   collaboration: sessionCollaborationService, shadow: shadowSessionService,
@@ -2012,19 +1995,10 @@ async function closeCoordinationEffects() {
   await pool?.close();
 }
 workService.taskCompletionService = taskCompletionService;
-const {
-  syncSessionChannelDeliveriesIntoAgentWorkQueue,
-  syncCollaborationDeliveriesIntoAgentWorkQueue,
-  resolveCollaborationDeliveryRoute
-} = createCollaborationDeliveryQueue({
-  store: domainStore, sessionChannelService, collaborationCore, collaborationDispatcher, channelMailbox,
-  collaborationDeliveryRouteResolver, emitEvent, scheduleAgentWorkDrain,
-  registerRuntimeQueuedWork: (...args) => registerRuntimeQueuedWork(...args),
-  moveRuntimeQueuedWork: (...args) => moveRuntimeQueuedWork(...args)
-});
-const { resolveCollaborationConfirmation, resolveSessionChannelRequest } = createCollaborationConfirmationCommands({
+const syncSessionChannelDeliveriesIntoAgentWorkQueue = () => domainStore.command("synchronizeChannelDeliveryQueue", [{ limit: 100, maxAttempts: 3 }]);
+const { resolveSessionChannelRequest } = createCollaborationConfirmationCommands({
   collaborationCore, sessionChannelService, sessionCollaborationService, emitEvent,
-  syncCollaborationDeliveriesIntoAgentWorkQueue, syncSessionChannelDeliveriesIntoAgentWorkQueue
+  syncSessionChannelDeliveriesIntoAgentWorkQueue
 });
 const {
   continuePendingWorkspaceTransition, continuePendingProviderSwitch,
@@ -2059,22 +2033,22 @@ const feishuGateway = new FeishuGatewayManager({
   sendMessage: sendUnifiedSessionMessage,
   interruptSession: interruptUnifiedSession,
   respondToApproval: respondUnifiedSessionApproval,
-  respondToCollaborationConfirmation: resolveCollaborationConfirmation
+  respondToCollaborationConfirmation: resolveSessionChannelRequest
 });
 
 const {
   registerRuntimeQueuedWork, forgetRuntimeQueuedWork, moveRuntimeQueuedWork,
   runtimeQueuePosition, drainAgentWork, tickAgentWorkQueue
 } = createRuntimeAgentWorkQueue({
-  store: domainStore, collaborationCore, sessionChannelService, collaborationDispatcher, channelMailbox, sessionMailbox,
+  store: domainStore, collaborationCore, sessionChannelService, channelMailbox, sessionMailbox,
   providerDispatchDecision: (item, session) => {
     const id = session?.external?.provider;
     return !id || firstRunSetup.isEnabled(id) ? { allowed: true }
       : { allowed: false, code: "PROVIDER_DISABLED", kind: "paused", message: "执行引擎已关闭，排队请求已暂停。" };
   },
-  inspectCollaborationSession, resolveCollaborationDeliveryRoute,
+  inspectCollaborationSession,
   scheduleAgentWorkDrain, dispatchSessionChannelDelivery, sendUnifiedSessionMessage,
-  syncSessionChannelDeliveriesIntoAgentWorkQueue, syncCollaborationDeliveriesIntoAgentWorkQueue
+  syncSessionChannelDeliveriesIntoAgentWorkQueue
 });
 async function cancelQueuedUserMessage(sessionId, taskId) {
   const reference = await requireAsyncSessionReference(sessionId);
@@ -2181,7 +2155,6 @@ function getProductEventPublisher() {
     notifySessionEventListeners: (event) => notifySessionEventListeners(event),
     publishDshSessionEvent: (event) => dshLivePublisher.publishSessionEvent(event),
     handleScheduledWorkEvent: (type, task) => scheduledSessionTaskService.handleAgentWorkEvent(type, task),
-    reconcileCompletedCollaborationWork: (task) => collaborationCore.reconcileCompletedAgentWork(task),
     reconcileConflictResolutionSession: (sessionId) => worktreeIntegrationJobService.reconcileConflictResolutionSession(sessionId),
 
   });
@@ -2422,7 +2395,7 @@ async function projectSessionChannelMessageForSender(result) {
 
 const sessionMessageOperation = createSessionMessageOperation({
   store: domainStore, requireSessionReference: id => requireAsyncSessionReference(id, {includeLogicalRoute: true}), agentProviderRegistry, sessionChannelService,
-  resolveSessionChannelRequest, collaborationCore, resolveCollaborationConfirmation,
+  resolveSessionChannelRequest, collaborationCore,
   sessionBindingReadinessProbe, sessionApplicationService, emitEvent, now,
   decorateSessionForClient, chatResourceService, providerTurnResponseWatchdog,
   onTurnAccepted: (entry) => turnExecutionProbe.observe({ event: { ...entry, type: "turn.started" }, binding: entry }),
@@ -2603,7 +2576,7 @@ function trackStartupMaintenance(promise) {
 
 const handleCollaborationRoutes = createCollaborationHttpRoutes({
   collaborationCore, sessionCollaborationV2Enabled, sessionCollaborationService,
-  sessionChannelService, emitEvent, resolveCollaborationConfirmation, resolveSessionChannelRequest,
+  sessionChannelService, emitEvent, resolveSessionChannelRequest,
   projectSessionChannelMessageForSender, syncSessionChannelDeliveriesIntoAgentWorkQueue,
   sessionWorkspaceOperations, memoryOperationService, skillRegistryService, reportTaskAcceptanceForAgent,
   sessionContextReferenceService, scheduledSessionTaskService,
@@ -3024,7 +2997,7 @@ function startBackendRuntime() {
     setWorktreeAutoFollow: (id, input) => worktreeAutoFollowService.set(id, input),
     admitReliableMessage: sessionMessageOperation.admitReliableMessage,
     interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput,
-    resolveCollaborationConfirmation, resolveSessionChannelRequest,
+    resolveSessionChannelRequest,
     publishStateChangesIfNeeded, workDiscussionService, sessionApplicationService,
     workSessionStartApplicationService, chatResourceService, launchAgentSession, decorateSessionForClient,
     readSessionUsage, setTaskArchivedForEntityRoutes, restartTaskForEntityRoutes,
@@ -3056,13 +3029,6 @@ const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
   codexRuntime, openClackyManager, emptyCodexBindingPreflight,
   toolBootstrapBindingPreflight, setProviderRuntimeReadiness,
   codexResetForecastMonitor,
-  recoverCollaborationDeliveriesAfterCodexRolloutRepair: async ({rolloutPathRepair}) => {
-    const result = [];
-    for (const id of new Set((rolloutPathRepair?.repairs ?? []).map(row => row.id).filter(Boolean))) {
-      result.push(...await domainStore.recoverRelocatedRolloutDeliveries(id));
-    }
-    return result;
-  },
   resumeSessionRecoveryAttemptsAtStartup, deleteHistoricalUnusableTaskSessionsAtStartup,
   recoverPendingWorkspaceTransitions, reconcileMovedWorkspaceRoutes, sessionRuntimeReleaseService
 });

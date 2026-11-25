@@ -1,4 +1,4 @@
-import { formatTrustedChannelMessage, formatTrustedChannelBatch, formatTrustedCollaborationEvent } from '../collaboration/trustedCollaborationEvent.mjs';
+import { formatTrustedChannelMessage, formatTrustedChannelBatch } from '../collaboration/trustedCollaborationEvent.mjs';
 import { coordinationEffectHandlers, enqueueCoordinationEffect } from './coordinationEffects.mjs';
 const fail=(code,message=code)=>{throw Object.assign(new Error(message),{code,statusCode:409});};
 const routeKeys=['sessionId','providerSessionId','bindingId','routingVersion','mode','channelId'];
@@ -8,25 +8,6 @@ const sameRoute=(left,right)=>routeKeys.every(key=>(left?.[key]??null)===(right?
 // All route validation, queue admission and delivery claims use the central
 // writer's current snapshot. Host callbacks and Provider calls are absent.
 export function createCoordinationDeliveryDomain(store,{core,channels,channelMailbox,effect,emitEvent}) {
-  function readRoute(deliveryId) {
-    const envelope=core.getDeliveryEnvelope(deliveryId);
-    if(!envelope)fail('COLLABORATION_ENVELOPE_MISSING');
-    const direct=core.resolveDirectReplyRoute(deliveryId);
-    const target=direct?.sessionId??envelope.task.recipientSessionId;
-    const logical=target&&(store.getLogicalSession(target)??store.getLogicalSessionByLegacySessionId(target));
-    if(!logical?.legacySessionId||!logical.activeBinding||logical.activeBinding.state!=='active')fail('STALE_RECIPIENT_ROUTE');
-    const bound=core.getAgentForSession(logical.legacySessionId);
-    if(!bound||!direct&&bound.agentId!==envelope.task.recipientAgentId)fail('RECIPIENT_SESSION_AGENT_MISMATCH');
-    if(direct&&direct.providerSessionId!==logical.legacySessionId)fail('COLLABORATION_ROUTE_CHANGED');
-    return {task:envelope.task,sessionId:logical.logicalSessionId,providerSessionId:logical.legacySessionId,
-      bindingId:logical.activeBinding.bindingId,routingVersion:Number(logical.routingVersion??0),created:false,
-      mode:direct?.mode??'task_route',channelId:direct?.channel?.channelId??null,channel:direct?.channel??null};
-  }
-  function assertRoute(deliveryId,expected) {
-    const current=readRoute(deliveryId);
-    if(!sameRoute(current,expected))fail('COLLABORATION_ROUTE_CHANGED');
-    return current;
-  }
   function inspect(sessionId) {
     const session=store.getSession(sessionId);
     if(!session)return 'missing';
@@ -35,31 +16,6 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
   }
   function wake(sessionId,operationId){effect('queue.wake',{sessionId,operationId});}
   function queuedEvent(task){emitEvent('AgentWorkQueued',{sessionId:task.sessionId,task,queuePosition:null,source:task.source},{sessionId:task.sessionId,source:task.source});}
-  function enqueueCollaboration(deliveryId,expected) {
-    const route=assertRoute(deliveryId,expected),envelope=core.getDeliveryEnvelope(deliveryId),delivery=envelope.delivery;
-    if(!['pending','queued','failed'].includes(delivery.status))return null;
-    const existing=store.getAgentTaskForDelivery(deliveryId);
-    if(existing){
-      if(!['queued','failed','cancelled'].includes(existing.status))return existing;
-      // A native turn receipt or an attempted dispatch is never replayable.
-      if(existing.targetTurnId||existing.source?.mailboxDispatchAttempted||existing.source?.runtimeDispatchAttempted||existing.executionEvidence?.restartRecovery?.state==='outcome_unknown'||store.getMessageDelivery(deliveryId)?.providerTurnId)return existing;
-      const updated=store.updateAgentTask(existing.taskId,{sessionId:route.providerSessionId,status:'queued',startedAt:null,completedAt:null,targetTurnId:null,lastError:null,
-        source:{...existing.source,recipientSessionId:route.sessionId}});
-      if(existing.sessionId!==route.providerSessionId)effect('queue.move',{args:[existing.sessionId,route.providerSessionId,existing.taskId]});
-      wake(updated.sessionId,updated.taskId);return updated;
-    }
-    const agent=core.getAgent(delivery.recipientAgentId);if(!agent)return null;
-    const task=store.enqueueAgentTask({taskId:`delivery:${deliveryId}`,agentId:agent.agentId,sessionId:route.providerSessionId,kind:'collaboration',priority:50,
-      text:formatTrustedCollaborationEvent(envelope),localVisibility:'status_only',deliveryId,createdAt:delivery.createdAt,
-      source:{type:'collaboration',deliveryId,messageId:envelope.message.messageId,taskId:envelope.task.taskId,
-        senderAgentId:envelope.message.senderAgentId,senderAgentName:envelope.message.senderAgentName,recipientAgentName:agent.name,
-        initiatorSessionId:envelope.task.initiatorSessionId,recipientSessionId:route.sessionId,sourceTaskId:envelope.task.sourceTaskId,
-        targetTaskId:envelope.task.taskId,routeStatus:envelope.task.routeStatus,routingVersion:envelope.task.routingVersion,
-        taskTitle:envelope.task.title,messageKind:envelope.message.messageType,presentationText:envelope.message.body}});
-    core.updateDelivery(deliveryId,{status:'queued',nextAttemptAt:null,lastError:null});
-    core.recordDeliveryEvent(deliveryId,'delivery_queued',{sessionId:task.sessionId,reason:'agent_work_queue'});
-    queuedEvent(task);wake(task.sessionId,task.taskId);return task;
-  }
   function syncChannels({limit=100,maxAttempts=3}={}) {
     channelMailbox.reconcileUncertainBatches();
     const deliveries=channelMailbox.listWakeDeliveries(Math.max(1,Math.min(100,limit)),maxAttempts),queued=[];
@@ -67,7 +23,7 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
       const id=delivery.deliveryId,envelope=channels.getDeliveryEnvelope(id);if(!envelope)continue;
       let route;
       try{route=channels.resolveDeliveryRoute(id);}catch(error){
-        if(['SHADOW_SESSION_PREPARING','SHADOW_MODE_DISABLED'].includes(error.code))continue;
+        if(['SESSION_UNAVAILABLE','SHADOW_SESSION_PREPARING','SHADOW_MODE_DISABLED'].includes(error.code))continue;
         channels.updateDelivery(id,{status:'failed',incrementAttempt:true,nextAttemptAt:null,lastError:error.message});continue;
       }
       const batch=channelMailbox.getBatchForDelivery(id),existing=batch?store.getAgentTask(batch.operation_id):store.getAgentTaskForDelivery(id);
@@ -75,8 +31,7 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
       if(existing){
         if(existing.source?.batchedInto||existing.source?.mailboxDisposition||batch&&batch.status!=='prepared')continue;
         if(!['queued','failed','cancelled'].includes(existing.status))continue;
-        const receipt=existing.deliveryId&&store.getMessageDelivery(existing.deliveryId);
-        if(existing.targetTurnId||receipt?.providerTurnId||existing.source?.mailboxDispatchAttempted||existing.source?.runtimeDispatchAttempted||existing.executionEvidence?.restartRecovery?.state==='outcome_unknown'||existing.startedAt&&batch?.status!=='prepared')continue;
+        if(existing.targetTurnId||existing.source?.mailboxDispatchAttempted||existing.source?.runtimeDispatchAttempted||existing.executionEvidence?.restartRecovery?.state==='outcome_unknown'||existing.startedAt&&batch?.status!=='prepared')continue;
         const updated=store.updateAgentTask(existing.taskId,{sessionId:route.providerSessionId,status:'queued',startedAt:null,completedAt:null,targetTurnId:null,lastError:null});
         if(existing.sessionId!==route.providerSessionId)effect('queue.move',{args:[existing.sessionId,route.providerSessionId,existing.taskId]});
         wake(updated.sessionId,updated.taskId);queued.push({sessionId:updated.sessionId,operationId:updated.taskId});continue;
@@ -101,16 +56,6 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
     if(!claim)fail('COLLABORATION_DELIVERY_ALREADY_CLAIMED');
     return {effectId:claim.effectId,claimId:claim.claimId};
   }
-  function prepareCollaboration(deliveryId,expected) {
-    const route=assertRoute(deliveryId,expected),envelope=core.getDeliveryEnvelope(deliveryId);
-    if(envelope.delivery.status==='delivered')return {done:true,delivery:envelope.delivery};
-    const state=inspect(route.providerSessionId);
-    if(state==='running')return {done:true,delivery:core.updateDelivery(deliveryId,{status:'queued',nextAttemptAt:null,lastError:null})};
-    if(state==='missing')fail('RECIPIENT_SESSION_UNAVAILABLE');
-    if(!core.claimDelivery(deliveryId))return {done:true,delivery:core.getDelivery(deliveryId)};
-    const claim=claimExternal('collaboration.delivery',deliveryId,{route});
-    return {...claim,state,route,envelope,text:formatTrustedCollaborationEvent(envelope)};
-  }
   function prepareChannel(deliveryId,expected=null) {
     const route=channels.resolveDeliveryRoute(deliveryId),envelope=channels.getDeliveryEnvelope(deliveryId);
     if(expected&&!sameRoute(route,expected))fail('COLLABORATION_ROUTE_CHANGED');
@@ -134,24 +79,16 @@ export function createCoordinationDeliveryDomain(store,{core,channels,channelMai
   }
   function settle({deliveryId,effectId,claimId,turnId=null,error=null,notStarted=false,now=new Date().toISOString()}) {
     const claim=coordinationEffectHandlers.readCoordinationEffect(store,effectId);
-    if(!claim||claim.input.deliveryId!==deliveryId||claim.claimId!==claimId)fail('COORDINATION_EFFECT_CLAIM_CHANGED');
-    if(claim.phase==='completed')return claim.kind==='channel.delivery'?channels.getDelivery(deliveryId):core.getDelivery(deliveryId);
+    if(!claim||claim.kind!=='channel.delivery'||claim.input.deliveryId!==deliveryId||claim.claimId!==claimId)fail('COORDINATION_EFFECT_CLAIM_CHANGED');
+    if(claim.phase==='completed')return channels.getDelivery(deliveryId);
     if(claim.phase!=='executing')fail('COLLABORATION_DELIVERY_OUTCOME_UNKNOWN');
     const outcome=turnId?'completed':notStarted?'rejected':'unknown';
-    if(claim.kind==='channel.delivery'){
-      channelMailbox.mark(claim.input.batchId,turnId?'accepted':notStarted?'prepared':'unknown',{turnId,error:error?.message??null});
-    }else{
-      const delivery=core.updateDelivery(deliveryId,{status:turnId?'delivered':notStarted?'queued':'failed',targetTurnId:turnId,
-        ...(turnId?{deliveredAt:now,targetSessionId:claim.input.route.sessionId}:{}),nextAttemptAt:null,
-        lastError:turnId?null:notStarted?null:'COLLABORATION_DELIVERY_OUTCOME_UNKNOWN'});
-      core.recordDeliveryEvent(deliveryId,turnId?'delivery_succeeded':notStarted?'delivery_queued':'delivery_outcome_unknown',{targetTurnId:turnId,error:error?.message??null});
-      emitEvent(turnId?'CollaborationDeliverySucceeded':'CollaborationDeliveryFailed',{delivery,sessionId:claim.input.route.providerSessionId});
-    }
+    channelMailbox.mark(claim.input.batchId,turnId?'accepted':notStarted?'prepared':'unknown',{turnId,error:error?.message??null});
     coordinationEffectHandlers.settleCoordinationEffect(store,effectId,{claimId,outcome,errorCode:error?.code??null});
-    return claim.kind==='channel.delivery'?channels.getDelivery(deliveryId):core.getDelivery(deliveryId);
+    return channels.getDelivery(deliveryId);
   }
-  return {readCollaborationDeliveryRoute:readRoute,assertCollaborationDeliveryRoute:assertRoute,
-    inspectCollaborationDeliverySession:inspect,enqueueCollaborationDelivery:enqueueCollaboration,
-    synchronizeChannelDeliveryQueue:syncChannels,prepareCollaborationDeliveryDispatch:prepareCollaboration,
+  return {
+    inspectCollaborationDeliverySession:inspect,
+    synchronizeChannelDeliveryQueue:syncChannels,
     prepareSessionChannelDeliveryDispatch:prepareChannel,settleCoordinationDeliveryDispatch:settle};
 }

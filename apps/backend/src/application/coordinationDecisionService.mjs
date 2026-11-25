@@ -5,7 +5,6 @@ export class CoordinationDecisionService extends AsyncCoordinationPort {
   async answer(sessionId,id,answers,source) {
     const admission=await this.prepareAnswer(sessionId,id,answers,source);
     if(admission.reused)return admission;
-    await this.shadow.readyRecipient(admission.mainId);
     return this.store.command("coordinationDecisionAnswer",[sessionId,id,answers,source,admission.questionRevision]);
   }
   recoverLegacy(mainId=null,after='') {

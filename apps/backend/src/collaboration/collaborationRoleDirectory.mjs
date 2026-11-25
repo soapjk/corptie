@@ -5,8 +5,8 @@ import { requiredId, requiredText, optionalText, stringList, domainError } from 
 // Agent resources and their Session bindings share the product Store. Channel
 // invalidation participates in the same transaction when a Session is detached.
 export class CollaborationRoleDirectory {
-  constructor({ store, clock, idFactory, requireAgent, transaction, stableSessionIdentity, invalidateChannelsForSession }) {
-    Object.assign(this, { store, clock, idFactory, requireAgent, transaction, stableSessionIdentity, invalidateChannelsForSession });
+  constructor({ store, clock, idFactory, requireAgent, transaction }) {
+    Object.assign(this, { store, clock, idFactory, requireAgent, transaction });
   }
 
   requireRole(id) { return legacyAgentToRole(this.requireAgent(id)); }
@@ -148,7 +148,6 @@ export class CollaborationRoleDirectory {
 
   detachRoleSession(sessionId) {
     const normalizedSessionId = requiredId(sessionId, "sessionId");
-    const stableSessionId = this.stableSessionIdentity(normalizedSessionId);
     const agent = this.store.selectOne(
       `SELECT a.agent_id
        FROM agents a
@@ -164,7 +163,6 @@ export class CollaborationRoleDirectory {
 
     const timestamp = this.clock();
     this.transaction(() => {
-      this.invalidateChannelsForSession(stableSessionId, "session_detached", timestamp);
       this.store.db.run(
         "UPDATE agent_sessions SET unbound_at = ? WHERE session_id = ? AND unbound_at IS NULL",
         [timestamp, normalizedSessionId]

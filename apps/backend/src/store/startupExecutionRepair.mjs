@@ -27,14 +27,15 @@ export function reconcileStartupExecution(store, coordinationTurns) {
       if (!page.length) break;
       for (const row of page) { queued.set(row.task_id, row.session_id); cursor = row.task_id; }
     }
-    for (const [operationId] of queued) {
-      const operation = store.getAgentTask(operationId);
-      if (!operation || operation.status !== "queued" || operation.startedAt || operation.targetTurnId
-          || operation.source?.runtimeDispatchAttempted || operation.source?.mailboxDispatchAttempted
-          || operation.executionEvidence?.restartRecovery?.state === "outcome_unknown") queued.delete(operationId);
-    }
     return result;
   });
+  // Mailbox consumers attach recovery operations after the outer write commits.
+  for (const [operationId] of queued) {
+    const operation = store.getAgentTask(operationId);
+    if (!operation || operation.status !== "queued" || operation.startedAt || operation.targetTurnId
+        || operation.source?.runtimeDispatchAttempted || operation.source?.mailboxDispatchAttempted
+        || operation.executionEvidence?.restartRecovery?.state === "outcome_unknown") queued.delete(operationId);
+  }
   return { counts, queued: [...queued] };
 }
 
@@ -210,17 +211,14 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
     // Channel dispatchers have their own receipt journals. Preserve their
     // uncertain status and exhaust automatic retries instead of inventing a
     // failed outcome and making the original submission eligible again.
-    for (const [table, key] of [["collaboration_deliveries", "collaborationDeliveries"],
-      ["session_collaboration_deliveries", "sessionCollaborationDeliveries"]]) {
-      db.run(`UPDATE ${table} SET status='delivering', attempt_count=2147483647, next_attempt_at=NULL,
-          last_error=COALESCE(last_error, ?), updated_at=?
-        WHERE (status='delivering' OR status IN ('pending','queued') AND attempt_count>0)
-          AND attempt_count<2147483647`, [RESTART_DELIVERY_UNKNOWN, timestamp]);
-      counts[key] += db.getRowsModified();
-      db.run(`UPDATE ${table} SET status='failed', attempt_count=2147483647, next_attempt_at=NULL,
-          last_error=?, updated_at=? WHERE status IN ('pending','queued') AND attempt_count=0`, [RESTART_INTERRUPTION, timestamp]);
-      counts[key] += db.getRowsModified();
-    }
+    db.run(`UPDATE session_collaboration_deliveries SET status='delivering', attempt_count=2147483647, next_attempt_at=NULL,
+        last_error=COALESCE(last_error, ?), updated_at=?
+      WHERE (status='delivering' OR status IN ('pending','queued') AND attempt_count>0)
+        AND attempt_count<2147483647`, [RESTART_DELIVERY_UNKNOWN, timestamp]);
+    counts.sessionCollaborationDeliveries += db.getRowsModified();
+    db.run(`UPDATE session_collaboration_deliveries SET status='failed', attempt_count=2147483647, next_attempt_at=NULL,
+        last_error=?, updated_at=? WHERE status IN ('pending','queued') AND attempt_count=0`, [RESTART_INTERRUPTION, timestamp]);
+    counts.sessionCollaborationDeliveries += db.getRowsModified();
     // Active Turns remain available to the Provider-neutral liveness probes.
     // A missing process/connection is not a terminal execution receipt.
     db.run(`UPDATE sessions SET status='complete', progress=1, active_choice_json=NULL,

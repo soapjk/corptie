@@ -6,7 +6,7 @@ import { createReadinessRuntimeEpoch } from "../readinessRuntimeEpoch.mjs";
 const threadMethods = new Set([
   "executeCommand", "bindThreadToolContext", "confirmThreadToolPlan", "restoreThreadToolPlanConfirmation",
   "archiveThread", "deleteThread", "execResumeThread", "ensureThreadResumed", "clearThreadGoal", "readLastThreadTurn",
-  "interruptTurn", "probeTurnExecution", "inspectEmptyThreadForRouteCommit", "liveItemsForThread",
+  "interruptTurn", "probeTurnExecution", "inspectEmptyThreadForRouteCommit", "liveItemsForThread", "liveItemForThread", "readMissingFinalItems",
   "attachManagedImagesToLiveItem", "readThreadForLegacyHistoryRepair", "respondToApproval",
   "respondToUserInput", "resumeThread", "setThreadName", "stabilizeRecoveryThread", "startTurn",
   "tokenUsageForThread", "updateThreadSettings", "unarchiveThread"

@@ -66,12 +66,11 @@ public struct ClientCollaborationPresentation: Equatable, Sendable {
     public let messageKind: String
     public let status: String
     public let body: String
-    public let acceptanceCriteria: [String]
     public let confirmationID: String?
     public let channelID: String?
 
     public var isPendingConfirmation: Bool {
-        isConfirmation && status.lowercased() == "pending" && confirmationID != nil
+        isChannelAuthorization && status.lowercased() == "pending" && confirmationID != nil
     }
 }
 
@@ -100,7 +99,6 @@ public extension ClientMessage {
             messageKind: nonEmpty(collaborationMessageKind) ?? "message",
             status: status,
             body: nonEmpty(presentationText) ?? nonEmpty(text) ?? "协作消息正文不可用",
-            acceptanceCriteria: collaborationAcceptanceCriteria ?? [],
             confirmationID: nonEmpty(collaborationConfirmationId),
             channelID: nonEmpty(collaborationChannelId)
         )

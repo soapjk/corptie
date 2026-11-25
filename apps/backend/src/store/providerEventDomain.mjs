@@ -31,6 +31,16 @@ export function createProviderEventDomain(store, { terminal }) {
   }
 
   function ingestProviderEvent(input) {
+    // A live completion can win the race with the history read. Only repair
+    // the original placeholder, under the same writer transaction as projection.
+    if (input.rawPayload?.source === "provider_history" && input.type === "assistant.message.completed") {
+      const session = store.selectOne("SELECT legacy_session_id FROM logical_sessions WHERE logical_session_id=?",
+        [input.logicalSessionId]);
+      const row = session && store.getSessionItem(session.legacy_session_id, input.itemId);
+      if (!row || row.bindingId !== input.bindingId || row.turnId !== input.turnId
+        || row.presentationRole !== "final_answer" || row.type !== "agentMessage") return { status: "stale", event: input };
+      if (row.text?.trim()) return { status: "duplicate", event: input };
+    }
     let binding;
     const startedAtMs = performance.timeOrigin + performance.now();
     const ingestion = new ProviderEventIngestionService({ store,
@@ -82,12 +92,28 @@ export function createProviderEventDomain(store, { terminal }) {
     return store.providerInboxEvent(providerId, providerSessionId, providerEventId);
   }
 
-  function readProviderIngressContext(providerId, providerSessionId) {
-    const binding = store.getAgentSessionBindingByProviderSession(providerId, providerSessionId);
-    const logicalRoute = binding ? store.getLogicalSession(binding.logicalSessionId)
-      : store.getLogicalSessionByProviderSessionId(providerId, providerSessionId);
-    const session = logicalRoute?.legacySessionId ? store.getSession(logicalRoute.legacySessionId) : null;
-    return { binding, logicalRoute, session };
+  function missingFinalItems(sessionId, bindingId, turnId) {
+    return store.selectAll(`SELECT id,created_at AS createdAt FROM session_items
+      WHERE session_id=? AND binding_id=? AND turn_id=? AND type='agentMessage'
+      AND presentation_role='final_answer' AND text='' AND status IN ('inProgress','streaming','pending')`,
+      [sessionId, bindingId, turnId]);
+  }
+
+  function readProviderIngressContext(providerId, providerSessionId, completedTurnId) {
+    const row = store.selectOne(`SELECT b.binding_id, b.logical_session_id, b.routing_version,
+      l.logical_session_id AS route_id, l.routing_version AS route_version, l.legacy_session_id, s.id AS session_id
+      FROM provider_thread_bindings b LEFT JOIN logical_sessions l
+      ON l.logical_session_id=b.logical_session_id AND l.deleted_at IS NULL
+      LEFT JOIN sessions s ON s.id=l.legacy_session_id AND s.deleted_at IS NULL
+      WHERE b.provider_id=? AND b.provider_session_id=?
+      ORDER BY CASE b.state WHEN 'active' THEN 0 ELSE 1 END, b.routing_version DESC LIMIT 1`, [providerId, providerSessionId]);
+    const binding = row ? { providerId, providerSessionId, bindingId: row.binding_id,
+      logicalSessionId: row.logical_session_id, routingVersion: row.routing_version } : null;
+    const logicalRoute = row?.route_id ? { logicalSessionId: row.route_id, legacySessionId: row.legacy_session_id,
+      routingVersion: row.route_version } : null;
+    const session = row?.session_id ? { id: row.session_id } : null;
+    return { binding, logicalRoute, session, missingFinalItems: session && completedTurnId
+      ? missingFinalItems(session.id, binding.bindingId, completedTurnId) : [] };
   }
 
   function markProviderIngressDegraded(bindingId, at) {
@@ -102,7 +128,7 @@ export function createProviderEventDomain(store, { terminal }) {
     return { logicalRoute, session: logicalRoute?.legacySessionId ? store.getSession(logicalRoute.legacySessionId) : null };
   }
 
-  function readProviderTurnContext(entry) {
+  function readProviderTurnContext(entry, includeMissing = false) {
     const binding = store.getAgentSessionBinding(entry.bindingId);
     const logicalRoute = binding ? store.getLogicalSession(binding.logicalSessionId) : null;
     const sessionId = logicalRoute?.legacySessionId;
@@ -110,7 +136,8 @@ export function createProviderEventDomain(store, { terminal }) {
     const isCurrent = Boolean(sessionId === entry.sessionId && logicalRoute?.activeBinding?.bindingId === entry.bindingId
       && binding?.routingVersion === entry.routingVersion && binding?.providerId === entry.providerId
       && binding?.providerSessionId === entry.providerSessionId && ["running", "blocked"].includes(turn?.execution_status));
-    return { isCurrent, turn, logicalRoute, session: sessionId ? store.getSession(sessionId) : null };
+    return { isCurrent, turn, logicalRoute, missingFinalItems: isCurrent && includeMissing
+      ? missingFinalItems(sessionId, entry.bindingId, entry.turnId) : [], session: sessionId ? store.getSession(sessionId) : null };
   }
 
   function readUnfinishedProviderTurnPage({ cursor = null, limit = 100 } = {}) {

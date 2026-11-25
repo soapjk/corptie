@@ -1,5 +1,3 @@
-import { resolveRecipientSession } from "../application/sessionCollaborationService.mjs";
-
 export function handleCollaborationHttpRequest({
   request,
   response,
@@ -7,8 +5,6 @@ export function handleCollaborationHttpRequest({
   core,
   sessionCollaborationService,
   sessionChannelService,
-  onConfirmationStaged,
-  onConfirmationResolved,
   onChannelRequestStaged,
   onChannelRequestResolved,
   onChannelMessageCreated,
@@ -25,18 +21,16 @@ export function handleCollaborationHttpRequest({
   const isProductApi = url.pathname === "/collaboration/overview"
     || url.pathname.startsWith("/collaboration/channels/")
     || url.pathname.startsWith("/collaboration/channel-requests/")
-    || url.pathname.startsWith("/collaboration/tasks/")
     || url.pathname.startsWith("/collaboration/confirmations/")
     || url.pathname === "/collaboration/services"
-    || url.pathname.startsWith("/collaboration/services/")
-    || url.pathname.startsWith("/collaboration/deliveries/");
+    || url.pathname.startsWith("/collaboration/services/");
   if (!isInternal && !isProductApi) return false;
 
   Promise.resolve()
     .then(async () => {
       if (isProductApi) {
         return handleProductRequest({ request, response, url, core, sessionChannelService,
-          onConfirmationResolved, onChannelRequestResolved, onChannelMessageCreated });
+          onChannelRequestResolved, onChannelMessageCreated });
       }
       const actorAgentId = (await requiredActor(request, core));
       const sessionMetadata = memoryMetadata(request);
@@ -256,16 +250,6 @@ export function handleCollaborationHttpRequest({
         });
       }
 
-      if (request.method === "GET" && url.pathname === "/internal/collaboration/inbox") {
-        const status = url.searchParams.getAll("status");
-        return sendJson(response, 200, {
-          tasks: (await core.listInbox(sessionMetadata.sessionId, {
-            status: status.length ? status : undefined,
-            limit: url.searchParams.get("limit")
-          }))
-        });
-      }
-
       if (request.method === "GET" && url.pathname === "/internal/collaboration/channels") {
         if (!sessionChannelService) throw apiError("SESSION_CHANNEL_UNAVAILABLE", "Session Channels are unavailable.", 503);
         const statuses = url.searchParams.getAll("status");
@@ -302,7 +286,7 @@ export function handleCollaborationHttpRequest({
           senderSessionId: sessionMetadata.sessionId,
           ...input
         }));
-        if (result.status !== "collected_by_host") await onChannelMessageCreated?.(result);
+        announceChannelMessage(onChannelMessageCreated, result);
         return sendJson(response, 201, result);
       }
 
@@ -351,7 +335,7 @@ export function handleCollaborationHttpRequest({
           recipientSessionId
         }));
         if (channelRequest.status === "sent") {
-          await onChannelMessageCreated?.(channelRequest);
+          announceChannelMessage(onChannelMessageCreated, channelRequest);
           return sendJson(response, 201, { request: channelRequest });
         }
         // An idempotent retry can return an already resolved request. It is
@@ -364,148 +348,6 @@ export function handleCollaborationHttpRequest({
           throw error;
         }
         return sendJson(response, 201, { request: channelRequest });
-      }
-
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/task-confirmations") {
-        const input = await readJson(request);
-        if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Session-scoped collaboration is unavailable.", 503);
-        const sourceCapabilities = (await sessionCollaborationService.capabilities(
-          sessionMetadata,
-          actorAgentId,
-          { validateContext: true }
-        ));
-        if (!sourceCapabilities.actions.includes("tasks.create")) {
-          const denial = sourceCapabilities.denials?.["tasks.create"];
-          throw apiError(
-            denial?.code ?? "COLLABORATION_REQUEST_FORBIDDEN",
-            denial?.reason ?? "The authenticated Session does not have collaboration.request permission.",
-            403
-          );
-        }
-        let recipientSessionDescriptor = null;
-        if (input.recipientSessionId) {
-          recipientSessionDescriptor = (await resolveRecipientSession(
-            sessionCollaborationService,
-            sessionMetadata,
-            actorAgentId,
-            input
-          ));
-        } else if (input.recipientSessionName) {
-          const namedSessionId = (await core.store.query("readCoordinationSessionByName",[input.recipientSessionName]))?.logicalSessionId ?? null;
-          if (namedSessionId) {
-            recipientSessionDescriptor = (await resolveRecipientSession(
-              sessionCollaborationService,
-              sessionMetadata,
-              actorAgentId,
-              { ...input, recipientSessionId: namedSessionId }
-            ));
-          }
-        }
-        const recipientSession = recipientSessionDescriptor?.sessionId ?? null;
-        const recipient = recipientSession
-          ? (await core.getAgentForSession(recipientSession))
-          : (input.sessionAgentId ? (await core.getAgent(input.sessionAgentId)) : null);
-        if (!recipient) {
-          throw apiError(
-            recipientSession ? "SESSION_RESOURCE_OWNER_NOT_FOUND" : "SESSION_CREATION_RESOURCES_REQUIRED",
-            input.recipientSessionName
-              ? `No active Session is named ${input.recipientSessionName}.`
-              : "Supply an exact recipientSessionId, or targetWorkId plus sessionAgentId so Corptie can create the target Task and Session before creating the task.",
-            404
-          );
-        }
-        if (!recipientSession && !String(input.targetWorkId ?? "").trim()) {
-          throw apiError("TARGET_WORK_REQUIRED", "targetWorkId is required when Corptie must create a target Task and Session.", 400);
-        }
-        const actor = (await core.getAgent(actorAgentId));
-        const sourceLogical = (await core.store.getLogicalSession(sessionMetadata.sessionId));
-        const sourceProviderSessionId = sourceLogical?.legacySessionId ?? sessionMetadata.sessionId;
-        const runningWork = sourceProviderSessionId
-          ? (await core.store.getRunningAgentTaskForSession(sourceProviderSessionId))
-          : null;
-        const parentTask = (runningWork?.source?.taskId
-          ? (await core.getTask(runningWork.source.taskId))
-          : null) ?? (await core.getTaskForTask(sourceCapabilities.taskId));
-        const trustedSessionRoute = Boolean(recipientSession && onConfirmationResolved)
-          && Boolean(await sessionChannelService?.findActiveChannel(sourceCapabilities.sourceSessionId, recipientSession)
-            // Once a pair has Channel history, revocation is authoritative;
-            // an old task confirmation must never revive its permission.
-            || (!await sessionChannelService?.hasChannelHistory(sourceCapabilities.sourceSessionId, recipientSession)
-              && (await core.hasConfirmedSessionRoute(sourceCapabilities.sourceSessionId, recipientSession))));
-        const confirmation = (await core.proposeTask({
-          ...input,
-          parentTaskId: parentTask?.taskId ?? undefined,
-          contextId: parentTask?.contextId ?? undefined,
-          sourceWorkId: sourceCapabilities.workId ?? undefined,
-          sourceTaskId: sourceCapabilities.taskId ?? undefined,
-          targetTaskId: input.targetTaskId ?? recipientSessionDescriptor?.taskId ?? undefined,
-          sessionAgentId: input.sessionAgentId ?? undefined,
-          recipientAgentId: recipient.agentId,
-          recipientSessionId: recipientSession,
-          initiatorAgentId: actorAgentId,
-          initiatorSessionId: sourceCapabilities.sourceSessionId,
-          sourceSessionId: sessionMetadata.sessionId,
-          sourceTurnId: runningWork?.targetTurnId ?? null
-        }));
-        if (trustedSessionRoute) {
-          try {
-            const resolved = await onConfirmationResolved(confirmation.confirmationId, true, {
-              type: "trusted_session_route"
-            });
-            if (resolved?.status !== "confirmed" || !resolved.taskId) {
-              throw apiError(
-                "TRUSTED_SESSION_ROUTE_NOT_CONFIRMED",
-                "The previously authorized Session route did not create a confirmed collaboration task.",
-                500
-              );
-            }
-            return sendJson(response, 201, {
-              confirmation: resolved,
-              routeAuthorization: "trusted_session_pair"
-            });
-          } catch (error) {
-            const current = (await core.getTaskConfirmation(confirmation.confirmationId));
-            if (current?.status === "pending" && !current.taskId) {
-              (await core.discardPendingTaskConfirmation(confirmation.confirmationId));
-            }
-            throw error;
-          }
-        }
-        try {
-          await onConfirmationStaged?.(confirmation);
-        } catch (error) {
-          (await core.discardPendingTaskConfirmation(confirmation.confirmationId));
-          throw error;
-        }
-        return sendJson(response, 201, { confirmation });
-      }
-
-      // Kept for trusted internal callers and migration compatibility. The MCP
-      // request tool uses task-confirmations so user-originated sends always
-      // pass route validation and either first-use confirmation or exact-pair authorization.
-      if (request.method === "POST" && url.pathname === "/internal/collaboration/tasks") {
-        const input = await readJson(request);
-        const task = (await core.createTask({ ...input, initiatorAgentId: actorAgentId }));
-        return sendJson(response, 201, { task });
-      }
-
-      const taskMatch = url.pathname.match(/^\/internal\/collaboration\/tasks\/([^/]+)$/);
-      if (request.method === "GET" && taskMatch) {
-        const task = (await requireParticipant(core, decodeURIComponent(taskMatch[1]), actorAgentId, sessionMetadata.sessionId));
-        const includeHistory = url.searchParams.get("includeHistory") === "true";
-        return sendJson(response, 200, {
-          task: includeHistory ? task : (await compactTaskForActor(task, actorAgentId, sessionMetadata.sessionId, core))
-        });
-      }
-
-      const actionMatch = url.pathname.match(/^\/internal\/collaboration\/tasks\/([^/]+)\/actions\/([^/]+)$/);
-      if (request.method === "POST" && actionMatch) {
-        const taskId = decodeURIComponent(actionMatch[1]);
-        const action = decodeURIComponent(actionMatch[2]);
-        (await requireParticipant(core, taskId, actorAgentId, sessionMetadata.sessionId));
-        const input = await readJson(request);
-        const task = (await performAction(core, taskId, actorAgentId, action, input, sessionMetadata.sessionId));
-        return sendJson(response, 200, { task });
       }
 
       throw apiError("NOT_FOUND", "Collaboration endpoint was not found.", 404);
@@ -521,6 +363,11 @@ export function handleCollaborationHttpRequest({
   return true;
 }
 
+function announceChannelMessage(listener, receipt) {
+  if (listener) Promise.resolve().then(() => listener(receipt)).catch(error =>
+    console.error("Channel message committed; recipient wake failed", receipt.message?.messageId, error));
+}
+
 export async function resolveChannelRecipientSession(service, metadata, actorId, input = {}) {
   const recipientSessionId = typeof input.recipientSessionId === "string"
     ? input.recipientSessionId.trim()
@@ -529,13 +376,6 @@ export async function resolveChannelRecipientSession(service, metadata, actorId,
     throw apiError("RECIPIENT_SESSION_ID_REQUIRED", "recipientSessionId is required.", 400);
   }
   const recipient = (await service.getSession(metadata, actorId, recipientSessionId));
-  if (!recipient.active) {
-    throw apiError(
-      "RECIPIENT_SESSION_UNAVAILABLE",
-      `The exact Channel recipient Session is unavailable: ${(recipient.routingRejectionReasons ?? []).join(", ") || "inactive"}.`,
-      409
-    );
-  }
   const mismatches = [];
   if (input.targetWorkId && recipient.workId !== input.targetWorkId) mismatches.push("target_work_id");
   if (input.sessionAgentId && recipient.agentId !== input.sessionAgentId) mismatches.push("session_agent_id");
@@ -642,7 +482,7 @@ function headerText(request, name) {
 }
 
 async function handleProductRequest({ request, response, url, core, sessionChannelService,
-  onConfirmationResolved, onChannelRequestResolved, onChannelMessageCreated }) {
+  onChannelRequestResolved, onChannelMessageCreated }) {
   if (request.method === "GET" && url.pathname === "/collaboration/overview") {
     return sendJson(response,200,await core.store.query('readCollaborationOverview',[Boolean(sessionChannelService)]));
   }
@@ -690,30 +530,13 @@ async function handleProductRequest({ request, response, url, core, sessionChann
     const result = (await sessionChannelService.sendMessage({
       channelId: decodeURIComponent(productChannelMessageMatch[1]), ...input
     }));
-    if (result.status !== "collected_by_host") await onChannelMessageCreated?.(result);
+    announceChannelMessage(onChannelMessageCreated, result);
     return sendJson(response, 201, result);
   }
 
   if (request.method === "POST" && url.pathname === "/collaboration/services") {
     const input = await readJson(request);
     return sendJson(response, 201, { service: (await core.registerService(input)) });
-  }
-
-  const confirmationMatch = url.pathname.match(/^\/collaboration\/confirmations\/([^/]+)\/(confirm|reject)$/);
-  if (request.method === "POST" && confirmationMatch) {
-    const confirmationId = decodeURIComponent(confirmationMatch[1]);
-    const action = confirmationMatch[2];
-    if (action === "confirm" && !onConfirmationResolved) {
-      throw apiError(
-        "COLLABORATION_TARGET_PREPARATION_UNAVAILABLE",
-        "Collaboration confirmation requires the Session target preparation service.",
-        503
-      );
-    }
-    const confirmation = onConfirmationResolved
-      ? await onConfirmationResolved(confirmationId, action === "confirm", { type: "desktop" })
-      : (await core.rejectTaskConfirmation(confirmationId));
-    return sendJson(response, 200, { confirmation });
   }
 
   const serviceMatch = url.pathname.match(/^\/collaboration\/services\/([^/]+)$/);
@@ -727,37 +550,7 @@ async function handleProductRequest({ request, response, url, core, sessionChann
     });
   }
 
-  const taskMatch = url.pathname.match(/^\/collaboration\/tasks\/([^/]+)$/);
-  if (request.method === "GET" && taskMatch) {
-    const taskId = decodeURIComponent(taskMatch[1]);
-    const task = (await core.getTask(taskId));
-    if (!task) throw apiError("TASK_NOT_FOUND", "Task was not found.", 404);
-    return sendJson(response, 200, {
-      task,
-      deliveries: (await core.listDeliveriesForTask(taskId))
-    });
-  }
-
-  const cancelMatch = url.pathname.match(/^\/collaboration\/tasks\/([^/]+)\/interventions\/cancel$/);
-  if (request.method === "POST" && cancelMatch) {
-    const input = await readJson(request);
-    return sendJson(response, 200, {
-      task: (await core.cancelByUser(decodeURIComponent(cancelMatch[1]), input.reason))
-    });
-  }
-
-  const retryMatch = url.pathname.match(/^\/collaboration\/deliveries\/([^/]+)\/retry$/);
-  if (request.method === "POST" && retryMatch) {
-    return sendJson(response, 200, {
-      delivery: (await core.retryDeliveryByUser(decodeURIComponent(retryMatch[1])))
-    });
-  }
-
   throw apiError("NOT_FOUND", "Collaboration product endpoint was not found.", 404);
-}
-
-async function performAction(core,taskId,actorAgentId,action,input,actorSessionId=null){
-  return (await core.store.command('performCoordinationTaskAction',[taskId,actorAgentId,action,input,actorSessionId]));
 }
 
 async function requiredActor(request, core) {
@@ -765,107 +558,6 @@ async function requiredActor(request, core) {
   if (!actorAgentId) throw apiError("AGENT_ID_REQUIRED", "x-corptie-agent-id is required.", 401);
   if (!(await core.getAgent(actorAgentId))) throw apiError("AGENT_NOT_FOUND", `Agent ${actorAgentId} was not found.`, 403);
   return actorAgentId;
-}
-
-async function requireParticipant(core,taskId,actorAgentId,actorSessionId=null){
-  return (await core.store.query('readCoordinationParticipantTask',[taskId,actorAgentId,actorSessionId]));
-}
-
-function messageOptions(input) {
-  return {
-    evidence: input.evidence,
-    resourceVersion: input.resourceVersion,
-    idempotencyKey: input.idempotencyKey
-  };
-}
-
-async function compactTaskForActor(task, actorAgentId, actorSessionId = null, core = null) {
-  const actorLogical = (await core?.store.getLogicalSession(actorSessionId))
-    ?? (await core?.store.getLogicalSessionByLegacySessionId(actorSessionId));
-  const stableActorSessionId = actorLogical?.logicalSessionId ?? actorSessionId;
-  const role = stableActorSessionId === task.initiatorSessionId ? "initiator" : "recipient";
-  const peerAgentId = role === "initiator" ? task.recipientAgentId : task.initiatorAgentId;
-  const currentMessage = [...(task.messages ?? [])]
-    .reverse()
-    .find((message) => message.recipientSessionId === stableActorSessionId)
-    ?? task.messages?.at(-1)
-    ?? null;
-  const latestArtifact = task.artifacts?.at(-1) ?? null;
-  const compact = {
-    taskId: task.taskId,
-    protocolVersion: task.protocolVersion,
-    sourceWorkId: task.sourceWorkId,
-    targetWorkId: task.targetWorkId,
-    sourceTaskId: task.sourceTaskId,
-    taskId: task.taskId,
-    initiatorSessionId: task.initiatorSessionId,
-    recipientSessionId: task.recipientSessionId,
-    routingVersion: task.routingVersion,
-    routeStatus: task.routeStatus,
-    artifactStatus: task.artifactStatus,
-    acceptanceStatus: task.acceptanceStatus,
-    role,
-    peerAgentId,
-    serviceId: task.serviceId,
-    type: task.type,
-    status: task.status,
-    title: task.title,
-    summary: task.summary,
-    acceptanceCriteria: task.acceptanceCriteria,
-    currentMessage: currentMessage ? compactMessage(currentMessage) : null,
-    latestArtifact: latestArtifact ? compactArtifact(latestArtifact) : null,
-    availableActions: availableActions(task, role)
-  };
-  if (task.iteration > 1 || ["revision_requested", "escalated"].includes(task.status)) {
-    compact.iteration = task.iteration;
-    compact.maxIterations = task.maxIterations;
-  }
-  return compact;
-}
-
-function compactMessage(message) {
-  return compactObject({
-    messageId: message.messageId,
-    messageType: message.messageType,
-    body: message.body,
-    evidence: message.evidence?.length ? message.evidence : undefined,
-    resourceVersion: message.resourceVersion ?? undefined,
-    createdAt: message.createdAt,
-    envelope: message.envelope
-  });
-}
-
-function compactArtifact(artifact) {
-  return {
-    type: artifact.type,
-    name: artifact.name,
-    uri: artifact.uri,
-    metadata: artifact.metadata
-  };
-}
-
-function compactObject(value) {
-  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined));
-}
-
-function availableActions(task, role) {
-  const terminal = ["completed", "rejected", "canceled", "escalated"].includes(task.status);
-  if (terminal) return [];
-  if (role === "recipient") {
-    if (task.status === "proposed") return ["accept", "reject", "ask"];
-    if (task.status === "working") return ["reply", "submit_result"];
-    if (task.status === "revision_requested") return ["accept", "reply"];
-    return ["reply"];
-  }
-  if (task.type === "question") {
-    if (task.status === "needs_information") return ["reply", "cancel"];
-    return ["cancel"];
-  }
-  if (task.status === "delivered" || task.status === "verifying") {
-    return ["complete", "request_revision", "cancel"];
-  }
-  if (task.status === "needs_information") return ["reply", "cancel"];
-  return ["reply", "cancel"];
 }
 
 function statusForCode(code) {

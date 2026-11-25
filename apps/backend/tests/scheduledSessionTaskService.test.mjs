@@ -1287,7 +1287,7 @@ test("the same provider-neutral Automation contract routes across Codex, Claude,
   }
 });
 
-test("concurrency, backpressure, deadlines, and retry state remain explicit", async () => {
+test("mail deposits survive queue pressure and scheduled execution deadlines still apply", async () => {
   const f = await fixture();
   try {
     const task = await f.service.create({
@@ -1299,7 +1299,7 @@ test("concurrency, backpressure, deadlines, and retry state remain explicit", as
       scheduledFor: f.service.now().toISOString(), triggerKind: "manual", triggerReason: "fixture",
       status: "running", deadlineAt: "2026-08-22T12:00:10Z"
     });
-    await assert.rejects(() => f.service.runNow(task.taskId, f.actor), (error) => error.code === "AUTOMATION_CONCURRENCY_LIMIT");
+    assert.equal((await f.service.runNow(task.taskId, f.actor)).status, "queued");
 
     f.store.updateScheduledSessionRun("scheduled_run:running", {
       status: "queued", deadlineAt: "2026-08-22T11:59:59Z"
@@ -1310,13 +1310,13 @@ test("concurrency, backpressure, deadlines, and retry state remain explicit", as
     assert.equal(expired.errorCode, "AUTOMATION_RUN_TIMEOUT");
     assert.equal(f.store.getScheduledSessionTask(task.taskId).status, "active");
     assert.equal(f.store.getScheduledSessionTask(task.taskId).nextRunAt, "2026-08-22T12:01:00.000Z");
-    assert.equal(f.store.getScheduledSessionTask(task.taskId).lastRunStatus, "retry_wait");
+    assert.equal(f.store.getScheduledSessionTask(task.taskId).lastRunStatus, "queued");
 
     const second = await f.service.create({
       logicalSessionId: "logical:stable", message: "pressure", scheduleType: "at",
       runAt: "2026-08-22T12:01:00Z", backpressureLimit: 1
     }, f.actor);
-    await assert.rejects(() => f.service.runNow(second.taskId, f.actor), (error) => error.code === "AUTOMATION_BACKPRESSURE");
+    assert.equal((await f.service.runNow(second.taskId, f.actor)).status, "queued");
   } finally {
     await cleanup(f);
   }

@@ -10,7 +10,7 @@ export function createProductEventPublisher({
   eventLog, sseClients, now,
   getClientDeviceGateway, scheduleStateSyncPublish, requestTaskSummary,
   notifySessionEventListeners, publishDshSessionEvent, handleScheduledWorkEvent,
-  reconcileCompletedCollaborationWork, reconcileConflictResolutionSession,
+  reconcileConflictResolutionSession,
   logger = console, defer = setImmediate, invalidateDetail, onCommittedEvent
 }) {
   const publishing = new Map();
@@ -114,9 +114,6 @@ export function createProductEventPublisher({
       }
       if (["AgentWorkStarted", "AgentWorkCompleted", "AgentWorkFailed"].includes(type)) {
         notify("scheduled work reconciliation", handleScheduledWorkEvent, type, type, payload?.task);
-      }
-      if (type === "AgentWorkCompleted" && payload?.task?.kind === "collaboration" && payload.task.source?.type !== "session_channel") {
-        notify("collaboration reconciliation", reconcileCompletedCollaborationWork, type, payload.task);
       }
       if (["AgentWorkCompleted", "AgentWorkFailed", "AgentWorkStarted"].includes(type) && sessionId) {
         defer(() => notify("conflict reconciliation", reconcileConflictResolutionSession, type, sessionId));

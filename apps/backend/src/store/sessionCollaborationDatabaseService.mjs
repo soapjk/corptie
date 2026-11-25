@@ -5,7 +5,6 @@ import { isMainThread } from "node:worker_threads";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import {
   COLLABORATION_RELATION_TYPES,
-  COLLABORATION_ROUTING_INTENTS,
   TASK_PRIORITIES
 } from "../domain/taskToolSchema.mjs";
 import { workSessionStartupDomainHandlers } from "./workSessionStartupDomain.mjs";
@@ -15,7 +14,6 @@ import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
 import { taskHierarchyCapabilities } from "../application/taskHierarchyService.mjs";
 
 const RELATIONS = new Set(COLLABORATION_RELATION_TYPES);
-const ROUTING_INTENTS = new Set(COLLABORATION_ROUTING_INTENTS);
 const ARTIFACT_RELATIONS = new Set([
   "implementation_spec", "security_requirement", "test_plan", "research_evidence",
   "handoff", "acceptance_evidence"
@@ -54,7 +52,7 @@ export class SessionCollaborationDatabaseService {
     const active = scope.logical?.activeBinding?.state === "active" && !scope.logical.archived && !scope.session.archived && !scope.session.deletedAt;
     const canCreate = active && (scope.session.sessionKind === "workChat"
       || (scope.session.sessionKind === "worker" && Boolean(scope.session.taskId)));
-    const requestDenial = this.#collaborationRequestDenial(scope);
+    const requestDenial = this.#taskCreationDenial(scope);
     const parent = scope.session.taskId ? this.store.getTask(scope.session.taskId) : null;
     const childReason = requestDenial?.code ?? (!canCreate ? "COLLABORATION_CREATE_FORBIDDEN"
       : parent && (parent.archived || parent.deletion_status) ? "TASK_PARENT_UNAVAILABLE" : null);
@@ -105,16 +103,7 @@ export class SessionCollaborationDatabaseService {
     if (!target) {
       throw coded("SESSION_NOT_VISIBLE", "The target Session is outside the authenticated Work/Agent scope.");
     }
-    if (!this.#isVisibleSession(scope, target, { explicitPeerLookup: true })) {
-      const eligibility = collaborationSessionEligibility(this.store, target);
-      if (eligibility.reasons.includes("session_archived")
-        && this.#isVisibleSession(scope, target, { explicitPeerLookup: true, includeArchived: true })) {
-        throw coded(
-          "RECIPIENT_SESSION_UNAVAILABLE",
-          `The target Session is archived and cannot join a new communication Channel: ${target.archiveReason ?? "session_archived"}.`,
-          409
-        );
-      }
+    if (!this.#isVisibleSession(scope, target, { explicitPeerLookup: true, includeArchived: true })) {
       throw coded("SESSION_NOT_VISIBLE", "The target Session is outside the authenticated Work/Agent scope.");
     }
     return this.#sessionDescriptor(target, scope);
@@ -446,7 +435,6 @@ export class SessionCollaborationDatabaseService {
 
   assertDirectChild(scope, child) {
     if (!child || child.parent_task_id !== scope.parent.id || child.work_id !== scope.parent.work_id) throw coded("TASK_PARENT_OUTSIDE_SCOPE", "Only direct children of this Session's Task are allowed.", 403);
-    if (child.archived || child.deletion_status || child.lifecycle_state === "done") throw coded("RECIPIENT_TASK_UNAVAILABLE", "The child is archived, deleting or completed.", 409);
   }
 
   prepareCoordinationDispatch(scope, item, { replay = false } = {}) {
@@ -602,18 +590,18 @@ export class SessionCollaborationDatabaseService {
     return collaborationScope(this.store, this.collaborationCore, metadata, actorId, options);
   }
 
-  #collaborationRequestDenial(scope) {
+  #taskCreationDenial(scope) {
     if (!scope.session.workId || !["workChat", "worker"].includes(scope.session.sessionKind)) {
       return {
         code: "COLLABORATION_REQUEST_FORBIDDEN",
-        reason: "collaboration.request requires an Work Chat or Worker Session bound to an Work."
+        reason: "Task creation requires an Work Chat or Worker Session bound to an Work."
       };
     }
     if (scope.session.sessionKind === "workChat") return null;
     if (!scope.session.taskId) {
       return {
         code: "COLLABORATION_REQUEST_FORBIDDEN",
-        reason: "collaboration.request requires the Worker Session to be bound to a current parent Task."
+        reason: "Task creation requires the Worker Session to be bound to a current parent Task."
       };
     }
     const task = this.store.getTask(scope.session.taskId);
@@ -660,7 +648,7 @@ export class SessionCollaborationDatabaseService {
     if (!scope.session.workId && !options.explicitPeerLookup) return agentId === scope.agent.agentId;
     if (options.explicitPeerLookup && session.sessionKind === "assistantChat") {
       const logical = this.store.getLogicalSessionByLegacySessionId(session.id);
-      return (!session.archived || options.includeArchived) && logical?.activeBinding?.state === "active";
+      return (!session.archived || options.includeArchived) && Boolean(logical);
     }
     if (!options.explicitPeerLookup
       || !session.workId
@@ -673,7 +661,7 @@ export class SessionCollaborationDatabaseService {
     if (!agentAuthorized) return false;
     const logical = this.store.getLogicalSession(session.logicalSessionId)
       ?? this.store.getLogicalSessionByLegacySessionId(session.id);
-    return logical?.activeBinding?.state === "active";
+    return Boolean(logical);
   }
 
   #sessionDescriptor(session, scope) {
@@ -708,8 +696,8 @@ export class SessionCollaborationDatabaseService {
         path: binding?.boundCwd ?? session.external?.cwd ?? null
       },
       collaborationCapabilities: sameWork || (!scope.session.workId && agentId === scope.agent.agentId)
-        ? ["receive_task", "receive_message", "deliver_artifact"]
-        : peerWork ? ["receive_task"] : []
+        ? ["receive_message", "deliver_artifact"]
+        : peerWork ? ["receive_message"] : []
     };
   }
 
@@ -720,12 +708,9 @@ export class SessionCollaborationDatabaseService {
     }
     if (channelRequest.requestedRecipientSessionId) {
       const session = this.#resolveSession(channelRequest.requestedRecipientSessionId);
-      const eligibility = collaborationSessionEligibility(this.store, session);
-      if (!eligibility.active) {
-        throw coded("RECIPIENT_SESSION_UNAVAILABLE", `The selected target Session is unavailable: ${eligibility.reasons.join(", ")}.`, 409);
-      }
+      if (!session) throw coded("SESSION_NOT_FOUND", "The selected mailbox does not exist.", 404);
       return {
-        recipientSessionId: eligibility.logicalSessionId,
+        recipientSessionId: channelRequest.requestedRecipientSessionId,
         taskId: session.taskId,
         created: false
       };
@@ -780,206 +765,6 @@ export class SessionCollaborationDatabaseService {
       taskId: task.id,
       created: true
     };
-  }
-
-  prepareTaskConfirmationTarget(confirmation) {
-    confirmation=this.collaborationCore.getTaskConfirmation(confirmation?.confirmationId);
-    if (!confirmation?.confirmationId || confirmation.status !== "pending") {
-      throw coded("COLLABORATION_CONFIRMATION_REQUIRED", "A pending collaboration confirmation is required before preparing its target Session.");
-    }
-    const request = confirmation.request ?? {};
-    if (confirmation.recipientSessionId) {
-      const target = collaborationTargetEligibility(this.store, {
-        taskId: request.targetTaskId ?? confirmation.recipientTaskId,
-        targetWorkId: request.targetWorkId ?? confirmation.targetWorkId,
-        recipientAgentId: request.sessionAgentId
-          ?? request.recipientAgentId
-          ?? confirmation.recipientAgentId
-      }, confirmation.recipientSessionId);
-      if (!target.active) {
-        throw coded("RECIPIENT_SESSION_UNAVAILABLE", `The selected target Session is unavailable: ${target.reasons.join(", ")}.`, 409);
-      }
-      const owner = this.collaborationCore.getAgentForSession(target.providerSessionId);
-      return {
-        recipientSessionId: target.logicalSessionId,
-        recipientAgentId: owner?.agentId ?? request.recipientAgentId,
-        targetTaskId: target.session.taskId,
-        recipientNameAtSend: target.logical?.sessionName ?? target.session.title,
-        created: false
-      };
-    }
-
-    const targetWorkId = required(request.targetWorkId, "target_work_id");
-    const agentResourceId = required(request.sessionAgentId ?? request.recipientAgentId, "session_agent_id");
-    const agent = this.#requireContributor(targetWorkId, agentResourceId);
-    const work = this.workService.getWork(targetWorkId);
-    const taskId = request.targetTaskId ?? `task:collaboration:${confirmation.confirmationId}`;
-    let task = this.store.getTask(taskId);
-    if (!task) {
-      task = this.workService.createTask({
-        id: taskId,
-        workId: targetWorkId,
-        title: required(request.title, "title"),
-
-        priority: "medium",
-        lifecycleState: "todo",
-        mainAgentId: agent.agentId
-      }, {
-        creationOrigin: {
-          originType: "session",
-          creatorSessionId: confirmation.initiatorSessionId,
-          creationContextTaskId: request.sourceTaskId ?? null,
-          operationId: `collaboration-confirmation:${confirmation.confirmationId}`
-        }, creationPending: true
-      });
-      this.store.db.run(
-        `UPDATE tasks SET created_by_session_id=?, idempotency_key=?, resource_version=1 WHERE id=?`,
-        [confirmation.initiatorSessionId,
-          `collaboration-confirmation:${confirmation.confirmationId}`, task.id]
-      );
-    }
-    if (task.work_id !== targetWorkId || task.main_agent_id !== agent.agentId) {
-      throw coded("COLLABORATION_TARGET_RESOURCE_MISMATCH", "The prepared Task does not match the target Work and Agent resource.", 409);
-    }
-    const targetContext = {
-      taskId: task.id,
-      targetWorkId,
-      recipientAgentId: agent.agentId
-    };
-    const existing = task.current_session_id
-      ? collaborationTargetEligibility(this.store, targetContext, task.current_session_id)
-      : null;
-    let target = existing?.active ? existing : null;
-    if (!target) {
-      return {startupCommand:{
-        taskId: task.id,
-        assigneeAgentId: agent.agentId,
-        expectedTaskVersion: Number(task.resource_version ?? 1),
-        providerId: this.store.settings?.().newSessionDefaults?.taskCreation?.providerId ?? this.defaultProviderId,
-        title: request.title,
-        idempotencyKey: `collaboration-confirmation:${confirmation.confirmationId}:start`,
-        sourceSessionId: confirmation.initiatorSessionId
-      }};
-    }
-    if (!target?.active) {
-      throw coded("CREATED_SESSION_NOT_ACTIVE", `The target Worker Session was not created successfully: ${target?.reasons.join(", ") || "unresolved"}.`, 503);
-    }
-    this.store.setTaskCreationState(task.id, "ready");
-    return {
-      recipientSessionId: target.logicalSessionId,
-      recipientAgentId: agent.agentId,
-      targetTaskId: task.id,
-      recipientNameAtSend: target.logical?.sessionName ?? target.session.title,
-      created: true
-    };
-  }
-
-  ensureTaskRecipientSession(task, options = {}) {
-    const currentRequest = this.collaborationCore.getTask(task?.taskId);
-    task = currentRequest ?? task;
-    if (!task?.taskId) throw coded("COLLABORATION_TASK_REQUIRED", "A collaboration Task is required for recipient routing.");
-    if (!task.targetTaskId) {
-      throw coded("COLLABORATION_TARGET_TASK_REQUIRED", `Collaboration request ${task.taskId} has no target Task.`);
-    }
-    if (!task.targetWorkId) {
-      throw coded("COLLABORATION_TARGET_WORK_REQUIRED", `Collaboration Task ${task.taskId} has no target Work.`);
-    }
-    if (!task.recipientAgentId) {
-      throw coded("COLLABORATION_RECIPIENT_AGENT_REQUIRED", `Collaboration Task ${task.taskId} has no recipient Agent.`);
-    }
-    const targetTask = this.store.getTask(task.targetTaskId);
-    if (!targetTask) {
-      throw coded("COLLABORATION_TARGET_TASK_NOT_FOUND", `Target Task ${task.targetTaskId} was not found.`);
-    }
-    if (targetTask.work_id !== task.targetWorkId) {
-      throw coded(
-        "COLLABORATION_TARGET_TASK_WORK_MISMATCH",
-        `Target Task ${task.targetTaskId} belongs to ${targetTask.work_id}, not target Work ${task.targetWorkId}.`
-      );
-    }
-    if (targetTask.main_agent_id && targetTask.main_agent_id !== task.recipientAgentId) {
-      throw coded(
-        "COLLABORATION_TARGET_TASK_AGENT_MISMATCH",
-        `Target Task ${task.targetTaskId} is assigned to ${targetTask.main_agent_id}, not recipient Agent ${task.recipientAgentId}.`
-      );
-    }
-    if (!currentRequest) throw coded("COLLABORATION_TASK_REQUIRED", "The collaboration request no longer exists.");
-    const current = collaborationTargetEligibility(this.store, task, task.recipientSessionId);
-    if (current.active) {
-      if (["confirmation_approved", "initial_selection"].includes(options.reason)) {
-        this.onRoutingEvent("session_reused", {
-          taskId: task.taskId,
-          sessionId: current.logicalSessionId,
-          reason: options.reason
-        });
-      }
-      return { task, sessionId: current.logicalSessionId, providerSessionId: current.providerSessionId, created: false };
-    }
-    if (task.protocolVersion === "3.0") {
-      throw coded(
-        "RECIPIENT_SESSION_UNAVAILABLE",
-        `The immutable target Session for task ${task.taskId} is unavailable: ${current.reasons.join(", ") || "unresolved"}. Recover that logical Session before retrying delivery.`,
-        409
-      );
-    }
-
-    const sessions = this.store.listSessionsByWork(task.targetWorkId)
-      .filter((session) => (session.agentId ?? this.collaborationCore.getAgentForSession(session.id)?.agentId) === task.recipientAgentId);
-    const evaluated = sessions.map((session) => ({
-      session,
-      eligibility: collaborationTargetEligibility(this.store, task, session)
-    }));
-    this.onRoutingEvent("candidates_filtered", {
-      taskId: task.taskId,
-      recipientAgentId: task.recipientAgentId,
-      targetWorkId: task.targetWorkId,
-      candidates: evaluated.map(({ session, eligibility }) => ({
-        sessionId: eligibility.logicalSessionId ?? session.id,
-        sessionKind: session.sessionKind,
-        taskId: session.taskId ?? null,
-        active: eligibility.active,
-        rejectionReasons: eligibility.reasons
-      }))
-    });
-    const active = evaluated.filter((item) => item.eligibility.active);
-    const replacement = active[0] ?? null;
-    if (replacement) {
-      const rerouted = this.collaborationCore.rerouteTaskRecipient(task.taskId, replacement.eligibility.logicalSessionId, {
-        reason: options.reason ?? "selected_route_became_inactive",
-        previousRejectionReasons: current.reasons
-      });
-      this.onRoutingEvent("session_reselected", {
-        taskId: task.taskId,
-        previousSessionId: task.recipientSessionId,
-        sessionId: replacement.eligibility.logicalSessionId
-      });
-      return {
-        task: rerouted,
-        sessionId: replacement.eligibility.logicalSessionId,
-        providerSessionId: replacement.eligibility.providerSessionId,
-        created: false
-      };
-    }
-
-    const productTask = targetTask;
-    const agent = this.store.getAgent(task.recipientAgentId);
-    if (!agent) throw coded("AGENT_NOT_FOUND", `Agent not found: ${task.recipientAgentId}`);
-    this.onRoutingEvent("task_session_creation_started", {
-      taskId: task.taskId,
-      taskId: productTask.id,
-      recipientAgentId: agent.agentId,
-      previousSessionId: task.recipientSessionId,
-      previousRejectionReasons: current.reasons
-    });
-    return {startupCommand:{
-        taskId: productTask.id,
-        assigneeAgentId: agent.agentId,
-        expectedTaskVersion: Number(productTask.resource_version ?? 1),
-        providerId: this.store.settings?.().newSessionDefaults?.taskCreation?.providerId ?? this.defaultProviderId,
-        title: productTask.title,
-        idempotencyKey: `collaboration-delivery:${task.taskId}:start`,
-        sourceSessionId: task.initiatorSessionId ?? task.sourceSessionId
-      }};
   }
 
   #resolveSession(sessionId) {
@@ -1041,41 +826,6 @@ export class SessionCollaborationDatabaseService {
   }
 }
 
-export function resolveRecipientSession(service, metadata, actorId, input = {}) {
-  if (input.recipientSessionId) {
-    let explicit;
-    try {
-      explicit = service.getSession(metadata, actorId, input.recipientSessionId);
-    } catch (error) {
-      if (error.code === "RECIPIENT_SESSION_UNAVAILABLE"
-        && optional(input.targetWorkId)
-        && optional(input.sessionAgentId)) {
-        return null;
-      }
-      throw error;
-    }
-    return explicit.active
-      && explicit.sessionKind === "worker"
-      && (!input.taskId || explicit.taskId === input.taskId)
-      ? explicit
-      : null;
-  }
-  const intent = optional(input.routingIntent);
-  if (!intent) {
-    throw coded("ROUTING_INTENT_REQUIRED", "When only an Agent is specified, routing_intent must be existing_task_session, create_dedicated_session, or best_available. Work Chat is not a collaboration delivery target.");
-  }
-  if (!ROUTING_INTENTS.has(intent)) {
-    throw coded("INVALID_ROUTING_INTENT", `Unsupported collaboration routing intent: ${intent}. Work Chat is not a collaboration delivery target.`);
-  }
-  const candidates = service.discoverSessions(metadata, actorId, {
-    agentId: input.recipientAgentId,
-    workId: input.targetWorkId
-  });
-  if (intent === "create_dedicated_session" || !input.taskId) return null;
-  return candidates.find((item) => item.active
-    && item.sessionKind === "worker"
-    && item.taskId === input.taskId) ?? null;
-}
 
 export function collaborationSessionEligibility(store, sessionOrId) {
   const logical = typeof sessionOrId === "string"
@@ -1106,26 +856,6 @@ export function collaborationSessionEligibility(store, sessionOrId) {
     logicalSessionId: logical?.logicalSessionId ?? session?.logicalSessionId ?? null,
     providerSessionId: logical?.legacySessionId ?? session?.id ?? null
   };
-}
-
-function collaborationTargetEligibility(store, collaborationTask, sessionOrId) {
-  const eligibility = collaborationSessionEligibility(store, sessionOrId);
-  const reasons = [...eligibility.reasons];
-  if (eligibility.session && eligibility.session.sessionKind !== "worker") reasons.push("session_not_worker");
-  if (eligibility.session?.sessionKind === "worker" && eligibility.session.taskId !== collaborationTask.taskId) {
-    reasons.push("task_mismatch");
-  }
-  const productTask = collaborationTask?.taskId ? store.getTask(collaborationTask.taskId) : null;
-  if (!collaborationTask?.taskId) reasons.push("task_missing");
-  else if (!productTask) reasons.push("task_not_found");
-  if (productTask && eligibility.session?.sessionKind === "worker") {
-    if (productTask.work_id !== collaborationTask.targetWorkId) reasons.push("task_work_mismatch");
-    if (productTask.main_agent_id && productTask.main_agent_id !== collaborationTask.recipientAgentId) {
-      reasons.push("task_agent_mismatch");
-    }
-    if (productTask.current_session_id !== eligibility.session.id) reasons.push("task_session_superseded");
-  }
-  return { ...eligibility, active: reasons.length === 0, reasons };
 }
 
 function uniqueSessions(sessions) {

@@ -221,8 +221,10 @@ test('stale answers and untrusted senders cannot resolve or replace a changed de
   const f=await fixture(t),plan=(await f.create()),decisions=decisionService(f),scope={mainId:f.logicalId,shadowId:'shadow',planId:plan.planId};
   const old=(await decisions.propose(scope,question)),oldItem=f.store.getSessionItem(f.sessionId,old.id),answer={[oldItem.userInput.questions[0].id]:['Short']};
   await assert.rejects((decisions.answer(f.sessionId,old.id,answer,{type:'background'})),{code:'SHADOW_DECISION_USER_REQUIRED'});
-  decisions.shadow.readyRecipient=async()=>{(await decisions.propose(scope,{...question,existingDecisionId:old.id,question:'Choose the updated retention policy now?'}));return {sessionId:f.logicalId};};
-  await assert.rejects((decisions.answer(f.sessionId,old.id,answer,{type:'desktop'})),{code:'SHADOW_DECISION_CHANGED'});
+  const admission = await decisions.prepareAnswer(f.sessionId,old.id,answer,{type:'desktop'});
+  await decisions.propose(scope,{...question,existingDecisionId:old.id,question:'Choose the updated retention policy now?'});
+  await assert.rejects(f.namedStore.command("coordinationDecisionAnswer",
+    [f.sessionId,old.id,answer,{type:'desktop'},admission.questionRevision]),{code:'SHADOW_DECISION_CHANGED'});
   assert.equal((await decisions.pending(f.logicalId)).length,1);assert.equal(f.store.listAgentTasksForSession('provider:shadow').length,0);
 });
 

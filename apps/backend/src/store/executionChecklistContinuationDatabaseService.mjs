@@ -117,20 +117,11 @@ export class ExecutionChecklistContinuationDatabaseService {
     const selection=selectChecklistWork({plan,runtime,operations:coverage,waits:[...waits,...manualWaits],budgetPaused:budget?.paused===true});
     if(selection.kind==='progress_only')return selection;
     if(selection.kind==='execute') {
-      // Native work and direct user input have priority. Its terminal callback
-      // revisits the plan; no status-check model call or polling is introduced.
       const source=this.store.getLogicalSession(runtime.responsibleSessionId);
-      const current=source&&this.store.getRunningAgentTaskForSession(source.legacySessionId);
-      if(current||source&&this.store.listUnsettledSessionTurns(source.legacySessionId).length)return selection;
       let target=owner.route;
       if(owner.task.coordination_enabled===1||plan.steps.some(step=>step.assignment)) {
-        const resolved=this.coordinator?.shadow?.resolveRecipient(plan.logicalSessionId);
-        if(resolved?.status!=='ready'){
-          this.coordinator?.shadow?.requestRecovery(plan.logicalSessionId);
-          return this.update(plan,{...runtime,state:'waiting_dependency',reason:'等待汇总会话恢复后继续原清单。'});
-        }
-        if(!resolved)throw fault('CHECKLIST_SHADOW_UNAVAILABLE','尚未恢复负责推进的汇总影子。');
-        target=this.store.getLogicalSession(resolved.sessionId);
+        const id=this.coordinator?.shadow?.mailboxRecipient(plan.logicalSessionId).sessionId ?? plan.logicalSessionId;
+        target=this.store.getLogicalSession(id);
       }else if(source&&(!coordinationDelegation(this.store,source.logicalSessionId)||this.coordinator?.shadow?.forShadow(source.logicalSessionId)))target=source;
       const fresh=this.repository.runtime(planId);
       if(fresh.generation!==runtime.generation||fresh.pauseReason==='user')return null;
@@ -139,7 +130,6 @@ export class ExecutionChecklistContinuationDatabaseService {
         || this.manualChildWaits(latest).some(wait=>selection.stepIds.includes(wait.stepId))) {
         this.changed(latest);return null;
       }
-      if(this.store.getRunningAgentTaskForSession(target.legacySessionId)||this.store.listUnsettledSessionTurns(target.legacySessionId).length)return selection;
       // Idempotence: a reconcile can be scheduled by a stale failure event, a
       // checklist publish, or a dependency callback while the current
       // continuation is still queued/running. Never enqueue sequence+1 on top
@@ -155,13 +145,11 @@ export class ExecutionChecklistContinuationDatabaseService {
       const sequence=(runtime.sequence??0)+1,id=`checklist-run:${planId}:${runtime.generation}:${sequence}`;
       this.store.runInTransaction(()=>{
         const live=this.repository.runtime(planId);if(live.generation!==runtime.generation||live.pauseReason==='user')return;
-        const session=this.store.getSession(target.legacySessionId);
-        const result=this.mailbox.enqueueExternalOperation({taskId:id,sessionId:session.id,agentId:session.agentId,kind:'user',priority:5,localVisibility:'status_only',
+        const result=this.mailbox.enqueueExternalOperation({taskId:id,sessionId:target.logicalSessionId,kind:'user',priority:5,localVisibility:'status_only',
           text:`继续执行原指令的未完成清单。先读取 planId=${planId}，从事项 ${selection.stepIds.join('、')} 继续；更新实际完成情况。不要重复已完成的工作、测试或Git操作。若仍未完成，落实后续执行、具体依赖或真正的用户问题，不能只汇报便结束。`,
           source:{type:'mailbox_event',executionPlanId:planId,checklistContinuation:{planId,generation:runtime.generation,stepIds:selection.stepIds,stepRevisions:Object.fromEntries(plan.steps.map(s=>[s.stepId,s.executionRevision??0])),instructionId:runtime.instructionId,sourceOperationId:runtime.sourceOperationId}}},
           {sourceType:'system',authorization:{sourceId:id,purpose:'checklist_continuation',ownerLogicalSessionId:target.logicalSessionId,planId,generation:runtime.generation}});
         this.repository.saveRuntime(planId,{...runtime,state:'queued',operationId:result.task.taskId,responsibleSessionId:target.logicalSessionId,sequence,nextStepIds:selection.stepIds,queuedProgressKey:signature,reason:null});
-        this.mailbox.wakeAfterCommit(target.legacySessionId,result.task.taskId);
       });
       return this.publish(plan);
     }

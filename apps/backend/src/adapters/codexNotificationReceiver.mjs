@@ -1,4 +1,4 @@
-import { mapCodexProviderNotification } from "../application/providerEventEnvelope.mjs";
+import { mapCodexProviderNotification, persistsCodexNotification, recoveredFinalItemEvent } from "../application/providerEventEnvelope.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { OrderedProviderIngress } from "../application/orderedProviderIngress.mjs";
 
@@ -11,20 +11,38 @@ export function createCodexNotificationReceiver({
 }) {
   const ingress = new OrderedProviderIngress();
   function handleCodexAppServerNotificationSafely(message) {
-    const key = message?.params?.threadId ?? "unbound";
+    const key = message?.params?.threadId;
+    if (!key || !persistsCodexNotification(message)) return Promise.resolve();
+    const { method, params } = message;
     // Native runtime caches may advance to the next Turn while the database
     // is awaited. Capture the event's items before the first async boundary.
     let liveItems;
-    try { liveItems = key === "unbound" ? [] : codexRuntime.liveItemsForThread(key); }
+    try {
+      liveItems = [];
+      if (method === "turn/completed") {
+        liveItems = codexRuntime.liveItemsForThread(key).filter(item => item.turnId === params.turn?.id
+          && item.type === "imageView" && item.text?.trim() && !item.images?.length);
+      } else if (method === "corptie/codexApprovalRequested" && !params.item) {
+        liveItems = codexRuntime.liveItemsForThread(key).filter(item => item.id === `${key}:app-server-approval:${params.requestId}`);
+      } else if (params.item?.id && (method === "item/completed" || method === "item/started")) {
+        const item = codexRuntime.liveItemForThread(key, params.item.id);
+        if (item) liveItems = [item];
+        if (method === "item/completed" && item?.type === "agentMessage" && params.item.text?.trim()) {
+          liveItems = [{ ...item, text: params.item.text, status: "completed" }];
+        }
+      }
+    }
     catch (error) { return reportFailure(message, error); }
-    return ingress.run(key, { message, liveItems }, handleNotification).catch(error => reportFailure(message, error));
+    return ingress.run(key, { message, liveItems }, handleNotification,
+      method === "turn/completed" || (method === "item/completed" && params.item?.type === "agentMessage")).catch(error => reportFailure(message, error));
   }
 
   async function handleNotification({ message, liveItems }) {
     const method = message?.method ?? "unknown";
     const threadId = message?.params?.threadId ?? null;
     if (!threadId) return;
-    const context = await store.readProviderIngressContext("codex-app-server", threadId);
+    const context = await store.readProviderIngressContext("codex-app-server", threadId,
+      method === "turn/completed" && message.params.turn?.status === "completed" ? message.params.turn.id : null);
     const logical = context.logicalRoute;
     const sessionId = logical?.legacySessionId ?? (threadId ? `codex:${threadId}` : null);
     if (method === "turn/completed" && threadId && sessionId) {
@@ -137,7 +155,7 @@ export function createCodexNotificationReceiver({
       bindingId: `unresolved:codex-app-server:${threadId}`,
       providerId: "codex-app-server",
       providerSessionId: threadId,
-      logicalSessionId: logicalRoute?.id ?? null,
+      logicalSessionId: logicalRoute?.logicalSessionId ?? null,
       routingVersion: Number(logicalRoute?.routingVersion ?? 1)
     };
     const providerEnvelope = mapCodexProviderNotification({
@@ -148,6 +166,13 @@ export function createCodexNotificationReceiver({
       receivedAt: now()
     });
     if (providerEnvelope) {
+      if (providerEnvelope.type === "turn.completed" && context.missingFinalItems?.length) {
+        const items = await codexRuntime.readMissingFinalItems(threadId, providerEnvelope.turnId, context.missingFinalItems);
+        for (const item of items) {
+          const result = await providerEventIngestion.ingest(recoveredFinalItemEvent(envelopeBinding, item, now()));
+          if (!["applied", "duplicate"].includes(result.status)) return result;
+        }
+      }
       const ingestion = await providerEventIngestion.ingest(providerEnvelope);
       if (ingestion.status === "applied") {
         await handleCommittedCodexProviderEvent({

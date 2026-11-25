@@ -40,10 +40,6 @@ export async function initializeBackendStoreReadiness({
     })();
   }))).catch(error => console.error("[artifact-commit-gate] repository inventory failed", error));
   await chatResourceService.initialize();
-  const collaborationMigration = await collaborationCore.initialize();
-  if (collaborationMigration.status === "applied") {
-    console.log(`[collaboration-migration] id=${collaborationMigration.migrationId} migratedTasks=${collaborationMigration.migratedTaskCount}`);
-  }
   const stateSyncService = new StateSyncService({
     snapshot: readControlPlaneSnapshotEnvelope, changes: readControlPlaneChanges, revision: stateRevision
   });

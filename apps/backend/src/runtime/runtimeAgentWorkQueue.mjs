@@ -7,10 +7,10 @@ import { normalizeSessionMessageLatencyTrace, logSessionMessageLatency } from ".
 // Runtime membership is local. Ownership, policy, dispatch intent and outcomes
 // are fixed transactional commands in the database Worker.
 export function createRuntimeAgentWorkQueue({
-  store, collaborationCore, sessionChannelService, collaborationDispatcher,
-  inspectCollaborationSession, resolveCollaborationDeliveryRoute,
+  store, sessionChannelService,
+  inspectCollaborationSession,
   scheduleAgentWorkDrain, dispatchSessionChannelDelivery, sendUnifiedSessionMessage,
-  syncSessionChannelDeliveriesIntoAgentWorkQueue, syncCollaborationDeliveriesIntoAgentWorkQueue,
+  syncSessionChannelDeliveriesIntoAgentWorkQueue,
   channelMailbox, sessionMailbox, providerDispatchDecision = () => dispatchReady(),
   isWorkspaceMutationActive = () => false, inspectWorkspaceDispatchBlocker = null
 }) {
@@ -81,23 +81,24 @@ export function createRuntimeAgentWorkQueue({
   }
   async function route(task) {
     if (task.kind !== 'collaboration') return { task, route: null };
-    const channel = task.source?.type === 'session_channel';
-    const envelope = await (channel ? sessionChannelService : collaborationCore).getDeliveryEnvelope(task.deliveryId);
+    if (task.source?.type !== 'session_channel') {
+      await block(task, dispatchBlocked('DELIVERY_TYPE_RETIRED', 'rejected'));
+      return null;
+    }
+    const envelope = await sessionChannelService.getDeliveryEnvelope(task.deliveryId);
     if (!envelope) {
-      await block(task, dispatchBlocked(channel ? 'CHANNEL_DELIVERY_ENVELOPE_MISSING' : 'COLLABORATION_DELIVERY_ENVELOPE_MISSING',
+      await block(task, dispatchBlocked('CHANNEL_DELIVERY_ENVELOPE_MISSING',
         'rejected', `Delivery ${task.deliveryId} no longer has an envelope.`)); return null;
     }
     let resolved;
     try {
-      resolved = channel ? await sessionChannelService.resolveDeliveryRoute(task.deliveryId)
-        : await resolveCollaborationDeliveryRoute(envelope, 'agent_work_dequeue_preflight');
+      resolved = await sessionChannelService.resolveDeliveryRoute(task.deliveryId);
     } catch (error) {
       // A failed route lookup has not dispatched anything. Persist a refusal,
       // but do not overwrite a delivery whose result became uncertain meanwhile.
       if (error.outcome === 'unknown') throw error;
-      if (channel) await sessionChannelService.updateDelivery(task.deliveryId, {
+      await sessionChannelService.updateDelivery(task.deliveryId, {
         status: 'failed', incrementAttempt: true, nextAttemptAt: null, lastError: error.message });
-      else await collaborationDispatcher.failRoute(task.deliveryId, error, { envelope, eventType: 'dequeue_route_failed' });
       await block(task, dispatchBlocked(error.code ?? 'RECIPIENT_ROUTE_FAILED', 'rejected', error.message)); return null;
     }
     if (resolved.providerSessionId !== task.sessionId) {
@@ -197,9 +198,7 @@ export function createRuntimeAgentWorkQueue({
     try {
       let turnId = null;
       if (claimed.kind === 'collaboration') {
-        const delivered = claimed.source?.type === 'session_channel'
-          ? await dispatchSessionChannelDelivery(claimed.deliveryId, routed.route)
-          : await collaborationDispatcher.dispatch(claimed.deliveryId, { resolvedRoute: routed.route });
+        const delivered = await dispatchSessionChannelDelivery(claimed.deliveryId, routed.route);
         if (delivered?.status !== 'delivered') {
           const knownWaiting = ['pending', 'queued'].includes(delivered?.status);
           const result = await store.settleRuntimeQueueDispatch(claimed, {
@@ -240,7 +239,6 @@ export function createRuntimeAgentWorkQueue({
   async function discover() {
     await sessionMailbox?.syncQueuedOperations(registerRuntimeQueuedWork);
     await syncSessionChannelDeliveriesIntoAgentWorkQueue();
-    await syncCollaborationDeliveriesIntoAgentWorkQueue();
   }
   async function tickAgentWorkQueue({ forceDiscovery = true } = {}) {
     const sessions = () => [...new Set([...queuedBySession.keys(), ...watchedSessions])];

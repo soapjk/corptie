@@ -20,7 +20,6 @@ export const executionQueueSchemaSql = `      CREATE TABLE IF NOT EXISTS agent_o
         completed_at TEXT,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (agent_id) REFERENCES agents(agent_id) ON DELETE CASCADE,
-        FOREIGN KEY (delivery_id) REFERENCES collaboration_deliveries(delivery_id) ON DELETE CASCADE,
         FOREIGN KEY (channel_delivery_id) REFERENCES session_collaboration_deliveries(delivery_id) ON DELETE CASCADE,
         UNIQUE (delivery_id),
         UNIQUE (channel_delivery_id)
@@ -149,21 +148,5 @@ export const executionQueueSchemaSql = `      CREATE TABLE IF NOT EXISTS agent_o
       ON automation_notification_feed(environment, sequence);
       CREATE INDEX IF NOT EXISTS idx_automation_notification_retention
       ON automation_notification_feed(created_at);
-
-      CREATE TABLE IF NOT EXISTS collaboration_events (
-        event_id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL,
-        sequence INTEGER NOT NULL,
-        type TEXT NOT NULL,
-        actor_agent_id TEXT,
-        payload_json TEXT NOT NULL DEFAULT '{}',
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (task_id) REFERENCES collaboration_requests(task_id) ON DELETE CASCADE,
-        FOREIGN KEY (actor_agent_id) REFERENCES agents(agent_id) ON DELETE RESTRICT,
-        UNIQUE (task_id, sequence)
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_collaboration_events_task
-      ON collaboration_events(task_id, sequence ASC);
 
 `;

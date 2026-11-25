@@ -55,16 +55,10 @@ struct ThreadItemView: View {
                         .font(.system(size: 8.5, weight: .bold))
                         .frame(width: 10)
                         .foregroundStyle(CorptiePalette.secondaryText)
-                    Group {
-                        if isSessionChannelAuthorization {
-                            Image(systemName: "bubble.left.and.bubble.right.fill")
-                        } else {
-                            CollaborationHandshakeIcon().frame(width: 12, height: 12)
-                        }
-                    }
+                    Image(systemName: "bubble.left.and.bubble.right.fill")
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(CorptiePalette.softBlue)
-                    Text(L10n(isSessionChannelAuthorization ? "首次授权并发送" : "确认发送协作任务"))
+                    Text(L10n("首次授权并发送"))
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(CorptiePalette.primaryText)
                     Spacer(minLength: 4)
@@ -85,7 +79,7 @@ struct ThreadItemView: View {
             if isCollaborationConfirmationExpanded {
                 Divider()
                     .overlay(CorptiePalette.collaborationBorder.opacity(0.42))
-                if isSessionChannelAuthorization, collaborationConfirmationStatus == "pending" {
+                if collaborationConfirmationStatus == "pending" {
                     Text(L10n("首次与此会话建立通道，或原通道已撤销。授权仅适用于这两个 Session。"))
                         .font(.caption).foregroundStyle(CorptiePalette.secondaryText).padding(10)
                 }
@@ -115,17 +109,11 @@ struct ThreadItemView: View {
                                     taskId: item.collaborationTargetCorptieTaskId
                                 )
                             )
-                        } else if isSessionChannelAuthorization {
+                        } else {
                             collaborationConfirmationField(
                                 icon: "person.badge.plus",
                                 label: "目标 Session",
                                 value: L10n("确认后创建目标 CorptieTask 与 Session")
-                            )
-                        } else {
-                            collaborationConfirmationField(
-                                icon: "checklist",
-                                label: "目标 CorptieTask",
-                                value: collaborationPendingTargetCorptieTask
                             )
                         }
                         if let sourceWork = collaborationWork(
@@ -145,20 +133,6 @@ struct ThreadItemView: View {
                         collaborationConfirmationField(icon: "text.alignleft", label: "消息", value: collaborationPresentationText)
                     }
 
-                    if !isSessionChannelAuthorization,
-                       let criteria = item.collaborationAcceptanceCriteria, !criteria.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(L10n("验收标准"))
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(CorptiePalette.secondaryText)
-                            ForEach(criteria, id: \.self) { criterion in
-                                Label(criterion, systemImage: "checkmark.circle")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(CorptiePalette.primaryText)
-                            }
-                        }
-                    }
-
                     if collaborationConfirmationStatus == "pending",
                        let confirmationId = item.collaborationConfirmationId {
                         HStack(spacing: 8) {
@@ -166,8 +140,8 @@ struct ThreadItemView: View {
                                 backendClient.respondToCollaborationConfirmation(confirmationId: confirmationId, approve: true)
                             } label: {
                                 Label(
-                                    L10n(isSessionChannelAuthorization ? "授权并发送" : "确认发送"),
-                                    systemImage: isSessionChannelAuthorization ? "checkmark.shield.fill" : "paperplane.fill"
+                                    L10n("授权并发送"),
+                                    systemImage: "checkmark.shield.fill"
                                 )
                                     .frame(maxWidth: .infinity)
                             }
@@ -252,13 +226,6 @@ struct ThreadItemView: View {
         return title
     }
 
-    private var collaborationPendingTargetCorptieTask: String {
-        let title = nonEmpty(item.collaborationTaskTitle).flatMap { looksLikeTechnicalID($0) ? nil : $0 }
-        let resolvedIdentity = title ?? L10n("未命名协作任务")
-        guard nonEmpty(item.collaborationTargetCorptieTaskId) == nil else { return resolvedIdentity }
-        return "\(resolvedIdentity) · \(L10n("确认后在目标 Work 下新建"))"
-    }
-
     private func looksLikeTechnicalID(_ value: String) -> Bool {
         let normalized = value.lowercased()
         return normalized.hasPrefix("session:")
@@ -267,7 +234,7 @@ struct ThreadItemView: View {
     }
 
     private var isCollaborationConfirmationItem: Bool {
-        ConversationPresentationKind.resolve(
+        isSessionChannelAuthorization && ConversationPresentationKind.resolve(
             type: item.type, presentationRole: item.presentationRole) == .collaborationConfirmation
     }
 
@@ -509,10 +476,6 @@ struct ThreadItemView: View {
 
     private var collaborationKindLabel: String {
         switch item.collaborationMessageKind?.lowercased() {
-        case "change_request": "修改请求"
-        case "needs_information": "澄清请求"
-        case "update_ready": "结果"
-        case "verification_result": "验收结果"
         case "question": "请求"
         default: "协作消息"
         }
@@ -820,7 +783,7 @@ struct ThreadItemView: View {
 
     private var itemRoleLabel: String {
         if item.sourceType == "collaboration" {
-            return L10n("协作任务")
+            return L10n("协作消息")
         }
         switch item.type {
         case "userMessage":

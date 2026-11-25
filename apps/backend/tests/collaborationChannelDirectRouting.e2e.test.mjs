@@ -1,3 +1,5 @@
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { AsyncCollaborationCore } from "../src/application/asyncCoordinationServices.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -77,7 +79,7 @@ test(`${sessionKind}: catalog-to-HTTP Channel routing confirms, reuses, and reje
     );
   } finally {
     await new Promise((resolve) => value.server.close(resolve));
-    value.store.close();
+    await value.store.close();
     await rm(value.directory, { recursive: true, force: true });
   }
 });
@@ -96,7 +98,7 @@ test("bundled Skill and runtime instruction use exact-alias-first routing", asyn
   assert.match(skill, /Only after `RECIPIENT_SESSION_NOT_FOUND` or `RECIPIENT_SESSION_ALIAS_AMBIGUOUS`/);
   assert.match(skill, /requires the direct user's explicit confirmation/);
   assert.match(skill, /target Work and Agent resources/);
-  assert.match(runtimeInstructions, /call corptie_collaboration_channel_open directly with recipient_session_name/);
+  assert.match(runtimeInstructions, /corptie_collaboration_channel_open.*recipient_session_name without pre-discovering/s);
 });
 
 async function measuredOpen(value, args) {
@@ -139,19 +141,15 @@ async function fixture(sessionKind = "worker") {
   });
   await store.initialize();
   let aliasLookups = 0;
-  const findLogicalSessionsByName = store.findLogicalSessionsByName.bind(store);
-  store.findLogicalSessionsByName = (...args) => {
-    aliasLookups += 1;
-    return findLogicalSessionsByName(...args);
-  };
   const core = new CollaborationCore(store);
-  const works = new WorkApplicationService({ store });
+  const port = workWorkspaceTestStore(store);
+  const works = new WorkApplicationService({ store: port });
   const source = store.createAgent({ id: "agent:source", name: "Source", role: "independentContributor" });
   const target = store.createAgent({ id: "agent:target", name: "Target", role: "independentContributor" });
-  const sourceWork = works.createWork({
+  const sourceWork = await works.createWork({
     id: "work:source", name: "Source", contributorAgentIds: [source.agentId]
   });
-  const targetWork = works.createWork({
+  const targetWork = await works.createWork({
     id: "work:target", name: "Target", contributorAgentIds: [target.agentId]
   });
   bind(store, core, directory, {
@@ -170,15 +168,19 @@ async function fixture(sessionKind = "worker") {
   });
 
   const collaboration = new SessionCollaborationService({
-    store, workService: works, collaborationCore: core, defaultProviderId: "test-provider",
+    store: port, workService: works, collaborationCore: core, defaultProviderId: "test-provider",
     workSessionStartApplicationService: { start: async () => { throw new Error("unexpected start"); } }
   });
   const channels = new SessionChannelService({ store, collaborationCore: core });
+  const httpCore = new AsyncCollaborationCore({ store: { command: (...args) => port.command(...args), query: (name, args) => {
+    if (name === "readCoordinationRecipientAlias") aliasLookups++;
+    return port.query(name, args);
+  } } });
   const staged = [];
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, `http://${request.headers.host}`);
     if (!handleCollaborationHttpRequest({
-      request, response, url, core, sessionCollaborationService: collaboration,
+      request, response, url, core: httpCore, sessionCollaborationService: collaboration,
       sessionChannelService: channels,
       onChannelRequestStaged: async (requestValue) => staged.push(requestValue)
     })) response.writeHead(404).end();

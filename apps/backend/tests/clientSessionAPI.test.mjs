@@ -116,7 +116,7 @@ test("device history preserves typed timeline presentation without leaking provi
           collaborationInitiatorSessionId: "session:source", collaborationInitiatorSessionTitle: "Source",
           collaborationRecipientSessionId: "session:target", collaborationRecipientSessionTitle: "Target",
           collaborationSourceWorkName: "Work A", collaborationTargetWorkName: "Work B",
-          collaborationMessageKind: "change_request", collaborationAcceptanceCriteria: ["One", 2],
+          collaborationMessageKind: "message",
           collaborationRoutingVersion: 4, rawEventEnvelope: "private" },
       ] }) });
     const { items } = await api.messages(identity, "session:test", new URLSearchParams());
@@ -131,7 +131,6 @@ test("device history preserves typed timeline presentation without leaking provi
     assert.equal(items[3].collaborationDirection, "inbound");
     assert.equal(items[3].collaborationInitiatorSessionTitle, "Source");
     assert.equal(items[3].collaborationTargetWorkName, "Work B");
-    assert.deepEqual(items[3].collaborationAcceptanceCriteria, ["One"]);
     assert.equal(items[3].collaborationRoutingVersion, 4);
     for (const key of ["rawMetadataJSON", "rawEventEnvelope", "providerCredentials"]) {
       assert.equal(Object.hasOwn(items[0], key), false);

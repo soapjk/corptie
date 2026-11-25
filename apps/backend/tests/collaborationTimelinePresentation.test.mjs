@@ -57,8 +57,7 @@ test("unverified collaboration and channel deliveries remain diagnostic system e
   const channel = api.agentWorkTimelineItem({ ...base, source: { type: "session_channel" } }, "recipient");
   assert.equal(channel, null);
   const legacy = api.agentWorkTimelineItem({ ...base, source: { type: "collaboration" } }, "recipient");
-  assert.equal(legacy.systemEventReason, "missing_task_id");
-  assert.equal(JSON.parse(legacy.rawEventEnvelope).eventType, "AgentTask");
+  assert.equal(legacy.presentationRole, "system_event");
 });
 
 test("channel inbound input stays in the mailbox instead of becoming a user message", () => {
@@ -76,33 +75,6 @@ test("channel inbound input stays in the mailbox instead of becoming a user mess
     source: { type: "session_channel" }
   }, "recipient");
   assert.equal(item, null);
-});
-
-test("legacy collaboration preserves send-time names and resource route", () => {
-  const { api, deliveries } = fixture();
-  deliveries.set("delivery", {
-    task: {
-      taskId: "request", sourceWorkId: "work-s", targetWorkId: "work-r",
-      initiatorSessionId: "sender", initiatorNameAtSend: "At send", sourceTaskId: "task-s"
-    },
-    message: {
-      senderSessionId: "sender", recipientSessionId: "recipient", body: "verified",
-      envelope: {
-        sender: { sessionId: "sender" }, recipient: { sessionId: "recipient" },
-        resources: { sourceWorkId: "work-s", targetWorkId: "work-r", sourceAgentId: "agent-s" }
-      }
-    }
-  });
-  const item = api.agentWorkTimelineItem({
-    taskId: "work", kind: "collaboration", status: "completed", deliveryId: "delivery",
-    source: { taskId: "request" }
-  }, "recipient");
-  assert.equal(item.presentationRole, "collaboration");
-  assert.equal(item.collaborationInitiatorSessionTitle, "At send");
-  assert.equal(item.collaborationRecipientSessionTitle, "Recipient logical");
-  assert.equal(item.collaborationTargetTaskId, "request");
-  assert.equal(item.collaborationRelation, "delegated");
-  assert.equal(item.collaborationSenderName, "agent-s");
 });
 
 test("outbound channel projection keeps sender identity and resource context precedence", () => {
@@ -125,16 +97,7 @@ test("outbound channel projection keeps sender identity and resource context pre
 
 test("confirmation projections retain distinct authorization contracts and fallback titles", () => {
   const { api } = fixture();
-  assert.equal(api.collaborationConfirmationTimelineItem({}, "sender"), null);
   assert.equal(api.sessionChannelAuthorizationTimelineItem({}, "sender"), null);
-  const legacy = api.collaborationConfirmationTimelineItem({
-    confirmationId: "confirm", status: "pending", initiatorSessionId: "legacy-sender",
-    recipientSessionId: "recipient", request: { taskId: "request", summary: "Approve" }
-  }, "sender");
-  assert.equal(legacy.turnStatus, "waiting_approval");
-  assert.equal(legacy.collaborationInitiatorSessionTitle, "Sender logical");
-  assert.equal(legacy.collaborationRecipientSessionTitle, "Recipient");
-  assert.equal(legacy.collaborationRelation, "delegated");
   const channel = api.sessionChannelAuthorizationTimelineItem({
     requestId: "request", requestingSessionId: "sender", requestedRecipientSessionId: "recipient",
     status: "approved", request: { summary: "Approve" }

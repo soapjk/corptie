@@ -69,7 +69,6 @@ struct CodexThreadDetailEqualityTests {
             collaborationProcessingStatus: item.collaborationProcessingStatus,
             collaborationConfirmationId: item.collaborationConfirmationId,
             collaborationConfirmationStatus: item.collaborationConfirmationStatus,
-            collaborationAcceptanceCriteria: item.collaborationAcceptanceCriteria,
             fileChanges: item.fileChanges, turnDiff: item.turnDiff
         )
     }

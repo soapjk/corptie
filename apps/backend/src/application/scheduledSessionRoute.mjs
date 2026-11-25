@@ -8,29 +8,12 @@ export function createScheduledSessionRouteResolver({ store, collaborationCore }
     if (!logical) {
       routeError("SESSION_NOT_FOUND", `Logical Session ${logicalSessionId} no longer exists.`);
     }
-    if (logical.archived) {
-      routeError("SESSION_ARCHIVED", `Logical Session ${logicalSessionId} is archived.`);
-    }
-    if (!logical.activeBinding || logical.activeBinding.state !== "active") {
-      routeError("ROUTE_UNAVAILABLE", `Logical Session ${logicalSessionId} has no active Provider binding.`);
-    }
     const session = logical.legacySessionId ? await store.getSession(logical.legacySessionId) : null;
-    if (session?.archived) {
-      routeError("SESSION_ARCHIVED", `Session ${session.id} is archived.`);
-    }
-    const agent = session ? await collaborationCore.getAgentForSession(session.id) : null;
-    if (!session || !agent) {
-      routeError(
-        session ? "AGENT_NOT_FOUND" : "SESSION_NOT_FOUND",
-        session
-          ? `Logical Session ${logicalSessionId} has no authorized Agent.`
-          : `Logical Session ${logicalSessionId} has no current Session projection.`
-      );
-    }
+    const agent = session && !session.agentId ? await collaborationCore.getAgentForSession(session.id) : null;
     return {
       logicalSession: logical,
-      sessionId: session.id,
-      agentId: agent.agentId,
+      sessionId: logical.legacySessionId ?? logical.logicalSessionId,
+      agentId: session?.agentId ?? agent?.agentId ?? null,
       binding: logical.activeBinding
     };
   };

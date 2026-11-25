@@ -65,7 +65,7 @@ test("collaboration confirmation cards send explicit confirm and reject callback
     sessionId: "codex:thread-a",
     sessionTitle: "发起方会话",
     item: {
-      type: "collaborationConfirmation",
+      type: "collaborationConfirmation", collaborationAuthorizationKind: "session_channel",
       collaborationConfirmationId: "confirmation-a",
       collaborationConfirmationStatus: "pending",
       collaborationInitiatorSessionId: "session:checkout",
@@ -76,7 +76,6 @@ test("collaboration confirmation cards send explicit confirm and reject callback
       collaborationTargetWorkName: "支付可靠性",
       collaborationRequestTitle: "修复支付回调",
       presentationText: "请修复重复回调问题。",
-      collaborationAcceptanceCriteria: ["重复事件只处理一次"]
     }
   });
 

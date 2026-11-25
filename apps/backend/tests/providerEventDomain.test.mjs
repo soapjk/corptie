@@ -242,3 +242,26 @@ test('read-only discussion revalidates the queue claim and hands its answer to t
   assert.match(handoff.prompt, /merge is waiting/);
   assert.equal((await store.getAgentTask(queued.taskId)).status, 'completed');
 });
+
+test("final answer recovery updates one placeholder and survives a store restart", async t => {
+  const { store, open } = await fixture(t);
+  const binding = event("turn.started");
+  await store.ingestProviderEvent(binding);
+  const item = { id: "final", turnId: binding.turnId, type: "agentMessage", text: "", presentationRole: "final_answer",
+    createdAt: binding.occurredAt, status: "inProgress", turnStatus: "inProgress" };
+  await store.ingestProviderEvent({ ...event("assistant.message.started"), itemId: item.id, payload: { item } });
+  const route = await store.readProviderIngressContext(binding.providerId, binding.providerSessionId, binding.turnId);
+  assert.equal(route.logicalRoute.legacySessionId, "session:one");
+  assert.deepEqual(route.missingFinalItems, [{ id: item.id, createdAt: item.createdAt }]);
+  const recovery = { ...event("assistant.message.completed"), rawPayload: { source: "provider_history" },
+    itemId: item.id, payload: { item: { ...item, text: "original", status: "completed" } } };
+  assert.equal((await store.ingestProviderEvent(recovery)).status, "applied");
+  await store.ingestProviderEvent(event("turn.completed"));
+  await store.close();
+  const reopened = await open();
+  assert.equal((await reopened.ingestProviderEvent(recovery)).status, "duplicate");
+  const read = await reopened.getSessionItem("session:one", item.id);
+  assert.equal(read.text, "original");
+  assert.equal(read.turnStatus, "completed");
+  assert.equal(read.createdAt, item.createdAt);
+});

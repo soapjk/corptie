@@ -2140,19 +2140,14 @@ private struct PadCollaborationCard: View {
     private var presentation: ClientCollaborationPresentation? { message.collaborationPresentation }
     private var status: String { submitting ? "submitting" : (resolvedStatus ?? presentation?.status ?? "queued") }
     private var isPending: Bool {
-        presentation?.isConfirmation == true && status.lowercased() == "pending"
+        presentation?.isChannelAuthorization == true && status.lowercased() == "pending"
     }
     private var title: String {
         if presentation?.isChannelAuthorization == true { return "首次授权并发送" }
-        if presentation?.isConfirmation == true { return "确认发送协作任务" }
         return "跨会话协作 · \(kindLabel)"
     }
     private var kindLabel: String {
         switch presentation?.messageKind.lowercased() {
-        case "change_request": return "修改请求"
-        case "needs_information": return "澄清请求"
-        case "update_ready": return "结果"
-        case "verification_result": return "验收结果"
         case "question": return "请求"
         default: return "协作消息"
         }
@@ -2207,12 +2202,6 @@ private struct PadCollaborationCard: View {
                         detail("来源 Task", presentation?.sourceTaskID)
                         detail("目标 Task", presentation?.targetTaskID)
                         detail("Channel", presentation?.channelID)
-                        if let criteria = presentation?.acceptanceCriteria, !criteria.isEmpty {
-                            Text("验收标准").font(.caption.weight(.semibold)).padding(.top, 2)
-                            ForEach(Array(criteria.enumerated()), id: \.offset) { _, criterion in
-                                Text("• \(criterion)").font(.caption).textSelection(.enabled)
-                            }
-                        }
                     }
                     .padding(.top, 6)
                 } label: {
@@ -2222,7 +2211,7 @@ private struct PadCollaborationCard: View {
             if isPending {
                 if canRespond {
                     HStack(spacing: 10) {
-                        Button(presentation?.isChannelAuthorization == true ? "授权" : "确认发送") {
+                        Button("授权") {
                             Task { await respond(approve: true) }
                         }
                         .buttonStyle(.borderedProminent)
@@ -2259,7 +2248,6 @@ private struct PadCollaborationCard: View {
     private var hasDetails: Bool {
         [presentation?.sourceWork, presentation?.targetWork, presentation?.sourceTaskID,
          presentation?.targetTaskID, presentation?.channelID].contains { $0 != nil }
-        || !(presentation?.acceptanceCriteria.isEmpty ?? true)
     }
 
     @ViewBuilder private func detail(_ label: String, _ value: String?) -> some View {

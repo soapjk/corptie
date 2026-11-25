@@ -17,15 +17,13 @@ export class SessionChannelService {
   requestChannel(input = {}) {
     const source = this.#requireActiveLogicalSession(input.requestingSessionId, "requestingSessionId");
     const recipient = input.recipientSessionId
-      ? this.#requireActiveLogicalSession(input.recipientSessionId, "recipientSessionId")
+      ? this.#requireLogicalSession(input.recipientSessionId, "recipientSessionId")
       : null;
     if (recipient && recipient.logicalSessionId === source.logicalSessionId) {
       throw channelError("CHANNEL_SELF_TARGET_FORBIDDEN", "A Session cannot open a Channel to itself.");
     }
     const body = requiredText(input.body, "body");
     const idempotencyKey = requiredText(input.idempotencyKey, "idempotencyKey");
-    const collected = recipient && this.upwardReportReceipt(source.logicalSessionId, recipient.logicalSessionId, input);
-    if (collected) return collected;
     const existingRequest = this.store.selectOne(
       "SELECT * FROM session_collaboration_channel_requests WHERE requesting_session_id=? AND idempotency_key=?",
       [source.logicalSessionId, idempotencyKey]
@@ -73,7 +71,6 @@ export class SessionChannelService {
     }
 
     const requestId = optionalText(input.requestId) ?? `channel_request:${this.idFactory()}`;
-    if (recipient) this.assertDirectRoute(source.logicalSessionId, recipient.logicalSessionId);
     const timestamp = this.clock();
     const request = {
       body,
@@ -109,7 +106,7 @@ export class SessionChannelService {
 
   resolveParentChildAuthorization(sourceId, recipientId) {
     const sourceLogical = this.#requireActiveLogicalSession(sourceId, "sourceSessionId");
-    const recipientLogical = this.#requireActiveLogicalSession(recipientId, "recipientSessionId");
+    const recipientLogical = this.#requireLogicalSession(recipientId, "recipientSessionId");
     const source = this.#resourceContext(sourceLogical.logicalSessionId), recipient = this.#resourceContext(recipientLogical.logicalSessionId);
     if (!source.taskId || !recipient.taskId || !source.workId || source.workId !== recipient.workId) return null;
     const sourceTask = this.store.getTask(source.taskId), recipientTask = this.store.getTask(recipient.taskId);
@@ -138,21 +135,9 @@ export class SessionChannelService {
     return null;
   }
 
-  assertDirectRoute(sourceId, recipientId) {
-    const from = this.#resourceContext(sourceId), to = this.#resourceContext(recipientId);
-    if (!from.taskId || !to.taskId || from.taskId === to.taskId || from.workId !== to.workId) return;
-    const first = this.taskLineage(from.taskId, from.workId);
-    const second = this.taskLineage(to.taskId, to.workId);
-    if (first && first.rootId === second?.rootId &&
-        !first.ancestors.has(to.taskId) && !second.ancestors.has(from.taskId)) {
-      throw channelError("SIBLING_SESSION_DIRECT_MESSAGE_UNAVAILABLE",
-        "同一任务树的执行子会话不能互发消息。本次未投递。通过验证清单登记失败或提交修复，宿主将待办交给负责会话。", 409);
-    }
-  }
-
   resolveTaskFamilyAuthorization(sourceId, recipientId) {
     const source=this.#requireActiveLogicalSession(sourceId,"sourceSessionId");
-    const recipient=this.#requireActiveLogicalSession(recipientId,"recipientSessionId");
+    const recipient=this.#requireLogicalSession(recipientId,"recipientSessionId");
     const a=this.#resourceContext(source.logicalSessionId),b=this.#resourceContext(recipient.logicalSessionId);
     if(!a.taskId || !b.taskId || !a.workId || a.workId!==b.workId) return null;
     const sourceLine=this.taskLineage(a.taskId,a.workId), recipientLine=this.taskLineage(b.taskId,b.workId);
@@ -188,7 +173,6 @@ export class SessionChannelService {
     // Retry-driven repair only. Never replay historical/rejected requests or
     // resolve a missing recipient by choosing another Task's current Session.
     if (request.status !== "pending" || !request.requestedRecipientSessionId) return null;
-    this.assertDirectRoute(request.requestingSessionId, request.requestedRecipientSessionId);
     const evidence = this.resolveAutomaticAuthorization(request.requestingSessionId, request.requestedRecipientSessionId);
     if (!evidence) return null;
     const confirmed = this.confirmRequest(request.requestId, {}, evidence);
@@ -230,8 +214,7 @@ export class SessionChannelService {
       if (request.status !== "pending") return;
       const source = this.#requireActiveLogicalSession(request.requestingSessionId, "requestingSessionId");
       const recipientId = target.recipientSessionId ?? request.requestedRecipientSessionId;
-      const recipient = this.#requireActiveLogicalSession(recipientId, "recipientSessionId");
-      this.assertDirectRoute(source.logicalSessionId, recipient.logicalSessionId);
+      const recipient = this.#requireLogicalSession(recipientId, "recipientSessionId");
       if (evidence?.type === "parent_child_policy") {
         const current = this.resolveParentChildAuthorization(source.logicalSessionId, recipient.logicalSessionId)
           ?? this.resolveTaskFamilyAuthorization(source.logicalSessionId, recipient.logicalSessionId);
@@ -382,8 +365,6 @@ export class SessionChannelService {
     if (![channel.sessionAId, channel.sessionBId].includes(sender.logicalSessionId)) {
       throw channelError("CHANNEL_PARTICIPANT_REQUIRED", "Only a Channel participant may send a message.", 403);
     }
-    const collected = this.upwardReportReceipt(sender.logicalSessionId, peerSessionId(channel, sender.logicalSessionId), input);
-    if (collected) return collected;
     const existing = this.store.selectOne(
       "SELECT * FROM session_collaboration_messages WHERE sender_session_id=? AND idempotency_key=?",
       [sender.logicalSessionId, requiredText(input.idempotencyKey, "idempotencyKey")]
@@ -408,7 +389,6 @@ export class SessionChannelService {
         idempotentReplay: true
       };
     }
-    this.assertDirectRoute(sender.logicalSessionId, peerSessionId(channel, sender.logicalSessionId));
     const timestamp = this.clock();
     let message;
     this.store.runInTransaction(() => {
@@ -432,20 +412,6 @@ export class SessionChannelService {
       delivery: this.getDeliveryByMessage(message.messageId),
       idempotentReplay: false
     };
-  }
-
-  upwardReportReceipt(senderId, recipientId, input) {
-    const sender = this.#resourceContext(senderId), recipient = this.#resourceContext(recipientId);
-    const child = sender.taskId && this.store.getTask(sender.taskId);
-    if (!child?.parent_task_id || child.parent_task_id !== recipient.taskId || sender.workId !== recipient.workId) return null;
-    if (normalizeMessageKind(input.messageKind) === "question") return null;
-    const reply = input.inReplyToMessageId && this.store.selectOne(`SELECT message_kind,sender_session_id,recipient_session_id
-      FROM session_collaboration_messages WHERE message_id=?`, [input.inReplyToMessageId]);
-    if (reply?.message_kind === "question" && reply.sender_session_id === recipientId && reply.recipient_session_id === senderId) return null;
-    // A successful no-op, not an error to retry and not a passive mailbox item.
-    // The actual execution result is collected independently when it stops.
-    return { status: "collected_by_host", reasonCode: "CHILD_REPORT_COLLECTED_BY_HOST", childTaskId: child.id,
-      instruction: "无需发送完成、状态或收件回执。请在本会话留下最终结果后结束；宿主会触发影子检查。只有无法自行确定的必要问题使用 message_kind=question。不要重试此汇报或寻找其他接收会话。" };
   }
 
   listMessages(channelId, actorSessionId, options = {}) {
@@ -646,7 +612,6 @@ export class SessionChannelService {
     if (envelope.channel.status !== "active") {
       throw channelError("CHANNEL_NOT_ACTIVE", `Channel ${envelope.channel.channelId} is ${envelope.channel.status}.`, 409);
     }
-    this.assertDirectRoute(envelope.message.senderSessionId, envelope.message.recipientSessionId);
     const delegatedRecipient = this.resolveDelegatedRecipient?.(envelope);
     const logical = this.#requireActiveLogicalSession(delegatedRecipient ?? envelope.message.recipientSessionId, "recipientSessionId");
     return {

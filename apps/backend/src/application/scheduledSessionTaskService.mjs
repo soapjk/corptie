@@ -454,24 +454,27 @@ export class ScheduledSessionTaskService {
       run = await this.store.updateScheduledSessionRun(run.runId, {
         stages: appendStage(run.stages, stage("authorization", "completed", now.toISOString()))
       });
-      if (await this.store.countActiveScheduledSessionRuns(task.taskId) > task.maxConcurrentRuns) {
-        operationError("AUTOMATION_CONCURRENCY_LIMIT", `Automation ${task.taskId} reached its concurrent run limit.`);
-      }
-      if (await this.store.countPendingScheduledSessionRunsForLogicalSession(task.logicalSessionId) > task.backpressureLimit) {
-        operationError("AUTOMATION_BACKPRESSURE", `Logical Session ${task.logicalSessionId} reached its automation queue limit.`);
+      const actions = task.actions?.length ? task.actions : [{ type: "queueSessionMessage", message: task.message }];
+      if (!actions.some(action => action.type === "queueSessionMessage")) {
+        if (await this.store.countActiveScheduledSessionRuns(task.taskId) > task.maxConcurrentRuns) {
+          operationError("AUTOMATION_CONCURRENCY_LIMIT", `Automation ${task.taskId} reached its concurrent run limit.`);
+        }
+        if (await this.store.countPendingScheduledSessionRunsForLogicalSession(task.logicalSessionId) > task.backpressureLimit) {
+          operationError("AUTOMATION_BACKPRESSURE", `Logical Session ${task.logicalSessionId} reached its automation queue limit.`);
+        }
       }
       const route = await this.resolveRoute(task.logicalSessionId, task);
-      if (!route?.sessionId || !route?.agentId || !route?.binding) {
-        operationError("ROUTE_UNAVAILABLE", `Logical Session ${task.logicalSessionId} has no usable active binding.`);
+      if (!route?.sessionId) {
+        operationError("ROUTE_UNAVAILABLE", `Logical Session ${task.logicalSessionId} has no mailbox address.`);
       }
       run = await this.store.updateScheduledSessionRun(run.runId, {
-        bindingId: route.binding.bindingId,
-        providerSessionId: route.binding.providerSessionId,
-        routingVersion: route.binding.routingVersion,
+        bindingId: route.binding?.bindingId,
+        providerSessionId: route.binding?.providerSessionId,
+        routingVersion: route.binding?.routingVersion,
         stages: appendStage(run.stages, stage("routing", "completed", now.toISOString(), {
           logicalSessionId: task.logicalSessionId,
-          bindingId: route.binding.bindingId,
-          routingVersion: route.binding.routingVersion
+          bindingId: route.binding?.bindingId,
+          routingVersion: route.binding?.routingVersion
         }))
       });
       let currentTask = await this.store.getScheduledSessionTask(task.taskId);
@@ -490,7 +493,6 @@ export class ScheduledSessionTaskService {
       }
       const actionResults = [];
       let queuedOperation = null;
-      const actions = task.actions?.length ? task.actions : [{ type: "queueSessionMessage", message: task.message }];
       for (let index = 0; index < actions.length; index += 1) {
         const action = actions[index];
         run = await this.store.updateScheduledSessionRun(run.runId, {
@@ -575,9 +577,9 @@ export class ScheduledSessionTaskService {
       const dispatchPatch = {
         status: deliveryStatus,
         agentTaskId: queuedOperation?.taskId ?? null,
-        bindingId: route.binding.bindingId,
-        providerSessionId: route.binding.providerSessionId,
-        routingVersion: route.binding.routingVersion,
+        bindingId: route.binding?.bindingId,
+        providerSessionId: route.binding?.providerSessionId,
+        routingVersion: route.binding?.routingVersion,
         queuedAt: queuedOperation ? now.toISOString() : null,
         completedAt: queuedOperation ? null : now.toISOString(),
         stages: appendStage(run.stages, stage("dispatch", "completed", this.now().toISOString(), { status: deliveryStatus })),
@@ -602,8 +604,8 @@ export class ScheduledSessionTaskService {
       await this.#record(queuedOperation ? "ScheduledSessionRunQueued" : "ScheduledSessionRunCompleted", updatedTask, updatedRun, { type: "system", id: this.leaseOwner }, {
         agentTaskId: queuedOperation?.taskId ?? null,
         targetSessionId: route.sessionId,
-        bindingId: route.binding.bindingId,
-        routingVersion: route.binding.routingVersion
+        bindingId: route.binding?.bindingId,
+        routingVersion: route.binding?.routingVersion
       });
       return updatedRun;
     } catch (error) {
