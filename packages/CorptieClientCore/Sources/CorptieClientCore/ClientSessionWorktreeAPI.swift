@@ -39,7 +39,7 @@ public struct ClientSessionWorktreeDetail: Decodable, Equatable, Sendable {
             switch action {
             case .merge: return h.role == "child" && h.actions.mergeToParent.available
             case .synchronize: return h.role == "child" ? h.actions.syncFromParent.available : h.actions.syncFromMain.available
-            case .converge: return false
+            case .converge, .integrate: return false
             }
         }
         guard attached, blockedReason == nil, let worktree, !worktree.isMain,
@@ -51,7 +51,7 @@ public struct ClientSessionWorktreeDetail: Decodable, Equatable, Sendable {
         switch action {
         case .synchronize: return behind > 0
         case .merge: return ahead > 0 && behind == 0
-        case .converge: return false
+        case .converge, .integrate: return false
         }
     }
 }
@@ -135,6 +135,9 @@ public struct ClientSessionWorktreeAPI: Sendable {
         return detail
     }
     public func prepare(sessionID: String, action: ClientWorktreePlanOperation, expectedWorktreeID: String? = nil) async throws -> ClientWorktreeJob {
+        guard action == .merge || action == .synchronize else {
+            throw ClientServiceFailure(statusCode: 409, code: "WORKTREE_STATE_CHANGED")
+        }
         let current = try await detail(sessionID: sessionID)
         if let expectedWorktreeID, current.worktree?.worktreeId != expectedWorktreeID {
             throw ClientServiceFailure(statusCode: 409, code: "WORKTREE_BINDING_CHANGED")

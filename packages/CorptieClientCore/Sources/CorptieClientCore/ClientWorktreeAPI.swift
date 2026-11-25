@@ -318,6 +318,13 @@ public struct ClientWorktreeGraphExecution: Decodable, Equatable, Sendable {
 }
 
 public struct ClientWorktreePlan: Decodable, Equatable, Sendable {
+    public struct Orchestration: Decodable, Equatable, Sendable {
+        public struct Step: Decodable, Equatable, Sendable {
+            public let label: String
+        }
+        public let steps: [Step]
+    }
+    public var orchestration: Orchestration? = nil
     public var taskScope: TaskHierarchyScope? = nil
     public var syncStrategy: String? = nil
     public let repositoryId: String
@@ -456,6 +463,7 @@ public enum ClientWorktreePlanOperation: String, CaseIterable, Sendable {
     case merge = "batch_merge"
     case synchronize = "one_way_sync"
     case converge
+    case integrate
 }
 
 public struct ClientWorktreePlanRequest: Encodable, Sendable {
