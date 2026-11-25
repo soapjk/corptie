@@ -12,6 +12,8 @@ public struct ConversationTaskStartupRecovery: View {
     @State private var busy = false
     @State private var failure: String?
     @State private var active = true
+    @State private var delivery: ClientChildDelivery?
+    @State private var reclamationBatch: String?
     @Environment(\.dismiss) private var dismiss
     public init(taskId: String, api: @escaping @MainActor () async throws -> ClientTaskStartupAPI,
                 openSession: @escaping (String) -> Void, openParent: ((String) -> Void)? = nil,
@@ -38,6 +40,18 @@ public struct ConversationTaskStartupRecovery: View {
                     Button(localize("重试启动")) { Task { await load(operation) } }
                         .accessibilityIdentifier("task.startup.retry")
                 }
+                if value.status == "failed", value.parentTaskId != nil {
+                    if let delivery, let id = delivery.preservableStartupId {
+                        Button(localize("保留工作树和分支，仅清理失败子任务")) {
+                            Task { await reclaim(preserving: (id,delivery.operationId)) }
+                        }
+                    } else if let reclamationBatch {
+                        Text(verbatim: reclamationBatch).font(.caption.monospaced()).textSelection(.enabled)
+                    } else {
+                        Button(localize("回收此子任务")) { Task { await reclaim() } }
+                            .accessibilityIdentifier("task.startup.reclaim")
+                    }
+                }
                 if let parent = value.parentTaskId, let openParent {
                     Button(localize("打开父任务")) { openParent(parent); dismiss() }
                 }
@@ -56,6 +70,17 @@ public struct ConversationTaskStartupRecovery: View {
         .onAppear { active = true }
         .onDisappear { active = false }
     }
+    @MainActor private func reclaim(preserving startup: (id: String, operation: String)? = nil) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let client = try await api()
+            reclamationBatch = try await client.requestReclamation(taskId: taskId, preserving: startup)
+            delivery = nil
+            failure = nil
+        } catch { failure = error.localizedDescription }
+    }
     @MainActor private func load(_ operation: String?) async {
         guard !busy else { return }
         busy = true; failure = nil
@@ -67,6 +92,10 @@ public struct ConversationTaskStartupRecovery: View {
             else { result = try await client.status(taskId: taskId) }
             guard !Task.isCancelled, active else { return }
             value = result
+            if result.status == "failed", result.parentTaskId != nil {
+                delivery = try await client.deliveryStatus(taskId: taskId).operation
+                if let reason = delivery?.errorMessage { failure = reason }
+            }
         } catch {
             guard !Task.isCancelled, active else { return }
             failure = localize("无法确认启动结果，请刷新状态，不要重复创建 Task。")

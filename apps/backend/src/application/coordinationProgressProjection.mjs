@@ -13,7 +13,8 @@ export function projectCoordinationAssignment(input) {
   if (input.reclamationRequested && input.reclaimed) state = 'delivered';
   else if (input.mailboxFailed) state = 'blocked';
   else if (input.reclamationError && input.deliveryVerified) state = 'blocked';
-  else if (input.reclamationRequested && (input.deliveryVerified || input.acceptanceVerified)) state = 'needs_review';
+  else if (input.reclamationRequested && input.phase==='reclamation' && input.deliveryVerified) state = 'running';
+  else if (input.reclamationRequested && ['queued','running'].includes(input.deliveryState)) state = input.deliveryState;
   else if (input.acceptanceVerified === true) state = 'accepted';
   else if (input.deliveryVerified === true) state = 'delivered';
   else if(['paused_user','paused_budget'].includes(input.continuationState))state='paused';

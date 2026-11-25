@@ -1,4 +1,5 @@
 import { reconcileIntegrationMergeEffect } from "../runtime/integrationMergeRecovery.mjs";
+import { readMergeText } from "../runtime/untrackedMergeDecision.mjs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { createMarkdownArtifactDecision } from "./markdownCommitPolicyService.mjs";
@@ -154,6 +155,7 @@ export function createWorktreeIntegrationServices({
       })
     }),
     reconcileMergeEffect: input => reconcileIntegrationMergeEffect(gitWorkspaces, input),
+    readMergeText:(review,name)=>readMergeText(gitWorkspaces,review,name),
     mergeSource: (input) => gitWorkspaces.mergeIntegrationSource(input),
     abortMerge: (input) => gitWorkspaces.abortIntegrationMerge(input),
     captureRollbackBaseline: input => gitWorkspaces.captureRollbackBaseline(input),

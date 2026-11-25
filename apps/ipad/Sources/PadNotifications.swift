@@ -619,6 +619,12 @@ final class PadNotificationManager {
         }
     }
 
+    func clearOperation(_ id: String) {
+        let ids = ["operation:\(PadNotificationIdentity.stableDigest(scope)):\(id)"]
+        center.removePendingNotificationRequests(withIdentifiers:ids)
+        center.removeDeliveredNotifications(withIdentifiers:ids)
+    }
+
     private func enqueueOperation(_ event: OperationNotificationEvent) {
         let eventScope = scope
         Task { [weak self] in

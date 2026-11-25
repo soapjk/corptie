@@ -32,7 +32,7 @@ export function readSnapshotIntegrationReferences(store,p0) { return store.selec
 export function readGitRepositoryForPath(store,p0,p1) { return store.selectOne("SELECT repository_id FROM git_worktrees WHERE path=? OR canonical_path=? LIMIT 1",[p0,p1]); }
 export function readApprovedChildDeliveryRow(store, operationId) {
   const row = store.selectOne("SELECT * FROM child_task_delivery_operations WHERE operation_id=?", [operationId]);
-  return row && { ...row, approval: row.approval_operation_id ? store.getTaskCompletionOperation(row.approval_operation_id) : null };
+  return row && { ...row, nativeReclamation:Boolean(store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE operation_id=? AND native_user_id IS NOT NULL AND completed_at IS NULL',[operationId])), approval: row.approval_operation_id ? store.getTaskCompletionOperation(row.approval_operation_id) : null };
 }
 export function readFailedTaskDeletion(store,p0) { return store.selectOne("SELECT operation_id FROM task_deletion_operations WHERE task_id=? AND state='failed' ORDER BY rowid DESC LIMIT 1",[p0]); }
 export function readPriorFailedTaskDeletion(store,p0) { return store.selectOne("SELECT operation_id FROM task_deletion_operations WHERE task_id=? AND state='failed' ORDER BY rowid DESC LIMIT 1",[p0]); }

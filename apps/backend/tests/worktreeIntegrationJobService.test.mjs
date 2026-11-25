@@ -2814,3 +2814,21 @@ test("startup reconciles only the unconfirmed items of a legacy paused sync", as
   assert.deepEqual(inspected,ids);
   assert.equal(fixture.store.getWorktreeIntegrationJob(plan.id).status,"completed");
 });
+
+test("collision pages retain partial decisions and reject concurrent stale edits", async () => {
+  const {store,service}=memoryFixture();
+  const paths=Array.from({length:4201},(_,n)=>`file-${n}`);
+  const job=store.createWorktreeIntegrationJob({repositoryId:"repo",status:"paused",phase:"conflict",
+    details:{plan:{items:[]},audit:[],failureDiagnostic:{collisionReview:{source:"head",targetPath:"/repo",fingerprint:"same",differentFiles:paths}}}});
+  const decide=input=>service.decideCollision(job.id,{fingerprint:"same",...input});
+  const first=await decide({mode:"page",offset:0});
+  assert.equal(first.collisionReview.total,4201);
+  assert.equal(first.collisionReview.differentFiles.length,100);
+  const saved=await decide({mode:"save",offset:4200,draftRevision:0,files:[{path:"file-0",choice:"parent"}]});
+  assert.equal(saved.status,"paused");
+  assert.deepEqual(saved.collisionReview.differentFiles,["file-4200"]);
+  const restored=await decide({mode:"page"});
+  assert.deepEqual(restored.collisionReview.selections,{"file-0":"parent"});
+  await assert.rejects(decide({mode:"save",draftRevision:0,files:[]}),{code:"COLLISION_DRAFT_CHANGED"});
+  await assert.rejects(decide({mode:"apply",draftRevision:1,files:[]}),{code:"COLLISION_DECISIONS_REQUIRED"});
+});

@@ -181,6 +181,7 @@ export function handleEntityHttpRequest({
   const isEntityApi = desktopCreate || desktopRecovery ||
     path === "/works" || path.startsWith("/works/") ||
     path === "/tasks" || path.startsWith("/tasks/") ||
+    path === "/child-progress/notices" || path.startsWith("/child-deliveries/") ||
     path.startsWith("/task-completion-operations/") ||
     path.startsWith("/task-deletion-operations/") ||
     path === "/repositories" || path === "/repositories/detect" ||

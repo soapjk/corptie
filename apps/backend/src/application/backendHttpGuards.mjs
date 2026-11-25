@@ -2,7 +2,7 @@
 export function rejectDevelopmentPreviewWrite({ request, response, url, developmentPreview, sendJson }) {
   if (developmentPreview) {
     // Fail closed: GET alone is insufficient (some inventory APIs probe tools).
-    const readable = ["/health", "/settings", "/settings/task-creation", "/first-run", "/events", "/sessions", "/search",
+    const readable = ["/health", "/child-progress/notices", "/settings", "/settings/task-creation", "/first-run", "/events", "/sessions", "/search",
       "/state/snapshot", "/state/changes", "/state/events", "/session-timelines/revisions", "/provider-model-usage",
       "/works", "/tasks", "/agents", "/workspaces", "/repositories", "/artifacts", "/resources", "/memories",
       "/automations", "/scheduled-tasks", "/scheduled-session-tasks"].includes(url.pathname)

@@ -1934,8 +1934,8 @@ test("integration merge rejects a dirty target even when the source is already m
   }
 });
 
-for (const strategy of ["no-ff","ff-only"]) {
-  test(`untracked merge compares content and resumes the reviewed source (${strategy})`, async () => {
+for (const [strategy,choice] of [["no-ff","source"],["ff-only","parent"],["no-ff","merged"]]) {
+  test(`untracked merge compares content and resumes the reviewed source (${strategy}, ${choice})`, async () => {
     const f = await createFixture("untracked-merge-review", {activeFeatureWorktree:true});
     const manager = new GitWorkspaceManager({store:workWorkspaceTestStore(f.store),transitions:{}});
     try {
@@ -1949,7 +1949,9 @@ for (const strategy of ["no-ff","ff-only"]) {
       const expectedMainHead=(await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
       const input={mainPath:f.repository,sourceHead,expectedMainHead,mergeStrategy:strategy,jobId:"job:collision"};
       const before=await gitOutput(["status","--porcelain"],f.repository);
+      let fingerprint;
       await assert.rejects(manager.mergeIntegrationSource(input),error=>{
+        fingerprint=error.collisionReview.fingerprint;
         assert.equal(error.code,"UNTRACKED_MERGE_DECISION_REQUIRED");
         assert.deepEqual(error.collisionReview.differentFiles,["different.txt"]);
         assert.equal(error.collisionReview.identicalCount,1);
@@ -1957,10 +1959,16 @@ for (const strategy of ["no-ff","ff-only"]) {
       });
       assert.equal(await gitOutput(["status","--porcelain"],f.repository),before);
       assert.equal(await readFile(join(f.repository,"different.txt"),"utf8"),"parent");
-      await writeFile(join(f.repository,"different.txt"),"incoming");
+      const {readMergeText}=await import("../src/runtime/untrackedMergeDecision.mjs");
+      assert.deepEqual(await readMergeText(manager,{targetPath:f.repository,source:sourceHead},"different.txt"),{parent:"parent",source:"incoming"});
+      input.collisionDecision={fingerprint,files:[{path:"different.txt",choice,text:"combined"}]};
+      await writeFile(join(f.repository,"different.txt"),"late edit");
+      await assert.rejects(manager.mergeIntegrationSource(input),{code:"UNTRACKED_MERGE_DECISION_REQUIRED"});
+      await writeFile(join(f.repository,"different.txt"),"parent");
       const result=await manager.mergeIntegrationSource(input);
       assert.ok(result.merged);
-      assert.equal(await readFile(join(f.repository,"different.txt"),"utf8"),"incoming");
+      assert.equal(await readFile(join(f.repository,"different.txt"),"utf8"),choice==="merged"?"combined":choice==="parent"?"parent":"incoming");
+      if(choice!=="parent") assert.equal(await gitOutput(["show","stash@{0}^3:different.txt"],f.repository),"parent");
       assert.equal((await gitOutput(["status","--porcelain"],f.repository)).trim(),"");
     } finally { await f.close(); }
   });
