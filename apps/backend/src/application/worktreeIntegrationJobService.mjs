@@ -1677,7 +1677,7 @@ export class WorktreeIntegrationJobService {
     if (observed.phase.startsWith("rollback_") || ["completed", "canceled"].includes(observed.status)) return presentJob(observed);
     const active = this.activeConflictResolutions.get(key);
     if (active) return active;
-    const operation = this.#resolveConflictWithAgent(key);
+    const operation = this.#withDeliveryTarget(observed, () => this.#resolveConflictWithAgent(key));
     this.activeConflictResolutions.set(key, operation);
     try {
       return await operation;
@@ -2362,6 +2362,7 @@ export class WorktreeIntegrationJobService {
               failureStage: "completed"
             }
           }));
+          item = job.details.plan.items.find(entry => entry.worktreeId === item.worktreeId);
         }
         await this.#assertWorktreeIdle(job.repositoryId, item.worktreeId);
         const allowRecordedMergeRecovery = ["running", "conflict", "failed"].includes(item.mergeStatus);
@@ -2400,6 +2401,8 @@ export class WorktreeIntegrationJobService {
                 throw new WorktreeIntegrationJobError("WORKTREE_STATE_CHANGED", "Source changed after the interrupted merge was reviewed.", 409);
               }
               expectedMainHead = recoveringStep ? recovered.expectedMainHead : target.headOid;
+              const applyingResolution = sourceHead !== originalSourceHead;
+              if (applyingResolution) expectedMainHead = expectedResolutionMainHead;
               result = await this.mergeSource({
                 mainPath: job.details.plan.executionPath ?? job.details.plan.mainPath,
                 sourceHead,
@@ -2408,7 +2411,7 @@ export class WorktreeIntegrationJobService {
                 snapshotBase: item.resolutionHead ? null : item.snapshotBase ?? null,
                 mergeStrategy:job.details.plan.mergeStrategy,
                 expectedMainHead,
-                strictExpectedMain: recoveringStep,
+                strictExpectedMain: recoveringStep || applyingResolution,
                 verifyRecoveredContainment: recoveringStep && recovered.evidence === "merge_commit",
                 verifyRecoveredIndex: recoveringStep && recovered.evidence === "merge_index",
                 allowRecordedMergeRecovery,
@@ -2463,6 +2466,7 @@ export class WorktreeIntegrationJobService {
       if(isWorkspaceOutcomeUnknown(error))throw error;
           job = (await this.#item(job, item.worktreeId, {
             mergeStatus: error.code === "MERGE_CONFLICT" ? "conflict" : "failed",
+            ...(error.code === "MERGE_CONFLICT" ? {conflictTargetHead:expectedMainHead} : {}),
             conflictFiles: error.conflictFiles ?? [],
             error: error.message
           }, "paused", "merge_paused"));
@@ -3091,8 +3095,14 @@ export class WorktreeIntegrationJobService {
   }
 
   async #scheduleAutomaticConflictResolution(jobId) {
-    const plan = (await this.store.getWorktreeIntegrationJob(jobId))?.details?.plan;
-    if(plan?.taskScope && !plan.orchestration) return;
+    const job = await this.store.getWorktreeIntegrationJob(jobId);
+    if (!job) return;
+    const plan = job.details.plan;
+    if (plan.taskScope && !plan.orchestration) {
+      const authorized = job.details.conflictAutomation?.status === "running"
+        && await this.#withDeliveryTarget(job, () => Boolean(deliveryMergeTarget.getStore()));
+      if (!authorized) return;
+    }
     setImmediate(() => this.resolveConflictWithAgent(jobId).catch(() => {
       // #resolveConflictWithAgent persists a concrete blocked state. The UI
       // obtains it through the existing job endpoint without an unhandled task.
@@ -3866,7 +3876,7 @@ function planInspectionMismatch(plan, inspection) {
 function expectedMainHeadBefore(plan, worktreeId) {
   let head = plan.items.find((item) => item.isMain)?.commitHead ?? plan.mainHeadBefore;
   for (const item of plan.items) {
-    if (item.worktreeId === worktreeId) return head;
+    if (item.worktreeId === worktreeId) return item.conflictTargetHead ?? head;
     if (item.mergeMainHead) head = item.mergeMainHead;
   }
   return head;

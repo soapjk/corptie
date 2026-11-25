@@ -33,7 +33,11 @@ export function readChildOutlineActivity(selectAll, ids) {
       if (phase === "delivery" && row.delivery_phase === "code") phase = "code_delivery";
       if (phase === "delivery" && row.delivery_phase === "artifacts") phase = "artifact_delivery";
       reason = row.last_error || row.deletion_error || row.delivery_error;
-      if (row.delivery_state === "waiting" && row.delivery_error_code === "CHILD_PAUSED_BY_USER" && !row.deletion_error) {
+      if (phase === "code_delivery" && row.delivery_state === "waiting" && row.delivery_error_code === "CHILD_DELIVERY_RESOLVING_CONFLICT") {
+        phase = "conflict_resolution";
+        state = "running";
+        reason = row.delivery_error;
+      } else if (row.delivery_state === "waiting" && row.delivery_error_code === "CHILD_PAUSED_BY_USER" && !row.deletion_error) {
         state = "paused";
         reason = row.delivery_error;
       } else if (row.delivery_state === "waiting" && !row.last_error && !row.deletion_error) state = "waiting_dependency";

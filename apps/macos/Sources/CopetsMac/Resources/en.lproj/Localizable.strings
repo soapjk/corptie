@@ -2392,6 +2392,7 @@
 "已验收" = "Accepted";
 "处理受阻" = "Blocked";
 "已回收" = "Reclaimed";
+"正在解决合并冲突" = "Resolving merge conflicts";
 "等待代码合入" = "Waiting for integration";
 "代码合入受阻" = "Integration blocked";
 "合入代码" = "Integrating code";

@@ -76,6 +76,7 @@ export class ChildTaskDeliveryDatabaseService {
         }
       }
       const paused = existing.operation_id && this.getOperation(existing.operation_id);
+      if (paused?.state === 'blocked' && paused.errorCode === 'CHILD_DELIVERY_CONFLICT_FAILED' && (dispatchId || actor.type === 'user')) this.retry(paused.operationId);
       if (paused?.state === 'waiting' && paused.errorCode === MANUAL_CHILD_STOP && (dispatchId || actor.type === 'user')) this.wake(paused.operationId);
       return this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
     }

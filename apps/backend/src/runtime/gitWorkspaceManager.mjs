@@ -1046,7 +1046,7 @@ export class GitWorkspaceManager {
       const review=await inspectCollision(this,path,source,targetHead,different);
       throw integrationGitError("UNTRACKED_MERGE_DECISION_REQUIRED",
         `合并前发现 ${identical.length} 个同名文件内容一致，${different.length} 个内容或类型、权限不同。请在父会话逐文件比较并选择保留父版本、采用来源版本或合并两者，再重试原作业。\n目标：${path}\n来源：${source}\n${different.slice(0,20).join("\n")}`,
-        {conflictFiles:different, collisionReview:{targetPath:path,source,fingerprint:review?.fingerprint,parentEntries:review?.entries,identicalCount:identical.length,differentFiles:different}});
+        {conflictFiles:different, collisionReview:{targetPath:path,targetHead,source,fingerprint:review?.fingerprint,parentEntries:review?.entries,identicalCount:identical.length,differentFiles:different}});
     }
     if (identical.length) {
       await gitWithLiteralPaths(this,path,["restore","--staged","--source="+source],identical);
@@ -2073,7 +2073,7 @@ export class GitWorkspaceManager {
     const mainHead = (await this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])).trim();
     if (!operationState) {
       const status = (await this.gitOutput(main.path, ["status", "--porcelain=v1"])).trim();
-      if (status) {
+      if (status && !input.snapshotBase) {
         throw integrationGitError(
           "MAIN_DIRTY",
           "main no longer contains the task-owned merge and now has uncommitted changes."

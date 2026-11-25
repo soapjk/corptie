@@ -184,7 +184,8 @@ export function createWorktreeIntegrationServices({
         return { worktreeId: recorded.worktreeId, branchName: recorded.branchName, path: recorded.worktreePath };
       }
       return gitWorkspaces.createIntegrationWorktreeForProject({
-        repositoryId: job.repositoryId, workingDirectory: job.plan.mainPath, runId: job.id
+        repositoryId: job.repositoryId, workingDirectory: job.plan.mainPath, runId: job.id,
+        targetPath: job.plan.mainPath, targetWorktreeId: job.plan.mainWorktreeId
       });
     },
     notifyConflictPreparationFailure: (job, item, error) => {
@@ -316,8 +317,14 @@ export function createWorktreeIntegrationServices({
         description,
         acceptanceCriteria,
         "固定执行流程：",
-        `1. 确认仍在本计划的专用 Integration Worktree，基线 HEAD 应为 ${expectedMainHead}。`,
-        `2. 在当前 Integration 分支合并来源提交 ${sourceHead}，逐文件分析并解决冲突；不得简单全选 ours 或 theirs。`,
+        ...(item.snapshotBase ? [
+          `1. 在专用工作区确认 MERGE_HEAD 为 ${sourceHead}，且 HEAD 包含目标基线 ${expectedMainHead}。`,
+          "2. 宿主已按子任务快照建立三方合并，请直接解决当前未合并文件，保留双方意图。"
+        ] : [
+          `1. 确认仍在本计划的专用 Integration Worktree，基线 HEAD 应为 ${expectedMainHead}。`,
+        `2. 在当前 Integration 分支合并来源提交 ${sourceHead}，逐文件分析并解决冲突；不得简单全选 ours 或 theirs。`
+        ]),
+        "若双方修改代表互斥的产品行为，且原任务要求无法决定取舍，请在当前处理会话请求用户决定，列出文件、选项及影响。等待决定期间保留工作区。",
         "3. 确认没有冲突标记或未合并文件后创建清晰的本地提交。",
         "4. 按当前仓库的约定运行与冲突改动相关的测试和构建。",
         `5. 验证来源提交 ${sourceHead} 已成为当前 Integration HEAD 的祖先，并确认 Integration Worktree 干净。`,
