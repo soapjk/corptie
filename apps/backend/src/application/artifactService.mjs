@@ -1,3 +1,4 @@
+import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import { isDatabaseArtifactContent } from "./artifactContentDescriptor.mjs";
 import { ChildArtifactCleanup } from "./childArtifactCleanup.mjs";
 import { indexDocumentPins, storeArtifactPins, notifyArtifactRetention } from "./artifactRetention.mjs";
@@ -140,7 +141,7 @@ export class ArtifactService {
     if (input.kind === "child_delivery") {
       if (typeof input.revalidateUser !== "function") throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "Delivery authority is required.", 403);
       const operation = input.revalidateUser();
-      if (operation?.operationId !== input.childDeliveryOperationId || operation.actor?.type !== "shadow_session") throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "Delivery authority changed.", 403);
+      if (operation?.operationId !== input.childDeliveryOperationId || !isSessionDelivery(operation.actor)) throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "Delivery authority changed.", 403);
       return { kind: "child_delivery", actorId: operation.actor.id, sessionId: operation.actor.id,
         workId: operation.workId, taskId: operation.parentTaskId, childTaskId: operation.taskId,
         artifactIds: operation.snapshot.artifacts.map(item => item.artifactId),
@@ -1489,7 +1490,7 @@ export class ArtifactService {
     revalidate();
     if(!operation.snapshot.artifacts.some(item=>item.artifactId===pin.artifactId)
       || operation.snapshot.parentTaskId!==operation.parentTaskId) throw artifactError("ARTIFACT_WRITE_FORBIDDEN","Artifact is outside the accepted delivery.",403);
-    const context={kind:operation.actor.type === "shadow_session" ? "child_delivery" : "local_user",actorId:operation.actor.id,workId:operation.workId,
+    const context={kind:isSessionDelivery(operation.actor) ? "child_delivery" : "local_user",actorId:operation.actor.id,workId:operation.workId,
       revalidateUser:revalidate,childDeliveryOperationId:operation.operationId};
     const selected = pin.deliveryVersions ?? [{ version: pin.currentVersion,
       contentHash: pin.versions?.find(version => version.version === pin.currentVersion)?.contentHash }];

@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import { snapshotBaseForWorktree } from "../runtime/workspaceSnapshotIntegration.mjs";
@@ -29,6 +30,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     this.repository={getOperation:id=>this.getOperation(id),claimOperation:operation=>this.claimOperation(operation)};
     this.hierarchy=new TaskWorktreeHierarchyService({store});this.inFlight=new Map();this.preparing=new Map();this.pending=new Set();
     this.deletionService.stageChildArtifacts=operation=>this.artifactService.childCleanup.stage(operation);
+    this.deletionService.preservesUnboundStartup=async (taskId,id)=>{const op=await this.assertAuthority(id);return op.taskId===taskId && op.phase==="cleanup" && Boolean(op.progress.preserveStartup);};
     this.deletionService.prepareChildDelivery=id=>this.prepareCleanup(id);
   }
   async recover(){
@@ -36,8 +38,9 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     do{const page=await this.store.command('childDeliveryRecover',[cursor]);processed+=page.processed;cursor=page.nextCursor;}while(cursor);
     return processed;
   }
-  async prepareVersion(taskId,{revalidate=()=>{},operationId=null,policyVersion=2,onExternalEffect=()=>{}}={}) {
+  async prepareVersion(taskId,{revalidate=()=>{},operationId=null,preserveStartup=null,policyVersion=2,onExternalEffect=()=>{}}={}) {
     await revalidate();
+    if (preserveStartup) return this.captureVersion(taskId,policyVersion,preserveStartup);
     const binding=(await this.store.getTaskDeliveryBinding(taskId));
     if(binding) {
       const tree=(await this.store.getGitWorktree(binding.worktree_id)),path=tree?.canonicalPath || tree?.path;
@@ -56,11 +59,14 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     }
     return this.captureVersion(taskId, policyVersion);
   }
-  async captureVersion(taskId, policyVersion = 2) {
+  async captureVersion(taskId, policyVersion = 2, preserveStartup = null) {
     const capture=await this.prepareCapture(taskId);
     const {task,parent,sessionIds,binding,workspace}=capture;
     let git = null;
-    if (binding) {
+    if (preserveStartup) {
+      if (binding || capture.failedStartup?.unboundStartupId !== preserveStartup.startupId)
+        throw failure('STARTUP_CLEANUP_SCOPE_CHANGED','启动记录或任务绑定已改变，请重新核对。');
+    } else if (binding) {
       const {parentBinding,tree}=capture;
       if (!parentBinding || parentBinding.repository_id !== binding.repository_id || !tree || tree.isMain) throw failure("TASK_DELIVERY_BINDING_CHANGED","无法确认父子工作区绑定。");
       const path = tree.canonicalPath || tree.path;
@@ -70,6 +76,8 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
         parentWorktreeId: parentBinding.worktree_id, parentBindingRevision: parentBinding.binding_revision,
         path, branchName: (await this.gitWorkspaces.gitOutput(path,["symbolic-ref","--short","HEAD"])).trim(),
         headOid: (await this.gitWorkspaces.gitOutput(path,["rev-parse","--verify","HEAD"])).trim() };
+    } else if (capture.failedStartup && workspace?.repository) {
+      await this.checkFailedStartupResources(capture.failedStartup);
     } else if (workspace?.repository) throw failure("TASK_DELIVERY_BINDING_CHANGED","仓库任务缺少可证明的交付绑定。");
     const selection = policyVersion === 1 ? null : await this.selectArtifacts(task, sessionIds);
     if (selection) (await this.checkRequiredOutputs(task.id, selection));
@@ -91,6 +99,21 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     await this.validateCapture(capture);
     return { version:policyVersion,taskId,parentTaskId:parent.id,workId:task.work_id,title:task.title,taskRevision:task.revision,
       git,artifacts,sessionIds };
+  }
+  async checkFailedStartupResources({startups,claims,intents}) {
+    if (!startups.length || startups.some(s=>s.worktree_id || !['failed_manual_cleanup','failed_compensated'].includes(s.state)))
+      throw failure('STARTUP_ALLOCATION_REQUIRES_INSPECTION','启动记录未能证明工作区已释放。请打开启动恢复，核对原工作树。');
+    const legacy = claims.find(claim=>claim.format!==1);
+    if(legacy) throw failure('STARTUP_ALLOCATION_PATH_MISSING',`启动作业 ${legacy.startup_operation_id} 未记录预定分支和目录。请在仓库工作树列表核对遗留资源后处理。`);
+    for (const intent of intents) {
+      const present=await lstat(intent.target_path).then(()=>true,error=>{if(error.code==='ENOENT')return false;throw error;});
+      const [refs,trees]=await Promise.all([
+        this.gitWorkspaces.gitOutput(intent.parent_path,['for-each-ref','--format=%(refname)','refs/heads/'+intent.branch_name]),
+        this.gitWorkspaces.gitOutput(intent.parent_path,['worktree','list','--porcelain','-z'])
+      ]);
+      if(present || refs.trim().split('\n').includes('refs/heads/'+intent.branch_name) || trees.split('\0').includes('worktree '+intent.target_path))
+        throw failure('STARTUP_WORKTREE_RETAINED',`启动后仍有工作树或分支，请核对 ${intent.target_path} 和 ${intent.branch_name}。`);
+    }
   }
   async ownedArtifacts(task) {
     return this.readArtifacts(task, { legacy: true });
@@ -141,7 +164,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
   async refreshDeliveryInputs(operation){
     const scope=await this.refreshScope(operation.operationId);if(scope.skip)return scope.operation;
     operation=scope.operation;await this.assertDeliveryIdle(operation);
-    const current=await this.prepareVersion(operation.taskId,{operationId:operation.operationId,revalidate:async()=>(await this.assertAuthority(operation.operationId)),policyVersion:operation.snapshot.version??1});
+    const current=await this.prepareVersion(operation.taskId,{operationId:operation.operationId,preserveStartup:operation.progress.preserveStartup,revalidate:async()=>(await this.assertAuthority(operation.operationId)),policyVersion:operation.snapshot.version??1});
     return this.refreshInputs(operation,current);
   }
   async ensureCodeDelivered(operation) {
@@ -180,6 +203,14 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       job=await this.jobs.createAcceptedChildDelivery(operation);
       operation=(await this.advance(operation,{progress:{...operation.progress,gitJobId:job.id}}));
       job=(await this.jobs.get(job.id));
+    }
+    if (job?.status==="paused" && matchesDeliveryJob(job,git) && !operation.progress.collisionRechecked
+        && job.failureDiagnostic?.code==="CONFLICT_FALLBACK_RETRY_EXHAUSTED"
+        && /untracked working tree files would be overwritten by merge/i.test(job.error ?? "")) {
+      await this.assertAuthority(operation.operationId);
+      await this.advance(operation,{progress:{...operation.progress,collisionRechecked:true}});
+      await this.jobs.retry(job.id);
+      return false;
     }
     if (waitingForDeliveryResource(job, git)) {
       if (this.gitWorkspaces.directCommitRepositories?.has(git.repositoryId)) {

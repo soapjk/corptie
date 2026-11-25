@@ -1,3 +1,4 @@
+import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import {asyncMap,asyncSome} from "../utils/asyncCollections.mjs";
 import {withWorktreeOperationLock} from "../runtime/worktreeOperationLock.mjs";
 import {isWorkspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
@@ -54,6 +55,7 @@ export class WorktreeIntegrationJobService {
     this.inspectCommitProtection = options.inspectCommitProtection;
     this.mergeSource = options.mergeSource;
     this.reconcileMergeEffect = options.reconcileMergeEffect;
+    this.readMergeText = options.readMergeText;
     this.abortMerge = options.abortMerge;
     this.captureRollbackBaseline = options.captureRollbackBaseline;
     this.inspectRollbackTarget = options.inspectRollbackTarget ?? null;
@@ -632,7 +634,7 @@ export class WorktreeIntegrationJobService {
     const row=(await this.store.readApprovedChildDeliveryRow(operation.operationId));
     if(!row || row.state!=="running" || row.phase!=="code") throw new WorktreeIntegrationJobError("CHILD_DELIVERY_APPROVAL_INVALID","No active approved child delivery.",403);
     const snapshot=JSON.parse(row.snapshot_json), approval=row.approval;
-    const shadowReview = JSON.parse(row.actor_json).type === "shadow_session" && (await this.authorizeShadowDelivery?.(operation.operationId)) === true;
+    const shadowReview = (isSessionDelivery(JSON.parse(row.actor_json)) || row.nativeReclamation) && (await this.authorizeShadowDelivery?.(operation.operationId)) === true;
     if((!shadowReview && (approval?.result!=="succeeded" || approval.taskId!==row.child_task_id || approval.details?.childDelivery?.taskId!==row.child_task_id))
       || !snapshot.git) throw new WorktreeIntegrationJobError("CHILD_DELIVERY_APPROVAL_INVALID","Delivery evidence does not bind this child version.",403);
     const key=`child-delivery:${operation.operationId}:merge:${snapshot.git.headOid}`;
@@ -1309,6 +1311,54 @@ export class WorktreeIntegrationJobService {
       auditData: { replacementJobId: replacement.id }
     }));
     return replacement;
+  }
+
+  async decideCollision(jobId,input) {
+    const job=await this.#requireJob(jobId);
+    await this.assertRepositoryWritable(job.repositoryId);
+    const review=job.details.failureDiagnostic?.collisionReview;
+    if(job.status!=="paused" || job.details.conflictResolution?.status==="running" || !review?.fingerprint || review.fingerprint!==input?.fingerprint)
+      throw new WorktreeIntegrationJobError("COLLISION_DECISION_STALE","请刷新作业，重新核对当前差异。",409);
+    const paths=review.differentFiles;
+    const prior=job.details.collisionDraft?.fingerprint===review.fingerprint ? job.details.collisionDraft : null;
+    const mode=input.mode ?? "apply";
+    const offset=input.offset ?? 0;
+    if (!["page","text","save","apply"].includes(mode) || !Number.isSafeInteger(offset) || offset<0 || offset>=paths.length)
+      throw new WorktreeIntegrationJobError("INVALID_COLLISION_PAGE","差异页已变化，请刷新。",400);
+    if (mode==="text") {
+      if (!paths.includes(input.path))throw new WorktreeIntegrationJobError("COLLISION_PATH_CHANGED","文件已离开差异清单。",409);
+      const text=await this.readMergeText(review,input.path);
+      const saved=prior?.files.find(file=>file.path===input.path && file.choice==="merged");
+      return {...presentCollisionPage(job,offset),mergeText:{...text,merged:saved?.text}};
+    }
+    if (mode==="page") return presentCollisionPage(job,offset);
+    if ((prior || input.draftRevision!=null) && input.draftRevision!==(prior?.revision??0))
+      throw new WorktreeIntegrationJobError("COLLISION_DRAFT_CHANGED","选择已在其他客户端更改，请重新打开核对。",409);
+    const files=input.files;
+    if (!Array.isArray(files) || files.length>paths.length || (mode==="save" && files.length>100))
+      throw new WorktreeIntegrationJobError("COLLISION_DECISIONS_REQUIRED","请核对提交的文件选择。");
+    const allowed=new Set(paths);
+    const choices=new Map(prior?.files?.map(file=>[file.path,file]));
+    for (const file of files) {
+      if (!allowed.has(file?.path) || !["parent","source","merged"].includes(file.choice))
+        throw new WorktreeIntegrationJobError("COLLISION_DECISIONS_REQUIRED","选择与原作业的文件不匹配。");
+      if(file.choice==="merged" && (typeof file.text!=="string" || Buffer.byteLength(file.text)>131072 || file.text.includes("\0")))
+        throw new WorktreeIntegrationJobError("INVALID_MERGED_TEXT","请输入 128 KiB 以内的合并文本。");
+      choices.set(file.path,file.choice==="merged"?{path:file.path,choice:file.choice,text:file.text}:{path:file.path,choice:file.choice});
+    }
+    const decision={fingerprint:review.fingerprint,files:Array.from(choices.values())};
+    if (mode==="save") {
+      const draft={...decision,revision:(prior?.revision??0)+1};
+      return presentCollisionPage(await this.#update(job,{details:{...job.details,collisionDraft:draft},
+        auditEvent:"collision_choices_saved",auditData:{count:choices.size}}),offset);
+    }
+    if (choices.size!==paths.length)
+      throw new WorktreeIntegrationJobError("COLLISION_DECISIONS_REQUIRED","还有文件未选择版本。");
+    const updated=await this.#update(job,{status:"queued",phase:"retry_queued",error:null,
+      details:{...job.details,collisionDraft:null,collisionDecision:decision},auditEvent:"collision_decided",
+      auditData:{fingerprint:decision.fingerprint,count:choices.size}});
+    this.#schedule(updated.id);
+    return presentJob(updated);
   }
 
   async retry(jobId) {
@@ -2328,6 +2378,7 @@ export class WorktreeIntegrationJobService {
               result = await this.mergeSource({
                 mainPath: job.details.plan.executionPath ?? job.details.plan.mainPath,
                 sourceHead,
+                collisionDecision:job.details.collisionDecision,
                 sourcePath:item.path,
                 snapshotBase: item.resolutionHead ? null : item.snapshotBase ?? null,
                 mergeStrategy:job.details.plan.mergeStrategy,
@@ -3974,7 +4025,10 @@ function integrationFailureDiagnostic(job, error) {
     actualHead: actualHead ?? null };
 }
 
-export function presentJob(job) {
+export function presentJob(job) { return presentCollisionPage(job,0); }
+
+function presentCollisionPage(job, collisionOffset) {
+  if (!Number.isSafeInteger(collisionOffset)) collisionOffset=0;
   if (!job) return null;
   const details = normalizeJobDetailsForPresentation(job.details);
   const safeMessage = value => typeof value === "string" ? redactInlineSecrets(value) : value;
@@ -4013,9 +4067,16 @@ export function presentJob(job) {
     `Available actions: ${availableActions.join(", ") || "none"}`,
     `Main integration: ${job.status === "completed" ? "completed" : "not confirmed complete"}`
   ].join("\n")) : null;
+  const review=failure?.collisionReview;
+  const page=review?.differentFiles.slice(collisionOffset,collisionOffset+100);
+  const draft=review && details.collisionDraft?.fingerprint===review.fingerprint ? details.collisionDraft : null;
+  const visible=new Set(page);
+  const projection=review && {...review,parentEntries:undefined,differentFiles:page,offset:collisionOffset,total:review.differentFiles.length,
+    selectedCount:draft?.files.length??0,draftRevision:draft?.revision??0,
+    selections:Object.fromEntries((draft?.files??[]).filter(file=>visible.has(file.path)).map(file=>[file.path,file.choice]))};
   return {
-    ...presented,
-    ...(job.status === "paused" && failure?.collisionReview && {collisionReview:failure.collisionReview}),
+    ...presented, collisionDraft:undefined, collisionDecision:undefined,
+    ...(projection && {failureDiagnostic:{...failure,collisionReview:projection},collisionReview:job.status==="paused"?projection:undefined}),
     ...(presented.commitPolicyBlocker ? {commitPolicyBlocker:{...presented.commitPolicyBlocker,
       files:presented.commitPolicyBlocker.files.map(file=>({...file,supportedActions:[...MARKDOWN_COMMIT_ACTIONS]}))}} : {}),
     ...(details.graphExecution ? { graphExecution: { phase: details.graphExecution.phase, index: details.graphExecution.index,

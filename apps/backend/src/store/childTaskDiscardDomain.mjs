@@ -101,6 +101,11 @@ export function finishChildDiscardDecision(store, sessionId, itemId, operationId
 }
 
 export function readChildDiscardNotices(store) {
-    return store.selectAll("SELECT session_id,id FROM session_items WHERE type='choice' AND status='pending' AND id GLOB 'child-discard:*' ORDER BY created_at DESC LIMIT 50")
-      .map(row => notice(row.session_id, store.getSessionItem(row.session_id, row.id)));
+    const attention=store.selectAll(`SELECT a.notice_id id,a.session_id sessionId,a.title,a.reason body,a.occurred_at occurredAt
+      FROM child_progress_attention a JOIN sessions s ON s.id=a.session_id
+      WHERE s.archived=0 AND s.deleted_at IS NULL ORDER BY a.occurred_at DESC LIMIT 100`);
+    const resolved=store.selectAll("SELECT notice_id id,session_id sessionId,resolved_at occurredAt FROM child_progress_resolved_notices ORDER BY resolved_at DESC LIMIT 500")
+      .map(row=>({...row,title:"",body:"",resolved:true}));
+    return resolved.concat(attention,store.selectAll("SELECT session_id,id FROM session_items WHERE type='choice' AND status='pending' AND id GLOB 'child-discard:*' ORDER BY created_at DESC LIMIT 50")
+      .map(row => notice(row.session_id, store.getSessionItem(row.session_id, row.id))));
 }

@@ -28,7 +28,7 @@ export class WorktreeStartupPreparer {
     }
     const timing = input.startupTiming;
     if (task.parent_task_id) {
-      const workspace = await this.ensureWorkspace({ task, session: null, startupTiming: timing });
+      const workspace = await this.ensureWorkspace({ task, session: null, startupTiming: timing, startupOperationId: input.startupOperationId });
       if (!workspace?.worktreeId || !workspace.path || !workspace.branchName) {
         throw coded("START_WORKTREE_INVENTORY_MISMATCH", "子任务工作区未准备完成，尚未开始执行；可重试原派发。", true);
       }

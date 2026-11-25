@@ -3,12 +3,15 @@ export class ChildTaskReclamationDatabaseService {
   constructor({store,effect}){if(isMainThread)throw new Error('Child reclamation requires the central database Worker.');Object.assign(this,{store,effect});}
   prepare(taskId){
     const task=this.store.selectOne('SELECT * FROM tasks WHERE id=?',[taskId]),recovery=this.store.selectOne('SELECT * FROM coordination_shadow_reclamation WHERE task_id=?',[taskId]);
-    if(!recovery)return null;
+    const receipt=this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[taskId]);
+    if(receipt?.completed_at || !recovery && !receipt)return null;
     if(!task?.parent_task_id||task.deletion_status!=='deleted')throw Object.assign(new Error('Child deletion is not complete.'),{code:'CHILD_RECLAMATION_NOT_READY'});
-    return {task,recovery};
+    return {task,recovery,receipt};
   }
   schedule(taskId){if(!this.prepare(taskId))return null;return this.effect('child.reclaim',{taskId},{taskId});}
-  failed(taskId,code){if(!this.prepare(taskId))return;this.store.db.run("UPDATE coordination_shadow_reclamation SET phase='purge',last_error=?,updated_at=? WHERE task_id=?",[String(code).slice(0,1000),new Date().toISOString(),taskId]);this.store.scheduleSave();}
+  failed(taskId,code){if(!this.prepare(taskId))return;
+    this.store.db.run("UPDATE child_reclamation_receipts SET phase='purge',error_message=? WHERE task_id=?",[String(code).slice(0,1000),taskId]);
+    this.onPurged?.(taskId);this.store.db.run("UPDATE coordination_shadow_reclamation SET phase='purge',last_error=?,updated_at=? WHERE task_id=?",[String(code).slice(0,1000),new Date().toISOString(),taskId]);this.store.scheduleSave();}
   purge(taskId){
     if(!this.prepare(taskId))return null;
     const sessions=this.store.selectAll('SELECT id FROM sessions WHERE task_id=? ORDER BY id',[taskId]);
@@ -50,6 +53,7 @@ export class ChildTaskReclamationDatabaseService {
         runtime_json='{}',error_message=NULL WHERE target_task_id=? OR parent_task_id=?`, [taskId, taskId, taskId]);
       // Delivery operations contain pinned inputs and temporary recovery state;
       // the user-facing result has already been copied to the main timeline.
+      this.store.db.run("UPDATE child_reclamation_receipts SET phase='completed',completed_at=?,error_message=NULL WHERE task_id=?",[new Date().toISOString(),taskId]);
       this.store.db.run("DELETE FROM child_task_delivery_operations WHERE child_task_id=?", [taskId]);
       this.store.db.run("DELETE FROM task_deletion_operations WHERE task_id=?", [taskId]);
       this.store.db.run("DELETE FROM coordination_shadow_reclamation WHERE task_id=?", [taskId]);

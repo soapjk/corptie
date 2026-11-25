@@ -802,3 +802,72 @@ test('a replaced shadow cannot prepare a previously reviewed child delivery',asy
   assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM child_task_delivery_operations WHERE child_task_id=?',[f.child.id]).n,0);
   assert.ok(f.store.getTask(f.child.id));
 });
+
+test('native reclamation delivers a pinned file and purges without a shadow or a completion approval', async t => {
+  const f=await fixture(t);
+  f.store.createSession({id:'session:parent',title:'Main',provider:'codex-app-server',agentId:f.agent.agentId,
+    sessionKind:'worker',workId:f.work.id,taskId:f.parent.id});
+  f.store.bindSessionToTask('session:parent',f.parent.id,f.work.id);
+  f.store.createLogicalSessionRoute({logicalSessionId:'logical:main',legacySessionId:'session:parent',
+    providerId:'codex-app-server',providerThreadId:'main',providerSessionId:'session:parent',boundCwd:'/tmp'});
+  await assert.rejects(f.service.store.command('requestNativeChildReclamation',[f.child.id,{type:'agent',id:f.agent.agentId}]),{code:'TASK_DELETE_FORBIDDEN'});
+  const history=()=>f.service.store.query('previewChildReclamationHistory',[f.parent.id,""]);
+  assert.equal((await history()).items[0].disposition,'no_reclamation_request');
+  await assert.rejects(f.service.store.command('requestNativeChildReclamation',[f.child.id,actor,null,'another-parent']),{code:'CHILD_DELIVERY_SCOPE_INVALID'});
+  const file=await workingFile(f,'Requested file');
+  reply(f,fileLink(f,file));
+  const receipt=await f.service.store.command('requestNativeChildReclamation',[f.child.id,actor]);
+  const operationId=receipt.operationId;
+  assert.ok(operationId);
+  assert.ok(receipt.batchId);
+  const progress = new CoordinationProgressService(f.store);
+  const fact = progress.facts(progress.batch(receipt.batchId))[0];
+  assert.equal(fact.deliveryState,'queued');
+  assert.equal(fact.reclamationRequested,true);
+  assert.deepEqual(await f.service.store.command('requestNativeChildReclamation',[f.child.id,actor]),receipt);
+  assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM task_coordination_dispatches').n,0);
+  const final=await settled(f,operationId);
+  assert.equal(final.state,'completed',final.errorMessage);
+  assert.equal(f.store.getArtifact(file.artifactId).boundTaskId,f.parent.id);
+  assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM coordination_shadow_reports').n,0);
+  const {ChildTaskReclamationService}=await import('../src/application/childTaskReclamationService.mjs');
+  const purge=new ChildTaskReclamationService({store:f.service.store,resources:{reclaimDeletedTask:async()=>{}}});
+  await purge.reclaim(f.child.id);
+  const saved=f.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[f.child.id]);
+  assert.equal(saved.operation_id,operationId);
+  assert.ok(saved.completed_at);
+  assert.equal((await history()).items[0].disposition,"reclaimed");
+  assert.equal(await f.service.repository.getOperation(operationId),null);
+});
+
+test('native cleanup of an unbound legacy startup retains every worktree and rejects stale evidence', async t => {
+  const f=await fixture(t);
+  const task=f.store.createTask({workId:f.work.id,title:'NeverStarted',parentTaskId:f.parent.id,mainAgentId:f.agent.agentId},{},
+    {expectedParentResourceVersion:f.store.getTask(f.parent.id).resource_version});
+  const workspace=f.store.getTaskWorkspaceContext(task).workspace.workspaceId;
+  f.store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES('repo:legacy',?,'/tmp/test-legacy/.git',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",[workspace]);
+  f.store.db.run("UPDATE tasks SET creation_state='failed' WHERE id=?",[task.id]);
+  f.store.db.run(`INSERT INTO work_session_startup_operations(startup_operation_id,work_id,task_id,assignee_agent_id,expected_task_version,
+    provider_id,repository_id,source_session_id,idempotency_key,request_fingerprint,correlation_id,allocated_at,updated_at,state,error_stage,compensation_state)
+    VALUES('startup:legacy',?,?,?,1,'codex-app-server','repo:legacy','session:parent','key','fingerprint','correlation',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'failed_compensated','worktree_preparation','completed')`,
+    [f.work.id,task.id,f.agent.agentId]);
+  const audit=(id,event,details)=>f.store.db.run(`INSERT INTO work_session_startup_audit(audit_id,startup_operation_id,event,correlation_id,resource_version,details_json,created_at)
+    VALUES(?,'startup:legacy',?,'correlation',1,?,CURRENT_TIMESTAMP)`,[id,event,JSON.stringify(details)]);
+  const claim={claimId:'claim:legacy',phase:'prepare_worktree'};
+  audit('claim','startup.effect_claimed',claim);
+  const command=(...args)=>f.service.store.command('requestNativeChildReclamation',[task.id,actor,...args]);
+  const {operationId}=await command();
+  const blocked=await settled(f,operationId);
+  assert.equal(blocked.errorCode,'STARTUP_ALLOCATION_PATH_MISSING',blocked.errorMessage);
+  const choice={operationId,startupId:'startup:legacy'};
+  await assert.rejects(command(choice),{code:'STARTUP_CLEANUP_SCOPE_CHANGED'});
+  audit('resolved','startup.effect_resolved',{...claim,evidence:{reason:'verified_no_bound_resource',resourcesRetained:false,decision:'rejected'}});
+  assert.equal((await f.service.read(operationId)).preservableStartupId,choice.startupId);
+  await assert.rejects(command({...choice,startupId:'startup:stale'}),{code:'STARTUP_CLEANUP_SCOPE_CHANGED'});
+  assert.equal((await command(choice)).operationId,operationId);
+  const done=await settled(f,operationId);
+  assert.equal(done.state,'completed',done.errorMessage);
+  assert.equal(done.progress.preserveStartup.userId,actor.id);
+  const deletion=f.store.getTaskDeletionOperation(done.progress.deletionOperationId);
+  assert.equal(deletion.input.deleteWorktree,false);
+});

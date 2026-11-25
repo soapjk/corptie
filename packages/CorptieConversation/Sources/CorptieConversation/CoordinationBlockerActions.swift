@@ -13,6 +13,7 @@ struct CoordinationBlockerActions: View {
     @State private var gitJob: ClientWorktreeJob?
     @State private var busy = false
     @State private var feedback: String?
+    @State private var reviewingCollision = false
 
     private var startupPhase: Bool { item.phase == "preparation" }
     private var deliveryPhase: Bool { ["delivery", "reclamation"].contains(item.phase ?? "") }
@@ -31,6 +32,20 @@ struct CoordinationBlockerActions: View {
                 }
             }
             if let job = gitJob, let review = job.collisionReview {
+                if let fingerprint = review.fingerprint {
+                    Button("逐文件选择版本") { reviewingCollision = true }
+                        .sheet(isPresented: $reviewingCollision) {
+                            CollisionChoices(initial: review) { choices, mode, offset, revision, path, merged in
+                                guard let api else { throw ClientConnectionError.invalidEndpoint }
+                                let result = try await api().coordinationWorktrees.decideCollision(jobID: job.id,
+                                    fingerprint: fingerprint, choices: choices, mode: mode, offset: offset, draftRevision: revision, path: path, mergedText: merged)
+                                if mode != "text" { gitJob = result }
+                                feedback = result.status
+                                return result
+                            }
+                            .id(fingerprint)
+                        }
+                }
                 Button {
                     copyResourceText("请处理 Git 作业 " + job.id + " 的同名未跟踪文件。目标工作树：" + review.targetPath
                         + "，固定来源：" + review.source + "。逐文件比较以下差异，给出保留父版本、采用来源版本或合并两者的判断。保留双方原始内容，涉及取舍时让我决定。处理后重试原作业。\n"
@@ -49,7 +64,12 @@ struct CoordinationBlockerActions: View {
             if let startup, startup.canRetry, let operation = startup.startupOperationId {
                 Button { Task { await retryStartup(startup.taskId, operation) } } label: { Text("重试这次启动", bundle: .module) }
             }
-            if let delivery, delivery.canRetry, item.state != "paused",
+            if let delivery, let id = delivery.preservableStartupId {
+                Button("保留工作树和分支，仅清理失败子任务") {
+                    Task { await preserveWorktrees(delivery, startupID: id) }
+                }
+            }
+            if let delivery, delivery.preservableStartupId == nil, delivery.canRetry, item.state != "paused",
                !["SHADOW_REVIEW_CHANGED","CHILD_PAUSED_BY_USER"].contains(delivery.errorCode ?? "") {
                 Button { Task { await retryDelivery(delivery.id) } } label: { Text("重试这项交付作业", bundle: .module) }
             }
@@ -105,6 +125,19 @@ struct CoordinationBlockerActions: View {
         } catch is CancellationError {} catch { feedback = error.localizedDescription }
     }
 
+    @MainActor private func preserveWorktrees(_ operation: ClientChildDelivery, startupID: String) async {
+        guard !busy, let api else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let client = try await api()
+            _ = try await client.coordinationStartup(sessionID: progress.parentSessionId)
+                .requestReclamation(taskId: operation.taskId, preserving: (startupID,operation.operationId))
+            delivery = try await client.coordinationWorktrees.hierarchyAPI.childDelivery(taskID: operation.taskId).operation
+            feedback = delivery?.state
+        } catch { feedback = error.localizedDescription }
+    }
+
     @MainActor private func retryGit(_ id: String, session: String) async {
         guard !busy, let api else { return }
         busy = true
@@ -132,5 +165,108 @@ struct CoordinationBlockerActions: View {
             delivery = try await api().coordinationWorktrees.hierarchyAPI.retryChildDelivery(operationID: operation)
             feedback = delivery?.state
         } catch { delivery = nil; feedback = error.localizedDescription }
+    }
+}
+
+private struct CollisionChoices: View {
+    let initial: ClientWorktreeJob.CollisionReview
+    let submit: ([String: String], String, Int, Int?, String?, String?) async throws -> ClientWorktreeJob
+    @State private var editPath: String?
+    @State private var sourceText: String = ""
+    @State private var parentText: String = ""
+    @State private var mergedText: String = ""
+    private func edit(_ path: String) {
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let result = try await submit([:], "text", offset, review.draftRevision, path, nil)
+                guard let text = result.mergeText else { throw ClientConnectionError.invalidEndpoint }
+                parentText = text.parent; sourceText = text.source
+                mergedText = text.merged ?? text.parent
+                editPath = path
+            } catch { failure = error.localizedDescription }
+        }
+    }
+    @State private var page: ClientWorktreeJob.CollisionReview?
+    private var review: ClientWorktreeJob.CollisionReview { page ?? initial }
+    private var offset: Int { review.offset ?? 0 }
+    private var total: Int { review.total ?? review.differentFiles.count }
+    private func change(_ mode: String, _ target: Int) {
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let updated = try await submit(choices, mode, target, review.draftRevision, nil, nil)
+                if mode == "apply" { dismiss(); return }
+                page = updated.collisionReview
+                choices = [:]
+                failure = nil
+            } catch { failure = error.localizedDescription }
+        }
+    }
+    @State private var choices: [String: String] = [:]
+    @State private var busy = false
+    @State private var failure: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text("选择合入版本").font(.headline)
+            Text(verbatim: review.targetPath).font(.caption).textSelection(.enabled)
+            Text(verbatim: review.source).font(.caption.monospaced()).textSelection(.enabled)
+            List(review.differentFiles, id: \.self) { path in
+                VStack(alignment: .leading) {
+                    Text(verbatim: path).textSelection(.enabled)
+                    Button("查看并合并文本") { edit(path) }
+                    Picker("版本", selection: Binding(get: { choices[path] ?? review.selections?[path] ?? "" }, set: { if $0 == "merged" { choices.removeValue(forKey:path) } else if !$0.isEmpty { choices[path] = $0 } })) {
+                        if review.selections?[path] == "merged" { Text("已合并文本").tag("merged") }
+                        Text("请选择").tag("")
+                        Text("保留父版本").tag("parent")
+                        Text("采用来源版本").tag("source")
+                    }
+                }
+            }
+            if let failure { Text(verbatim: failure).textSelection(.enabled) }
+            HStack {
+                Button("关闭") { dismiss() }
+                Button("上一页") { change(choices.isEmpty ? "page" : "save", max(0,offset-100)) }.disabled(offset == 0)
+                Text("\(offset + 1)–\(offset + review.differentFiles.count) / \(total)")
+                Button("下一页") { change(choices.isEmpty ? "page" : "save",offset+100) }.disabled(offset+100 >= total)
+                Spacer()
+                Button("保存本页") { change("save",offset) }.disabled(choices.isEmpty)
+                Button("应用选择并继续原作业") { change("apply",offset) }
+                    .disabled((review.selectedCount ?? 0) + choices.keys.filter { review.selections?[$0] == nil }.count != total)
+            }
+        }
+        .sheet(isPresented: Binding(get:{ editPath != nil },set:{ if !$0 { editPath = nil } })) {
+            VStack(alignment:.leading) {
+                Text(editPath ?? "").font(.headline)
+                DisclosureGroup("父版本") { ScrollView { Text(verbatim:parentText).textSelection(.enabled) }.frame(maxHeight:120) }
+                DisclosureGroup("来源版本") { ScrollView { Text(verbatim:sourceText).textSelection(.enabled) }.frame(maxHeight:120) }
+                Text("合并结果")
+                TextEditor(text:$mergedText).font(.system(.body,design:.monospaced))
+                if let failure { Text(failure).foregroundStyle(.red) }
+                HStack {
+                    Button("取消") { editPath = nil }
+                    Button("保存合并结果") {
+                        guard let path = editPath else { return }
+                        busy = true
+                        Task { @MainActor in
+                            defer { busy = false }
+                            do {
+                                var updated = choices
+                                updated[path] = "merged"
+                                let result = try await submit(updated,"save",offset,review.draftRevision,path,mergedText)
+                                page = result.collisionReview
+                                choices = [:]; editPath = nil; failure = nil
+                            } catch { failure = error.localizedDescription }
+                        }
+                    }
+                }.disabled(busy)
+            }.padding().frame(idealWidth:640,idealHeight:480)
+        }
+        .padding().frame(idealWidth: 520, idealHeight: 440)
+        .disabled(busy)
     }
 }
