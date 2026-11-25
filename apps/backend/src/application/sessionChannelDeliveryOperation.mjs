@@ -21,7 +21,8 @@ export function createSessionChannelDeliveryOperation({store,sessionChannelServi
     catch(error){
       if(error.committed === true)throw error;
       return store.command('settleCoordinationDeliveryDispatch',[{deliveryId,effectId:admitted.effectId,claimId:admitted.claimId,
-        error:{code:error.code??'CHANNEL_DELIVERY_FAILED',message:error.message},notStarted:error.code==='SESSION_BUSY'||error.effectNotStarted===true}]);
+        error:{code:error.code??'CHANNEL_DELIVERY_FAILED',message:error.message},notStarted:error.code==='SESSION_BUSY'||error.effectNotStarted===true,
+        rejectedBeforeSend:error.dispatchState==='not_sent' || error.dispatchState==='not_dispatched'}]);
     }
     return store.command('settleCoordinationDeliveryDispatch',[{deliveryId,effectId:admitted.effectId,claimId:admitted.claimId,turnId:result.turnId,now:now()}]);
   }

@@ -20,7 +20,8 @@ export class CollaborationDeliveryDispatcher {
     }catch(error){
       if(error.committed === true)throw error;
       return this.core.store.command('settleCoordinationDeliveryDispatch',[{deliveryId,...receipt(admitted),
-        error:{code:error.code??'DELIVERY_FAILED',message:error.message},notStarted:error.code==='SESSION_BUSY'||error.effectNotStarted===true}]);
+        error:{code:error.code??'DELIVERY_FAILED',message:error.message},notStarted:error.code==='SESSION_BUSY'||error.effectNotStarted===true,
+        rejectedBeforeSend:error.dispatchState==='not_sent' || error.dispatchState==='not_dispatched'}]);
     }
     return this.core.store.command('settleCoordinationDeliveryDispatch',[{deliveryId,...receipt(admitted),turnId:result?.turnId??result?.turn?.id??null,now:this.clock()}]);
   }

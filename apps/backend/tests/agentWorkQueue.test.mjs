@@ -335,7 +335,7 @@ test("a running work item without dispatch proof stays quarantined after restart
     reopened.reconcileInterruptedSessionExecutionAtStartup("2026-07-18T06:00:00.000Z");
     const recovered = reopened.getAgentTask("user-1");
     assert.equal(recovered.status, "running");
-    assert.equal(recovered.executionEvidence.restartRecovery.state, "outcome_unknown");
+    assert.equal(recovered.executionEvidence.restartRecovery.state, "awaiting_provider_receipt");
   } finally {
     if (store.saveTimer) clearTimeout(store.saveTimer);
     if (reopened?.saveTimer) clearTimeout(reopened.saveTimer);
@@ -366,7 +366,7 @@ test("restart reconciliation quarantines dispatched collaboration work without r
 
     const recovered = reopened.getAgentTask("collaboration-dispatched");
     assert.equal(recovered.status, "running");
-    assert.equal(recovered.executionEvidence.restartRecovery.state, "outcome_unknown");
+    assert.equal(recovered.executionEvidence.restartRecovery.state, "awaiting_provider_receipt");
   } finally {
     if (store.saveTimer) clearTimeout(store.saveTimer);
     if (reopened?.saveTimer) clearTimeout(reopened.saveTimer);
@@ -409,7 +409,7 @@ test("restart reconciliation does not resend user work that reached a Provider t
     const recoveredWork = reopened.getAgentTask("install-browser");
     const staleSession = reopened.getSession("codex:thread-b");
     assert.equal(recoveredWork.status, "running");
-    assert.equal(recoveredWork.executionEvidence.restartRecovery.state, "outcome_unknown");
+    assert.equal(recoveredWork.executionEvidence.restartRecovery.state, "awaiting_provider_receipt");
     assert.equal(sessionHasActiveRun(staleSession), true);
     assert.equal(staleSession.status, "running");
 

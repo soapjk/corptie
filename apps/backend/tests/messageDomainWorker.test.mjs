@@ -167,7 +167,7 @@ for (const method of ["beginMessageDispatch", "recordMessageDispatchReceipt"]) {
       assert.equal(work.status, "running");
       assert.equal(work.targetTurnId, "turn");
       await assert.rejects(operation.sendUnifiedSessionMessage("session", input.text, { deliveryId: input.deliveryId },
-        { fromAgentWorkQueue: true }), error => ["DELIVERY_UNKNOWN", "SESSION_BUSY"].includes(error.code));
+        { fromAgentWorkQueue: true }), error => ["MESSAGE_DELIVERY_ALREADY_CLAIMED", "SESSION_BUSY"].includes(error.code));
       assert.equal(sends, 1);
     } finally { await f.close(); }
   });

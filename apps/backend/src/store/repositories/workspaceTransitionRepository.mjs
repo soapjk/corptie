@@ -192,7 +192,7 @@ export class WorkspaceTransitionRepository {
     const handoff = metadata.historyHandoff;
     if (!handoff) return null;
     if (action === "claim" && handoff.delivery) {
-      throw Object.assign(new Error("Previous history delivery is unresolved."), { code: "DELIVERY_UNKNOWN" });
+      throw Object.assign(new Error("Previous history delivery is unresolved."), { code: "MESSAGE_DELIVERY_ALREADY_CLAIMED" });
     }
     if (action === "claim") handoff.delivery = delivery;
     else if (handoff.delivery !== delivery) return null;

@@ -502,7 +502,7 @@ test("an ambiguous history delivery recovers for a new message and never replays
   });
   const queued = { fromAgentWorkQueue: true };
   await assert.rejects(operation.sendUnifiedSessionMessage("session", "again", { deliveryId: "prior" }, queued),
-    { code: "DELIVERY_UNKNOWN", dispatchState: "unknown" });
+    { code: "MESSAGE_DELIVERY_ALREADY_CLAIMED", dispatchState: "unknown" });
   assert.equal(calls.length, 0);
   await assert.rejects(operation.sendUnifiedSessionMessage("session", "next", { deliveryId: "next" }, queued),
     /reached replacement probe/);

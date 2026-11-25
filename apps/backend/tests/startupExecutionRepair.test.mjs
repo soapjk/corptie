@@ -36,7 +36,7 @@ test("restart retains the original undelivered chat and never replays cancelled,
   }
   assert.equal(store.getAgentTask("auto").status, "failed");
   for (const id of ["attempted", "unknown", "running"]) {
-    assert.equal(store.getAgentTask(id).executionEvidence.restartRecovery.state, "outcome_unknown");
+    assert.equal(store.getAgentTask(id).executionEvidence.restartRecovery.state, "awaiting_provider_receipt");
   }
   assert.equal(store.getAgentTask("withdrawn").status,"cancelled");
 });

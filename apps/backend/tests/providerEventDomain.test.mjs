@@ -181,7 +181,7 @@ test('unknown runtime dispatch survives reopen and cannot be retried or overwrit
   const prepared = await store.prepareRuntimeQueueDispatch(claim, { observedRun: state.runIdentity });
   assert.equal(prepared.prepared, true);
   const held = await store.settleRuntimeQueueDispatch(prepared.task, { state: 'unknown', message: 'Provider acknowledgement lost' });
-  assert.equal(held.executionEvidence.restartRecovery.state, 'outcome_unknown');
+  assert.equal(held.executionEvidence.restartRecovery.state, 'awaiting_provider_receipt');
   assert.equal((await store.getMessageDelivery('delivery:queue')).status, 'failed');
   await store.close();
   const reopened = await open();
@@ -206,7 +206,7 @@ test('lost preparation acknowledgement leaves a durable execution intent without
   assert.equal(after.running.source.runtimeDispatchAttempted, true);
   const recovered = await reopened.recoverRuntimeQueueOperation(after.running, after.runIdentity);
   assert.equal(recovered.status, 'running');
-  assert.equal(recovered.executionEvidence.restartRecovery.state, 'outcome_unknown');
+  assert.equal(recovered.executionEvidence.restartRecovery.state, 'awaiting_provider_receipt');
 });
 
 test('Git conflict permits direct user discussion while autonomous operations remain queued', { timeout: 40000 }, async t => {
