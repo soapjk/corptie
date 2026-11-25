@@ -1471,3 +1471,61 @@ test("deleting installed MCP removes historical Role links and only unreferenced
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("HTTP 401 is preserved as authentication required; 403 stays a connection failure", async () => {
+  let status = 401;
+  const server = http.createServer((_request, response) => {
+    response.writeHead(status, { 'WWW-Authenticate': 'Bearer realm="test"' }); response.end('not authorized');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const service = new McpRegistryService({ store: {}, timeoutMs: 1000 });
+  const input = { name: 'auth', transport: 'http', url: `http://127.0.0.1:${server.address().port}/mcp` };
+  try {
+    await assert.rejects(service.verify(input), { code: 'MCP_AUTHENTICATION_REQUIRED', statusCode: 401 });
+    status = 403;
+    await assert.rejects(service.verify(input), { code: 'MCP_CONNECTION_FAILED' });
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+});
+
+test("unauthenticated installs persist a disabled, resumable resource without credentials or observed tools", async () => {
+  const { directory, store, service } = await fixture();
+  const input = { name: 'Bearer MCP', transport: 'http', url: 'https://example.test/mcp',
+    installRequestId: '8d57cc19-c036-4b51-91e6-448be7259b6b' };
+  service.verify = async () => { throw Object.assign(Error('HTTP 401'), { code: 'MCP_AUTHENTICATION_REQUIRED' }); };
+  try {
+    const pending = await service.register(input);
+    assert.equal(pending.enabled, false);
+    assert.equal(pending.lastCheckStatus, 'authentication_required');
+    assert.equal(pending.lastErrorCode, 'MCP_AUTHENTICATION_REQUIRED');
+    assert.equal(pending.verifiedAt, '');
+    assert.equal(pending.hasCredentials, false);
+    assert.deepEqual(pending.credentialNames, ['Authorization']);
+    assert.equal(pending.toolCount, 0);
+    assert.deepEqual(pending.observedToolNames, []);
+    assert.equal((await service.register(input)).serverId, pending.serverId);
+    assert.equal((await service.list()).length, 1);
+    assert.equal((await service.checkInstallation(pending.serverId)).lastCheckStatus, 'authentication_required');
+    await assert.rejects(service.updateConfig(pending.serverId, { expectedConfigRevision: pending.configRevision,
+      headers: { Authorization: 'Bearer test-wrong' } }), { code: 'MCP_AUTHENTICATION_REQUIRED' });
+    assert.equal((await service.get(pending.serverId)).hasCredentials, false);
+    service.verify = async config => ({ name: config.name, url: config.url, transport: config.transport,
+      toolCount: 2, toolNames: ['account_status', 'workspace_read'] });
+    const ready = await service.updateConfig(pending.serverId, { expectedConfigRevision: pending.configRevision,
+      headers: { Authorization: 'Bearer test-valid' } });
+    assert.equal(ready.serverId, pending.serverId);
+    assert.equal(ready.enabled, true);
+    assert.equal(ready.lastCheckStatus, 'available');
+    assert.equal(ready.hasCredentials, true);
+    assert.equal(ready.toolCount, 2);
+    assert.equal(JSON.stringify(ready).includes('test-valid'), false);
+  } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("unknown installation failures do not create authentication placeholders", async () => {
+  const { directory, store, service } = await fixture();
+  service.verify = async () => { throw Object.assign(Error('network'), { code: 'MCP_CONNECTION_FAILED' }); };
+  try {
+    await assert.rejects(service.register({ name: 'offline', transport: 'http', url: 'https://example.test/mcp' }), { code: 'MCP_CONNECTION_FAILED' });
+    assert.equal((await service.list()).length, 0);
+  } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
+});

@@ -35,6 +35,8 @@ struct ComputerUseWireCompatibilityTests {
             return try JSONDecoder().decode(ManagedMcpServer.self, from: data)
         }
         #expect(try server("not_checked", 0, []).toolCountLabel == "工具数量待检测")
+        #expect(try server("authentication_required", 0, []).toolCountLabel == "待填写凭证，工具尚未验证")
+        #expect(try server("authentication_required", 0, []).toolCheckLabel == "服务器要求鉴权（HTTP 401）")
         #expect(try server("not_checked", 0, []).toolCheckLabel == "尚未检测工具列表")
         #expect(try server("unavailable", 0, []).toolCountLabel == "工具数量尚未确认")
         #expect(try server("available", 3, ["js", "js_reset", "computer_use_status"]).toolCountLabel == "3 个工具")

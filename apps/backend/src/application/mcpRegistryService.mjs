@@ -83,14 +83,21 @@ export class McpRegistryService {
 
   async verify(input) {
     const config = await normalizedConfig(input);
+    let authenticationRequired = false;
+    const remoteFetch = config.transport === "stdio" ? null : restrictedMcpFetch(config.url);
+    const observedFetch = remoteFetch && (async (...args) => {
+      const response = await remoteFetch(...args);
+      if (response.status === 401) authenticationRequired = true;
+      return response;
+    });
     const client = new Client({ name: "corptie-mcp-installer", version: "1.0.0" });
     const transport = config.transport === "stdio"
       ? new StdioClientTransport({ command: config.command, args: config.args, cwd: config.cwd,
         env: { ...isolatedStdioEnv(), ...(config.env ?? {}) } })
       : config.transport === "sse"
-        ? new SSEClientTransport(new URL(config.url), { fetch: restrictedMcpFetch(config.url),
+        ? new SSEClientTransport(new URL(config.url), { fetch: observedFetch,
           requestInit: config.headers ? { headers: config.headers } : undefined })
-        : new StreamableHTTPClientTransport(new URL(config.url), { fetch: restrictedMcpFetch(config.url),
+        : new StreamableHTTPClientTransport(new URL(config.url), { fetch: observedFetch,
           requestInit: config.headers ? { headers: config.headers } : undefined });
     try {
       await timed(client.connect(transport), this.timeoutMs);
@@ -115,6 +122,9 @@ export class McpRegistryService {
       return { ...publicConfig,
         toolCount: tools.length, toolNames: tools.map((tool) => tool.name) };
     } catch (error) {
+      if (authenticationRequired) {
+        throw registryError("MCP_AUTHENTICATION_REQUIRED", "MCP endpoint returned HTTP 401. Complete credentials in the native MCP configuration form, then retry verification.", 401);
+      }
       logError("mcp-registry.verify", error);
       if (error?.code && String(error.code).startsWith("MCP_")) throw error;
       throw registryError("MCP_CONNECTION_FAILED", "MCP Server connection or tools/list failed.", 422);
@@ -127,7 +137,22 @@ export class McpRegistryService {
     const installRequestId = validatedInstallRequestId(input);
     const existing = await this.#installedForRequest(installRequestId);
     if (existing) return { ...existing, idempotentReplay: true };
-    const verified = await this.verify(input);
+    let verified;
+    try { verified = await this.verify(input); }
+    catch (error) {
+      if (error.code !== "MCP_AUTHENTICATION_REQUIRED" || input?.headers || input?.env) throw error;
+      const config = await normalizedConfig(input);
+      if (config.transport === "stdio") throw error;
+      try {
+        return await this.#saveVerified({ ...config, toolCount: 0, toolNames: [] }, {
+          installRequestId, authorizationRequired: true, credentialNames: ["Authorization"]
+        });
+      } catch (saveError) {
+        const winner = await this.#installedForRequest(installRequestId);
+        if (winner) return { ...winner, idempotentReplay: true };
+        throw saveError;
+      }
+    }
     const credentials = credentialPayload(input, verified.transport);
     const serverId = `mcp:${randomUUID()}`;
     const credentialRef = credentials ? `${serverId}:1:${randomUUID()}` : null;
@@ -470,6 +495,7 @@ export class McpRegistryService {
   async checkInstallation(serverId) {
     const server = await this.store.readMcpInstallationForUpdate(serverId);
     if (!server) throw registryError("MCP_SERVER_NOT_FOUND", "MCP Server not found.", 404);
+    if (server.lastCheckStatus === "authentication_required" && !server.credentialRef) return this.get(serverId);
     let credentials;
     try { credentials = server.credentialRef ? this.secretStore.get(server.credentialRef) : null; }
     catch (error) { logError("mcp-registry.credentials", error, { serverId }); credentials = null; }

@@ -1,3 +1,10 @@
+// Installation receipts describe only the mutation performed, never guess a
+// Session's current enabled/disabled state or introduce Role assignment steps.
+const registrationUsage = Object.freeze({
+  sessionActivation: "unchanged",
+  usageGuidance: "Role assignment is not a prerequisite. Inspect the current Session capabilities and runtime availability; this receipt does not indicate whether activation is needed. If disabled, the user can enable it in the native Session capability panel. Do not activate it through a tool."
+});
+
 const text = { type: "string", minLength: 1 };
 const source = {
   sourceType: { type: "string", enum: ["local", "git", "url"] }, source: text
@@ -14,10 +21,10 @@ function tool(name, description, properties, required = []) {
     inputSchema: { type: "object", additionalProperties: false, properties, required } };
 }
 export const integrationRegistryDynamicTools = Object.freeze([
-  tool("corptie_integration_list", "List registered MCP Servers and Skills in Corptie. Registration does not assign a resource to an Agent or make it callable in a Session.", {}),
-  tool("corptie_mcp_register", "Register and verify an independent MCP Server in Corptie when the user requests installation. Use http (or streamable-http) for Streamable HTTP. For stdio, command and cwd must be absolute paths. Protocol headers are negotiated automatically. Do not put secrets in tool arguments; credentialed installations use the native MCP management UI. Returns the saved Server and its observed tools; does not assign it to any Agent. Reuse installRequestId for retries.", mcp, ["name", "transport"]),
-  tool("corptie_skill_discover", "Inspect a local directory, Git repository or public HTTPS ZIP URL for installable Skill packages before registration. URL sources must not contain credentials or query tokens. Returns candidates and sourceSubpath; does not install or assign a Skill.", source, ["sourceType", "source"]),
-  tool("corptie_skill_install_preview", "Check the selected Skill source for existing installations before installing. Does not register, update, merge or assign. An existing source requires an explicit update; manifest equality does not establish package version equality.", {
+  tool("corptie_integration_list", "List registered MCP Servers and Skills in Corptie. Installation and Session activation are separate. Role assignment is not a prerequisite for use. Inspect the current Session capabilities before recommending activation; registration alone does not establish whether a resource is enabled or callable.", {}),
+  tool("corptie_mcp_register", "Register and verify an independent MCP Server in Corptie when the user requests installation. Use http (or streamable-http) for Streamable HTTP. For stdio, command and cwd must be absolute paths. Protocol headers are negotiated automatically. Do not put secrets in tool arguments; credentialed installations use the native MCP management UI. Returns the saved Server and its observed tools. Leaves Session activation unchanged. Role assignment is not a prerequisite; inspect the current Session capabilities and runtime availability before suggesting any next step. Only if it is disabled, direct the user to the native Session capability panel; do not enable it through a tool or infer that activation is missing from this receipt. Reuse installRequestId for retries.", mcp, ["name", "transport"]),
+  tool("corptie_skill_discover", "Inspect a local directory, Git repository or public HTTPS ZIP URL for installable Skill packages before registration. URL sources must not contain credentials or query tokens. Returns candidates and sourceSubpath; does not install a Skill or change Session activation.", source, ["sourceType", "source"]),
+  tool("corptie_skill_install_preview", "Check the selected Skill source for existing installations before installing. Does not register, update, merge or change Session activation. An existing source requires an explicit update; manifest equality does not establish package version equality.", {
     ...source, sourceSubpath: { type: "string" }
   }, ["sourceType", "source"]),
   tool("corptie_skill_duplicates_list", "List same-source duplicate Skill registrations. Read-only; never merge or remove installations without explicit user confirmation.", {}),
@@ -26,7 +33,7 @@ export const integrationRegistryDynamicTools = Object.freeze([
   tool("corptie_skill_update", "Update one exact registered Skill only when the user requests an update. Preserves its Skill ID and Agent assignments. Do not use as an automatic fallback from a duplicate installation error.", {
     skillId: text, ...source, name: text, description: { type: "string" }, sourceSubpath: { type: "string" }, requestId: text, async: { type: "boolean", description: "Return an operation receipt immediately; poll corptie_skill_install_operation_get for completion." }
   }, ["skillId"]),
-  tool("corptie_skill_register", "Install a complete Skill package into Corptie-managed storage from a local directory, Git repository or public HTTPS ZIP URL when the user requests installation. Use sourceSubpath from discovery for multiple candidates. Prefer async=true for remote sources and reuse requestId on retry; query the returned operationId until terminal. Bundled MCP descriptors are handled by the existing Skill installer. Does not assign the Skill to any Agent.", {
+  tool("corptie_skill_register", "Install a complete Skill package into Corptie-managed storage from a local directory, Git repository or public HTTPS ZIP URL when the user requests installation. Use sourceSubpath from discovery for multiple candidates. Prefer async=true for remote sources and reuse requestId on retry; query the returned operationId until terminal. Bundled MCP descriptors are handled by the existing Skill installer. Leaves Session activation unchanged. Role assignment is not a prerequisite; inspect the current Session capabilities before suggesting any next step. Only if it is disabled, direct the user to the native Session capability panel. This receipt does not establish current availability or grant permission to activate it.", {
     ...source, name: text, description: { type: "string" }, sourceSubpath: { type: "string" }, requestId: text, async: { type: "boolean" }
   }, ["sourceType", "source"])
 ]);
@@ -53,7 +60,11 @@ export async function callIntegrationRegistryDynamicTool({ mcpRegistryService, s
       const server = await mcpRegistryService.register({ ...args,
         transport: args.transport === "streamable-http" ? "http" : args.transport });
       if (!server.idempotentReplay) onChanged?.("McpServerChanged", { action: "created", entity: server });
-      return { server, assigned: false };
+      return { server, ...registrationUsage,
+        ...(server.lastCheckStatus === "authentication_required" ? {
+          installationStatus: "authentication_required",
+          nextAction: "Complete the endpoint credentials in Corptie's native MCP form. Do not ask for a Key in chat. The saved resource is not yet verified or callable."
+        } : {}) };
     }
     case "corptie_skill_discover":
       return skillRegistryService.discover({ ...args, assist: false });
@@ -80,10 +91,10 @@ export async function callIntegrationRegistryDynamicTool({ mcpRegistryService, s
     case "corptie_skill_register": {
       if (args.async === true) return { operation: await skillRegistryService.submitInstallation({ ...args, assist: false }, {
         onCompleted: (skill) => onChanged?.("SkillChanged", { action: "created", entity: skill })
-      }), assigned: false };
+      }), ...registrationUsage };
       const skill = await skillRegistryService.register({ ...args, assist: false });
       if (!skill.idempotentReplay) onChanged?.("SkillChanged", { action: "created", entity: skill });
-      return { skill, assigned: false };
+      return { skill, ...registrationUsage };
     }
   }
 }
