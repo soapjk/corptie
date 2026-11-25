@@ -2,6 +2,22 @@ import XCTest
 @testable import CorptieMac
 
 final class SessionTimelineBackgroundSyncTests: XCTestCase {
+    @MainActor
+    func testTerminalSnapshotRetriesWithoutAnotherUserMessage() async {
+        var attempts = 0
+        await SessionTerminalTimelineReconciliation.readSnapshot(retryDelays: [.zero, .zero], isCurrent: { true }) {
+            attempts += 1
+            return attempts == 2
+        }
+        XCTAssertEqual(attempts, 2)
+        attempts = 0
+        await SessionTerminalTimelineReconciliation.readSnapshot(retryDelays: [.zero], isCurrent: { attempts == 0 }) {
+            attempts += 1
+            return false
+        }
+        XCTAssertEqual(attempts, 1)
+    }
+
     func testWarmCacheReconcilesWhenMessageCursorIsAheadDespiteEqualTimelineRevision() {
         XCTAssertTrue(SessionMessageCursorReconciliation.requiresSnapshot(serverSequence: 120, cachedSequence: 119))
         XCTAssertTrue(SessionMessageCursorReconciliation.requiresSnapshot(serverSequence: 120, cachedSequence: nil))

@@ -31,6 +31,19 @@ enum SessionTimelineDuplicateRecovery {
 /// running Session reaching a terminal state is the reliable moment to
 /// reconcile the selected Timeline once, independently of that wake.
 enum SessionTerminalTimelineReconciliation {
+    @MainActor
+    static func readSnapshot(
+        retryDelays: [Duration] = [.seconds(1), .seconds(3)],
+        isCurrent: () -> Bool,
+        read: () async -> Bool
+    ) async {
+        guard !Task.isCancelled, isCurrent(), !(await read()) else { return }
+        for delay in retryDelays {
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard isCurrent(), !(await read()) else { return }
+        }
+    }
+
     static func shouldReconcile(wasRunning: Bool, isRunning: Bool, isSelected: Bool,
                                 messageCursorAdvanced: Bool = false) -> Bool {
         isSelected && !isRunning && (wasRunning || messageCursorAdvanced)

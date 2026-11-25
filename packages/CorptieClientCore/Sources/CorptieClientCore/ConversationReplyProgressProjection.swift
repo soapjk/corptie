@@ -86,7 +86,7 @@ public enum ConversationReplyProgressProjection {
                 return false
             }
             for preceding in start..<first where !isQuestion(preceding) { result.append(entries[preceding]) }
-            if let archiveID = processID ?? archived.first.map({ "commentary:" + $0.id }) {
+            if (!completed || !archived.isEmpty), let archiveID = processID ?? archived.first.map({ "commentary:" + $0.id }) {
                 result.append(.init(kind: .process(turnId: archiveID, items: archived),
                     processReplyCompleted: completed, processReplyState: {
                         if completed { return .completed }
