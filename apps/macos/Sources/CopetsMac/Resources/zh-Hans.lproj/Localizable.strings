@@ -2731,3 +2731,7 @@
 "Choose provider and model" = "选择 Provider 和模型";
 
 "Scanning Worktrees…" = "正在扫描工作树…";
+
+"Stop Task and Keep Merges" = "停止任务，保留已合并结果";
+"Stop this task and keep completed merges?" = "停止任务并保留已合并结果？";
+"Stop Task" = "停止任务";

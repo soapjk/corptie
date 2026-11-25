@@ -339,6 +339,23 @@ struct WorktreeIntegrationCandidateTests {
     }
 
     @MainActor
+    @Test func stopFromRollbackReviewKeepsResultsWithoutRequestingRollback() async throws {
+        let review = Self.cancelableJobEnvelope
+            .replacingOccurrences(of: "\"status\":\"queued\"", with: "\"status\":\"paused\"")
+            .replacingOccurrences(of: "\"phase\":\"queued\"", with: "\"phase\":\"rollback_review\"")
+        let canceled = Self.jobEnvelope.replacingOccurrences(of: "queued", with: "canceled")
+        let recorder = CandidateRequestRecorder(startResponses: [(202, review)], jobResponses: [(202, canceled)])
+        let client = makeClient(recorder)
+        client.selection.repositoryId = "repository:one"
+        await client.prepareFreshPlan()
+        #expect(await client.confirmPlan())
+        let before = recorder.paths.count
+        await client.cancelIntegration(expectedJobID: "job:one")
+        #expect(Array(recorder.paths.dropFirst(before)) == ["/worktree-management/jobs/job:one/cancel"])
+        #expect(client.job?.status == "canceled")
+    }
+
+    @MainActor
     @Test func staleCancellationReconcilesCompletionWithoutRepositoryScanning() async throws {
         let completed = Self.jobEnvelope.replacingOccurrences(of: "\"status\":\"queued\"", with: "\"status\":\"completed\"")
         for legacy in [false, true] {
