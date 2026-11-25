@@ -41,7 +41,7 @@ final class ReplyActionIconButton: NSButton {
     private var pointerInside = false
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let pointerArea { removeTrackingArea(pointerArea) }
+        guard pointerArea == nil else { return }
         let area = NSTrackingArea(rect: .zero,
             options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
         addTrackingArea(area)

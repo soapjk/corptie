@@ -169,9 +169,9 @@ final class BackendEventRouter {
             // action (for example clicking its notification) may open it.
             return
         }
-        if eventName == "ChildTaskDiscardConfirmationRequested" {
+        if eventName == "ChildTaskDiscardConfirmationRequested" || eventName == "ChildTaskAttentionRequired" {
             if let bytes = data.data(using: .utf8), let value = try? JSONDecoder().decode(UserDecisionNoticeEnvelope.self, from: bytes),
-               let event = value.payload.notice?.notification { OperationNotificationManager.shared.complete(event) }
+               let notice = value.payload.notice { OperationNotificationManager.shared.receive(notice) }
             return
         }
         if eventName == "VerificationBudgetChanged" {

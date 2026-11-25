@@ -50,3 +50,17 @@ test("workspace snapshot failure rolls back identity, inventory and revision; re
     await store.close();
   }
 });
+
+test("upgrade removes old Git command records and observations while preserving other effects", async () => {
+  const store = new CorptieStore({ dbPath: ":memory:", configPath: "/unused", manageProcessEnvironment: false });
+  try {
+    await store.initialize({ resolveDataPath: false });
+    const effect = { topic: "work-workspace-effects", createdAt: new Date().toISOString(), payload: { outcome: "executing" } };
+    store.enqueueEventOutbox({ ...effect, outboxId: "old-git", eventType: "git-command" });
+    store.enqueueEventOutbox({ ...effect, outboxId: "keep-provider", eventType: "workspace-provider" });
+    store.db.run("DELETE FROM data_migrations WHERE migration_id='retire-git-command-effects-v1'");
+    store.migrate();
+    assert.equal(store.selectAll("SELECT outbox_id FROM event_outbox WHERE outbox_id='old-git'").length, 0);
+    assert.equal(store.selectAll("SELECT outbox_id FROM event_outbox WHERE outbox_id='keep-provider'").length, 1);
+  } finally { await store.close(); }
+});

@@ -7,6 +7,20 @@ import Testing
 @Suite(.serialized)
 struct WorktreeManagementLoadingTests {
     @MainActor
+    @Test func mergeSelectionReadsChangedSourcesWhenOpened() async throws {
+        let main = Self.worktree("wt:main", branch: "main", isMain: true)
+        let recorder = RequestRecorder(details: ["repository:one": Self.detail(repositoryId: "repository:one", worktrees: [main])])
+        let client = makeClient(recorder: recorder)
+        await client.loadRepositories()
+        recorder.setDetail(Self.detail(repositoryId: "repository:one", worktrees: [
+            main, Self.worktree("wt:new", branch: "new")
+        ]), for: "repository:one")
+        let project = try await client.scanMainIntegrationSources(repositoryID: "repository:one")
+        #expect(project.worktrees.map(\.worktreeId) == ["wt:main", "wt:new"])
+        #expect(recorder.count(path: "/worktree-management/repositories/repository:one") == 2)
+    }
+
+    @MainActor
     @Test func completionEventRefreshesInventoryWhileMutationIsStillFinishing() async throws {
         let recorder = RequestRecorder(details: ["repository:one": Self.detail(repositoryId: "repository:one",
             worktrees: [Self.worktree("wt:main", branch: "main", isMain: true), Self.worktree("wt:feature", branch: "feature").replacingOccurrences(of: "\"mergedIntoMain\":true", with: "\"mergedIntoMain\":false")])])

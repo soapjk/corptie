@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { reconcileIntegrationMergeEffect } from "../src/runtime/integrationMergeRecovery.mjs";
 import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
 import {
   conflictResolutionWritableRoots,
@@ -489,7 +490,7 @@ test("project status can be inspected by repository path without an Agent Sessio
   }
 });
 
-test("project inspection merges 1, 3, and 5 concurrent clients and caches within the TTL", async () => {
+test("concurrent project inspections share a scan and the next request reads external edits", async () => {
   for (const clientCount of [1, 3, 5]) {
     const fixture = await createFixture(`single-flight-${clientCount}`, { activeFeatureWorktree: true });
     let snapshotCount = 0;
@@ -515,112 +516,14 @@ test("project inspection merges 1, 3, and 5 concurrent clients and caches within
       const results = await Promise.all(requests);
       assert.equal(snapshotCount, 1, `${clientCount} clients must share one scan`);
       assert.ok(results.every((result) => result === results[0]));
-      await manager.projectStatusForPath(fixture.repository, fixture.repositoryId, {
-        inspectionLevel: "management",
-        reason: "ttl_cache_test"
-      });
-      assert.equal(snapshotCount, 1);
-      const metrics = manager.inspectionPerformanceSnapshot();
-      assert.equal(metrics.scans, 1);
-      assert.equal(metrics.singleFlightHits, Math.max(0, clientCount - 1));
-      assert.equal(metrics.cacheHits, 1);
+      await writeFile(join(fixture.repository, "external.txt"), "changed outside the app");
+      const latest = await manager.projectStatusForPath(fixture.repository, fixture.repositoryId, { inspectionLevel: "management" });
+      assert.equal(latest.worktrees.find(tree => tree.isMain).dirty, true);
+      assert.equal(snapshotCount, 2);
+      assert.equal(manager.inspectionPerformanceSnapshot().singleFlightHits, clientCount - 1);
     } finally {
       await fixture.close();
     }
-  }
-});
-
-test("inspection TTL expiry and precise Git-write invalidation force a new scan", async () => {
-  const fixture = await createFixture("inspection-expiry", { activeFeatureWorktree: true });
-  let now = 1_000;
-  let snapshotCount = 0;
-  const manager = new GitWorkspaceManager({
-    store: workWorkspaceTestStore(fixture.store),
-    transitions: { switchWorkspace: async () => assert.fail("must not switch") },
-    inspectionCacheTtlMs: 50,
-    now: () => now,
-    createSnapshot: async (...args) => {
-      snapshotCount += 1;
-      return createGitWorkspaceSnapshot(...args);
-    }
-  });
-  try {
-    const inspect = () => manager.projectStatusForPath(fixture.repository, fixture.repositoryId, {
-      inspectionLevel: "management",
-      reason: "expiry_test"
-    });
-    await inspect();
-    await inspect();
-    assert.equal(snapshotCount, 1);
-    now += 51;
-    await inspect();
-    assert.equal(snapshotCount, 2);
-    manager.invalidateInspectionCache(fixture.repositoryId, "test_git_write");
-    await inspect();
-    assert.equal(snapshotCount, 3);
-  } finally {
-    await fixture.close();
-  }
-});
-
-test("session-detail inspection survives the client's 60s poll interval without rescanning", async () => {
-  const fixture = await createFixture("session-detail-poll-cache", { activeFeatureWorktree: true });
-  let now = 1_000;
-  const manager = new GitWorkspaceManager({
-    store: workWorkspaceTestStore(fixture.store),
-    transitions: { switchWorkspace: async () => assert.fail("must not switch") },
-    sessionInspectionCacheTtlMs: 90_000,
-    now: () => now
-  });
-  const scans = () => manager.inspectionPerformanceSnapshot().scans;
-  const inspect = () => manager.projectStatus("logical:one");
-  try {
-    await inspect();
-    // The client polls every 60s; the old 5s TTL made each poll rescan.
-    now += 60_000;
-    await inspect();
-    assert.equal(scans(), 1, "the next poll must reuse the session snapshot");
-    const metrics = manager.inspectionPerformanceSnapshot();
-    assert.equal(metrics.cacheHits, 1);
-    // A git write still invalidates immediately regardless of the long TTL.
-    manager.invalidateInspectionCache(fixture.repositoryId, "test_git_write");
-    await inspect();
-    assert.equal(scans(), 2, "a git write must force a fresh scan");
-    // An explicit cacheTtlMs overrides the session policy (management path).
-    await manager.projectStatusForPath(fixture.repository, fixture.repositoryId, {
-      inspectionLevel: "session", reason: "explicit_ttl", cacheTtlMs: 0
-    });
-    assert.equal(scans(), 3);
-  } finally {
-    await fixture.close();
-  }
-});
-
-test("management inspection keeps a longer snapshot cache and supports an explicit fresh scan", async () => {
-  const fixture = await createFixture("management-cache-policy", { activeFeatureWorktree: true });
-  let now = 1_000;
-  let snapshotCount = 0;
-  const manager = new GitWorkspaceManager({
-    store: workWorkspaceTestStore(fixture.store),
-    transitions: { switchWorkspace: async () => assert.fail("must not switch") },
-    inspectionCacheTtlMs: 5,
-    now: () => now,
-    createSnapshot: async (...args) => {
-      snapshotCount += 1;
-      return createGitWorkspaceSnapshot(...args);
-    }
-  });
-  try {
-    await manager.managementInspectionForProject(fixture.repository, fixture.repositoryId);
-    now += 10;
-    await manager.managementInspectionForProject(fixture.repository, fixture.repositoryId);
-    assert.equal(snapshotCount, 1);
-    await manager.managementInspectionForProject(fixture.repository, fixture.repositoryId, {
-      forceFresh: true
-    });
-    assert.equal(snapshotCount, 2);
-  } finally {
-    await fixture.close();
   }
 });
 
@@ -665,7 +568,7 @@ test("a superseded inspection cannot overwrite a newer force-fresh cache entry",
       reason: "cache_check"
     });
     assert.equal(cached.inventoryVersion, "fresh");
-    assert.equal(snapshotCount, 2);
+    assert.equal(snapshotCount, 3);
   } finally {
     releaseFirst();
     await fixture.close();
@@ -693,7 +596,7 @@ test("commit and workspace switch invalidate only the affected repository inspec
     const initial = await inspect();
     const feature = initial.worktrees.find((worktree) => !worktree.isMain);
     await inspect();
-    assert.equal(snapshotCount, 1);
+    assert.equal(snapshotCount, 2);
     await writeFile(join(fixture.activeWorktree, "invalidate.txt"), "changed\n");
     await manager.commitWorktreeChangesForProject({
       repositoryId: fixture.repositoryId,
@@ -702,13 +605,13 @@ test("commit and workspace switch invalidate only the affected repository inspec
       commitMessage: "Invalidate cached inspection"
     });
     await inspect();
-    assert.equal(snapshotCount, 2);
+    assert.equal(snapshotCount, 3);
     await manager.switchWorkspace({
       logicalSessionId: "logical:one",
       targetWorktreeId: feature.worktreeId
     });
     await inspect();
-    assert.equal(snapshotCount, 3);
+    assert.equal(snapshotCount, 4);
     assert.equal(switchCount, 1);
   } finally {
     await fixture.close();
@@ -1350,9 +1253,6 @@ test("child Worktree starts from the parent's current files without a Git effect
     await writeFile(join(workspace.path,"parent.txt"),"working copy\n");
     await writeFile(join(workspace.path,".gitignore"),"ignored.tmp\n");
     await writeFile(join(workspace.path,"ignored.tmp"),"do not inherit");
-    const scope=await manager.store.readGitMutationScope(f.repositoryId,workspace.path);
-    const claim=await manager.store.claimGitWorkspaceEffect({scope,args:["worktree","add"],expectedHead:currentParentHead});
-    await manager.store.settleGitWorkspaceEffect(claim,{outcome:"unknown",observedHead:currentParentHead});
     const child2=store.createTask({workId:work.id,title:"Child_two",parentTaskId:parent.id},{},{expectedParentResourceVersion:store.getTask(parent.id).resource_version});
     const child3=store.createTask({workId:work.id,title:"Child_three",parentTaskId:parent.id},{},{expectedParentResourceVersion:store.getTask(parent.id).resource_version});
     const [second,third]=await Promise.all([child2,child3].map(task=>manager.ensureTaskWorktreeForProject({taskId:task.id})));
@@ -2034,6 +1934,68 @@ test("integration merge rejects a dirty target even when the source is already m
   }
 });
 
+for (const [strategy,choice] of [["no-ff","source"],["ff-only","parent"],["no-ff","merged"]]) {
+  test(`untracked merge compares content and resumes the reviewed source (${strategy}, ${choice})`, async () => {
+    const f = await createFixture("untracked-merge-review", {activeFeatureWorktree:true});
+    const manager = new GitWorkspaceManager({store:workWorkspaceTestStore(f.store),transitions:{}});
+    try {
+      for (const file of ["same.txt","different.txt"]) {
+        await writeFile(join(f.activeWorktree,file),"incoming");
+        await writeFile(join(f.repository,file),file === "same.txt" ? "incoming" : "parent");
+      }
+      await git(["add","same.txt","different.txt"],f.activeWorktree);
+      await git(["commit","-m","add incoming files"],f.activeWorktree);
+      const sourceHead=(await gitOutput(["rev-parse","HEAD"],f.activeWorktree)).trim();
+      const expectedMainHead=(await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
+      const input={mainPath:f.repository,sourceHead,expectedMainHead,mergeStrategy:strategy,jobId:"job:collision"};
+      const before=await gitOutput(["status","--porcelain"],f.repository);
+      let fingerprint;
+      await assert.rejects(manager.mergeIntegrationSource(input),error=>{
+        fingerprint=error.collisionReview.fingerprint;
+        assert.equal(error.code,"UNTRACKED_MERGE_DECISION_REQUIRED");
+        assert.deepEqual(error.collisionReview.differentFiles,["different.txt"]);
+        assert.equal(error.collisionReview.identicalCount,1);
+        return true;
+      });
+      assert.equal(await gitOutput(["status","--porcelain"],f.repository),before);
+      assert.equal(await readFile(join(f.repository,"different.txt"),"utf8"),"parent");
+      const {readMergeText}=await import("../src/runtime/untrackedMergeDecision.mjs");
+      assert.deepEqual(await readMergeText(manager,{targetPath:f.repository,source:sourceHead},"different.txt"),{parent:"parent",source:"incoming"});
+      input.collisionDecision={fingerprint,files:[{path:"different.txt",choice,text:"combined"}]};
+      await writeFile(join(f.repository,"different.txt"),"late edit");
+      await assert.rejects(manager.mergeIntegrationSource(input),{code:"UNTRACKED_MERGE_DECISION_REQUIRED"});
+      await writeFile(join(f.repository,"different.txt"),"parent");
+      const result=await manager.mergeIntegrationSource(input);
+      assert.ok(result.merged);
+      assert.equal(await readFile(join(f.repository,"different.txt"),"utf8"),choice==="merged"?"combined":choice==="parent"?"parent":"incoming");
+      if(choice!=="parent") assert.equal(await gitOutput(["show","stash@{0}^3:different.txt"],f.repository),"parent");
+      assert.equal((await gitOutput(["status","--porcelain"],f.repository)).trim(),"");
+    } finally { await f.close(); }
+  });
+}
+
+test("untracked parent file at a target-only deletion stays untracked", async () => {
+  const f = await createFixture("untracked-target-deletion", {activeFeatureWorktree:true});
+  const manager = new GitWorkspaceManager({store:workWorkspaceTestStore(f.store),transitions:{}});
+  try {
+    await writeFile(join(f.repository,"local.txt"),"base");
+    await git(["add","local.txt"],f.repository);
+    await git(["commit","-m","common file"],f.repository);
+    await git(["merge","--ff-only","main"],f.activeWorktree);
+    await git(["rm","local.txt"],f.repository);
+    await git(["commit","-m","remove file"],f.repository);
+    await writeFile(join(f.repository,"local.txt"),"private parent version");
+    await writeFile(join(f.activeWorktree,"incoming.txt"),"source");
+    await git(["add","incoming.txt"],f.activeWorktree);
+    await git(["commit","-m","unrelated incoming file"],f.activeWorktree);
+    const sourceHead=(await gitOutput(["rev-parse","HEAD"],f.activeWorktree)).trim();
+    const expectedMainHead=(await gitOutput(["rev-parse","HEAD"],f.repository)).trim();
+    await manager.mergeIntegrationSource({mainPath:f.repository,sourceHead,expectedMainHead,jobId:"job:diverged"});
+    assert.equal(await readFile(join(f.repository,"local.txt"),"utf8"),"private parent version");
+    assert.match(await gitOutput(["status","--porcelain"],f.repository),/\?\? local.txt/);
+  } finally { await f.close(); }
+});
+
 test("integration merge keeps conflicts in main and safely finishes them on retry", async () => {
   const fixture = await createFixture("integration-conflict-preserved", { activeFeatureWorktree: true });
   const manager = new GitWorkspaceManager({
@@ -2458,6 +2420,49 @@ test("Git failure keeps complete diagnostics beyond the old limit while removing
       return error.code === "MERGE_FAILED";
     });
   } finally { await f.close(); }
+});
+
+test("reconciles interrupted merges against a real branch, index, merge parents and dirty legacy files", async () => {
+  const f = await createFixture("merge-recovery");
+  try {
+    const path = await realpath(f.repository);
+    const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store) });
+    const oid = async () => (await manager.gitOutput(path, ["rev-parse", "HEAD"])).trim();
+    const expectedMainHead = await oid();
+    await git(["checkout", "-b", "source"], path);
+    await writeFile(join(path, "source.txt"), "source\n");
+    await git(["add", "source.txt"], path);
+    await git(["commit", "-m", "source"], path);
+    const sourceHead = await oid();
+    await git(["checkout", "main"], path);
+    const jobId = "integration:recovery";
+    // A stale SQL record left by an older backend cannot fence a Git write.
+    f.store.enqueueEventOutbox({ outboxId: "obsolete-merge", topic: "work-workspace-effects",
+      eventType: "git-command", createdAt: new Date().toISOString(), payload: {
+        owner: "repository:" + f.repositoryId, kind: "git-command", scope: { repositoryId: f.repositoryId, path },
+        localBranch: "refs/heads/main", outcome: "executing"
+      } });
+    await manager.runGit(path, ["config", "user.name", "Live Git Test"]);
+    assert.deepEqual(f.store.selectAll("SELECT outbox_id FROM event_outbox WHERE event_type='git-command'")
+      .map(row => row.outbox_id), ["obsolete-merge"]);
+    const { worktreeId } = await inspectGitWorkspace(path);
+    const inspect = () => reconcileIntegrationMergeEffect(manager, {
+      jobId, repositoryId: f.repositoryId, mainPath: path, targetWorktreeId: worktreeId, branchName: "main", sourceHead, expectedMainHead
+    });
+    const merge = ["merge", "--no-commit", "--no-ff", sourceHead];
+    assert.equal(await inspect(), "clean_baseline");
+    await writeFile(join(path, "user-file"), "preserve");
+    await assert.rejects(inspect, /user-file/);
+    await rm(join(path, "user-file"));
+    await git(merge, path);
+    assert.equal(await inspect(), "merge_index");
+    assert.equal(await oid(), expectedMainHead);
+    await git(["commit", "--no-edit"], path);
+    assert.equal(await inspect(), "merge_commit");
+    assert.equal((await manager.gitOutput(path, ["show", "-s", "--format=%P", "HEAD"])).trim(), expectedMainHead + " " + sourceHead);
+  } finally {
+    await f.close();
+  }
 });
 
 async function createFixture(label, options = {}) {

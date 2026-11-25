@@ -250,6 +250,12 @@ export class CoordinationShadowDatabaseService {
     if(!rows.length)fail("SHADOW_REVIEW_EVIDENCE_UNAVAILABLE");
     return rows.map(row=>row.id);
   }
+  allowsModelReview(taskId) {
+    const row=this.store.selectOne(`SELECT request_json FROM task_coordination_dispatches WHERE target_task_id=?
+      AND json_extract(request_json,'$.action') IN ('create','send') ORDER BY rowid DESC LIMIT 1`,[taskId]);
+    const policy=row && JSON.parse(row.request_json);
+    return policy?.closeoutMode==="model_review" && Boolean(policy.reviewCriteria);
+  }
   recordDelivery({ shadowId, taskId, reportId, evidence }) {
     const delegation = this.assertDelegate(shadowId, "deliver_children"), child = this.store.getTask(taskId);
     if (!child || child.parent_task_id !== delegation.parent_task_id) fail("SHADOW_CHILD_OUTSIDE_SCOPE");
@@ -263,6 +269,7 @@ export class CoordinationShadowDatabaseService {
         WHERE i.id=? AND s.task_id=? AND i.type='agentMessage' AND COALESCE(i.presentation_role,'') NOT IN ('commentary','reasoning')`, [id, taskId]);
       if (!found) fail("SHADOW_REVIEW_EVIDENCE_INVALID");
     }
+    if(!this.allowsModelReview(taskId))fail("CHILD_MODEL_REVIEW_NOT_REQUESTED","未登记模型评审标准。请按宿主交付流程处理。");
     const now = new Date().toISOString();
     const latestDispatchId = this.store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? AND COALESCE(json_extract(request_json,'$.action'),'')<>'request_reclamation' ORDER BY created_at DESC,dispatch_id DESC LIMIT 1", [taskId])?.dispatch_id ?? null;
     this.store.db.run(`INSERT INTO coordination_shadow_reclamation
@@ -285,7 +292,7 @@ export class CoordinationShadowDatabaseService {
     let firstError;
     for (const update of updates) {
       try {
-        if (manualChildHold(this.store, update.taskId)) continue;
+        if (manualChildHold(this.store, update.taskId) || !this.allowsModelReview(update.taskId)) continue;
         const evidence = this.deliveryEvidence(update.taskId);
         this.recordDelivery({ shadowId, taskId: update.taskId, reportId, evidence });
         admitted.push(update.taskId);
@@ -380,7 +387,7 @@ export class CoordinationShadowDatabaseService {
       errorCode: operation.error_code, errorMessage: operation.error_message };
     const git = JSON.parse(operation.snapshot_json).git;
     const jobId = JSON.parse(operation.progress_json).gitJobId;
-    if (!git || !jobId || operation.phase !== "code" || operation.error_code !== "CHILD_DELIVERY_GIT_PAUSED") return diagnostic;
+    if (!git || !jobId || operation.phase !== "code" || !["CHILD_DELIVERY_GIT_PAUSED","UNTRACKED_MERGE_DECISION_REQUIRED"].includes(operation.error_code)) return diagnostic;
     const job = this.store.getWorktreeIntegrationJob(jobId), plan = job?.details?.plan;
     if (job?.repositoryId !== git.repositoryId || plan?.targetWorktreeId !== git.parentWorktreeId
       || plan?.sourceWorktreeIds?.length !== 1 || plan.sourceWorktreeIds[0] !== git.worktreeId) return diagnostic;
@@ -389,6 +396,12 @@ export class CoordinationShadowDatabaseService {
     if (["queued","running","completed","replanning","cancellation_requested"].includes(job.status)
       || job.phase === "awaiting_repository_commit" || (job.phase === "awaiting_session_idle"
         && job.details.waitingForSession?.code === "TASK_HIERARCHY_BUSY")) return null;
+    const reviewFiles = job.details.failureDiagnostic?.collisionReview;
+    if (operation.error_code === "UNTRACKED_MERGE_DECISION_REQUIRED" && reviewFiles) {
+      return { ...diagnostic, gitJobId:job.id, gitStatus:job.status, gitPhase:job.phase,
+        collisionReview:{...reviewFiles,parentEntries:undefined}, conflictFiles:reviewFiles.differentFiles,
+        recoveryAction:"把差异清单交给能读取目标工作树的会话，逐文件比较父版本与固定来源。明确可合并的改动由会话处理，涉及取舍时把具体差异和选择交给用户。保留原始版本，处理后重试同一个 Git 作业。" };
+    }
     return { ...diagnostic, gitJobId: job.id, gitStatus: job.status, gitPhase: job.phase,
       conflictFiles: item.conflictFiles ?? [], recoveryAction: job.phase === "conflict" && item.mergeStatus === "conflict"
         ? "在工作树管理中打开此集成作业，选择「在会话中解决冲突」，或手动解决后重试原作业。" : null };

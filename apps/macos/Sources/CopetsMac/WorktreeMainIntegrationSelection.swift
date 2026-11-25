@@ -6,7 +6,7 @@ struct WorktreeMainIntegrationSelection: View {
     @Environment(\.dismiss) private var dismiss
     @State private var selected: Set<String> = []
 
-    private var sources: [ManagedWorktree] { worktrees.filter { !$0.isMain } }
+    private var sources: [ManagedWorktree] { worktrees.filter { !$0.isMain && $0.availability == "available" && $0.branchName != nil && !$0.isDetached } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

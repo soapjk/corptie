@@ -1,10 +1,12 @@
+import { matchesRecoveredMergeIndex } from "./integrationMergeRecovery.mjs";
+import { inspectCollision, applyCollision, gitWithLiteralPaths } from "./untrackedMergeDecision.mjs";
 import {isWorkspaceOutcomeUnknown,usesCurrentGitBranch} from "../application/workWorkspaceOutcome.mjs";
 import {asyncMap,asyncFilter} from "../utils/asyncCollections.mjs";
 import { worktreeProcesses } from "../utils/worktreeProcesses.mjs";
 import { deletionDirectoryIdentity, inspectTaskDeletionRecovery, resumeTaskDeletionCleanup } from "./taskDeletionRecovery.mjs";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { access, lstat, stat, mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, stat, mkdir, readFile, readlink, realpath, unlink, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { inspectArtifactDocumentEntry } from "./artifactMarkdownCommitGate.mjs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -23,6 +25,7 @@ import { ProjectWorkspaceSnapshotService } from "../application/projectWorkspace
 import { migrateRepositoryGitState, ownerStatePath, readRepositoryPrivateState, publishRepositoryPrivateState } from "./repositoryPrivateState.mjs";
 import { TaskWorktreeHierarchyService } from "../application/taskWorktreeHierarchyService.mjs";
 import { staleRegistrationAction } from "./staleWorktreeRegistration.mjs";
+import { captureIntegrationRollbackCheckpoint, inspectCheckpoint, restoreCheckpoint } from "./integrationRollbackCheckpoint.mjs";
 import { classifyIntegrationRollback } from "../domain/integrationRollbackPlan.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -100,21 +103,9 @@ export class GitWorkspaceManager {
     this.execFile = options.execFile ?? execFileAsync;
     this.inspectionConcurrency = options.inspectionConcurrency ?? 8;
     this.observePerformance = options.observePerformance ?? (() => {});
-    this.inspectionCacheTtlMs = options.inspectionCacheTtlMs ?? 5_000;
-    // Session-detail inspection is polled by the client every 60s. A 5s cache
-    // expired before the next poll, so every poll paid for a full git scan.
-    // Keep session-level snapshots comfortably past one poll interval (60s TTL
-    // would expire exactly at the boundary); git writes still invalidate them
-    // through invalidateInspectionCache(), so a longer TTL does not make the UI
-    // stale after our own commits. An explicitly configured inspectionCacheTtlMs
-    // wins so tests and callers can still force short/no caching.
-    this.sessionInspectionCacheTtlMs = options.sessionInspectionCacheTtlMs
-      ?? (options.inspectionCacheTtlMs == null ? 90_000 : options.inspectionCacheTtlMs);
-    this.now = options.now ?? (() => Date.now());
     this.createSnapshot = options.createSnapshot ?? createGitWorkspaceSnapshot;
     this.ensureCommitGate = options.ensureCommitGate ?? null;
     this.taskWorktreesRoot = options.taskWorktreesRoot ?? null;
-    this.inspectionCache = new Map();
     this.inspectionsInFlight = new Map();
     this.inspectionMetrics = {
       requests: 0,
@@ -329,37 +320,19 @@ export class GitWorkspaceManager {
     const reason = String(options.reason || "unspecified");
     this.inspectionMetrics.requests += 1;
     this.inspectionMetrics.reasons.set(reason, (this.inspectionMetrics.reasons.get(reason) ?? 0) + 1);
-    if (options.forceFresh !== true) {
-      const cached = this.inspectionCache.get(cacheKey);
-      if (cached && cached.expiresAt > this.now()) {
-        this.inspectionMetrics.cacheHits += 1;
-        this.#observeInspectionRequest("cache_hit", cached.value, inspectionLevel, reason);
-        return cached.value;
-      }
-      const inFlight = this.inspectionsInFlight.get(cacheKey);
-      if (inFlight) {
-        this.inspectionMetrics.singleFlightHits += 1;
-        const value = await inFlight;
-        this.#observeInspectionRequest("single_flight_hit", value, inspectionLevel, reason);
-        return value;
-      }
+    const inFlight = this.inspectionsInFlight.get(cacheKey);
+    if (options.forceFresh !== true && inFlight) {
+      this.inspectionMetrics.singleFlightHits += 1;
+      return inFlight;
     }
-    const scan = (await this.#scanProjectStatus(
+    const scan = this.#scanProjectStatus(
       workingDirectory,
       expectedRepositoryId,
       { ...options, inspectionLevel, reason }
-    ));
+    );
     this.inspectionsInFlight.set(cacheKey, scan);
     try {
-      const value = await scan;
-      if (this.inspectionsInFlight.get(cacheKey) === scan) {
-        // Session-level snapshots back the 60s client poll; other levels keep
-        // the short TTL. An explicit cacheTtlMs always wins (tests, callers).
-        const ttlMs = options.cacheTtlMs ?? (String(inspectionLevel).startsWith("session:")
-          ? this.sessionInspectionCacheTtlMs : this.inspectionCacheTtlMs);
-        this.inspectionCache.set(cacheKey, { value, expiresAt: this.now() + ttlMs });
-      }
-      return value;
+      return await scan;
     } finally {
       if (this.inspectionsInFlight.get(cacheKey) === scan) this.inspectionsInFlight.delete(cacheKey);
     }
@@ -492,9 +465,9 @@ export class GitWorkspaceManager {
   invalidateInspectionCache(repositoryId, reason = "git_write") {
     const prefix = `${repositoryId}\0`;
     let removed = 0;
-    for (const key of this.inspectionCache.keys()) {
+    for (const key of this.inspectionsInFlight.keys()) {
       if (key.startsWith(prefix)) {
-        this.inspectionCache.delete(key);
+        this.inspectionsInFlight.delete(key);
         removed += 1;
       }
     }
@@ -521,16 +494,6 @@ export class GitWorkspaceManager {
         : (metrics.cacheHits + metrics.singleFlightHits) / metrics.requests,
       reasons: Object.fromEntries(metrics.reasons)
     };
-  }
-
-  #observeInspectionRequest(outcome, value, inspectionLevel, reason) {
-    this.observePerformance({
-      operation: "projectStatusInspectionCache",
-      repositoryId: value.repositoryId,
-      inspectionLevel,
-      reason,
-      outcome
-    });
   }
 
   async integrationInspectionForProject(workingDirectory, expectedRepositoryId = null, options = {}) {
@@ -1038,8 +1001,70 @@ export class GitWorkspaceManager {
       state:createHash("sha256").update(JSON.stringify([headOid,headRef,status,index,versions,ignoreContentHash])).digest("hex")};
   }
 
+  // Compare against the reviewed incoming tree before stashing any parent edits.
+  // Stage only the pinned incoming blobs. Git still owns the worktree update
+  // and its normal protection of local modifications during the merge.
+  async prepareUntrackedMergeFiles(path, source, targetHead, {resultTree = false} = {}) {
+    const added = (await this.gitOutput(path, ["diff", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=A", "-z", targetHead, source])).split("\0");
+    if (added.length < 2) return;
+    // A file deleted only on the target still exists in the source tree, but
+    // the merge will not reintroduce it when the source has not changed it.
+    const base = resultTree ? targetHead : (await this.gitOutput(path, ["merge-base",targetHead,source])).trim();
+    const sourceChanges = base === targetHead ? null : new Set(
+      (await this.gitOutput(path, ["diff","--name-only","--no-renames","-z",base,source])).split("\0")
+    );
+    const tracked = new Set((await this.gitOutput(path, ["ls-files", "--cached", "-z"])).split("\0"));
+    const root = await realpath(path);
+    const identical = [], different = [], regular = [];
+    for (let i = 0; i + 1 < added.length; i += 2) {
+      const name = added[i + 1];
+      if (tracked.has(name) || (sourceChanges && !sourceChanges.has(name))) continue;
+      const [, mode, , oid] = added[i].split(" ");
+      const absolute = resolve(root,name);
+      let file;
+      try {
+        if (await realpath(dirname(absolute)) !== dirname(absolute)) { different.push(name); continue; }
+        file = await lstat(absolute);
+      } catch (error) {
+        if (error.code === "ENOENT") continue;
+        if (error.code === "ENOTDIR") { different.push(name); continue; }
+        throw error;
+      }
+      if (file.isSymbolicLink() && mode === "120000") {
+        const link = await readlink(absolute, {encoding:"buffer"});
+        const hash = createHash(oid.length === 64 ? "sha256" : "sha1").update(`blob ${link.length}\0`).update(link).digest("hex");
+        (hash === oid ? identical : different).push(name);
+      } else if (!file.isFile() || (file.mode & 0o111 ? "100755" : "100644") !== mode) different.push(name);
+      else regular.push({name, oid});
+    }
+    for (let index = 0; index < regular.length; index += 64) {
+      const files = regular.slice(index, index + 64);
+      const hashes = (await this.gitOutput(path, ["hash-object", "--no-filters", "--", ...files.map(file => file.name)])).trim().split(/\s+/u);
+      files.forEach((file, i) => (hashes[i] === file.oid ? identical : different).push(file.name));
+    }
+    if (different.length) {
+      const review=await inspectCollision(this,path,source,targetHead,different);
+      throw integrationGitError("UNTRACKED_MERGE_DECISION_REQUIRED",
+        `合并前发现 ${identical.length} 个同名文件内容一致，${different.length} 个内容或类型、权限不同。请在父会话逐文件比较并选择保留父版本、采用来源版本或合并两者，再重试原作业。\n目标：${path}\n来源：${source}\n${different.slice(0,20).join("\n")}`,
+        {conflictFiles:different, collisionReview:{targetPath:path,source,fingerprint:review?.fingerprint,parentEntries:review?.entries,identicalCount:identical.length,differentFiles:different}});
+    }
+    if (identical.length) {
+      await gitWithLiteralPaths(this,path,["restore","--staged","--source="+source],identical);
+    }
+  }
+
   async mergeIntegrationSource(input) {
-    return withWorktreeOperationLock(input.mainPath, async () => (await this.mergeIntegrationSourceLocked(input)));
+    return withWorktreeOperationLock(input.mainPath, async () => {
+      try { return await this.mergeIntegrationSourceLocked(input); }
+      catch(error){
+        if(error.code!=="UNTRACKED_MERGE_DECISION_REQUIRED" || !error.collisionReview?.fingerprint || !input.collisionDecision ||
+           error.collisionReview.fingerprint!==input.collisionDecision.fingerprint) throw error;
+        const sourceHead=await applyCollision(this,input,error.collisionReview,input.collisionDecision);
+        const result=await this.mergeIntegrationSourceLocked({...input,sourceHead});
+        if(result.snapshotReceipt) result.snapshotReceipt.childHead=input.sourceHead;
+        return result;
+      }
+    });
   }
 
   async mergeIntegrationSourceLocked(input) {
@@ -1052,7 +1077,10 @@ export class GitWorkspaceManager {
         const recordedMerge = input.allowRecordedMergeRecovery && (input.mergeStrategy === "ff-only"
           ? head === input.sourceHead && await this.gitSucceeds(input.mainPath, ["merge-base", "--is-ancestor", input.expectedMainHead, head])
           : parents.length === 2 && parents[0] === input.expectedMainHead && parents[1] === input.sourceHead);
-        if (!recordedMerge) throw integrationGitError("MAIN_HEAD_CHANGED", `The integration target changed outside the recorded step. Review a new plan; completed changes were preserved.\nTarget: ${input.mainPath}\nExpected HEAD: ${input.expectedMainHead}\nActual HEAD: ${head}`,
+        const integrated = input.verifyRecoveredContainment
+          && await this.gitSucceeds(input.mainPath, ["merge-base", "--is-ancestor", input.sourceHead, head])
+          && await this.gitSucceeds(input.mainPath, ["merge-base", "--is-ancestor", input.expectedMainHead, head]);
+        if (!recordedMerge && !integrated) throw integrationGitError("MAIN_HEAD_CHANGED", `The integration target changed outside the recorded step. Review a new plan; completed changes were preserved.\nTarget: ${input.mainPath}\nExpected HEAD: ${input.expectedMainHead}\nActual HEAD: ${head}`,
           { expectedHead: input.expectedMainHead, actualHead: head });
       }
     }
@@ -1075,8 +1103,11 @@ export class GitWorkspaceManager {
         error.conflictFiles = conflicts;
         throw error;
       }
+      if (input.verifyRecoveredIndex && !await matchesRecoveredMergeIndex(this, input.mainPath, input.expectedMainHead, input.sourceHead)) {
+        throw integrationGitError("INTEGRATION_RECOVERY_BLOCKED", "The target index changed after merge recovery. Review its staged changes before continuing.");
+      }
       try {
-        await this.runGit(input.mainPath, ["commit", "--no-edit"]);
+        await this.runGit(input.mainPath, ["commit", "--no-edit"], input.jobId);
       } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
         throw integrationGitError("MERGE_COMMIT_FAILED", safeGitError(error, "Could not finish the resolved merge"));
@@ -1103,6 +1134,7 @@ export class GitWorkspaceManager {
       return error;
     };
 
+    await this.prepareUntrackedMergeFiles(input.mainPath,input.sourceHead,mainHead);
     if (input.mergeStrategy === "ff-only") {
       // Fast-forward 不产生 merge commit，保留原有 autostash 语义。
       try {
@@ -1142,7 +1174,7 @@ export class GitWorkspaceManager {
     }
 
     try {
-      await this.runGit(input.mainPath, ["merge", "--no-commit", "--no-ff", input.sourceHead]);
+      await this.runGit(input.mainPath, ["merge", "--no-commit", "--no-ff", input.sourceHead], input.jobId);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       const conflicts = await unmergedPaths();
@@ -1183,7 +1215,7 @@ export class GitWorkspaceManager {
         restoredConflicts, null);
     }
     try {
-      await this.runGit(input.mainPath, ["commit", "--no-edit"]);
+      await this.runGit(input.mainPath, ["commit", "--no-edit"], input.jobId);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       throw integrationGitError("MERGE_COMMIT_FAILED", safeGitError(error, "Could not finish the resolved merge"), { cause: error });
@@ -1380,6 +1412,10 @@ export class GitWorkspaceManager {
     return { headOid: updatedHead };
   }
 
+  captureRollbackBaseline(input) {
+    return withWorktreeOperationLock(input.path, () => captureIntegrationRollbackCheckpoint(this, input));
+  }
+
   async inspectIntegrationRollbackTarget(input) {
     return withWorktreeOperationLock(input.target.path, async () => {
       const { target } = input;
@@ -1414,9 +1450,42 @@ export class GitWorkspaceManager {
           published = true; break;
         }
       }
-      const diff = await this.gitOutput(target.path, ["diff", "HEAD", "--binary"]);
-      return { ...classifyIntegrationRollback(target, { ...observation, published }), published,
-        reviewState: { head: head.trim(), branch: branch.trim(), operation, mergeHead, status, diff } };
+      const [diff, index, baselineEntries, others] = await Promise.all([
+        this.gitOutput(target.path, ["diff", "--no-ext-diff", "--binary", "HEAD"]),
+        this.gitOutput(target.path, ["ls-files", "--stage", "-z"]),
+        this.gitOutput(target.path, ["ls-tree", "-rz", "--name-only", target.baselineHead]),
+        // Include ignored and opaque directories: reset --hard may remove them
+        // when an older tracked path replaces a directory or its ancestor.
+        this.gitOutput(target.path, ["ls-files", "--others", "--directory", "--no-empty-directory", "-z"])
+      ]);
+      const baseline = new Set(baselineEntries.split("\0").filter(Boolean));
+      const baselineParents = new Set();
+      for (const name of baseline) {
+        for (let parent = dirname(name); parent !== "." && !baselineParents.has(parent); parent = dirname(parent)) {
+          baselineParents.add(parent);
+        }
+      }
+      const blockingPaths = others.split("\0").filter(Boolean).filter(entry => {
+        const name = entry.replace(/\/$/u, "");
+        if (baselineParents.has(name)) return true;
+        for (let path = name; path !== "."; path = dirname(path)) if (baseline.has(path)) return true;
+        return false;
+      });
+      const rollback = classifyIntegrationRollback(target, { ...observation, published });
+      if (target.checkpoint) {
+        const saved = await inspectCheckpoint(this, target, head.trim(), operation, others.split("\0").filter(Boolean));
+        if (saved.restored) {
+          rollback.mode = "already_restored";
+          rollback.requiresPreservation = false;
+        } else if (rollback.mode === "already_restored") {
+          rollback.mode = "restore_baseline";
+        }
+        blockingPaths.push(...saved.collisions.filter(path => !blockingPaths.includes(path)));
+      }
+      const stateHash = createHash("sha256").update(diff).update("\0").update(index).digest("hex");
+      return { ...rollback, ...(blockingPaths.length && rollback.mode !== "already_restored"
+        ? { mode: "resolve_untracked_collision", blockingPaths } : {}), published,
+        reviewState: { head: head.trim(), branch: branch.trim(), operation, mergeHead, status, stateHash, published, blockingPaths } };
     });
   }
 
@@ -1427,6 +1496,10 @@ export class GitWorkspaceManager {
       if (current.mode === "already_restored") return { mainHead: target.baselineHead, aborted: false };
       if (JSON.stringify(current.reviewState) !== JSON.stringify(target.reviewState)) throw integrationGitError(
         "ROLLBACK_REVIEW_REQUIRED", "The target changed after the rollback review. Refresh the preview before continuing.");
+      if (current.mode === "resolve_untracked_collision") throw integrationGitError(
+        "ROLLBACK_UNTRACKED_COLLISION", `Rollback would overwrite untracked paths: ${current.blockingPaths.join(", ")}. Preserve them before continuing.`);
+      if (current.mode === "review_diverged_history") throw integrationGitError(
+        "ROLLBACK_GIT_RECOVERY_REQUIRED", "The target diverged from the reviewed baseline. Inspect its history before rolling back.");
       if (current.operation && !current.operationOwned) throw integrationGitError(
         "ROLLBACK_GIT_RECOVERY_REQUIRED", `Finish or abort the ${current.operation} in ${target.path}, then refresh the rollback preview.`);
       if ((current.additionalCommits.length || current.published) && input.includeAdditionalCommits !== true) throw integrationGitError(
@@ -1437,6 +1510,7 @@ export class GitWorkspaceManager {
       this.invalidateInspectionCache(input.repositoryId, "integration_rollback");
       try {
         await this.runGit(target.path, ["reset", input.discardChanges === true ? "--hard" : "--merge", target.baselineHead]);
+        if (target.checkpoint) await restoreCheckpoint(this, target);
         const head = (await this.gitOutput(target.path, ["rev-parse", "HEAD"])).trim();
         const conflicts = (await this.gitOutput(target.path, ["diff", "--name-only", "--diff-filter=U"])).trim();
         if (head !== target.baselineHead || await this.integrationOperationState(target.path) || conflicts) throw integrationGitError(
@@ -1825,6 +1899,9 @@ export class GitWorkspaceManager {
     const root = configured ? resolve(configured) : resolve(dirname(parentPath), ".corptie-children");
     const suffix = randomUUID(), branchName = `task/${suffix}`, targetPath = resolve(root, suffix);
     await mkdir(root, { recursive: true });
+    if(input.startupOperationId) await this.store.recordChildStartupWorktreeIntent({
+      startupId:input.startupOperationId,taskId:task.id,repositoryId:binding.repository_id,targetPath,branchName,parentPath
+    });
     const base = await new ProjectWorkspaceSnapshotService().createChildWorktree(parentPath, branchName, targetPath);
     // Git has already created the worktree. Read its .git marker for registration only.
     const identity = await inspectListedGitWorktreeFromMarker({ path: targetPath }, {
@@ -2762,12 +2839,12 @@ export class GitWorkspaceManager {
     return ref;
   }
 
-  async runGit(cwd, arguments_) {
-    if (gitArgumentsMutateWorkspace(arguments_)) return withWorktreeOperationLock(cwd,async ()=>(await this.runGitLocked(cwd,arguments_)));
+  async runGit(cwd, arguments_, mergeJobId) {
+    if (gitArgumentsMutateWorkspace(arguments_)) return withWorktreeOperationLock(cwd,async ()=>(await this.runGitLocked(cwd,arguments_,mergeJobId)));
     return (await this.runGitLocked(cwd,arguments_));
   }
 
-  async runGitLocked(cwd,arguments_) {
+  async runGitLocked(cwd,arguments_,mergeJobId) {
     if(["commit","merge","cherry-pick","rebase","am"].includes(arguments_?.[0]))await this.ensureCommitGate?.(cwd,arguments_);
     const mutates=gitArgumentsMutateWorkspace(arguments_);
     const repositoryId=mutates?await this.#repositoryIdForPath(cwd):null;
@@ -2779,50 +2856,32 @@ export class GitWorkspaceManager {
         if (result?.stdout?.trim().startsWith("refs/heads/")) branch=result.stdout.trim();
       } catch { /* Detached or unreadable HEAD uses the exclusive claim. */ }
     }
-    const execute = () => this.executeClaimedGit(cwd, arguments_, repositoryId, mutates, branch);
-    return mutates ? withGitWriteResources(repositoryId ?? cwd, cwd, branch, execute) : execute();
-  }
-
-  async executeClaimedGit(cwd, arguments_, repositoryId, mutates, branch) {
-    const readHead=async()=>{try{return String((await this.execFile("git",["-C",cwd,"rev-parse","--verify","HEAD"],{encoding:"utf8",maxBuffer:1024})).stdout).trim();}catch{return null;}};
-    let claim=null;
-    let originalDirectory;
-    if(mutates){
-      originalDirectory=await stat(cwd,{bigint:true});
-      const scope=await this.store.readGitMutationScope(repositoryId,resolve(cwd));
-      const expectedHead=await readHead();
+    const execute = async () => {
+      const directory = mutates ? await stat(cwd, { bigint: true }) : null;
+      if (repositoryId) this.invalidateInspectionCache(repositoryId, "git_write");
       try {
-        claim=await this.store.claimGitWorkspaceEffect({scope,args:arguments_,expectedHead,branch});
+        const result = await this.execFile("git", ["-C", cwd, ...arguments_], {
+          encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
+          ...(arguments_[0] === "status" && { env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } })
+        });
+        if (directory) {
+          const after = await stat(cwd, { bigint: true }).catch(() => null);
+          if (directory.dev !== after?.dev || directory.ino !== after?.ino) {
+            throw integrationGitError("WORKTREE_STATE_CHANGED", "The worktree directory changed during the Git command.");
+          }
+        }
+        return result;
       } catch (error) {
-        error.commandStarted=false;
+        if (mutates && (error.killed || error.signal)) {
+          error.outcome = "unknown";
+          error.commandStarted = true;
+        }
         throw error;
+      } finally {
+        if (repositoryId) this.invalidateInspectionCache(repositoryId, "git_write_finished");
       }
-      if(claim.retainedEffectId)throw integrationGitError('GIT_EFFECT_RESOURCES_RETAINED','A previous attempt was interrupted. Inspect its retained resources before repeating this command.',{effectId:claim.retainedEffectId,cleanupId:claim.cleanupId});
-      if(await readHead()!==expectedHead){await this.store.settleGitWorkspaceEffect(claim,{outcome:"rejected",observedHead:await readHead(),errorCode:"WORKTREE_STATE_CHANGED"});throw integrationGitError("WORKTREE_STATE_CHANGED","Git HEAD changed before the claimed write.");}
-    }
-    if(repositoryId)this.invalidateInspectionCache(repositoryId,`git_${arguments_[0]}`);
-    let result;
-    try {
-      result=await this.execFile("git",["-C",cwd,...arguments_],{encoding:"utf8",maxBuffer:4*1024*1024,
-        ...(arguments_[0]==="status"?{env:{...process.env,GIT_OPTIONAL_LOCKS:"0"}}:{})});
-    } catch(error) {
-      if(claim){
-        error.commandStarted=true;
-        error.effectId=claim.effectId;
-        const outcome=isWorkspaceOutcomeUnknown(error)||error.killed||error.signal?'unknown':'rejected';
-        const receipt=await this.store.settleGitWorkspaceEffect(claim,{outcome,observedHead:await readHead(),errorCode:String(error.code??'GIT_COMMAND_FAILED')});
-        if(receipt.resources_retained)throw integrationGitError(receipt.errorCode,'Git was interrupted. Its resources were retained for inspection.');
-      }
-      throw error;
-    }
-    if(claim){
-      const directory=await stat(cwd,{bigint:true}).catch(()=>null);
-      const sameDirectory=directory?.dev===originalDirectory.dev && directory?.ino===originalDirectory.ino;
-      const receipt=await this.store.settleGitWorkspaceEffect(claim,{outcome:'completed',observedHead:await readHead(),result:{exitCode:0,sameDirectory}});
-      if(receipt.outcome!=='completed')throw integrationGitError(receipt.errorCode,'The original Git workspace could not be verified.');
-    }
-    if(repositoryId)this.invalidateInspectionCache(repositoryId,`git_${arguments_[0]}_completed`);
-    return result;
+    };
+    return mutates ? withGitWriteResources(repositoryId ?? cwd, cwd, branch, execute) : execute();
   }
 
   async #repositoryIdForPath(cwd) {

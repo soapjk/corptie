@@ -55,7 +55,10 @@ export function integrationRollbackTargets(job) {
       add(plan.items ?? [], plan.mainWorktreeId, plan.executionPath ?? plan.mainPath, plan.mainHeadBefore);
     }
   }
-  return [...groups.values()].reverse();
+  return [...groups.values()].reverse().map(target => {
+    const checkpoint = details.rollbackBaselines?.[target.worktreeId];
+    return checkpoint ? { ...target, checkpoint } : target;
+  });
 }
 
 // HEAD inequality is an observation, not a terminal recovery decision. Git
@@ -78,7 +81,7 @@ export function classifyIntegrationRollback(target, observation) {
   const unrelatedOperation = Boolean(observation.operation) && !operationOwned;
   const mode = unrelatedOperation ? "resolve_git_operation"
     : observation.head === target.baselineHead && !observation.operation && !observation.dirty ? "already_restored"
-    : !observation.baselineIsAncestor ? "restore_diverged_baseline"
+    : !observation.baselineIsAncestor ? "review_diverged_history"
     : additionalCommits.length || observation.published ? "review_additional_history" : "restore_baseline";
   return { ...target, currentHead: observation.head, operation: observation.operation ?? null,
     dirty: observation.dirty === true, changedFiles: observation.changedFiles ?? [],

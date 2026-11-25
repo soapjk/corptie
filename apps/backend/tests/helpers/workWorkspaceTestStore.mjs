@@ -28,15 +28,11 @@ export function workWorkspaceTestStore(seed){
 // real AsyncCorptieStore above. No production module imports this adapter.
 function workspaceGitFakePort(seed){
  if(!seed)return seed;
- const effects=new Map(),release=new Map();
+ const release=new Map();
  seed.readGitRepositoryForPath??=async()=>null;
- seed.readGitMutationScope??=async(repositoryId,path)=>({repositoryId,path});
- seed.claimGitWorkspaceEffect??=async input=>{const claim={effectId:randomUUID(),claimId:randomUUID(),scope:input.scope};effects.set(claim.effectId,claim);return claim;};
- seed.settleGitWorkspaceEffect??=async(claim,result)=>{assertFakeClaim(effects,claim);effects.delete(claim.effectId);return result;};
  seed.readWorkspaceSnapshotBase??=async()=>null;
  if(seed.updateWorktreeIntegrationJob){
    seed.transitionWorktreeIntegrationJob??=async(expected,patch)=>{const current=seed.getWorktreeIntegrationJob(expected.id);if(JSON.stringify(current)!==JSON.stringify(expected))throw Object.assign(new Error('Integration fixture changed'),{code:'INTEGRATION_JOB_STATE_CHANGED'});return seed.updateWorktreeIntegrationJob(expected.id,patch);};
-   seed.readUncertainWorktreeIntegrationEffect??=async()=>null;
    seed.holdWorktreeIntegrationOutcome??=async id=>workWorkspaceDataHandlers.holdWorktreeIntegrationOutcome(seed,id);
  }
  if(seed.selectAll&&seed.readTaskDeliveryParticipation)seed.readTaskHierarchyDecoration??=async id=>taskWorktreeDomainHandlers.readTaskHierarchyDecoration(seed,id);
@@ -52,4 +48,3 @@ function workspaceGitFakePort(seed){
  seed.settleSessionRuntimeRestore??=async(claim,outcome)=>{if(outcome==='completed')await seed.clearSessionRuntimeReleaseReceipt?.(claim.sessionId);return {outcome};};
  return seed;
 }
-function assertFakeClaim(effects,claim){if(effects.get(claim.effectId)?.claimId!==claim.claimId)throw new Error('Git fixture claim owner changed.');}

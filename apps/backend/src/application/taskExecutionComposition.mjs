@@ -1,3 +1,4 @@
+import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import { ChildTaskDiscardConfirmationService } from "./childTaskDiscardConfirmationService.mjs";
 import { createTaskDeletionBackgroundWork } from "./taskDeletionBackgroundWork.mjs";
 import { TaskDeletionService } from "./taskDeletionService.mjs";
@@ -40,7 +41,7 @@ export function createTaskExecutionComposition({
         { kind: "parent_task_deletion", operationId, actorId: actor.id, workId: task.work_id }, task.id, disposition);
       const delivery=actor?.type==="child_delivery" ? await workService.childTaskDeliveryService.assertAuthority(actor.id) : null;
       return artifactService.disposeBoundArtifactsForTaskDeletion({
-        kind:delivery?.actor.type === "shadow_session" ? "child_delivery" : "local_user",actorId:delivery?.actor.id ?? actor?.id,workId:task.work_id,
+        kind:isSessionDelivery(delivery?.actor) ? "child_delivery" : "local_user",actorId:delivery?.actor.id ?? actor?.id,workId:task.work_id,
         ...(delivery ? {childDeliveryOperationId:delivery.operationId,
           revalidateUser:()=>workService.childTaskDeliveryService.assertAuthority(delivery.operationId)} : {})
       },task.id,disposition);

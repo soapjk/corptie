@@ -63,6 +63,13 @@ final class OperationNotificationManager {
                     }
                 }
             } catch { Self.logger.debug("Verification notice recovery deferred") }
+            do {
+                struct Notices: Decodable { let notices: [ClientUserDecisionNotice] }
+                let (data,response) = try await URLSession.shared.data(from:self.baseURL.appending(path:"child-progress/notices"))
+                if (response as? HTTPURLResponse)?.statusCode == 200 {
+                    for notice in try JSONDecoder().decode(Notices.self,from:data).notices { self.receive(notice) }
+                }
+            } catch { Self.logger.debug("Child notice recovery deferred") }
             for id in self.ledger.recoverableJobIDs {
                 guard !Task.isCancelled else { return }
                 do {
@@ -82,6 +89,15 @@ final class OperationNotificationManager {
             lines.append(L10nFormat("Completed %d; failed %d; pending %d", counts.completed, counts.failed, counts.pending))
         }
         return lines.joined(separator: "\n")
+    }
+
+    func receive(_ notice: ClientUserDecisionNotice) {
+        if notice.resolved == true {
+            let identifiers = ["operation:\(notice.id)"]
+            let center = SystemNotificationCenter.currentIfAvailable()
+            center?.removePendingNotificationRequests(withIdentifiers: identifiers)
+            center?.removeDeliveredNotifications(withIdentifiers: identifiers)
+        } else if let event = notice.notification { complete(event) }
     }
 
     func complete(_ event: OperationNotificationEvent) {

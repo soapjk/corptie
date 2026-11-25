@@ -70,6 +70,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
     private var titleTopConstraint: NSLayoutConstraint!
     private let messageActionBar = ReplyActionBar(frame: .zero)
     private let actionStack = NSStackView()
+    private var footerConstraints: [NSLayoutConstraint] = []
     private let collaborationSentStatus = NSStackView()
     private let collaborationSentStatusIcon = NSImageView()
     // This footer acknowledges confirmation, not transport delivery.
@@ -243,12 +244,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             metadataLabel,
             imageStack,
             label,
-            rawStatusScrollView,
-            disclosureButton,
-            actionStack,
-            collaborationSentStatus,
-            processSeparator,
-            processButton
+            disclosureButton
         ].forEach(cardView.addSubview)
         withdrawnEditButton.translatesAutoresizingMaskIntoConstraints = false
         withdrawnEditButton.title = L10n("编辑")
@@ -324,10 +320,9 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             imageStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
             imageStack.trailingAnchor.constraint(lessThanOrEqualTo: cardView.trailingAnchor, constant: -10),
             imageStackHeightConstraint,
-            rawStatusScrollView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
-            rawStatusScrollView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10),
-            labelTopToTitleConstraint,
-            labelBottomToProcessConstraint,
+            labelTopToTitleConstraint
+        ])
+        footerConstraints = [
             actionStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
             actionStack.trailingAnchor.constraint(lessThanOrEqualTo: cardView.trailingAnchor, constant: -10),
             actionStack.bottomAnchor.constraint(equalTo: processSeparator.topAnchor, constant: -4),
@@ -343,7 +338,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
             processButton.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10),
             processButtonBottomConstraint,
             processButtonHeight
-        ])
+        ]
         label.setContentHuggingPriority(.required, for: .vertical)
         label.setContentCompressionResistancePriority(.required, for: .vertical)
 
@@ -470,7 +465,23 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         label.textContainer?.maximumNumberOfLines = isCollaborationPreview ? 2 : 0
         label.textContainer?.lineBreakMode = isCollaborationPreview ? .byTruncatingTail : .byWordWrapping
         label.textStorage?.setAttributedString(layout.attributedText)
-        rawStatusTextView.string = row.rawStatusText
+        if !row.rawStatusText.isEmpty && rawStatusScrollView.superview == nil {
+            cardView.addSubview(rawStatusScrollView)
+            NSLayoutConstraint.activate([
+                rawStatusScrollView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
+                rawStatusScrollView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10)
+            ])
+        }
+        let needsFooter = row.processCount != nil || row.nativeStyle == .process
+            || !row.actions.isEmpty || row.showsCollaborationSentStatus
+        if needsFooter && processButton.superview == nil {
+            [actionStack, collaborationSentStatus, processSeparator, processButton].forEach(cardView.addSubview)
+            NSLayoutConstraint.activate(footerConstraints)
+        }
+        if rawStatusTextView.string != row.rawStatusText {
+            rawStatusTextView.string = row.rawStatusText
+            rawStatusScrollView.invalidateIntrinsicContentSize()
+        }
         apply(layout: layout)
         titleLabel.stringValue = row.title
         titleLabel.font = .systemFont(ofSize: 13, weight: .bold)
@@ -490,9 +501,9 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         expandableTurnId = row.expandableTurnId
         self.onToggleExpansion = onToggleExpansion
         self.onAction = onAction
-        configureActions(row.actions)
+        if processButton.superview != nil { configureActions(row.actions) }
         configureMemoryMarkers(row)
-        configureCollaborationSentStatus(row.showsCollaborationSentStatus)
+        if processButton.superview != nil { configureCollaborationSentStatus(row.showsCollaborationSentStatus) }
         configureImages(row.images, rowID: row.id, galleryLayout: layout.imageLayout)
         labelTopToImagesConstraint.constant = row.nativeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : 7
         copiedText = row.copyText
@@ -589,7 +600,7 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
                     labelTopToImagesConstraint.isActive = true
                 }
             }
-            processButtonBottomConstraint.isActive = true
+            processButtonBottomConstraint.isActive = processButton.superview != nil
         }
         if !isStandaloneProcess, !hasProcess, row.actions.isEmpty, !row.showsCollaborationSentStatus {
             // A hidden zero-height process footer leaves only an 8pt gap.
@@ -753,13 +764,10 @@ final class AppKitChatNativeTextCell: NSTableCellView, AppKitChatRowRendering {
         rawStatusBottomConstraint.constant = -MessageCardMetrics.contentInset - bottomInset
         processButtonBottomConstraint.constant = -3 - bottomInset
         label.prepareIntrinsicWidth(max(20, layout.cardWidth - ChatBubbleWidthPolicy.horizontalPadding))
-        rawStatusScrollView.invalidateIntrinsicContentSize()
-        invalidateIntrinsicContentSize()
 
         labelTopToImagesConstraint.constant = (layout.attributedText.length > 0) ? MessageCardMetrics.contentSpacing : 0
         rawStatusScrollView.isHidden = renderedRow?.rawStatusText.isEmpty != false
         cardWidthConstraint.constant = layout.cardWidth
-        needsLayout = true
     }
 
     private func configureMemoryMarkers(_ row: AppKitChatTimelineRow) {

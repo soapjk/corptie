@@ -398,6 +398,8 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         processCollapseButton = collapseButton
         if let firstLayoutScrollView = scrollView as? FirstLayoutRestoringScrollView {
             firstLayoutScrollView.onLayout = { [weak self] in
+                // Session installation reconciles extent and anchor once reloadData returns.
+                guard self?.isReloadingSDKRowData == false else { return }
                 self?.restoreInitialViewportSynchronouslyIfNeeded()
                 // Frame notifications can precede NSScrollView tiling. Reconcile
                 // against the final clip bounds as well, without measuring rows.
@@ -425,7 +427,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         }
         if let intrinsicTable = tableView as? IntrinsicHeightTableView {
             intrinsicTable.onLayout = { [weak self] in
-                guard let self else { return }
+                guard let self, !self.isReloadingSDKRowData else { return }
                 if self.liveResizePhase == .laidOut {
                     // Newly realized rows can replace an estimate after the
                     // enclosing scroll view has finished tiling this frame.
@@ -964,7 +966,7 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
             tableView.reloadData()
             isReloadingSDKRowData = false
             lastReflowMeasurementWidth = tableView.tableColumns.first?.width
-            if !restoreInitialViewportSynchronouslyIfNeeded() { synchronizeDocumentHeight(in: tableView) }
+            if !restoreInitialViewportSynchronouslyIfNeeded(afterReload: true) { synchronizeDocumentHeight(in: tableView) }
             schedulePendingInitialViewportRestoreIfNeeded()
             return
         }
@@ -2128,7 +2130,6 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         followsLatest = false
         if followsLatestBinding.wrappedValue { followsLatestBinding.wrappedValue = false }
         prepareSDKDestination(row, in: tableView)
-        tableView.layoutSubtreeIfNeeded()
         synchronizeDocumentHeight(in: tableView)
         // A collapsed row can be near the end of a now much shorter document.
         // Clamp navigation to its new scroll range instead of exposing empty space.
@@ -2196,8 +2197,8 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
     }
 
     @discardableResult
-    private func restoreInitialViewportSynchronouslyIfNeeded() -> Bool {
-        guard !isRestoringInitialViewport, !isProvidingCell,
+    private func restoreInitialViewportSynchronouslyIfNeeded(afterReload: Bool = false) -> Bool {
+        guard !isRestoringInitialViewport, !isProvidingCell, !isReloadingSDKRowData, !isAwaitingSessionRows,
               pendingRestorePosition != nil || pendingInitialScrollToBottom,
               let tableView,
               let clipView = scrollView?.contentView,
@@ -2209,7 +2210,12 @@ final class AppKitChatTimelineCoordinator: NSObject, NSTableViewDataSource, NSTa
         suppressNearTopDuringLayout()
         if let position = pendingRestorePosition,
            let row = rowIndexesByID[position.rowID] {
-            prepareSDKDestination(row, in: tableView)
+            if afterReload {
+                // reloadData already invalidated the previous session's heights.
+                _ = tableView.rowView(atRow: row, makeIfNecessary: true)
+            } else {
+                prepareSDKDestination(row, in: tableView)
+            }
         }
         synchronizeDocumentHeight(in: tableView)
         let maximumY = max(0, (scrollView?.documentView?.frame.height ?? 0) - clipView.bounds.height)

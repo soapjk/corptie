@@ -100,7 +100,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
     if (prior?.providerAcknowledgedAt) {
       await store.updateProviderHistoryDelivery(reference.bindingId, uncertainHistory, "accepted");
     } else if (prior && (source.deliveryId ?? options.agentTask?.source?.deliveryId) === uncertainHistory) {
-      throw Object.assign(new Error("The previous message may already have reached the Provider."), { code: "DELIVERY_UNKNOWN", dispatchState: "unknown" });
+      throw Object.assign(new Error("The previous message may already have reached the Provider."), { code: "MESSAGE_DELIVERY_ALREADY_CLAIMED", dispatchState: "unknown" });
     } else if (prior?.status === "dispatching") {
       throw Object.assign(new Error("The previous history delivery is still dispatching."), { code: "SESSION_BUSY", dispatchState: "not_sent" });
     } else {
@@ -241,7 +241,7 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
   }
   if (!claim.allowed) throw Object.assign(new Error("Queued message cannot enter Provider dispatch."), {
     code: claim.code, statusCode: 409,
-    ...(claim.code === "DELIVERY_UNKNOWN" ? { dispatchState: "unknown", deliveryStatus: claim.delivery?.status } : { dispatchState: "not_sent" })
+    ...(claim.code === "MESSAGE_DELIVERY_ALREADY_CLAIMED" ? { dispatchState: "unknown", deliveryStatus: claim.delivery?.status } : { dispatchState: "not_sent" })
   });
   logSessionMessageLatency(latencyTrace, "provider_dispatch_started", { providerId: reference.providerId });
   let result;

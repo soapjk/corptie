@@ -137,21 +137,29 @@ export class McpRegistryService {
     const installRequestId = validatedInstallRequestId(input);
     const existing = await this.#installedForRequest(installRequestId);
     if (existing) return { ...existing, idempotentReplay: true };
-    let verified;
-    try { verified = await this.verify(input); }
-    catch (error) {
-      if (error.code !== "MCP_AUTHENTICATION_REQUIRED" || input?.headers || input?.env) throw error;
-      const config = await normalizedConfig(input);
-      if (config.transport === "stdio") throw error;
+    const savePending = async (config, observedAuthFailure = false) => {
       try {
         return await this.#saveVerified({ ...config, toolCount: 0, toolNames: [] }, {
-          installRequestId, authorizationRequired: true, credentialNames: ["Authorization"]
+          installRequestId, authorizationRequired: true, observedAuthFailure, credentialNames: ["Authorization"]
         });
       } catch (saveError) {
         const winner = await this.#installedForRequest(installRequestId);
         if (winner) return { ...winner, idempotentReplay: true };
         throw saveError;
       }
+    };
+    if (input.authentication === "bearer" && !input.headers && !input.env) {
+      const config = await normalizedConfig(input);
+      if (config.transport === "stdio") throw registryError("INVALID_INPUT", "Bearer authentication requires a remote endpoint.", 400);
+      return savePending(config);
+    }
+    let verified;
+    try { verified = await this.verify(input); }
+    catch (error) {
+      if (error.code !== "MCP_AUTHENTICATION_REQUIRED" || input?.headers || input?.env) throw error;
+      const config = await normalizedConfig(input);
+      if (config.transport === "stdio") throw error;
+      return savePending(config, true);
     }
     const credentials = credentialPayload(input, verified.transport);
     const serverId = `mcp:${randomUUID()}`;

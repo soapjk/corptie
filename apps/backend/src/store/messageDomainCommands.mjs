@@ -128,7 +128,9 @@ export const messageDomainHandlers = Object.freeze({
         return { allowed: false, code: "STALE_WORKSPACE_ROUTE" };
       }
       if (delivery.status !== "queued" || delivery.providerTurnId || delivery.providerAcknowledgedAt) {
-        return { allowed: false, code: "DELIVERY_UNKNOWN", delivery };
+        const neverAttempted = !delivery.attemptCount && !delivery.lastAttemptAt
+          && !delivery.providerTurnId && !delivery.providerAcknowledgedAt;
+        return { allowed: false, code: neverAttempted ? "MESSAGE_DELIVERY_CLOSED" : "MESSAGE_DELIVERY_ALREADY_CLAIMED", delivery };
       }
       const updated = store.updateMessageDelivery(deliveryId, { status: "dispatching",
         attemptCount: delivery.attemptCount + 1, lastAttemptAt: startedAt, lastError: null });

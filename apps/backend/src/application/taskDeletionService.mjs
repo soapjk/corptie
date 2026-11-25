@@ -1,3 +1,4 @@
+import {redactInlineSecrets} from "../utils/providerRawMetadata.mjs";
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import {asyncSome,asyncFilter} from "../utils/asyncCollections.mjs";
 import { randomUUID } from "node:crypto";
@@ -47,7 +48,7 @@ export class TaskDeletionService {
       }
     }
     if (operation.snapshot?.version === 2) (await this.stageChildArtifacts(operation));
-    return (await this.request(operation.taskId,{mode:"safe",deleteWorktree:true,artifactDisposition:"retain",
+    return (await this.request(operation.taskId,{mode:"safe",deleteWorktree:!operation.progress.preserveStartup,artifactDisposition:"retain",
       idempotencyKey:`child-delivery:${operation.operationId}:cleanup:${operation.progress.cleanupAttempt ?? 0}`},
     {type:"child_delivery",id:operation.operationId}));
   }
@@ -161,7 +162,7 @@ export class TaskDeletionService {
     if (this.inFlight.has(operationId)) return this.inFlight.get(operationId);
     const promise = this.#drive(operationId).catch(async error=>{
       if(!isWorkspaceOutcomeUnknown(error))throw error;
-      try{return await this.store.holdTaskDeletionOutcome(operationId);}catch{return await this.getOperation(operationId);}
+      try{return await this.store.holdTaskDeletionOutcome(operationId,redactInlineSecrets(String(error.message || error.code)).slice(0,800));}catch{return await this.getOperation(operationId);}
     }).finally(() => this.inFlight.delete(operationId));
     this.inFlight.set(operationId, promise);
     return promise;
@@ -260,10 +261,11 @@ export class TaskDeletionService {
     if (item.deletion_worktree_removed_at) {
       return deletionPlan(item, { status: "removed", worktree: null }, [], blockers, associatedSessionCount, artifacts);
     }
+    const preserve = actor?.type === "child_delivery" && await this.preservesUnboundStartup?.(taskId,actor.id);
     const [activeStart, sandboxStart, inspection] = await Promise.all([
       this.store.readTaskActiveStartup(taskId),
       this.store.readTaskActiveExecutionSpace(taskId),
-      this.inspectWorktree(taskId, currentOperation || previous || null, { task: item, sessions })
+      preserve ? {status:"none",worktree:null} : this.inspectWorktree(taskId, currentOperation || previous || null, { task: item, sessions })
     ]);
     if (activeStart || sandboxStart || item.creation_state === "pending") {
       blockers.push({ code: "START_IN_PROGRESS", message: "Task 正在启动，可选择中断启动后删除。", action: "cancelStartup" });

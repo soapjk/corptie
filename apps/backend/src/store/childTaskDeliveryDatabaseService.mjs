@@ -1,5 +1,8 @@
+import { unboundStartupId } from "./unboundStartupCleanup.mjs";
+import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import {isMainThread} from 'node:worker_threads';
-import {ChildTaskDeliveryRepository} from './repositories/childTaskDeliveryRepository.mjs';
+import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
+import { ChildTaskDeliveryRepository } from './repositories/childTaskDeliveryRepository.mjs';
 import {assertChildDeliveryAuthority,presentChildDelivery} from './childTaskDeliveryDomainCommands.mjs';
 import {coordinationEffectHandlers} from './coordinationEffects.mjs';
 import {coordinationDelegation} from '../domain/coordinationDelegation.mjs';
@@ -32,11 +35,17 @@ export class ChildTaskDeliveryDatabaseService {
   }
   integrationOwners(repositoryId,worktreeId){return this.store.listWorktreeIntegrationJobsForWorktree(repositoryId,worktreeId);}
   getOperation(id){return this.repository.getOperation(id);}
-  unknownDelivery(operationId){return this.store.selectOne("SELECT 1 FROM event_outbox WHERE topic='coordination-effects:v1' AND event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=? AND json_extract(payload_json,'$.phase')='unknown' LIMIT 1",[operationId]);}
-  claimOperation(operation){const current=this.repository.getOperation(operation.operationId);if(this.unknownDelivery(operation.operationId))throw Object.assign(failure('CHILD_DELIVERY_OUTCOME_UNKNOWN','原执行结果尚未确认，不重复交付。'),{outcome:'unknown'});if(!current||current.revision!==operation.revision)throw failure('CHILD_DELIVERY_CHANGED','收尾状态已变化。');return this.repository.claimOperation(current);}
+  unknownDelivery(operationId){return this.store.selectOne("SELECT last_error FROM event_outbox WHERE topic='coordination-effects:v1' AND event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=? AND json_extract(payload_json,'$.phase')='unknown' LIMIT 1",[operationId]);}
+  claimOperation(operation){const current=this.repository.getOperation(operation.operationId);if(current && this.unknownDelivery(operation.operationId))throw Object.assign(failure(DELIVERY_RECEIPT_MISSING,current.errorMessage || missingDeliveryReceipt(current)),{outcome:'unknown'});if(!current||current.revision!==operation.revision)throw failure('CHILD_DELIVERY_CHANGED','收尾状态已变化。');return this.repository.claimOperation(current);}
   wake(operationId){
     let op=this.repository.getOperation(operationId);if(!op||['completed','blocked','superseded'].includes(op.state))return null;
-    if(this.unknownDelivery(operationId))return null;
+    const receipt = this.unknownDelivery(operationId);
+    if(receipt){
+      this.advance(op,{state:"blocked",errorCode:DELIVERY_RECEIPT_MISSING,
+        errorMessage:missingDeliveryReceipt(op, receipt.last_error === "COORDINATION_EFFECT_OUTCOME_UNKNOWN"
+          ? "宿主恢复时发现该作业已有执行记录，尚无完成回执" : receipt.last_error)});
+      return null;
+    }
     let intent=this.effect('child.delivery',{operationId},{operationId,phase:op.phase,progress:op.progress});
     // A completed wait is a proven prior result. A later resource notification
     // may resume that wait; an executing/unknown effect never gets a new key.
@@ -46,7 +55,49 @@ export class ChildTaskDeliveryDatabaseService {
     }
     return intent;
   }
+  admitReclamation({taskId,parentId,actor,dispatchId=null}) {
+    const child = this.store.selectOne('SELECT * FROM tasks WHERE id=?',[taskId]);
+    const parent = this.store.getTask(parentId);
+    if (!parent || parent.archived || parent.deletion_status || child?.parent_task_id !== parent.id || child.work_id !== parent.work_id)
+      throw failure('TASK_PARENT_OUTSIDE_SCOPE','回收目标已离开父任务。');
+    const existing = this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
+    if (existing) {
+      if(child.deletion_status==='deleted' && !existing.completed_at){
+        const effect=this.reclaimChild(child.id);
+        if(effect?.phase==='rejected')coordinationEffectHandlers.retryRejectedCoordinationEffect(this.store,effect.effectId);
+      }
+      if (!existing.completed_at && (actor.type==='user' || dispatchId) && existing.dispatch_id) {
+        const original=this.store.selectOne("SELECT request_json FROM task_coordination_dispatches WHERE dispatch_id=?",[existing.dispatch_id]);
+        if(JSON.parse(original?.request_json??'{}').closeoutMode==='host_on_result' && existing.dispatch_id!==dispatchId){
+          this.store.db.run('UPDATE child_reclamation_receipts SET dispatch_id=?,session_id=?,native_user_id=? WHERE task_id=?',
+            [dispatchId,dispatchId?actor.id:null,dispatchId?null:actor.id,child.id]);
+          const op=this.getOperation(existing.operation_id);
+          if(op?.state==='blocked' && op.errorCode!==DELIVERY_RECEIPT_MISSING && !this.unknownDelivery(op.operationId))this.retry(op.operationId);
+        }
+      }
+      return this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
+    }
+    const prior = this.store.selectOne(`SELECT operation_id FROM child_task_delivery_operations
+      WHERE child_task_id=? AND state<>'superseded' ORDER BY created_at DESC,rowid DESC LIMIT 1`,[child.id]);
+    let op = prior && this.getOperation(prior.operation_id);
+    if (!op && child.deletion_status !== 'deleted') {
+      // The driver captures and validates the live inputs before any Git or Artifact mutation.
+      op = this.repository.createFromApproval({operationId:dispatchId ?? `native-reclamation:${taskId}`},{
+        version:2,taskId:child.id,parentTaskId:parent.id,workId:child.work_id,title:child.title,
+        taskRevision:child.revision,sessionIds:[],git:null,artifacts:[]
+      },actor);
+    }
+    this.store.db.run(`INSERT INTO child_reclamation_receipts(task_id,parent_task_id,session_id,native_user_id,dispatch_id,operation_id,phase)
+      VALUES(?,?,?,?,?,?,?)`,[child.id,parent.id,dispatchId ? actor.id : null,dispatchId ? null : actor.id,dispatchId,op?.operationId ?? null,
+      child.deletion_status==='deleted'?'purge':'delivery']);
+    if (child.deletion_status==='deleted') this.reclaimChild(child.id);
+    else if (op.state==='blocked' && op.errorCode!==DELIVERY_RECEIPT_MISSING && !this.unknownDelivery(op.operationId)) this.retry(op.operationId);
+    else this.wake(op.operationId);
+    return this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
+  }
   requestShadowDelivery(taskId){
+    const host = this.store.selectOne('SELECT operation_id FROM child_reclamation_receipts WHERE task_id=?',[taskId]);
+    if (host) return host.operation_id && this.getOperation(host.operation_id);
     const review=this.store.selectOne('SELECT * FROM coordination_shadow_reclamation WHERE task_id=?',[taskId]);
     const existing=review&&this.store.selectOne('SELECT operation_id FROM child_task_delivery_operations WHERE approval_operation_id=?',[`${review.report_id}:${taskId}`]);
     if(existing){this.prepareShadow(taskId);return this.repository.getOperation(existing.operation_id);}
@@ -61,7 +112,17 @@ export class ChildTaskDeliveryDatabaseService {
     if(!task||!parent||parent.work_id!==task.work_id||parent.archived||parent.deletion_status||task.archived||task.deletion_status)throw failure('CHILD_DELIVERY_SCOPE_INVALID','子任务或父任务已不可用。');
     const sessions=this.store.listSessionsByTask(taskId),sessionIds=sessions.flatMap(session=>[session.id,this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId]).filter(Boolean);
     const binding=this.store.getTaskDeliveryBinding(taskId),parentBinding=this.store.getTaskDeliveryBinding(parent.id);
-    return {task,parent,sessionIds,binding,parentBinding,tree:binding&&this.store.getGitWorktree(binding.worktree_id),workspace:this.store.getTaskWorkspaceContext(task)};
+    let failedStartup=null;
+    if(!binding && task.creation_state==='failed' && !sessions.length){
+      const startups=this.store.selectAll('SELECT startup_operation_id,state,worktree_id,error_code FROM work_session_startup_operations WHERE task_id=?',[taskId]);
+      const claims=this.store.selectAll(`SELECT a.startup_operation_id,json_extract(a.details_json,'$.allocationIntentVersion') AS format
+        FROM work_session_startup_audit a JOIN work_session_startup_operations s USING(startup_operation_id)
+        WHERE s.task_id=? AND a.event='startup.effect_claimed' AND json_extract(a.details_json,'$.phase')='prepare_worktree'`,[taskId]);
+      const intents=this.store.selectAll(`SELECT i.* FROM child_startup_worktree_intents i
+        JOIN work_session_startup_operations s ON s.startup_operation_id=i.startup_id WHERE s.task_id=?`,[taskId]);
+      failedStartup={startups,claims,intents,unboundStartupId:unboundStartupId(this.store,task)};
+    }
+    return {task,parent,sessionIds,binding,parentBinding,failedStartup,tree:binding&&this.store.getGitWorktree(binding.worktree_id),workspace:this.store.getTaskWorkspaceContext(task)};
   }
   validateCapture(expected){
     const current=this.prepareCapture(expected.task.id);
@@ -76,6 +137,8 @@ export class ChildTaskDeliveryDatabaseService {
   }
   artifactVersions(ids){return this.store.listArtifactVersionsByArtifactIds(ids);}
   prepareShadow(taskId){
+    const host=this.store.selectOne('SELECT operation_id FROM child_reclamation_receipts WHERE task_id=?',[taskId]);
+    if(host) return {existing:this.getOperation(host.operation_id) ?? {taskId,state:'completed'}};
     assertChildAutomationAllowed(this.store,taskId);
     const review=this.store.selectOne('SELECT * FROM coordination_shadow_reclamation WHERE task_id=?',[taskId]);
     if(!review||review.phase!=='delivery')throw failure('SHADOW_REVIEW_REQUIRED','缺少影子会话的技术验收记录。');
@@ -86,7 +149,7 @@ export class ChildTaskDeliveryDatabaseService {
     if(existing){
       const op=this.repository.getOperation(existing.operation_id);
       if(op.state==='blocked' && this.reviewMatchesLatestDispatch(review)
-        && (op.errorCode==='SHADOW_REVIEW_CHANGED' || (op.phase==='code' && op.errorCode==='CHILD_DELIVERY_GIT_PAUSED'))) this.retry(op.operationId);
+        && (op.errorCode==='SHADOW_REVIEW_CHANGED' || (op.phase==='code' && ["CHILD_DELIVERY_GIT_PAUSED","UNTRACKED_MERGE_DECISION_REQUIRED"].includes(op.errorCode)))) this.retry(op.operationId);
       else this.wake(op.operationId);
       return {existing:this.repository.getOperation(op.operationId)};
     }
@@ -117,7 +180,7 @@ export class ChildTaskDeliveryDatabaseService {
     const parent=this.store.getTask(operation.parentTaskId);this.assertSnapshot(current);
     const progress={...operation.progress},moved=new Map((progress.artifacts??[]).map(item=>[item.artifactId,item]));
     for(const pin of operation.snapshot.artifacts){
-      const artifact=this.store.getArtifact(pin.artifactId),saved=this.store.selectOne('SELECT receipt_json FROM artifact_ownership_operations WHERE session_id=? AND idempotency_key=?',[operation.actor.type==='shadow_session'?operation.actor.id:`local-actor:${operation.actor.id}`,`child-delivery:${operation.operationId}:${pin.artifactId}`]);
+      const artifact=this.store.getArtifact(pin.artifactId),saved=this.store.selectOne('SELECT receipt_json FROM artifact_ownership_operations WHERE session_id=? AND idempotency_key=?',[isSessionDelivery(operation.actor)?operation.actor.id:`local-actor:${operation.actor.id}`,`child-delivery:${operation.operationId}:${pin.artifactId}`]);
       if(artifact?.boundTaskId===parent.id&&(moved.has(pin.artifactId)||saved)){
         if(!moved.has(pin.artifactId)){const receipt=JSON.parse(saved.receipt_json);moved.set(pin.artifactId,{artifactId:pin.artifactId,resourceVersion:receipt.resourceVersion});}
         const index=current.artifacts.findIndex(item=>item.artifactId===pin.artifactId);if(index>=0)current.artifacts[index]=pin;else current.artifacts.push(pin);
@@ -126,6 +189,7 @@ export class ChildTaskDeliveryDatabaseService {
     if(current.version>=2)current.artifacts.sort((a,b)=>a.artifactId.localeCompare(b.artifactId));
     progress.artifacts=[...moved.values()].filter(item=>current.artifacts.some(pin=>pin.artifactId===item.artifactId));
     const gitChanged=JSON.stringify(current.git)!==JSON.stringify(operation.snapshot.git),artifactsChanged=JSON.stringify(current.artifacts)!==JSON.stringify(operation.snapshot.artifacts);
+    if(!operation.snapshot.git && !current.git && operation.phase==='code')progress.codeDelivered=true;
     if(gitChanged)progress.codeDelivered=false;if(artifactsChanged)progress.artifactsDelivered=false;
     if(JSON.stringify(current)===JSON.stringify(operation.snapshot)&&JSON.stringify(progress)===JSON.stringify(operation.progress))return operation;
     return this.advance(operation,{snapshot:current,progress,phase:gitChanged?'code':artifactsChanged?'artifacts':operation.phase});
@@ -173,7 +237,10 @@ export class ChildTaskDeliveryDatabaseService {
     if(Object.keys(patch).some(key=>!['state','phase','snapshot','progress','errorCode','errorMessage'].includes(key)))throw failure('CHILD_DELIVERY_PATCH_INVALID','Invalid delivery transition.');
     if(!['blocked','waiting'].includes(patch.state)&&['running','waiting'].includes(current?.state))this.assertAuthority(operation.operationId);
     const next=this.repository.advanceOperation(operation,patch);
-    if(next.state==='completed'&&next.actor?.type==='shadow_session')this.reclaimChild(next.taskId);
+    if(next.state==='completed'){
+      this.store.db.run("UPDATE child_reclamation_receipts SET phase='purge' WHERE task_id=? AND completed_at IS NULL",[next.taskId]);
+      if(this.store.db.getRowsModified() || next.actor?.type==='shadow_session') this.reclaimChild(next.taskId);
+    }
     this.onEvent("TaskChanged",{action:"child-delivery-state",entity:this.store.getTask(operation.taskId)
       ?? {id:operation.taskId,parentTaskId:operation.parentTaskId,workId:operation.workId},delivery:this.present(next)});
     return next;
@@ -190,8 +257,8 @@ export class ChildTaskDeliveryDatabaseService {
     if(!operation) throw failure("CHILD_DELIVERY_NOT_FOUND","收尾记录不存在。");
     if(operation.state==="completed") return this.present(operation);
     if(operation.state==="superseded") throw failure("CHILD_DELIVERY_APPROVAL_INVALID","此版本已被新的验收取代。");
-    if(this.unknownDelivery(id))throw failure('CHILD_DELIVERY_OUTCOME_UNKNOWN','原执行结果尚未确认，不能重试交付。');
-    if(!['blocked','waiting'].includes(operation.state))throw failure('CHILD_DELIVERY_OUTCOME_UNKNOWN','当前执行尚未确认结果，不能重复交付。');
+    if(operation.errorCode===DELIVERY_RECEIPT_MISSING || this.unknownDelivery(id))throw failure(DELIVERY_RECEIPT_MISSING,operation.errorMessage || missingDeliveryReceipt(operation));
+    if(!['blocked','waiting'].includes(operation.state))throw failure('CHILD_DELIVERY_ALREADY_ACTIVE',`交付作业 ${id} 当前状态为 ${operation.state}，请查看原作业进度。`);
     const progress={...operation.progress,retryGeneration:(operation.progress.retryGeneration??0)+1};
     if(progress.deletionOperationId && this.deletionService.getOperation(progress.deletionOperationId)?.state==="failed") {
       progress.previousDeletionOperationId=progress.deletionOperationId;
@@ -224,7 +291,7 @@ export class ChildTaskDeliveryDatabaseService {
     if(stage==='blocked'){
       const rows=this.store.selectAll(`SELECT operation_id FROM child_task_delivery_operations
         WHERE operation_id>? AND state='blocked' AND (json_extract(actor_json,'$.type')='shadow_session'
-          OR (phase='code' AND error_code IN ('REPOSITORY_BUSY','CHILD_DELIVERY_GIT_PAUSED')))
+          OR (phase='code' AND error_code IN ('REPOSITORY_BUSY','CHILD_DELIVERY_GIT_PAUSED','UNTRACKED_MERGE_DECISION_REQUIRED')))
         ORDER BY operation_id LIMIT 100`,[after]);
       for(const row of rows){
       const blocked = this.repository.getOperation(row.operation_id);
@@ -232,7 +299,7 @@ export class ChildTaskDeliveryDatabaseService {
       if (blocked.phase === "code") {
         // Older hosts parked a temporary checkout or commit wait as a terminal failure.
         // Resume only the original delivery and its own recorded job.
-        const job = blocked.errorCode === "CHILD_DELIVERY_GIT_PAUSED" && blocked.progress.gitJobId
+        const job = ["CHILD_DELIVERY_GIT_PAUSED","UNTRACKED_MERGE_DECISION_REQUIRED"].includes(blocked.errorCode) && blocked.progress.gitJobId
           ? this.store.getWorktreeIntegrationJob(blocked.progress.gitJobId) : null;
         const linked = job && { ...job, ...job.details };
         if (blocked.errorCode === "REPOSITORY_BUSY" || (["paused","completed"].includes(linked?.status) && matchesDeliveryJob(linked, blocked.snapshot.git))) {
@@ -254,8 +321,10 @@ export class ChildTaskDeliveryDatabaseService {
       return finish(rows,'operation_id','deleted');
     }
     if(stage==='deleted'){
-      const rows=this.store.selectAll(`SELECT r.task_id FROM coordination_shadow_reclamation r
-        JOIN tasks t ON t.id=r.task_id WHERE r.task_id>? AND t.deletion_status='deleted' ORDER BY r.task_id LIMIT 100`,[after]);
+      const rows=this.store.selectAll(`SELECT t.id AS task_id FROM tasks t WHERE t.id>? AND t.deletion_status='deleted'
+        AND (EXISTS(SELECT 1 FROM coordination_shadow_reclamation r WHERE r.task_id=t.id)
+          OR EXISTS(SELECT 1 FROM child_reclamation_receipts r WHERE r.task_id=t.id AND r.completed_at IS NULL))
+        ORDER BY t.id LIMIT 100`,[after]);
       for(const row of rows)this.reclaimChild(row.task_id);
       return finish(rows,'task_id','reviews');
     }
@@ -299,7 +368,7 @@ export class ChildTaskDeliveryDatabaseService {
       : type === "GitWorktreeChanged" ? worktreeId : null;
     if (changedTarget || job?.status === "completed") {
       for (const row of this.store.selectAll(`SELECT operation_id FROM child_task_delivery_operations
-        WHERE state='blocked' AND phase='code' AND error_code='CHILD_DELIVERY_GIT_PAUSED'
+        WHERE state='blocked' AND phase='code' AND error_code IN ('CHILD_DELIVERY_GIT_PAUSED','UNTRACKED_MERGE_DECISION_REQUIRED')
           AND (json_extract(progress_json,'$.gitJobId')=? OR json_extract(snapshot_json,'$.git.parentWorktreeId')=?)`, [job?.id ?? null,changedTarget ?? null])) {
         const operation = this.repository.getOperation(row.operation_id);
         if ((operation.snapshot.git?.parentWorktreeId === changedTarget || matchesDeliveryJob(job, operation.snapshot.git))

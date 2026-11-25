@@ -237,17 +237,72 @@ public struct ClientWorktreeRollbackTarget: Identifiable, Decodable, Equatable, 
     public let changedFiles: [String]
     public let ownedCommits: [String]
     public let additionalCommits: [String]
+    public let restoresLocalChanges: Bool?
+    public let blockingPaths: [String]?
     public let requiresPreservation: Bool
     public let published: Bool
     public let mode: String
 }
 
+/// A snapshot returned by cancel-preview. Missing previews are never approvals.
+public enum ClientWorktreeRollbackState: Equatable, Sendable {
+    case stopping
+    case reviewing(ClientWorktreeRollbackPreview, canResume: Bool)
+    case rollingBack
+    case blocked(String)
+    case finished
+
+    public init(reported: String?, status: String, phase: String, preview: ClientWorktreeRollbackPreview?,
+                canResume: Bool, diagnostic: String?) {
+        if status == "completed" || status == "canceled" {
+            self = .finished
+            return
+        }
+        switch (reported, phase) {
+        case ("reviewing", "rollback_review"), (nil, "rollback_review"):
+            if status == "paused", let preview {
+                self = .reviewing(preview, canResume: canResume)
+                return
+            }
+        case ("stopping", _), (nil, "rollback_stopping"):
+            self = .stopping
+            return
+        case ("rolling_back", _), (nil, "rollback_running"):
+            self = .rollingBack
+            return
+        default:
+            break
+        }
+        self = .blocked(diagnostic ?? "当前没有可确认的回滚范围，请重新检查。")
+    }
+}
+
 public struct ClientWorktreeRollbackEnvelope: Decodable, Sendable {
+    public let rollbackState: String?
     public let job: ClientWorktreeJob
     public let rollback: ClientWorktreeRollbackPreview?
 }
 
 public struct ClientWorktreeJob: Identifiable, Decodable, Equatable, Sendable {
+    public struct MergeText: Decodable, Equatable, Sendable {
+        public let parent: String
+        public let source: String
+        public let merged: String?
+    }
+    public var mergeText: MergeText? = nil
+    public struct CollisionReview: Decodable, Equatable, Sendable {
+        public var fingerprint: String? = nil
+        public let targetPath: String
+        public let source: String
+        public let identicalCount: Int
+        public var offset: Int? = nil
+        public var total: Int? = nil
+        public var selectedCount: Int? = nil
+        public var draftRevision: Int? = nil
+        public var selections: [String: String]? = nil
+        public let differentFiles: [String]
+    }
+    public var collisionReview: CollisionReview? = nil
     public var commitPolicyBlocker: ClientWorktreeCommitPolicyBlocker? = nil
     public var commitPolicyResidue: ClientWorktreeCommitPolicyResidue? = nil
     public var graphExecution: ClientWorktreeGraphExecution? = nil

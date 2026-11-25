@@ -67,7 +67,9 @@ extension UnifiedConsoleView {
     }
 
     func activeWorkTaskList(_ work: Work) -> some View {
-        List {
+        let visible = hierarchyTasks(visibleWorkTasks)
+        let visibleIDs = Set(visible.map(\.id))
+        return List {
             Section {
                 if let row = workChatRows.first {
                     workChatRow(row)
@@ -80,8 +82,13 @@ extension UnifiedConsoleView {
             }
 
             Section {
-                ForEach(hierarchyTasks(visibleWorkTasks)) { task in
+                ForEach(visible) { task in
                     hierarchyTaskRow(task)
+                    if expandedParentTaskIDs.contains(task.id) {
+                        ForEach((task.hierarchy?.pendingChildren ?? []).filter { !visibleIDs.contains($0.id) }) { child in
+                            pendingChildRow(child, parent: task).padding(.leading, CGFloat((task.hierarchy?.depth ?? 0) + 1) * 24)
+                        }
+                    }
                 }
             } header: {
                 Text(L10n("Tasks"))
@@ -93,10 +100,29 @@ extension UnifiedConsoleView {
         .contentMargins(.top, 40, for: .scrollContent)
     }
 
+    func pendingChildRow(_ child: PendingOutlineChild, parent: CorptieTask) -> some View {
+        Button {
+            if child.activity.phase == "preparation", !child.id.hasPrefix("dispatch:") {
+                taskStartupRecoveryTarget = .init(id: child.id, parentTaskId: parent.id, workId: parent.workId)
+            } else {
+                openTask(parent, session: workerSession(for: parent))
+            }
+        } label: {
+            HStack {
+            Text(child.title).lineLimit(1)
+            Spacer(minLength: 4)
+                OutlineActivityLabel(activity: child.activity)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(child.activity.reason)
+        .help([child.title, L10n(child.activity.title), child.activity.reason].filter { !$0.isEmpty }.joined(separator: " · "))
+    }
+
     func hierarchyTaskRow(_ task: CorptieTask, showsHoverFeedback: Bool = true, nativeDisclosure: Bool = false) -> some View {
         let isExpanded = expandedParentTaskIDs.contains(task.id)
             || (nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        let hasChildren = (task.hierarchy?.childCount ?? 0) > 0
+        let hasChildren = (task.hierarchy?.childCount ?? 0) > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
             || (nativeDisclosure && outlineProjection.workRowsByWorkID[task.workId]?.nativeChildren[task.id]?.isEmpty == false)
         return HStack(spacing: 4) {
             taskRow(task, showsHoverFeedback: showsHoverFeedback)
@@ -226,7 +252,7 @@ extension UnifiedConsoleView {
         let currentSession = sessionIndexStore.taskSessionLookup.currentSession(for: task)
         TaskFixedDisplayMenuItem(task: task)
         if session == nil && task.deletionStatus == nil {
-            Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = task }
+            Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id, parentTaskId: task.parentTaskId, workId: task.workId) }
         }
         if task.hierarchy?.canCreateChild == true {
             Button(L10n("新建子任务"),systemImage:"plus") { taskCreationTarget=TaskCreationTarget(workID:task.workId,parentTaskId:task.id) }

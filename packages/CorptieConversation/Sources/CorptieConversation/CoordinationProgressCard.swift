@@ -28,6 +28,19 @@ public struct CoordinationProgressCard: View {
                     .accessibilityLabel(Text("已交付或验收 \(progress.counts["delivered", default: 0] + progress.counts["accepted", default: 0]) 项，共 \(progress.total) 项", bundle: .module))
                 }
             }
+            if progress.stoppedCount > 0 {
+                Label {
+                    Text("有 \(progress.stoppedCount) 项已停止推进", bundle: .module)
+                } icon: { Image(systemName: "exclamationmark.triangle") }
+                .font(.subheadline).foregroundStyle(.orange)
+            }
+            if ["needs_attention", "paused_user", "paused_budget", "waiting_decision"].contains(progress.overallState ?? "") {
+                Label {
+                    Text("任务计划等待处理", bundle: .module)
+                } icon: { Image(systemName: "pause.circle") }
+                .font(.caption).foregroundStyle(.orange)
+                if let action = progress.nextAction, !action.isEmpty { Text(action).font(.caption) }
+            }
             if let summary = progress.summary, !summary.isEmpty {
                 Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }
@@ -70,7 +83,7 @@ private struct CoordinationProgressRow: View {
     private var description: String { item.previewSummary }
     private var status: some View {
         Label { Text(LocalizedStringKey(item.statusTitle), bundle: .module) } icon: { Image(systemName: item.statusSymbol) }
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: true, vertical: false)
+            .font(.caption).foregroundStyle(item.requiresAttention ? Color.orange : Color.secondary).fixedSize(horizontal: true, vertical: false)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -170,6 +183,12 @@ private struct CoordinationProgressItemDetail: View {
                 if !item.previewSummary.isEmpty { Text(item.previewSummary).font(.callout).textSelection(.enabled) }
                 if !item.reason.isEmpty, item.reason != item.previewSummary {
                     Text(item.reason).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                if item.requiresAttention || item.state == "waiting_dependency" {
+                    CoordinationBlockerActions(item: item, progress: progress, api: api) { session in
+                        dismiss()
+                        openSession(session)
+                    }
                 }
                 if let files = item.deliverables, !files.isEmpty {
                     DeliveryArtifactLinks(files: files, openArtifact: openArtifact.map { open in

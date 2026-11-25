@@ -1,3 +1,4 @@
+import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { parseJson } from "./storedJson.mjs";
 import { isMainThread } from "node:worker_threads";
@@ -18,7 +19,7 @@ export function reconcileStartupExecution(store, coordinationTurns) {
     for (;;) {
       const page = store.selectAll(`SELECT task_id, session_id FROM agent_operations
         WHERE kind='user' AND status='queued' AND started_at IS NULL AND target_turn_id IS NULL
-          AND COALESCE(json_extract(execution_evidence_json,'$.restartRecovery.state'),'') <> 'outcome_unknown'
+          AND COALESCE(json_extract(execution_evidence_json,'$.restartRecovery.state'),'') NOT IN ('outcome_unknown','awaiting_provider_receipt')
           AND COALESCE(json_extract(source_json,'$.mailboxDispatchAttempted'),0)=0
           AND COALESCE(json_extract(source_json,'$.runtimeDispatchAttempted'),0)=0
           AND (json_extract(source_json,'$.type') IN ('local','desktop','macos','remote','remote-client','imgateway','feishu')
@@ -34,12 +35,12 @@ export function reconcileStartupExecution(store, coordinationTurns) {
     const operation = store.getAgentTask(operationId);
     if (!operation || operation.status !== "queued" || operation.startedAt || operation.targetTurnId
         || operation.source?.runtimeDispatchAttempted || operation.source?.mailboxDispatchAttempted
-        || operation.executionEvidence?.restartRecovery?.state === "outcome_unknown") queued.delete(operationId);
+        || awaitingDispatchReceipt(operation)) queued.delete(operationId);
   }
   return { counts, queued: [...queued] };
 }
 
-export const RESTART_DELIVERY_UNKNOWN = "Message delivery is unconfirmed after application restart; waiting for Provider evidence. The message was not resent.";
+const LEGACY_RESTART_RECEIPT_MESSAGE = "Message delivery is unconfirmed after application restart; waiting for Provider evidence. The message was not resent.";
 
 // A `failed` Delivery may mean two things after B3 binary state: a definite
 // Provider rejection, or "no receipt, outcome unresolved". Only the former is
@@ -47,6 +48,7 @@ export const RESTART_DELIVERY_UNKNOWN = "Message delivery is unconfirmed after a
 // remain reconcilable by a late Provider turn, so it is identified by these
 // receipt-missing reasons carried in last_error.
 export const RECEIPT_MISSING_MARKER = "PROVIDER_RECEIPT_MISSING";
+const RESTART_RECEIPT_MESSAGE = RECEIPT_MISSING_MARKER + ": awaiting Provider receipt after restart.";
 export function isReceiptMissingDelivery(delivery) {
   if (!delivery || delivery.status !== "failed") return false;
   const reason = String(delivery.last_error ?? "").trim();
@@ -55,7 +57,7 @@ export function isReceiptMissingDelivery(delivery) {
   if (!reason) return true;
   return reason.includes(RECEIPT_MISSING_MARKER)
     || reason.includes("transport closed")
-    || reason.includes(RESTART_DELIVERY_UNKNOWN)
+    || reason.includes(LEGACY_RESTART_RECEIPT_MESSAGE)
     || /timed out|timeout|expired before submission/i.test(reason);
 }
 
@@ -144,8 +146,8 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         const deliveryAttempted = delivery && (delivery.attempt_count > 0 || delivery.last_attempt_at
           || delivery.provider_turn_id || delivery.provider_acknowledged_at
           || ["dispatching", "accepted", "processing"].includes(delivery.status));
-        const markedUnknown = evidence.restartRecovery?.state === "outcome_unknown";
-        const externallyAttempted = Boolean(turnId || source.runtimeDispatchAttempted || source.mailboxDispatchAttempted || deliveryAttempted || markedUnknown);
+        const awaitingReceipt = awaitingDispatchReceipt({executionEvidence: evidence});
+        const externallyAttempted = Boolean(turnId || source.runtimeDispatchAttempted || source.mailboxDispatchAttempted || deliveryAttempted || awaitingReceipt);
         const ordinaryMessage = isDirectUserMessageSource(source.type)
           || source.type == null && !source.coordinationContinuation && !source.mailboxMessageId;
         const provenUnsent = operation.kind === "user" && ordinaryMessage && !externallyAttempted
@@ -168,12 +170,12 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
           continue;
         }
         if (externallyAttempted || operation.status === "running") {
-          const recovery = evidence.restartRecovery?.state === "outcome_unknown" ? evidence.restartRecovery : {
-            state: "outcome_unknown", code: "PROCESS_RESTART_DELIVERY_UNKNOWN", observedAt: timestamp,
-            deliveryId: delivery?.delivery_id ?? null, message: RESTART_DELIVERY_UNKNOWN
+          const recovery = awaitingReceipt ? evidence.restartRecovery : {
+            state: "awaiting_provider_receipt", code: "PROVIDER_RECEIPT_PENDING_AFTER_RESTART", observedAt: timestamp,
+            deliveryId: delivery?.delivery_id ?? null, message: RESTART_RECEIPT_MESSAGE
           };
           const attachTurn = !operation.target_turn_id && delivery?.provider_turn_id ? delivery.provider_turn_id : null;
-          if (!markedUnknown || attachTurn) {
+          if (!awaitingReceipt || attachTurn) {
             db.run(`UPDATE agent_operations SET execution_evidence_json=?,
               target_turn_id=COALESCE(target_turn_id, ?), updated_at=? WHERE task_id=?`,
             [JSON.stringify({ ...evidence, restartRecovery: recovery }), attachTurn, timestamp, operation.task_id]);
@@ -186,12 +188,12 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
           if (delivery && !delivery.provider_turn_id && !delivery.provider_acknowledged_at
               && ["dispatching", "queued"].includes(delivery.status)) {
             db.run("UPDATE message_deliveries SET status='failed', last_error=COALESCE(last_error, ?), updated_at=? WHERE delivery_id=?",
-              [RESTART_DELIVERY_UNKNOWN, timestamp, delivery.delivery_id]);
+              [RESTART_RECEIPT_MESSAGE, timestamp, delivery.delivery_id]);
             counts.deliveries += db.getRowsModified();
           }
-          if (!markedUnknown) projectRecoveryState(operation, source,
+          if (!awaitingReceipt) projectRecoveryState(operation, source,
             delivery?.provider_turn_id || delivery?.provider_acknowledged_at ? "processing" : "unknown",
-            RESTART_DELIVERY_UNKNOWN, { code: "PROCESS_RESTART_DELIVERY_UNKNOWN", kind: "waiting", message: RESTART_DELIVERY_UNKNOWN });
+            RESTART_RECEIPT_MESSAGE, { code: "PROVIDER_RECEIPT_PENDING_AFTER_RESTART", kind: "waiting", message: RESTART_RECEIPT_MESSAGE });
           continue;
         }
         // Retired, never-dispatched non-message work retains the pre-existing
@@ -214,7 +216,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
     db.run(`UPDATE session_collaboration_deliveries SET status='delivering', attempt_count=2147483647, next_attempt_at=NULL,
         last_error=COALESCE(last_error, ?), updated_at=?
       WHERE (status='delivering' OR status IN ('pending','queued') AND attempt_count>0)
-        AND attempt_count<2147483647`, [RESTART_DELIVERY_UNKNOWN, timestamp]);
+        AND attempt_count<2147483647`, [RESTART_RECEIPT_MESSAGE, timestamp]);
     counts.sessionCollaborationDeliveries += db.getRowsModified();
     db.run(`UPDATE session_collaboration_deliveries SET status='failed', attempt_count=2147483647, next_attempt_at=NULL,
         last_error=?, updated_at=? WHERE status IN ('pending','queued') AND attempt_count=0`, [RESTART_INTERRUPTION, timestamp]);
@@ -226,7 +228,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
       WHERE status IN ('running','blocked')
         AND NOT EXISTS (SELECT 1 FROM session_turns turn WHERE turn.session_id=sessions.id AND turn.execution_status IN ('idle','running','blocked'))
         AND NOT EXISTS (SELECT 1 FROM agent_operations op WHERE op.session_id=sessions.id
-          AND op.status IN ('queued','running') AND json_extract(op.execution_evidence_json,'$.restartRecovery.state')='outcome_unknown')`, [timestamp]);
+          AND op.status IN ('queued','running') AND json_extract(op.execution_evidence_json,'$.restartRecovery.state') IN ('outcome_unknown','awaiting_provider_receipt'))`, [timestamp]);
     const sessionChanges = db.getRowsModified();
     if (sessionChanges || Object.values(counts).some(count => count > 0)) scheduleSave();
   });

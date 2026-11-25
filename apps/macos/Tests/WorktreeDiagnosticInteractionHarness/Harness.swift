@@ -14,7 +14,7 @@ private struct RollbackHarnessView: View {
     let probe: RollbackProbe
     var body: some View {
         VStack {
-            WorktreeRollbackReviewView(prepare: { (preview, false) }, confirm: { review, discard, additional in
+            WorktreeRollbackReviewView(prepare: { .reviewing(preview, canResume: false) }, confirm: { review, discard, additional in
                 guard review == "isolated-review", discard, !additional else { throw HarnessFailure(message: "Wrong rollback confirmation.") }
                 probe.confirmed = true
             })

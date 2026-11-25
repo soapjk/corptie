@@ -95,7 +95,12 @@ struct UnifiedConsoleView: View {
         var parentTaskId: String? = nil
     }
     @State var taskCreationTarget: TaskCreationTarget?
-    @State var taskStartupRecoveryTarget: CorptieTask?
+    struct StartupRecoveryTarget: Identifiable {
+        let id: String
+        let parentTaskId: String?
+        let workId: String
+    }
+    @State var taskStartupRecoveryTarget: StartupRecoveryTarget?
     @State var expandedParentTaskIDs: Set<String> = []
     /// 已收起的子分类分组 key 集合（仅内存态，跟随当前页面生命周期）。
     @State var collapsedGroupKeys: Set<String> = []

@@ -179,6 +179,9 @@ extension PadWorkspace {
                         PadNotificationManager.shared.consumeAutomationNotifications(batch)
                         #endif
                     case .userDecisionNotice(let notice):
+                        #if canImport(UIKit)
+                        if notice.resolved == true { PadNotificationManager.shared.clearOperation(notice.id) }
+                        #endif
                         if let event = notice.notification { PadOperationNotifications.shared.complete(event) }
                     case .operationNotice(let notice):
                         if let event = notice.notification { PadOperationNotifications.shared.complete(event) }

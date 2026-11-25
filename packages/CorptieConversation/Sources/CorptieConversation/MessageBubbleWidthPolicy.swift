@@ -6,12 +6,6 @@ import CorptieClientCore
 /// supply natural widths and, when needed, a role-specific width ceiling.
 /// Default limits, padding and the image floor remain shared across platforms.
 public enum MessageBubbleWidthPolicy {
-    /// SwiftUI hosts can supply the actual intrinsic card width, including
-    /// scaled fonts, icons, spacing and padding, instead of estimating glyphs.
-    public static func processCardLayoutWidth(naturalWidth: CGFloat, expanded: Bool, laneWidth: CGFloat) -> CGFloat {
-        let available = max(0, laneWidth - 4)
-        return expanded ? min(available, maximumProcessWidth) : min(available, max(minimumWidth, naturalWidth))
-    }
     public static let maximumWidth: CGFloat = 640
     public static let maximumProcessWidth: CGFloat = 480
     /// A plain message only needs room for its body and card padding.

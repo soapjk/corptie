@@ -431,7 +431,7 @@ export class CoordinationTurnDatabaseService {
           [this.store.getLogicalSession(shadow.main_session_id).legacySessionId]) : [],
         dispatches: this.dispatch.listForParent(task.id).map(row=>{
           const request = JSON.parse(this.dispatch.get(row.dispatchId)?.request_json ?? "{}");
-          return {...row, action:request.action, title:request.creation?.title ?? null,
+          return {...row, action:request.action, title:request.creation?.title ?? null,closeoutMode:request.closeoutMode??null,reviewCriteria:request.reviewCriteria??null,
             errorMessage:String(row.errorMessage??"").slice(0,300)};
         }),
         history: history.reverse().map(item => ({ role: item.type, text: String(item.text ?? "").slice(0, 1800),
@@ -486,7 +486,8 @@ export class CoordinationTurnDatabaseService {
         admissionStarted = true;
         const admitted = this.dispatch.acceptDispatch({ sessionId: reference.logicalSessionId ?? reference.sessionId,
           providerBindingId: reference.bindingId }, { items: plan.items.map((item, index) => ({
-            action: item.action, text: item.text, ...(item.requiredFileTypes ? { requiredFileTypes: item.requiredFileTypes } : {}), idempotencyKey: `${rootTurnId}:${index}`,
+            action: item.action, text: item.text,
+            ...(item.closeoutMode ? { closeoutMode: item.closeoutMode, reviewCriteria: item.reviewCriteria } : {}), ...(item.requiredFileTypes ? { requiredFileTypes: item.requiredFileTypes } : {}), idempotencyKey: `${rootTurnId}:${index}`,
             ...(item.action !== "create" ? { taskId: item.taskId } : {
               creation: { title: item.title, roleId: item.agentId }
             })
@@ -536,6 +537,14 @@ export class CoordinationTurnDatabaseService {
           const report = this.dispatch.shadow.publish({ shadowId: reference.logicalSessionId, turnId, revision: shadow.requirement_revision,
             body: plan.reply.trim() || ready.map(update => update.summary).join("\n") || "子任务结果已检查，正在交付。", batchId: progressBatchId,planId:executionPlan?.planId??null,
             decision:this.dispatch.shadow.decisions?null:plan.decision.trim() ? { question: plan.decision, sourceTurnId: turnId } : null });
+          for(const update of plan.progressUpdates.filter(item=>["needs_work","needs_input"].includes(item.outcome))) {
+            if(!this.dispatch.shadow.allowsModelReview(update.taskId))continue;
+            const row=this.store.selectOne(`SELECT dispatch_id,report_message_id FROM task_coordination_dispatches
+              WHERE parent_task_id=? AND target_task_id=? ORDER BY rowid DESC LIMIT 1`,[task.id,update.taskId]);
+            if(row?.report_message_id && row.report_message_id===originalSource?.mailboxMessageId)
+              this.dispatch.blockReviewedResult(row.dispatch_id,row.report_message_id,'CHILD_REVIEW_NEEDS_ACTION',
+                update.summary || '模型评审要求进一步处理，请查看原评审或人工签收。');
+          }
           this.dispatch.shadow.admitReadyChildren({ shadowId: reference.logicalSessionId, reportId: report.report_id, updates: ready });
         }
         this.store.runInTransaction(() => { saveCheckpoint("settled"); saveTurn("completed"); });
@@ -585,6 +594,16 @@ export class CoordinationTurnDatabaseService {
     // Retirement is allowed to settle its own existing turn, but cannot mutate
     // another binding's Session or create any new work.
     this.saveCheckpoint(execution,checkpoint);this.saveTurn(execution,status,null,error);
+    if(execution.resultReview && error && error.code!=="SHADOW_REQUIREMENT_CHANGED" && status==="failed") {
+      const mailId=execution.originalSource?.mailboxMessageId;
+      const targets=mailId?this.dispatch.pendingShadowReviewTargets(reference.logicalSessionId,mailId):[];
+      for(const taskId of targets){
+        if(!this.dispatch.shadow.allowsModelReview(taskId))continue;
+        const row=this.store.selectOne("SELECT dispatch_id FROM task_coordination_dispatches WHERE target_task_id=? AND report_message_id=? ORDER BY rowid DESC LIMIT 1",[taskId,mailId]);
+        if(row)this.dispatch.blockReviewedResult(row.dispatch_id,mailId,"CHILD_REVIEW_FAILED",
+          `评审未完成（${error.code}）：${error.message}。可在父任务直接回收，或打开子任务人工签收。`);
+      }
+    }
     if(request&&status!=='completed')this.requests.finish(request.request_id,status,error);
     const item=error?{id:`${turnId}:failure`,turnId,type:'system',title:'协调执行未完成',text:error.message,status,turnStatus:status,createdAt:new Date().toISOString()}:null;
     this.emitEvent('SessionCoordinationCompleted',{turnId,...(item?{item}:{hasAgentMessage:false})},{sessionId:reference.sessionId});

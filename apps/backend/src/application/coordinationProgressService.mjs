@@ -43,7 +43,7 @@ export class CoordinationProgressService {
   scheduleDispatch(id){for(const row of this.store.selectAll('SELECT batch_id FROM coordination_progress_assignments WHERE dispatch_id=?',[id]))this.schedule(row.batch_id);}
   schedule(batchId){if(this.pending.has(batchId))return;this.pending.add(batchId);setImmediate(()=>{this.pending.delete(batchId);if(!this.store.db)return;try{this.refresh(batchId);}catch(error){console.warn('[coordination-progress]',error.code??error.message);}});}
   facts(batch,offset=null){
-    return this.store.selectAll(`SELECT a.*,json_extract(d.request_json,'$.action') AS request_action,op.status AS mailbox_work_status,
+    return this.store.selectAll(`SELECT a.*,json_extract(d.request_json,'$.action') AS request_action,cr.dispatch_id AS reclaimed_dispatch,op.status AS mailbox_work_status,
       op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,d.status AS dispatch_state,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
       t.title,t.current_session_id,t.lifecycle_state,t.deletion_status,s.status AS session_status,
       CASE WHEN t.deletion_status='deleted' OR delivery.state='completed' THEN (
@@ -51,25 +51,28 @@ export class CoordinationProgressService {
         FROM artifact_consumer_pins p JOIN artifacts file ON file.artifact_id=p.artifact_id AND file.status!='revoked'
         WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id) END AS files_json,
       json_extract(d.request_json,'$.creation.title') AS requested_title,
-      delivery.state AS delivery_state,delivery.phase AS delivery_phase,delivery.error_code AS delivery_error_code,delivery.error_message AS delivery_error,delivery.updated_at AS delivery_updated_at,
+      delivery.operation_id AS delivery_id,delivery.state AS delivery_state,delivery.phase AS delivery_phase,delivery.error_code AS delivery_error_code,delivery.error_message AS delivery_error,delivery.updated_at AS delivery_updated_at,
       json_extract(mm.authorization_json,'$.purpose') AS mailbox_purpose,
-      r.updated_at AS reclamation_updated_at,r.phase AS reclamation_phase,r.last_error AS reclamation_error,
+      r.updated_at AS reclamation_updated_at,CASE WHEN cr.phase='completed' THEN NULL WHEN cr.phase='purge' THEN 'purge' WHEN cr.task_id IS NOT NULL THEN 'delivery' ELSE r.phase END AS reclamation_phase,
+      CASE WHEN cr.task_id IS NOT NULL THEN cr.error_message ELSE r.last_error END AS reclamation_error,
       CASE WHEN d.operation_id IS NULL AND (json_extract(mm.authorization_json,'$.purpose')='shadow_requirement'
         OR json_extract(d.runtime_json,'$.managementExecutorSessionId') IS NOT NULL OR d.error_code='SHADOW_REVIEW_PENDING')
         THEN (SELECT op.status FROM agent_operations op WHERE op.session_id=t.current_session_id ORDER BY op.created_at DESC,op.rowid DESC LIMIT 1) ELSE NULL END AS latest_execution_status
       FROM coordination_progress_assignments a LEFT JOIN task_coordination_dispatches d ON d.dispatch_id=a.dispatch_id
       LEFT JOIN tasks t ON t.id=COALESCE(d.target_task_id,a.task_id) LEFT JOIN sessions s ON s.id=t.current_session_id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
-      LEFT JOIN session_mailbox_messages mm ON mm.message_id=d.mailbox_message_id
+      LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id
+      LEFT JOIN session_mailbox_messages mm ON mm.message_id=d.mailbox_message_id AND cr.task_id IS NULL
       LEFT JOIN agent_operations op ON op.task_id=mm.operation_id
       LEFT JOIN child_task_delivery_operations delivery ON delivery.rowid=(SELECT recent.rowid FROM child_task_delivery_operations recent
-        WHERE recent.child_task_id=COALESCE(d.target_task_id,a.task_id) AND (recent.created_at>=COALESCE(d.created_at,a.created_at) OR json_extract(d.request_json,'$.action')='request_reclamation')
+        WHERE recent.child_task_id=COALESCE(d.target_task_id,a.task_id) AND (recent.created_at>=COALESCE(d.created_at,a.created_at) OR json_extract(d.request_json,'$.action')='request_reclamation'
+          OR recent.operation_id=cr.operation_id)
         ORDER BY recent.created_at DESC,recent.rowid DESC LIMIT 1)
       WHERE a.batch_id=? AND (json_extract(d.request_json,'$.action')='request_reclamation' OR json_extract(a.state_json,'$.reclamationRequested')=1 OR COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`,[batch.batch_id,offset===null?10001:21,offset??0]).map(row=>({
-      reclamationRequested:row.request_action==='request_reclamation'||JSON.parse(row.state_json||'{}')?.reclamationRequested===true,
+      reclamationRequested:Boolean(row.reclaimed_dispatch && row.reclaimed_dispatch===row.dispatch_id)||row.request_action==='request_reclamation'||JSON.parse(row.state_json||'{}')?.reclamationRequested===true,
       reclaimed:row.deletion_status==='deleted' && !row.reclamation_phase,
       mailboxFailed:row.mailbox_work_status==='failed',
       mailboxWorkStatus:row.mailbox_work_status,
-      preparedState:row.state_json,assignmentId:row.assignment_id,taskId:row.target_task_id??row.task_id,sessionId:row.current_session_id,
+      attentionOwner:row.delivery_id??row.dispatch_id??row.assignment_id,preparedState:row.state_json,assignmentId:row.assignment_id,taskId:row.target_task_id??row.task_id,sessionId:row.current_session_id,
       title:row.title || row.requested_title || JSON.parse(row.state_json || '{}')?.title || '准备子任务',
       ...(row.files_json && row.files_json !== '[]' ? {deliverables: JSON.parse(row.files_json)} : {}),
       phase:row.reclamation_phase==='purge'||row.delivery_phase==='cleanup' ? 'reclamation'
@@ -107,13 +110,44 @@ export class CoordinationProgressService {
     const facts=this.facts(batch);
     const updatedAt=facts.reduce((value,row)=>row.updatedAt>value?row.updatedAt:value,batch.created_at);
     const snapshot=projectCoordinationProgress({batchId,parentSessionId:batch.source_session_id,revision:batch.revision,updatedAt,assignments:facts,focus:batch.focus,decision:batch.decision});
+    if(this.publishAttention) {
+      for(const fact of facts) {
+        const item=projectCoordinationAssignment(fact);
+        const previous=JSON.parse(fact.preparedState||'{}');
+        if(previous.state===item.state && previous.reason===item.reason)continue;
+        const owner=fact.attentionOwner;
+        const old=this.store.selectOne('SELECT notice_id,session_id,reason,state FROM child_progress_attention WHERE owner_id=?',[owner]);
+        const needsAttention=['blocked','needs_attention','waiting_input'].includes(item.state);
+        const reason=item.reason || (item.state==='waiting_input'?'子会话等待补充输入。':'请打开子任务查看当前阻塞。');
+        if(old && (!needsAttention || old.reason!==reason || old.state!==item.state)){
+          const now=new Date().toISOString();
+          this.store.db.run('INSERT OR IGNORE INTO child_progress_resolved_notices VALUES(?,?,?)',[old.notice_id,old.session_id,now]);
+          this.store.db.run("DELETE FROM child_progress_resolved_notices WHERE resolved_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')");
+          this.publishAttention(old.session_id,{id:old.notice_id,sessionId:old.session_id,resolved:true,occurredAt:now,title:"",body:""});
+        }
+        if (!needsAttention) {
+          if(old)this.store.db.run('DELETE FROM child_progress_attention WHERE owner_id=?',[owner]);
+          continue;
+        }
+        const id='child-attention:'+randomUUID(),now=new Date().toISOString();
+        this.store.db.run(`INSERT INTO child_progress_attention(owner_id,session_id,reason,state,notice_id,title,occurred_at)
+          VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET session_id=excluded.session_id,reason=excluded.reason,
+          state=excluded.state,notice_id=excluded.notice_id,title=excluded.title,occurred_at=excluded.occurred_at
+          WHERE reason<>excluded.reason OR state<>excluded.state`,[owner,session.id,reason,item.state,id,item.title,now]);
+        if(this.store.db.getRowsModified())this.publishAttention(session.id,{id,sessionId:session.id,title:item.title,body:reason,occurredAt:now});
+      }
+    }
     let preparedChanged=false;
     for(const fact of facts){const data=JSON.stringify(projectCoordinationAssignment(fact));if(data!==fact.preparedState){
       this.store.db.run('UPDATE coordination_progress_assignments SET state_json=?,task_id=COALESCE(task_id,?) WHERE batch_id=? AND assignment_id=?',[data,fact.taskId,batchId,fact.assignmentId]);preparedChanged=true;}}
     const planId=facts.some(fact=>fact.reclamationRequested) ? null : this.checklists?.repository.planForBatch(batchId);
     if(batch.snapshot_json===JSON.stringify(snapshot)){
       if ((planId || !snapshot.total) && this.removeBatchCard(session.id,batch) && planId) this.refreshGroup(planId);
-      if(preparedChanged)this.store.scheduleSave();return snapshot;
+      if (preparedChanged) {
+        this.store.scheduleSave();
+        this.onChanged?.(batch.parent_task_id);
+      }
+      return snapshot;
     }
     snapshot.revision++;
     this.store.runInTransaction(()=>{
@@ -147,11 +181,11 @@ export class CoordinationProgressService {
       const childOperation=childRuntime?.operation_id&&this.store.getAgentTask(childRuntime.operation_id);
       const wait=waits.find(w=>w.stepId===step.stepId);
       const held=step.status!=='completed'&&manualChildHold(this.store,resolved.taskId);
-      const continuationState=held?'paused_user':childRuntime?.state==='running'&&childOperation?.status==='queued'?'queued':childRuntime?.state??(wait&&wait.kind!=='decision'?'waiting_dependency':null);
+      const continuationState=held?'paused_user':step.status==='blocked'?'needs_attention':childRuntime?.state==='running'&&childOperation?.status==='queued'?'queued':childRuntime?.state??(wait&&wait.kind!=='decision'?'waiting_dependency':null);
       const fallback={assignmentId:step.stepId,taskId:resolved.taskId,sessionId:resolved.sessionId,title:resolved.title==='关联任务不可用'?step.text:resolved.title,
-        dispatchState:step.status==='completed'?'completed':resolved.status??'queued',summary:step.reason??'',reason:'',updatedAt:plan.updatedAt,
+        dispatchState:step.status==='blocked'?'blocked':step.status==='completed'?'completed':resolved.status??'queued',summary:step.reason??'',reason:step.reason??'',updatedAt:plan.updatedAt,
         deliveryVerified:step.status==='completed',acceptanceVerified:false};
-      assignments.set(id,{...fallback,...fact,...(childOperation&&['queued','running'].includes(childOperation.status)?{dispatchState:childOperation.status,executionState:childOperation.status}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId,...(step.status==='completed'?{deliveryVerified:true}:{} )});
+      assignments.set(id,{...fallback,...fact,...(childOperation&&['queued','running'].includes(childOperation.status)?{dispatchState:childOperation.status,executionState:childOperation.status}:{}),continuationState,...(held?{reason:MANUAL_CHILD_STOP_MESSAGE}:step.status==='blocked' && step.reason?{reason:step.reason}:{}),assignmentId:assignments.get(id)?.assignmentId??step.stepId,...(step.status==='completed'?{deliveryVerified:true}:{} )});
     }
     if(!assignments.size)return null;
     const runtime=repository.runtime(planId),report=this.store.selectOne("SELECT report_id,body FROM coordination_shadow_reports WHERE main_session_id=? AND source_turn_id=?",[plan.logicalSessionId,`summary-plan:${planId}`]);

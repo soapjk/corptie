@@ -1,3 +1,4 @@
+import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { dispatchReady, dispatchBlocked } from "../utils/dispatchDecision.mjs";
 import { agentWorkPreDeliveryRetryDecision } from "../utils/agentWorkQueue.mjs";
@@ -119,7 +120,10 @@ export function createRuntimeAgentWorkQueue({
   async function drain(sessionId) {
     let state = await snapshot(sessionId);
     if (state.running) {
-      if (state.running.executionEvidence?.restartRecovery?.state === 'outcome_unknown' && !state.terminal) return;
+      if (awaitingDispatchReceipt(state.running) && !state.terminal) {
+        await wait(state, dispatchBlocked('PROVIDER_RECEIPT_PENDING', 'waiting', '正在等待上一条消息的执行回执。'));
+        return;
+      }
       // An acknowledged external intent without a Turn is not an idle claim.
       // Reconcile its persisted evidence even if the Provider cannot be probed;
       // the Worker retains it as unknown and never authorizes a replay.

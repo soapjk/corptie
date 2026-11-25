@@ -1,3 +1,4 @@
+import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import {isMainThread} from 'node:worker_threads';
 import {CollaborationCore} from '../collaboration/collaborationCore.mjs';
 class WorkspaceContinuationDatabase {
@@ -31,7 +32,7 @@ class WorkspaceContinuationDatabase {
       localVisibility: "status_only"
     };
     const existing=this.store.getAgentTask(continuationTaskId(transitionId));
-    if(existing && (existing.executionEvidence?.restartRecovery?.state==='outcome_unknown'||['running','completed','failed','cancelled'].includes(existing.status)))return existing;
+    if(existing && (awaitingDispatchReceipt(existing)||['running','completed','failed','cancelled'].includes(existing.status)))return existing;
     if(existing&&!sameWorkTarget(existing.source,source))throw Object.assign(new Error('Workspace continuation target changed.'),{code:'STALE_WORKSPACE_CONTINUATION'});
     let task = this.enqueueWork({
       taskId: continuationTaskId(transitionId),
@@ -108,7 +109,7 @@ class WorkspaceContinuationDatabase {
         this.requireCommittedRoute(transition);
         this.store.assertLogicalWorkSessionBinding(transition.logicalSessionId);
       } catch (error) {
-        if(task?.executionEvidence?.restartRecovery?.state==='outcome_unknown')continue;
+        if(awaitingDispatchReceipt(task))continue;
         if (task && ["queued", "running"].includes(task.status)) {
           this.store.updateAgentTask(task.taskId, {
             status: "failed",
@@ -126,7 +127,7 @@ class WorkspaceContinuationDatabase {
         });
         continue;
       }
-      if(task && (['failed','cancelled','running'].includes(task.status)||task.executionEvidence?.restartRecovery?.state==='outcome_unknown'))continue;
+      if(task && (['failed','cancelled','running'].includes(task.status)||awaitingDispatchReceipt(task)))continue;
       try {
         results.push(this.enqueueForTransition(transition.transitionId));
       } catch (error) {

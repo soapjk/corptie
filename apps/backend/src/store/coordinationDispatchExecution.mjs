@@ -1,3 +1,4 @@
+import { assertChildAutomationAllowed } from "../application/manualChildStop.mjs";
 import { readDispatchRequest } from "./storedDispatchRequest.mjs";
 
 const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 409 }); };
@@ -16,11 +17,11 @@ export function createCoordinationDispatchExecution(store, dispatch) {
         dispatch.update(id, {status:"completed", error_code:null, error_message:null});
         return null;
       }
-      if (!dispatch.shadow) fail("SHADOW_UNAVAILABLE");
+      assertChildAutomationAllowed(store, row.target_task_id);
+      return {row,request,mode:"reclamation",expectedSourceBindingId:scope.logical.activeBinding.bindingId};
     }
-    const management = request.action === "request_reclamation";
-    if (!management) dispatch.update(id, { status: "preparing", error_code: null, error_message: null });
-    return { row: dispatch.get(id), metadata, request, runtime, mode: management ? "management" : row.target_task_id ? "send" : "create",
+    dispatch.update(id, { status: "preparing", error_code: null, error_message: null });
+    return { row: dispatch.get(id), metadata, request, runtime, mode: row.target_task_id ? "send" : "create",
       ownerId: dispatch.reportOwner(row), expectedSourceBindingId: scope.logical.activeBinding.bindingId };
   }
   return {
@@ -32,35 +33,7 @@ export function createCoordinationDispatchExecution(store, dispatch) {
       const { request, expectedSourceBindingId: actual } = prepared;
       if (!expectedSourceBindingId || expectedSourceBindingId !== actual) fail("STALE_SESSION_ROUTE");
       const { scope } = dispatch.sourceContext(row);
-      if (prepared.mode === "management") {
-        if (request.action === "request_reclamation" && dispatch.childDelivery) {
-          const active = store.selectOne(`SELECT operation_id,state FROM child_task_delivery_operations
-            WHERE child_task_id=? AND state IN ('queued','running','waiting','blocked')
-            ORDER BY created_at DESC,rowid DESC LIMIT 1`, [row.target_task_id]);
-          if (active && active.state !== "blocked") {
-            dispatch.childDelivery.wake(active.operation_id);
-            dispatch.update(id,{status:"completed",error_code:null,error_message:null});
-            return dispatch.get(id);
-          }
-          if (active?.state === "blocked") {
-            const review = store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE task_id=?", [row.target_task_id]);
-            if (review && dispatch.childDelivery.reviewMatchesLatestDispatch(review)
-                && active.operation_id === review.report_id + ":" + row.target_task_id) {
-              dispatch.childDelivery.requestShadowDelivery(row.target_task_id);
-              dispatch.update(id,{status:"completed",error_code:null,error_message:null});
-              return dispatch.get(id);
-            }
-          }
-        }
-        const target = dispatch.shadow.mailboxRecipient(prepared.ownerId);
-        const message = dispatch.mailbox.receiveEvent({ recipientSessionId: target.sessionId, sourceType: "background", sourceId: id,
-          body: `父会话请求正式回收直属子任务。核对当前交付证据，已有作业沿用原有进度；符合条件时用 deliver 或 ready 进入宿主回收流程，阻塞时报告实际原因。保留父工作树改动。\n${JSON.stringify({dispatchId:id,taskId:row.target_task_id,text:request.text})}`,
-          intent: "action_required", idempotencyKey: `management:${id}`,
-          authorization: { ownerLogicalSessionId: target.sessionId, sourceId: id, coordinationDispatchId: id, purpose: "shadow_requirement" } });
-        dispatch.update(id, { status: "waiting_dispatch", error_code: "SHADOW_REVIEW_PENDING",
-          error_message: "后续要求已交汇总影子处理", mailbox_message_id: message.messageId });
-        return dispatch.get(id);
-      }
+      if (prepared.mode === "reclamation") return dispatch.handoffReclamation(row);
       if (!row.target_task_id) {
         if (!targetTaskId) fail("COORDINATION_CREATED_TASK_REQUIRED");
         dispatch.collaboration.assertDirectChild(scope, store.getTask(targetTaskId));

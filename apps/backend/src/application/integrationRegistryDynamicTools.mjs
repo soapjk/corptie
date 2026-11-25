@@ -12,6 +12,7 @@ const source = {
 const mcp = {
   name: text,
   transport: { type: "string", enum: ["http", "streamable-http", "sse", "stdio"] },
+  authentication: { type: "string", enum: ["bearer"], description: "Set bearer when declared by the manifest. Saves the endpoint for later credential setup without probing or prompting." },
   url: text, command: text, cwd: text,
   args: { type: "array", maxItems: 32, items: { type: "string" } },
   installRequestId: { type: "string", format: "uuid" }
@@ -50,6 +51,7 @@ export async function callIntegrationRegistryDynamicTool({ mcpRegistryService, s
     || Object.keys(args).some((key) => !Object.hasOwn(schema.properties, key))
     || schema.required.some((key) => typeof args[key] !== "string" || !args[key].trim())
     || (args.sourceType != null && !["local", "git", "url"].includes(args.sourceType))
+    || (args.authentication != null && args.authentication !== "bearer")
     || (args.async != null && typeof args.async !== "boolean")) {
     throw Object.assign(new Error("Invalid registration arguments; secrets must be configured through the native UI."), { code: "INVALID_INPUT" });
   }
@@ -63,7 +65,7 @@ export async function callIntegrationRegistryDynamicTool({ mcpRegistryService, s
       return { server, ...registrationUsage,
         ...(server.lastCheckStatus === "authentication_required" ? {
           installationStatus: "authentication_required",
-          nextAction: "Complete the endpoint credentials in Corptie's native MCP form. Do not ask for a Key in chat. The saved resource is not yet verified or callable."
+          nextAction: "请根据独立的 Skill 安装回执报告其状态。MCP 端点已保存，待填写凭证。稍后可前往「MCP 管理 → 对应服务 → 填写凭证」，提交后继续验证，无需重装。不要在聊天中索取 Key。工具列表尚未验证。"
         } : {}) };
     }
     case "corptie_skill_discover":
