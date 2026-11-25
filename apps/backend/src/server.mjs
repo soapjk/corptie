@@ -1967,7 +1967,7 @@ function makeCoordinationEffectDispatcher() {
         if (operation?.state === "blocked" && operation.revision === revision) await shadowSessionService.deliveryBlocked(operation, sessionMailbox);
       },
       "child.reclaim": input => childTaskReclamationService.executeEffect(input),
-      "child.purge_page": ({ taskId }) => childTaskReclamationService.purge(taskId)
+      "child.purge_page": ({ taskId }) => childTaskReclamationService.purgePage(taskId)
     }
   });
 }

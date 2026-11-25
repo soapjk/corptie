@@ -216,6 +216,13 @@ test("sidebar follows creation before allocation, blocked recovery and purge thr
   assert.ok(plans.some(line=>line.includes("progress_task_latest")));
   assert.ok(plans.some(line=>line.includes("child_delivery_latest")));
   assert.ok(plans.some(line=>line.includes("task_coordination_creation_source")));
+  store.db.run(`INSERT INTO child_task_delivery_operations
+    (operation_id,child_task_id,parent_task_id,work_id,approval_operation_id,snapshot_json,actor_json,state,phase,error_code,error_message,created_at,updated_at)
+    VALUES ('delivery:pause',?,?,?,'approval','{}','{}','waiting','code','CHILD_PAUSED_BY_USER','恢复自动推进','now','now')`,[child.id,root.id,work.id]);
+  assert.deepEqual(summary(child.id).activity,{phase:"code_delivery",state:"paused",reason:"恢复自动推进"});
+  store.db.run("UPDATE child_task_delivery_operations SET error_code=NULL,error_message=NULL WHERE operation_id='delivery:pause'");
+  assert.equal(summary(child.id).activity.state,"waiting_dependency");
+  store.db.run("DELETE FROM child_task_delivery_operations WHERE operation_id='delivery:pause'");
   const revision=store.stateRevision();
   store.db.run(`INSERT INTO coordination_shadow_reclamation VALUES (?,'main','shadow','report','delivery','{}','REPOSITORY_BUSY','now','now')`,[child.id]);
   assert.deepEqual(summary(child.id).activity,{phase:"delivery",state:"blocked",reason:"REPOSITORY_BUSY"});

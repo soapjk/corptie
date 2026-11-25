@@ -39,6 +39,23 @@ export class TaskDeletionService {
     }
   }
 
+  async stopChildExecution(taskId, {gitJobId} = {}) {
+    await this.cancelStartup?.(taskId);
+    await this.backgroundWork?.cancelWakeups(taskId);
+    for (const session of await this.store.listSessionsByTask(taskId)) {
+      if (sessionHasActiveRun(session) || await this.store.getSessionRuntimeBlocker?.(session.id, {includeQueued:true})) {
+        if (!this.stopSession) throw coded("CHILD_STOP_UNAVAILABLE", "缺少子会话停止能力。", 503);
+        await this.stopSession(session.id);
+      }
+    }
+    const integration = gitJobId && await this.store.getWorktreeIntegrationJob(gitJobId);
+    if (this.backgroundWork && !["running","cancellation_requested","replanning"].includes(integration?.status)) {
+      const binding = await this.store.getTaskDeliveryBinding(taskId);
+      const tree = binding && await this.store.getGitWorktree(binding.worktree_id);
+      if (tree && !tree.isMain) await this.backgroundWork.stop(taskId, tree.canonicalPath || tree.path);
+    }
+  }
+
   async requestAfterChildDelivery(operation) {
     if (operation.phase !== "cleanup" || !operation.progress.codeDelivered || !operation.progress.artifactsDelivered) {
       if (!this.prepareChildDelivery) throw coded("CAPABILITY_UNAVAILABLE", "自动交付服务尚未装配。", 503);
@@ -47,8 +64,8 @@ export class TaskDeletionService {
         return { accepted: true, pendingDelivery: true, deliveryOperationId: operation.operationId, operation: null };
       }
     }
-    if (operation.snapshot?.version === 2) (await this.stageChildArtifacts(operation));
-    return (await this.request(operation.taskId,{mode:"safe",deleteWorktree:!operation.progress.preserveStartup,artifactDisposition:"retain",
+    if (operation.snapshot?.version >= 2) (await this.stageChildArtifacts(operation));
+    return (await this.request(operation.taskId,{mode:"safe",deleteWorktree:!operation.progress.preserveStartup,artifactDisposition:"retain",stopRunning:true,cancelStartup:true,cancelIntegration:true,
       idempotencyKey:`child-delivery:${operation.operationId}:cleanup:${operation.progress.cleanupAttempt ?? 0}`},
     {type:"child_delivery",id:operation.operationId}));
   }
@@ -154,6 +171,11 @@ export class TaskDeletionService {
     const operation = (await this.getOperation(operationId));
     if (operation.input?.actor?.type !== "child_delivery" || operation.input.actor.id !== deliveryId) {
       throw coded("TASK_DELETE_FORBIDDEN", "Deletion is not owned by this delivery.", 403);
+    }
+    if (operation.state === "failed" && operation.retryable && operation.stage === "artifact_cleanup" &&
+        operation.errorCode === "CHILD_DELIVERY_PHASE_CHANGED" && operation.input.artifactDisposition === "retain") {
+      const replay = await this.#admit(operation.taskId, {...operation.input, idempotencyKey:operation.idempotencyKey}, operation.input.actor);
+      if (replay.operation.operationId !== operationId) throw coded("TASK_DELETE_STATE_CONFLICT", "清理作业已变化。", 409);
     }
     return this.#schedule(operationId);
   }

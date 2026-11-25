@@ -487,7 +487,8 @@ export class CoordinationTurnDatabaseService {
         const admitted = this.dispatch.acceptDispatch({ sessionId: reference.logicalSessionId ?? reference.sessionId,
           providerBindingId: reference.bindingId }, { items: plan.items.map((item, index) => ({
             action: item.action, text: item.text,
-            ...(item.closeoutMode ? { closeoutMode: item.closeoutMode, reviewCriteria: item.reviewCriteria } : {}), ...(item.requiredFileTypes ? { requiredFileTypes: item.requiredFileTypes } : {}), idempotencyKey: `${rootTurnId}:${index}`,
+            ...(item.closeoutMode ? { closeoutMode: item.closeoutMode, reviewCriteria: item.reviewCriteria } : {}),
+            idempotencyKey: `${rootTurnId}:${index}`,
             ...(item.action !== "create" ? { taskId: item.taskId } : {
               creation: { title: item.title, roleId: item.agentId }
             })

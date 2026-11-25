@@ -1,3 +1,4 @@
+import { childReclamationActive } from "./childReclamationActive.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { decodeWorkSessionStartCommand, DESKTOP_TASK_CREATOR } from "../contracts/workSessionStartCommand.mjs";
@@ -166,7 +167,7 @@ class WorkSessionStartupDatabase {
   }
   #assertNotDeleting(operation) {
     const task = this.store.getTask(operation.task_id);
-    if (!task || task.deletion_status === "deleting") throw coded("START_CANCELLED_FOR_DELETION", "启动已因删除任务而中断。", 409, false);
+    if (!task || task.deletion_status === "deleting" || childReclamationActive(this.store, operation.task_id)) throw coded("START_CANCELLED_FOR_DELETION", "启动已因删除任务而中断。", 409, false);
   }
 
   getReceipt({ startupOperationId, taskId = null } = {}) {
