@@ -138,6 +138,12 @@ final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
         XCTAssertGreaterThan(motionPositions(next).count, 2)
         XCTAssertTrue(state.taskExpanded)
         XCTAssertEqual(outline.numberOfRows, 1_003)
+        let parentCell = try XCTUnwrap(outline.view(atColumn: 0, row: 1, makeIfNecessary: true))
+        let childCell = try XCTUnwrap(outline.view(atColumn: 0, row: 2, makeIfNecessary: true))
+        let indent = outline.convert(childCell.bounds, from: childCell).minX
+            - outline.convert(parentCell.bounds, from: parentCell).minX
+        XCTAssertGreaterThan(indent, 0)
+        XCTAssertEqual(indent, outline.indentationPerLevel, accuracy: 1)
         let reads = state.childReads
         XCTAssertLessThan(state.mounted.count, 100)
         state.taskExpanded = false
