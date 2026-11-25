@@ -17,7 +17,7 @@ export function createCollaborationConfirmationCommands({
     });
   }
   async function resolveCollaborationConfirmation(confirmationId, approved, source = { type: "desktop" }) {
-    const before = collaborationCore.getTaskConfirmation(confirmationId);
+    const before = await collaborationCore.getTaskConfirmation(confirmationId);
     if (approved && before?.status === "confirmed") {
       scheduleDelivery("task", syncCollaborationDeliveriesIntoAgentWorkQueue);
       return before;
@@ -26,8 +26,8 @@ export function createCollaborationConfirmationCommands({
       ? await sessionCollaborationService.prepareTaskConfirmationTarget(before)
       : null;
     const confirmation = approved
-      ? collaborationCore.confirmTaskConfirmation(confirmationId, preparedTarget)
-      : collaborationCore.rejectTaskConfirmation(confirmationId);
+      ? await collaborationCore.confirmTaskConfirmation(confirmationId, preparedTarget)
+      : await collaborationCore.rejectTaskConfirmation(confirmationId);
     const sessionId = confirmation.sourceSessionId ?? before?.sourceSessionId ?? null;
     emitEvent("CollaborationConfirmationResolved", { sessionId, confirmation }, { sessionId, source });
     if (approved) {
@@ -37,38 +37,42 @@ export function createCollaborationConfirmationCommands({
   }
 
   async function resolveSessionChannelRequest(requestId, approved, source = { type: "desktop" }) {
-    const before = sessionChannelService.getRequest(requestId);
+    const before = await sessionChannelService.getRequest(requestId);
     if (!before) {
       const error = new Error(`Channel request ${requestId} was not found.`);
       error.code = "CHANNEL_REQUEST_NOT_FOUND";
       throw error;
     }
     if (!approved) {
-      const rejected = sessionChannelService.rejectRequest(requestId, source);
+      const rejected = await sessionChannelService.rejectRequest(requestId, source);
       emitEvent("SessionChannelRequestResolved", {
         sessionId: rejected.requestingSessionId, request: rejected
       }, { sessionId: rejected.requestingSessionId, source });
       return rejected;
     }
-    if (before.status === "confirmed") {
-      scheduleDelivery("channel", syncSessionChannelDeliveriesIntoAgentWorkQueue);
+    if (before.status !== "pending") {
+      if (before.status === "confirmed") scheduleDelivery("channel", syncSessionChannelDeliveriesIntoAgentWorkQueue);
       return before;
     }
     let confirmed;
     try {
       const target = await sessionCollaborationService.prepareChannelRequestTarget(before);
-      confirmed = sessionChannelService.confirmRequest(requestId, target, source);
+      confirmed = await sessionChannelService.confirmRequest(requestId, target, source);
     } catch (error) {
-      const failed = sessionChannelService.failRequest(requestId, error);
+      const failed = await sessionChannelService.failRequest(requestId, error);
       if (failed) emitEvent("SessionChannelRequestResolved", {
         sessionId: failed.requestingSessionId, request: failed
       }, { sessionId: failed.requestingSessionId, source });
+      if (failed?.status === "confirmed") {
+        scheduleDelivery("channel", syncSessionChannelDeliveriesIntoAgentWorkQueue);
+        return failed;
+      }
       throw error;
     }
     emitEvent("SessionChannelRequestResolved", {
       sessionId: confirmed.requestingSessionId, request: confirmed
     }, { sessionId: confirmed.requestingSessionId, source });
-    scheduleDelivery("channel", syncSessionChannelDeliveriesIntoAgentWorkQueue);
+    if (confirmed.status === "confirmed") scheduleDelivery("channel", syncSessionChannelDeliveriesIntoAgentWorkQueue);
     return confirmed;
   }
 

@@ -427,10 +427,10 @@ export function handleCollaborationHttpRequest({
           ? (await core.getTask(runningWork.source.taskId))
           : null) ?? (await core.getTaskForTask(sourceCapabilities.taskId));
         const trustedSessionRoute = Boolean(recipientSession && onConfirmationResolved)
-          && Boolean(sessionChannelService?.findActiveChannel(sourceCapabilities.sourceSessionId, recipientSession)
+          && Boolean(await sessionChannelService?.findActiveChannel(sourceCapabilities.sourceSessionId, recipientSession)
             // Once a pair has Channel history, revocation is authoritative;
             // an old task confirmation must never revive its permission.
-            || (!sessionChannelService?.hasChannelHistory(sourceCapabilities.sourceSessionId, recipientSession)
+            || (!await sessionChannelService?.hasChannelHistory(sourceCapabilities.sourceSessionId, recipientSession)
               && (await core.hasConfirmedSessionRoute(sourceCapabilities.sourceSessionId, recipientSession))));
         const confirmation = (await core.proposeTask({
           ...input,
