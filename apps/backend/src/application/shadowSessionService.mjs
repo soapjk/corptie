@@ -95,20 +95,11 @@ export class ShadowSessionService extends AsyncCoordinationPort {
     if (!this.deleteSession) throw Object.assign(fault("SHADOW_DELETION_UNAVAILABLE"), { effectNotStarted: true });
     return this.deleteSession(current.sessionId, current);
   }
-  async readyRecipient(mainId) {
-    let result = await this.resolveRecipient(mainId);
-    if (result.status === "recovering") { await this.ensure(mainId); result = await this.resolveRecipient(mainId); }
-    if (result.status !== "ready") throw fault(result.reason ?? "SHADOW_SESSION_PREPARING");
-    return result;
-  }
   title(mainId) { return `影子会话_${mainId.replace(/[^a-zA-Z0-9_-]/g, "_")}_${randomUUID().slice(0, 8)}`; }
   admit(mainId, turnId, body, source, _mailbox) {
     return this.store.command("coordinationShadowAdmit", [mainId, turnId, body, source]);
   }
   async deliverRequest(requestId, _mailbox) {
-    const request = await this.store.query("readCoordinationShadowRequest", [requestId]);
-    if (!request) return;
-    await this.readyRecipient(request.main_session_id);
     return this.store.command("coordinationShadowDeliverRequest", [requestId]);
   }
   reconcileMailbox(_mailbox, mainId) { return this.store.command("coordinationShadowReconcileMailbox", [mainId]); }
@@ -126,13 +117,9 @@ export class ShadowSessionService extends AsyncCoordinationPort {
     return this.deliverChild?.(input.taskId);
   }
   async answer(mainId, reportId, body, sourceTurnId, _mailbox) {
-    await this.readyRecipient(mainId);
     return this.store.command("coordinationShadowAnswer", [mainId, reportId, body, sourceTurnId]);
   }
   async deliveryBlocked(operation, _mailbox) {
-    const context = await this.store.query("readCoordinationDeliveryShadowOwner", [operation.operationId]);
-    if (!context) return;
-    await this.readyRecipient(context.mainId);
     return this.store.command("coordinationShadowDeliveryBlocked", [operation.operationId]);
   }
   restoreUnstartedDeliveryNotice(row, _mailbox) {

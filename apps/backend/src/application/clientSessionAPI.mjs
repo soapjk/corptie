@@ -137,9 +137,6 @@ function publicClientMessage(item) {
       publicPresentationString(item[key], key === "presentationText" ? 200_000 : 4_000)])),
     collaborationRoutingVersion: Number.isSafeInteger(item.collaborationRoutingVersion)
       ? item.collaborationRoutingVersion : null,
-    collaborationAcceptanceCriteria: Array.isArray(item.collaborationAcceptanceCriteria)
-      ? item.collaborationAcceptanceCriteria.filter(value => typeof value === "string")
-        .slice(0, 50).map(value => value.slice(0, 4_000)) : null,
     ...Object.fromEntries([
       "automationIntervalSeconds", "automationConditionCheckIntervalSeconds",
       "automationProcessPollIntervalSeconds"
@@ -170,7 +167,7 @@ function publicClientMessage(item) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, workDiscussion = null, markRead = null, readiness = null, usage = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToCollaborationConfirmation = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
+  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, workDiscussion = null, markRead = null, readiness = null, usage = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
     this.providerSettings = providerSettings;
     this.preparations = preparations;
     this.chatCreation = chatCreation;
@@ -199,7 +196,6 @@ export class ClientSessionAPI {
     this.entityCommands = entityCommands;
     this.respondToApproval = respondToApproval;
     this.respondToUserInput = respondToUserInput;
-    this.respondToCollaborationConfirmation = respondToCollaborationConfirmation;
     this.respondToSessionChannelRequest = respondToSessionChannelRequest;
     this.onReceiptChanged = onReceiptChanged;
     this.inFlight = new Set();
@@ -533,7 +529,7 @@ export class ClientSessionAPI {
       throw deviceError("COLLABORATION_CONFIRMATION_NOT_PENDING", 409);
     }
     const responder = item.collaborationAuthorizationKind === "session_channel"
-      ? this.respondToSessionChannelRequest : this.respondToCollaborationConfirmation;
+      ? this.respondToSessionChannelRequest : null;
     if (!responder) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     if (revalidateIdentity) {
       const current = revalidateIdentity();
@@ -632,8 +628,8 @@ export class ClientSessionAPI {
       taskStartupRecovery: { available: Boolean(this.taskCreation?.startup) && Boolean(resolved.session.workId),
         reason: !this.taskCreation?.startup ? "CAPABILITY_UNSUPPORTED" : !resolved.session.workId ? "WORK_REQUIRED" : null },
       collaborationConfirmation: {
-        available: Boolean(this.respondToCollaborationConfirmation || this.respondToSessionChannelRequest),
-        reason: this.respondToCollaborationConfirmation || this.respondToSessionChannelRequest
+        available: Boolean(this.respondToSessionChannelRequest),
+        reason: this.respondToSessionChannelRequest
           ? null : "CAPABILITY_UNSUPPORTED"
       },
       currentModel: resolved.session.external?.currentModel ?? null,

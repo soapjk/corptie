@@ -163,7 +163,6 @@ struct ChatPerformanceFixture: Sendable {
             collaborationProcessingStatus: previous.collaborationProcessingStatus,
             collaborationConfirmationId: previous.collaborationConfirmationId,
             collaborationConfirmationStatus: previous.collaborationConfirmationStatus,
-            collaborationAcceptanceCriteria: previous.collaborationAcceptanceCriteria,
             automationId: previous.automationId,
             automationName: previous.automationName,
             automationTriggerType: previous.automationTriggerType,

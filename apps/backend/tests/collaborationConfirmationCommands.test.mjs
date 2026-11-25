@@ -67,26 +67,10 @@ test("a blocked delivery scan cannot delay the durable approval acknowledgement"
   } finally { release(); }
 });
 
-test("legacy confirmed replay does not prepare the target again", async () => {
-  let prepared = 0;
-  const before = { status: "confirmed", taskId: "task:one" };
-  const commands = createCollaborationConfirmationCommands({
-    collaborationCore: { getTaskConfirmation: async () => before },
-    sessionCollaborationService: { prepareTaskConfirmationTarget: async () => { prepared++; } },
-    syncCollaborationDeliveriesIntoAgentWorkQueue: async () => {}
-  });
-  assert.equal(await commands.resolveCollaborationConfirmation("one", true), before);
-  assert.equal(prepared, 0);
-  await new Promise(setImmediate);
-});
-
 test("rejection does not prepare a target or enqueue delivery", async () => {
   const f = fixture();
   await f.commands.resolveSessionChannelRequest("request", false);
   assert.deepEqual(f.calls, ["reject", "event"]);
-  f.calls.length = 0;
-  await f.commands.resolveCollaborationConfirmation("confirmation", false);
-  assert.deepEqual(f.calls, ["rejectTask", "event"]);
 });
 
 test("target preparation failure records failure and does not publish success", async () => {

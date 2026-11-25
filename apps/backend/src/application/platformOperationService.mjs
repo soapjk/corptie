@@ -9,9 +9,9 @@ const PLATFORM_OPERATIONS = Object.freeze({
   corptie_platform_agents_manage: ["list", "get", "create", "update", "delete"],
   corptie_platform_works_manage: ["list", "get", "create", "update", "delete"],
   corptie_platform_tasks_manage: ["list", "get", "create", "update", "delete", "dependencies", "add_dependency", "remove_dependency"],
-  corptie_platform_sessions_manage: ["list", "get", "create", "send", "interrupt", "resume", "disconnect", "rename", "archive", "pin", "delete", "clear", "restart", "respond_to_approval", "manage_turn_changes", "list_models", "read_account_usage", "read_session_usage", "switch_model", "switch_reasoning", "update_permissions"],
+  corptie_platform_sessions_manage: ["list", "get", "create", "interrupt", "resume", "disconnect", "rename", "archive", "pin", "delete", "clear", "restart", "respond_to_approval", "manage_turn_changes", "list_models", "read_account_usage", "read_session_usage", "switch_model", "switch_reasoning", "update_permissions"],
   corptie_platform_artifacts_manage: ["list", "get", "search", "create", "update_metadata", "import", "publish", "reference", "revoke_reference", "acknowledge_reference", "change_visibility", "supersede", "revoke", "restore_artifact", "verify_integrity", "export", "backup", "restore"],
-  corptie_platform_collaboration_manage: ["discover_sessions", "get_session", "create_task", "start_worker", "request"]
+  corptie_platform_collaboration_manage: ["discover_sessions", "get_session", "create_task", "start_worker"]
 });
 
 const PLATFORM_DOMAIN_COVERAGE = Object.freeze([
@@ -30,14 +30,14 @@ const PLATFORM_DOMAIN_COVERAGE = Object.freeze([
   { domain: "Settings", tool: null, boundary: "local-user HTTP settings service; model mutation intentionally unavailable" }
 ]);
 
-const MUTATIONS_REQUIRING_IDEMPOTENCY = new Set(["create", "import", "publish", "reference", "create_task", "start_worker", "request"]);
+const MUTATIONS_REQUIRING_IDEMPOTENCY = new Set(["create", "import", "publish", "reference", "create_task", "start_worker"]);
 const CONFIRMED_ARTIFACT_ACTIONS = new Set(["change_visibility", "supersede", "revoke", "revoke_reference", "acknowledge_reference", "export", "backup", "restore"]);
 
 export class PlatformOperationService {
   constructor(options = {}) {
     Object.assign(this, {
       store: options.store, workService: options.workService, sessionService: options.sessionService,
-      artifactService: options.artifactService, collaborationCore: options.collaborationCore,
+      artifactService: options.artifactService,
       confirmationService: options.confirmationService,
       sessionRuntimeReleaseService: options.sessionRuntimeReleaseService ?? null,
       listSessions: options.listSessions ?? ((input) => options.sessionService.listSessions(input)),
@@ -73,6 +73,10 @@ export class PlatformOperationService {
     const args = plainObject(input.arguments ?? {}, "arguments");
     if (input.tool === "corptie_platform_capabilities") assertKnown(args, []);
     const action = input.tool === "corptie_platform_capabilities" ? "list" : required(args.action, "action");
+    if (["corptie_platform_collaboration_manage", "corptie_platform_sessions_manage"].includes(input.tool)
+        && !PLATFORM_OPERATIONS[input.tool].includes(action)) {
+      throw unsupported(input.tool, action);
+    }
     const requestDigest = digest({ tool: input.tool, action, args });
     const idempotencyKey = optional(args.idempotency_key);
     if (["corptie_platform_artifacts_manage", "corptie_platform_collaboration_manage"].includes(input.tool)
@@ -195,7 +199,7 @@ export class PlatformOperationService {
   }
 
   async #sessions(args, binding) {
-    assertKnown(args, ["action", "session_id", "agent_id", "provider_id", "task_id", "resource_version", "title", "prompt", "message", "archived", "pinned", "include_archived", "approval", "turn_id", "change_action", "model_id", "reasoning_level", "permissions", "idempotency_key"]);
+    assertKnown(args, ["action", "session_id", "agent_id", "provider_id", "task_id", "resource_version", "title", "prompt", "archived", "pinned", "include_archived", "approval", "turn_id", "change_action", "model_id", "reasoning_level", "permissions", "idempotency_key"]);
     const context = {
       source: "platform-assistant",
       actorId: binding.agent.agentId,
@@ -215,7 +219,6 @@ export class PlatformOperationService {
         sourceSessionId: binding.logicalSessionId ?? binding.actorSessionId,
         idempotencyKey: optional(args.idempotency_key)
       });
-      case "send": return this.sessionService.sendMessage(required(args.session_id, "session_id"), required(args.message, "message"), context);
       case "interrupt": return this.sessionService.interrupt(required(args.session_id, "session_id"), context);
       case "resume": return this.sessionService.resumeSession(required(args.session_id, "session_id"), context);
       case "disconnect": return this.sessionService.disconnectSession(required(args.session_id, "session_id"), context);
@@ -278,9 +281,8 @@ export class PlatformOperationService {
   }
 
   async #collaboration(args, binding) {
-    assertKnown(args, ["action", "session_id", "work_id", "agent_id", "task_id", "resource_version", "title", "acceptance_criteria", "priority", "provider_id", "summary", "type", "max_iterations",
+    assertKnown(args, ["action", "session_id", "work_id", "agent_id", "task_id", "resource_version", "title", "priority", "provider_id",
       "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"]);
-    if (!this.collaborationCore) throw coded("PLATFORM_COLLABORATION_UNAVAILABLE", "Collaboration platform service is unavailable.");
     switch (required(args.action, "action")) {
       case "discover_sessions": return { sessions: await this.store.listPlatformSessionDescriptors(args.work_id ?? null, args.agent_id ?? null) };
       case "get_session": return found(await this.store.getPlatformSessionDescriptor(required(args.session_id, "session_id")), "SESSION_NOT_FOUND");
@@ -318,15 +320,6 @@ export class PlatformOperationService {
           sourceSessionId: binding.logicalSessionId ?? binding.actorSessionId,
           idempotencyKey: required(args.idempotency_key, "idempotency_key")
         });
-      }
-      case "request": {
-        const recipientSession = found(await this.store.resolvePlatformSession(required(args.session_id, "session_id")), "SESSION_NOT_FOUND");
-        if (recipientSession.id === binding.actorSessionId) throw coded("COLLABORATION_SELF_TARGET_FORBIDDEN", "Source and recipient Session must differ.");
-        const recipientAgent = await this.collaborationCore.getAgentForSession(recipientSession.id) ?? await this.store.getAgent(recipientSession.agentId);
-        if (!recipientAgent) throw coded("SESSION_RESOURCE_OWNER_NOT_FOUND", "Recipient Session has no bound Agent resource.");
-        const sourceLogical = await this.store.getLogicalSessionByLegacySessionId(binding.actorSessionId);
-        const recipientLogical = await this.store.getLogicalSessionByLegacySessionId(recipientSession.id);
-        return { confirmation: await this.collaborationCore.proposeTask({ initiatorAgentId: binding.agent.agentId, initiatorSessionId: sourceLogical?.logicalSessionId ?? binding.actorSessionId, sourceSessionId: binding.actorSessionId, recipientAgentId: recipientAgent.agentId, recipientSessionId: recipientLogical?.logicalSessionId ?? recipientSession.id, targetWorkId: recipientSession.workId ?? undefined, taskId: recipientSession.taskId ?? undefined, type: args.type ?? "change_request", title: required(args.title, "title"), summary: required(args.summary, "summary"), acceptanceCriteria: array(args.acceptance_criteria), maxIterations: args.max_iterations ?? 3, idempotencyKey: required(args.idempotency_key, "idempotency_key") }) };
       }
       default: throw unsupported("Collaboration", args.action);
     }

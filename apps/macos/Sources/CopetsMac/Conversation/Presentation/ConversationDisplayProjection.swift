@@ -370,10 +370,6 @@ func nativeCollaborationCardPresentation(
     }
 
     let kind: String = switch item.collaborationMessageKind?.lowercased() {
-    case "change_request": L10n("修改请求")
-    case "needs_information": L10n("澄清请求")
-    case "update_ready": L10n("结果")
-    case "verification_result": L10n("验收结果")
     case "question": L10n("请求")
     default: L10n("协作消息")
     }
@@ -425,23 +421,18 @@ func nativeCollaborationCardPresentation(
     let targetCorptieTask = readableName(
         item.collaborationTaskTitle,
         id: item.collaborationTargetCorptieTaskId,
-        fallback: L10n("未命名协作任务")
+        fallback: L10n("目标 Task")
     )
     var lines = ["**\(L10n("消息"))**", message]
     // Work is optional metadata. Missing Session endpoints only suppress the
     // route diagram, never the collaboration card or its authored message.
     let hasRoute = (hasSourceSession && hasTargetSession)
-        || (isConfirmation && item.collaborationAuthorizationKind != "session_channel")
+        || (hasSourceSession && isConfirmation && item.collaborationAuthorizationKind == "session_channel")
     if isMessage && !hasRoute {
         lines.append(L10n("部分协作来源或目标信息不可用。"))
     }
     if isConfirmation, item.collaborationAuthorizationKind == "session_channel", statusSource == "pending" {
         lines.insert(L10n("首次与此会话建立通道，或原通道已撤销。授权仅适用于这两个 Session。"), at: 0)
-    }
-    if let criteria = item.collaborationAcceptanceCriteria, !criteria.isEmpty {
-        lines.append("")
-        lines.append("**\(L10n("验收标准"))**")
-        lines.append(contentsOf: criteria.map { "- \(markdownEscaped($0))" })
     }
     if let route = nonEmpty(item.collaborationRouteStatus) {
         lines.append("")

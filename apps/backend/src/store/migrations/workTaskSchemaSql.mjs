@@ -169,8 +169,7 @@ export const workTaskSchemaSql = `
         resource_version_before INTEGER NOT NULL,
         resource_version_after INTEGER NOT NULL,
         UNIQUE (task_id, source_task_id, anomaly_code),
-        FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE RESTRICT,
-        FOREIGN KEY (source_task_id) REFERENCES collaboration_requests(task_id) ON DELETE RESTRICT
+        FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE RESTRICT
       );
 
       CREATE INDEX IF NOT EXISTS idx_task_status_repair_task

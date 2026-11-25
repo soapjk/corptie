@@ -2,7 +2,6 @@ import { logError } from "../../utils/errorDiagnostics.mjs";
 import { ensureCorptieCodexRuntime as prepareCodexRuntime } from "../../runtime/corptieCodexRuntime.mjs";
 import { ensureCorptieClaudeRuntime as prepareClaudeRuntime } from "../../runtime/corptieClaudeRuntime.mjs";
 import { ensureCorptieOpenClackyRuntime as prepareOpenClackyRuntime } from "../../runtime/corptieOpenClackyRuntime.mjs";
-import { recoverCollaborationDeliveriesAfterCodexRolloutRepair as recoverRolloutDeliveries } from "../../application/collaborationDeliveryInfrastructureRecovery.mjs";
 
 // Provider-specific startup composition. Creating this runner performs no I/O;
 // the host schedules it only after the listener and Store are ready.
@@ -11,14 +10,13 @@ export function createProviderStartupMaintenance({
   environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
   codexRuntime, openClackyManager, emptyCodexBindingPreflight,
   toolBootstrapBindingPreflight, setProviderRuntimeReadiness,
-  collaborationCore, store, codexResetForecastMonitor,
+  codexResetForecastMonitor,
   resumeSessionRecoveryAttemptsAtStartup, deleteHistoricalUnusableTaskSessionsAtStartup,
   resumeSessionPreparationsAtStartup = async () => {},
   recoverPendingWorkspaceTransitions, reconcileMovedWorkspaceRoutes, sessionRuntimeReleaseService,
   ensureCorptieCodexRuntime = prepareCodexRuntime,
   ensureCorptieClaudeRuntime = prepareClaudeRuntime,
   ensureCorptieOpenClackyRuntime = prepareOpenClackyRuntime,
-  recoverCollaborationDeliveriesAfterCodexRolloutRepair = recoverRolloutDeliveries
 }) {
   async function runProviderStartupMaintenance(worktreeSource) {
     const recoveredInterruptedTaskStarts = await workSessionStartupCoordinator.recoverInterruptedStarts();
@@ -32,7 +30,7 @@ export function createProviderStartupMaintenance({
     if (recoveredProjectToolsets?.length > 0) {
       console.warn(`[project-toolset-recovery] ${JSON.stringify({ recoveredOperations: recoveredProjectToolsets.length })}`);
     }
-    const [corptieCodexRuntime] = await Promise.all([
+    await Promise.all([
       runContainedStartupOperation("codex-runtime", async () => {
         const runtime = await ensureCorptieCodexRuntime({
           environmentName,
@@ -70,16 +68,6 @@ export function createProviderStartupMaintenance({
         setProviderRuntimeReadiness("openclacky", { state: "ready" });
       }, "openclacky")
     ]);
-    if (corptieCodexRuntime) {
-      const recovered = await recoverCollaborationDeliveriesAfterCodexRolloutRepair({
-        core: collaborationCore,
-        store,
-        rolloutPathRepair: corptieCodexRuntime.rolloutPathRepair
-      });
-      if (recovered.length > 0) {
-        console.warn(`[collaboration-recovery] requeued ${recovered.length} exhausted Delivery item(s) after Codex rollout relocation repair`);
-      }
-    }
     const operations = [
       runContainedStartupOperation("active-session-binding-preflight", async () => {
         // Active empty bindings are proactively warmed after Backend readiness.

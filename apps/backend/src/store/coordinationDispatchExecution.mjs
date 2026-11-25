@@ -1,4 +1,3 @@
-import { assertChildAutomationAllowed } from "../application/manualChildStop.mjs";
 
 const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 409 }); };
 export function createCoordinationDispatchExecution(store, dispatch) {
@@ -6,7 +5,6 @@ export function createCoordinationDispatchExecution(store, dispatch) {
     const row = dispatch.get(id);
     if (!row || !["accepted", "preparing", "waiting_workspace"].includes(row.status)) return null;
     const { metadata, scope } = dispatch.sourceContext(row), request = JSON.parse(row.request_json);
-    if (request.action === "send") assertChildAutomationAllowed(store, row.target_task_id);
     const runtime = JSON.parse(row.runtime_json);
     const canonical = !row.target_task_id && dispatch.pendingCreation(row.parent_task_id, row.source_role_id, request, runtime);
     if (canonical && canonical.dispatch_id !== id) { dispatch.retireDuplicateCreation(row, canonical, request); return null; }
@@ -17,11 +15,9 @@ export function createCoordinationDispatchExecution(store, dispatch) {
         dispatch.update(id, {status:"completed", error_code:null, error_message:null});
         return null;
       }
-      assertChildAutomationAllowed(store, row.target_task_id);
       if (!dispatch.shadow) fail("SHADOW_UNAVAILABLE");
     }
-    const management = request.action === "request_reclamation" || request.action === "send" && dispatch.shadow && !dispatch.requests?.forShadow(row.executor_session_id)
-      && !runtime.managementExecutorSessionId && !dispatch.shadow.forShadow(row.executor_session_id);
+    const management = request.action === "request_reclamation";
     if (!management) dispatch.update(id, { status: "preparing", error_code: null, error_message: null });
     return { row: dispatch.get(id), metadata, request, runtime, mode: management ? "management" : row.target_task_id ? "send" : "create",
       ownerId: dispatch.reportOwner(row), expectedSourceBindingId: scope.logical.activeBinding.bindingId };
@@ -55,11 +51,9 @@ export function createCoordinationDispatchExecution(store, dispatch) {
             }
           }
         }
-        const target = dispatch.shadow.readyRecipient(prepared.ownerId);
+        const target = dispatch.shadow.mailboxRecipient(prepared.ownerId);
         const message = dispatch.mailbox.receiveEvent({ recipientSessionId: target.sessionId, sourceType: "background", sourceId: id,
-          body: request.action === "request_reclamation"
-            ? `父会话请求正式回收直属子任务。核对当前交付证据，已有作业沿用原有进度；符合条件时用 deliver 或 ready 进入宿主回收流程，阻塞时报告实际原因。保留父工作树改动。\n${JSON.stringify({dispatchId:id,taskId:row.target_task_id,text:request.text})}`
-            : `主会话提交了对子任务的后续要求，尚未发送给子任务。由你判断并组织后续执行；需要交付原要求时使用 kind=dispatch、一个 action=send 指向此 taskId，宿主复用原派发及原文，不重复发送。不要要求主会话集成或验收。\n${JSON.stringify({ dispatchId: id, taskId: row.target_task_id, text: request.text })}`,
+          body: `父会话请求正式回收直属子任务。核对当前交付证据，已有作业沿用原有进度；符合条件时用 deliver 或 ready 进入宿主回收流程，阻塞时报告实际原因。保留父工作树改动。\n${JSON.stringify({dispatchId:id,taskId:row.target_task_id,text:request.text})}`,
           intent: "action_required", idempotencyKey: `management:${id}`,
           authorization: { ownerLogicalSessionId: target.sessionId, sourceId: id, coordinationDispatchId: id, purpose: "shadow_requirement" } });
         dispatch.update(id, { status: "waiting_dispatch", error_code: "SHADOW_REVIEW_PENDING",
@@ -72,18 +66,7 @@ export function createCoordinationDispatchExecution(store, dispatch) {
         dispatch.update(id, { target_task_id: targetTaskId });
         row = dispatch.get(id);
       } else if (targetTaskId && targetTaskId !== row.target_task_id) fail("COORDINATION_TARGET_CHANGED");
-      const child = store.getTask(row.target_task_id);
-      dispatch.collaboration.assertDirectChild(scope, child);
-      assertChildAutomationAllowed(store, child.id);
-      const logical = store.getLogicalSessionByLegacySessionId(child.current_session_id);
-      if (!logical || logical.activeBinding?.state !== "active") fail("RECIPIENT_SESSION_UNAVAILABLE");
-      const message = dispatch.mailbox.receiveEvent({ recipientSessionId: logical.logicalSessionId, sourceType: "background", sourceId: id,
-        body: request.text, intent: "action_required", idempotencyKey: id,
-        authorization: { ownerLogicalSessionId: logical.logicalSessionId, sourceId: id,
-          coordinationDispatchId: id, sourceSessionId: row.source_session_id, purpose: "child_instruction" } });
-      const operationId = dispatch.mailbox.raw(logical.logicalSessionId, message.messageId).operation_id;
-      dispatch.update(id, { mailbox_message_id: message.messageId, operation_id: operationId,
-        status: "queued", request_json: JSON.stringify({ ...request, text: null }) });
+      dispatch.deliverChildInstruction(scope, row, request);
       return dispatch.get(id);
     },
     failCoordinationDispatchExecution(id, error = {}) {

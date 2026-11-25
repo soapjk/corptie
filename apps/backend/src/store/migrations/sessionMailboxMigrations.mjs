@@ -23,6 +23,10 @@ export function migrateSessionMailbox({ db, runDataMigrationOnce }) {
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS session_mailbox_pending_operations (
+    message_id TEXT PRIMARY KEY REFERENCES session_mailbox_messages(message_id) ON DELETE CASCADE,
+    descriptor_json TEXT NOT NULL
+  );
   CREATE INDEX IF NOT EXISTS idx_session_mailbox_recipient
     ON session_mailbox_messages(recipient_session_id,sequence DESC);
   CREATE INDEX IF NOT EXISTS idx_session_mailbox_pending
@@ -34,6 +38,10 @@ export function migrateSessionMailbox({ db, runDataMigrationOnce }) {
       SELECT 'mailbox:' || m.message_id,m.recipient_session_id,'channel',m.channel_id,NEW.delivery_id,
         m.delivery_intent,m.created_at,m.created_at FROM session_collaboration_messages m WHERE m.message_id=NEW.message_id;
     END;`);
+  runDataMigrationOnce("mailbox-retry-unstarted-channel-route", () => db.run(`UPDATE session_collaboration_deliveries
+    SET status='pending',attempt_count=0,last_error=NULL,next_attempt_at=NULL WHERE status='failed'
+      AND target_turn_id IS NULL AND last_error='Session ' || recipient_session_id || ' is not an active Channel endpoint.'
+      AND NOT EXISTS(SELECT 1 FROM session_collaboration_batch_items i WHERE i.delivery_id=session_collaboration_deliveries.delivery_id)`));
   // One immutable original for Channel bodies; the mailbox is an index.
   runDataMigrationOnce("session-mailbox-channel-history-v1", () => db.run(`INSERT OR IGNORE INTO session_mailbox_messages
     (message_id,recipient_session_id,source_type,source_id,channel_delivery_id,intent,created_at,updated_at)

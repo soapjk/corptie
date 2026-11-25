@@ -2,7 +2,6 @@ import { createCoordinationDeliveryDomain } from "./coordinationDeliveryDomain.m
 import {ChildTaskDeliveryDatabaseService} from "./childTaskDeliveryDatabaseService.mjs";
 import {ChildTaskReclamationDatabaseService} from "./childTaskReclamationDatabaseService.mjs";
 import {executeChecklistTool} from "./coordinationChecklistTool.mjs";
-import {performCoordinationTaskAction,requireCoordinationParticipant} from "./coordinationTaskAction.mjs";
 import { CoordinationReadDatabaseService } from "./coordinationReadDatabaseService.mjs";
 import { SessionBindingRepository } from "../agent-provider/sessionBindingRepository.mjs";
 import { CoordinationTurnDatabaseService } from "./coordinationTurnDatabaseService.mjs";
@@ -85,7 +84,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
         source: { type: "mailbox_event", verificationContinuation: { instructionId, sourceOperationId } } },
       { sourceType: "system", authorization: { sourceId: operationId, purpose: "verification_continuation",
         ownerLogicalSessionId: store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId } });
-      continuations.bindInstructionResume(instructionId, result.task);
+      store.afterCommit(() => continuations.bindInstructionResume(instructionId, result.task));
       return result;
     } });
   const shadow = new CoordinationShadowDatabaseService({ store, emitEvent });
@@ -113,6 +112,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   const progress = dispatch.progress;
   Object.assign(shadow, { decisions, continuations, checklists, progress });
   shadow.recovered=mainId=>{
+    shadow.reconcileMailbox(mailbox, mainId);
     dispatch.scheduleReports();shadow.scheduleRequests(mainId);
     effect('decision.recover',{mainId,after:''});
     for(const plan of checklists.repository.activeForSession(mainId))continuations.changed(plan);
@@ -244,15 +244,6 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     if(!item||item.turnId)return false;
     store.removeItem(sessionId,itemId);return true;
   };
-  handlers.failCoordinationDeliveryRoute=({deliveryId,error,eventType,maxAttempts=3,retryBaseMs=2000,now=new Date().toISOString()})=>{
-    const delivery=core.getDelivery(deliveryId);if(!delivery)return null;
-    if(!['pending','failed','queued'].includes(delivery.status)||delivery.lastError==='COLLABORATION_DELIVERY_OUTCOME_UNKNOWN')return delivery;
-    const attempts=delivery.attemptCount+1,exhausted=attempts>=maxAttempts;
-    const failed=core.updateDelivery(deliveryId,{status:'failed',incrementAttempt:true,lastError:error.message,
-      nextAttemptAt:exhausted?null:new Date(Date.parse(now)+Math.min(60000,retryBaseMs*2**Math.max(0,attempts-1))).toISOString()});
-    core.recordDeliveryEvent(deliveryId,eventType,{error:error.message,code:error.code,attemptCount:attempts});
-    emitEvent(exhausted?'CollaborationDeliveryExhausted':'CollaborationDeliveryRouteFailed',{delivery:failed,deliveryId,code:error.code,error:error.message});return failed;
-  };
   handlers.readChildDeliveryTaskStatus=taskId=>{
     const task=store.getTask(taskId);if(!task)fail('TASK_NOT_FOUND',404);
     const latest=store.selectOne('SELECT operation_id FROM child_task_delivery_operations WHERE child_task_id=? ORDER BY rowid DESC LIMIT 1',[taskId]);
@@ -273,8 +264,6 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
   };
   handlers.readSessionMailboxTool=input=>{if(input.tool==='corptie_mailbox_adopt')fail('MAILBOX_READ_ONLY');return mailboxTool(input);};
   handlers.mutateSessionMailboxTool=input=>{if(input.tool!=='corptie_mailbox_adopt')fail('MAILBOX_ACTION_REQUIRED');return mailboxTool(input);};
-  handlers.performCoordinationTaskAction=(...args)=>performCoordinationTaskAction(core,...args);
-  handlers.readCoordinationParticipantTask=(...args)=>requireCoordinationParticipant(core,...args);
   handlers.readCollaborationOverview=includeChannels=>({agents:core.listAgents(),services:core.listServices(),channels:includeChannels?store.selectAll('SELECT channel_id FROM session_collaboration_channels ORDER BY updated_at DESC LIMIT 500').map(row=>channels.getChannel(row.channel_id)):[]});
   handlers.readCoordinationRecipientAlias=name=>store.findLogicalSessionsByName(name);
   handlers.readCoordinationSessionByName=name=>store.getLogicalSessionByName(name);
@@ -294,6 +283,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
     return { mainId: delegation.main_session_id };
   };
   handlers.synchronizeMailboxQueuePage = ({ after = 0, limit = 100 } = {}) => {
+    mailbox.recoverPendingOperations();
     const page = readMailboxDispatchPage(store.db, { after, limit: Math.max(1, Math.min(100, Number(limit) || 100)) });
     const queued = [];
     for (const row of page.rows) {

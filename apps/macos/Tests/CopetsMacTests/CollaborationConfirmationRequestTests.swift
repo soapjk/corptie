@@ -7,6 +7,7 @@ struct CollaborationConfirmationRequestTests {
     @MainActor @Test func immediateFeedbackAndDelayedSnapshotDoNotResurrectButtons() async {
         var item = CodexThreadItem(id: "confirmation", turnId: "product", turnStatus: "waiting_approval",
                                   type: "collaborationConfirmation", title: "", text: "", options: nil, status: "pending", createdAt: nil)
+        item.collaborationAuthorizationKind = "session_channel"
         item.collaborationConfirmationId = "confirmation:one"
         item.collaborationConfirmationStatus = "pending"
         let pending = CodexThreadDetail(id: "session", title: "", status: .blocked, source: nil,
@@ -71,8 +72,8 @@ struct CollaborationConfirmationRequestTests {
         let session = makeSession()
         CollaborationConfirmationURLProtocol.handler = { request in
             #expect(request.httpMethod == "POST")
-            #expect(request.url?.path == "/collaboration/confirmations/confirmation:one/confirm")
-            return (200, #"{"confirmation":{"status":"confirmed"}}"#)
+            #expect(request.url?.path == "/collaboration/channel-requests/confirmation:one/confirm")
+            return (200, #"{"request":{"status":"confirmed"}}"#)
         }
 
         let status = try await BackendClient.requestCollaborationConfirmationResolution(
@@ -123,7 +124,7 @@ struct CollaborationConfirmationRequestTests {
         #expect(swiftUI.contains("case \"confirmed\": isConfirmation ? L10n(\"已发送\")"))
         #expect(!swiftUI.contains("isSessionChannelAuthorization ? \"已授权\" : \"已发送\""))
         #expect(!swiftUI.contains("collaboration.confirmation.sent"))
-        #expect(appKit.contains("NSTextField(labelWithString: L10n(\"已发送\"))"))
+        #expect(appKit.contains("NSTextField(labelWithString: L10n(\"已确认\"))"))
     }
 
     @Test func confirmationFailureSurfacesTheBackendReason() async {

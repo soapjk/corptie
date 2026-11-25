@@ -2,10 +2,9 @@ import { isMainThread } from "node:worker_threads";
 import { coordinationProgressFor } from '../application/coordinationProgressService.mjs';
 import { randomUUID } from "node:crypto";
 import { CHILD_TASK_RESULT_NOTICE_PREFIX } from "../utils/sessionEventPresentation.mjs";
-import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { createStartupTiming } from "../utils/startupTiming.mjs";
 import { parseJson } from "../store/storedJson.mjs";
-import { assertChildAutomationAllowed, manualChildHold, MANUAL_CHILD_STOP, MANUAL_CHILD_STOP_MESSAGE } from "../application/manualChildStop.mjs";
+import { manualChildHold, MANUAL_CHILD_STOP, MANUAL_CHILD_STOP_MESSAGE } from "../application/manualChildStop.mjs";
 
 const terminal = new Set(["completed", "failed", "cancelled", "unknown"]);
 const inspectable = new Set([...terminal, "blocked", "waiting_input"]);
@@ -175,6 +174,7 @@ export class TaskCoordinationDatabaseService {
               ? { verificationOperationId: this.verificationBudget.operationForSession(executorSessionId) } : {}) }),
           scope.parent.coordination_enabled === 1 ? 1 : 0, request.taskId ?? null, now, now]);
         if (requestOwner || delegation) this.store.db.run("UPDATE task_coordination_dispatches SET executor_session_id=? WHERE dispatch_id=?", [executorSessionId, id]);
+        if (request.action === "send") this.deliverChildInstruction(scope, this.get(id), request);
         rows.push(this.get(id));
         if (request.action === "send") amendments.push({ id, taskId: request.taskId, text: request.text.slice(0, 2400) });
       }
@@ -190,6 +190,19 @@ export class TaskCoordinationDatabaseService {
     for (const row of rows) if (row.status === "accepted") this.runDispatch(row.dispatch_id);
     this.changed(scope.parent.id);
     return { accepted: true, batchId:batch.batch_id, dispatches: rows.map((row, index) => reused.get(index) ?? this.receipt(row)), instruction: "派发已受理，子任务正在准备，尚不代表已开始执行。立即将控制权交还用户，不要轮询等待子任务。" };
+  }
+  deliverChildInstruction(scope, row, request) {
+    const id = row.dispatch_id;
+    const child = this.store.getTask(row.target_task_id);
+    this.collaboration.assertDirectChild(scope, child);
+    const logical = this.store.getLogicalSessionByLegacySessionId(child.current_session_id);
+    if (!logical) fail("RECIPIENT_SESSION_UNAVAILABLE");
+    const message = this.mailbox.receiveEvent({ recipientSessionId: logical.logicalSessionId, sourceType: "background", sourceId: id,
+      body: request.text, intent: "action_required", idempotencyKey: id,
+      authorization: { ownerLogicalSessionId: logical.logicalSessionId, sourceId: id,
+        coordinationDispatchId: id, sourceSessionId: row.source_session_id, purpose: "child_instruction" } });
+    this.update(id, { mailbox_message_id: message.messageId, operation_id: message.operationId,
+      status: "queued", request_json: JSON.stringify({ ...request, text: null }) });
   }
   reportOwner(row) {
     return this.shadow?.forShadow(row.source_session_id)?.main_session_id
@@ -496,7 +509,6 @@ export class TaskCoordinationDatabaseService {
     const work = this.adoptedExecution(operation);
     const session = this.store.getSession(work.sessionId), child = session?.taskId && this.store.getTask(session.taskId);
     if (child?.current_session_id !== session?.id || !child?.parent_task_id || child.archived || child.deletion_status || !inspectable.has(work.status)) return;
-    if (manualChildHold(this.store, child.id)) return;
     if (this.store.selectOne("SELECT 1 FROM task_coordination_dispatches WHERE operation_id=? LIMIT 1", [work.taskId])) return;
     // Ignore an obsolete execution if another operation now owns this child.
     const latest = this.store.selectOne("SELECT task_id FROM agent_operations WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1", [work.sessionId]);
@@ -504,12 +516,7 @@ export class TaskCoordinationDatabaseService {
     const parent = this.store.getTask(child.parent_task_id);
     const main = parent?.current_session_id && this.store.getLogicalSessionByLegacySessionId(parent.current_session_id);
     if (!main || parent.work_id !== child.work_id) return;
-    this.shadow.reserve(main.logicalSessionId);
-    const target = this.shadow.resolveRecipient(main.logicalSessionId);
-    if (target.status !== "ready") {
-      if (target.status === "recovering") this.shadow.requestRecovery(main.logicalSessionId);
-      return;
-    }
+    const target = this.shadow.mailboxRecipient(main.logicalSessionId);
     const key = `child-stop:${work.taskId}:${work.targetTurnId ?? "none"}:${work.status}`;
     if (this.store.selectOne("SELECT 1 FROM session_mailbox_messages WHERE source_type='background' AND source_id=? AND json_extract(authorization_json,'$.idempotencyKey')=? LIMIT 1", [work.taskId,key])) {
       this.shadow.reconcileMailbox(this.mailbox,main.logicalSessionId); return;
@@ -535,21 +542,20 @@ export class TaskCoordinationDatabaseService {
   flushReports() {
     const cursor = this.reportCursor;
     const rows = this.store.selectAll(`SELECT d.* FROM task_coordination_dispatches d
-      JOIN tasks parent ON parent.id=d.parent_task_id JOIN sessions s ON s.id=parent.current_session_id
       WHERE d.status IN ('completed','failed','cancelled','unknown','blocked','waiting_input') AND d.report_message_id IS NULL
-      AND s.archived=0 AND s.deleted_at IS NULL
       ${cursor ? "AND (d.created_at>? OR (d.created_at=? AND d.dispatch_id>?))" : ""}
       ORDER BY d.created_at,d.dispatch_id LIMIT 100`, cursor ? [cursor.created_at, cursor.created_at, cursor.dispatch_id] : []);
     this.reportCursor = rows.length === 100 ? rows.at(-1) : null;
     let capacitySkipped = false, delivered = false;
     const groups = new Map();
     for (const row of rows) {
-      if (manualChildHold(this.store, row.target_task_id)) continue;
       const work = row.operation_id && this.store.getAgentTask(row.operation_id);
-      if (!this.shadow && (!["completed","failed","cancelled"].includes(row.status)
-        || row.status === "completed" && (!work?.targetTurnId || !this.store.selectOne(`SELECT 1 FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage'
-          AND COALESCE(presentation_role,'') NOT IN ('commentary','reasoning') LIMIT 1`, [work.sessionId,work.targetTurnId])))) continue;
-      if (row.status === "blocked" && work?.source?.dispatchBlock?.kind === "waiting") continue;
+      if (row.status === "cancelled" && !work?.targetTurnId) continue;
+      if (row.status === "completed" && (!work?.targetTurnId || !this.store.selectOne(
+        `SELECT 1 FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage'
+         AND COALESCE(presentation_role,'') NOT IN ('commentary','reasoning') LIMIT 1`,
+        [work.sessionId, work.targetTurnId]))) continue;
+      if (row.status === "blocked" && (row.error_code === "MAILBOX_PAUSED" || work?.source?.dispatchBlock?.kind === "waiting")) continue;
       if (!terminal.has(row.status) && ["SESSION_BUSY", "CHANNEL_BATCH_WAIT", "SESSION_RECOVERING"].includes(row.error_code)) continue;
       if (terminal.has(row.status) && this.reconcileReportedResult(row)) continue;
       const key = this.reportOwner(row);
@@ -559,22 +565,9 @@ export class TaskCoordinationDatabaseService {
     }
     for (const group of groups.values()) {
       const ownerId = this.reportOwner(group[0]);
-      let recipientSessionId = ownerId, useShadow = false;
-      const logical = this.store.getLogicalSession(ownerId), session = logical && this.store.getSession(logical.legacySessionId);
-      if (this.shadow) {
-        const target = this.shadow.resolveRecipient(ownerId);
-        if (target.status !== "ready") {
-          if (target.status === "recovering") this.shadow.requestRecovery(ownerId);
-          continue;
-        }
-        recipientSessionId = target.sessionId; useShadow = target.role === "summary-shadow";
-      }
-      if (!session || session.archived || session.deletedAt) continue;
-      if (!useShadow && (sessionHasActiveRun(session) || this.store.getRunningAgentTaskForSession(session.id)
-        || this.store.listQueuedAgentTasksForSession(session.id, 100).some(op => op.source?.type !== "mailbox_event"))) continue;
+      const recipientSessionId = this.shadow?.mailboxRecipient(ownerId).sessionId ?? ownerId;
+      const useShadow = recipientSessionId !== ownerId;
       const first = group[0];
-      if (group.some(row => manualChildHold(this.store, row.target_task_id))) continue;
-      try { for (const row of group) this.sourceContext(row); } catch { continue; }
       const results = group.map(row => {
         const work = row.operation_id ? this.store.getAgentTask(row.operation_id) : null;
         const reply = work?.targetTurnId ? this.store.selectOne(`SELECT id,binding_id,substr(text,1,1200) AS text,length(text) AS fullLength

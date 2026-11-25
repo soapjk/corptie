@@ -121,7 +121,7 @@ export function createOpenClackyRuntimeManager({
           if (binding) await eventStore.markProviderIngressDegraded(binding.bindingId, now());
         }
       }
-    }).catch(async error => {
+    }, ["assistant_message", "task_finished", "task_failed", "task_cancelled"].includes(change.event?.type)).catch(async error => {
       try {
         console.warn(`[provider-notification] openclacky ingress unavailable code=${error?.code ?? "unknown"}`);
         const physical = String(change.event?.session_id ?? change.sessionId ?? change.session?.id ?? "").replace(/^openclacky:/, "");

@@ -3,10 +3,6 @@ export const TASK_LIFECYCLE_STATES = Object.freeze(["todo", "in_progress", "done
 export const COLLABORATION_RELATION_TYPES = Object.freeze([
   "depends_on", "blocks", "review_of"
 ]);
-export const COLLABORATION_ROUTING_INTENTS = Object.freeze([
-  "existing_task_session", "create_dedicated_session", "best_available"
-]);
-
 const id = (prefix, description) => ({
   type: "string",
   minLength: 1,

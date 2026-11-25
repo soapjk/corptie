@@ -54,7 +54,6 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let collaborationConfirmationStatus: String?
     public let collaborationAuthorizationKind: String?
     public let collaborationChannelId: String?
-    public let collaborationAcceptanceCriteria: [String]?
     public let automationName: String?
     public var messageOrigin: String? = nil
     public var automationRunId: String? = nil
@@ -100,7 +99,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         case collaborationSourceTaskId, collaborationTargetTaskId, collaborationRelation, collaborationRouteStatus
         case collaborationRoutingVersion, collaborationRequestTitle, collaborationMessageKind
         case collaborationProcessingStatus, collaborationConfirmationId, collaborationConfirmationStatus
-        case collaborationAuthorizationKind, collaborationChannelId, collaborationAcceptanceCriteria
+        case collaborationAuthorizationKind, collaborationChannelId
         case automationName, automationEventType, automationEventOccurredAt, automationRunAt, automationNextRunAt
         case messageOrigin, automationRunId, automationRunStatus, automationRunError
         case automationTriggerType, automationScheduleType, automationIntervalSeconds, automationConditionCheckIntervalSeconds, automationProcessPollIntervalSeconds
@@ -160,7 +159,6 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationConfirmationStatus = try container.decodeIfPresent(String.self, forKey: .collaborationConfirmationStatus)
         collaborationAuthorizationKind = try container.decodeIfPresent(String.self, forKey: .collaborationAuthorizationKind)
         collaborationChannelId = try container.decodeIfPresent(String.self, forKey: .collaborationChannelId)
-        collaborationAcceptanceCriteria = try container.decodeIfPresent([String].self, forKey: .collaborationAcceptanceCriteria)
         automationName = try container.decodeIfPresent(String.self, forKey: .automationName)
         messageOrigin = try container.decodeIfPresent(String.self, forKey: .messageOrigin)
         automationRunId = try container.decodeIfPresent(String.self, forKey: .automationRunId)
@@ -213,7 +211,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationSourceTaskId = nil; collaborationTargetTaskId = nil; collaborationRelation = nil; collaborationRouteStatus = nil
         collaborationRoutingVersion = nil; collaborationRequestTitle = nil; collaborationMessageKind = nil
         collaborationProcessingStatus = nil; collaborationConfirmationId = nil; collaborationConfirmationStatus = nil
-        collaborationAuthorizationKind = nil; collaborationChannelId = nil; collaborationAcceptanceCriteria = nil
+        collaborationAuthorizationKind = nil; collaborationChannelId = nil
         automationName = nil; automationEventType = nil; automationEventOccurredAt = nil; automationRunAt = nil
         automationNextRunAt = nil; automationExpiresAt = nil; systemEventKind = nil; systemEventReason = nil; systemEventSource = nil
         processStartedAt = nil; processEndedAt = nil; images = []; executionPlan = nil; toolExecution = nil; changeSet = nil; userInput = nil; options = nil
@@ -232,7 +230,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationSourceTaskId = nil; collaborationTargetTaskId = nil; collaborationRelation = nil; collaborationRouteStatus = nil
         collaborationRoutingVersion = nil; collaborationRequestTitle = nil; collaborationMessageKind = nil
         collaborationProcessingStatus = nil; collaborationConfirmationId = nil; collaborationConfirmationStatus = nil
-        collaborationAuthorizationKind = nil; collaborationChannelId = nil; collaborationAcceptanceCriteria = nil
+        collaborationAuthorizationKind = nil; collaborationChannelId = nil
         automationName = nil; automationEventType = nil; automationEventOccurredAt = nil; automationRunAt = nil
         automationNextRunAt = nil; automationExpiresAt = nil; systemEventKind = nil; systemEventReason = nil; systemEventSource = nil
         processStartedAt = nil; processEndedAt = nil; images = []; executionPlan = nil; toolExecution = nil; changeSet = nil; userInput = nil; options = nil

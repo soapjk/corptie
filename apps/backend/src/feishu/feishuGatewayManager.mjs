@@ -492,6 +492,11 @@ export class FeishuGatewayManager {
       } else {
         const approved = optionalText(event.actionValue?.decision) === "confirm";
         try {
+          const before = await this.getSnapshot(sessionId);
+          const requestItem = before.items?.find(candidate =>
+            candidate.collaborationAuthorizationKind === "session_channel"
+            && candidate.collaborationConfirmationId === confirmationId);
+          if (!requestItem) throw new Error("当前会话中没有这条通道授权请求。");
           await this.respondToCollaborationConfirmation(
             confirmationId,
             approved,
@@ -504,7 +509,7 @@ export class FeishuGatewayManager {
           card = item
             ? buildCollaborationConfirmationCard({ sessionId, sessionTitle: snapshot.title, item })
             : buildCollaborationConfirmationResultCard(
-                approved ? "协作任务已确认发送。" : "协作任务已取消。",
+                approved ? "通道消息已确认发送。" : "通道消息已取消。",
                 approved
               );
         } catch (error) {

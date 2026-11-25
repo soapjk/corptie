@@ -14,7 +14,6 @@ import { migrateTaskHierarchy } from "./taskHierarchyMigrations.mjs";
 import { migrateChildTaskDelivery } from "./childTaskDeliveryMigrations.mjs";
 import { migrateChildOutlineActivity, migrateTaskCoordination, repairCompletedDispatchTurns } from "./taskCoordinationMigrations.mjs";
 import { migrateTaskCreationState } from "./taskCreationStateMigrations.mjs";
-import { migrateCollaborationProtocol } from "./collaborationProtocolMigrations.mjs";
 import { migrateSessionEventStorage } from "./sessionEventEvolutionMigrations.mjs";
 import { ensureMemoryFoundationTables, migrateMemoryMessageSources, quarantineLegacyExtractionNoise,
   quarantinePreModelExtractionCandidates, migrateLegacyMemoryTopics } from "./memoryFoundationMigrations.mjs";
@@ -164,12 +163,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     // receipts may retain RESTRICT references after the live Session is gone,
     // so deletion tombstones the route instead of removing that identity.
     ensureColumn("logical_sessions", "deleted_at", "TEXT");
-    migrateCollaborationProtocol({
-      ensureColumn: (...args) => ensureColumn(...args),
-      db: db,
-      migrateCanonicalSessionNames: (...args) => steps.migrateCanonicalSessionNames(...args),
-      migrateCollaborationSessionIdentities: (...args) => steps.migrateCollaborationSessionIdentities(...args)
-    });
+    steps.migrateCanonicalSessionNames();
     db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_logical_sessions_session_name
       ON logical_sessions(session_name_key) WHERE session_name_key IS NOT NULL`);
     ensureColumn("provider_thread_bindings", "routing_version", "INTEGER NOT NULL DEFAULT 1");
@@ -248,7 +242,6 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     steps.ensureStateSyncTables();
     steps.ensureProviderEventPipelineTables();
     migrateAutomationTimelineV2({ db, selectAll, selectOne, runDataMigrationOnce });
-    migrateMailboxTimeline({ db, selectAll, selectOne, runDataMigrationOnce });
     runDataMigrationOnce("unreceived-message-delete-capability-v1", () => {
       db.run(`UPDATE session_items SET raw_metadata_json=json_set(
         CASE WHEN json_valid(raw_metadata_json) THEN raw_metadata_json ELSE '{}' END,
@@ -308,36 +301,26 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     db.run(`CREATE INDEX IF NOT EXISTS idx_agent_operations_session_next
       ON agent_operations(session_id, status, priority DESC, created_at ASC)`);
 
-    db.run(
-      `UPDATE collaboration_requests
-       SET status = 'completed',
-           completed_at = COALESCE(
-             completed_at,
-             (SELECT MAX(m.created_at) FROM collaboration_messages m
-              WHERE m.task_id = collaboration_requests.task_id
-                AND m.sender_agent_id = collaboration_requests.recipient_agent_id
-                AND m.message_type = 'question')
-           ),
-           updated_at = COALESCE(
-             (SELECT MAX(m.created_at) FROM collaboration_messages m
-              WHERE m.task_id = collaboration_requests.task_id
-                AND m.sender_agent_id = collaboration_requests.recipient_agent_id
-                AND m.message_type = 'question'),
-             updated_at
-           )
-       WHERE type = 'question'
-         AND status IN ('accepted', 'working')
-         AND EXISTS (
-           SELECT 1 FROM collaboration_messages m
-           WHERE m.task_id = collaboration_requests.task_id
-             AND m.sender_agent_id = collaboration_requests.recipient_agent_id
-             AND m.message_type = 'question'
-         )`
-    );
+    runDataMigrationOnce("retire-task-collaboration-delivery-v1", () => {
+      db.run(`UPDATE agent_operations SET status='cancelled', completed_at=CURRENT_TIMESTAMP,
+        updated_at=CURRENT_TIMESTAMP, last_error='DELIVERY_TYPE_RETIRED'
+        WHERE kind='collaboration' AND status='queued' AND channel_delivery_id IS NULL
+          AND json_extract(source_json,'$.type')='collaboration'`);
+      db.run(`UPDATE session_items SET status='cancelled', turn_status='completed',
+        raw_metadata_json=json_set(COALESCE(raw_metadata_json,'{}'),'$.collaborationConfirmationStatus','cancelled')
+        WHERE type='collaborationConfirmation' AND id LIKE 'collaboration-confirmation:%'
+          AND status='pending' AND (raw_metadata_json IS NULL OR json_valid(raw_metadata_json))
+          AND COALESCE(json_extract(raw_metadata_json,'$.collaborationAuthorizationKind'),'') <> 'session_channel'`);
+      db.run(`UPDATE event_outbox SET status='failed', last_error='DELIVERY_TYPE_RETIRED',
+        payload_json=json_set(payload_json,'$.phase',CASE json_extract(payload_json,'$.phase')
+          WHEN 'executing' THEN 'unknown' ELSE 'rejected' END)
+        WHERE topic='coordination-effects:v1' AND event_type='collaboration.delivery' AND status='pending'`);
+    });
     // Rebuilding the intent CHECK constraint requires all trigger-referenced
     // Session columns to exist (including on a fresh database).
     migrateChildTaskDelivery({ db, selectOne, runDataMigrationOnce });
     migrateTaskCoordination({ db, ensureColumn });
+    migrateMailboxTimeline({ db, selectAll, selectOne, runDataMigrationOnce });
     migrateDispatchReadIndexes(db);
     migrateChildOutlineActivity(db);
     migrateMemoryMessageSources({ db, ensureColumn, runDataMigrationOnce });

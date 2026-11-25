@@ -70,50 +70,6 @@ export function migrateCanonicalSessionNames({ selectAll, db }) {
   }
 }
 
-export function migrateCollaborationSessionIdentities({ db }) {
-  for (const table of ["collaboration_requests", "collaboration_request_confirmations"]) {
-    db.run(
-      `UPDATE ${table}
-       SET initiator_session_id = COALESCE(initiator_session_id, (
-             SELECT MIN(ls.logical_session_id)
-             FROM agent_sessions binding
-             JOIN logical_sessions ls
-               ON ls.legacy_session_id = binding.session_id
-                  OR ls.logical_session_id = binding.session_id
-             WHERE binding.agent_id = ${table}.initiator_agent_id
-             HAVING COUNT(DISTINCT ls.logical_session_id) = 1
-           )),
-           recipient_session_id = COALESCE(recipient_session_id, (
-             SELECT MIN(ls.logical_session_id)
-             FROM agent_sessions binding
-             JOIN logical_sessions ls
-               ON ls.legacy_session_id = binding.session_id
-                  OR ls.logical_session_id = binding.session_id
-             WHERE binding.agent_id = ${table}.recipient_agent_id
-             HAVING COUNT(DISTINCT ls.logical_session_id) = 1
-           ))`
-    );
-    db.run(
-      `UPDATE ${table}
-       SET initiator_name_at_send = COALESCE(initiator_name_at_send, (
-             SELECT ls.session_name FROM logical_sessions ls
-             WHERE ls.logical_session_id = initiator_session_id
-           )),
-           recipient_name_at_send = COALESCE(recipient_name_at_send, (
-             SELECT ls.session_name FROM logical_sessions ls
-             WHERE ls.logical_session_id = recipient_session_id
-           ))`
-    );
-    if (table === "collaboration_requests") {
-      db.run(
-        `UPDATE collaboration_requests
-         SET route_status = 'unresolved'
-         WHERE initiator_session_id IS NULL OR recipient_session_id IS NULL`
-      );
-    }
-  }
-}
-
 export function migrateSessionProviderBindings({ db }) {
   db.run(
     `UPDATE provider_thread_bindings

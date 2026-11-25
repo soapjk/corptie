@@ -72,7 +72,7 @@ export class CoordinationDecisionDatabaseService {
     if(decision.status!=='pending'||!meaningful(decision.question))fail('USER_INPUT_NOT_PENDING','这个问题已失效，请使用当前问题卡片。');
     const item=this.store.getSessionItem(sessionId,id);
     if(!validateInteractionAnswers(item?.userInput,answers))fail('INVALID_USER_INPUT_ANSWER','请回答卡片中的问题。');
-    const target=this.shadow.readyRecipient(decision.mainId),answer=answers[item.userInput.questions[0].id][0];
+    const target=this.shadow.mailboxRecipient(decision.mainId),answer=answers[item.userInput.questions[0].id][0];
     const now=new Date().toISOString();let message;
       this.store.runInTransaction(()=>{
         const live=this.get(id);if(live.status==='answered'){decision.answerMessageId=live.answerMessageId;return;}
@@ -81,7 +81,7 @@ export class CoordinationDecisionDatabaseService {
         message=this.mailbox.receiveEvent({recipientSessionId:target.sessionId,sourceType:'background',sourceId:id,intent:'response_required',priority:50,idempotencyKey:`decision-answer:${id}`,
           body:`用户已回答当前问题。继续受影响事项，不发送收件确认。\n问题：${decision.question}\n答复：${answer}`,
           authorization:{ownerLogicalSessionId:target.sessionId,sourceId:id,purpose:'checklist_decision_answer',decisionId:id}});
-        this.continuations?.bindDecisionAnswer(decision,message,target);
+        this.store.afterCommit(() => this.continuations?.bindDecisionAnswer(decision,message,target));
         Object.assign(decision,{status:'answered',revision:live.revision+1,answer,answerMessageId:message.messageId,answeredBy:source.type,answerSourceTurnId:source.turnId??null});
         this.store.db.run("UPDATE coordination_decisions SET status='answered',revision=?,body_json=?,updated_at=? WHERE decision_id=?",[decision.revision,JSON.stringify(decision),now,id]);
         this.publish(decision);

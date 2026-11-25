@@ -187,10 +187,15 @@ export class CodexAppServerClient {
   // Product history reads remain Store-only. This transport read is exposed
   // solely to the explicit, audited legacy-history repair workflow so old
   // rollouts can be materialized once without turning GET into a hidden write.
-  async probeTurnExecution(threadId, turnId) {
+  async readMissingFinalItems(threadId, turnId, missing) {
+    const { readCodexFinalItems } = await import("./codexTurnExecutionProbe.mjs");
+    return readCodexFinalItems((method, params) => this.request(method, params), threadId, turnId, missing);
+  }
+
+  async probeTurnExecution(threadId, turnId, missing) {
     await this.initialize();
     const { probeCodexTurnExecution } = await import("./codexTurnExecutionProbe.mjs");
-    return probeCodexTurnExecution((method, params) => this.request(method, params), threadId, turnId);
+    return probeCodexTurnExecution((method, params) => this.request(method, params), threadId, turnId, missing);
   }
 
   async readThreadStoragePath(threadId) {
@@ -814,6 +819,10 @@ export class CodexAppServerClient {
     this.freshThreadIds.clear();
     this.confirmedToolSchemasByThread.clear();
     this.serverRequestsByThread.clear();
+  }
+
+  liveItemForThread(threadId, itemId) {
+    return this.liveThreadCache.liveItemsByThread.get(threadId)?.get(itemId);
   }
 
   liveItemsForThread(threadId) {

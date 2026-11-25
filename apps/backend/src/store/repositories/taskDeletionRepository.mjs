@@ -181,19 +181,7 @@ export class TaskDeletionRepository {
       error.code = "TASK_SESSIONS_REMAIN";
       throw error;
     }
-    const collaborationRequests = this.selectAll(
-      "SELECT task_id FROM collaboration_requests WHERE source_task_id=? OR target_task_id=?",
-      [id, id]
-    );
     this.runInTransaction(() => {
-      // Collaboration records and integration history are shared audit data.
-      // Preserve them while removing their live ownership references.
-      this.db.run(
-        `UPDATE collaboration_messages SET source_task_id=NULL WHERE source_task_id=?`, [id]
-      );
-      this.db.run(`UPDATE collaboration_messages SET target_task_id=NULL WHERE target_task_id=?`, [id]);
-      this.db.run(`UPDATE collaboration_requests SET source_task_id=NULL WHERE source_task_id=?`, [id]);
-      this.db.run(`UPDATE collaboration_requests SET target_task_id=NULL WHERE target_task_id=?`, [id]);
       this.db.run(`UPDATE project_integration_runs SET conflict_task_id=NULL WHERE conflict_task_id=?`, [id]);
       // A retained Worktree remains in the project inventory, but no longer
       // participates as a live Task delivery. Historical receipts stay intact.
@@ -212,9 +200,7 @@ export class TaskDeletionRepository {
       );
     });
     this.scheduleSave();
-    return {
-      preservedCollaborationRequestIds: collaborationRequests.map((row) => row.task_id)
-    };
+    return { alreadyDeleted: false };
   }
 }
 

@@ -11,12 +11,14 @@ export class OrderedProviderIngress {
     this.closed = false;
   }
 
-  run(key, input, operation) {
+  run(key, input, operation, completion = false) {
     if (this.closed) return Promise.reject(failure("PROVIDER_INGRESS_CLOSED"));
     let bytes, serialized;
     try { serialized = JSON.stringify(input); bytes = Buffer.byteLength(serialized); }
     catch { return Promise.reject(failure("PROVIDER_EVENT_INVALID")); }
-    if (this.pending >= this.maximumPending || bytes > this.maximumBytes - this.bytes) {
+    const slots = completion ? this.maximumPending + 16 : this.maximumPending;
+    const capacity = completion ? this.maximumBytes + 4 * 1024 * 1024 : this.maximumBytes;
+    if (this.pending >= slots || bytes > capacity - this.bytes) {
       return Promise.reject(failure("PROVIDER_INGRESS_QUEUE_FULL"));
     }
     this.pending++;

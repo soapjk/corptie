@@ -166,7 +166,7 @@ test("durable rows do not reconstruct runtime membership and queue reads remain 
   const f = fixture();
   f.add("old", {}, false);
   await f.queue.tickAgentWorkQueue();
-  assert.deepEqual(f.syncs, ["channel", "collaboration"]);
+  assert.deepEqual(f.syncs, ["channel"]);
   assert.equal(f.reads.length, 0);
   assert.equal(f.sends.length, 0);
   f.tasks.delete("old");

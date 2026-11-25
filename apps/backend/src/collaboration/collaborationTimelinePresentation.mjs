@@ -1,14 +1,12 @@
 import { childManagementRelation } from "../application/childManagementRoute.mjs";
-import { collaborationMessagePresentationRoute } from "./collaborationPresentationRoute.mjs";
 import { collaborationWorkPresentation } from "./collaborationWorkPresentation.mjs";
-import { collaborationEnvelopeFailure } from "../utils/sessionEventPresentation.mjs";
 import { userMessageStatusForAgentWork, agentWorkExecutionBlock } from "../utils/agentWorkQueue.mjs";
 import { messageDomainHandlers } from "../store/messageDomainCommands.mjs";
 import { isMailboxOperation } from "../application/mailboxTimelinePolicy.mjs";
 
 // Synchronous database projection used inside the product-event Worker transaction.
 // Eligibility calls the pure handlers directly, never the asynchronous HTTP facade.
-export function createCollaborationTimelinePresentation({ store, collaborationCore, sessionChannelService }) {
+export function createCollaborationTimelinePresentation({ store, sessionChannelService }) {
   function agentWorkTimelineItem(task, sessionId, queuePosition = null) {
     if (isMailboxOperation(task)) return null;
     if (!task?.taskId || task.source?.deleted === true || task.source?.batchedInto || task.source?.mailboxDisposition) return null;
@@ -53,63 +51,6 @@ export function createCollaborationTimelinePresentation({ store, collaborationCo
       } : {}),
       collaborationRequestId: task.source?.taskId ?? null,
       ...presentation
-    };
-  }
-
-  function collaborationConfirmationTimelineItem(confirmation, sessionId) {
-    if (!confirmation?.confirmationId) return null;
-    const request = confirmation.request ?? {};
-    const recipientLogical = confirmation.recipientSessionId
-      ? (store.getLogicalSession(confirmation.recipientSessionId)
-        ?? store.getLogicalSessionByLegacySessionId(confirmation.recipientSessionId))
-      : null;
-    const recipientProviderSessionId = recipientLogical?.legacySessionId ?? null;
-    const recipientSession = recipientProviderSessionId
-      ? store.getSession(recipientProviderSessionId)
-      : null;
-    const initiatorLogical = confirmation.initiatorSessionId
-      ? (store.getLogicalSession(confirmation.initiatorSessionId)
-        ?? store.getLogicalSessionByLegacySessionId(confirmation.initiatorSessionId))
-      : null;
-    const confirmationTask = request.taskId ? store.getTask(request.taskId) : null;
-    return {
-      id: `collaboration-confirmation:${confirmation.confirmationId}`,
-      turnId: confirmation.sourceTurnId ?? `collaboration-confirmation:${confirmation.confirmationId}`,
-      turnStatus: confirmation.status === "pending" ? "waiting_approval" : "completed",
-      type: "collaborationConfirmation",
-      title: "Confirm Agent Collaboration",
-      text: "",
-      status: confirmation.status,
-      createdAt: confirmation.createdAt,
-      sourceType: "collaboration_confirmation",
-      presentationRole: "collaboration_confirmation",
-      presentationText: request.summary,
-      collaborationConfirmationId: confirmation.confirmationId,
-      collaborationSenderAgentId: confirmation.initiatorAgentId,
-      collaborationSenderName: confirmation.initiatorAgentName,
-      collaborationRecipientAgentId: confirmation.recipientAgentId,
-      collaborationRecipientName: confirmation.recipientAgentName,
-      collaborationInitiatorSessionId: confirmation.initiatorSessionId,
-      collaborationInitiatorSessionTitle: confirmation.initiatorSessionTitle ?? initiatorLogical?.sessionName ?? null,
-      collaborationInitiatorSessionKind: confirmation.initiatorSessionKind,
-      collaborationRecipientSessionId: confirmation.recipientSessionId,
-      collaborationRecipientSessionTitle: confirmation.recipientSessionTitle ?? recipientSession?.title ?? null,
-      collaborationRecipientSessionKind: confirmation.recipientSessionKind,
-      collaborationSourceWorkId: confirmation.sourceWorkId,
-      collaborationSourceWorkName: confirmation.sourceWorkName,
-      collaborationTargetWorkId: confirmation.targetWorkId,
-      collaborationTargetWorkName: confirmation.targetWorkName,
-      collaborationSourceTaskId: confirmation.initiatorTaskId ?? request.sourceTaskId ?? null,
-      collaborationTargetTaskId: confirmation.recipientTaskId ?? request.taskId ?? null,
-      collaborationRelation: confirmationTask?.collaboration_relation ?? null,
-      collaborationRouteStatus: request.routeStatus ?? "pending",
-      collaborationRoutingVersion: request.routingVersion ?? null,
-      collaborationRequestTitle: request.title,
-      collaborationMessageKind: request.type,
-      collaborationAcceptanceCriteria: request.acceptanceCriteria ?? [],
-      collaborationConfirmationStatus: confirmation.status,
-      collaborationRequestId: confirmation.taskId,
-      productSessionId: sessionId
     };
   }
 
@@ -252,61 +193,7 @@ export function createCollaborationTimelinePresentation({ store, collaborationCo
         collaborationChannelId: envelope.channel.channelId
       };
     }
-    const taskId = task.source?.taskId ?? null;
-    const collaborationTask = taskId && collaborationCore.hasTask(taskId) ? { taskId } : null;
-    const envelope = task.deliveryId
-      ? collaborationCore.getDeliveryEnvelope(task.deliveryId)
-      : null;
-    const failure = collaborationEnvelopeFailure({ task, collaborationTask, envelope });
-    if (failure) {
-      return {
-        presentationRole: "system_event",
-        presentationText: "A collaboration-shaped event could not be verified and is not executable.",
-        systemEventKind: "invalid_collaboration_envelope",
-        systemEventReason: failure,
-        systemEventSource: task.source?.type ?? "unknown",
-        rawEventEnvelope: JSON.stringify({
-          eventType: "AgentTask",
-          timestamp: task.createdAt ?? null,
-          source: task.source ?? null,
-          envelope: envelope ?? null
-        })
-      };
-    }
-    const route = collaborationMessagePresentationRoute(envelope);
-    const sender = route.senderAgentId ? collaborationCore.getAgent(route.senderAgentId) : null;
-    const recipient = route.recipientAgentId ? collaborationCore.getAgent(route.recipientAgentId) : null;
-    const sourceSession = collaborationSessionPresentation(route.sourceSessionId);
-    const targetSession = collaborationSessionPresentation(route.targetSessionId);
-    const targetTaskId = envelope?.task.taskId ?? task.source?.targetTaskId ?? null;
-    const targetTask = targetTaskId ? store.getTask(targetTaskId) : null;
-    const sourceWorkId = route.sourceWorkId ?? task.source?.sourceWorkId ?? null;
-    const targetWorkId = route.targetWorkId ?? task.source?.targetWorkId ?? null;
-    const workPresentation = collaborationWorkPresentation(store, { sourceWorkId, targetWorkId });
-    return {
-      presentationRole: "collaboration",
-      presentationText: envelope.message.body,
-      collaborationDirection: "inbound",
-      collaborationSenderAgentId: route.senderAgentId ?? task.source?.senderAgentId ?? null,
-      collaborationSenderName: sender?.name ?? envelope?.message.senderAgentName ?? task.source?.senderAgentName ?? route.senderAgentId,
-      collaborationRecipientAgentId: route.recipientAgentId ?? task.agentId,
-      collaborationRecipientName: recipient?.name ?? route.recipientAgentId,
-      collaborationInitiatorSessionId: route.sourceSessionId ?? task.source?.initiatorSessionId ?? null,
-      collaborationInitiatorSessionTitle: route.sourceSessionTitle ?? sourceSession?.title ?? null,
-      collaborationInitiatorSessionKind: sourceSession?.sessionKind ?? null,
-      collaborationRecipientSessionId: route.targetSessionId ?? task.source?.recipientSessionId ?? sessionId ?? null,
-      collaborationRecipientSessionTitle: route.targetSessionTitle ?? targetSession?.title ?? null,
-      collaborationRecipientSessionKind: targetSession?.sessionKind ?? null,
-      ...workPresentation,
-      collaborationRequestTitle: envelope?.task.title ?? task.source?.taskTitle ?? null,
-      collaborationSourceTaskId: envelope?.task.sourceTaskId ?? task.source?.sourceTaskId ?? null,
-      collaborationTargetTaskId: targetTaskId,
-      collaborationRelation: targetTask?.collaboration_relation ?? task.source?.relationship ?? null,
-      collaborationRouteStatus: envelope?.task.routeStatus ?? task.source?.routeStatus ?? null,
-      collaborationRoutingVersion: envelope?.task.routingVersion ?? task.source?.routingVersion ?? null,
-      collaborationMessageKind: envelope?.message.messageType ?? task.source?.messageKind ?? "message",
-      collaborationProcessingStatus: task.status
-    };
+    return { presentationRole: "system_event", presentationText: task.source?.presentationText ?? task.text };
   }
 
   function collaborationSessionPresentation(sessionId) {
@@ -321,5 +208,5 @@ export function createCollaborationTimelinePresentation({ store, collaborationCo
     };
   }
 
-  return { agentWorkTimelineItem, collaborationConfirmationTimelineItem, sessionChannelAuthorizationTimelineItem, sessionChannelMessageTimelineItem };
+  return { agentWorkTimelineItem, sessionChannelAuthorizationTimelineItem, sessionChannelMessageTimelineItem };
 }

@@ -1,8 +1,8 @@
 // Resolves user-confirmed collaboration operations before triggering delivery.
 // Replayed channel approvals reuse the durable confirmation and only retry delivery.
 export function createCollaborationConfirmationCommands({
-  collaborationCore, sessionChannelService, sessionCollaborationService, emitEvent,
-  syncCollaborationDeliveriesIntoAgentWorkQueue, syncSessionChannelDeliveriesIntoAgentWorkQueue
+  sessionChannelService, sessionCollaborationService, emitEvent,
+  syncSessionChannelDeliveriesIntoAgentWorkQueue
 }) {
   // The database is the reliable outbox. Acknowledgement must not wait for a
   // Provider turn or a scan of other Sessions. Coalesce wakeups per queue.
@@ -15,25 +15,6 @@ export function createCollaborationConfirmationCommands({
       try { await sync(); }
       catch (error) { console.error(`[collaboration] ${kind} delivery sync failed: ${error.message}`); }
     });
-  }
-  async function resolveCollaborationConfirmation(confirmationId, approved, source = { type: "desktop" }) {
-    const before = await collaborationCore.getTaskConfirmation(confirmationId);
-    if (approved && before?.status === "confirmed") {
-      scheduleDelivery("task", syncCollaborationDeliveriesIntoAgentWorkQueue);
-      return before;
-    }
-    const preparedTarget = approved
-      ? await sessionCollaborationService.prepareTaskConfirmationTarget(before)
-      : null;
-    const confirmation = approved
-      ? await collaborationCore.confirmTaskConfirmation(confirmationId, preparedTarget)
-      : await collaborationCore.rejectTaskConfirmation(confirmationId);
-    const sessionId = confirmation.sourceSessionId ?? before?.sourceSessionId ?? null;
-    emitEvent("CollaborationConfirmationResolved", { sessionId, confirmation }, { sessionId, source });
-    if (approved) {
-      scheduleDelivery("task", syncCollaborationDeliveriesIntoAgentWorkQueue);
-    }
-    return confirmation;
   }
 
   async function resolveSessionChannelRequest(requestId, approved, source = { type: "desktop" }) {
@@ -76,5 +57,5 @@ export function createCollaborationConfirmationCommands({
     return confirmed;
   }
 
-  return { resolveCollaborationConfirmation, resolveSessionChannelRequest };
+  return { resolveSessionChannelRequest };
 }

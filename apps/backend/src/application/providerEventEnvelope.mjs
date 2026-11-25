@@ -223,6 +223,17 @@ function providerEnvelope(binding, event) {
   };
 }
 
+export function recoveredFinalItemEvent(binding, item, receivedAt) {
+  return providerEnvelope(binding, { type: "assistant.message.completed", turnId: item.turnId, itemId: item.id,
+    providerEventId: `corptie:recovered-final:${binding.bindingId}:${item.turnId}:${item.id}`,
+    occurredAt: item.createdAt, receivedAt, payload: { item }, rawPayload: { source: "provider_history" } });
+}
+
+export function persistsCodexNotification(message) {
+  const { method, params } = message ?? {};
+  return Boolean(codexEventType(method, params?.item, params?.turn));
+}
+
 function codexEventType(method, item, turn) {
   if (method === "thread/compacted"
     || (method === "item/completed" && item?.type === "contextCompaction")) return "context.compacted";

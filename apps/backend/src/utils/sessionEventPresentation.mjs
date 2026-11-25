@@ -90,22 +90,6 @@ function finitePositiveNumber(value) {
   return Number.isFinite(number) && number > 0 ? number : null;
 }
 
-export function collaborationEnvelopeFailure({ task, collaborationTask, envelope } = {}) {
-  if (task?.kind !== "collaboration") return "not_collaboration";
-  const taskId = normalizedText(task.source?.taskId);
-  if (!taskId) return "missing_task_id";
-  if (!collaborationTask || normalizedText(collaborationTask.taskId) !== taskId) return "task_not_found";
-  if (!envelope || normalizedText(envelope.task?.taskId) !== taskId) return "envelope_not_found";
-  if (!normalizedText(envelope.message?.senderSessionId)
-      && !normalizedText(envelope.message?.envelope?.sender?.sessionId)) return "missing_sender_session_id";
-  if (!normalizedText(envelope.message?.recipientSessionId)
-      && !normalizedText(envelope.message?.envelope?.recipient?.sessionId)) return "missing_recipient_session_id";
-  if (!normalizedText(envelope.task?.sourceWorkId)) return "missing_source_work_id";
-  if (!normalizedText(envelope.task?.targetWorkId)) return "missing_target_work_id";
-  if (!normalizedText(envelope.message?.body)) return "missing_message_body";
-  return null;
-}
-
 function normalizedText(value) {
   if (typeof value !== "string") return null;
   const normalized = value.trim();

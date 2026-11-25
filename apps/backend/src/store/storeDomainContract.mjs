@@ -74,7 +74,6 @@ const writes = [
   "retireLogicalSessionWorkspace",
   "createFeishuBot", "updateFeishuBot", "deleteFeishuBot", "replaceFeishuPairingCode", "consumeFeishuPairingCode", "revokeFeishuBinding", "updateFeishuBindingChat", "claimFeishuInboundEvent", "assignFeishuSession", "releaseFeishuAssignment", "advanceFeishuDeliveryCursor", "feishuDeliveredItemIds", "markFeishuItemDelivered",
   "persistClaudeSessionIdentity",
-  "recoverRelocatedRolloutDeliveries",
   "createMcpInteractionItem", "settleMcpInteractionItem",
   "mcpEnqueueCleanup", "mcpSaveVerified", "mcpSetEnabled", "mcpRecordRuntimeEvent", "mcpFinishCleanup", "mcpRetryCleanup", "mcpReplacePackage", "mcpReplaceConfig", "mcpUpdateAssignment", "mcpRecordCheckSuccess", "mcpRecordCheckFailure", "mcpRemove",
   "createRegistrySkill", "updateRegistrySkill", "deleteRegistrySkill", "createSkillDeletionOperation",

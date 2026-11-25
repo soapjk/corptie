@@ -47,6 +47,7 @@ export class SessionMailboxService {
 
   notify(logical) {
     this.store.scheduleSave();
+    if (!logical.legacySessionId) return;
     this.store.touchSessionProjectionDependency(logical.legacySessionId);
     this.changed(logical.legacySessionId);
   }
@@ -157,7 +158,10 @@ export class SessionMailboxService {
       if (action === "read") this.store.db.run("UPDATE session_mailbox_messages SET read_at=?,updated_at=? WHERE message_id=?", [this.clock(), this.clock(), messageId]);
       else if (action === "process") {
         this.validate(row);
-        if (!row.operation_id && !row.channel_delivery_id) {
+        const pending = !row.operation_id && this.store.selectOne(
+          "SELECT 1 FROM session_mailbox_pending_operations WHERE message_id=?", [messageId]);
+        if (pending) this.attachPendingOperation(messageId);
+        if (!pending && !row.operation_id && !row.channel_delivery_id) {
           const operation = this.store.enqueueAgentTask({ taskId: `mailbox-work:${messageId}`,
             agentId: this.store.getSession(logical.legacySessionId).agentId ?? this.resolveActor?.(logical.legacySessionId), sessionId: logical.legacySessionId,
             kind: "user", priority: 50, text: row.body,
@@ -341,7 +345,6 @@ export class SessionMailboxService {
             this.retargetUnstarted(message.message_id, route.sessionId, {});
           }
         } catch (error) {
-          if (error.code === "SIBLING_SESSION_DIRECT_MESSAGE_UNAVAILABLE") return dispatchBlocked(error.code, "rejected", error.message);
           return dispatchBlocked(error.code ?? "MAILBOX_ROUTE_UNAVAILABLE", "waiting");
         }
       }
@@ -393,7 +396,7 @@ export class SessionMailboxService {
   ensureMailboxDelivery(operation, logical) {
     const source = operation.source;
     // Channel deliveries have their own envelope. Only the unified sender uses this receipt.
-    if (operation.kind !== "user" || !source?.mailboxMessageId || !logical.activeBinding) return;
+    if (operation.kind !== "user" || !source?.mailboxMessageId || logical.activeBinding?.state !== "active") return;
     const deliveryId = source.deliveryId;
     if (!deliveryId || this.store.getMessageDelivery(deliveryId)) return;
     this.store.messageDeliveryRepository.insertUserMessageDelivery({
@@ -405,48 +408,86 @@ export class SessionMailboxService {
   enqueueExternalOperation(input, { sourceType = "automation", authorization = {}, intent = "action_required" } = {}) {
     const logical = this.logical(input.sessionId);
     const messageId = `mailbox:${input.taskId}`;
-    let result;
+    const source = { ...input.source, deliveryId: input.source?.deliveryId ?? messageId, mailboxMessageId: messageId };
+    const task = { ...input, source, status: "queued" };
+    let inserted;
     this.store.runInTransaction(() => {
-      result = this.store.enqueueAgentTaskWithResult({ ...input,
-        source: { ...input.source, deliveryId: input.source?.deliveryId ?? messageId, mailboxMessageId: messageId } });
-      this.ensureMailboxDelivery(result.task, logical);
-      if (!result.task.source.mailboxMessageId) result.task = this.store.updateAgentTask(result.task.taskId, {
-        source: { ...result.task.source, mailboxMessageId: messageId }
-      });
-      this.store.db.run(`INSERT OR IGNORE INTO session_mailbox_messages
-        (message_id,recipient_session_id,source_type,source_id,operation_id,body,intent,priority,authorization_json,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)`, [messageId, logical.logicalSessionId, sourceType,
-        input.source?.scheduledTaskId ?? authorization.sourceId ?? input.taskId, result.task.taskId,
-        input.text, intent, input.priority, JSON.stringify(authorization), input.createdAt ?? this.clock(), this.clock()]);
+      this.store.db.run(`INSERT INTO session_mailbox_messages
+        (message_id,recipient_session_id,source_type,source_id,body,intent,priority,authorization_json,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(message_id) DO NOTHING`, [messageId, logical.logicalSessionId, sourceType,
+        input.source?.scheduledTaskId ?? authorization.sourceId ?? input.taskId, input.text, intent, input.priority,
+        JSON.stringify(authorization), input.createdAt ?? this.clock(), this.clock()]);
+      inserted = this.store.db.getRowsModified() === 1;
+      if (!inserted) return;
+      const { text, ...descriptor } = task;
+      this.store.db.run("INSERT INTO session_mailbox_pending_operations(message_id,descriptor_json) VALUES(?,?)",
+        [messageId, JSON.stringify(descriptor)]);
+      this.store.afterCommit(() => this.attachPendingOperation(messageId));
     });
     this.notify(logical);
-    if(result.task?.status==="queued")this.wakeAfterCommit(result.task.sessionId,result.task.taskId);
-    return result;
+    return { task: this.store.getAgentTask(input.taskId) ?? task, inserted };
   }
 
-  receiveEvent({ recipientSessionId, sourceType, sourceId, body, authorization, intent = "notification", priority = 50, idempotencyKey }) {
+  attachPendingOperation(messageId) {
+    const row = this.store.selectOne(`SELECT m.*,p.descriptor_json FROM session_mailbox_pending_operations p
+      JOIN session_mailbox_messages m USING(message_id) WHERE p.message_id=?`, [messageId]);
+    if (!row) return;
+    const logical = this.store.getLogicalSession(row.recipient_session_id);
+    if (!logical) return;
+    const input = JSON.parse(row.descriptor_json);
+    const sessionId = logical.legacySessionId;
+    if (!sessionId) return;
+    const agentId = input.agentId ?? this.store.getSession(sessionId)?.agentId ?? this.resolveActor?.(sessionId);
+    if (!agentId) return;
+    this.store.runInTransaction(() => {
+      if (row.disposition === "pending") {
+        const { task } = this.store.enqueueAgentTaskWithResult({ ...input, sessionId, agentId, priority: row.priority, text: row.body });
+        this.ensureMailboxDelivery(task, logical);
+        if (!task.source?.mailboxMessageId) this.store.updateAgentTask(task.taskId, { source: { ...task.source, ...input.source } });
+        this.store.db.run("UPDATE session_mailbox_messages SET operation_id=? WHERE message_id=?", [task.taskId, messageId]);
+        if (task.status === "queued") this.wakeAfterCommit(sessionId, task.taskId);
+      }
+      this.store.db.run("DELETE FROM session_mailbox_pending_operations WHERE message_id=?", [messageId]);
+    });
+  }
+
+  recoverPendingOperations(limit = 100) {
+    const rows = this.store.selectAll(`SELECT rowid,message_id FROM session_mailbox_pending_operations
+      WHERE rowid>? ORDER BY rowid LIMIT ?`, [this.pendingCursor ?? 0, limit]);
+    this.pendingCursor = rows.length === limit ? rows.at(-1).rowid : 0;
+    for (const row of rows) this.attachPendingOperation(row.message_id);
+  }
+
+  receiveEvent(input) {
+    return this.store.runInTransaction(() => this.#storeEvent(input));
+  }
+
+  #storeEvent({ recipientSessionId, sourceType, sourceId, body, authorization, intent = "notification", priority = 50, idempotencyKey }) {
     if (!["background", "system"].includes(sourceType) || !["notification", "acknowledgement", "action_required", "response_required"].includes(intent)
       || typeof body !== "string" || !body.trim() || Buffer.byteLength(body) > 60 * 1024 || !idempotencyKey
       || !Number.isInteger(priority) || priority < 0 || priority > 100) fail("MAILBOX_INVALID_EVENT", 400);
     const logical = this.logical(recipientSessionId);
     if (authorization?.ownerLogicalSessionId !== logical.logicalSessionId || authorization?.sourceId !== sourceId) fail("MAILBOX_EVENT_SCOPE_REQUIRED", 403);
-    const existing = this.store.selectOne("SELECT message_id FROM session_mailbox_messages WHERE source_type=? AND source_id=? AND recipient_session_id=? AND json_extract(authorization_json,'$.idempotencyKey')=?",
+    const existing = this.store.selectOne(`SELECT m.message_id,COALESCE(m.operation_id,
+      json_extract(p.descriptor_json,'$.taskId')) AS operation_id FROM session_mailbox_messages m
+      LEFT JOIN session_mailbox_pending_operations p USING(message_id)
+      WHERE m.source_type=? AND m.source_id=? AND m.recipient_session_id=?
+      AND json_extract(m.authorization_json,'$.idempotencyKey')=?`,
       [sourceType, sourceId, logical.logicalSessionId, idempotencyKey]);
     if (existing) {
       const message = this.get(logical.logicalSessionId, existing.message_id);
       if (message.body !== body || message.intent !== intent) fail("MAILBOX_IDEMPOTENCY_CONFLICT");
-      return message;
+      return existing.operation_id ? { ...message, operationId: existing.operation_id } : message;
     }
     if (actionable(intent)) {
-      const session = this.store.getSession(logical.legacySessionId);
       const id = `mailbox-event:${randomUUID()}`;
-      const result = this.enqueueExternalOperation({ taskId: id, sessionId: session.id, agentId: session.agentId ?? this.resolveActor?.(session.id),
+      this.enqueueExternalOperation({ taskId: id, sessionId: logical.logicalSessionId,
         kind: "user", priority, text: body, source: { type: "mailbox_event", sourceType, sourceId,
           ...(authorization.coordinationDispatchId ? { coordinationDispatchId: authorization.coordinationDispatchId } : {}),
           ...(authorization.purpose ? { coordinationPurpose: authorization.purpose } : {}) }, createdAt: this.clock() },
         { sourceType, intent, authorization: { ...authorization, idempotencyKey } });
-      this.wakeAfterCommit(logical.legacySessionId, result.task.taskId);
-      return this.get(logical.logicalSessionId, `mailbox:${id}`);
+
+      return { ...this.get(logical.logicalSessionId, `mailbox:${id}`), operationId: id };
     }
     const messageId = `mailbox:${randomUUID()}`;
     this.store.db.run(`INSERT INTO session_mailbox_messages
@@ -470,6 +511,7 @@ export class SessionMailboxService {
   }
 
   async syncQueuedOperations(register) {
+    this.recoverPendingOperations();
     const page = this.store.getBackgroundReadPool
       ? await this.store.getBackgroundReadPool().readMailboxDispatchPage({ after: this.queueSyncCursor ?? 0, limit: 500 })
       : readMailboxDispatchPage(this.store.db, { after: this.queueSyncCursor ?? 0, limit: 500 });

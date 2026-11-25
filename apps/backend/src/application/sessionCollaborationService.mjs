@@ -2,7 +2,6 @@ import { constants as fsConstants } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 import { AsyncCoordinationPort, installCoordinationMethods } from "./asyncCoordinationServices.mjs";
-import { COLLABORATION_ROUTING_INTENTS } from "../domain/taskToolSchema.mjs";
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 export const MAX_CHILD_TASK_BATCH_SIZE=10;
 const fault=(code,message,statusCode=409)=>Object.assign(new Error(message),{code,statusCode});
@@ -95,22 +94,9 @@ export class SessionCollaborationService extends AsyncCoordinationPort {
     return committed;
   }
   prepareChannelRequestTarget(request){return this.prepareTarget("sessionCollaborationPrepareChannelRequestTarget",[request]);}
-  prepareTaskConfirmationTarget(confirmation){return this.prepareTarget("sessionCollaborationPrepareTaskConfirmationTarget",[confirmation]);}
-  ensureTaskRecipientSession(task,options={}){return this.prepareTarget("sessionCollaborationEnsureTaskRecipientSession",[task,options]);}
 }
 installCoordinationMethods(SessionCollaborationService,"collaboration");
 
-export async function resolveRecipientSession(service,metadata,actorId,input={}) {
-  if(input.recipientSessionId){
-    let explicit;
-    try{explicit=await service.getSession(metadata,actorId,input.recipientSessionId);}
-    catch(error){if(error.code==="RECIPIENT_SESSION_UNAVAILABLE"&&input.targetWorkId&&input.sessionAgentId)return null;throw error;}
-    return explicit.active&&explicit.sessionKind==="worker"&&(!input.taskId||explicit.taskId===input.taskId)?explicit:null;
-  }
-  const intent=typeof input.routingIntent==="string"?input.routingIntent.trim():null;
-  if(!intent)throw fault("ROUTING_INTENT_REQUIRED","When only an Agent is specified, routing_intent is required.",400);
-  if(!COLLABORATION_ROUTING_INTENTS.includes(intent))throw fault("INVALID_ROUTING_INTENT",`Unsupported collaboration routing intent: ${intent}.`,400);
-  const candidates=await service.discoverSessions(metadata,actorId,{agentId:input.recipientAgentId,workId:input.targetWorkId});
-  return intent==="create_dedicated_session"||!input.taskId?null:candidates.find(item=>item.active&&item.sessionKind==="worker"&&item.taskId===input.taskId)??null;
+export function collaborationSessionEligibility(store, sessionOrId) {
+  return store.query("readCollaborationSessionEligibility", [typeof sessionOrId === "string" ? sessionOrId : sessionOrId?.id]);
 }
-export function collaborationSessionEligibility(store,sessionOrId){return store.query("readCollaborationSessionEligibility",[typeof sessionOrId==="string"?sessionOrId:sessionOrId?.id]);}

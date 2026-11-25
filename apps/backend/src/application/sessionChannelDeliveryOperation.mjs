@@ -2,8 +2,8 @@ export function createSessionChannelDeliveryOperation({store,sessionChannelServi
   const inspectCollaborationSession=id=>store.query('inspectCollaborationDeliverySession',[id]);
   const resumeCollaborationSession=id=>resumeSession(id,{source:'collaboration'});
   async function startCollaborationTurn(sessionId,text,metadata={}) {
-    const response=await sendMessage(sessionId,text,{type:metadata.channelId?'session_channel':'collaboration',
-      messageId:metadata.messageId,taskId:metadata.taskId,channelId:metadata.channelId,deliveryId:metadata.deliveryId,
+    const response=await sendMessage(sessionId,text,{type:'session_channel',
+      messageId:metadata.messageId,channelId:metadata.channelId,channelDeliveryId:metadata.deliveryId,
       batchId:metadata.batchId,messageIds:metadata.messageIds},{fromAgentWorkQueue:true});
     if(response.queued){
       if(response.message?.id)await store.command('removeUnstartedCoordinationMessage',[sessionId,response.message.id]);
@@ -25,5 +25,5 @@ export function createSessionChannelDeliveryOperation({store,sessionChannelServi
     }
     return store.command('settleCoordinationDeliveryDispatch',[{deliveryId,effectId:admitted.effectId,claimId:admitted.claimId,turnId:result.turnId,now:now()}]);
   }
-  return {dispatchSessionChannelDelivery,inspectCollaborationSession,resumeCollaborationSession,startCollaborationTurn};
+  return {dispatchSessionChannelDelivery,inspectCollaborationSession};
 }

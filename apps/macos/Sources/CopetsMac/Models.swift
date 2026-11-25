@@ -285,7 +285,6 @@ struct PendingCollaborationConfirmation: Codable, Equatable, Sendable {
     let routingVersion: Int?
     let taskTitle: String
     let summary: String
-    let acceptanceCriteria: [String]
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case confirmationId
@@ -309,7 +308,6 @@ struct PendingCollaborationConfirmation: Codable, Equatable, Sendable {
         case routingVersion
         case taskTitle
         case summary
-        case acceptanceCriteria
     }
 }
 
@@ -941,17 +939,8 @@ struct SessionChannelDeliveryReceipt: Decodable, Equatable {
     let targetTurnId: String?
 }
 
-struct CollaborationTaskResponse: Decodable {
-    let task: CollaborationTask
-    let deliveries: [CollaborationDelivery]?
-}
-
 struct CollaborationServiceResponse: Decodable {
     let service: CollaborationService
-}
-
-struct CollaborationDeliveryResponse: Decodable {
-    let delivery: CollaborationDelivery
 }
 
 struct CollaborationRole: Identifiable, Decodable, Equatable {
@@ -1024,164 +1013,6 @@ struct CollaborationService: Identifiable, Decodable, Equatable {
     }
 }
 
-struct CollaborationTask: Identifiable, Decodable, Equatable {
-    var id: String { taskId }
-    let taskId: String
-    let contextId: String
-    let parentTaskId: String?
-    let protocolVersion: String?
-    let sourceWorkId: String?
-    let sourceWorkName: String?
-    let targetWorkId: String?
-    let targetWorkName: String?
-    let sourceTaskId: String?
-    let sourceTaskTitle: String?
-    let targetTaskId: String?
-    let taskTitle: String?
-    let initiatorRoleId: String
-    let recipientRoleId: String
-    let initiatorSessionId: String?
-    let recipientSessionId: String?
-    let initiatorNameAtSend: String?
-    let recipientNameAtSend: String?
-    let routingVersion: Int?
-    let routeStatus: String?
-    let routingIntent: String?
-    let artifactStatus: String?
-    let acceptanceStatus: String?
-    let initiatorBindingId: String?
-    let recipientBindingId: String?
-    let serviceId: String?
-    let type: String
-    let status: String
-    let iteration: Int
-    let maxIterations: Int
-    let title: String
-    let summary: String
-    let acceptanceCriteria: [String]
-    let idempotencyKey: String?
-    let createdAt: String
-    let updatedAt: String
-    let completedAt: String?
-    let messages: [CollaborationMessage]?
-    let artifacts: [CollaborationArtifact]?
-    let events: [CollaborationEvent]?
-    // Legacy transport names remain stable; business code uses Role.
-    enum CodingKeys: String, CodingKey {
-        case taskId
-        case contextId
-        case parentTaskId
-        case protocolVersion
-        case sourceWorkId
-        case sourceWorkName
-        case targetWorkId
-        case targetWorkName
-        case sourceTaskId
-        case sourceTaskTitle
-        case targetTaskId
-        case taskTitle
-        case initiatorRoleId = "initiatorAgentId"
-        case recipientRoleId = "recipientAgentId"
-        case initiatorSessionId
-        case recipientSessionId
-        case initiatorNameAtSend
-        case recipientNameAtSend
-        case routingVersion
-        case routeStatus
-        case routingIntent
-        case artifactStatus
-        case acceptanceStatus
-        case initiatorBindingId
-        case recipientBindingId
-        case serviceId
-        case type
-        case status
-        case iteration
-        case maxIterations
-        case title
-        case summary
-        case acceptanceCriteria
-        case idempotencyKey
-        case createdAt
-        case updatedAt
-        case completedAt
-        case messages
-        case artifacts
-        case events
-    }
-}
-
-struct CollaborationMessage: Identifiable, Decodable, Equatable {
-    var id: String { messageId }
-    let messageId: String
-    let taskId: String
-    let senderAgentId: String
-    let recipientRoleId: String
-    let senderSessionId: String?
-    let recipientSessionId: String?
-    let messageType: String
-    let body: String
-    let evidence: [JSONValue]?
-    let resourceVersion: String?
-    let idempotencyKey: String?
-    let createdAt: String
-    let envelope: CollaborationMessageEnvelope?
-    // Legacy transport names remain stable; business code uses Role.
-    enum CodingKeys: String, CodingKey {
-        case messageId
-        case taskId
-        case senderAgentId
-        case recipientRoleId = "recipientAgentId"
-        case senderSessionId
-        case recipientSessionId
-        case messageType
-        case body
-        case evidence
-        case resourceVersion
-        case idempotencyKey
-        case createdAt
-        case envelope
-    }
-}
-
-struct CollaborationMessageEnvelope: Decodable, Equatable {
-    let version: String
-    let messageId: String
-    let messageType: String
-    let sender: CollaborationMessageParty
-    let recipient: CollaborationMessageParty
-    let resources: CollaborationMessageResources
-    let taskId: String
-    let payload: CollaborationMessagePayload
-    let timestamp: String
-    let error: CollaborationMessageError?
-}
-
-struct CollaborationMessageParty: Decodable, Equatable {
-    let sessionId: String
-}
-
-struct CollaborationMessageResources: Decodable, Equatable {
-    let sourceAgentId: String
-    let targetAgentId: String
-    let sourceWorkId: String
-    let targetWorkId: String
-    let sourceTaskId: String?
-    let targetTaskId: String
-}
-
-struct CollaborationMessagePayload: Decodable, Equatable {
-    let body: String
-    let evidence: [JSONValue]?
-    let resourceVersion: String?
-}
-
-struct CollaborationMessageError: Decodable, Equatable {
-    let code: String
-    let message: String
-    let retryable: Bool?
-}
-
 indirect enum JSONValue: Decodable, Equatable {
     case null
     case bool(Bool)
@@ -1198,62 +1029,6 @@ indirect enum JSONValue: Decodable, Equatable {
         else if let value = try? container.decode(String.self) { self = .string(value) }
         else if let value = try? container.decode([JSONValue].self) { self = .array(value) }
         else { self = .object(try container.decode([String: JSONValue].self)) }
-    }
-}
-
-struct CollaborationArtifact: Identifiable, Decodable, Equatable {
-    var id: String { artifactId }
-    let artifactId: String
-    let taskId: String
-    let producerAgentId: String
-    let producerSessionId: String?
-    let type: String
-    let name: String
-    let uri: String
-    let metadata: [String: JSONValue]?
-    let createdAt: String
-}
-
-struct CollaborationEvent: Identifiable, Decodable, Equatable {
-    var id: String { eventId }
-    let eventId: String
-    let taskId: String
-    let sequence: Int
-    let type: String
-    let actorAgentId: String?
-    let actorSessionId: String?
-    let payload: [String: JSONValue]?
-    let createdAt: String
-}
-
-struct CollaborationDelivery: Identifiable, Decodable, Equatable {
-    var id: String { deliveryId }
-    let deliveryId: String
-    let messageId: String
-    let recipientRoleId: String
-    let recipientSessionId: String?
-    let status: String
-    let attemptCount: Int
-    let nextAttemptAt: String?
-    let deliveredAt: String?
-    let targetTurnId: String?
-    let lastError: String?
-    let createdAt: String
-    let updatedAt: String
-    // Legacy transport names remain stable; business code uses Role.
-    enum CodingKeys: String, CodingKey {
-        case deliveryId
-        case messageId
-        case recipientRoleId = "recipientAgentId"
-        case recipientSessionId
-        case status
-        case attemptCount
-        case nextAttemptAt
-        case deliveredAt
-        case targetTurnId
-        case lastError
-        case createdAt
-        case updatedAt
     }
 }
 
@@ -1777,7 +1552,6 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     var collaborationConfirmationStatus: String? = nil
     var collaborationAuthorizationKind: String? = nil
     var collaborationChannelId: String? = nil
-    var collaborationAcceptanceCriteria: [String]? = nil
     var automationId: String? = nil
     var automationName: String? = nil
     var messageOrigin: String? = nil

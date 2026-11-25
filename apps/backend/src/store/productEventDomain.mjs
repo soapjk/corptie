@@ -13,7 +13,7 @@ export function createProductEventDomain(store) {
   if (isMainThread) throw new Error("Product event persistence requires the database Worker.");
   const collaborationCore = new CollaborationCore(store, { initialize: false });
   const sessionChannelService = new SessionChannelService({ store, collaborationCore });
-  const { agentWorkTimelineItem, collaborationConfirmationTimelineItem,
+  const { agentWorkTimelineItem,
     sessionChannelAuthorizationTimelineItem, sessionChannelMessageTimelineItem } =
     createCollaborationTimelinePresentation({ store, collaborationCore, sessionChannelService });
 
@@ -117,10 +117,6 @@ export function createProductEventDomain(store) {
     }
     if (["AgentWorkQueued", "AgentWorkPreparing", "AgentWorkStarted", "AgentWorkCompleted", "AgentWorkFailed", "AgentWorkDispatchBlocked", "AgentWorkDispatchReady"].includes(type)) {
       const item = agentWorkTimelineItem(payload?.task, sessionId, payload?.queuePosition);
-      if (item) items.push(item);
-    }
-    if (["CollaborationConfirmationRequested", "CollaborationConfirmationResolved"].includes(type)) {
-      const item = collaborationConfirmationTimelineItem(payload?.confirmation, sessionId);
       if (item) items.push(item);
     }
     if (["SessionChannelAuthorizationRequested", "SessionChannelRequestResolved"].includes(type)) {

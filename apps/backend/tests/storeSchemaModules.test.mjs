@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { migrateTaskProjectionColumns, migrateTaskCreationOrigins, migrateTaskLifecycleGuards } from "../src/store/migrations/taskEvolutionMigrations.mjs";
 import { migrateArtifactTaxonomy } from "../src/store/migrations/artifactTaxonomyMigrations.mjs";
 import { migrateStartupOperations } from "../src/store/migrations/startupOperationMigrations.mjs";
-import { migrateCollaborationProtocol } from "../src/store/migrations/collaborationProtocolMigrations.mjs";
 import { migrateSessionEventStorage } from "../src/store/migrations/sessionEventEvolutionMigrations.mjs";
 import { migrateTaskSummary } from "../src/store/taskSummaryRepository.mjs";
 import { ensureMemoryFoundationTables } from "../src/store/migrations/memoryFoundationMigrations.mjs";
@@ -21,15 +19,13 @@ import {
   migrateSessionOwnedArtifacts
 } from "../src/store/migrations/ownershipMigrations.mjs";
 import {
-  migrateCanonicalSessionNames, migrateCollaborationSessionIdentities,
+  migrateCanonicalSessionNames,
   migrateSessionProviderBindings, migrateWorkspaceTransitionsForDirectoryTargets
 } from "../src/store/migrations/sessionRoutingMigrations.mjs";
 
-test("schema modules preserve the original SQL batches byte for byte", () => {
-  // Recorded from the unsplit migration before moving any schema text.
-  const hash = value => createHash("sha256").update(value).digest("hex");
-  assert.equal(hash(sessionRuntimeSchemaSql), "644e2f5d960aa144cf0533b448e4dd8f27619ed96c04fba54044c7c19083a9cc");
-  assert.equal(hash(workDomainSchemaSql), "9c1de325a9e531cd988108d2c65b932372d0744ceb657093187fc11e4930c7d2");
+test("fresh schema offers Session Channels as the only peer messaging protocol", () => {
+  assert.match(sessionRuntimeSchemaSql, /CREATE TABLE IF NOT EXISTS session_collaboration_channels/);
+  assert.doesNotMatch(sessionRuntimeSchemaSql + workDomainSchemaSql, /\bcollaboration_(requests|deliveries|messages)\b/);
 });
 
 test("extracted schema migrations run directly on the caller connection without schema drift", async () => {
@@ -47,7 +43,6 @@ test("extracted schema migrations run directly on the caller connection without 
       dropColumnIfExists: store.dropColumnIfExists.bind(store),
       migrateTaskSummary: () => migrateTaskSummary(store),
       migrateCanonicalSessionNames: store.migrateCanonicalSessionNames.bind(store),
-      migrateCollaborationSessionIdentities: store.migrateCollaborationSessionIdentities.bind(store),
       migrateSessionEventAgentMessageFlag: store.migrateSessionEventAgentMessageFlag.bind(store),
       migrateCanonicalCompletionAgentMessageFlag: store.migrateCanonicalCompletionAgentMessageFlag.bind(store),
       hadSessionReadReceipts: true
@@ -67,7 +62,6 @@ test("extracted schema migrations run directly on the caller connection without 
       migrateTaskCreationOrigins(context);
       migrateStartupOperations(context);
       migrateTaskLifecycleGuards(context);
-      migrateCollaborationProtocol(context);
       migrateSessionEventStorage(context);
       ensureSkillTables(context);
       ensureStateSyncTables(context);
@@ -76,7 +70,6 @@ test("extracted schema migrations run directly on the caller connection without 
       migrateTaskMemoryAssociations(context);
       migrateSessionOwnedArtifacts(context);
       migrateCanonicalSessionNames(context);
-      migrateCollaborationSessionIdentities(context);
       migrateSessionProviderBindings(context);
       migrateWorkspaceTransitionsForDirectoryTargets(context);
       assert.deepEqual(schema(), before);
@@ -137,4 +130,21 @@ test("event_outbox has a topic-leading index for coordination effect recovery", 
   } finally {
     await store.close();
   }
+});
+
+test("retirement closes only pending task collaboration cards and preserves their text", async () => {
+  const store = new CorptieStore({ dbPath: ":memory:", configPath: "/unused-schema-test-config", manageProcessEnvironment: false });
+  try {
+    await store.initialize({ resolveDataPath: false });
+    store.upsertSession({ id: "session", title: "Test", provider: "test", status: "complete" });
+    for (const [id, kind] of [["collaboration-confirmation:old", null], ["session-channel-authorization:active", "session_channel"]]) {
+      store.db.run(`INSERT INTO session_items(id,session_id,turn_id,turn_status,type,title,text,status,created_at,raw_metadata_json)
+        VALUES(?,'session','turn','waiting_approval','collaborationConfirmation','','Original message','pending',CURRENT_TIMESTAMP,?)`,
+      [id, JSON.stringify({ collaborationAuthorizationKind: kind })]);
+    }
+    store.db.run("DELETE FROM data_migrations WHERE migration_id='retire-task-collaboration-delivery-v1'");
+    store.migrate();
+    assert.deepEqual(store.selectAll("SELECT status,text FROM session_items WHERE session_id='session' ORDER BY id"),
+      [{status: "cancelled", text: "Original message"}, {status: "pending", text: "Original message"}]);
+  } finally { await store.close(); }
 });

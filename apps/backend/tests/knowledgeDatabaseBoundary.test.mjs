@@ -4,9 +4,11 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { AsyncCorptieStore } from "../src/store/asyncCorptieStore.mjs";
 import { AsyncArtifactService } from "../src/application/asyncArtifactService.mjs";
 import { AsyncSceneApplicationService } from "../src/scenes/asyncSceneApplicationService.mjs";
+import { AsyncMemoryOperationService } from "../src/application/asyncMemoryOperationService.mjs";
 import { AsyncMemoryRecallService } from "../src/application/asyncMemoryRecallService.mjs";
 import { AsyncMemoryExtractor } from "../src/application/asyncMemoryExtractor.mjs";
 import { AsyncHubService } from "../src/application/asyncHubService.mjs";
@@ -15,7 +17,7 @@ import { AsyncMemoryTopicService } from "../src/application/asyncMemoryTopicServ
 import { KnowledgeEffectDispatcher } from "../src/application/knowledgeEffectDispatcher.mjs";
 import { knowledgeCommand } from "../src/application/knowledgeCommandPort.mjs";
 
-async function fixture({ memories = [] } = {}) {
+async function fixture({ memories = [], bindWorker = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "corptie-knowledge-boundary-"));
   const paths = { dbPath: join(directory, "corptie.sqlite"), configPath: join(directory, "config.json"), dataRoot: directory };
   const seed = new CorptieStore(paths);
@@ -28,6 +30,7 @@ async function fixture({ memories = [] } = {}) {
     seed.upsertSession({ id: "session:knowledge", title: "Knowledge", provider: "test-provider", sessionKind: "worker",
       status: "idle", agentId: agent.agentId, workId: "work:one", taskId: "task:one" });
     seed.bindSessionToTask("session:knowledge", "task:one", "work:one");
+    if (bindWorker) new CollaborationCore(seed).bindSession({ agentId: agent.agentId, sessionId: "session:knowledge" });
     for (const memory of memories) seed.createMemory(memory);
     seed.upsertSession({ id: "session:chat", title: "Chat", provider: "test-provider", sessionKind: "assistantChat", status: "idle", agentId: agent.agentId });
     seed.upsertTimelineItemProjection("session:knowledge", { id: "message:memory", type: "userMessage", text: "I prefer concise answers across all projects." });
@@ -63,6 +66,21 @@ function intercept(store, command) {
     return typeof value === "function" ? value.bind(target) : value;
   } });
 }
+
+test("memory tools keep host callbacks outside the database Worker", async () => {
+  const f = await fixture({ bindWorker: true });
+  try {
+    const service = new AsyncMemoryOperationService({ store: f.store, hubService: new AsyncHubService({ store: f.store }) });
+    const call = (tool, args) => service.execute({ tool, actorId: f.worker.actorId, metadata: f.worker,
+      arguments: args, context: { revalidate() {} } });
+    const { memory } = await call("corptie_memory_remember", { scope: "work", content: "Worker regression", kind: "fact" });
+    assert.equal(memory.ownerId, f.worker.workId);
+    const read = await call("corptie_memory_get", { memory_id: memory.id });
+    assert.equal(read.memory.content, "Worker regression");
+    const search = await call("corptie_memory_search", { intent: "Worker regression" });
+    assert.ok(search.memories.some(item => item.id === memory.id));
+  } finally { await f.close(); }
+});
 
 test("real Artifact worker stores multi-megabyte bytes on host and replays only committed identities", { timeout: 30000 }, async () => {
   const f = await fixture();

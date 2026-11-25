@@ -57,14 +57,16 @@ export class CoordinationShadowDatabaseService {
       [requestId, mainId, turnId, body, JSON.stringify(source ?? {}), new Date().toISOString()]);
     this.store.scheduleSave();
     const row = this.store.selectOne("SELECT * FROM coordination_shadow_requests WHERE main_session_id=? AND source_turn_id=?", [mainId, turnId]);
-    this.scheduleRequests(mainId);
-    return { requestId: row.request_id, status: row.mailbox_message_id ? "queued" : "accepted" };
+    if (!row.mailbox_message_id) {
+      this.deliverRequest(row.request_id, mailbox);
+    }
+    return { requestId: row.request_id, status: "queued" };
   }
   deliverRequest(requestId, mailbox) {
     const row = this.store.selectOne("SELECT * FROM coordination_shadow_requests WHERE request_id=?", [requestId]);
     if (!row) return;
     if (row.mailbox_message_id) { this.reconcileMailbox(mailbox, row.main_session_id); return; }
-    const target = this.readyRecipient(row.main_session_id);
+    const target = this.mailboxRecipient(row.main_session_id);
     this.store.runInTransaction(() => {
       const message = mailbox.receiveEvent({ recipientSessionId: target.sessionId, sourceType: "background", sourceId: requestId,
         intent: "response_required", priority: 50, idempotencyKey: requestId, body: row.body,
@@ -160,10 +162,12 @@ export class CoordinationShadowDatabaseService {
   }
 
 
-  readyRecipient(mainId) {
-    const target = this.resolveRecipient(mainId);
-    if (target.status !== 'ready') fail(target.reason ?? 'SHADOW_SESSION_PREPARING');
-    return target;
+  mailboxRecipient(mainId) {
+    const address = this.store.selectOne(`SELECT l.logical_session_id FROM coordination_shadow_sessions s
+      JOIN logical_sessions l ON l.logical_session_id=s.shadow_session_id AND l.deleted_at IS NULL
+      WHERE s.main_session_id=?`, [mainId]);
+    if (!address) this.store.afterCommit(() => this.requestRecovery(mainId));
+    return { sessionId: address?.logical_session_id ?? mainId };
   }
   title(mainId) { return `影子会话_${mainId.replace(/[^a-zA-Z0-9_-]/g, "_")}_${randomUUID().slice(0, 8)}`; }
   channelRecipient(envelope) {
@@ -299,7 +303,7 @@ export class CoordinationShadowDatabaseService {
     const report = this.store.selectOne("SELECT * FROM coordination_shadow_reports WHERE report_id=? AND main_session_id=?", [reportId, mainId]);
     const question = report?.decision_json && JSON.parse(report.decision_json);
     if (!question?.question) fail("SHADOW_DECISION_NOT_FOUND");
-    const target = this.readyRecipient(mainId);
+    const target = this.mailboxRecipient(mainId);
     if (question.answerMessageId) return { messageId: question.answerMessageId, reused: true };
     let message;
     this.store.runInTransaction(() => {
@@ -321,7 +325,7 @@ export class CoordinationShadowDatabaseService {
   deliveryBlocked(operation, mailbox) {
     const review = this.store.selectOne("SELECT * FROM coordination_shadow_reclamation WHERE task_id=?", [operation.taskId]);
     if (!review || review.shadow_session_id !== operation.actor.id) fail("SHADOW_DELIVERY_EVENT_INVALID");
-    const target = this.readyRecipient(review.main_session_id);
+    const target = this.mailboxRecipient(review.main_session_id);
     const idempotencyKey = `delivery-blocked:${operation.operationId}:${operation.errorCode}`;
     const authorization = { ownerLogicalSessionId: target.sessionId, sourceId: operation.operationId,
       purpose: "shadow_delivery_blocked", shadowDeliveryId: operation.operationId, idempotencyKey };

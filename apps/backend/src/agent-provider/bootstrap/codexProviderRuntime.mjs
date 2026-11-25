@@ -24,6 +24,8 @@ export class CodexProviderRuntime {
   interruptTurn(...args) { return this.client.interruptTurn(...args); }
   probeTurnExecution(...args) { return this.client.probeTurnExecution(...args); }
   inspectEmptyThreadForRouteCommit(...args) { return this.client.inspectEmptyThreadForRouteCommit(...args); }
+  readMissingFinalItems(...args) { return this.client.readMissingFinalItems(...args); }
+  liveItemForThread(...args) { return this.client.liveItemForThread(...args); }
   liveItemsForThread(...args) { return this.client.liveItemsForThread(...args); }
   attachManagedImagesToLiveItem(...args) { return this.client.attachManagedImagesToLiveItem(...args); }
   readAccountRateLimits(...args) { return this.client.readAccountRateLimits(...args); }

@@ -181,3 +181,19 @@ test("asynchronous route validation reserves one permit and cannot probe after i
   assert.equal(f.target.timer, activityTimer, "stale validation cannot postpone an activity timer");
   f.scheduler.close();
 });
+
+test("terminal probe recovers the exact missing final item and retries unavailable history", async () => {
+  const missing = [{ id: "answer", createdAt: "2026-11-25T00:00:00Z" }];
+  let available = false;
+  const request = async (method, args) => {
+    if (method === "thread/read") return { thread: { id: "native", status: { type: "idle" } } };
+    const other = { type: "agentMessage", phase: "final_answer", id: "answer", text: "other turn" };
+    return { data: [{ id: "other", items: [other] }, { id: "turn", status: "completed",
+      items: args.itemsView === "full" && available ? [{ ...other, text: "original reply" }] : [] }] };
+  };
+  await assert.rejects(probeCodexTurnExecution(request, "native", "turn", missing), { code: "FINAL_ANSWER_RECOVERY_PENDING" });
+  available = true;
+  const result = await probeCodexTurnExecution(request, "native", "turn", missing);
+  assert.deepEqual(result.recoveredItems.map(({ id, turnId, text, createdAt }) =>
+    [id, turnId, text, createdAt]), [["answer", "turn", "original reply", missing[0].createdAt]]);
+});

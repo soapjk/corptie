@@ -630,7 +630,7 @@ test("pending collaboration confirmations are delivered exactly once on the firs
         status: "complete",
         items: [{
           id: "collaboration-confirmation:confirmation-a",
-          type: "collaborationConfirmation",
+          type: "collaborationConfirmation", collaborationAuthorizationKind: "session_channel",
           status: "pending",
           collaborationConfirmationId: "confirmation-a",
           collaborationConfirmationStatus: "pending",
@@ -651,7 +651,7 @@ test("pending collaboration confirmations are delivered exactly once on the firs
   await manager.syncBot("bot-a");
 
   assert.equal(cards.length, 1);
-  assert.equal(cards[0].header.subtitle.content, "Corptie · 确认发送协作任务");
+  assert.equal(cards[0].header.subtitle.content, "Corptie · 授权并发送通道消息");
 });
 
 test("collaboration requests and the receiving Session's follow-up are both projected to Feishu", async () => {
@@ -803,7 +803,7 @@ test("collaboration confirmation callbacks resolve the request and replace the c
         title: "Session A",
         items: [{
           id: "collaboration-confirmation:confirmation-a",
-          type: "collaborationConfirmation",
+          type: "collaborationConfirmation", collaborationAuthorizationKind: "session_channel",
           collaborationConfirmationId: "confirmation-a",
           collaborationConfirmationStatus: "confirmed",
           collaborationRecipientName: "Target Agent",
@@ -850,7 +850,7 @@ test("collaboration confirmation cards update when resolved from another client"
         status: "complete",
         items: [{
           id: "collaboration-confirmation:confirmation-a",
-          type: "collaborationConfirmation",
+          type: "collaborationConfirmation", collaborationAuthorizationKind: "session_channel",
           collaborationConfirmationId: "confirmation-a",
           collaborationConfirmationStatus: "rejected",
           collaborationRecipientName: "Target Agent",

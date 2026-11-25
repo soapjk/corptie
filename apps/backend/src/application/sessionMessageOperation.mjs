@@ -15,7 +15,7 @@ import { isDirectUserOperation } from "./manualChildStop.mjs";
 // the queue remain existing services; this module defines their ordered use.
 export function createSessionMessageOperation({
   store, requireSessionReference, agentProviderRegistry, sessionChannelService,
-  resolveSessionChannelRequest, collaborationCore, resolveCollaborationConfirmation,
+  resolveSessionChannelRequest, collaborationCore,
   sessionBindingReadinessProbe, sessionApplicationService, emitEvent, now,
   decorateSessionForClient, chatResourceService, providerTurnResponseWatchdog,
   onTurnAccepted = () => {},
@@ -72,17 +72,6 @@ async function sendUnifiedSessionMessage(sessionId, input, source = { type: "des
       source
     );
     return { accepted: true, mode: "session-channel-authorization", sessionId: publicSessionId, channelRequest: request };
-  }
-  const pendingConfirmation = confirmationReply
-    ? await beforeMessageDispatch(() => collaborationCore.pendingTaskConfirmationForSession(routedSessionId))
-    : null;
-  if (pendingConfirmation) {
-    const confirmation = await resolveCollaborationConfirmation(
-      pendingConfirmation.confirmationId,
-      confirmationReply === "confirm",
-      source
-    );
-    return { accepted: true, mode: "collaboration-confirmation", sessionId: publicSessionId, collaborationConfirmation: confirmation };
   }
 
   const slashCommand = parseSlashCommand(value);

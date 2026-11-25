@@ -26,7 +26,7 @@ function isPendingApprovalItem(item) {
 }
 
 function isPendingCollaborationConfirmationItem(item) {
-  return item?.type === "collaborationConfirmation"
+  return item?.type === "collaborationConfirmation" && item.collaborationAuthorizationKind === "session_channel"
     && collaborationConfirmationStatus(item) === "pending";
 }
 

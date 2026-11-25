@@ -18,7 +18,7 @@ export function startClientDeviceGateway({
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
   switchSessionProvider, workService, workInitializationService, inspectTaskWorktree, reclaimTaskWorktree, readSessionWorktree, setWorktreeAutoFollow,
   sendUnifiedSessionMessage, admitReliableMessage, interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, respondUnifiedSessionApproval,
-  respondUnifiedSessionUserInput, resolveCollaborationConfirmation, resolveSessionChannelRequest,
+  respondUnifiedSessionUserInput, resolveSessionChannelRequest,
   publishStateChangesIfNeeded, workDiscussionService,
   sessionApplicationService, workSessionStartApplicationService, chatResourceService, launchAgentSession,
   decorateSessionForClient, readSessionUsage, setTaskArchivedForEntityRoutes,
@@ -67,7 +67,6 @@ export function startClientDeviceGateway({
       send: sendUnifiedSessionMessage, admitReliableMessage, stop: interruptUnifiedSession,
       respondToApproval: respondUnifiedSessionApproval,
       respondToUserInput: respondUnifiedSessionUserInput,
-      respondToCollaborationConfirmation: resolveCollaborationConfirmation,
       respondToSessionChannelRequest: resolveSessionChannelRequest,
       onReceiptChanged: (deviceId, receipt) => getClientDeviceGateway()?.events.publishReceipt(deviceId, receipt),
       markRead: async (sessionId, throughSequence) => {

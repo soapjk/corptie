@@ -4,7 +4,6 @@ import { normalizeStoredItem } from "../src/store/storedTimelinePresentation.mjs
 import { CHILD_TASK_RESULT_NOTICE_PREFIX } from "../src/utils/sessionEventPresentation.mjs";
 import {
   automationTimelineItems,
-  collaborationEnvelopeFailure
 } from "../src/utils/sessionEventPresentation.mjs";
 
 test("unnamed automation leaves localization to clients without changing an explicit Automation title", () => {
@@ -88,27 +87,6 @@ test("unlinked legacy events only retain the existing created, due and queued ca
   assert.deepEqual(items.map((item) => item.automationEventType), [
     "ScheduledSessionTaskCreated", "ScheduledSessionTaskDue", "ScheduledSessionRunQueued"
   ]);
-});
-
-test("collaboration cards require a queryable task and complete envelope", () => {
-  const task = { kind: "collaboration", source: { taskId: "task:valid" } };
-  const collaborationTask = { taskId: "task:valid" };
-  const envelope = {
-    task: { taskId: "task:valid", sourceWorkId: "work:source", targetWorkId: "work:target" },
-    message: {
-      senderSessionId: "session:source",
-      recipientSessionId: "session:target",
-      body: "Review this.",
-      envelope: {
-        sender: { sessionId: "session:source" },
-        recipient: { sessionId: "session:target" }
-      }
-    }
-  };
-  assert.equal(collaborationEnvelopeFailure({ task, collaborationTask, envelope }), null);
-  assert.equal(collaborationEnvelopeFailure({ task, collaborationTask: null, envelope }), "task_not_found");
-  assert.equal(collaborationEnvelopeFailure({ task, collaborationTask, envelope: { ...envelope, message: { ...envelope.message, body: "" } } }), "missing_message_body");
-  assert.equal(collaborationEnvelopeFailure({ task: { ...task, source: {} }, collaborationTask, envelope }), "missing_task_id");
 });
 
 test("every lifecycle event updates one run identity without duplicating instruction text", () => {

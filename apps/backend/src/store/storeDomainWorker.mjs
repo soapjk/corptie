@@ -3,7 +3,6 @@ import { createBenchmarkDatabase } from "./benchmarkDatabase.mjs";
 import { readFailedStartupAllocation, readTaskStartupWorktree, readTaskWorktreeOccupancy } from "./taskWorktreeInspectionDomain.mjs";
 import { readClaudeStoredSession, persistClaudeSessionIdentity } from "./claudeSessionIdentityDomain.mjs";
 import { CollaborationRouter } from "../application/collaborationRouter.mjs";
-import { recoverCollaborationDeliveriesAfterCodexRolloutRepair } from "../application/collaborationDeliveryInfrastructureRecovery.mjs";
 import { readMcpInteractionRoute, createMcpInteractionItem, settleMcpInteractionItem } from "./mcpInteractionDomain.mjs";
 import { McpRegistryDatabase } from "./mcpRegistryDatabase.mjs";
 import { PlatformConfirmationService } from "../application/platformConfirmationService.mjs";
@@ -209,9 +208,6 @@ handlers = {
     return previous ? store.getProviderThreadBinding(previous.source_thread_id)?.providerSessionId ?? null : null;
   },
   rankCollaborationResources: input => new CollaborationRouter({store}).route(input),
-  recoverRelocatedRolloutDeliveries: id => recoverCollaborationDeliveriesAfterCodexRolloutRepair({
-    store, core: coordination.services.core, rolloutPathRepair: {repairs:[{id}]}
-  }),
   initializeBenchmarkSchema() { new BenchmarkControlStore({store}).initialize(); return true; },
   ensureBuiltinComputerUse: config => ensureBuiltinComputerUse(store, config),
   reconcileInterruptedSkillInstallations: () => reconcileInterruptedSkillInstallations(store),

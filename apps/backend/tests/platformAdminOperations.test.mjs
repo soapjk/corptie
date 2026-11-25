@@ -112,7 +112,7 @@ test("high-impact Artifact actions consume a Session-and-digest-bound server con
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
-test("platform collaboration discovers exact Sessions, starts shared-lifecycle Workers, and stages only Session-to-Session tasks", async () => {
+test("platform collaboration discovers exact Sessions, starts Workers, and rejects retired request actions", async () => {
   const f = await fixture();
   try {
     const workerAgent = f.store.createAgent({ name: "Worker", role: "independentContributor" });
@@ -124,11 +124,12 @@ test("platform collaboration discovers exact Sessions, starts shared-lifecycle W
     assert.deepEqual(discovered.result.sessions.map((entry) => entry.sessionId), ["session:target"]);
     await f.service.execute({ actorId: "assistant", sessionId: "provider:platform", tool: "corptie_platform_collaboration_manage", arguments: { action: "start_worker", task_id: task.id, agent_id: workerAgent.agentId, resource_version: task.resource_version, provider_id: "claude-sdk", idempotency_key: "start-worker" } });
     assert.equal(f.started[0].taskId, task.id);
-    const proposed = await f.service.execute({ actorId: "assistant", sessionId: "provider:platform", tool: "corptie_platform_collaboration_manage", arguments: { action: "request", session_id: "session:target", title: "Review", summary: "Review the target", type: "question", idempotency_key: "request-target" } });
-    assert.equal(proposed.result.confirmation.request.initiatorSessionId, "session:platform");
-    assert.equal(proposed.result.confirmation.request.recipientSessionId, "session:target");
-    assert.ok(proposed.result.confirmation.request.recipientSessionId);
-    assert.equal(f.store.selectAll("SELECT * FROM collaboration_requests").length, 0, "staging never creates a formal Task before user confirmation");
+    await assert.rejects(f.service.execute({ actorId: "assistant", sessionId: "provider:platform",
+      tool: "corptie_platform_collaboration_manage", arguments: { action: "request", session_id: "session:target" }
+    }), { code: "INVALID_ACTION" });
+    await assert.rejects(f.service.execute({ actorId: "assistant", sessionId: "provider:platform",
+      tool: "corptie_platform_sessions_manage", arguments: { action: "send", session_id: "session:target", message: "peer" }
+    }), { code: "INVALID_ACTION" });
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 

@@ -48,3 +48,39 @@ test("terminal ingestion never embeds items and choice parsing reads the final a
   assert.deepEqual(choiceTexts, ["durable final answer"]);
   await receiver.close();
 });
+
+test("stream bursts bypass persistence and final answers retain native text under saturation", async () => {
+  let reads = 0;
+  const events = [];
+  const receiver = createCodexNotificationReceiver({
+    store: { readProviderIngressContext: async (_, thread) => {
+      reads++;
+      return { session: { id: thread }, logicalRoute: { legacySessionId: thread },
+        binding: { bindingId: thread, providerSessionId: thread, providerId: "codex-app-server", routingVersion: 1 } };
+    } },
+    codexRuntime: {
+      liveItemForThread: (_, id) => ({ id, type: "agentMessage", text: "", presentationRole: "final_answer" }),
+      liveItemsForThread: () => []
+    },
+    sessionStateDiagnostics: { record() {} }, agentProviderRegistry: { supports: () => true },
+    providerEventIngestion: { ingest: async event => { events.push(event); return { status: "applied", event }; } },
+    now: () => new Date().toISOString()
+  });
+  const send = (threadId, method, params = {}) => receiver.handleCodexAppServerNotificationSafely({
+    method, params: { threadId, turnId: "turn", ...params }
+  });
+  await Promise.all(Array.from({ length: 1024 }, () => send("one", "item/agentMessage/delta", { delta: "text" })));
+  assert.equal(reads, 0);
+  const pending = Array.from({ length: 256 }, () => send("one", "thread/tokenUsage/updated"));
+  for (const thread of ["one", "two"]) {
+    pending.push(send(thread, "item/completed", { item: { id: thread, type: "agentMessage", phase: "final_answer", text: thread } }));
+    pending.push(send(thread, "turn/completed", { turn: { id: "turn", status: "completed" } }));
+  }
+  await Promise.all(pending);
+  for (const thread of ["one", "two"]) {
+    const final = events.filter(e => e.providerSessionId === thread && e.type !== "usage.updated");
+    assert.deepEqual(final.map(e => e.type), ["assistant.message.completed", "turn.completed"]);
+    assert.equal(final[0].payload.item.text, thread);
+  }
+  await receiver.close();
+});

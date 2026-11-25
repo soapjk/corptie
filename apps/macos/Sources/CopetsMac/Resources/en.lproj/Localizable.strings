@@ -34,7 +34,6 @@
 "会话协作" = "Session Collaboration";
 "取消" = "Cancel";
 "确认发送" = "Confirm Send";
-"确认发送协作任务" = "Confirm Collaboration Task";
 "任务详情" = "Task Details";
 "验收标准" = "Acceptance criteria";
 "理想状态" = "Ideal State";
@@ -61,7 +60,6 @@
 "Choose a log directory" = "Choose a log directory";
 "Choose log directory" = "Choose log directory";
 "Backend logs rotate automatically at 20 MB and keep five backups." = "Backend logs rotate automatically at 20 MB and keep five backups.";
-"协作任务" = "Collaboration Task";
 "Context" = "Context";
 "Execution Context" = "Context";
 "Execution Action" = "Action";
@@ -738,7 +736,6 @@
 "当前角色" = "Current Role";
 "当前 Session" = "Current Session";
 "未知 Session" = "Unknown Session";
-"未命名协作任务" = "Untitled Collaboration Task";
 "协作消息正文不可用" = "Collaboration message unavailable";
 "来自会话" = "From Session";
 "发送至角色" = "To Role";

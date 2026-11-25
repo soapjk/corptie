@@ -6,7 +6,7 @@ import { handleScheduledSessionTaskHttpRequest } from "./scheduledSessionTaskHtt
 // the host runs its global Store and development-preview guards first.
 export function createCollaborationHttpRoutes({
   collaborationCore, sessionCollaborationV2Enabled, sessionCollaborationService,
-  sessionChannelService, emitEvent, resolveCollaborationConfirmation, resolveSessionChannelRequest,
+  sessionChannelService, emitEvent, resolveSessionChannelRequest,
   projectSessionChannelMessageForSender, syncSessionChannelDeliveriesIntoAgentWorkQueue,
   sessionWorkspaceOperations, memoryOperationService, skillRegistryService, reportTaskAcceptanceForAgent,
   sessionContextReferenceService, scheduledSessionTaskService,
@@ -20,13 +20,6 @@ export function createCollaborationHttpRoutes({
       core: collaborationCore,
       sessionCollaborationService: sessionCollaborationV2Enabled ? sessionCollaborationService : null,
       sessionChannelService,
-      onConfirmationStaged: async (confirmation) => {
-        emitEvent("CollaborationConfirmationRequested", {
-          sessionId: confirmation.sourceSessionId,
-          confirmation
-        }, { sessionId: confirmation.sourceSessionId });
-      },
-      onConfirmationResolved: resolveCollaborationConfirmation,
       onChannelRequestStaged: async (channelRequest) => {
         emitEvent("SessionChannelAuthorizationRequested", {
           sessionId: channelRequest.requestingSessionId,

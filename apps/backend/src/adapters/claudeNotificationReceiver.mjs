@@ -21,7 +21,8 @@ export function createClaudeNotificationReceiver({
   }
 
   function submit(event, settled) {
-    return ingress.run(event?.providerSessionId ?? "unbound", { event, settled }, process)
+    return ingress.run(event?.providerSessionId ?? "unbound", { event, settled }, process,
+      settled || ["assistant.message.completed", "turn.completed", "turn.failed", "turn.cancelled"].includes(event?.type))
       .catch(error => reportFailure(event, error));
   }
 
