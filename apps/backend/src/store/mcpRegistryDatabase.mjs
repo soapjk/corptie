@@ -62,16 +62,19 @@ export class McpRegistryDatabase {
        enabled, tool_count, verified_at, last_checked_at, last_check_status,
        observed_tool_names_json, source_kind, source_locator, source_revision, package_root,
        package_hash, descriptor_path, credential_ref, credential_names_json, install_request_id,
-       created_at, updated_at, runtime_profile)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'available', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       created_at, updated_at, runtime_profile, last_error_code)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [serverId, verified.name, verified.url ?? "", verified.transport, verified.command ?? null,
-      JSON.stringify(verified.args ?? []), verified.cwd ?? null, verified.toolCount, now, now,
+      JSON.stringify(verified.args ?? []), verified.cwd ?? null, metadata.authorizationRequired ? 0 : 1,
+      verified.toolCount, metadata.authorizationRequired ? "" : now, now,
+      metadata.authorizationRequired ? "authentication_required" : "available",
       JSON.stringify(verified.toolNames), metadata.sourceKind ?? "direct", metadata.sourceLocator ?? null,
       metadata.sourceRevision ?? null, metadata.packageRoot ?? null, metadata.packageHash ?? null,
       metadata.descriptorPath ?? null, metadata.credentialRef ?? null,
-      JSON.stringify(metadata.credentialNames ?? []), metadata.installRequestId ?? null, now, now, verified.runtimeProfile ?? null]);
+      JSON.stringify(metadata.credentialNames ?? []), metadata.installRequestId ?? null, now, now, verified.runtimeProfile ?? null,
+      metadata.authorizationRequired ? "MCP_AUTHENTICATION_REQUIRED" : null]);
     this.store.scheduleSave();
-    this.#recordRuntimeEventBestEffort({ serverId, stage: "tools-list", status: "success",
+    if (!metadata.authorizationRequired) this.#recordRuntimeEventBestEffort({ serverId, stage: "tools-list", status: "success",
       toolCount: verified.toolCount });
     return this.get(serverId);
   }
@@ -328,6 +331,11 @@ export class McpRegistryDatabase {
       verified.runtimeProfile ?? null, now, serverId, current.configRevision]);
     if (this.store.db.getRowsModified() !== 1) {
       throw registryError("MCP_CONFIG_STALE", "MCP Server configuration changed during verification.", 409);
+    }
+    // Completing a never-verified pending installation makes the resource
+    // available. Session activation remains entirely user controlled.
+    if (current.verifiedAt === "" && current.lastCheckStatus === "authentication_required") {
+      this.store.db.run("UPDATE mcp_server_registry SET enabled = 1 WHERE server_id = ?", [serverId]);
     }
     if (current.credentialRef && current.credentialRef !== credentialRef) {
       this.enqueueCleanup("credential_ref", current.credentialRef, serverId);

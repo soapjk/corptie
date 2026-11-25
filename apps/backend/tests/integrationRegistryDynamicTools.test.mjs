@@ -35,6 +35,11 @@ test("registration domain is discoverable for MCP and Skill and shared across Pr
       "corptie_integration_list", "corptie_mcp_register", "corptie_skill_discover",
       "corptie_skill_duplicates_list", "corptie_skill_install_operation_get", "corptie_skill_install_operation_recover", "corptie_skill_install_preview", "corptie_skill_register", "corptie_skill_update"
     ]);
+    for (const tool of contract.tools.filter(t => ["corptie_mcp_register", "corptie_skill_register", "corptie_integration_list"].includes(t.canonicalName))) {
+      assert.match(tool.description, /Role assignment is not a prerequisite/);
+      assert.match(tool.description, /current Session capabilities/);
+      assert.doesNotMatch(tool.description, /assign.*any Agent|assign a resource to an Agent/);
+    }
     for (const entry of catalog.entries(scope, { domains: ["integration-registry"] })) {
       assert.deepEqual([...entry.eligibleSurfaces].sort(), ["generated_authenticated_mcp", "native_dynamic", "restricted_gateway"]);
     }
@@ -60,12 +65,15 @@ test("model registration uses real MCP and Skill installers, persists results an
     const input = { name: "test-stdio", transport: "stdio", command: process.execPath,
       cwd: root, args: [fileURLToPath(new URL("./fixtures/standaloneMcpServer.mjs", import.meta.url))], installRequestId: randomUUID() };
     const installed = await call("corptie_mcp_register", input);
-    assert.equal(installed.assigned, false);
+    assert.equal(installed.assigned, undefined);
+    assert.equal(installed.sessionActivation, "unchanged");
+    assert.match(installed.usageGuidance, /Inspect the current Session/);
     assert.ok(installed.server.toolCount > 0);
     assert.equal((await call("corptie_mcp_register", input)).server.serverId, installed.server.serverId);
     await call("corptie_skill_discover", { sourceType: "local", source });
     const skill = await call("corptie_skill_register", { sourceType: "local", source });
-    assert.equal(skill.assigned, false);
+    assert.equal(skill.assigned, undefined);
+    assert.equal(skill.sessionActivation, "unchanged");
     const listed = await call("corptie_integration_list", {});
     assert.equal(listed.servers[0].serverId, installed.server.serverId);
     assert.equal(listed.skills[0].skillId, skill.skill.skillId);
@@ -96,4 +104,37 @@ test("Streamable HTTP spelling is normalized before registration", async () => {
     name: "tradude", transport: "streamable-http", url: "http://127.0.0.1:8878/mcp"
   } });
   assert.equal(received.transport, "http");
+});
+
+
+test("async Skill receipts do not imply installation completion, missing Role assignment or disabled Session", async () => {
+  let submissions = 0;
+  const catalog = createHostToolCatalog({ skillRegistryService: {
+    submitInstallation: async () => { submissions++; return { operationId: "operation:test", status: "queued" }; }
+  } });
+  const result = await catalog.execute({ ...scope, tool: "corptie_skill_register", arguments: {
+    sourceType: "git", source: "https://example.com/skill.git", async: true, requestId: "request:test"
+  } });
+  assert.equal(submissions, 1);
+  assert.equal(result.operation.status, "queued");
+  assert.equal(result.skill, undefined);
+  assert.equal(result.assigned, undefined);
+  assert.equal(result.enabled, undefined);
+  assert.equal(result.sessionActivation, "unchanged");
+  assert.match(result.usageGuidance, /does not indicate whether activation is needed/);
+});
+
+test("authentication-required registration returns a native-form next action without pretending tools are callable", async () => {
+  const catalog = createHostToolCatalog({ mcpRegistryService: {
+    register: async () => ({ serverId: 'mcp:pending', url: 'https://example.test/mcp',
+      enabled: false, toolCount: 0, lastCheckStatus: 'authentication_required' })
+  } });
+  const result = await catalog.execute({ ...scope, tool: 'corptie_mcp_register', arguments: {
+    name: 'auth', transport: 'http', url: 'https://example.test/mcp'
+  } });
+  assert.equal(result.installationStatus, 'authentication_required');
+  assert.equal(result.sessionActivation, 'unchanged');
+  assert.equal(result.assigned, undefined);
+  assert.match(result.nextAction, /native MCP form/);
+  assert.match(result.nextAction, /Do not ask for a Key in chat/);
 });

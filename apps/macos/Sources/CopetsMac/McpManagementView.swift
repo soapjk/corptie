@@ -4,6 +4,38 @@ import CryptoKit
 import SwiftUI
 import CorptieConversation
 
+// One event-driven native window; no polling and no credential values in events.
+@MainActor
+final class McpAuthorizationPresenter {
+    static let shared = McpAuthorizationPresenter()
+    private var window: NSWindow?
+    private var presented: Set<String> = []
+
+    func observe(data: String) {
+        struct Envelope: Decodable {
+            struct Payload: Decodable { let entity: ManagedMcpServer? }
+            let payload: Payload
+        }
+        guard let bytes = data.data(using: .utf8),
+              let server = try? JSONDecoder().decode(Envelope.self, from: bytes).payload.entity,
+              server.lastCheckStatus == "authentication_required",
+              !presented.contains(server.serverId) else { return }
+        // Additional requests remain in the registry; never replace a form in
+        // which the user may already be entering a secret.
+        guard window?.isVisible != true else { return }
+        if presented.count >= 128 { presented.removeAll(keepingCapacity: true) }
+        presented.insert(server.serverId)
+        let view = McpManagementView(roles: [], initialCredentialServerID: server.serverId)
+        let target = NSWindow(contentViewController: NSHostingController(rootView: view))
+        target.title = "MCP 凭证配置"
+        target.styleMask = [.titled, .closable, .resizable]
+        target.isReleasedWhenClosed = false
+        target.center()
+        window = target
+        target.makeKeyAndOrderFront(nil)
+    }
+}
+
 struct ManagedMcpServer: Decodable, Identifiable {
     let serverId: String
     let name: String
@@ -31,6 +63,7 @@ struct ManagedMcpServer: Decodable, Identifiable {
     let credentialNames: [String]
     var id: String { serverId }
     var toolCountLabel: String {
+        if lastCheckStatus == "authentication_required" { return "待填写凭证，工具尚未验证" }
         if lastCheckStatus == "not_checked" { return "工具数量待检测" }
         if lastCheckStatus != "available" {
             return observedToolNames.isEmpty ? "工具数量尚未确认" : "上次检测：\(toolCount) 个工具"
@@ -38,6 +71,7 @@ struct ManagedMcpServer: Decodable, Identifiable {
         return "\(toolCount) 个工具"
     }
     var toolCheckLabel: String {
+        if lastCheckStatus == "authentication_required" { return "服务器要求鉴权（HTTP 401）" }
         if lastCheckStatus == "not_checked" { return "尚未检测工具列表" }
         return lastCheckStatus == "available" ? "工具列表检测成功" : "工具列表检测失败"
     }
@@ -428,7 +462,9 @@ private final class McpManagementModel: ObservableObject {
             let result = try await request("mcp-servers", method: "POST", body: body,
                                            as: McpServerEnvelope.self)
             await load(roleId: roleId)
-            OperationNotificationManager.shared.complete(.init(category: .mcp, outcome: .succeeded, name: "MCP installation"))
+            if result.server.lastCheckStatus != "authentication_required" {
+                OperationNotificationManager.shared.complete(.init(category: .mcp, outcome: .succeeded, name: "MCP installation"))
+            }
             return true
         } catch {
             OperationNotificationManager.shared.complete(.init(category: .mcp, outcome: OperationNotificationOutcome.errorOutcome(error), name: "MCP installation"))
@@ -753,11 +789,14 @@ struct McpManagementView: View {
     var preferredSize = CGSize(width: 760, height: 620)
     @State private var showsDiagnostics = false
     @State private var diagnosticTask: Task<Void, Never>?
+    @State private var presentedAuthorizationIDs: Set<String> = []
+    let initialCredentialServerID: String?
 
     init(roles: [Role], preferredSize: CGSize = CGSize(width: 760, height: 620),
-         initialRoleId: String = "") {
+         initialRoleId: String = "", initialCredentialServerID: String? = nil) {
         self.roles = roles
         self.preferredSize = preferredSize
+        self.initialCredentialServerID = initialCredentialServerID
         _selectedRoleId = State(initialValue: "")
     }
 
@@ -813,6 +852,13 @@ struct McpManagementView: View {
         .frame(width: preferredSize.width, height: preferredSize.height)
         .background(Color(nsColor: .textBackgroundColor))
         .task(id: selectedRoleId) { await model.load(roleId: selectedAgent?.roleId) }
+        .onChange(of: model.servers.filter { $0.lastCheckStatus == "authentication_required" }.map(\.serverId)) { _, ids in
+            guard initialCredentialServerID != nil, editingServer == nil,
+                  let id = ids.first(where: { !presentedAuthorizationIDs.contains($0) && (initialCredentialServerID == nil || initialCredentialServerID == $0) }),
+                  let server = model.servers.first(where: { $0.serverId == id }) else { return }
+            presentedAuthorizationIDs.insert(id)
+            editingServer = server
+        }
         .onChange(of: diagnosticSessionName) { _, _ in
             diagnosticTask?.cancel()
             sessionAvailability = nil
@@ -935,6 +981,10 @@ struct McpManagementView: View {
                     .lineLimit(2)
             }
             HStack(spacing: 8) {
+                if server.lastCheckStatus == "authentication_required" {
+                    Button("填写凭证") { editingServer = server }
+                        .disabled(model.isWorking)
+                }
                 Text(server.toolCountLabel)
                     .font(WorkbenchTypography.font(for: .metadata)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
@@ -1601,6 +1651,10 @@ private struct McpEditView: View {
         _command = State(initialValue: server.command ?? "")
         _argumentsText = State(initialValue: server.args.joined(separator: "\n"))
         _workingDirectory = State(initialValue: server.cwd ?? "")
+        if server.lastCheckStatus == "authentication_required" {
+            _credentialAction = State(initialValue: "replace")
+            _credentialRows = State(initialValue: [McpCredentialInput(name: "Authorization")])
+        }
     }
 
     private var config: [String: Any] {
@@ -1670,6 +1724,10 @@ private struct McpEditView: View {
             }
             if credentialAction == "replace" {
                 McpCredentialFields(kind: transport, rows: $credentialRows)
+                if server.lastCheckStatus == "authentication_required" {
+                    Text("此端点返回 HTTP 401，尚未完成安装。若服务要求 Bearer，请在 Authorization 中填写 Bearer 加空格及 API Key。凭证不会进入聊天或回执。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Text("保存前只进行握手和工具列表验证；验证失败会保留原配置。成功后，已开启此 MCP 的会话可通过固定 Tool Host 看到更新。")
                 .font(.caption).foregroundStyle(.secondary)

@@ -713,6 +713,9 @@ final class BackendClient: ObservableObject {
     }
 
     private func handleGlobalEvent(_ eventName: String, data: String) async {
+        if eventName == "McpServerChanged" {
+            McpAuthorizationPresenter.shared.observe(data: data)
+        }
         if eventName == "SessionQuickMessagesChanged", let bytes = data.data(using: .utf8),
            let change = try? ClientQuickMessageInvalidation.decodeEnvelope(bytes) {
             if change.commonChanged == true { Self.quickMessageCache.commonChanged(host: baseURL.absoluteString) }
