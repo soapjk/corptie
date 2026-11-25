@@ -1,3 +1,4 @@
+import { childReclamationActive } from "./childReclamationActive.mjs";
 import { isMainThread } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -63,6 +64,8 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
     if (uncertain(task) || task.status === 'queued' && attempted(task)) return dispatchBlocked('DISPATCH_OUTCOME_UNKNOWN', 'blocked');
     const session = store.getSession(task.sessionId), logical = store.getLogicalSessionByLegacySessionId(task.sessionId);
     if (!session || session.archived || session.deletedAt || session.status === 'deleted') return dispatchBlocked('RECIPIENT_SESSION_NOT_FOUND', 'blocked');
+    if (session.taskId && childReclamationActive(store, session.taskId))
+      return dispatchBlocked('CHILD_RECLAMATION_IN_PROGRESS','rejected','宿主已接管该子任务并正在回收。');
     if (logical?.transitionState) return dispatchBlocked('WORKSPACE_TRANSITION_IN_PROGRESS');
     if (logical && logical.activeBinding?.state !== 'active') return dispatchBlocked('MAILBOX_ROUTE_UNAVAILABLE', 'blocked');
     const bound = core.getAgentForSession(task.sessionId);

@@ -97,7 +97,6 @@ export const collaborationDynamicTools = Object.freeze([
         conflict_job_id: { type:"string", minLength:1, description:"Delegate the related paused merge to this child. The child receives the target worktree while this conflict is active." },
         closeout_mode: { type:"string",enum:["host_on_result","model_review","user_signoff"],description:"Only set host_on_result when return of the final result authorizes automatic integration and cleanup. Use model_review only for an explicitly requested review with criteria. user_signoff waits for a user decision." },
         review_criteria: {type:"string",maxLength:2000,description:"Explicit user-requested model review criteria."},
-        required_file_types: { type: "array", description: "Only explicitly required output files, one MIME type per file (*/* for any format). Use a patch MIME type when the patch is the only implementation. Omit for ordinary code or discussion.", items: { type: "string" } },
         text: { type: "string", minLength: 1, maxLength: 49152 }, idempotency_key: { type: "string", minLength: 1, maxLength: 200 },
         creation: { type: "object", additionalProperties: false, properties: { title: { type: "string", minLength: 1 },
 
@@ -228,7 +227,7 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
     corptie_collaboration_tasks_list: () => client.get("/internal/collaboration/tasks"),
     corptie_collaboration_tasks_get: () => client.get(`/internal/collaboration/tasks/${encodeURIComponent(input.task_id)}`),
     corptie_task_dispatch: () => client.post("/internal/collaboration/tasks/dispatch", { items: input.items?.map(item => compact({
-      action: item.action, taskId: item.task_id, text: item.text, closeoutMode:item.closeout_mode, reviewCriteria:item.review_criteria, requiredFileTypes: item.required_file_types, conflictJobId: item.conflict_job_id, idempotencyKey: item.idempotency_key,
+      action: item.action, taskId: item.task_id, text: item.text, closeoutMode:item.closeout_mode, reviewCriteria:item.review_criteria, conflictJobId: item.conflict_job_id, idempotencyKey: item.idempotency_key,
       creation: item.creation ? taskCreationBody(item.creation) : undefined
     })) }),
     corptie_task_dispatch_retry: () => client.post("/internal/collaboration/tasks/dispatch/retry", { dispatchId: input.dispatch_id }),

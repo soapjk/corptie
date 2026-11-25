@@ -451,7 +451,7 @@ export class SessionCollaborationDatabaseService {
 
   prepareCoordinationDispatch(scope, item, { replay = false } = {}) {
     if (!item || typeof item !== "object" || Array.isArray(item)) throw coded("INVALID_DISPATCH", "Invalid dispatch.", 400);
-    assertKnown(item, ["action", "taskId", "text", "idempotencyKey", "creation", "requiredFileTypes", "conflictJobId","closeoutMode","reviewCriteria"]);
+    assertKnown(item, ["action", "taskId", "text", "idempotencyKey", "creation", "conflictJobId","closeoutMode","reviewCriteria"]);
     const request = { action: item.action, taskId: item.taskId ?? null, text: required(item.text, "text"),
       idempotencyKey: required(item.idempotencyKey, "idempotencyKey"), creation: null };
     if (item.conflictJobId != null) {
@@ -470,16 +470,11 @@ export class SessionCollaborationDatabaseService {
       } else if(item.reviewCriteria!=null) throw coded("INVALID_CLOSEOUT_MODE","评审标准需要对应的模型评审策略。",400);
       request.closeoutMode=item.closeoutMode;
     }
-    if (item.requiredFileTypes != null) {
-      if (!Array.isArray(item.requiredFileTypes) || !item.requiredFileTypes.every(type => typeof type === "string"
-        && /^(?:[A-Za-z0-9.+_-]+\/[A-Za-z0-9.+_-]+|\*\/\*)$/.test(type))) throw coded("INVALID_DISPATCH", "必交文件须使用 MIME 类型。", 400);
-      request.requiredFileTypes = item.requiredFileTypes.map(type => type.toLowerCase());
-    }
     if (Buffer.byteLength(request.text) > 48 * 1024 || request.idempotencyKey.length > 200) throw coded("DISPATCH_TOO_LARGE", "Dispatch exceeds its input budget.", 400);
     if (request.action === "request_reclamation") {
       const child = this.store.selectOne("SELECT work_id,parent_task_id FROM tasks WHERE id=?", [required(request.taskId,"taskId")]);
       if (!child || child.parent_task_id !== scope.parent.id || child.work_id !== scope.parent.work_id) throw coded("TASK_PARENT_OUTSIDE_SCOPE","Only direct children can be reclaimed.",403);
-      if (item.creation || item.conflictJobId || item.requiredFileTypes) throw coded("INVALID_DISPATCH","Reclamation accepts only an existing child.",400);
+      if (item.creation || item.conflictJobId) throw coded("INVALID_DISPATCH","Reclamation accepts only an existing child.",400);
     } else if (request.action === "send") {
       required(request.taskId, "taskId");
       if (!replay) this.assertDirectChild(scope, this.store.getTask(request.taskId));

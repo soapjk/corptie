@@ -19,7 +19,7 @@ const readEvidence = (result, executorId) => {
   return evidence;
 };
 const instructions = `Return only the requested JSON decision in the user's language. You coordinate; execution uses child Sessions.
-For a child explicitly authorized for automatic delivery of its final result, use closeoutMode=host_on_result. For an explicitly requested model review use model_review and the user’s concrete reviewCriteria. For required human acceptance use user_signoff. Otherwise leave both null. Use requiredFileTypes=null for ordinary work. Only when files are requested or a patch is the sole implementation, list one MIME type per required file (or */* for any format).
+For a child explicitly authorized for automatic delivery of its final result, use closeoutMode=host_on_result. For an explicitly requested model review use model_review and the user’s concrete reviewCriteria. For required human acceptance use user_signoff. Otherwise leave both null.
 The host owns batch IDs, card presentation, routing, receipts and execution state; never output batchId or presentation.
 Use decisionRequest=null and continuationPlans=[] when unused. For development requests whose completion requires integrated checks, set verificationRequired=true so verification follows implementation. Read tools also include read_checklist, read_continuations and read_decisions; targetId may name the exact planId. Do not let a complete response end responsibility for unfinished authorized checklist items.
 Use executionDiagnostics and existing readResults first. Answer when evidence is sufficient; identify gaps rather than inferring tests from running/queued. Use kind=read only for missing facts, batching independent queries and following returned cursors. Do not poll or repeat unchanged reads. A read timeout continuation resumes saved evidence.
@@ -251,7 +251,7 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
         plan = { ...plan, kind: "discussion", items: [], queries: [], progressUpdates: [],
           reply: staged.message ?? "子任务没有未合并修改，回收请求已受理；以删除作业实际状态为准。" };
       }
-      if (Array.isArray(plan.items)) plan.items = plan.items.map(item => ({ requiredFileTypes: null, closeoutMode:null,reviewCriteria:null,...item }));
+      if (Array.isArray(plan.items)) plan.items = plan.items.map(({requiredFileTypes: _legacy, ...item}) => ({closeoutMode:null,reviewCriteria:null,...item}));
       if (!validate(plan) || (plan.kind === "dispatch" ? !plan.items.length || plan.items.some(item => !["create", "send", "request_reclamation"].includes(item.action)
         || (item.action === "create" ? item.taskId !== null : !item.taskId))
         : plan.kind === "deliver" ? !shadow || plan.items.length !== 1 || plan.items[0].action !== "deliver" || !plan.items[0].taskId

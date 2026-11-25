@@ -3845,6 +3845,13 @@ test("seven formal reclamation requests create host operations without a summary
     assert.equal(accepted.reclamation.state,"queued");
     assert.equal(row.operation_id,null);
   }
+  const {assertChildDeliveryAuthority} = await import('../src/store/childTaskDeliveryDomainCommands.mjs');
+  f.store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?", [
+    JSON.stringify({manualChildStop:{actor:'user',occurredAt:new Date().toISOString()}}),failed.taskId]);
+  const pausedId = batch.dispatches[0].reclamation.operationId;
+  f.store.db.run("UPDATE child_task_delivery_operations SET state='waiting',error_code='CHILD_PAUSED_BY_USER' WHERE operation_id=?",[pausedId]);
+  assert.equal(assertChildDeliveryAuthority(f.store,pausedId).taskId,originalChild.id);
+  f.store.db.run("UPDATE child_task_delivery_operations SET state='queued',error_code=NULL WHERE operation_id=?",[pausedId]);
   assert.deepEqual(await f.shadow.deliveryEvidence(originalChild.id),["preserved-child-result"]);
   const duplicate = await submit("second-");
   assert.deepEqual(duplicate.dispatches.map(d=>d.dispatchId),batch.dispatches.map(d=>d.dispatchId));

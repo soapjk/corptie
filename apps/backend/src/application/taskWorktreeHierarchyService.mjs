@@ -9,6 +9,9 @@ import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { ProjectWorkspaceSnapshotService } from "./projectWorkspaceSnapshotService.mjs";
 import { gitScalarOutput } from "../utils/gitScalarOutput.mjs";
 
+import { AsyncLocalStorage } from "node:async_hooks";
+// Scoped to host-created Git delivery operations; unrelated integrations keep their idle checks.
+export const deliveryMergeTarget = new AsyncLocalStorage();
 const execFile = promisify(execFileCallback);
 async function runGit(path, args) {
   return (await execFile("git", ["-C", path, ...args], { encoding:"utf8", timeout:15000, maxBuffer:1024*1024 })).stdout;
@@ -114,7 +117,7 @@ export class TaskWorktreeHierarchyService {
       reservedWorktreeIds,writeWorktreeIds:isSync ? [...input.sourceWorktreeIds] : [targetId]};
   }
 
-  async assertIdle(ids,includeQueued=false) { return (await this.store.assertTaskWorktreesIdle(ids,includeQueued)); }
+  async assertIdle(ids,includeQueued=false) { return (await this.store.assertTaskWorktreesIdle(ids.filter(id=>id!==deliveryMergeTarget.getStore()),includeQueued)); }
   async assertOperationFresh(plan,jobId) {
     if(!plan.taskScope) { (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:plan.items.map(w=>w.worktreeId)}));return; }
     const scope=plan.taskScope,root=(await this.resolveTaskDelivery(scope.rootTaskId));

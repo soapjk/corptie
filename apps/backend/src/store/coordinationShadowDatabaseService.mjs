@@ -255,7 +255,7 @@ export class CoordinationShadowDatabaseService {
   recordDelivery({ shadowId, taskId, reportId, evidence }) {
     const delegation = this.assertDelegate(shadowId, "deliver_children"), child = this.store.getTask(taskId);
     if (!child || child.parent_task_id !== delegation.parent_task_id) fail("SHADOW_CHILD_OUTSIDE_SCOPE");
-    assertChildAutomationAllowed(this.store, taskId);
+
     const report = this.store.selectOne("SELECT * FROM coordination_shadow_reports WHERE report_id=? AND shadow_session_id=?", [reportId, shadowId]);
     if (!report || report.requirement_revision !== delegation.requirement_revision)
       fail("SHADOW_REQUIREMENT_CHANGED", "交付依据来自较早的需求或其他影子会话，需要按当前需求重新核对。");
@@ -288,7 +288,7 @@ export class CoordinationShadowDatabaseService {
     let firstError;
     for (const update of updates) {
       try {
-        if (manualChildHold(this.store, update.taskId) || !this.allowsModelReview(update.taskId)) continue;
+        if (!this.allowsModelReview(update.taskId)) continue;
         const evidence = this.deliveryEvidence(update.taskId);
         this.recordDelivery({ shadowId, taskId: update.taskId, reportId, evidence });
         admitted.push(update.taskId);

@@ -139,7 +139,7 @@ test("empty child can be retired without a Git Job or Artifact",async t=>{
   assert.equal((await settled(f,result.childDelivery.operationId)).state,"completed");
 });
 
-test("shadow technical review delivers Artifacts without fabricating user completion approval", async t => {
+test("shadow reclamation cleans working files without a user completion approval", async t => {
   const f = await fixture(t);
   const owned = await workingFile(f, "Result", "delivered result");
   reply(f, fileLink(f, owned));
@@ -161,7 +161,7 @@ test("shadow technical review delivers Artifacts without fabricating user comple
   assert.equal(result.actor.id, "logical:shadow");
   assert.equal(result.approvalOperationId, `review:one:${f.child.id}`);
   assert.equal(result.state, "completed", result.errorMessage);
-  assert.equal(f.store.getArtifact(owned.artifactId).boundTaskId, f.parent.id);
+  assert.equal(f.store.getArtifact(owned.artifactId), null);
   assert.equal(f.store.listTaskCompletionOperations(f.child.id).length, 0);
   assert.equal(f.store.getTask(f.child.id), null);
   assert.deepEqual(f.store.selectAll("PRAGMA foreign_key_check"), []);
@@ -311,6 +311,35 @@ test("cleanup recovery delivers missing Artifacts before deleting, using the ori
   assert.equal((await f.deletion.getOperation(result.operation.operationId)).state,"succeeded");
   assert.equal(f.store.getArtifact(artifact.artifactId).boundTaskId,f.parent.id);
   assert.equal(f.store.getTask(f.child.id),null);
+});
+
+test("startup resumes original deletion after worktree removal and artifact cleanup phase rejection", async t => {
+  const f = await fixture(t);
+  const retained = await workingFile(f, "Retained");
+  reply(f, fileLink(f, retained));
+  let first = true;
+  f.deletion.handleArtifacts = async ({task, disposition, actor: deletionActor}) => {
+    if (first) {
+      first = false;
+      f.store.markTaskWorktreeRemoved(task.id);
+      throw Object.assign(new Error("交付阶段已变化。"), {code:"CHILD_DELIVERY_PHASE_CHANGED"});
+    }
+    return f.artifacts.disposeBoundArtifactsForTaskDeletion({...f.context,
+      childDeliveryOperationId:deletionActor.id, revalidateUser:()=>f.service.assertAuthority(deletionActor.id)
+    }, task.id, disposition);
+  };
+  const accepted = await f.accept(await f.issue("phase-recovery"));
+  const id = accepted.childDelivery.operationId;
+  const blocked = await settled(f, id);
+  assert.equal(blocked.errorCode, "CHILD_DELIVERY_CLEANUP_FAILED");
+  const deletionId = blocked.progress.deletionOperationId;
+  assert.equal((await f.deletion.getOperation(deletionId)).stage, "artifact_cleanup");
+  await f.service.recover();
+  const completed = await settled(f, id);
+  assert.equal(completed.state, "completed", completed.errorMessage);
+  assert.equal(completed.progress.deletionOperationId, deletionId);
+  assert.equal((await f.deletion.getOperation(deletionId)).state, "succeeded");
+  assert.equal(f.store.getArtifact(retained.artifactId)?.boundTaskId, f.parent.id);
 });
 
 test("cleanup recovery starts pending code delivery and does not delete until its job finishes", async t => {
@@ -508,7 +537,7 @@ test("resource release resumes only the bound Git job; queued child input surviv
   await assert.rejects((f.service.ensureCodeDelivered(operation)), {code:"TASK_HIERARCHY_BUSY"});
   assert.deepEqual(attempts, []);
   f.service.hierarchy.assertIdle = (ids, includeQueued) => {
-    assert.deepEqual(ids, [git.worktreeId, git.parentWorktreeId]);
+    assert.deepEqual(ids, [git.worktreeId]);
     assert.equal(includeQueued, false);
   };
   f.store.createWorktreeIntegrationJob({id:job.id,repositoryId:git.repositoryId,status:job.status,phase:job.phase,planFingerprint:'original',details:{plan:job.plan,waitingForSession:job.waitingForSession}});
@@ -656,7 +685,7 @@ test("keep a fixed older version across devices and reclaim a document cycle aft
   assert.equal(f.store.getArtifact(second.artifactId),null);
 });
 
-test("a missing required file preserves the task; a later exact reply delivers the requested PDF and keeps an imported original private", async t => {
+test("legacy required file types do not block acceptance; explicit acceptance can still deliver a pinned PDF", async t => {
   const f = await fixture(t);
   const original = await f.artifacts.create(f.context,{scope:"task",boundTaskId:f.child.id,title:"Original",content:"source bytes"});
   const file = await workingFile(f,"Report","pdf body",{mimeType:"application/pdf"});
@@ -665,7 +694,7 @@ test("a missing required file preserves the task; a later exact reply delivers t
     request_json,runtime_json,mode_at_admission,target_task_id,status,created_at,updated_at) VALUES('dispatch:pdf','parent',?,'worker','pdf',?,'{}',0,?,'completed',?,?)`,
     [f.parent.id,JSON.stringify({requiredFileTypes:["application/pdf"]}),f.child.id,now,now]);
   reply(f,"只完成了调查");
-  await assert.rejects(f.issue(), {code:"CHILD_ARTIFACT_DELIVERABLE_MISSING"});
+  assert.ok(await f.issue());
   assert.ok(f.store.getTask(f.child.id));
   reply(f,fileLink(f,file));
   const accepted = await f.accept(await f.issue("ready"));
@@ -803,7 +832,7 @@ test('a replaced shadow cannot prepare a previously reviewed child delivery',asy
   assert.ok(f.store.getTask(f.child.id));
 });
 
-test('native reclamation delivers a pinned file and purges without a shadow or a completion approval', async t => {
+test('native reclamation skips file delivery and purges without a shadow or a completion approval', async t => {
   const f=await fixture(t);
   f.store.createSession({id:'session:parent',title:'Main',provider:'codex-app-server',agentId:f.agent.agentId,
     sessionKind:'worker',workId:f.work.id,taskId:f.parent.id});
@@ -814,6 +843,11 @@ test('native reclamation delivers a pinned file and purges without a shadow or a
   const history=()=>f.service.store.query('previewChildReclamationHistory',[f.parent.id,""]);
   assert.equal((await history()).items[0].disposition,'no_reclamation_request');
   await assert.rejects(f.service.store.command('requestNativeChildReclamation',[f.child.id,actor,null,'another-parent']),{code:'CHILD_DELIVERY_SCOPE_INVALID'});
+  f.store.db.run(`INSERT INTO agent_operations(task_id,agent_id,session_id,kind,priority,text,status,created_at,updated_at,execution_evidence_json)
+    VALUES ('op:stopped',?,'session:child','user',0,'','cancelled','then','then',?)`,
+    [f.agent.agentId,JSON.stringify({manualChildStop:{actor:'user',occurredAt:new Date().toISOString()}})]);
+  assert.ok(await f.service.hold(f.child.id));
+  assert.throws(()=>f.store.setTaskArchived(f.parent.id,true), {code:'TASK_HAS_CHILDREN'});
   const file=await workingFile(f,'Requested file');
   reply(f,fileLink(f,file));
   const receipt=await f.service.store.command('requestNativeChildReclamation',[f.child.id,actor]);
@@ -826,13 +860,22 @@ test('native reclamation delivers a pinned file and purges without a shadow or a
   assert.equal(fact.reclamationRequested,true);
   assert.deepEqual(await f.service.store.command('requestNativeChildReclamation',[f.child.id,actor]),receipt);
   assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM task_coordination_dispatches').n,0);
+  // A queued child action after reclamation admission must be stopped before capture.
+  const queued=f.store.enqueueAgentTask({taskId:"op:queued-closeout",agentId:f.agent.agentId,sessionId:"session:child",
+    kind:"user",priority:10,text:"later",source:{type:"desktop"}});
+  f.deletion.stopSession=async sessionId=>{
+    assert.equal(sessionId,"session:child");
+    f.store.updateAgentTask(queued.taskId,{status:"cancelled"});
+  };
   const final=await settled(f,operationId);
   assert.equal(final.state,'completed',final.errorMessage);
-  assert.equal(f.store.getArtifact(file.artifactId).boundTaskId,f.parent.id);
+  assert.notEqual(f.store.getArtifact(file.artifactId)?.boundTaskId,f.parent.id);
   assert.equal(f.store.selectOne('SELECT COUNT(*) n FROM coordination_shadow_reports').n,0);
   const {ChildTaskReclamationService}=await import('../src/application/childTaskReclamationService.mjs');
   const purge=new ChildTaskReclamationService({store:f.service.store,resources:{reclaimDeletedTask:async()=>{}}});
   await purge.reclaim(f.child.id);
+  // The parent is still executing: its own archive gate now applies.
+  assert.throws(()=>f.store.setTaskArchived(f.parent.id,true), {code:"TASK_ARCHIVE_BUSY"});
   const saved=f.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[f.child.id]);
   assert.equal(saved.operation_id,operationId);
   assert.ok(saved.completed_at);
