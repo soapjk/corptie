@@ -12,7 +12,7 @@ import { migrateArtifactTaxonomy } from "./artifactTaxonomyMigrations.mjs";
 import { migrateStartupOperations } from "./startupOperationMigrations.mjs";
 import { migrateTaskHierarchy } from "./taskHierarchyMigrations.mjs";
 import { migrateChildTaskDelivery } from "./childTaskDeliveryMigrations.mjs";
-import { migrateTaskCoordination, repairCompletedDispatchTurns } from "./taskCoordinationMigrations.mjs";
+import { migrateChildOutlineActivity, migrateTaskCoordination, repairCompletedDispatchTurns } from "./taskCoordinationMigrations.mjs";
 import { migrateTaskCreationState } from "./taskCreationStateMigrations.mjs";
 import { migrateCollaborationProtocol } from "./collaborationProtocolMigrations.mjs";
 import { migrateSessionEventStorage } from "./sessionEventEvolutionMigrations.mjs";
@@ -339,6 +339,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     migrateChildTaskDelivery({ db, selectOne, runDataMigrationOnce });
     migrateTaskCoordination({ db, ensureColumn });
     migrateDispatchReadIndexes(db);
+    migrateChildOutlineActivity(db);
     migrateMemoryMessageSources({ db, ensureColumn, runDataMigrationOnce });
     migrateAgentClaimReceipts(db);
     db.run("CREATE INDEX IF NOT EXISTS idx_child_discard_approvals ON session_items(status,created_at DESC,session_id,id) WHERE type='choice' AND id GLOB 'child-discard:*'");

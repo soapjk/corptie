@@ -179,16 +179,21 @@ export function createCodexNotificationReceiver({
       // Terminal envelopes never carry items. The final answer is already
       // persisted by its own incremental event, so read it from the store —
       // the same source the projector's terminal outcome uses.
-      const turnItems = store.getItemsForTurn?.(nextSession.id, event.turnId,
-        nextSession.external?.provider) ?? [];
-      const latestAgentMessage = [...turnItems].reverse().find((item) =>
-        item?.type === "agentMessage"
-        && item?.presentationRole === "final_answer"
-        && typeof item.text === "string"
-        && item.text.trim()
-      );
-      if (latestAgentMessage?.text) {
-        await scheduleCodexChoiceParseForText(threadId, latestAgentMessage.text, nextSession.id);
+      try {
+        const turnItems = (await store.getItemsForTurn?.(nextSession.id, event.turnId,
+          nextSession.external?.provider)) ?? [];
+        const latestAgentMessage = [...turnItems].reverse().find((item) =>
+          item?.type === "agentMessage"
+          && item?.presentationRole === "final_answer"
+          && typeof item.text === "string"
+          && item.text.trim()
+        );
+        if (latestAgentMessage?.text) {
+          await scheduleCodexChoiceParseForText(threadId, latestAgentMessage.text, nextSession.id);
+        }
+      } catch (error) {
+        // Choice suggestions are optional. A committed turn must still settle.
+        console.warn(`[codex-choice] final answer processing failed session=${nextSession.id} turn=${event.turnId} error=${error?.message ?? error}`);
       }
     }
 

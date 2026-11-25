@@ -1,5 +1,6 @@
 import AppKit
 import CorptieConversation
+import CorptieClientCore
 import SwiftUI
 
 extension UnifiedConsoleView {
@@ -60,6 +61,8 @@ extension UnifiedConsoleView {
             case .task(let task):
                 hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)
                     .consoleOutlineRowSurface(isSelected: selectedTaskId == task.id)
+            case .pendingChild(let child):
+                pendingChildRow(child)
             case .empty(_, let title):
                 outlineGroupEmptyRow(title)
             case .more(let workID, let count):
@@ -112,7 +115,9 @@ extension UnifiedConsoleView {
                 structureRevision: workRows.structureRevision, dataRevision: outlineProjectionStore.computationCount,
                 childRows: { entry in
                     guard !isShowingWorkerArchive, case .task(let task) = entry else { return [] }
-                    return (workRows.nativeChildren[task.id] ?? []).map { .task($0) }
+                    let children = workRows.nativeChildren[task.id] ?? []
+                    let ids = Set(children.map(\.id))
+                    return children.map { .task($0) } + (task.hierarchy?.pendingChildren ?? []).filter { !ids.contains($0.id) }.map { .pendingChild($0) }
                 }, rowIsExpanded: { entry in
                     guard case .task(let task) = entry else { return false }
                     return queryIsActive || expandedParentTaskIDs.contains(task.id)
@@ -124,7 +129,7 @@ extension UnifiedConsoleView {
                     } else { expandedParentTaskIDs.remove(task.id) }
                 }, rowIsExpandable: { entry in
                     guard !isShowingWorkerArchive, case .task(let task) = entry else { return false }
-                    return (task.hierarchy?.childCount ?? 0) > 0 || workRows.nativeChildren[task.id] != nil
+                    return (task.hierarchy?.childCount ?? 0) > 0 || workRows.nativeChildren[task.id] != nil || task.hierarchy?.pendingChildren?.isEmpty == false
                 }, workOrderDrop: { sourceID, after in
                     outlineProjectionStore.moveWork(sourceID, relativeTo: work.id, after: after)
                 }))
@@ -380,6 +385,7 @@ extension UnifiedConsoleView {
 enum ConsoleNativeOutlineEntry: Identifiable {
     case session(SessionRowModel)
     case task(CorptieTask)
+    case pendingChild(PendingOutlineChild)
     case workChat(Work)
     case empty(String, String)
     case more(String, Int)
@@ -388,6 +394,7 @@ enum ConsoleNativeOutlineEntry: Identifiable {
     var id: String {
         switch self {
         case .session(let row): "session:" + row.id
+        case .pendingChild(let child): "pending:" + child.id
         case .task(let task): "task:" + task.id
         case .workChat(let work): "work-chat:" + work.id
         case .empty(let id, _): "empty:" + id

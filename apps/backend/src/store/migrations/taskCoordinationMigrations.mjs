@@ -104,3 +104,39 @@ export function repairCompletedDispatchTurns({ db, selectAll, runDataMigrationOn
     }
   });
 }
+
+// Changes to derived sidebar state must wake the normal entity delta stream
+// without advancing task revisions, sort timestamps or acceptance snapshots.
+export function migrateChildOutlineActivity(db) {
+  db.run("CREATE INDEX IF NOT EXISTS progress_task_latest ON coordination_progress_assignments(task_id,created_at DESC) WHERE state_json IS NOT NULL");
+  db.run("CREATE INDEX IF NOT EXISTS child_delivery_latest ON child_task_delivery_operations(child_task_id,created_at DESC)");
+  for (const [table, key, fields] of [
+    ["coordination_progress_assignments","task_id",["task_id","state_json"]],
+    ["coordination_shadow_reclamation","task_id",["phase","last_error"]],
+    ["child_task_delivery_operations","child_task_id",["phase","state","error_code","error_message"]],
+    ["task_coordination_dispatches","parent_task_id",["target_task_id","status","error_code","error_message"]],
+    ["tasks","parent_task_id",["creation_state","creation_error_code","deletion_status","lifecycle_state","title"]]
+  ]) {
+    for (const event of ["INSERT","UPDATE","DELETE"]) {
+      const ref = event === "DELETE" ? "OLD" : "NEW";
+      const guards = [`${ref}.${key} IS NOT NULL`];
+      if (event === "UPDATE") {
+        const changed = fields.filter(field=>field!=="state_json").map(field=>`OLD.${field} IS NOT NEW.${field}`);
+        if (fields.includes("state_json")) {
+          for (const field of ["state","phase","reason","reclamationRequested"]) changed.push(`json_extract(OLD.state_json,'$.${field}') IS NOT json_extract(NEW.state_json,'$.${field}')`);
+        }
+        guards.push(`(${changed.join(" OR ")})`);
+      }
+      if (table === "task_coordination_dispatches") guards.push(`json_extract(${ref}.request_json,'$.action')='create'`,
+        event === "UPDATE" ? "(NEW.target_task_id IS NULL OR OLD.target_task_id IS NULL)" : `${ref}.target_task_id IS NULL`);
+      const taskIds = [`${ref}.${key}`];
+      if (!["tasks","task_coordination_dispatches"].includes(table)) taskIds.push(`(SELECT parent_task_id FROM tasks WHERE id=${ref}.${key} AND (lifecycle_state='done' OR deletion_status='deleted'))`);
+      const publish = taskIds.map(id=>`UPDATE state_sync_clock SET revision=revision+1 WHERE singleton=1 AND ${id} IS NOT NULL;
+        INSERT INTO state_change_log(revision,entity_type,entity_id,operation,changed_at)
+        SELECT revision,'task',${id},'upsert',strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM state_sync_clock WHERE singleton=1 AND ${id} IS NOT NULL;`).join("\n");
+      db.run(`CREATE TRIGGER IF NOT EXISTS outline_${table}_${event} AFTER ${event} ON ${table} WHEN ${guards.join(" AND ")}
+        BEGIN ${publish}
+        DELETE FROM state_change_log WHERE revision<(SELECT revision-10000 FROM state_sync_clock WHERE singleton=1); END;`);
+    }
+  }
+}

@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 
+import { DELIVERY_RECEIPT_MISSING } from "../../domain/childDeliveryReceipt.mjs";
+
 export class ChildTaskDeliveryRepository {
   constructor(store) { this.store = store; }
   createFromApproval(approval, snapshot, actor) {
     const existing = this.store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE approval_operation_id=?", [approval.operationId]);
     if (existing) return this.getOperation(existing.operation_id);
-    const active = this.store.selectOne("SELECT state FROM child_task_delivery_operations WHERE child_task_id=? AND state IN ('queued','running','waiting') LIMIT 1", [snapshot.taskId]);
+    const active = this.store.selectOne("SELECT state FROM child_task_delivery_operations WHERE child_task_id=? AND (state IN ('queued','running','waiting') OR (state='blocked' AND error_code=?)) LIMIT 1", [snapshot.taskId, DELIVERY_RECEIPT_MISSING]);
     if (active) throw failure("CHILD_DELIVERY_ACTIVE", "该子任务已有收尾作业。");
     this.store.db.run("UPDATE child_task_delivery_operations SET state='superseded',revision=revision+1 WHERE child_task_id=? AND state='blocked'",[snapshot.taskId]);
     const id = `child-delivery:${randomUUID()}`, now = new Date().toISOString();

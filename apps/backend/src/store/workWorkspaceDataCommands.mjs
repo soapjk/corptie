@@ -358,9 +358,11 @@ export const workWorkspaceDataHandlers={
   const result=store.updateTaskDeletionOperation(claim.owner,patch);
   store.db.run("UPDATE event_outbox SET status='published',published_at=?,payload_json=? WHERE outbox_id=?",[new Date().toISOString(),JSON.stringify({...JSON.parse(row.payload_json),outcome:patch.state}),claim.effectId]);return result;
  },
- holdTaskDeletionOutcome(store,id){
+ holdTaskDeletionOutcome(store,id,detail){
   const operation=store.getTaskDeletionOperation(id);if(!operation||['failed','succeeded'].includes(operation.state))return operation;
-  return store.updateTaskDeletionOperation(id,{stage:'outcome_unknown',errorCode:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',errorMessage:'清理结果待确认，系统不会重复执行；请先检查已有资源。',retryable:false});
+  if(operation.stage==='outcome_unknown')return operation;
+  const stage={session_cleanup:'清理会话',artifact_cleanup:'清理文件',finalizing:'登记删除完成',cleanup:'清理任务资源'}[operation.stage] ?? operation.stage;
+  return store.updateTaskDeletionOperation(id,{stage:'outcome_unknown',errorCode:'TASK_DELETE_RECEIPT_MISSING',errorMessage:`${stage}时缺少完成回执。${detail || ''}`,retryable:false});
  },
  holdWorktreeIntegrationOutcome(store,id,diagnostic=null){
   const job=store.getWorktreeIntegrationJob(id);if(!job||['completed','canceled'].includes(job.status))return job;

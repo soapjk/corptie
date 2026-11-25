@@ -1,3 +1,4 @@
+import {redactInlineSecrets} from "../utils/providerRawMetadata.mjs";
 import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
 import {asyncSome,asyncFilter} from "../utils/asyncCollections.mjs";
 import { randomUUID } from "node:crypto";
@@ -161,7 +162,7 @@ export class TaskDeletionService {
     if (this.inFlight.has(operationId)) return this.inFlight.get(operationId);
     const promise = this.#drive(operationId).catch(async error=>{
       if(!isWorkspaceOutcomeUnknown(error))throw error;
-      try{return await this.store.holdTaskDeletionOutcome(operationId);}catch{return await this.getOperation(operationId);}
+      try{return await this.store.holdTaskDeletionOutcome(operationId,redactInlineSecrets(String(error.message || error.code)).slice(0,800));}catch{return await this.getOperation(operationId);}
     }).finally(() => this.inFlight.delete(operationId));
     this.inFlight.set(operationId, promise);
     return promise;

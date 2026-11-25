@@ -1,5 +1,6 @@
 import {isMainThread} from 'node:worker_threads';
-import {ChildTaskDeliveryRepository} from './repositories/childTaskDeliveryRepository.mjs';
+import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
+import { ChildTaskDeliveryRepository } from './repositories/childTaskDeliveryRepository.mjs';
 import {assertChildDeliveryAuthority,presentChildDelivery} from './childTaskDeliveryDomainCommands.mjs';
 import {coordinationEffectHandlers} from './coordinationEffects.mjs';
 import {coordinationDelegation} from '../domain/coordinationDelegation.mjs';
@@ -32,11 +33,17 @@ export class ChildTaskDeliveryDatabaseService {
   }
   integrationOwners(repositoryId,worktreeId){return this.store.listWorktreeIntegrationJobsForWorktree(repositoryId,worktreeId);}
   getOperation(id){return this.repository.getOperation(id);}
-  unknownDelivery(operationId){return this.store.selectOne("SELECT 1 FROM event_outbox WHERE topic='coordination-effects:v1' AND event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=? AND json_extract(payload_json,'$.phase')='unknown' LIMIT 1",[operationId]);}
-  claimOperation(operation){const current=this.repository.getOperation(operation.operationId);if(this.unknownDelivery(operation.operationId))throw Object.assign(failure('CHILD_DELIVERY_OUTCOME_UNKNOWN','原执行结果尚未确认，不重复交付。'),{outcome:'unknown'});if(!current||current.revision!==operation.revision)throw failure('CHILD_DELIVERY_CHANGED','收尾状态已变化。');return this.repository.claimOperation(current);}
+  unknownDelivery(operationId){return this.store.selectOne("SELECT last_error FROM event_outbox WHERE topic='coordination-effects:v1' AND event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=? AND json_extract(payload_json,'$.phase')='unknown' LIMIT 1",[operationId]);}
+  claimOperation(operation){const current=this.repository.getOperation(operation.operationId);if(current && this.unknownDelivery(operation.operationId))throw Object.assign(failure(DELIVERY_RECEIPT_MISSING,current.errorMessage || missingDeliveryReceipt(current)),{outcome:'unknown'});if(!current||current.revision!==operation.revision)throw failure('CHILD_DELIVERY_CHANGED','收尾状态已变化。');return this.repository.claimOperation(current);}
   wake(operationId){
     let op=this.repository.getOperation(operationId);if(!op||['completed','blocked','superseded'].includes(op.state))return null;
-    if(this.unknownDelivery(operationId))return null;
+    const receipt = this.unknownDelivery(operationId);
+    if(receipt){
+      this.advance(op,{state:"blocked",errorCode:DELIVERY_RECEIPT_MISSING,
+        errorMessage:missingDeliveryReceipt(op, receipt.last_error === "COORDINATION_EFFECT_OUTCOME_UNKNOWN"
+          ? "宿主恢复时发现该作业已有执行记录，尚无完成回执" : receipt.last_error)});
+      return null;
+    }
     let intent=this.effect('child.delivery',{operationId},{operationId,phase:op.phase,progress:op.progress});
     // A completed wait is a proven prior result. A later resource notification
     // may resume that wait; an executing/unknown effect never gets a new key.
@@ -190,8 +197,8 @@ export class ChildTaskDeliveryDatabaseService {
     if(!operation) throw failure("CHILD_DELIVERY_NOT_FOUND","收尾记录不存在。");
     if(operation.state==="completed") return this.present(operation);
     if(operation.state==="superseded") throw failure("CHILD_DELIVERY_APPROVAL_INVALID","此版本已被新的验收取代。");
-    if(this.unknownDelivery(id))throw failure('CHILD_DELIVERY_OUTCOME_UNKNOWN','原执行结果尚未确认，不能重试交付。');
-    if(!['blocked','waiting'].includes(operation.state))throw failure('CHILD_DELIVERY_OUTCOME_UNKNOWN','当前执行尚未确认结果，不能重复交付。');
+    if(operation.errorCode===DELIVERY_RECEIPT_MISSING || this.unknownDelivery(id))throw failure(DELIVERY_RECEIPT_MISSING,operation.errorMessage || missingDeliveryReceipt(operation));
+    if(!['blocked','waiting'].includes(operation.state))throw failure('CHILD_DELIVERY_ALREADY_ACTIVE',`交付作业 ${id} 当前状态为 ${operation.state}，请查看原作业进度。`);
     const progress={...operation.progress,retryGeneration:(operation.progress.retryGeneration??0)+1};
     if(progress.deletionOperationId && this.deletionService.getOperation(progress.deletionOperationId)?.state==="failed") {
       progress.previousDeletionOperationId=progress.deletionOperationId;
