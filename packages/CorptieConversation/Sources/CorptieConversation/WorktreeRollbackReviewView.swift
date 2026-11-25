@@ -8,6 +8,7 @@ public struct WorktreeRollbackReviewView: View {
     private let prepare: () async throws -> ClientWorktreeRollbackState
     private let confirm: (String, Bool, Bool) async throws -> Void
     private let resume: (() async throws -> Void)?
+    private let requestStop: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var state: ClientWorktreeRollbackState?
     private var preview: ClientWorktreeRollbackPreview? {
@@ -23,7 +24,8 @@ public struct WorktreeRollbackReviewView: View {
 
     public init(phase: String? = nil, prepare: @escaping () async throws -> ClientWorktreeRollbackState,
                 confirm: @escaping (String, Bool, Bool) async throws -> Void,
-                resume: (() async throws -> Void)? = nil) {
+                resume: (() async throws -> Void)? = nil, requestStop: (() -> Void)? = nil) {
+        self.requestStop = requestStop
         self.phase = phase; self.prepare = prepare; self.confirm = confirm; self.resume = resume
     }
 
@@ -97,6 +99,14 @@ public struct WorktreeRollbackReviewView: View {
             if let error { WorktreeErrorDetailsView(error) }
             HStack {
                 Button("关闭") { dismiss() }.disabled(executing)
+                if let requestStop {
+                    Button("停止任务，保留已合并结果") {
+                        requestStop()
+                        dismiss()
+                    }
+                    .disabled(loading || executing)
+                    .accessibilityIdentifier("worktree.rollback.stop-keep")
+                }
                 if case .reviewing(_, canResume: true) = state, let resume {
                     Button("返回并继续合并") {
                         executing = true; error = nil

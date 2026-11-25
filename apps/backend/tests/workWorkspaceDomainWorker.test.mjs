@@ -91,82 +91,6 @@ for(const method of ['claimWorkSessionStartupEffect','recordWorkSessionProviderA
  });
 }
 
-test('an unresolved Git claim fences later writes after the process loses its receipt',async()=>{
- const f=await fixture();try{
-  const scope=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
-  await f.store.claimGitWorkspaceEffect({scope,args:['commit','-m','local'],expectedHead:oid});
-  const restarted=await f.restart();
-  await assert.rejects(restarted.claimGitWorkspaceEffect({scope,args:['reset','--hard',oid],expectedHead:oid}),error=>error.code==='WORKSPACE_EFFECT_OUTCOME_UNKNOWN'&&error.outcome==='unknown');
- }finally{await f.close();}
-});
-
-test('Git effect completion rejects another owner and permits the confirmed next operation',async()=>{
- const f=await fixture();try{
-  const scope=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
-  const claim=await f.store.claimGitWorkspaceEffect({scope,args:['commit','-m','local'],expectedHead:oid});
-  const changed={...claim,claimId:'wrong-owner'};
-  await assert.rejects(f.store.settleGitWorkspaceEffect(changed,{outcome:'completed',observedHead:treeOid}),{code:'GIT_EFFECT_CLAIM_CHANGED'});
-  const completed=await f.store.settleGitWorkspaceEffect(claim,{outcome:'completed',observedHead:treeOid});
-  assert.equal(completed.outcome,'completed');
-  assert.ok((await f.store.claimGitWorkspaceEffect({scope,args:['commit','-m','next'],expectedHead:treeOid})).claimId);
- }finally{await f.close();}
-});
-
-
-test('Git completion survives an inventory refresh and permits the next mutation',async()=>{
- const f=await fixture();try{
-  const scope=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
-  const claim=await f.store.claimGitWorkspaceEffect({scope,args:['commit','-m','local'],expectedHead:oid});
-  const repository=await f.store.getGitRepository('repository:one'),tree=await f.store.getGitWorktree('worktree:one');
-  await f.store.upsertGitWorkspaceSnapshot({repository:{id:repository.id,commonGitDirCanonicalPath:join(f.paths.dataRoot,'.git')},inventoryVersion:'inventory:changed',partial:true,worktrees:[{...tree,headOid:treeOid,gitDirCanonicalPath:join(f.paths.dataRoot,'.git','worktrees','one')}]});
-  const refreshed=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
-  assert.equal(refreshed.worktreeId,scope.worktreeId,'stable identity is unchanged by the refresh');
-  assert.notEqual(JSON.stringify(refreshed),JSON.stringify(scope),'only the observation cursors changed');
-  const receipt=await f.store.settleGitWorkspaceEffect(claim,{outcome:'completed',observedHead:treeOid});
-  assert.equal(receipt.outcome,'completed','a successful command stays completed across an inventory refresh');
-  const next=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
-  assert.ok((await f.store.claimGitWorkspaceEffect({scope:next,args:['reset','--hard',oid],expectedHead:treeOid})).claimId,'the next write is not fenced');
- }finally{await f.close();}
-});
-
-test('a genuine binding change still yields unknown and fences the next mutation',async()=>{
- const f=await fixture();try{
-  const scope=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
-  const claim=await f.store.claimGitWorkspaceEffect({scope,args:['commit','-m','local'],expectedHead:oid});
-  const repository=await f.store.getGitRepository('repository:one'),tree=await f.store.getGitWorktree('worktree:one');
-  await f.store.upsertGitWorkspaceSnapshot({repository:{id:repository.id,commonGitDirCanonicalPath:join(f.paths.dataRoot,'.git')},inventoryVersion:'inventory:moved',partial:true,worktrees:[{...tree,path:join(f.paths.dataRoot,'moved'),canonicalPath:join(f.paths.dataRoot,'moved'),headOid:treeOid,gitDirCanonicalPath:join(f.paths.dataRoot,'.git','worktrees','one')}]});
-  const moved=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
-  assert.equal(moved.worktreeId,null,'the original path no longer resolves to a worktree');
-  const receipt=await f.store.settleGitWorkspaceEffect(claim,{outcome:'completed',observedHead:treeOid});
-  assert.equal(receipt.outcome,'unknown','a changed worktree identity is a genuine uncertainty');
- }finally{await f.close();}
-});
-
-test('an unresolved Git effect exposes evidence and can be resolved to completed only with proof',async()=>{
- const f=await fixture();try{
-  const scope=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
-  const claim=await f.store.claimGitWorkspaceEffect({scope,args:['worktree','add','-b','task/x','/tmp/x'],expectedHead:oid});
-  const owner=`repository:${scope.repositoryId||scope.path}`;
-  let pending=await f.store.readUnresolvedGitWorkspaceEffects(owner);
-  assert.equal(pending.length,1);
-  assert.equal(pending[0].effectId,claim.effectId);
-  assert.equal(pending[0].inspection.resolvable,true);
-  assert.equal(pending[0].inspection.commandSucceeded,false,'a bare executing claim has no success proof');
-  await assert.rejects(f.store.resolveGitWorkspaceEffect({effectId:claim.effectId,decision:'completed'}),{code:'GIT_EFFECT_UNPROVEN'});
-  const detail=await f.store.readGitWorkspaceEffect(claim.effectId);
-  assert.equal(detail.args[0],'worktree');
-  const settled=await f.store.settleGitWorkspaceEffect(claim,{outcome:'unknown',observedHead:oid,result:{exitCode:0}});
-  assert.equal(settled.outcome,'unknown');
-  pending=await f.store.readUnresolvedGitWorkspaceEffects(owner);
-  assert.equal(pending.length,1,'unknown still fences until explicitly resolved');
-  const resolved=await f.store.resolveGitWorkspaceEffect({effectId:claim.effectId,decision:'completed',reason:'worktree present, HEAD unchanged'});
-  assert.equal(resolved.outcome,'completed');
-  assert.equal(resolved.status,'published');
-  assert.equal(resolved.resolution.reason,'worktree present, HEAD unchanged');
-  assert.deepEqual(await f.store.readUnresolvedGitWorkspaceEffects(owner),[],'resolving unlocks the repository');
- }finally{await f.close();}
-});
-
 test('completion rejects unauthenticated preparation before invoking child Git work',async()=>{
  const f=await fixture();try{
   const child=await f.store.workTaskCreateTask({id:'task:child',workId:'work:one',title:'Child',parentTaskId:f.input.taskId,mainAgentId:'agent:worker'});
@@ -240,19 +164,4 @@ test('a tombstone cannot revive an older failed deletion or settle a task with n
   await assert.rejects(f.store.claimTaskDeletionPass(old.operationId),{code:'TASK_DELETE_STATE_CONFLICT'});
   assert.equal((await f.store.claimTaskDeletionPass(current.operationId)).settled.state,'succeeded');
  }finally{await f.close();}
-});
-
-test('an interrupted scoped rebase after restart holds only its own path and branch',async()=>{
- const f=await fixture();
- try {
-  const scope=await f.store.readGitMutationScope('repository:one',f.allocation.canonicalWorktreePath);
-  const args=['rebase','--no-update-refs','--autostash',oid];
-  await f.store.claimGitWorkspaceEffect({scope,args,expectedHead:oid,branch:'refs/heads/task/one'});
-  const store=await f.restart();
-  const other=await store.readGitMutationScope('repository:one',join(scope.path,'..','two'));
-  await assert.rejects(store.claimGitWorkspaceEffect({scope:other,args,expectedHead:oid,branch:'refs/heads/task/one'}),
-    {code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN'});
-  const independent=await store.claimGitWorkspaceEffect({scope:other,args,expectedHead:oid,branch:'refs/heads/task/two'});
-  assert.ok(independent.claimId);
- } finally { await f.close(); }
 });

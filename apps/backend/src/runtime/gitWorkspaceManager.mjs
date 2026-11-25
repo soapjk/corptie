@@ -102,21 +102,9 @@ export class GitWorkspaceManager {
     this.execFile = options.execFile ?? execFileAsync;
     this.inspectionConcurrency = options.inspectionConcurrency ?? 8;
     this.observePerformance = options.observePerformance ?? (() => {});
-    this.inspectionCacheTtlMs = options.inspectionCacheTtlMs ?? 5_000;
-    // Session-detail inspection is polled by the client every 60s. A 5s cache
-    // expired before the next poll, so every poll paid for a full git scan.
-    // Keep session-level snapshots comfortably past one poll interval (60s TTL
-    // would expire exactly at the boundary); git writes still invalidate them
-    // through invalidateInspectionCache(), so a longer TTL does not make the UI
-    // stale after our own commits. An explicitly configured inspectionCacheTtlMs
-    // wins so tests and callers can still force short/no caching.
-    this.sessionInspectionCacheTtlMs = options.sessionInspectionCacheTtlMs
-      ?? (options.inspectionCacheTtlMs == null ? 90_000 : options.inspectionCacheTtlMs);
-    this.now = options.now ?? (() => Date.now());
     this.createSnapshot = options.createSnapshot ?? createGitWorkspaceSnapshot;
     this.ensureCommitGate = options.ensureCommitGate ?? null;
     this.taskWorktreesRoot = options.taskWorktreesRoot ?? null;
-    this.inspectionCache = new Map();
     this.inspectionsInFlight = new Map();
     this.inspectionMetrics = {
       requests: 0,
@@ -331,37 +319,19 @@ export class GitWorkspaceManager {
     const reason = String(options.reason || "unspecified");
     this.inspectionMetrics.requests += 1;
     this.inspectionMetrics.reasons.set(reason, (this.inspectionMetrics.reasons.get(reason) ?? 0) + 1);
-    if (options.forceFresh !== true) {
-      const cached = this.inspectionCache.get(cacheKey);
-      if (cached && cached.expiresAt > this.now()) {
-        this.inspectionMetrics.cacheHits += 1;
-        this.#observeInspectionRequest("cache_hit", cached.value, inspectionLevel, reason);
-        return cached.value;
-      }
-      const inFlight = this.inspectionsInFlight.get(cacheKey);
-      if (inFlight) {
-        this.inspectionMetrics.singleFlightHits += 1;
-        const value = await inFlight;
-        this.#observeInspectionRequest("single_flight_hit", value, inspectionLevel, reason);
-        return value;
-      }
+    const inFlight = this.inspectionsInFlight.get(cacheKey);
+    if (options.forceFresh !== true && inFlight) {
+      this.inspectionMetrics.singleFlightHits += 1;
+      return inFlight;
     }
-    const scan = (await this.#scanProjectStatus(
+    const scan = this.#scanProjectStatus(
       workingDirectory,
       expectedRepositoryId,
       { ...options, inspectionLevel, reason }
-    ));
+    );
     this.inspectionsInFlight.set(cacheKey, scan);
     try {
-      const value = await scan;
-      if (this.inspectionsInFlight.get(cacheKey) === scan) {
-        // Session-level snapshots back the 60s client poll; other levels keep
-        // the short TTL. An explicit cacheTtlMs always wins (tests, callers).
-        const ttlMs = options.cacheTtlMs ?? (String(inspectionLevel).startsWith("session:")
-          ? this.sessionInspectionCacheTtlMs : this.inspectionCacheTtlMs);
-        this.inspectionCache.set(cacheKey, { value, expiresAt: this.now() + ttlMs });
-      }
-      return value;
+      return await scan;
     } finally {
       if (this.inspectionsInFlight.get(cacheKey) === scan) this.inspectionsInFlight.delete(cacheKey);
     }
@@ -494,9 +464,9 @@ export class GitWorkspaceManager {
   invalidateInspectionCache(repositoryId, reason = "git_write") {
     const prefix = `${repositoryId}\0`;
     let removed = 0;
-    for (const key of this.inspectionCache.keys()) {
+    for (const key of this.inspectionsInFlight.keys()) {
       if (key.startsWith(prefix)) {
-        this.inspectionCache.delete(key);
+        this.inspectionsInFlight.delete(key);
         removed += 1;
       }
     }
@@ -523,16 +493,6 @@ export class GitWorkspaceManager {
         : (metrics.cacheHits + metrics.singleFlightHits) / metrics.requests,
       reasons: Object.fromEntries(metrics.reasons)
     };
-  }
-
-  #observeInspectionRequest(outcome, value, inspectionLevel, reason) {
-    this.observePerformance({
-      operation: "projectStatusInspectionCache",
-      repositoryId: value.repositoryId,
-      inspectionLevel,
-      reason,
-      outcome
-    });
   }
 
   async integrationInspectionForProject(workingDirectory, expectedRepositoryId = null, options = {}) {
@@ -1105,7 +1065,10 @@ export class GitWorkspaceManager {
         const recordedMerge = input.allowRecordedMergeRecovery && (input.mergeStrategy === "ff-only"
           ? head === input.sourceHead && await this.gitSucceeds(input.mainPath, ["merge-base", "--is-ancestor", input.expectedMainHead, head])
           : parents.length === 2 && parents[0] === input.expectedMainHead && parents[1] === input.sourceHead);
-        if (!recordedMerge) throw integrationGitError("MAIN_HEAD_CHANGED", `The integration target changed outside the recorded step. Review a new plan; completed changes were preserved.\nTarget: ${input.mainPath}\nExpected HEAD: ${input.expectedMainHead}\nActual HEAD: ${head}`,
+        const integrated = input.verifyRecoveredContainment
+          && await this.gitSucceeds(input.mainPath, ["merge-base", "--is-ancestor", input.sourceHead, head])
+          && await this.gitSucceeds(input.mainPath, ["merge-base", "--is-ancestor", input.expectedMainHead, head]);
+        if (!recordedMerge && !integrated) throw integrationGitError("MAIN_HEAD_CHANGED", `The integration target changed outside the recorded step. Review a new plan; completed changes were preserved.\nTarget: ${input.mainPath}\nExpected HEAD: ${input.expectedMainHead}\nActual HEAD: ${head}`,
           { expectedHead: input.expectedMainHead, actualHead: head });
       }
     }
@@ -2878,54 +2841,32 @@ export class GitWorkspaceManager {
         if (result?.stdout?.trim().startsWith("refs/heads/")) branch=result.stdout.trim();
       } catch { /* Detached or unreadable HEAD uses the exclusive claim. */ }
     }
-    const execute = () => this.executeClaimedGit(cwd, arguments_, repositoryId, mutates, branch, mergeJobId);
-    return mutates ? withGitWriteResources(repositoryId ?? cwd, cwd, branch, execute) : execute();
-  }
-
-  async executeClaimedGit(cwd, arguments_, repositoryId, mutates, branch, mergeJobId) {
-    const readHead=async()=>{try{return String((await this.execFile("git",["-C",cwd,"rev-parse","--verify","HEAD"],{encoding:"utf8",maxBuffer:1024})).stdout).trim();}catch{return null;}};
-    let claim=null;
-    let originalDirectory;
-    if(mutates){
-      originalDirectory=await stat(cwd,{bigint:true});
-      const scope=await this.store.readGitMutationScope(repositoryId,resolve(cwd));
-      const expectedHead=await readHead();
+    const execute = async () => {
+      const directory = mutates ? await stat(cwd, { bigint: true }) : null;
+      if (repositoryId) this.invalidateInspectionCache(repositoryId, "git_write");
       try {
-        const mergeCheckpoint = mergeJobId ? {
-          jobId: mergeJobId, ownerPid: process.pid,
-          cleanBefore: !(await this.gitOutput(cwd, ["status", "--porcelain=v1", "--untracked-files=all"])).trim()
-        } : null;
-        claim=await this.store.claimGitWorkspaceEffect({scope,args:arguments_,expectedHead,branch,...(mergeCheckpoint && {mergeCheckpoint})});
+        const result = await this.execFile("git", ["-C", cwd, ...arguments_], {
+          encoding: "utf8", maxBuffer: 4 * 1024 * 1024,
+          ...(arguments_[0] === "status" && { env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } })
+        });
+        if (directory) {
+          const after = await stat(cwd, { bigint: true }).catch(() => null);
+          if (directory.dev !== after?.dev || directory.ino !== after?.ino) {
+            throw integrationGitError("WORKTREE_STATE_CHANGED", "The worktree directory changed during the Git command.");
+          }
+        }
+        return result;
       } catch (error) {
-        error.commandStarted=false;
+        if (mutates && (error.killed || error.signal)) {
+          error.outcome = "unknown";
+          error.commandStarted = true;
+        }
         throw error;
+      } finally {
+        if (repositoryId) this.invalidateInspectionCache(repositoryId, "git_write_finished");
       }
-      if(claim.retainedEffectId)throw integrationGitError('GIT_EFFECT_RESOURCES_RETAINED','A previous attempt was interrupted. Inspect its retained resources before repeating this command.',{effectId:claim.retainedEffectId,cleanupId:claim.cleanupId});
-      if(await readHead()!==expectedHead){await this.store.settleGitWorkspaceEffect(claim,{outcome:"rejected",observedHead:await readHead(),errorCode:"WORKTREE_STATE_CHANGED"});throw integrationGitError("WORKTREE_STATE_CHANGED","Git HEAD changed before the claimed write.");}
-    }
-    if(repositoryId)this.invalidateInspectionCache(repositoryId,`git_${arguments_[0]}`);
-    let result;
-    try {
-      result=await this.execFile("git",["-C",cwd,...arguments_],{encoding:"utf8",maxBuffer:4*1024*1024,
-        ...(arguments_[0]==="status"?{env:{...process.env,GIT_OPTIONAL_LOCKS:"0"}}:{})});
-    } catch(error) {
-      if(claim){
-        error.commandStarted=true;
-        error.effectId=claim.effectId;
-        const outcome=isWorkspaceOutcomeUnknown(error)||error.killed||error.signal?'unknown':'rejected';
-        const receipt=await this.store.settleGitWorkspaceEffect(claim,{outcome,observedHead:await readHead(),errorCode:String(error.code??'GIT_COMMAND_FAILED')});
-        if(receipt.resources_retained)throw integrationGitError(receipt.errorCode,'Git was interrupted. Its resources were retained for inspection.');
-      }
-      throw error;
-    }
-    if(claim){
-      const directory=await stat(cwd,{bigint:true}).catch(()=>null);
-      const sameDirectory=directory?.dev===originalDirectory.dev && directory?.ino===originalDirectory.ino;
-      const receipt=await this.store.settleGitWorkspaceEffect(claim,{outcome:'completed',observedHead:await readHead(),result:{exitCode:0,sameDirectory}});
-      if(receipt.outcome!=='completed')throw integrationGitError(receipt.errorCode,'The original Git workspace could not be verified.');
-    }
-    if(repositoryId)this.invalidateInspectionCache(repositoryId,`git_${arguments_[0]}_completed`);
-    return result;
+    };
+    return mutates ? withGitWriteResources(repositoryId ?? cwd, cwd, branch, execute) : execute();
   }
 
   async #repositoryIdForPath(cwd) {

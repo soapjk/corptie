@@ -65,10 +65,9 @@ export class TaskHierarchyRepository {
       for(let offset=0;offset<ids.length;offset+=400) {
         const batch=ids.slice(offset,offset+400);
         const rows=this.selectAll(`SELECT t.id,t.parent_task_id,t.work_id,t.title,t.revision,t.creation_state,
-          t.deletion_status,t.current_session_id,t.lifecycle_state,d.worktree_id,d.binding_revision,w.head_oid,
+          t.deletion_status,t.current_session_id,t.lifecycle_state,d.worktree_id,d.binding_revision,
           d.task_id IS NOT NULL AS has_delivery
           FROM tasks t LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
-          LEFT JOIN git_worktrees w ON w.worktree_id=d.worktree_id
           WHERE t.${column} IN (${batch.map(()=>"?").join(",")}) ORDER BY t.id`,batch);
         // Ready and bound Tasks already participate. Only unresolved failures
         // need historical evidence; batch those reads instead of scanning the
@@ -223,10 +222,9 @@ export class TaskHierarchyRepository {
       const batch = ids.slice(offset, offset + 400);
       const placeholders = batch.map(() => "?").join(",");
       const outline = readChildOutlineActivity((sql,args) => this.selectAll(sql,args), batch);
-      const receipts=new Map(this.selectAll(`SELECT a.*,s.payload_json,w.head_oid AS cached_head_oid,d.binding_revision AS current_binding_revision
+      const receipts=new Map(this.selectAll(`SELECT a.*,s.payload_json,d.binding_revision AS current_binding_revision
         FROM task_integration_acceptances a JOIN task_integration_snapshots s ON s.snapshot_id=a.snapshot_id
         JOIN tasks t ON t.id=a.task_id LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
-        LEFT JOIN git_worktrees w ON w.worktree_id=d.worktree_id
         WHERE t.id IN (${placeholders}) AND a.receipt_id=json_extract(CASE WHEN json_valid(t.acceptance_assessment_json) THEN t.acceptance_assessment_json ELSE '{}' END,'$.integrationReceiptId')`,batch).map(row=>[row.task_id,row]));
       const childrenByParent=new Map([...this.readTaskDeliveryParticipation({parentTaskIds:batch}).byParentTaskId]
         .map(([id,children])=>[id,children.filter(child=>child.participates)]));
@@ -248,12 +246,10 @@ export class TaskHierarchyRepository {
           const children=childrenByParent.get(row.id) ?? [];
           const stale=!snapshot || !Array.isArray(snapshot.children) || assessment?.status!=="passed" || snapshot.hierarchyRevision!==row.hierarchy_revision
             || snapshot.bindingRevision!==receipt.current_binding_revision || snapshot.taskRevision!==row.revision
-            || receipt.cached_head_oid && receipt.cached_head_oid!==snapshot.parentHeadOid
             || children.length!==snapshot.children.length || children.some((child,index)=>{
               const frozen=snapshot.children[index];
               return !frozen || child.id!==frozen.taskId || child.revision!==frozen.taskRevision
-                || child.worktree_id!==frozen.worktreeId || child.binding_revision!==frozen.bindingRevision
-                || child.head_oid && child.head_oid!==frozen.sourceHeadOid;
+                || child.worktree_id!==frozen.worktreeId || child.binding_revision!==frozen.bindingRevision;
             });
           acceptance={state:stale ? "stale" : "not_proven",receiptId:receipt.receipt_id,testedHeadOid:snapshot?.parentHeadOid ?? null,
             reason:stale ? "INTEGRATION_ACCEPTANCE_STALE" : "INTEGRATION_ACCEPTANCE_RECHECK_REQUIRED"};
