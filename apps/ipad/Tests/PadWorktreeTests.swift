@@ -307,10 +307,17 @@ struct PadWorktreeTests {
         func tree(_ id: String, main: Bool = false, pending: Bool) -> String {
             #"{"worktreeId":"\#(id)","path":"/repo/\#(id)","isMain":\#(main),"availability":"available","branchName":"\#(id)","isDetached":false,"isLocked":false,"state":"readyToMerge","changedFiles":[],"conflictFiles":[],"pendingIntegration":\#(pending),"associations":[]}"#
         }
+        let actions = ["createChild", "mergeChildren", "syncChildren", "mergeToParent", "syncFromParent", "syncFromMain", "promoteToMain"]
+            .map { #""\#($0)":{"available":false}"# }.joined(separator: ",")
+        let parent = String(tree("parent", pending: false).dropLast())
+            + #","hierarchy":{"version":1,"role":"parent","taskId":"p","rootTaskId":"p","bindingRevision":1,"hierarchyRevision":1,"comparison":{"kind":"main","worktreeId":"main"},"childCount":1,"actions":{\#(actions)}}}"#
         let json = #"{"repositoryId":"repo:test","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","pendingWorktreeCount":2,"worktrees":["#
             + [tree("main", main: true, pending: false), tree("one", pending: true),
-               tree("merged", pending: false), tree("two", pending: true)].joined(separator: ",") + "]}"
+               parent, tree("two", pending: true)].joined(separator: ",") + "]}"
         let project = try JSONDecoder().decode(ClientManagedGitProject.self, from: Data(json.utf8))
+        let candidates = PadWorktreePlanScope.main.candidates(in: project)
+        #expect(candidates.map(\.worktreeId) == ["one", "parent", "two"])
+        #expect(candidates.filter(\.pendingIntegration).map(\.worktreeId) == ["one", "two"])
         #expect(PadWorktreePlanDefaults.sources(in: project) == ["one", "two"])
     }
 

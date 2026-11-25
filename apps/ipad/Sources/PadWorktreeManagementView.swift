@@ -77,7 +77,7 @@ struct PadWorktreeManagementView: View {
     @State private var pendingGitOperation: PadPendingGitOperation?
     @State private var pendingSync: ClientManagedWorktree?
     @State private var pendingCleanup: [ClientManagedWorktree] = []
-    @State private var showingPlan = false
+    @State private var planScope: PadWorktreePlanScope?
     @State private var showingJobReview = false
     @State private var planSheetDismissed = true
     @State private var reviewAfterPlanDismissal = false
@@ -156,15 +156,15 @@ struct PadWorktreeManagementView: View {
                 ? "中止当前未完成的 Git 操作会撤销该操作中的冲突解决修改。此操作不会撤销此前已经完成的其他合并。"
                 : "请先解决并暂存所有冲突。完成后可回到集成任务继续验证。"))
         }
-        .sheet(isPresented: $showingPlan, onDismiss: {
+        .sheet(item: $planScope, onDismiss: {
             planSheetDismissed = true
             if reviewAfterPlanDismissal {
                 reviewAfterPlanDismissal = false
                 showingJobReview = true
             }
-        }) {
+        }) { scope in
             if let project = manager.detail?.project {
-                PadWorktreePlanSheet(project: project) { operation, sources, target in
+                PadWorktreePlanSheet(project: project, scope: scope) { operation, sources, target in
                     Task {
                         let previousJobID = manager.visibleJob?.id
                         await manager.preparePlan(operation: operation, sources: sources,
@@ -342,12 +342,12 @@ struct PadWorktreeManagementView: View {
 
     private func integrationActions(_ project: ClientManagedGitProject) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button(action: prepareAllPending) {
+            Button { planScope = .main } label: {
                 Label("一键合并至 main", systemImage: "arrow.triangle.merge")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(project.worktrees.contains{$0.hierarchy != nil} || project.pendingWorktreeCount == 0 || manager.planning || manager.jobBusy
+            .disabled(manager.planning || manager.jobBusy
                 || ["queued", "running", "paused", "cancellation_requested", "replanning"].contains(manager.visibleJob?.status ?? ""))
             .accessibilityIdentifier("worktree.integrate.preflight")
 
@@ -355,7 +355,7 @@ struct PadWorktreeManagementView: View {
                 Text("\(project.pendingWorktreeCount) 个待合并 Worktree")
                     .font(.footnote).foregroundStyle(.secondary)
                 Spacer()
-                Button("自选范围…") { showingPlan = true }
+                Button("自选范围…") { planScope = .custom }
                     .font(.footnote)
                     .disabled(manager.planning || manager.jobBusy)
             }
@@ -365,16 +365,6 @@ struct PadWorktreeManagementView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func prepareAllPending() {
-        Task {
-            let previousJobID = manager.visibleJob?.id
-            await manager.preparePlan(replacingDraft: true, connection: connection)
-            if manager.visibleJob?.id != previousJobID, manager.visibleJob?.status == "awaiting_confirmation" {
-                showingJobReview = true
-            }
-        }
     }
 
     private func worktreeOverview(_ worktree: ClientManagedWorktree) -> some View {
@@ -804,47 +794,69 @@ enum PadWorktreePlanDefaults {
     }
 }
 
+enum PadWorktreePlanScope: String, Identifiable {
+    case main, custom
+    var id: Self { self }
+
+    func candidates(in project: ClientManagedGitProject) -> [ClientManagedWorktree] {
+        project.worktrees.filter { self == .main ? !$0.isMain : PadWorktreePlanDefaults.eligible($0) }
+    }
+}
+
 private struct PadWorktreePlanSheet: View {
     @Environment(\.dismiss) private var dismiss
     let project: ClientManagedGitProject
+    let scope: PadWorktreePlanScope
     let submit: (ClientWorktreePlanOperation, [String], String) -> Void
     @State private var operation = ClientWorktreePlanOperation.merge
     @State private var sources: [String]
     @State private var target: String
 
-    init(project: ClientManagedGitProject, submit: @escaping (ClientWorktreePlanOperation, [String], String) -> Void) {
+    init(project: ClientManagedGitProject, scope: PadWorktreePlanScope, submit: @escaping (ClientWorktreePlanOperation, [String], String) -> Void) {
         self.project = project
         self.submit = submit
-        _sources = State(initialValue: PadWorktreePlanDefaults.sources(in: project))
+        self.scope = scope
+        _operation = State(initialValue: scope == .main ? .integrate : .merge)
+        _sources = State(initialValue: scope.candidates(in: project).filter(\.pendingIntegration).map(\.worktreeId))
         _target = State(initialValue: project.mainWorktreeId)
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Picker("操作", selection: $operation) {
-                    Text("按顺序合并").tag(ClientWorktreePlanOperation.merge)
-                    Text("仅同步分支").tag(ClientWorktreePlanOperation.synchronize)
-                    Text("收敛到目标分支").tag(ClientWorktreePlanOperation.converge)
+                if scope == .custom {
+                    Picker("操作", selection: $operation) {
+                        Text("按顺序合并").tag(ClientWorktreePlanOperation.merge)
+                        Text("仅同步分支").tag(ClientWorktreePlanOperation.synchronize)
+                        Text("收敛到目标分支").tag(ClientWorktreePlanOperation.converge)
+                    }
                 }
                 Section("来源 Worktree") {
                     HStack {
-                        Button("全选待合并") { sources = PadWorktreePlanDefaults.sources(in: project) }
+                        Button(scope == .main ? "全选" : "全选待合并") {
+                            sources = scope == .main ? scope.candidates(in: project).map(\.worktreeId) : PadWorktreePlanDefaults.sources(in: project)
+                        }
                         Spacer()
                         Button("清空") { sources = [] }
                     }
                     .font(.footnote)
-                    ForEach(project.worktrees.filter { PadWorktreePlanDefaults.eligible($0) }) { tree in
-                        Toggle(tree.branchName ?? tree.path, isOn: Binding(
+                    ForEach(scope.candidates(in: project)) { tree in
+                        Toggle(isOn: Binding(
                             get: { sources.contains(tree.worktreeId) },
                             set: { enabled in
                                 if enabled, !sources.contains(tree.worktreeId) { sources.append(tree.worktreeId) }
                                 else if !enabled { sources.removeAll { $0 == tree.worktreeId } }
                             }
-                        ))
+                        )) {
+                            Text(tree.branchName ?? tree.path)
+                            if let hierarchy = tree.hierarchy {
+                                Text(hierarchy.role == "child" ? "包含父分支及同级子任务的依赖" : "集成分支 · \(hierarchy.childCount) 个子任务")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
-                if sources.count > 1 {
+                if scope == .custom && sources.count > 1 {
                     Section("执行顺序") {
                         ForEach(sources, id: \.self) { id in
                             Text(project.worktrees.first { $0.worktreeId == id }?.branchName ?? id)
@@ -852,7 +864,7 @@ private struct PadWorktreePlanSheet: View {
                         .onMove { offsets, destination in sources.move(fromOffsets: offsets, toOffset: destination) }
                     }
                 }
-                Section("目标") {
+                if scope == .custom {
                     Picker("目标分支", selection: $target) {
                         ForEach(project.worktrees.filter { $0.hierarchy == nil && $0.availability == "available" && $0.branchName != nil && !$0.isDetached && $0.operationState == nil && $0.conflictFiles.isEmpty }) { tree in
                             Text(tree.branchName ?? tree.path).tag(tree.worktreeId)
@@ -860,11 +872,11 @@ private struct PadWorktreePlanSheet: View {
                     }
                 }
             }
-            .navigationTitle("生成集成计划")
+            .navigationTitle(scope == .main ? "选择合并至 main 的 Worktree" : "生成集成计划")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("生成审查计划") { submit(operation, sources, target); dismiss() }
+                    Button("生成审查计划") { submit(operation, scope == .main ? sources.sorted() : sources, target); dismiss() }
                         .disabled((try? ClientWorktreePlanRequest(operation: operation, sources: sources, target: target)) == nil
                             || sources.contains(target))
                 }
@@ -901,7 +913,13 @@ private struct PadWorktreeJobReview: View {
                     Text("仅执行本地操作，不会推送到远程。请检查来源、顺序及受保护文件，再确认。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if !job.plan.mergeOrder.isEmpty {
+                if let steps = job.plan.orchestration?.steps, !steps.isEmpty {
+                    Section("集成步骤") {
+                        ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                            Text("\(index + 1). \(step.label)")
+                        }
+                    }
+                } else if !job.plan.mergeOrder.isEmpty {
                     Section("执行顺序") {
                         ForEach(Array(job.plan.mergeOrder.enumerated()), id: \.offset) { index, id in
                             Text("\(index + 1). \(job.plan.items.first { $0.worktreeId == id }?.branchName ?? id)")
