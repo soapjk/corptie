@@ -12,7 +12,7 @@ struct DetailIncrementalProjection {
     let cachedItemsSignature: String
 
     func project(
-        for detail: CodexThreadDetail,
+        for detail: SessionTimelineSnapshot,
         sessionId: String,
         visibleMessageLimit: Int,
         requestedRestorationAnchorRowID: String? = nil,
@@ -28,7 +28,7 @@ struct DetailIncrementalProjection {
     }
 
     private func projectSource(
-        for detail: CodexThreadDetail,
+        for detail: SessionTimelineSnapshot,
         sessionId: String,
         visibleMessageLimit: Int,
         requestedRestorationAnchorRowID: String?, preparedSourceSignature: String?

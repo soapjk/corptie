@@ -448,22 +448,14 @@ final class SessionTimelineBackgroundSyncTests: XCTestCase {
     private func detail(
         items: [CodexThreadItem],
         hasMoreHistory: Bool? = nil
-    ) -> CodexThreadDetail {
-        CodexThreadDetail(
+    ) -> SessionTimelineSnapshot {
+        SessionTimelineSnapshot(
             id: "provider-thread",
             title: "Session",
-            status: .running,
             source: nil,
-            connectionStatus: nil,
-            currentModel: nil,
-            currentReasoningLevel: nil,
-            activityStatus: nil,
             cwd: "/tmp",
             createdAt: "2026-08-24T00:00:00Z",
             updatedAt: "2026-08-24T00:00:00Z",
-            canSend: true,
-            sendUnavailableReason: nil,
-            capabilities: nil,
             turnCount: 1,
             items: items,
             hasMoreHistory: hasMoreHistory

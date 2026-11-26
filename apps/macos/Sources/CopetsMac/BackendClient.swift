@@ -50,29 +50,17 @@ final class BackendClient: ObservableObject {
         guard let id = sessionSelectionController.presentationSessionID else { return nil }
         return appState.session(id) ?? archivedSessions.first(where: { $0.id == id })
     }
-    @Published var selectedHistoricalDetail: CodexThreadDetail?
-    var selectedDetail: CodexThreadDetail? {
+    @Published var selectedHistoricalDetail: SessionTimelineSnapshot?
+    var selectedDetail: SessionTimelineSnapshot? {
         if viewingHistoricalThreadId != nil { return selectedHistoricalDetail }
         guard let sessionID = selectedSession?.id else { return nil }
         return SessionTimelineRepository.shared.detail(for: sessionID)
-    }
-    var selectedExecutionStatus: TaskStatus {
-        viewingHistoricalThreadId != nil
-            ? (selectedHistoricalDetail?.status ?? .complete)
-            : (selectedSession?.executionTaskStatus ?? .complete)
     }
     var selectedCanSendNow: Bool {
         if !isOnline { return false }
         if workspaceRecoveryStatus?.blocksSessionInput == true { return false }
         if let id = selectedSession?.id, bindingVerificationSessionIDs.contains(id) { return false }
-        if viewingHistoricalThreadId != nil { return selectedHistoricalDetail?.canSend ?? false }
-        return selectedSession?.isReady ?? false
-    }
-
-    var selectedIsReady: Bool {
-        if !isOnline { return false }
-        if let id = selectedSession?.id, bindingVerificationSessionIDs.contains(id) { return false }
-        if viewingHistoricalThreadId != nil { return selectedHistoricalDetail?.isReady ?? false }
+        if viewingHistoricalThreadId != nil { return false }
         return selectedSession?.isReady ?? false
     }
 
@@ -84,8 +72,8 @@ final class BackendClient: ObservableObject {
                 retryable: true
             )
         }
-        if viewingHistoricalThreadId != nil { return selectedHistoricalDetail?.notReadyReason }
-        return selectedSession?.notReadyReason ?? selectedDetail?.notReadyReason
+        if viewingHistoricalThreadId != nil { return nil }
+        return selectedSession?.notReadyReason
     }
     var selectedCanInterruptNow: Bool {
         if viewingHistoricalThreadId != nil { return false }
@@ -94,12 +82,12 @@ final class BackendClient: ObservableObject {
     }
     var selectedCurrentModel: String? {
         viewingHistoricalThreadId != nil
-            ? selectedHistoricalDetail?.currentModel
+            ? nil
             : selectedSession?.external?.currentModel
     }
     var selectedCurrentReasoningLevel: String? {
         viewingHistoricalThreadId != nil
-            ? selectedHistoricalDetail?.currentReasoningLevel
+            ? nil
             : selectedSession?.external?.currentReasoningLevel
     }
     var selectedContentDirectory: String? {
@@ -934,7 +922,7 @@ final class BackendClient: ObservableObject {
         await usageController.refreshSelectedUsage()
     }
 
-    func cachedDetail(for sessionId: String) -> CodexThreadDetail? {
+    func cachedDetail(for sessionId: String) -> SessionTimelineSnapshot? {
         SessionTimelineRepository.shared.detail(for: sessionId)
     }
 
@@ -942,13 +930,13 @@ final class BackendClient: ObservableObject {
         collaborationConfirmationController.pendingConfirmation(for: sessionID)
     }
 
-    private func storeLocalCollaborationDetail(_ detail: CodexThreadDetail, for sessionID: String, timelineRevision: Int?) {
+    private func storeLocalCollaborationDetail(_ detail: SessionTimelineSnapshot, for sessionID: String, timelineRevision: Int?) {
         SessionTimelineRepository.shared.publish(detail, for: sessionID, timelineRevision: timelineRevision)
         collaborationConfirmationController.updatePendingConfirmation(from: detail, for: sessionID)
     }
 
     func storeCachedDetail(
-        _ detail: CodexThreadDetail,
+        _ detail: SessionTimelineSnapshot,
         for sessionId: String,
         timelineRevision: Int? = nil
     ) {
@@ -973,7 +961,7 @@ final class BackendClient: ObservableObject {
     }
 
     nonisolated static func pendingCollaborationConfirmation(
-        in detail: CodexThreadDetail
+        in detail: SessionTimelineSnapshot
     ) -> PendingCollaborationConfirmation? {
         CollaborationConfirmationController.pendingCollaborationConfirmation(in: detail)
     }
@@ -1025,7 +1013,7 @@ final class BackendClient: ObservableObject {
 
     func fetchStoredDetail(
         for session: TaskSession
-    ) async -> Result<(detail: CodexThreadDetail, timelineRevision: Int), Error> {
+    ) async -> Result<(detail: SessionTimelineSnapshot, timelineRevision: Int), Error> {
         await timelineSyncController.fetchStoredDetail(for: session)
     }
 
@@ -1133,7 +1121,7 @@ final class BackendClient: ObservableObject {
 
 
 
-    private func decodeDetail(_ data: Data, for session: TaskSession, threadId: String) async throws -> CodexThreadDetail {
+    private func decodeDetail(_ data: Data, for session: TaskSession, threadId: String) async throws -> SessionTimelineSnapshot {
         try await BackendResponseDecoder.detail(
             from: data,
             threadId: threadId,
@@ -1153,13 +1141,13 @@ final class BackendClient: ObservableObject {
         }
     }
 
-    func applyingHandledChoices(to detail: CodexThreadDetail) -> CodexThreadDetail {
+    func applyingHandledChoices(to detail: SessionTimelineSnapshot) -> SessionTimelineSnapshot {
         timelineLocalOverlay.applyingHandledChoices(to: detail)
     }
 
     var deferredDetailPublishTask: Task<Void, Never>?
 
-    private func publishSelectedDetailIfSafe(_ detail: CodexThreadDetail) {
+    private func publishSelectedDetailIfSafe(_ detail: SessionTimelineSnapshot) {
         if let historicalThreadID = viewingHistoricalThreadId {
             guard detail.id == historicalThreadID else { return }
             if selectedHistoricalDetail == detail { return }
@@ -1198,16 +1186,15 @@ final class BackendClient: ObservableObject {
         storeCachedDetail(detail, for: currentSession.id)
     }
 
-    private func detailBelongsToSelectedSession(_ detail: CodexThreadDetail, _ session: TaskSession) -> Bool {
+    private func detailBelongsToSelectedSession(_ detail: SessionTimelineSnapshot, _ session: TaskSession) -> Bool {
         let threadId = session.external?.threadId ?? session.id
         return detail.id == threadId
     }
 
-    private func detailPublicationRevision(_ detail: CodexThreadDetail) -> String {
+    private func detailPublicationRevision(_ detail: SessionTimelineSnapshot) -> String {
         let tail = detail.items.last
         return [
             detail.id,
-            detail.status.rawValue,
             detail.updatedAt,
             "\(detail.items.count)",
             tail?.id ?? "",
@@ -1259,7 +1246,7 @@ final class BackendClient: ObservableObject {
         }
     }
 
-    func detailByMergingPendingMessages(_ detail: CodexThreadDetail) -> CodexThreadDetail {
+    func detailByMergingPendingMessages(_ detail: SessionTimelineSnapshot) -> SessionTimelineSnapshot {
         let selectedSessionID = selectedSession?.id
         let selectedCachedSessionID: String? = selectedSessionID.flatMap { selectedID in
             cachedDetail(for: selectedID)?.id == detail.id ? selectedID : nil

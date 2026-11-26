@@ -352,13 +352,10 @@ final class ChatDisplayOrderTests: XCTestCase {
         return result
     }
 
-    private func detail(items: [CodexThreadItem]) -> CodexThreadDetail {
-        CodexThreadDetail(
-            id: "thread", title: "Session", status: .complete, source: nil,
-            connectionStatus: nil, currentModel: "gpt-5.6-sol",
-            currentReasoningLevel: "high", activityStatus: nil, cwd: "/tmp",
+    private func detail(items: [CodexThreadItem]) -> SessionTimelineSnapshot {
+        SessionTimelineSnapshot(
+            id: "thread", title: "Session", source: nil, cwd: "/tmp",
             createdAt: "2026-08-26T00:00:00Z", updatedAt: "2026-08-26T00:00:00Z",
-            canSend: true, sendUnavailableReason: nil, capabilities: nil,
             turnCount: 1, items: items
         )
     }

@@ -71,6 +71,28 @@ export function ensureProviderEventPipelineTables({ db, ensureColumn }) {
     ON session_turns(binding_id, turn_id, session_id)
     WHERE execution_status IN ('idle', 'running', 'blocked');
 
+    -- Session.executionStatus is derived from turns. Publish transitions even
+    -- when the sessions row is otherwise unchanged. Streaming writes that
+    -- keep the same execution status must not invalidate the sidebar.
+    CREATE TRIGGER IF NOT EXISTS state_sync_turn_insert
+    AFTER INSERT ON session_turns
+    BEGIN
+      UPDATE sessions SET archive_dependency_version = archive_dependency_version + 1
+      WHERE id = NEW.session_id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS state_sync_turn_status
+    AFTER UPDATE OF execution_status ON session_turns
+    WHEN NEW.execution_status IS NOT OLD.execution_status
+    BEGIN
+      UPDATE sessions SET archive_dependency_version = archive_dependency_version + 1
+      WHERE id = NEW.session_id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS state_sync_turn_delete
+    AFTER DELETE ON session_turns
+    BEGIN
+      UPDATE sessions SET archive_dependency_version = archive_dependency_version + 1
+      WHERE id = OLD.session_id;
+    END;
     CREATE TABLE IF NOT EXISTS event_outbox (
       outbox_id TEXT PRIMARY KEY,
       topic TEXT NOT NULL,

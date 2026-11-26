@@ -241,9 +241,9 @@ public struct ClientTimelineRepository {
             messages: reconciliation.messages,
             before: reconciliation.before,
             revision: snapshot.revision,
-            capabilities: snapshot.capabilities,
+            capabilities: existing?.capabilities,
             usage: snapshot.usage ?? existing?.usage,
-            composer: snapshot.composer
+            composer: existing?.composer
         )
         cache.store(state, for: key)
         return .applied(state)

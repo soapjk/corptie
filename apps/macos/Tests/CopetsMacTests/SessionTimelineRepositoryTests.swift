@@ -167,22 +167,14 @@ final class SessionTimelineRepositoryTests: XCTestCase {
         withExtendedLifetime(observation) {}
     }
 
-    private func detail(id: String) -> CodexThreadDetail {
-        CodexThreadDetail(
+    private func detail(id: String) -> SessionTimelineSnapshot {
+        SessionTimelineSnapshot(
             id: id,
             title: "Session \(id)",
-            status: .complete,
             source: nil,
-            connectionStatus: nil,
-            currentModel: nil,
-            currentReasoningLevel: nil,
-            activityStatus: nil,
             cwd: "/tmp",
             createdAt: "2026-08-19T00:00:00Z",
             updatedAt: "2026-08-19T00:00:00Z",
-            canSend: true,
-            sendUnavailableReason: nil,
-            capabilities: nil,
             turnCount: 0,
             items: []
         )

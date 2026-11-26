@@ -6,7 +6,7 @@ final class SessionChoiceController {
     private let commands: SessionCommandController
     private let selectedSession: () -> TaskSession?
     private let activeSessions: () -> [TaskSession]
-    private let cachedDetail: (String) -> CodexThreadDetail?
+    private let cachedDetail: (String) -> SessionTimelineSnapshot?
     private let fetchDetail: (TaskSession) async -> Void
     private let sendText: (String, TaskSession, Bool) -> Void
     private let markChoiceHandled: (String, String) -> Void
@@ -18,7 +18,7 @@ final class SessionChoiceController {
         commands: SessionCommandController,
         selectedSession: @escaping () -> TaskSession?,
         activeSessions: @escaping () -> [TaskSession],
-        cachedDetail: @escaping (String) -> CodexThreadDetail?,
+        cachedDetail: @escaping (String) -> SessionTimelineSnapshot?,
         fetchDetail: @escaping (TaskSession) async -> Void,
         sendText: @escaping (String, TaskSession, Bool) -> Void,
         markChoiceHandled: @escaping (String, String) -> Void,

@@ -10,10 +10,7 @@ struct CollaborationConfirmationRequestTests {
         item.collaborationAuthorizationKind = "session_channel"
         item.collaborationConfirmationId = "confirmation:one"
         item.collaborationConfirmationStatus = "pending"
-        let pending = CodexThreadDetail(id: "session", title: "", status: .blocked, source: nil,
-                                        connectionStatus: nil, currentModel: nil, currentReasoningLevel: nil,
-                                        activityStatus: nil, cwd: nil, createdAt: "now", updatedAt: "now",
-                                        canSend: true, sendUnavailableReason: nil, capabilities: nil, turnCount: 1, items: [item])
+        let pending = SessionTimelineSnapshot(id: "session", title: "", source: nil, cwd: nil, createdAt: "now", updatedAt: "now", turnCount: 1, items: [item])
         var resident = pending
         let (events, continuation) = AsyncStream<String>.makeStream()
         var requests = 0

@@ -11,10 +11,10 @@ final class SessionMessageController {
     private let commands: SessionCommandController
     private let timelineLocalOverlay: SessionTimelineLocalOverlay
     private let currentSession: () -> TaskSession?
-    private let currentDetail: () -> CodexThreadDetail?
+    private let currentDetail: () -> SessionTimelineSnapshot?
     private let activeSessions: () -> [TaskSession]
-    private let cachedDetail: (String) -> CodexThreadDetail?
-    private let storeDetail: (CodexThreadDetail, String) -> Void
+    private let cachedDetail: (String) -> SessionTimelineSnapshot?
+    private let storeDetail: (SessionTimelineSnapshot, String) -> Void
     private let publishReplacement: (SessionReplacement) -> Void
     private let selectSession: (TaskSession) -> Void
     private let loadWorkspaceRecoveryStatus: (TaskSession) async -> Void
@@ -22,7 +22,7 @@ final class SessionMessageController {
     private let reportError: (String?) -> Void
 
     private var selectedSession: TaskSession? { currentSession() }
-    private var selectedDetail: CodexThreadDetail? { currentDetail() }
+    private var selectedDetail: SessionTimelineSnapshot? { currentDetail() }
     private var sessions: [TaskSession] { activeSessions() }
     private var isSendingMessage: Bool {
         get { commands.isSendingMessage }
@@ -40,10 +40,10 @@ final class SessionMessageController {
     init(baseURL: URL, commands: SessionCommandController,
          timelineLocalOverlay: SessionTimelineLocalOverlay,
          currentSession: @escaping () -> TaskSession?,
-         currentDetail: @escaping () -> CodexThreadDetail?,
+         currentDetail: @escaping () -> SessionTimelineSnapshot?,
          activeSessions: @escaping () -> [TaskSession],
-         cachedDetail: @escaping (String) -> CodexThreadDetail?,
-         storeDetail: @escaping (CodexThreadDetail, String) -> Void,
+         cachedDetail: @escaping (String) -> SessionTimelineSnapshot?,
+         storeDetail: @escaping (SessionTimelineSnapshot, String) -> Void,
          publishReplacement: @escaping (SessionReplacement) -> Void,
          selectSession: @escaping (TaskSession) -> Void,
          loadWorkspaceRecoveryStatus: @escaping (TaskSession) async -> Void,

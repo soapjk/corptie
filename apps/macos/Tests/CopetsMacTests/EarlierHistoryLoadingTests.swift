@@ -300,13 +300,10 @@ struct DetachedHistoryControllerTests {
         )
     }
 
-    private func detail(_ id: String, items: [CodexThreadItem], hasMore: Bool) -> CodexThreadDetail {
-        CodexThreadDetail(
-            id: id, title: id, status: .complete, source: nil,
-            connectionStatus: nil, currentModel: nil, currentReasoningLevel: nil,
-            activityStatus: nil, cwd: nil,
+    private func detail(_ id: String, items: [CodexThreadItem], hasMore: Bool) -> SessionTimelineSnapshot {
+        SessionTimelineSnapshot(
+            id: id, title: id, source: nil, cwd: nil,
             createdAt: "2026-08-19T00:00:00Z", updatedAt: "2026-08-19T00:00:00Z",
-            canSend: true, sendUnavailableReason: nil, capabilities: nil,
             turnCount: items.count, items: items, hasMoreHistory: hasMore
         )
     }

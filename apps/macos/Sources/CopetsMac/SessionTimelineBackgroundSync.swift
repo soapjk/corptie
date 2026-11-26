@@ -69,9 +69,9 @@ enum SessionMessageCursorReconciliation {
 /// recent activity and for the final reply the reconciliation is looking for.
 enum SessionTimelineSnapshotHistoryMerge {
     static func preservingLoadedHistory(
-        snapshot: CodexThreadDetail,
-        resident: CodexThreadDetail?
-    ) -> CodexThreadDetail {
+        snapshot: SessionTimelineSnapshot,
+        resident: SessionTimelineSnapshot?
+    ) -> SessionTimelineSnapshot {
         guard let resident,
               resident.id == snapshot.id,
               snapshot.hasMoreHistory == true,
@@ -106,7 +106,7 @@ struct StoredSessionTimelineSnapshotHeader: Decodable, Sendable {
 }
 
 enum SessionTimelineChangeMergeResult: Equatable, Sendable {
-    case applied(detail: CodexThreadDetail, revision: Int)
+    case applied(detail: SessionTimelineSnapshot, revision: Int)
     case duplicate
     case requiresSnapshot
 }
@@ -114,7 +114,7 @@ enum SessionTimelineChangeMergeResult: Equatable, Sendable {
 enum SessionTimelineChangeMerger {
     static func merge(
         _ envelope: SessionTimelineChangeEnvelope,
-        into detail: CodexThreadDetail?,
+        into detail: SessionTimelineSnapshot?,
         localRevision: Int
     ) -> SessionTimelineChangeMergeResult {
         guard envelope.snapshotRequired == false,
@@ -167,31 +167,12 @@ enum SessionTimelineChangeMerger {
     }
 
     private static func replacingItems(
-        in detail: CodexThreadDetail,
+        in detail: SessionTimelineSnapshot,
         with items: [CodexThreadItem]
-    ) -> CodexThreadDetail {
-        CodexThreadDetail(
-            id: detail.id,
-            title: detail.title,
-            status: detail.status,
-            source: detail.source,
-            connectionStatus: detail.connectionStatus,
-            currentModel: detail.currentModel,
-            currentReasoningLevel: detail.currentReasoningLevel,
-            activityStatus: detail.activityStatus,
-            cwd: detail.cwd,
-            createdAt: detail.createdAt,
-            updatedAt: detail.updatedAt,
-            canSend: detail.canSend,
-            sendUnavailableReason: detail.sendUnavailableReason,
-            capabilities: detail.capabilities,
-            turnCount: detail.turnCount,
-            items: items,
-            lastAgentMessageSequence: detail.lastAgentMessageSequence,
-            hasMoreHistory: detail.hasMoreHistory,
-            historyItemsCount: detail.historyItemsCount,
-            actions: detail.actions
-        )
+    ) -> SessionTimelineSnapshot {
+        var snapshot = detail
+        snapshot.items = items
+        return snapshot
     }
 }
 
@@ -206,7 +187,7 @@ actor SessionTimelineDeltaProcessor {
 
     func merge(
         _ envelope: SessionTimelineChangeEnvelope,
-        into detail: CodexThreadDetail?,
+        into detail: SessionTimelineSnapshot?,
         localRevision: Int
     ) -> SessionTimelineChangeMergeResult {
         SessionTimelineChangeMerger.merge(

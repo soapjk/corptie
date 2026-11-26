@@ -179,9 +179,7 @@ public struct ClientTimelineSnapshot: Decodable, Sendable {
     public let sessionId: String
     public let revision: Int
     public let messages: ClientMessagePage
-    public let capabilities: ClientSessionCapabilities
     public let usage: ClientSessionUsage?
-    public let composer: ClientComposerConfiguration?
 }
 
 public struct ClientTimelineChange: Decodable, Sendable {

@@ -22,7 +22,7 @@ struct ChatPerformanceFixtureTests {
         #expect(fixture.detail.turnCount == 400)
         #expect(Set(items.map(\.id)).count == items.count)
         #expect(Set(items.map(\.turnId)).count == 400)
-        #expect(items.contains { $0.type == "approval" })
+        #expect(items.contains { $0.type == "choice" && $0.options?.first?.role == "approve" })
         #expect(items.contains { $0.type == "commandExecution" })
         #expect(items.contains { $0.type == "fileChange" })
         #expect(items.contains { $0.text.contains("```swift") })
@@ -40,7 +40,7 @@ struct ChatPerformanceFixtureTests {
         #expect(updated.items.dropLast() == fixture.detail.items.dropLast())
         #expect(updated.items.last?.id == fixture.detail.items.last?.id)
         #expect(updated.items.last?.text.hasSuffix("fixture-token-1") == true)
-        #expect(updated.status == .running)
+        #expect(updated.items.last?.turnStatus == "running")
     }
 
     @Test
@@ -49,9 +49,7 @@ struct ChatPerformanceFixtureTests {
         let beforeFinal = ChatPerformanceFixture.appendingStreamStep(499, to: fixture.detail, finalStep: 500)
         let final = ChatPerformanceFixture.appendingStreamStep(500, to: beforeFinal, finalStep: 500)
 
-        #expect(beforeFinal.status == .running)
         #expect(beforeFinal.items.last?.turnStatus == "running")
-        #expect(final.status == .complete)
         #expect(final.items.last?.turnStatus == "completed")
     }
 

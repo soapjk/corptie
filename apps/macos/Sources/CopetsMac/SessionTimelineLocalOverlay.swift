@@ -16,10 +16,10 @@ final class SessionTimelineLocalOverlay {
         messageID: String,
         deliveryID: String,
         to session: TaskSession,
-        residentDetail: CodexThreadDetail?,
+        residentDetail: SessionTimelineSnapshot?,
         now: String,
         submitting: Bool = false
-    ) -> CodexThreadDetail {
+    ) -> SessionTimelineSnapshot {
         let threadId = session.external?.threadId ?? session.id
         let item = CodexThreadItem(
             id: messageID,
@@ -41,32 +41,13 @@ final class SessionTimelineLocalOverlay {
         guard let residentDetail else {
             return optimisticDetail(for: session, threadId: threadId, now: now)
         }
-        let detail = SessionTimelineBindingReconciler.rebind(residentDetail, to: session)
-        return CodexThreadDetail(
-            id: detail.id,
-            title: detail.title,
-            status: detail.status,
-            source: detail.source,
-            connectionStatus: detail.connectionStatus,
-            currentModel: detail.currentModel,
-            currentReasoningLevel: detail.currentReasoningLevel,
-            activityStatus: detail.activityStatus,
-            cwd: detail.cwd,
-            createdAt: detail.createdAt,
-            updatedAt: now,
-            canSend: detail.canSend,
-            sendUnavailableReason: detail.sendUnavailableReason,
-            capabilities: detail.capabilities,
-            turnCount: detail.turnCount,
-            items: mergedItems(serverItems: detail.items, pendingItems: pendingUserMessagesBySessionID[session.id] ?? []),
-            lastAgentMessageSequence: detail.lastAgentMessageSequence,
-            hasMoreHistory: detail.hasMoreHistory,
-            historyItemsCount: detail.historyItemsCount,
-            actions: detail.actions
-        )
+        var snapshot = SessionTimelineBindingReconciler.rebind(residentDetail, to: session)
+        snapshot.updatedAt = now
+        snapshot.items = mergedItems(serverItems: snapshot.items, pendingItems: pendingUserMessagesBySessionID[session.id] ?? [])
+        return snapshot
     }
 
-    func removeSubmission(messageID: String, sessionID: String, from detail: CodexThreadDetail?) -> CodexThreadDetail? {
+    func removeSubmission(messageID: String, sessionID: String, from detail: SessionTimelineSnapshot?) -> SessionTimelineSnapshot? {
         pendingUserMessagesBySessionID[sessionID]?.removeAll { $0.id == messageID }
         guard let detail else { return nil }
         return Self.detailWithItems(detail, items: detail.items.filter {
@@ -74,54 +55,27 @@ final class SessionTimelineLocalOverlay {
         })
     }
 
-    private static func detailWithItems(_ detail: CodexThreadDetail, items: [CodexThreadItem]) -> CodexThreadDetail {
-        CodexThreadDetail(
-            id: detail.id,
-            title: detail.title,
-            status: detail.status,
-            source: detail.source,
-            connectionStatus: detail.connectionStatus,
-            currentModel: detail.currentModel,
-            currentReasoningLevel: detail.currentReasoningLevel,
-            activityStatus: detail.activityStatus,
-            cwd: detail.cwd,
-            createdAt: detail.createdAt,
-            updatedAt: detail.updatedAt,
-            canSend: detail.canSend,
-            sendUnavailableReason: detail.sendUnavailableReason,
-            capabilities: detail.capabilities,
-            turnCount: detail.turnCount,
-            items: items,
-            lastAgentMessageSequence: detail.lastAgentMessageSequence,
-            hasMoreHistory: detail.hasMoreHistory,
-            historyItemsCount: detail.historyItemsCount,
-            actions: detail.actions
-        )
+    private static func detailWithItems(_ detail: SessionTimelineSnapshot, items: [CodexThreadItem]) -> SessionTimelineSnapshot {
+        var snapshot = detail
+        snapshot.items = items
+        return snapshot
     }
 
-    private func optimisticDetail(for session: TaskSession, threadId: String, now: String) -> CodexThreadDetail {
-        CodexThreadDetail(
+    private func optimisticDetail(for session: TaskSession, threadId: String, now: String) -> SessionTimelineSnapshot {
+        SessionTimelineSnapshot(
             id: threadId,
             title: session.title,
-            status: session.executionTaskStatus,
             source: session.external?.source,
-            connectionStatus: session.external?.connectionStatus,
-            currentModel: session.external?.currentModel,
-            currentReasoningLevel: session.external?.currentReasoningLevel,
-            activityStatus: session.activityStatus,
             cwd: session.external?.cwd,
             createdAt: session.updatedAt,
             updatedAt: now,
-            canSend: true,
-            sendUnavailableReason: nil,
-            capabilities: session.capabilities,
             turnCount: 0,
             items: pendingUserMessagesBySessionID[session.id] ?? [],
             lastAgentMessageSequence: nil
         )
     }
 
-    func markChoiceHandled(choiceId: String, selectedOptionId: String, in detail: CodexThreadDetail?) -> CodexThreadDetail? {
+    func markChoiceHandled(choiceId: String, selectedOptionId: String, in detail: SessionTimelineSnapshot?) -> SessionTimelineSnapshot? {
         handledChoiceIds.insert(choiceId)
         guard let detail else { return nil }
         return Self.detailReplacingItems(detail) { item in
@@ -152,7 +106,7 @@ final class SessionTimelineLocalOverlay {
         }
     }
 
-    func applyingHandledChoices(to detail: CodexThreadDetail) -> CodexThreadDetail {
+    func applyingHandledChoices(to detail: SessionTimelineSnapshot) -> SessionTimelineSnapshot {
         guard detail.items.contains(where: { handledChoiceIds.contains($0.id) && $0.status != "selected" }) else {
             return detail
         }
@@ -176,11 +130,11 @@ final class SessionTimelineLocalOverlay {
         }
     }
 
-    static func detailReplacingItems(_ detail: CodexThreadDetail, transform: (CodexThreadItem) -> CodexThreadItem) -> CodexThreadDetail {
+    static func detailReplacingItems(_ detail: SessionTimelineSnapshot, transform: (CodexThreadItem) -> CodexThreadItem) -> SessionTimelineSnapshot {
         detailWithItems(detail, items: detail.items.map(transform))
     }
 
-    func reconcile(_ detail: CodexThreadDetail, for sessionID: String) -> CodexThreadDetail {
+    func reconcile(_ detail: SessionTimelineSnapshot, for sessionID: String) -> SessionTimelineSnapshot {
         let pending = pendingUserMessagesBySessionID[sessionID] ?? []
         let merged = mergedItems(serverItems: detail.items, pendingItems: pending)
         pendingUserMessagesBySessionID[sessionID] = remainingPendingItems(
@@ -192,28 +146,7 @@ final class SessionTimelineLocalOverlay {
             return detail
         }
 
-        return CodexThreadDetail(
-            id: detail.id,
-            title: detail.title,
-            status: detail.status,
-            source: detail.source,
-            connectionStatus: detail.connectionStatus,
-            currentModel: detail.currentModel,
-            currentReasoningLevel: detail.currentReasoningLevel,
-            activityStatus: detail.activityStatus,
-            cwd: detail.cwd,
-            createdAt: detail.createdAt,
-            updatedAt: detail.updatedAt,
-            canSend: detail.canSend,
-            sendUnavailableReason: detail.sendUnavailableReason,
-            capabilities: detail.capabilities,
-            turnCount: detail.turnCount,
-            items: merged,
-            lastAgentMessageSequence: detail.lastAgentMessageSequence,
-            hasMoreHistory: detail.hasMoreHistory,
-            historyItemsCount: detail.historyItemsCount,
-            actions: detail.actions
-        )
+        return Self.detailWithItems(detail, items: merged)
     }
 
     private func mergedItems(serverItems: [CodexThreadItem], pendingItems: [CodexThreadItem]) -> [CodexThreadItem] {

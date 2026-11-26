@@ -59,7 +59,7 @@ struct SessionTimelineReadAPI {
 
     func fetchStoredDetail(
         for session: TaskSession
-    ) async -> Result<(detail: CodexThreadDetail, timelineRevision: Int), Error> {
+    ) async -> Result<(detail: SessionTimelineSnapshot, timelineRevision: Int), Error> {
         let threadId = session.external?.threadId ?? session.id
         do {
             let url = baseURL.appending(path: "sessions/\(session.id)/stored-snapshot")

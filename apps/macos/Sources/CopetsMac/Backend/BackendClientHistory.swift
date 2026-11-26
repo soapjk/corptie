@@ -53,8 +53,8 @@ extension BackendClient {
         select(session: selectedSession)
     }
 
-    func fetchDetail(for session: TaskSession, reportsErrors: Bool = true) async -> CodexThreadDetail? {
-        let snapshot: (detail: CodexThreadDetail, timelineRevision: Int)
+    func fetchDetail(for session: TaskSession, reportsErrors: Bool = true) async -> SessionTimelineSnapshot? {
+        let snapshot: (detail: SessionTimelineSnapshot, timelineRevision: Int)
         switch await fetchStoredDetail(for: session) {
         case .success(let loaded):
             snapshot = loaded

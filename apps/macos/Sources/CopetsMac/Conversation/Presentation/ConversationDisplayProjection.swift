@@ -61,7 +61,7 @@ func chatDisplayEntryTurnId(_ entry: ChatDisplayEntry) -> String {
 }
 
 func makeDetailDisplayCache(
-    for detail: CodexThreadDetail,
+    for detail: SessionTimelineSnapshot,
     sessionId: String,
     visibleMessageLimit: Int,
     restorationAnchorRowID: String? = nil,
@@ -91,7 +91,7 @@ func makeDetailDisplayCache(
 }
 
 private func makeVisibleDetailDisplay(
-    for detail: CodexThreadDetail,
+    for detail: SessionTimelineSnapshot,
     visibleMessageLimit: Int,
     restorationAnchorRowID: String?, preparedSourceSignature: String?
 ) -> (displayItems: [CodexThreadItem], visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String, resolvedRestorationAnchorRowID: String?) {
@@ -125,7 +125,7 @@ private func makeVisibleDetailDisplay(
 }
 
 func makeDetailSourceSignature(
-    for detail: CodexThreadDetail,
+    for detail: SessionTimelineSnapshot,
     visibleMessageLimit: Int,
     restorationAnchorRowID: String? = nil
 ) -> String {

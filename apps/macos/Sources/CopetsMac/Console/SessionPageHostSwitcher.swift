@@ -115,7 +115,7 @@ private struct ResidentSessionPageHeader: View {
     let inputs: SessionPageRenderInputs
     let backend: BackendClient
     var body: some View {
-        SessionConversationHeaderSurface(session: inputs.session, historicalWorkspacePath: inputs.detail?.cwd,
+        SessionConversationHeaderSurface(session: inputs.session, historicalWorkspacePath: inputs.timelineSnapshot?.cwd,
             backendClient: backend, projectStatus: inputs.projectStatus,
             showsHistoricalThread: inputs.historicalThreadID != nil,
             hasPendingScheduledWake: inputs.tasks.first { $0.id == inputs.session.taskId }?.hasPendingScheduledWake == true,

@@ -17,7 +17,7 @@ enum ConversationWelcomePolicy {
     /// Inspect only the empty/single-item case, never scan an existing history.
     /// The product introduction is durable history, but is not a user turn.
     static func showsWelcome(
-        detail: CodexThreadDetail?, sessionID: String, isAssistant: Bool,
+        detail: SessionTimelineSnapshot?, sessionID: String, isAssistant: Bool,
         isLoading: Bool, hasLoadError: Bool, hasSubmittedMessage: Bool
     ) -> Bool {
         guard let detail, !isLoading, !hasLoadError, !hasSubmittedMessage,

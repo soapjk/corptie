@@ -103,7 +103,7 @@ final class ResizeWorkBudgetTests: XCTestCase {
         state.setProtectsHistoryWindow(false)
         XCTAssertEqual(state.detail?.items.last?.id, source.items.last?.id)
         XCTAssertEqual(state.detail?.items.count, ResidentTimelineWindow.itemBudget)
-        XCTAssertEqual(state.detail?.status, source.status)
+        XCTAssertEqual(state.detail?.id, source.id)
     }
 
     func testLongTurnHasAContiguousBoundedTailAndPendingInputRemainsProtected() {
@@ -222,11 +222,9 @@ final class ResizeWorkBudgetTests: XCTestCase {
             createdAt: "2026-11-06T00:00:00Z")
     }
 
-    private func detail(items: [CodexThreadItem], updatedAt: String = "") -> CodexThreadDetail {
-        CodexThreadDetail(id: "thread", title: "Test", status: .complete, source: nil,
-            connectionStatus: nil, currentModel: nil, currentReasoningLevel: nil, activityStatus: nil,
-            cwd: nil, createdAt: "", updatedAt: updatedAt, canSend: true, sendUnavailableReason: nil,
-            capabilities: nil, turnCount: 1000, items: items)
+    private func detail(items: [CodexThreadItem], updatedAt: String = "") -> SessionTimelineSnapshot {
+        SessionTimelineSnapshot(id: "thread", title: "Test", source: nil,
+            cwd: nil, createdAt: "", updatedAt: updatedAt, turnCount: 1000, items: items)
     }
 
     private func processRow(count: Int) -> AppKitChatTimelineRow {

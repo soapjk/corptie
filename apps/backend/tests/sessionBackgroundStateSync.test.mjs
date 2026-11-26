@@ -145,3 +145,37 @@ test("re-running Store migrations is revision-idempotent for Session and Agent p
     await cleanup(f);
   }
 });
+
+test("turn-only transitions reach the Session stream and late writes cannot revive an older turn", async () => {
+  const f = await fixture();
+  try {
+    const sessionId = "session:0";
+    let revision = (await f.sync.snapshot()).revision;
+    function write(turnId, executionStatus, second) {
+      const at = new Date(second * 1000).toISOString();
+      f.store.upsertSessionTurn({ sessionId, bindingId: "binding", routingVersion: 1, turnId,
+        executionStatus, updatedAt: at, startedAt: executionStatus === "running" ? at : null,
+        endedAt: executionStatus === "running" ? null : at });
+    }
+    async function expectStatus(status) {
+      const changes = await f.sync.changesAfter(revision);
+      assert.deepEqual(changes.upserts.sessions.map(s => [s.id, s.executionStatus]), [[sessionId, status]]);
+      revision = changes.revision;
+    }
+    write("first", "running", 1);
+    await expectStatus("running");
+    write("first", "completed", 2);
+    await expectStatus("completed");
+    write("second", "running", 3);
+    await expectStatus("running");
+    write("second", "running", 4);
+    assert.equal(f.store.stateRevision(), revision);
+    write("second", "failed", 5);
+    await expectStatus("failed");
+    write("first", "completed", 6);
+    assert.equal(f.store.stateRevision(), revision);
+    assert.equal(f.store.getSession(sessionId).executionStatus, "failed");
+  } finally {
+    await cleanup(f);
+  }
+});

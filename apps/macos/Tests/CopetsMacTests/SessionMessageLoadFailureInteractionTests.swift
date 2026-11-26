@@ -19,7 +19,7 @@ struct SessionMessageLoadFailureInteractionTests {
         #expect(failureBody.contains("Could not load session messages: %@"))
         #expect(backend.contains("self?.selectedTimelineLoadError = message"))
         #expect(backend.contains("self?.isLoadingDetail = false"))
-        #expect(readAPI.contains("async -> Result<(detail: CodexThreadDetail, timelineRevision: Int), Error>"))
+        #expect(readAPI.contains("async -> Result<(detail: SessionTimelineSnapshot, timelineRevision: Int), Error>"))
         #expect(readAPI.contains("let serverMessage = errorMessage(data)"))
     }
 

@@ -220,11 +220,8 @@ final class DetailIncrementalProjectionTests: XCTestCase {
                         title: type, text: text ?? id, options: nil, status: "processing", createdAt: nil)
     }
 
-    private func detail(_ items: [CodexThreadItem]) -> CodexThreadDetail {
-        CodexThreadDetail(id: "thread", title: "Session", status: .running, source: nil,
-                         connectionStatus: nil, currentModel: nil, currentReasoningLevel: nil,
-                         activityStatus: nil, cwd: "/tmp", createdAt: "now", updatedAt: "now",
-                         canSend: true, sendUnavailableReason: nil, capabilities: nil,
+    private func detail(_ items: [CodexThreadItem]) -> SessionTimelineSnapshot {
+        SessionTimelineSnapshot(id: "thread", title: "Session", source: nil, cwd: "/tmp", createdAt: "now", updatedAt: "now",
                          turnCount: 2, items: items)
     }
 }

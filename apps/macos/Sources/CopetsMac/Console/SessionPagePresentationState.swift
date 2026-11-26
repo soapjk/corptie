@@ -53,7 +53,7 @@ final class SessionPageRenderInputs {
     let scope: ClientDetailBusinessScope
     let activity = ConversationDetailPresentationActivity()
     private(set) var session: TaskSession
-    private(set) var detail: CodexThreadDetail?
+    private(set) var timelineSnapshot: SessionTimelineSnapshot?
     private(set) var detailPresentationRevision: UInt64 = 0
     private(set) var detailTailContentRevision = "none"
     private(set) var displayCache: DetailDisplayCache?
@@ -193,11 +193,11 @@ final class SessionPageRenderInputs {
 
     /// Explicit navigation may have just replaced the history window, before
     /// its queued publisher delivery. Read that authoritative window now.
-    func detailForTimelineAction() -> CodexThreadDetail? {
+    func detailForTimelineAction() -> SessionTimelineSnapshot? {
         guard active, !retired, validBinding() else { return nil }
         pending.formUnion(.transcript)
         flush(includingTranscript: true)
-        return detail
+        return timelineSnapshot
     }
 
     var acceptsPresentationUpdates: Bool { active && !retired }
@@ -254,7 +254,7 @@ final class SessionPageRenderInputs {
         active = false; retired = true; activity.deactivate()
         retainedEditor?.suspendPresentation(); suspendNativePresentation?()
         stopSubscriptions(); pending = []
-        detail = nil; displayCache = nil; cacheKey = nil
+        timelineSnapshot = nil; displayCache = nil; cacheKey = nil
         workspaceRecovery = nil; projectStatus = nil; usage = nil
     }
     /// Display values never authorize an operation. Re-read the exact binding.
@@ -283,7 +283,7 @@ final class SessionPageRenderInputs {
             // Binding/permission invalidation is an intentional exception to
             // freezing: an invalid cached surface must become unusable at once.
             if !change.intersection([.metadata, .backend]).isEmpty, !self.validBinding() { self.retire(); return }
-            if self.liveResizing, self.detail != nil, change.isSubset(of: .transcript) { return }
+            if self.liveResizing, self.timelineSnapshot != nil, change.isSubset(of: .transcript) { return }
             guard self.active, !self.scheduled else { return }
             self.scheduled = true
             DispatchQueue.main.async { [weak self] in
@@ -297,7 +297,7 @@ final class SessionPageRenderInputs {
         guard active, !pending.isEmpty, !retired else { return }
         // The repository keeps consuming events. Hold just two dirty bits;
         // the first snapshot and explicit navigation still resolve immediately.
-        var changes = liveResizing && detail != nil && !includingTranscript
+        var changes = liveResizing && timelineSnapshot != nil && !includingTranscript
             ? pending.subtracting(.transcript) : pending
         guard !changes.isEmpty else { return }
         pending.subtract(changes)
@@ -313,11 +313,11 @@ final class SessionPageRenderInputs {
         // from another window. Reconcile the source before exposing that cache
         // so its revision gate never compares against stale page inputs.
         let timelineChanged = changes.contains(.timeline)
-            && (detailPresentationRevision != timeline.presentationRevision || detail != timeline.presentationDetail)
+            && (detailPresentationRevision != timeline.presentationRevision || timelineSnapshot != timeline.presentationDetail)
         let projectionSourceAdvanced = changes.contains(.projection)
             && detailPresentationRevision != timeline.presentationRevision
         if timelineChanged || projectionSourceAdvanced {
-            detail = timeline.presentationDetail
+            timelineSnapshot = timeline.presentationDetail
             detailPresentationRevision = timeline.presentationRevision
             detailTailContentRevision = timeline.tailContentRevision
         }
@@ -328,7 +328,7 @@ final class SessionPageRenderInputs {
         let ownsSelection = backend.sessionSelectionController.selectedSessionID == scope.sessionID
         if changes.contains(.backend) {
             online = backend.isOnline
-            loading = ownsSelection ? backend.isLoadingDetail : detail == nil
+            loading = ownsSelection ? backend.isLoadingDetail : timelineSnapshot == nil
             loadError = ownsSelection ? backend.selectedTimelineLoadError : nil
             lastError = ownsSelection ? backend.lastError : nil
             historicalThreadID = ownsSelection ? backend.viewingHistoricalThreadId : nil

@@ -25,8 +25,8 @@ final class SessionTimelineSyncController {
     private let activeSessions: () -> [TaskSession]
     private let currentSession: (String) -> TaskSession?
     private let currentSelectedSession: () -> TaskSession?
-    private let mergePending: (CodexThreadDetail) -> CodexThreadDetail
-    private let storeDetail: (CodexThreadDetail, String, Int) -> Void
+    private let mergePending: (SessionTimelineSnapshot) -> SessionTimelineSnapshot
+    private let storeDetail: (SessionTimelineSnapshot, String, Int) -> Void
     private let reportSelectedLoadError: (String) -> Void
     private let clearSelectedLoadError: () -> Void
 
@@ -50,8 +50,8 @@ final class SessionTimelineSyncController {
          activeSessions: @escaping () -> [TaskSession],
          currentSession: @escaping (String) -> TaskSession?,
          currentSelectedSession: @escaping () -> TaskSession?,
-         mergePending: @escaping (CodexThreadDetail) -> CodexThreadDetail,
-         storeDetail: @escaping (CodexThreadDetail, String, Int) -> Void,
+         mergePending: @escaping (SessionTimelineSnapshot) -> SessionTimelineSnapshot,
+         storeDetail: @escaping (SessionTimelineSnapshot, String, Int) -> Void,
          reportSelectedLoadError: @escaping (String) -> Void,
          clearSelectedLoadError: @escaping () -> Void) {
         self.baseURL = baseURL
@@ -200,7 +200,7 @@ final class SessionTimelineSyncController {
             }
         }
         guard !Task.isCancelled, sessionRouteIsCurrent(session) else { return nil }
-        let snapshot: (detail: CodexThreadDetail, timelineRevision: Int)
+        let snapshot: (detail: SessionTimelineSnapshot, timelineRevision: Int)
         switch await fetchStoredDetail(for: session) {
         case .success(let loaded):
             snapshot = loaded
@@ -263,7 +263,7 @@ final class SessionTimelineSyncController {
 
     func fetchStoredDetail(
         for session: TaskSession
-    ) async -> Result<(detail: CodexThreadDetail, timelineRevision: Int), Error> {
+    ) async -> Result<(detail: SessionTimelineSnapshot, timelineRevision: Int), Error> {
         await timelineReadAPI.fetchStoredDetail(for: session)
     }
 }

@@ -13,19 +13,14 @@ enum BackendResponseDecoder {
         threadId: String,
         authoritativeCwd: String?,
         workspacePath: String? = nil
-    ) async throws -> CodexThreadDetail {
+    ) async throws -> SessionTimelineSnapshot {
         try await Task.detached(priority: .userInitiated) {
             let snapshot = try ClientDecodingDiagnostics.decode(UnifiedSessionSnapshotResponse.self, from: data,
                 context: "stored-snapshot:\(threadId)").session
-            return CodexThreadDetail(
+            return SessionTimelineSnapshot(
                 id: threadId,
                 title: snapshot.title,
-                status: snapshot.status,
                 source: snapshot.source,
-                connectionStatus: snapshot.connectionStatus,
-                currentModel: snapshot.currentModel,
-                currentReasoningLevel: snapshot.currentReasoningLevel,
-                activityStatus: snapshot.activityStatus,
                 cwd: preferredWorkspacePath(
                     authoritativePath: authoritativeCwd,
                     providerPath: snapshot.cwd,
@@ -33,18 +28,11 @@ enum BackendResponseDecoder {
                 ),
                 createdAt: snapshot.createdAt,
                 updatedAt: snapshot.updatedAt,
-                canSend: snapshot.canSend,
-                sendUnavailableReason: snapshot.sendUnavailableReason,
-                transitionState: snapshot.transitionState,
-                readiness: snapshot.readiness,
-                notReadyReason: snapshot.notReadyReason,
-                capabilities: snapshot.capabilities,
                 turnCount: snapshot.turnCount,
                 items: snapshot.items,
                 lastAgentMessageSequence: snapshot.lastAgentMessageSequence,
                 hasMoreHistory: snapshot.hasMoreHistory,
-                historyItemsCount: snapshot.historyItemsCount,
-                actions: snapshot.actions
+                historyItemsCount: snapshot.historyItemsCount
             )
         }.value
     }
@@ -66,9 +54,9 @@ enum BackendResponseDecoder {
         return provider?.isEmpty == false ? provider : nil
     }
 
-    static func streamedDetail(from data: Data) async throws -> CodexThreadDetail {
+    static func streamedDetail(from data: Data) async throws -> SessionTimelineSnapshot {
         try await Task.detached(priority: .userInitiated) {
-            try JSONDecoder().decode(CodexThreadDetailResponse.self, from: data).thread
+            try JSONDecoder().decode(ThreadTimelineSnapshotResponse.self, from: data).thread
         }.value
     }
 }

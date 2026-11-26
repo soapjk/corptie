@@ -8,15 +8,15 @@ import Foundation
 @MainActor
 final class SessionTimelineState: ObservableObject {
     let sessionID: String
-    @Published private(set) var detail: CodexThreadDetail?
-    private(set) var presentationDetail: CodexThreadDetail?
+    @Published private(set) var detail: SessionTimelineSnapshot?
+    private(set) var presentationDetail: SessionTimelineSnapshot?
     private var retainedTurnContext: [CodexThreadItem] = []
     private(set) var timelineRevision: Int
     private(set) var presentationRevision: UInt64 = 0
     private(set) var protectsHistoryWindow = false
     private(set) var tailContentRevision: String
 
-    init(sessionID: String, detail: CodexThreadDetail? = nil, timelineRevision: Int = 0) {
+    init(sessionID: String, detail: SessionTimelineSnapshot? = nil, timelineRevision: Int = 0) {
         self.sessionID = sessionID
         self.detail = detail
         self.presentationDetail = detail
@@ -34,7 +34,7 @@ final class SessionTimelineState: ObservableObject {
         if !protects, let detail { apply(detail) }
     }
 
-    func apply(_ detail: CodexThreadDetail, timelineRevision: Int? = nil) {
+    func apply(_ detail: SessionTimelineSnapshot, timelineRevision: Int? = nil) {
         // Responses can complete out of order when a stored snapshot races an
         // incremental page. An explicitly older authority must never replace
         // newer resident items while retaining the newer revision number.
@@ -107,7 +107,7 @@ final class SessionTimelineState: ObservableObject {
 }
 
 /// The sole Session-indexed timeline repository on macOS. Transport code
-/// publishes provider-neutral `CodexThreadDetail` snapshots here; presentation
+/// publishes provider-neutral `SessionTimelineSnapshot` snapshots here; presentation
 /// code never needs to observe the global selected-detail stream.
 @MainActor
 final class SessionTimelineRepository {
@@ -129,7 +129,7 @@ final class SessionTimelineRepository {
         residentStates.peek(sessionID)?.detail != nil
     }
 
-    func detail(for sessionID: String) -> CodexThreadDetail? {
+    func detail(for sessionID: String) -> SessionTimelineSnapshot? {
         residentStates.value(for: sessionID)?.detail
     }
 
@@ -137,7 +137,7 @@ final class SessionTimelineRepository {
         residentStates.peek(sessionID)?.timelineRevision ?? 0
     }
 
-    func publish(_ detail: CodexThreadDetail, for sessionID: String, timelineRevision: Int? = nil) {
+    func publish(_ detail: SessionTimelineSnapshot, for sessionID: String, timelineRevision: Int? = nil) {
         state(for: sessionID).apply(detail, timelineRevision: timelineRevision)
     }
 
@@ -147,7 +147,7 @@ final class SessionTimelineRepository {
     /// being refreshed. Pagination and optimistic rows belong to the logical
     /// Session and therefore survive this Provider identity change.
     @discardableResult
-    func rebindProviderIdentity(for session: TaskSession) -> CodexThreadDetail? {
+    func rebindProviderIdentity(for session: TaskSession) -> SessionTimelineSnapshot? {
         guard let current = residentStates.peek(session.id)?.detail else { return nil }
         let rebound = SessionTimelineBindingReconciler.rebind(current, to: session)
         publish(rebound, for: session.id)
@@ -187,37 +187,25 @@ enum SessionTimelineBindingReconciler {
         left.id == right.id && routeIdentity(of: left) == routeIdentity(of: right)
     }
 
-    static func rebind(_ detail: CodexThreadDetail, to session: TaskSession) -> CodexThreadDetail {
+    static func rebind(_ detail: SessionTimelineSnapshot, to session: TaskSession) -> SessionTimelineSnapshot {
         let threadID = session.external?.threadId ?? session.id
         guard detail.id != threadID
                 || detail.cwd != session.external?.workspace?.path
                 || detail.source != session.external?.source else {
             return detail
         }
-        return CodexThreadDetail(
+        return SessionTimelineSnapshot(
             id: threadID,
             title: detail.title,
-            status: detail.status,
             source: session.external?.source ?? detail.source,
-            connectionStatus: session.external?.connectionStatus ?? detail.connectionStatus,
-            currentModel: session.external?.currentModel ?? detail.currentModel,
-            currentReasoningLevel: session.external?.currentReasoningLevel ?? detail.currentReasoningLevel,
-            activityStatus: session.activityStatus ?? detail.activityStatus,
             cwd: session.external?.workspace?.path ?? session.external?.cwd ?? detail.cwd,
             createdAt: detail.createdAt,
-            updatedAt: max(detail.updatedAt, session.updatedAt),
-            canSend: session.actions?.send.available ?? session.capabilities?.canSend ?? detail.canSend,
-            sendUnavailableReason: session.actions?.send.reason ?? detail.sendUnavailableReason,
-            transitionState: session.transitionState ?? detail.transitionState,
-            readiness: session.readiness ?? detail.readiness,
-            notReadyReason: session.notReadyReason ?? detail.notReadyReason,
-            capabilities: session.capabilities ?? detail.capabilities,
+            updatedAt: detail.updatedAt,
             turnCount: detail.turnCount,
             items: detail.items,
             lastAgentMessageSequence: detail.lastAgentMessageSequence,
             hasMoreHistory: detail.hasMoreHistory,
-            historyItemsCount: detail.historyItemsCount,
-            actions: session.actions ?? detail.actions
+            historyItemsCount: detail.historyItemsCount
         )
     }
 }
@@ -228,7 +216,7 @@ enum SessionTimelineBindingReconciler {
 enum ResidentTimelineWindow {
     static let itemBudget = 400
 
-    static func compact(_ detail: CodexThreadDetail, protectingHistory: Bool, budget: Int = itemBudget) -> CodexThreadDetail {
+    static func compact(_ detail: SessionTimelineSnapshot, protectingHistory: Bool, budget: Int = itemBudget) -> SessionTimelineSnapshot {
         guard !protectingHistory, budget > 0, detail.items.count > budget else { return detail }
         var start = detail.items.count - budget
         // Processing input already belongs to the executing turn. Its prompt
@@ -248,17 +236,13 @@ enum ResidentTimelineWindow {
         return replacingItems(in: detail, with: Array(detail.items[start...]), clipped: true)
     }
 
-    static func replacingItems(in detail: CodexThreadDetail, with items: [CodexThreadItem], clipped: Bool = false) -> CodexThreadDetail {
-        return CodexThreadDetail(id: detail.id, title: detail.title, status: detail.status,
-            source: detail.source, connectionStatus: detail.connectionStatus,
-            currentModel: detail.currentModel, currentReasoningLevel: detail.currentReasoningLevel,
-            activityStatus: detail.activityStatus, cwd: detail.cwd, createdAt: detail.createdAt,
-            updatedAt: detail.updatedAt, canSend: detail.canSend, sendUnavailableReason: detail.sendUnavailableReason,
-            transitionState: detail.transitionState, readiness: detail.readiness, notReadyReason: detail.notReadyReason,
-            capabilities: detail.capabilities, turnCount: detail.turnCount, items: items,
-            lastAgentMessageSequence: detail.lastAgentMessageSequence, hasMoreHistory: clipped ? true : detail.hasMoreHistory,
-            // A dropped item can receive a later historical upsert. Without an
-            // authoritative total, adding local drops would invent a count.
-            historyItemsCount: clipped ? nil : detail.historyItemsCount, actions: detail.actions)
+    static func replacingItems(in detail: SessionTimelineSnapshot, with items: [CodexThreadItem], clipped: Bool = false) -> SessionTimelineSnapshot {
+        var snapshot = detail
+        snapshot.items = items
+        if clipped {
+            snapshot.hasMoreHistory = true
+            snapshot.historyItemsCount = nil
+        }
+        return snapshot
     }
 }
