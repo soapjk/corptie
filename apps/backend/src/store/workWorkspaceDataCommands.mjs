@@ -235,10 +235,27 @@ export const workWorkspaceDataHandlers={
   if(plan?.taskScope){const root=store.getTask(plan.taskScope.rootTaskId),binding=root&&store.getTaskDeliveryBinding(root.id);
    if(!root||root.deletion_status||root.archived||binding?.repository_id!==current.repositoryId)fail('TASK_DELIVERY_BINDING_CHANGED');
   }
-  if (!["conflict_waiting_for_user","conflict_resolution_blocked"].some(phase => phase === current.phase || phase === patch.phase))
+  const verified = patch.auditEvent === "conflict_resolution_verified";
+  if (!verified && !["conflict_waiting_for_user","conflict_resolution_blocked"].some(phase => phase === current.phase || phase === patch.phase))
     return store.updateWorktreeIntegrationJob(current.id,patch);
   return store.runInTransaction(() => {
     const updated = store.updateWorktreeIntegrationJob(current.id,patch);
+    if (verified) {
+      const resolution = current.details.conflictResolution;
+      const row = store.selectOne("SELECT body_json FROM execution_checklists WHERE task_id=?",[resolution.taskId]);
+      const plan = row && JSON.parse(row.body_json);
+      if (plan?.lifecycle === "completed" && plan.instructionId === resolution.instructionId &&
+          store.getLogicalSession(plan.logicalSessionId)?.legacySessionId === resolution.sessionId) {
+        const cards = store.selectAll(`SELECT id FROM session_items WHERE session_id=? AND binding_id=?
+          AND created_at BETWEEN ? AND ? AND type='userInput' AND status='pending'
+          AND json_extract(raw_metadata_json,'$.userInput.responseMode')='message'`,
+          [resolution.sessionId,plan.anchorBindingId,plan.createdAt,plan.updatedAt]);
+        for (const card of cards) {
+          const item = store.getSessionItem(resolution.sessionId,card.id);
+          store.upsertTimelineItemProjection(resolution.sessionId,{...item,status:"cancelled"});
+        }
+      }
+    }
     const previous = ["conflict_waiting_for_user","conflict_resolution_blocked"].includes(current.phase) && current.details.conflictResolution?.decisionNotice;
     const next = ["conflict_waiting_for_user","conflict_resolution_blocked"].includes(updated.phase) && updated.details.conflictResolution?.decisionNotice;
     if (previous?.id !== next?.id) {

@@ -2410,3 +2410,5 @@
 "合并冲突处理受阻" = "Merge conflict resolution blocked";
 "查看待处理消息" = "View pending message";
 "合并冲突待处理（%lld）" = "Merge conflicts requiring attention (%lld)";
+
+"合并冲突待处理" = "Pending merge conflicts";
