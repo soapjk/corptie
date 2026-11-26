@@ -11,6 +11,7 @@ export function rejectDevelopmentPreviewWrite({ request, response, url, developm
       || /^\/sessions\/[^/]+\/detail(?:\/(events|capabilities))?$/.test(url.pathname)
       || /^\/sessions\/[^/]+\/detail\/receipts\/[A-Za-z0-9_-]{8,128}$/.test(url.pathname)
       || /^\/works\/[^/]+(?:\/(tasks|artifacts|task-hierarchy|local-state))?$/.test(url.pathname)
+      || /^\/worktree-management\/repositories(?:\/[^/]+(?:\/branches)?)?$/.test(url.pathname)
       || /^\/worktree-management\/repositories\/[^/]+\/worktrees\/[^/]+\/local-state$/.test(url.pathname)
       || /^\/tasks\/[^/]+(?:\/(sessions|snapshots|artifacts|integration-acceptance|startup-recovery|child-delivery|child-deliveries))?$/.test(url.pathname)
       || /^\/child-deliveries\/[^/]+$/.test(url.pathname)

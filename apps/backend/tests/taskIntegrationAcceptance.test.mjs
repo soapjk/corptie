@@ -128,14 +128,15 @@ function integrationJobs(f, { beforeMerge = null } = {}) {
     // evidence through those IDs instead of rediscovering production hash IDs.
     inspectMainIntegrationCompletion: async input => {
       assert.equal(input.repositoryId,"repository:integration");
-      assert.equal(input.targetWorktreeId,"worktree:main");
-      assert.equal(input.targetPath,f.mainPath);
-      assert.equal(await git(f.mainPath,["symbolic-ref","--short","HEAD"]),input.branchName);
-      assert.equal(await git(f.mainPath,["rev-parse","HEAD"]),input.expectedTargetHead);
-      assert.equal(await git(f.mainPath,["status","--porcelain=v1"]),"");
-      assert.equal(await manager.integrationOperationState(f.mainPath),null);
-      for(const head of input.requiredHeads) await git(f.mainPath,["merge-base","--is-ancestor",head,"HEAD"]);
-      return {mainWorktreeId:"worktree:main",mainHead:input.expectedTargetHead,verifiedHeads:input.requiredHeads};
+      const target = (await inspect()).worktrees.find(tree => tree.worktreeId === input.targetWorktreeId);
+      assert.ok(target);
+      assert.equal(input.targetPath,target.path);
+      assert.equal(await git(target.path,["symbolic-ref","--short","HEAD"]),input.branchName);
+      assert.equal(await git(target.path,["rev-parse","HEAD"]),input.expectedTargetHead);
+      assert.equal(await git(target.path,["status","--porcelain=v1"]),"");
+      assert.equal(await manager.integrationOperationState(target.path),null);
+      for(const head of input.requiredHeads) await git(target.path,["merge-base","--is-ancestor",head,"HEAD"]);
+      return {mainWorktreeId:target.worktreeId,mainHead:input.expectedTargetHead,verifiedHeads:input.requiredHeads};
     },
     inspectSyncWorktree: async ({ item }) => (await inspect()).worktrees.find(tree => tree.worktreeId === item.worktreeId),
     prepareConflictResolution: unused, inspectConflictResolution: unused, launchConflictResolution: unused });
@@ -145,8 +146,8 @@ function integrationJobs(f, { beforeMerge = null } = {}) {
   return jobs;
 }
 
-async function startGraph(f, jobs, sources) {
-  const options = { operationType: "integrate", sourceWorktreeIds: sources, targetWorktreeId: "worktree:main" };
+async function startGraph(f, jobs, sources, targetWorktreeId = "worktree:main") {
+  const options = { operationType: "integrate", sourceWorktreeIds: sources, targetWorktreeId };
   const candidate = await jobs.createCandidate("repository:integration", options);
   const job = await jobs.startCandidate("repository:integration", { ...options, candidateId: candidate.id,
     candidateFingerprint: candidate.planFingerprint, idempotencyKey: `graph:${candidate.id}` });
@@ -661,4 +662,17 @@ test("graph step changes retain the plan Session and workspace and completion se
   assert.equal(result.conflictAutomation.sessionId, "session:plan");
   assert.equal(result.conflictAutomation.workspaceId, "worktree:plan");
   assert.equal(result.conflictAutomation.status, "completed");
+});
+
+test("one-click merge delivers to the selected parent and leaves main untouched", async t => {
+  const f = await fixture(t);
+  const source = f.trees.get(f.children[0].id);
+  const head = await f.commit(f.children[0], "selected-parent.js");
+  const jobs = integrationJobs(f);
+  const { candidate, job } = await startGraph(f, jobs, [source.worktreeId], f.parentTree.worktreeId);
+  assert.deepEqual(candidate.plan.orchestration.steps.map(step => step.targetWorktreeId), [f.parentTree.worktreeId]);
+  const result = await waitForTerminal(jobs, job.id);
+  assert.equal(result.status, "completed", result.error);
+  await git(f.parentTree.path, ["merge-base", "--is-ancestor", head, "HEAD"]);
+  assert.equal(await git(f.mainPath, ["rev-parse", "HEAD"]), f.baseHead);
 });

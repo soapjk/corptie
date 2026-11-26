@@ -61,6 +61,31 @@ struct WorktreeIntegrationGraphTests {
         #expect(state.steps[state.index].status == "waiting")
     }
 
+    @Test func mergeChoicesIncludeUncheckedBranchesAndPreserveWorktreeEligibility() throws {
+        let json = #"""
+        {
+          "repositoryId":"repo","inventoryVersion":"1","mainWorktreeId":"wt:main","mainPath":"/repo","mainBranch":"main","pendingWorktreeCount":0,
+          "worktrees":[
+            {"worktreeId":"wt:main","path":"/repo","isMain":true,"availability":"available","branchName":"main","isDetached":false,"isLocked":false,"state":"clean","changedFiles":[],"conflictFiles":[],"pendingIntegration":false,"associations":[]},
+            {"worktreeId":"wt:lost","path":"/lost","isMain":false,"availability":"missing","branchName":"lost","isDetached":false,"isLocked":false,"state":"unavailable","changedFiles":[],"conflictFiles":[],"pendingIntegration":true,"associations":[]}
+          ],
+          "branches":[
+            {"name":"main","headOid":"a","worktreeId":"wt:main","pendingIntegration":false,"upstreamGone":false,"status":"no_upstream"},
+            {"name":"lost","headOid":"b","worktreeId":"wt:lost","pendingIntegration":true,"upstreamGone":false,"status":"no_upstream"},
+            {"name":"unknown","headOid":"b","worktreePath":"/unscanned","pendingIntegration":true,"upstreamGone":false,"status":"no_upstream"},
+            {"name":"release","headOid":"c","pendingIntegration":true,"upstreamGone":false,"status":"no_upstream"},
+            {"name":"archived","headOid":"a","pendingIntegration":false,"upstreamGone":false,"status":"no_upstream"}
+          ]
+        }
+        """#
+        let project = try JSONDecoder().decode(ManagedGitProject.self, from: Data(json.utf8))
+        let choices = IntegrationBranchChoice.choices(in: project)
+        #expect(choices.map(\.name) == ["main", "release", "archived"])
+        #expect(choices.filter(\.pendingIntegration).map(\.name) == ["release"])
+        #expect(choices.first?.worktree?.worktreeId == "wt:main")
+        #expect(choices.last?.worktree == nil)
+    }
+
     @Test func mainMergeEntryDoesNotDisableTheWholeRepositoryForHierarchicalMembers() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent("Sources/CopetsMac/WorktreeManagementView.swift"), encoding: .utf8)

@@ -30,11 +30,11 @@ export class WorktreeIntegrationGraph {
     this.acceptance = new TaskIntegrationAcceptanceService({ store });
   }
 
-  async build(inspection, requestedIds, {onNotice=()=>{}}={}) {
+  async build(inspection, requestedIds, {onNotice=()=>{}, targetWorktreeId=inspection.mainWorktreeId}={}) {
     const decorated = await this.hierarchy.decorateInspection(inspection);
     const byId = new Map(decorated.worktrees.map(tree => [tree.worktreeId, tree]));
-    const main = byId.get(inspection.mainWorktreeId);
-    if (!main) throw fail("WORKTREE_NOT_FOUND", "The main Worktree is unavailable.");
+    const main = byId.get(targetWorktreeId);
+    if (!main || !main.branchName || main.isDetached || main.availability !== "available") throw fail("WORKTREE_NOT_FOUND", "Choose an available target Worktree with a local branch.");
     const requested = [...new Set(requestedIds)].sort();
     const included = new Set();
     const groups = new Map();
@@ -55,12 +55,12 @@ export class WorktreeIntegrationGraph {
     };
     for(const id of requested) {
       const tree=byId.get(id);
-      if(!tree || tree.isMain) throw fail("WORKTREE_NOT_FOUND",`Invalid source Worktree: ${id}.`);
+      if(!tree || tree.worktreeId === targetWorktreeId) throw fail("WORKTREE_NOT_FOUND",`Invalid source Worktree: ${id}.`);
       included.add(id);
       if(!tree.hierarchy) {ordinary.push(id);continue;}
       let delivery=(await this.hierarchy.resolveTaskDelivery(tree.hierarchy.taskId,{allowAdoption:false}));
       const seen=new Set();
-      while(delivery.task.parent_task_id) {
+      while(delivery.binding.worktree_id !== targetWorktreeId && delivery.task.parent_task_id) {
         if(seen.has(delivery.task.id)) throw fail("TASK_PARENT_INVALID","Cyclic Task hierarchy.");
         seen.add(delivery.task.id);
         const group=await ensureGroup(delivery.task.parent_task_id);
@@ -71,7 +71,7 @@ export class WorktreeIntegrationGraph {
         }
         delivery=(await this.hierarchy.resolveTaskDelivery(delivery.task.parent_task_id,{allowAdoption:false}));
       }
-      await ensureGroup(delivery.task.id);
+      if (delivery.binding.worktree_id !== targetWorktreeId) await ensureGroup(delivery.task.id);
     }
     const steps = [];
     const add = step => steps.push({ id: `step:${steps.length + 1}`, dependsOn: steps.at(-1)?.id ?? null,
@@ -81,14 +81,15 @@ export class WorktreeIntegrationGraph {
     for(const group of ordered) {
       if(group.childWorktreeIds.length) add({kind:"merge_children",rootTaskId:group.rootTaskId,
         sourceWorktreeIds:group.childWorktreeIds,targetWorktreeId:group.parentWorktreeId});
-      if(!(await this.store.getTask(group.rootTaskId))?.parent_task_id) {
-        add({kind:"merge_main_into_parent",rootTaskId:group.rootTaskId,
+      if(group.parentWorktreeId !== targetWorktreeId && !(await this.store.getTask(group.rootTaskId))?.parent_task_id) {
+        if (targetWorktreeId === inspection.mainWorktreeId) add({kind:"merge_main_into_parent",rootTaskId:group.rootTaskId,
           sourceWorktreeIds:[main.worktreeId],targetWorktreeId:group.parentWorktreeId});
-        add({kind:"promote_parent",rootTaskId:group.rootTaskId,
-          sourceWorktreeIds:[group.parentWorktreeId],targetWorktreeId:main.worktreeId});
+        add({kind:targetWorktreeId === inspection.mainWorktreeId ? "promote_parent" : "merge",
+          ...(targetWorktreeId === inspection.mainWorktreeId ? {rootTaskId:group.rootTaskId} : {}), sourceWorktreeIds:[group.parentWorktreeId],targetWorktreeId:main.worktreeId});
       }
     }
     if (ordinary.length) add({ kind: "merge", sourceWorktreeIds: ordinary, targetWorktreeId: main.worktreeId });
+    included.delete(targetWorktreeId);
     for(const notice of decorated.deliveryNotices ?? []) if(included.has(notice.parentWorktreeId)) onNotice(notice);
     return { version: 1, mainWorktreeId: main.worktreeId, requestedWorktreeIds: requested, includedWorktreeIds: [...included].sort(),
       addedWorktreeIds: [...included].filter(id => !requested.includes(id)).sort(),

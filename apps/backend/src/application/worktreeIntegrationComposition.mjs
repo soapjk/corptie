@@ -1,4 +1,5 @@
 import { reconcileIntegrationMergeEffect } from "../runtime/integrationMergeRecovery.mjs";
+import { RepositoryBranches } from "../runtime/repositoryBranches.mjs";
 import { readMergeText } from "../runtime/untrackedMergeDecision.mjs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
@@ -109,6 +110,7 @@ export function createWorktreeIntegrationServices({
   const worktreeIntegrationJobService = new WorktreeIntegrationJobService({
     store,
     authorizeAutomaticFollow,
+    repositoryBranches: new RepositoryBranches({ store, gitWorkspaces }),
     inspectGitHubPushStatus: (input) => gitHubPushes.branchStatus(input),
     recoverGitOperation: (input) => gitWorkspaces.recoverGitOperation(input),
     inspectRepositorySummary: async (repositoryId, options = {}) => {

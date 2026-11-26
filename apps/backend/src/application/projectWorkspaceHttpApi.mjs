@@ -2,11 +2,25 @@ import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 
 // Project and repository operations are independent of Agent Provider adapters.
 export function handleProjectWorkspaceHttpRequest({
-  request, response, url, projectApplicationService,
+  request, response, url, projectApplicationService, developmentPreview = false,
   projectWorktreeIntegrationService, worktreeIntegrationJobService,
   readJson, sendJson, emitEvent, errorStatus, unifiedErrorStatus
 }) {
   const projectWorkspacesMatch = url.pathname.match(/^\/projects\/([^/]+)\/workspaces$/);
+  const branchesMatch = url.pathname.match(/^\/worktree-management\/repositories\/([^/]+)\/branches$/);
+  if (branchesMatch && ["GET", "POST"].includes(request.method)) {
+    Promise.resolve().then(async () => {
+      const repositoryId = decodeRouteId(branchesMatch[1], "INVALID_REPOSITORY_ID");
+      const service = worktreeIntegrationJobService.repositoryBranches;
+      if (request.method === "GET") return service.list(repositoryId);
+      const input = await readJson(request);
+      const result = await service.perform(repositoryId, input);
+      emitEvent("WorktreeGitOperationChanged", { repositoryId, branch: input.branch, action: input.action });
+      return result;
+    }).then(result => sendJson(response, 200, result))
+      .catch(error => sendJson(response, error.statusCode ?? unifiedErrorStatus(error), worktreeErrorBody(error)));
+    return true;
+  }
   const localStateMatch = url.pathname.match(/^\/worktree-management\/repositories\/([^/]+)\/worktrees\/([^/]+)\/local-state$/);
   if (localStateMatch && ["GET", "POST"].includes(request.method)) {
     Promise.resolve().then(async () => {
@@ -74,7 +88,8 @@ export function handleProjectWorkspaceHttpRequest({
   if (request.method === "GET" && worktreeManagementRepositoryMatch) {
     const repositoryId = decodeURIComponent(worktreeManagementRepositoryMatch[1]);
     worktreeIntegrationJobService.repository(repositoryId, {
-      forceFresh: url.searchParams.get("forceFresh") === "true"
+      forceFresh: url.searchParams.get("forceFresh") === "true",
+      ...(developmentPreview ? { readOnly: true } : {})
     })
       .then((result) => sendJson(response, 200, result))
       .catch((error) => sendJson(response, error.statusCode ?? unifiedErrorStatus(error), {

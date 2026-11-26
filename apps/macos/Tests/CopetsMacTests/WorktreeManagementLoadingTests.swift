@@ -9,7 +9,7 @@ struct WorktreeManagementLoadingTests {
     @MainActor
     @Test func mergeSelectionReadsChangedSourcesWhenOpened() async throws {
         let main = Self.worktree("wt:main", branch: "main", isMain: true)
-        let recorder = RequestRecorder(details: ["repository:one": Self.detail(repositoryId: "repository:one", worktrees: [main])])
+        let recorder = RequestRecorder(details: ["repository:one": Self.detail(repositoryId: "repository:one", worktrees: [main])], includesBranches: true)
         let client = makeClient(recorder: recorder)
         await client.loadRepositories()
         recorder.setDetail(Self.detail(repositoryId: "repository:one", worktrees: [
@@ -17,6 +17,11 @@ struct WorktreeManagementLoadingTests {
         ]), for: "repository:one")
         let project = try await client.scanMainIntegrationSources(repositoryID: "repository:one")
         #expect(project.worktrees.map(\.worktreeId) == ["wt:main", "wt:new"])
+        let branches = try #require(project.branches)
+        #expect(branches.first?.worktreeId == "wt:main")
+        #expect(branches.last?.name == "feature/offline")
+        #expect(branches.last?.worktreeId == nil)
+        #expect(branches.last?.behind == 2)
         #expect(recorder.count(path: "/worktree-management/repositories/repository:one") == 2)
     }
 
@@ -387,7 +392,7 @@ struct WorktreeManagementLoadingTests {
             Self.worktree("wt:main", branch: "main", isMain: true),
             Self.worktree("wt:feature", branch: "feature/a-long-branch-name-for-layout-validation", dirty: true)
         ] + (2..<200).map { Self.worktree("wt:fixture-\($0)", branch: "feature/fixture-\($0)") }
-        let recorder = RequestRecorder(details: ["repository:one": Self.detail(repositoryId: "repository:one", worktrees: fixtureTrees)])
+        let recorder = RequestRecorder(details: ["repository:one": Self.detail(repositoryId: "repository:one", worktrees: fixtureTrees)], includesBranches: true)
         let client = makeClient(recorder: recorder)
         await client.loadRepositories()
         let router = AppTabRouter()
@@ -415,6 +420,7 @@ struct WorktreeManagementLoadingTests {
                     (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap { scrollViews(in: $0) }
                 }
                 let scroll = try #require(scrollViews(in: host).first { ($0.documentView?.bounds.height ?? 0) > $0.contentView.bounds.height + 50 })
+                let requestsBeforeScroll = recorder.requestCount
                 let initialOrigin = scroll.contentView.bounds.origin
                 let target = min(initialOrigin.y + 300, (scroll.documentView?.bounds.height ?? 0) - scroll.contentView.bounds.height)
                 scroll.contentView.scroll(to: NSPoint(x: initialOrigin.x, y: target))
@@ -423,6 +429,7 @@ struct WorktreeManagementLoadingTests {
                 scroll.contentView.scroll(to: initialOrigin)
                 scroll.reflectScrolledClipView(scroll.contentView)
                 try await Task.sleep(for: .milliseconds(60))
+                #expect(recorder.requestCount == requestsBeforeScroll)
             }
             if let directory = ProcessInfo.processInfo.environment["CORPTIE_UI_EVIDENCE_DIR"] {
                 let url = URL(fileURLWithPath: directory, isDirectory: true)
@@ -461,11 +468,12 @@ struct WorktreeManagementLoadingTests {
         _ client: WorktreeManagementClient,
         worktreeId: String
     ) async {
-        for _ in 0..<100 {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while ContinuousClock.now < deadline {
             if client.detail?.project.worktrees.first(where: {
                 $0.worktreeId == worktreeId
             })?.gitHubPush != nil { return }
-            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(10))
         }
         Issue.record("GitHub push inspection did not finish for \(worktreeId)")
     }
@@ -511,15 +519,18 @@ private final class RequestRecorder: @unchecked Sendable {
     private let repositoryIds: [String]
     private var details: [String: String]
     private var counts: [String: Int] = [:]
+    private let includesBranches: Bool
     private var responseDelay: TimeInterval
 
     init(
         repositoryIds: [String] = ["repository:one"],
         details: [String: String],
-        responseDelay: TimeInterval = 0
+        responseDelay: TimeInterval = 0,
+        includesBranches: Bool = false
     ) {
         self.repositoryIds = repositoryIds
         self.details = details
+        self.includesBranches = includesBranches
         self.responseDelay = responseDelay
     }
 
@@ -531,6 +542,11 @@ private final class RequestRecorder: @unchecked Sendable {
             if path == "/worktree-management/repositories" {
                 let repositories = repositoryIds.map(WorktreeManagementLoadingTests.repository).joined(separator: ",")
                 return (200, "{\"repositories\":[\(repositories)]}")
+            }
+            if includesBranches && path.hasSuffix("/branches") {
+                return (200, """
+                {"branches":[{"name":"main","headOid":"123","worktreePath":"/tmp/wt:main","status":"no_upstream","pendingIntegration":false,"upstreamGone":false},{"name":"feature/offline","headOid":"456","upstream":"origin/feature/offline","remote":"origin","status":"behind","ahead":0,"behind":2,"pendingIntegration":true,"upstreamGone":false}],"remotes":["origin"],"remoteBranches":["origin/feature/offline"]}
+                """)
             }
             if path.hasSuffix("/development-service") {
                 return (500, "{\"error\":\"service status unavailable\"}")
@@ -558,6 +574,8 @@ private final class RequestRecorder: @unchecked Sendable {
             return (200, detail)
         }
     }
+
+    var requestCount: Int { lock.withLock { counts.values.reduce(0, +) } }
 
     func count(path: String) -> Int { lock.withLock { counts[path, default: 0] } }
     func setDetail(_ detail: String, for id: String) { lock.withLock { details[id] = detail } }

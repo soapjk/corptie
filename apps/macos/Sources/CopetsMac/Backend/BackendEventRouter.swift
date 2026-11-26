@@ -129,6 +129,16 @@ final class BackendEventRouter {
             }
             return
         }
+        if eventName == "WorktreeGitOperationChanged" {
+            struct BranchEvent: Decodable {
+                struct Payload: Decodable { let repositoryId: String }
+                let payload: Payload
+            }
+            if let event = try? JSONDecoder().decode(BranchEvent.self, from: Data(data.utf8)) {
+                Task { await WorktreeManagementClient.shared.receiveBranchChange(repositoryID: event.payload.repositoryId) }
+            }
+            return
+        }
         if eventName == "WorktreeIntegrationJobChanged" {
             if !(await WorktreeManagementClient.shared.receiveJobEvent(data)) {
                 OperationNotificationManager.shared.observe(data: data)

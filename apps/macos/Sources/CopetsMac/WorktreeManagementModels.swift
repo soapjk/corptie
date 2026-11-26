@@ -58,6 +58,28 @@ struct WorktreeLoadMetrics: Equatable, Sendable {
     let cacheHit: Bool
 }
 
+struct ManagedLocalBranch: Identifiable, Decodable, Equatable, Sendable {
+    var id: String { name }
+    let name: String
+    let headOid: String
+    let worktreePath: String?
+    var worktreeId: String? = nil
+    let upstream: String?
+    let remote: String?
+    let ahead: Int?
+    let behind: Int?
+    let status: String
+    let upstreamGone: Bool
+    let pendingIntegration: Bool
+}
+
+struct ManagedBranchInventory: Decodable, Sendable {
+    let branches: [ManagedLocalBranch]
+    let remoteBranches: [String]
+    let remotes: [String]
+    let lastFetchAt: String?
+}
+
 struct ManagedGitProject: Decodable, Sendable {
     var taskHierarchyCapabilities: TaskHierarchyCapabilities? = nil
     let repositoryId: String
@@ -69,6 +91,26 @@ struct ManagedGitProject: Decodable, Sendable {
     let mainHeadOid: String?
     let pendingWorktreeCount: Int
     var worktrees: [ManagedWorktree]
+    var branches: [ManagedLocalBranch]? = nil
+    var remoteBranches: [String]? = nil
+    var remotes: [String]? = nil
+    var lastFetchAt: String? = nil
+    var branchInventoryError: String? = nil
+
+    mutating func applyBranchInventory(_ inventory: ManagedBranchInventory) {
+        let checkedOut = Dictionary(grouping: worktrees.filter { !$0.isDetached }, by: \.branchName)
+        branches = inventory.branches.map { branch in
+            var branch = branch
+            if let path = branch.worktreePath {
+                branch.worktreeId = checkedOut[branch.name]?.first { $0.path == path }?.worktreeId
+                    ?? checkedOut[branch.name]?.first?.worktreeId
+            }
+            return branch
+        }
+        remoteBranches = inventory.remoteBranches
+        remotes = inventory.remotes
+        lastFetchAt = inventory.lastFetchAt
+    }
 }
 
 struct ManagedWorktree: Identifiable, Decodable, Equatable, Sendable {

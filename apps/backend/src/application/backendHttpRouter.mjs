@@ -259,7 +259,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
   })) return;
 
   if (handleProjectWorkspaceHttpRequest({
-    request, response, url, projectApplicationService,
+    request, response, url, projectApplicationService, developmentPreview,
     projectWorktreeIntegrationService, worktreeIntegrationJobService,
     readJson, sendJson, emitEvent, errorStatus, unifiedErrorStatus
   })) return;

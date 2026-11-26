@@ -307,7 +307,7 @@ struct WorktreeManagementView: View {
     @State private var showingIntegrationSelection = false
     @State private var scannedIntegrationProject: ManagedGitProject?
     @State private var scanningIntegrationSources = false
-    @State private var integrationSources: [String]?
+    @State private var integrationSources: (target: String, sources: [String])?
 
     @State private var layoutMode: WorktreeLayoutMode = .threeColumns
     @State private var compactShowsList = false
@@ -318,6 +318,9 @@ struct WorktreeManagementView: View {
     @State private var statusFilter: WorktreeStatusFilter = .all
     @State private var projection = WorktreeListProjection()
     @State private var visibleTrees: [ManagedWorktree] = []
+    @State private var branchesByName: [String: ManagedLocalBranch] = [:]
+    @State private var unattachedBranches: [ManagedLocalBranch] = []
+    @State private var selectedBranchName: String?
     @State private var selectionNotice: String?
     @AppStorage("worktrees.repositoryHidden", store: CorptieAppEnvironment.userDefaults) private var repositoryHidden = false
     @AppStorage("worktrees.listHidden", store: CorptieAppEnvironment.userDefaults) private var listHidden = false
@@ -363,18 +366,33 @@ struct WorktreeManagementView: View {
                 selectionNotice = L10nFormat("%d unavailable selections were removed. Review the selection before continuing.", previous - selectedWorktreeIds.count)
             }
         }
+        .onChange(of: client.detail?.project.branches, initial: true) { _, branches in
+            let inventory = branches ?? []
+            branchesByName = Dictionary(uniqueKeysWithValues: inventory.map { ($0.name, $0) })
+            updateUnattachedBranches()
+            if let name = selectedBranchName {
+                if let id = branchesByName[name]?.worktreeId {
+                    selectedBranchName = nil
+                    client.selectWorktree(id)
+                } else if branchesByName[name] == nil {
+                    selectedBranchName = nil
+                }
+            }
+        }
         .task(id: "\(worktreeQuery):\(statusFilter.rawValue)") {
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             rebuildProjection(trees: client.detail?.project.worktrees ?? [])
+            updateUnattachedBranches()
         }
         .onChange(of: expandedHierarchyWorktrees) { _, _ in updateVisibleTrees() }
         .onChange(of: client.selection.worktreeId) { _, id in
             if id != nil { compactShowsList = false }
         }
         .onChange(of: pendingNavigationID) { _, id in
-            if id != nil { compactShowsList = false; listHidden = false }
+            if id != nil { selectedBranchName = nil; compactShowsList = false; listHidden = false }
         }
         .onChange(of: client.selection.repositoryId, initial: true) { _, id in
+            selectedBranchName = nil
             endBatchSelection()
             batchOperationDraft = nil
             selectionNotice = nil
@@ -413,15 +431,18 @@ struct WorktreeManagementView: View {
             WorktreeIntegrationFlowSheet(client: client, isPresented: $showingPlan)
         }
         .sheet(isPresented: $showingIntegrationSelection, onDismiss: {
-            let repositoryID = scannedIntegrationProject?.repositoryId
+            let project = scannedIntegrationProject
+            let choice = integrationSources
             scannedIntegrationProject = nil
-            guard let sources = integrationSources, client.selection.repositoryId == repositoryID else { return }
             integrationSources = nil
+            guard let project, let choice, client.selection.repositoryId == project.repositoryId else { return }
             showingPlan = true
-            Task { await client.prepareMainIntegration(sourceWorktreeIds: sources) }
+            Task { await client.prepareBranchIntegration(project: project, sourceBranches: choice.sources, targetBranch: choice.target) }
         }) {
-            WorktreeMainIntegrationSelection(worktrees: scannedIntegrationProject?.worktrees ?? []) { sources in
-                integrationSources = sources
+            if let project = scannedIntegrationProject {
+                WorktreeMainIntegrationSelection(project: project) { target, sources in
+                    integrationSources = (target, sources)
+                }
             }
         }
         .sheet(item: $batchOperationDraft) { draft in
@@ -604,6 +625,19 @@ struct WorktreeManagementView: View {
         updateVisibleTrees()
     }
 
+    private func updateUnattachedBranches() {
+        unattachedBranches = (client.detail?.project.branches ?? []).filter { branch in
+            guard branch.worktreeId == nil,
+                  WorktreePresentationPolicy.matches(worktreeQuery, values: [branch.name, branch.upstream ?? ""])
+            else { return false }
+            switch statusFilter {
+            case .all: return true
+            case .attention: return branch.upstreamGone || ((branch.ahead ?? 0) > 0 && (branch.behind ?? 0) > 0)
+            case .changed, .unavailable: return false
+            }
+        }
+    }
+
     private func updateVisibleTrees() {
         visibleTrees = projection.visible(expanded: expandedHierarchyWorktrees, repositoryID: client.selection.repositoryId ?? "")
     }
@@ -684,11 +718,11 @@ struct WorktreeManagementView: View {
     private var worktreeColumn: some View {
         VStack(spacing: 0) {
             if layoutMode != .threeColumns || repositoryHidden { navigationControls }
-            columnHeader(L10n("Git Worktrees"), systemImage: "arrow.triangle.branch", showsSelection: true) {
+            columnHeader(L10n("Branches and Worktrees"), systemImage: "arrow.triangle.branch", showsSelection: true) {
                 Task { await client.refreshSelected() }
             }
             HStack {
-                TextField(L10n("Search Worktrees"), text: $worktreeQuery).textFieldStyle(.roundedBorder)
+                TextField(L10n("Search branches and Worktrees"), text: $worktreeQuery).textFieldStyle(.roundedBorder)
                 Picker(L10n("Status"), selection: $statusFilter) {
                     ForEach(WorktreeStatusFilter.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.labelsHidden().frame(maxWidth: 140)
@@ -704,9 +738,14 @@ struct WorktreeManagementView: View {
                 Text(selectionNotice).font(.callout).foregroundStyle(.secondary).padding(12)
             }
             if let project = client.detail?.project {
+                if let error = project.branchInventoryError {
+                    Label(L10nFormat("Could not load branches: %@", error), systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled).padding(.horizontal, 12)
+                }
                 if !isBatchSelecting { worktreeActions(project).disabled(!isBackendOnline) }
                 if let job = client.visibleJob {
                     Button {
+                        selectedBranchName = nil
                         detailTab = .execution
                         compactShowsList = false
                     } label: {
@@ -718,13 +757,21 @@ struct WorktreeManagementView: View {
                         }
                     }.buttonStyle(.plain).font(.callout).padding(12)
                 }
-                if project.worktrees.isEmpty {
+                if project.worktrees.isEmpty && (project.branches ?? []).isEmpty {
                     ContentUnavailableView(L10n("No Git Worktrees"), systemImage: "arrow.triangle.branch")
                 } else {
                     ScrollViewReader { proxy in
                         List(selection: Binding(
-                            get: { client.selection.worktreeId },
-                            set: { client.selectWorktree($0); compactShowsList = false }
+                            get: { selectedBranchName.map { "refs/heads/\($0)" } ?? client.selection.worktreeId },
+                            set: { value in
+                                if let value, value.hasPrefix("refs/heads/") {
+                                    selectedBranchName = String(value.dropFirst("refs/heads/".count))
+                                } else {
+                                    selectedBranchName = nil
+                                    client.selectWorktree(value)
+                                }
+                                compactShowsList = false
+                            }
                         )) {
                             ForEach(visibleTrees) { worktree in
                                 HStack(spacing: 8) {
@@ -760,13 +807,25 @@ struct WorktreeManagementView: View {
                                         .accessibilityIdentifier("worktree.delete.\(worktree.worktreeId)")
                                     }
                             }
+                            if !isBatchSelecting {
+                                ForEach(unattachedBranches, id: \.name) { branch in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Label(branch.name, systemImage: "arrow.triangle.branch")
+                                            .font(WorkbenchTypography.font(for: .conversationTitle))
+                                        Text(branch.worktreePath ?? L10n("No Worktree checked out"))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                        Text(branch.upstreamSummary).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    .tag("refs/heads/\(branch.name)")
+                                }
+                            }
                         }
                         .listStyle(.inset)
                         .scrollContentBackground(.hidden)
                         .overlay {
-                            if visibleTrees.isEmpty {
+                            if visibleTrees.isEmpty && (isBatchSelecting || unattachedBranches.isEmpty) {
                                 ContentUnavailableView {
-                                    Label(L10n("No Matching Worktrees"), systemImage: "magnifyingglass")
+                                    Label(L10n("No matching branches or Worktrees"), systemImage: "magnifyingglass")
                                 } actions: {
                                     Button(L10n("Clear Filters")) { worktreeQuery = ""; statusFilter = .all }
                                 }
@@ -905,7 +964,17 @@ struct WorktreeManagementView: View {
     private var detailColumn: some View {
         VStack(spacing: 0) {
             navigationControls
-            if let worktree = client.selectedWorktree {
+            if let name = selectedBranchName, let branch = branchesByName[name], let project = client.detail?.project {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Label(branch.name, systemImage: "arrow.triangle.branch")
+                            .font(WorkbenchTypography.font(for: .pageTitle))
+                        Text(branch.worktreePath ?? L10n("No Worktree checked out")).foregroundStyle(.secondary)
+                        remoteSection(branch, project: project)
+                    }
+                    .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else if let worktree = client.selectedWorktree {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top) {
                         Label(worktree.branchName ?? L10n("Detached HEAD"), systemImage: worktree.isMain ? "house.fill" : "arrow.triangle.branch")
@@ -955,8 +1024,21 @@ struct WorktreeManagementView: View {
             .accessibilityIdentifier("worktree.detail.column")
     }
 
+    private func remoteSection(_ branch: ManagedLocalBranch, project: ManagedGitProject) -> some View {
+        detailSection(L10n("Remote tracking")) {
+            BranchRemoteControls(repositoryID: project.repositoryId, branch: branch,
+                                 remotes: project.remotes ?? [], remoteBranches: project.remoteBranches ?? [],
+                                 lastFetchAt: project.lastFetchAt, client: client)
+                .id("\(project.repositoryId)/\(branch.name)")
+                .disabled(!isBackendOnline)
+        }
+    }
+
     @ViewBuilder
     private func overviewSections(_ worktree: ManagedWorktree) -> some View {
+        if let name = worktree.branchName, let branch = branchesByName[name], let project = client.detail?.project {
+            remoteSection(branch, project: project)
+        }
         if let hierarchy = worktree.hierarchy {
             detailSection(L10n("分支合并")) {
                 branchIntegrationActions(worktree, hierarchy)
@@ -987,27 +1069,29 @@ struct WorktreeManagementView: View {
                 } label: {
                     Label(L10n("Show in Finder"), systemImage: "folder")
                 }
-                Button {
-                    Task { await client.pushWorktreeToGitHub(worktree) }
-                } label: {
-                    if client.inspectingGitHubPushWorktreeIds.contains(worktree.worktreeId) {
-                        ProgressView().controlSize(.small)
-                        Text(L10n("Checking GitHub…"))
-                    } else if client.pushingWorktreeIds.contains(worktree.worktreeId) {
-                        ProgressView().controlSize(.small)
-                        Text(L10n("Pushing to GitHub…"))
-                    } else {
-                        Label(L10n("Push to GitHub"), systemImage: "arrow.up.circle")
+                if client.detail?.project.branches == nil {
+                    Button {
+                        Task { await client.pushWorktreeToGitHub(worktree) }
+                    } label: {
+                        if client.inspectingGitHubPushWorktreeIds.contains(worktree.worktreeId) {
+                            ProgressView().controlSize(.small)
+                            Text(L10n("Checking GitHub…"))
+                        } else if client.pushingWorktreeIds.contains(worktree.worktreeId) {
+                            ProgressView().controlSize(.small)
+                            Text(L10n("Pushing to GitHub…"))
+                        } else {
+                            Label(L10n("Push to GitHub"), systemImage: "arrow.up.circle")
+                        }
                     }
+                    .disabled(
+                        client.isMutating
+                            || client.inspectingGitHubPushWorktreeIds.contains(worktree.worktreeId)
+                            || client.pushingWorktreeIds.contains(worktree.worktreeId)
+                            || !ManagedWorktreeGitHubPushPolicy.canPush(worktree)
+                    )
+                    .help(worktreePushExplanation(worktree))
+                    .accessibilityIdentifier("worktree.push-github.\(worktree.worktreeId)")
                 }
-                .disabled(
-                    client.isMutating
-                        || client.inspectingGitHubPushWorktreeIds.contains(worktree.worktreeId)
-                        || client.pushingWorktreeIds.contains(worktree.worktreeId)
-                        || !ManagedWorktreeGitHubPushPolicy.canPush(worktree)
-                )
-                .help(worktreePushExplanation(worktree))
-                .accessibilityIdentifier("worktree.push-github.\(worktree.worktreeId)")
                 if worktree.operationState != nil {
                     Button {
                         pendingGitOperationAction = PendingGitOperationAction(
@@ -1192,7 +1276,7 @@ struct WorktreeManagementView: View {
                         catch { if client.selection.repositoryId == project.repositoryId { selectionNotice = error.localizedDescription } }
                     }
                 } label: {
-                    Label(scanningIntegrationSources ? L10n("Scanning Worktrees…") : L10n("Merge All into main"), systemImage: "arrow.triangle.merge")
+                    Label(scanningIntegrationSources ? L10n("Scanning Worktrees…") : L10n("Merge into Target Branch"), systemImage: "arrow.triangle.merge")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -1497,7 +1581,7 @@ struct WorktreeManagementView: View {
                     Text("\(evidence.branchName ?? "main") @ \(evidence.mainHead)\n\(evidence.verifiedAt)")
                         .font(.caption.monospaced()).textSelection(.enabled)
                 }
-                Text(job.plan.orchestration != nil ? L10n("目标代码已合并到主分支。") : L10n("Integration plan completed. All planned Worktrees reached a final state."))
+                Text(job.plan.orchestration != nil ? L10nFormat("Merged into %@.", job.completionEvidence?.branchName ?? job.plan.targetBranchName ?? "main") : L10n("Integration plan completed. All planned Worktrees reached a final state."))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.green)
                 Text(finalWorktreeStatuses(job))
@@ -1672,12 +1756,15 @@ struct WorktreeManagementView: View {
                 let state = WorktreePresentationPolicy.localState(worktree)
                 Image(systemName: state.symbol).foregroundStyle(state.color).accessibilityLabel(state.title).help(state.title)
             }
+            WorktreeSessionLinks(associations: worktree.associations)
+            if let name = worktree.branchName, let branch = branchesByName[name] {
+                Text(branch.upstreamSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             Text(worktree.path).font(WorkbenchTypography.font(for: .conversationMetadata)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(worktree.path)
             HStack(spacing: 7) {
                 Text(String((worktree.headOid ?? "—").prefix(8))).font(WorkbenchTypography.font(for: .technical))
                 if worktree.isMain { statusBadge("main", color: .blue) }
                 worktreeStateControl(worktree)
-                if !worktree.associations.isEmpty { Label("\(worktree.associations.count)", systemImage: "link").font(WorkbenchTypography.font(for: .conversationMetadata)) }
                 if let h=worktree.hierarchy {
                     Text("↑\(h.comparison.ahead.map(String.init) ?? "—") ↓\(h.comparison.behind.map(String.init) ?? "—") · \(h.comparison.branchName ?? "—")").font(WorkbenchTypography.font(for: .conversationMetadata))
                 } else if !worktree.isMain {
@@ -1928,6 +2015,7 @@ private struct CompletedWorktreeJobView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(item.branchName ?? item.path)
                                         .fontWeight(.medium)
+                                    WorktreeSessionLinks(associations: item.associations)
                                     Text("\(L10n("Commit")): \(localizedIntegrationStatus(item.commitStatus)) · \(L10n("Merge")): \(localizedIntegrationStatus(item.mergeStatus))")
                                         .foregroundStyle(.secondary)
                                     if let error = item.error {
@@ -2256,6 +2344,7 @@ struct WorktreeCleanupConfirmationView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(worktree.branchName ?? L10n("Detached HEAD"))
                                 .fontWeight(.medium)
+                            WorktreeSessionLinks(associations: worktree.associations)
                             Text(worktree.path)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
@@ -2564,11 +2653,7 @@ private struct WorktreeBatchOperationFlowSheet: View {
                 .pickerStyle(.segmented)
             }
 
-            Picker(targetLabel, selection: $targetWorktreeId) {
-                ForEach(targetCandidates) { worktree in
-                    Text(worktree.branchName ?? worktree.path).tag(worktree.worktreeId)
-                }
-            }
+            WorktreeTargetPicker(title: targetLabel, worktrees: targetCandidates, selection: $targetWorktreeId, beforeOpeningSession: onClose)
 
             Text(L10n("Recommended order — drag to adjust"))
                 .font(.headline)
@@ -2578,7 +2663,10 @@ private struct WorktreeBatchOperationFlowSheet: View {
                         HStack {
                             Image(systemName: "line.3.horizontal")
                                 .foregroundStyle(.secondary)
-                            Text(worktree.branchName ?? worktree.path)
+                            VStack(alignment: .leading) {
+                                Text(worktree.branchName ?? worktree.path)
+                                WorktreeSessionLinks(associations: worktree.associations, beforeOpeningSession: onClose)
+                            }
                             Spacer()
                             Text(String((worktree.headOid ?? "—").prefix(8)))
                                 .font(.caption.monospaced())
@@ -2831,7 +2919,7 @@ private struct WorktreeIntegrationPlanReview: View {
                     WorktreeDeliveryNotices(notices: candidate.notices ?? [])
                     preflightStatus
                     if let graph = candidate.plan.orchestration {
-                        Text(L10n("Review the complete dependency scope. Selecting a child also includes its parent and siblings; the parent's other changes will enter main after acceptance."))
+                        Text(L10nFormat("Target: %@", candidate.plan.targetBranchName ?? candidate.plan.mainPath))
                             .font(.caption).foregroundStyle(.orange)
                         if !graph.addedWorktreeIds.isEmpty {
                             Text(L10nFormat("Added dependencies: %@", labels(for: graph.addedWorktreeIds)))
@@ -2853,6 +2941,7 @@ private struct WorktreeIntegrationPlanReview: View {
                             Text(item.isTarget == true
                                 ? L10nFormat("Target: %@", item.branchName ?? item.path)
                                 : (item.branchName ?? item.path)).fontWeight(.semibold)
+                            WorktreeSessionLinks(associations: item.associations) { isPresented = false }
                             Text(item.dirty ? L10nFormat("%d changed files; commit: %@", item.changedFiles.count, item.commitMessage ?? "—") : L10n("No local commit required"))
                                 .font(.caption)
                             if !item.isMain {
@@ -3015,7 +3104,7 @@ private struct WorktreeIntegrationPlanReview: View {
         switch candidate.plan.operationType {
         case "sync": L10nFormat("Confirm and Synchronize %d Worktrees", candidate.plan.sourceWorktreeIds?.count ?? 0)
         case "converge": L10nFormat("Confirm and Unify %d Branches", (candidate.plan.sourceWorktreeIds?.count ?? 0) + 1)
-        case "merge": L10nFormat("Confirm Merge into %@", candidate.plan.targetBranchName ?? L10n("Target"))
+        case "integrate", "merge": L10nFormat("Confirm Merge into %@", candidate.plan.targetBranchName ?? L10n("Target"))
         default: L10n("Confirm")
         }
     }
