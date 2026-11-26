@@ -53,8 +53,8 @@ struct PadWorkActivityTests {
         let decoder = JSONDecoder()
 
         workspace.works = try decoder.decode([ClientWork].self, from: Data("""
-        [{"id":"w1","name":"Work 1","status":"active","updatedAt":"2026-09-01"},
-         {"id":"w2","name":"Work 2","status":"active","updatedAt":"2026-09-02"}]
+        [{"id":"w1","name":"Project 1","status":"active","updatedAt":"2026-09-01"},
+         {"id":"w2","name":"Project 2","status":"active","updatedAt":"2026-09-02"}]
         """.utf8))
 
         workspace.tasks = try decoder.decode([ClientTask].self, from: Data("""

@@ -20,7 +20,7 @@ Corptie brings projects, tasks, AI sessions, and Git into one workspace. Discuss
 
 | Feature | What you can do |
 | --- | --- |
-| **Projects and tasks** | Organize projects with Work and break goals into Tasks, keeping discussions, progress, and results together. |
+| **Projects and tasks** | Break Projects into Tasks, keeping discussions, progress, and results together. |
 | **Multiple AI runtimes** | Use Codex, Claude Code, or OpenClacky for your tasks. Available capabilities depend on the selected runtime. |
 | **Session collaboration** | Let sessions across tasks and projects communicate directly. Ask another project to adapt to an API you just changed, without copying context between windows. |
 | **Parallel development and Git** | Work on tasks in separate Worktrees. Review changes, commit, sync, merge, and push; ask a session to help resolve conflicts. |
@@ -35,7 +35,7 @@ Corptie brings projects, tasks, AI sessions, and Git into one workspace. Discuss
 **Run on your Mac. Continue on mobile.** Connect to your Mac to:
 
 - Browse projects, tasks, and live conversations; send messages and images or stop the current run.
-- Create and manage Work and Tasks, consult artifacts and memories, and check automation status.
+- Create and manage Projects and Tasks, consult artifacts and memories, and check automation status.
 - Manage Worktrees, review integration plans, commit, sync, merge, and push to GitHub.
 - Receive task status notifications and open the relevant session.
 
@@ -51,7 +51,7 @@ Your Mac must stay running and reachable. Some settings and management actions s
 The desktop app requires an **Apple Silicon Mac running macOS 14 or later** and at least one authenticated Codex, Claude Code, or OpenClacky runtime.
 
 1. Install Corptie from [GitHub Releases](https://github.com/soapjk/corptie/releases) and check that your chosen AI runtime is available.
-2. Create a Work, link your local project folder, and choose a role and skills.
+2. Create a Project, link your local project folder, and choose a role and skills.
 3. Discuss the work, create a Task with a clear goal and acceptance criteria, and start a session.
 4. Review results and code changes, then merge. Continue following up on mobile as needed.
 

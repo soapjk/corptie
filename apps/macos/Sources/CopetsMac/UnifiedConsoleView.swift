@@ -320,7 +320,7 @@ struct UnifiedConsoleView: View {
                 )
             }
         }
-        .alert(L10n("删除 Work"), isPresented: Binding(
+        .alert(L10n("删除项目"), isPresented: Binding(
             get: { workPendingDeletion != nil },
             set: { if !$0 { workPendingDeletion = nil } }
         )) {
@@ -859,7 +859,7 @@ struct UnifiedConsoleView: View {
             Image(systemName: "magnifyingglass")
                 .font(WorkbenchTypography.font(for: .navigationHeading))
                 .foregroundStyle(.secondary)
-            TextField(L10n("Search Work, Task and chat history"), text: $searchText)
+            TextField(L10n("Search Project, Task and chat history"), text: $searchText)
                 .textFieldStyle(.plain)
                 .focused($isSearchFieldFocused)
                 .onSubmit { searchSubmitRevision &+= 1 }
@@ -1030,7 +1030,7 @@ struct UnifiedConsoleView: View {
             }
             .menuStyle(.borderlessButton)
             .frame(maxWidth: .infinity)
-            .help(L10n("Work Session Grouping"))
+            .help(L10n("Project Session Grouping"))
 
             Divider()
                 .frame(height: 16)
@@ -1045,7 +1045,7 @@ struct UnifiedConsoleView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help(L10n("View Archived Work Sessions"))
+            .help(L10n("View Archived Project Sessions"))
         }
         .font(.system(size: 11, weight: .semibold))
         .padding(.leading, 3)

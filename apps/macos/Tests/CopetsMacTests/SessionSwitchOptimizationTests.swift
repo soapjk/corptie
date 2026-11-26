@@ -95,7 +95,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
 
     func testWorkHeaderEqualityRequiresActionScopeAndAllDisplayInputs() {
         let owner = NSObject(), otherOwner = NSObject()
-        let work = Work(id: "work:header-equality", workspaceId: "workspace:test", name: "Work",
+        let work = Work(id: "work:header-equality", workspaceId: "workspace:test", name: "Project",
             description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
             createdAt: "", updatedAt: "")
         func header(_ scope: AnyObject?) -> ConsoleWorkOutlineHeader {
@@ -126,7 +126,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         defer { trace.end(reason: "test") }
         _ = NSApplication.shared
         let owner = NSObject()
-        let work = Work(id: "work:header-render", workspaceId: "workspace:test", name: "Work",
+        let work = Work(id: "work:header-render", workspaceId: "workspace:test", name: "Project",
             description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
             createdAt: "", updatedAt: "")
         func header(expanded: Bool = false, selected: Bool = false, working: Bool = false,
@@ -226,7 +226,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
     }
 
     private func headerInputs(expanded: Bool = false, selected: Bool = false) -> SessionSwitchTrace.WorkHeaderInputs {
-        .init(title: "Work", avatarPath: nil, expanded: expanded, selected: selected,
+        .init(title: "Project", avatarPath: nil, expanded: expanded, selected: selected,
               working: false, unread: false, chatSelected: false, chatRunning: false,
               unreadChat: false, active: true)
     }

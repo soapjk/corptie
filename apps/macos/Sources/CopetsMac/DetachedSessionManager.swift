@@ -1157,17 +1157,17 @@ private struct DetachedCollaborationConfirmationCard: View {
                         confirmationField("目标 CorptieTask", value: pendingTargetCorptieTask)
                     }
                     if confirmation.sourceWorkId != nil {
-                        confirmationField("来源 Work", value: readableName(
+                        confirmationField("来源项目", value: readableName(
                             confirmation.sourceWorkName,
                             id: confirmation.sourceWorkId,
-                            fallback: L10n("来源 Work")
+                            fallback: L10n("来源项目")
                         ))
                     }
                     if confirmation.targetWorkId != nil {
-                        confirmationField("目标 Work", value: readableName(
+                        confirmationField("目标项目", value: readableName(
                             confirmation.targetWorkName,
                             id: confirmation.targetWorkId,
-                            fallback: L10n("目标 Work")
+                            fallback: L10n("目标项目")
                         ))
                     }
                     confirmationField("消息", value: confirmation.summary)

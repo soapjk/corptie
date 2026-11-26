@@ -584,7 +584,7 @@ private struct CompactWorkCard<Content: View>: View {
                     .fixedSize()
                     .overlay { ConsoleDiscussionActivityBorder(isRunning: isChatRunning, isActive: isActive) }
                     .accessibilityValue(isChatSelected ? L10n("Selected") : "")
-                    .help("打开 Work 讨论")
+                    .help("打开项目讨论")
                 Spacer(minLength: 8)
                 Button(action: createTask) {
                     Image(systemName: "plus")

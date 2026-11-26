@@ -83,7 +83,7 @@ struct AutomationNotificationTests {
             )
         )
 
-        #expect(body.contains("Work：BTC 五分钟反转策略 · Task：实盘全链路本地开发"))
+        #expect(body.contains("项目：BTC 五分钟反转策略 · Task：实盘全链路本地开发"))
         #expect(body.contains("计划任务：Nightly review"))
     }
 

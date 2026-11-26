@@ -169,7 +169,7 @@ final class ComposerShellPolicyTests: XCTestCase {
             currentSessionID: "s-current", activeMentionIDs: [], query: "")
 
         XCTAssertEqual(suggestions.map(\.id), ["work:w1", "session:s-a", "work:w2", "session:s-b", "session:s-orphan"])
-        XCTAssertEqual(suggestions[1].detail, "Session · Work: Alpha")
+        XCTAssertEqual(suggestions[1].detail, "Session · Project: Alpha")
         XCTAssertEqual(suggestions[4].detail, "Session")
     }
 

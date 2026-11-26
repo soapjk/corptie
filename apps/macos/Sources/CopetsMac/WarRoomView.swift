@@ -122,7 +122,7 @@ struct WarRoomView: View {
                 tasksReloadToken &+= 1
             }
         }
-        .alert(L10n("删除 Work"), isPresented: Binding(
+        .alert(L10n("删除项目"), isPresented: Binding(
             get: { workPendingDeletion != nil },
             set: { if !$0 { workPendingDeletion = nil } }
         )) {
@@ -138,7 +138,7 @@ struct WarRoomView: View {
                 workPendingDeletion?.name ?? ""
             ))
         }
-        .alert(L10n("Work deletion failed"), isPresented: Binding(
+        .alert(L10n("Project deletion failed"), isPresented: Binding(
             get: { workDeletionError != nil },
             set: { if !$0 { workDeletionError = nil } }
         )) {
@@ -214,7 +214,7 @@ struct WarRoomView: View {
                 ProgressView()
                     .frame(maxWidth: .infinity, alignment: .center)
             } else if client.works.isEmpty {
-                sidebarEmptyState(L10n("No Works"))
+                sidebarEmptyState(L10n("No Projects"))
             } else {
                 ForEach(client.works) { work in
                     workSidebarLabel(work)
@@ -241,7 +241,7 @@ struct WarRoomView: View {
             Button {
                 isCreatingWork = true
             } label: {
-                Label(L10n("New Work"), systemImage: "plus")
+                Label(L10n("New Project"), systemImage: "plus")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
@@ -302,9 +302,9 @@ struct WarRoomView: View {
             }
         } else if client.works.isEmpty {
             ContentUnavailableView(
-                L10n("No Works"),
+                L10n("No Projects"),
                 systemImage: "target",
-                description: Text(L10n("通过助手对话或快捷输入创建第一个目标"))
+                description: Text(L10n("通过助手对话或快捷输入创建第一个项目"))
             )
         } else if selectedWorkId == WarRoomWorkScope.allSelectionId {
             CorptieTaskBoardView(
@@ -329,7 +329,7 @@ struct WarRoomView: View {
                 onRequestLoadMore: loadMoreTasks
             )
         } else {
-            ContentUnavailableView(L10n("选择目标"), systemImage: "sidebar.left")
+            ContentUnavailableView(L10n("选择项目"), systemImage: "sidebar.left")
         }
     }
 
@@ -423,7 +423,7 @@ struct WarRoomView: View {
 
     private func deleteWork(_ work: Work) async {
         guard await client.deleteWork(workId: work.id) else {
-            workDeletionError = client.errorMessage ?? L10n("Unable to delete Work.")
+            workDeletionError = client.errorMessage ?? L10n("Unable to delete Project.")
             return
         }
         if selectedWorkId == work.id {

@@ -77,7 +77,7 @@ extension UnifiedConsoleView {
 
     func deleteWork(_ work: Work) async {
         guard await entityClient.deleteWork(workId: work.id) else {
-            workDeletionError = entityClient.errorMessage ?? L10n("Unable to delete Work.")
+            workDeletionError = entityClient.errorMessage ?? L10n("Unable to delete Project.")
             return
         }
         outlineExpansionPreferences.removeWork(work.id)

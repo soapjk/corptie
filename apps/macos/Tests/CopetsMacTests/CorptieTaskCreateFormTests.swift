@@ -53,7 +53,7 @@ final class CorptieTaskCreateFormTests: XCTestCase {
                 workId: nil,
                 roleId: "agent:one"
             ),
-            L10n("请选择 Work。")
+            L10n("请选择项目。")
         )
     }
 

@@ -28,7 +28,7 @@ final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
 
         var body: some View {
             ConsoleNativeOutline(groups: {
-                [ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("Work")),
+                [ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("Project")),
                     rows: nested ? Array(tasks.prefix(1)) : (state.showsAll ? tasks : Array(tasks.prefix(5))),
                     isExpanded: state.expanded, allowsCollapse: state.allowsCollapse, showsDisclosureIndicator: false, showsRowDisclosureIndicator: false, expansionChanged: { state.expanded = $0 },
                     childRows: { task in
@@ -38,7 +38,7 @@ final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
                     rowIsExpanded: { _ in state.taskExpanded },
                     rowExpansionChanged: { _, expanded in state.taskExpanded = expanded },
                     rowIsExpandable: { task in nested && task.id == tasks.first?.id }),
-                 ConsoleNativeOutlineGroup(id: "next", header: AnyView(Text("Next Work")), isSection: true)]
+                 ConsoleNativeOutlineGroup(id: "next", header: AnyView(Text("Next Project")), isSection: true)]
             }) { task in
                 ConsoleTaskRowContent(task: task, sessionActivity: .idle,
                     session: session, isSelected: false, isUnread: true, onOpen: {})
@@ -82,7 +82,7 @@ final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
         let probe = RefreshProbe()
         func root(_ revision: UInt64, showsAll: Bool = false) -> ConsoleNativeOutline<RefreshProbeRow, Text> {
             ConsoleNativeOutline(groups: {
-                [ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("Work")),
+                [ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("Project")),
                     rows: (showsAll ? ["session", "older"] : ["session"]).map { RefreshProbeRow(id: $0) }, isExpanded: true)]
             }, presentation: .init(entityRevision: revision, sessionRevision: 1, archiveRevision: 1,
                 projectionCount: 1, projectionKey: nil, selectedSessionID: nil, selectedTaskID: nil,
@@ -295,7 +295,7 @@ final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
         settle(0.05)
         XCTAssertEqual(opens, 1)
         XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, workName: "Project A"), "Project A · \(L10n("Work Chat"))")
-        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, workName: nil), L10n("Work Chat"))
+        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, workName: nil), L10n("Project Chat"))
         session.sessionKind = .worker
         XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, workName: "Project A"), session.title)
     }

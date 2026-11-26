@@ -156,7 +156,7 @@ struct ConsoleWorkChatRowContent: View {
                         .font(.system(size: 13))
                         .frame(width: 18)
                         .foregroundStyle(.secondary)
-                    Text(L10n("Work Chat"))
+                    Text(L10n("Project Chat"))
                         .font(WorkbenchTypography.font(for: .navigation))
                         .lineLimit(1)
                 }
@@ -178,7 +178,7 @@ struct ConsoleWorkChatRowContent: View {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .accessibilityLabel(L10n("Open Work Chat"))
+        .accessibilityLabel(L10n("Open Project Chat"))
         .accessibilityIdentifier("console.work-chat." + (session.workId ?? session.id))
         .buttonStyle(SessionSelectionPressStyle())
         .consoleHoverFeedback(enabled: showsHoverFeedback)

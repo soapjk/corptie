@@ -577,7 +577,7 @@ struct WorkspaceView: View {
         taskCreationStates[work.id]?.flush()
         guard let source = candidates.first(where: { $0.id == workspace.selection })
             ?? candidates.first(where: { $0.sessionKind == "workChat" }) ?? candidates.first else {
-            connection.notice = "此 Work 尚无来源会话，暂时无法创建 Task。请先在 Mac 上建立 Work 讨论。"
+            connection.notice = "此项目尚无来源会话，暂时无法创建 Task。请先在 Mac 上建立项目讨论。"
             return
         }
         let state = PadTaskCreationState(workID: work.id, sourceSessionID: source.id, connection: connection)
@@ -1096,7 +1096,7 @@ struct ConversationView: View {
                         .padGlassSurface(in: Circle(), interactive: true)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("返回 Work")
+                .accessibilityLabel("返回项目")
                 .accessibilityIdentifier("conversation-back")
             }
             VStack(spacing: 3) {
@@ -2196,7 +2196,7 @@ private struct PadCollaborationCard: View {
                     .accessibilityLabel("来源 Session：\(source)，目标 Session：\(target)")
             }
             if presentation?.isChannelAuthorization == true, isPending {
-                Text("首次与此会话建立通道，或原通道已撤销。授权仅适用于这两个 Session，不会由同名会话或同一 Work 继承。")
+                Text("首次与此会话建立通道，或原通道已撤销。授权仅适用于这两个 Session，不会由同名会话或同一项目继承。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let body = presentation?.body, !body.isEmpty {
@@ -2206,8 +2206,8 @@ private struct PadCollaborationCard: View {
             if hasDetails {
                 DisclosureGroup(isExpanded: $isExpanded) {
                     VStack(alignment: .leading, spacing: 6) {
-                        detail("来源 Work", presentation?.sourceWork)
-                        detail("目标 Work", presentation?.targetWork)
+                        detail("来源项目", presentation?.sourceWork)
+                        detail("目标项目", presentation?.targetWork)
                         detail("来源 Task", presentation?.sourceTaskID)
                         detail("目标 Task", presentation?.targetTaskID)
                         detail("Channel", presentation?.channelID)

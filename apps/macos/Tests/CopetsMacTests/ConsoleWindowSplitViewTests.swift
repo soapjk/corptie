@@ -56,7 +56,7 @@ struct ConsoleWindowSplitViewTests {
     @Test
     func sidebarOccupiesFullWindowAndCollapsedDividerRemainsReachable() throws {
         _ = NSApplication.shared
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"), detail: Text("Messages"))
+        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Project"), detail: Text("Messages"))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
                               styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -64,7 +64,7 @@ struct ConsoleWindowSplitViewTests {
         window.titlebarAppearsTransparent = true
         window.contentViewController = controller
         controller.view.layoutSubtreeIfNeeded()
-        controller.update(mode: .workOutline, isActive: true, sidebar: Text("Work"), detail: Text("Messages"))
+        controller.update(mode: .workOutline, isActive: true, sidebar: Text("Project"), detail: Text("Messages"))
         controller.view.layoutSubtreeIfNeeded()
 
         let sidebar = try #require(controller.splitViewItems.first)
@@ -88,7 +88,7 @@ struct ConsoleWindowSplitViewTests {
     @Test
     func switchingModesRetainsBothContentControllers() {
         _ = NSApplication.shared
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"), detail: Text("Draft"))
+        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Project"), detail: Text("Draft"))
         _ = controller.view
         let original = controller.splitViewItems.map(\.viewController)
         controller.update(mode: .taskCards, isActive: true, sidebar: Text("Cards"), detail: Text("Draft"))
@@ -246,7 +246,7 @@ struct ConsoleWindowSplitViewTests {
         let suite = "ConsoleWindowSplitViewTests.fixedWidth.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"),
+        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Project"),
             detail: Text("Messages"), defaults: defaults)
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1200, height: 800),
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -280,7 +280,7 @@ struct ConsoleWindowSplitViewTests {
         #expect(controller.contentUpdateCount == updates, "Window resizing must not replace the hosted roots")
         #expect(abs(defaults.double(forKey: "console.nativeSidebar.listWidth.v2") - adjusted) < 1)
 
-        let restored = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"),
+        let restored = ConsoleSplitController(mode: .workOutline, sidebar: Text("Project"),
             detail: Text("Messages"), defaults: defaults)
         window.contentViewController = restored
         restored.view.layoutSubtreeIfNeeded()
@@ -289,7 +289,7 @@ struct ConsoleWindowSplitViewTests {
 
     @Test
     func sidebarPaneAnchorsAtTheTopAndCollapsesFromTheBottom() {
-        let pane = ConsolePaneController(root: Text("Work"), isSidebar: true)
+        let pane = ConsolePaneController(root: Text("Project"), isSidebar: true)
         pane.view.frame = NSRect(x: 0, y: 0, width: 284, height: 700)
         pane.view.layoutSubtreeIfNeeded()
         let heldSize = pane.host.view.frame.size
@@ -348,7 +348,7 @@ struct ConsoleWindowSplitViewTests {
 
     @Test
     func zeroSizedSidebarPaneSkipsFreezeWithoutHidingContent() {
-        let pane = ConsolePaneController(root: Text("Work"), isSidebar: true)
+        let pane = ConsolePaneController(root: Text("Project"), isSidebar: true)
         pane.view.frame = .zero
         pane.view.layoutSubtreeIfNeeded()
         pane.freezeForLiveResize()
@@ -364,7 +364,7 @@ struct ConsoleWindowSplitViewTests {
     @Test
     func liveResizeHoldsOnlySidebarGeometryWhileTranscriptKeepsEveryWidth() throws {
         _ = NSApplication.shared
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"), detail: Text("Messages"))
+        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Project"), detail: Text("Messages"))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -425,20 +425,20 @@ struct ConsoleWindowSplitViewTests {
     @Test
     func liveResizeHoldsDetailRootAndCommitsLatestOnce() throws {
         _ = NSApplication.shared
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"), detail: Text("v0"))
+        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Project"), detail: Text("v0"))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentViewController = controller
         defer { window.contentViewController = nil; window.close() }
         controller.view.layoutSubtreeIfNeeded()
-        controller.update(mode: .workOutline, isActive: true, sidebar: Text("Work"), detail: Text("v0"))
+        controller.update(mode: .workOutline, isActive: true, sidebar: Text("Project"), detail: Text("v0"))
         #expect(controller.detailRootCommitCount == 1)
 
         controller.liveResizeOverride = true
         for frame in 1...12 {
             controller.update(mode: .workOutline, isActive: true,
-                sidebar: Text("Work \(frame)"), detail: Text("v\(frame)"))
+                sidebar: Text("Project \(frame)"), detail: Text("v\(frame)"))
         }
         #expect(controller.detailRootCommitCount == 1,
             "The transcript tree must not be rebuilt on live-resize frames")

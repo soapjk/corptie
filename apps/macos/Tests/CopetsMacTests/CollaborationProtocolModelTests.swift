@@ -65,7 +65,7 @@ final class CollaborationProtocolModelTests: XCTestCase {
           "routeStatus": "active",
           "routingVersion": 3,
           "taskTitle": "Run shadow",
-          "summary": "Use the selected Work.",
+          "summary": "Use the selected Project.",
           "acceptanceCriteria": []
         }
         """#.utf8)

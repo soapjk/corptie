@@ -19,7 +19,7 @@ struct ConversationDetailRichContentTests {
         let second = try await cache.content(key: key("table"), source: table, format: .markdown)
         #expect(first === second)
         #expect(await cache.preparationCount == 1)
-        let changed = try await cache.content(key: key("table"), source: table + "\n| Work | Done |", format: .markdown)
+        let changed = try await cache.content(key: key("table"), source: table + "\n| Project | Done |", format: .markdown)
         #expect(first !== changed)
         #expect(first.blocks.first?.id == changed.blocks.first?.id)
         #expect(await cache.preparationCount == 2)

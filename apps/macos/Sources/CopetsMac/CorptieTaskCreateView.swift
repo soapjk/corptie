@@ -22,7 +22,7 @@ enum CorptieTaskCreateFormPolicy {
             return EntityNamePolicy.validationMessage
         }
         if workId == nil {
-            return L10n("请选择 Work。")
+            return L10n("请选择项目。")
         }
         if roleId == nil {
             return L10n("请选择负责该 CorptieTask 的角色。")
@@ -214,11 +214,11 @@ struct CorptieTaskCreateView: View {
 
     private var workSection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(L10n("Work *"))
+            Text(L10n("Project *"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Picker(L10n("Work"), selection: $selectedWorkId) {
-                Text(L10n("请选择 Work")).tag(String?.none)
+            Picker(L10n("Project"), selection: $selectedWorkId) {
+                Text(L10n("请选择项目")).tag(String?.none)
                 ForEach(availableWorks) { work in
                     Text(work.name).tag(String?.some(work.id))
                 }
@@ -227,7 +227,7 @@ struct CorptieTaskCreateView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if defaultsLoaded && availableWorks.isEmpty {
-                Text(L10n("当前没有可用的 Work。"))
+                Text(L10n("当前没有可用的项目。"))
                     .font(.caption)
                     .foregroundStyle(.red)
             }
@@ -250,7 +250,7 @@ struct CorptieTaskCreateView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if defaultsLoaded && selectedWorkId != nil && availableAgents.isEmpty {
-                Text(L10n("当前 Work 没有可用角色，请先在 Work 详情中添加角色。"))
+                Text(L10n("当前项目没有可用角色，请先在项目详情中添加角色。"))
                     .font(.caption)
                     .foregroundStyle(.red)
             }
@@ -278,11 +278,11 @@ struct CorptieTaskCreateView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if creatableProviders.isEmpty {
-                Text(L10n("没有可创建 Work Session 的 Provider，暂时无法创建 CorptieTask。"))
+                Text(L10n("没有可创建项目 Session 的 Provider，暂时无法创建 CorptieTask。"))
                     .font(.caption)
                     .foregroundStyle(.red)
             } else {
-                Text(L10n("创建 CorptieTask 后会立即创建并启动其伴生 Work Session。"))
+                Text(L10n("创建 CorptieTask 后会立即创建并启动其伴生项目 Session。"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -400,7 +400,7 @@ struct CorptieTaskCreateView: View {
             return
         }
         guard !selectedProviderId.isEmpty else {
-            submissionError = L10n("没有可创建 Work Session 的 Provider，无法创建 CorptieTask。")
+            submissionError = L10n("没有可创建项目 Session 的 Provider，无法创建 CorptieTask。")
             return
         }
 

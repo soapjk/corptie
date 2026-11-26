@@ -231,7 +231,7 @@ extension UnifiedConsoleView {
                 }
                 .consoleOutlineRowSurface(isSelected: selectionController.presentationSessionID == session.id)
         } else {
-            Label(L10n("Work Chat"), systemImage: "bubble.left.and.bubble.right")
+            Label(L10n("Project Chat"), systemImage: "bubble.left.and.bubble.right")
                 .font(WorkbenchTypography.font(for: .navigation))
                 .foregroundStyle(.secondary)
                 .help(L10n("Session Not Ready"))
@@ -241,7 +241,7 @@ extension UnifiedConsoleView {
 
     @ViewBuilder
     func workContextMenuContent(for work: Work) -> some View {
-        Button(L10n("Open Work Chat"), systemImage: "bubble.left") {
+        Button(L10n("Open Project Chat"), systemImage: "bubble.left") {
             guard let session = workChatSession(for: work.id) else { return }
             openWorkChat(for: work, session: session)
         }

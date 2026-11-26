@@ -10,7 +10,7 @@ final class WorkOutlineScrollerBehaviorTests: XCTestCase {
     func testAllWorkSurfacesUseTheSameOverlayInsideTheViewportAtDifferentWidths() throws {
         _ = NSApplication.shared
         let native = ConsoleNativeOutline(groups: {
-            [ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("Work")),
+            [ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("Project")),
                 rows: (0..<100).map { Row(id: "row-\($0)") }, isExpanded: true)]
         }) { Text($0.id) }
         let list = List {

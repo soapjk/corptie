@@ -119,16 +119,16 @@ struct ThreadItemView: View {
                         if let sourceWork = collaborationWork(
                             name: item.collaborationSourceWorkName,
                             id: item.collaborationSourceWorkId,
-                            fallback: L10n("来源 Work")
+                            fallback: L10n("来源项目")
                         ) {
-                            collaborationConfirmationField(icon: "arrow.up.right.square", label: "来源 Work", value: sourceWork)
+                            collaborationConfirmationField(icon: "arrow.up.right.square", label: "来源项目", value: sourceWork)
                         }
                         if let targetWork = collaborationWork(
                             name: item.collaborationTargetWorkName,
                             id: item.collaborationTargetWorkId,
-                            fallback: L10n("目标 Work")
+                            fallback: L10n("目标项目")
                         ) {
-                            collaborationConfirmationField(icon: "arrow.down.left.square", label: "目标 Work", value: targetWork)
+                            collaborationConfirmationField(icon: "arrow.down.left.square", label: "目标项目", value: targetWork)
                         }
                         collaborationConfirmationField(icon: "text.alignleft", label: "消息", value: collaborationPresentationText)
                     }
@@ -326,12 +326,12 @@ struct ThreadItemView: View {
                         )
                         collaborationConfirmationField(
                             icon: "arrow.up.right.square",
-                            label: "来源 Work",
+                            label: "来源项目",
                             value: collaborationSourceWorkName
                         )
                         collaborationConfirmationField(
                             icon: "arrow.down.left.square",
-                            label: "目标 Work",
+                            label: "目标项目",
                             value: collaborationTargetWorkName
                         )
 
@@ -462,16 +462,16 @@ struct ThreadItemView: View {
         collaborationWork(
             name: item.collaborationSourceWorkName,
             id: item.collaborationSourceWorkId,
-            fallback: L10n("来源 Work")
-        ) ?? L10n("未关联 Work")
+            fallback: L10n("来源项目")
+        ) ?? L10n("未关联项目")
     }
 
     private var collaborationTargetWorkName: String {
         collaborationWork(
             name: item.collaborationTargetWorkName,
             id: item.collaborationTargetWorkId,
-            fallback: L10n("目标 Work")
-        ) ?? L10n("未关联 Work")
+            fallback: L10n("目标项目")
+        ) ?? L10n("未关联项目")
     }
 
     private var collaborationKindLabel: String {

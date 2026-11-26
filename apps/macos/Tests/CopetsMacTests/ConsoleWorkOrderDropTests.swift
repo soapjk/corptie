@@ -61,7 +61,7 @@ final class ConsoleWorkOrderDropTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         XCTAssertTrue((outline.item(atRow: 2) as AnyObject?) === (last as AnyObject),
             "The native visible root order must change, not only the store")
-        XCTAssertTrue(outline.isItemExpanded(first), "Existing Work disclosure state survives the move")
+        XCTAssertTrue(outline.isItemExpanded(first), "Existing Project disclosure state survives the move")
         XCTAssertEqual(store.computationCount, count)
 
         // Root insertion after the final expanded Work is a valid downward move.

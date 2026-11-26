@@ -157,7 +157,7 @@ final class ProjectWorkspaceCommandController: ObservableObject {
         guard let workId = session.workId?.trimmingCharacters(in: .whitespacesAndNewlines),
               !workId.isEmpty else {
             completedWorktreeIntegrationGate.finish()
-            recordProjectWorktreeActionError(L10n("The selected Session is not attached to an Work."))
+            recordProjectWorktreeActionError(L10n("The selected Session is not attached to a Project."))
             return
         }
         beginProjectWorktreeAction()
