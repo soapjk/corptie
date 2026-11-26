@@ -2428,6 +2428,22 @@ test("an invalid Agent result stays paused and is never promoted into main", asy
   assert.equal(calls.some((call) => call.startsWith("merge:integration:")), false);
 });
 
+test("startup resumes the original rejected job after a clean conflict commit without launching another Session", async () => {
+  const error = Object.assign(new Error("Uncommitted conflict result"), {code:"RESOLUTION_WORKTREE_DIRTY"});
+  const {service, calls} = memoryFixture({conflictOnce:true, resolutionInspectionError:error});
+  const plan = await service.preflight("repository:1");
+  await service.confirm(plan.id,{confirmed:true,planFingerprint:plan.planFingerprint});
+  await waitForJob(service,plan.id,"paused");
+  await service.resolveConflictWithAgent(plan.id);
+  await waitForJobWhere(service,plan.id,job => job.conflictResolution?.failureCode === error.code);
+  service.inspectConflictResolution = async input => ({resolvedHead:`integration:${input.sourceHead}`});
+  await service.recover();
+  const final = await waitForJobWhere(service,plan.id,job => ["paused","completed","failed"].includes(job.status));
+  assert.equal(final.status,"completed",final.error);
+  assert.equal(calls.filter(call => call.startsWith("launch-agent:")).length,1);
+  assert.equal(calls.filter(call => call.startsWith("merge:integration:")).length,1);
+});
+
 test("failed first instruction cannot be mistaken for completion of a newly created Session", async () => {
   const { service, store, calls } = memoryFixture({ conflictOnce: true, conflictSessionStatus: "running" });
   const plan = await service.preflight("repository:1");

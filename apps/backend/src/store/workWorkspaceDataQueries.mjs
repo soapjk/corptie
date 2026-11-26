@@ -32,23 +32,32 @@ export function readSnapshotIntegrationReferences(store,p0) { return store.selec
 export function readGitRepositoryForPath(store,p0,p1) { return store.selectOne("SELECT repository_id FROM git_worktrees WHERE path=? OR canonical_path=? LIMIT 1",[p0,p1]); }
 export function readConflictDecisionWait(store, taskId, sessionId, instructionId) {
   if (!taskId || !sessionId || !instructionId) return null;
-  const request = store.selectOne("SELECT id,raw_metadata_json FROM session_items WHERE session_id=? AND type='userInput' AND status='pending' ORDER BY created_at DESC LIMIT 1",[sessionId]);
+  const row = store.selectOne("SELECT body_json FROM execution_checklists WHERE task_id=?", [taskId]);
+  const saved = row && JSON.parse(row.body_json);
+  const plan = saved?.instructionId === instructionId &&
+    store.getLogicalSession(saved.logicalSessionId)?.legacySessionId === sessionId ? saved : null;
+  const completed = plan?.lifecycle === "completed" ? plan : null;
+  // An asynchronous question can remain pending when the user replies in chat.
+  // Only supersede questions within the completed instruction and binding.
+  const request = store.selectOne(`SELECT id,raw_metadata_json FROM session_items WHERE session_id=?
+    AND type='userInput' AND status='pending' AND NOT (
+      binding_id IS ? AND created_at BETWEEN COALESCE(?,'') AND COALESCE(?,'')
+      AND COALESCE(json_extract(raw_metadata_json,'$.userInput.responseMode'),'')='message')
+    ORDER BY created_at DESC LIMIT 1`,[sessionId,completed?.anchorBindingId ?? null,
+      completed?.createdAt ?? null,completed?.updatedAt ?? null]);
   if (request) {
     const questions = JSON.parse(request.raw_metadata_json ?? "{}").userInput?.questions ?? [];
     const body = questions.map(q => q.isSecret ? "请打开冲突会话回答私密问题。" :
       [q.question,...(q.options ?? []).map(option => option.label)].filter(Boolean).join("\n")).join("\n\n");
     if (body) return {stepId:request.id,messageId:request.id,question:body.slice(0,2000)};
   }
-  const row = store.selectOne("SELECT body_json FROM execution_checklists WHERE task_id=?", [taskId]);
-  if (!row) return null;
-  const plan = JSON.parse(row.body_json);
-  if (plan.closed || plan.instructionId !== instructionId ||
-      store.getLogicalSession(plan.logicalSessionId)?.legacySessionId !== sessionId) return null;
+  if (completed) return {completedAt:completed.updatedAt};
+  if (!plan || plan.closed) return null;
   const step = plan.steps.find(step => step.status === "blocked" &&
     (step.reason?.startsWith("需要用户决定：") || /等待用户(?:选择|决定)/u.test(step.reason ?? "")));
   if (step) return {stepId:step.stepId, question:step.reason.replace(/^需要用户决定：/u,"").trim()};
   const blocked = plan.steps.find(item => item.status === "blocked" && item.reason?.trim());
-  return blocked ? {kind:"blocked",stepId:blocked.stepId,question:blocked.reason} : null;
+  return blocked ? {kind:"blocked",stepId:blocked.stepId,question:blocked.reason} : {inProgress:plan.steps.some(item => item.status === "inProgress")};
 }
 
 export function readApprovedChildDeliveryRow(store, operationId) {

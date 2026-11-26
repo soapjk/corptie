@@ -984,7 +984,7 @@ export class WorktreeIntegrationJobService {
     const id = String(sessionId ?? "").trim();
     if (!id) return [];
     const ids=await this.store.listConflictResolutionJobIds(id);
-    return asyncMap(ids,async jobId=>presentJob(await this.#reconcileConflictResolution(await this.#requireJob(jobId))));
+    return asyncMap(ids,async jobId=>presentJob(await this.#reconcileConflictResolution(await this.#requireJob(jobId), true)));
   }
 
   async cancel(jobId, input = {}) {
@@ -2024,6 +2024,11 @@ export class WorktreeIntegrationJobService {
       if(job.phase==="outcome_unknown" && job.details.plan.operationType === "sync"){
         await this.#recoverUnknownSync(job); continue;
       }
+      if (job.status === "paused" && job.phase === "conflict" &&
+          job.details.conflictResolution?.failureCode === "RESOLUTION_WORKTREE_DIRTY") {
+        await this.#reconcileConflictResolution(job, true);
+        continue;
+      }
       if(job.status==="paused" && job.phase !== "outcome_unknown" && job.details.conflictAutomation?.status!=="running"
           && !(["awaiting_integration_acceptance","recovery_required"].includes(job.phase) && job.details.plan.orchestration)
         || job.status==="canceled" && job.phase==="canceled_conflict_preserved"){
@@ -2354,16 +2359,7 @@ export class WorktreeIntegrationJobService {
           && resolution.conflictKey === expectedConflictKey) {
           let verified;
           try {
-            verified = await this.inspectConflictResolution({
-              repositoryId: job.repositoryId,
-              targetWorktreeId: job.details.plan.mainWorktreeId,
-              mainPath: job.details.plan.executionPath ?? job.details.plan.mainPath,
-              workspace: resolution.workspace,
-              recoveredConflictBaseline:item.recoveredConflictBaseline,
-              targetBranchName:job.details.plan.targetBranchName,
-              sourceHead: originalSourceHead,
-              expectedMainHead: expectedResolutionMainHead
-            });
+            verified = await this.inspectConflictResolution(this.#conflictInspection(job,item,resolution));
           } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
             if (!isConflictResolutionRejection(error)) throw error;
@@ -3210,6 +3206,14 @@ export class WorktreeIntegrationJobService {
     return updated;
   }
 
+  #conflictInspection(job, item, resolution) {
+    const plan = job.details.plan;
+    return {repositoryId:job.repositoryId, targetWorktreeId:plan.mainWorktreeId,
+      mainPath:plan.executionPath ?? plan.mainPath, workspace:resolution.workspace,
+      recoveredConflictBaseline:item.recoveredConflictBaseline, targetBranchName:plan.targetBranchName,
+      sourceHead:item.commitHead ?? item.sourceHeadBefore, expectedMainHead:expectedMainHeadBefore(plan,item.worktreeId)};
+  }
+
   async #rejectConflictResolution(job, item, resolution, error) {
     const code = normalizedErrorCode(error?.code, "RESOLUTION_VALIDATION_FAILED");
     const updated = (await this.#update(job, {
@@ -3240,7 +3244,7 @@ export class WorktreeIntegrationJobService {
     return updated;
   }
 
-  async #reconcileConflictResolution(job) {
+  async #reconcileConflictResolution(job, recheckDirtyWorkspace = false) {
     if (["completed", "canceled"].includes(job.status) || job.phase.startsWith("rollback_")
       || job.phase === "cancellation_cleanup_failed") return job;
     const resolution = job.details.conflictResolution;
@@ -3304,10 +3308,21 @@ export class WorktreeIntegrationJobService {
         const {decisionNotice,...rest} = resolution;
         const resumed = await this.#update(job,{phase:"conflict_resolution_running",details:{...job.details,conflictResolution:rest},
           auditEvent:"conflict_user_decision_cleared"});
-        return this.#reconcileConflictResolution(resumed);
+        return this.#reconcileConflictResolution(resumed, recheckDirtyWorkspace);
+      }
+      if (wait?.inProgress) return job;
+      if (resolution.failureCode === "RESOLUTION_WORKTREE_DIRTY" &&
+          !(wait?.completedAt > resolution.failedAt)) {
+        if (!recheckDirtyWorkspace || session.status !== "complete") return job;
+        try {
+          await this.inspectConflictResolution(this.#conflictInspection(job,item,resolution));
+        } catch (error) {
+          if (error.code === "RESOLUTION_WORKTREE_DIRTY") return job;
+          if (!isConflictResolutionRejection(error)) throw error;
+          return this.#rejectConflictResolution(job,item,resolution,error);
+        }
       }
     }
-    if (resolution.failureCode === "RESOLUTION_WORKTREE_DIRTY") return job;
     const delivery = instruction?.source?.deliveryId
       ? (await this.store.getMessageDelivery?.(instruction.source.deliveryId)) : null;
     const turn = instruction?.targetTurnId && delivery?.bindingId
@@ -3352,6 +3367,7 @@ export class WorktreeIntegrationJobService {
         conflictResolution: {
           ...resolution,
           status: nextStatus,
+          ...(nextStatus === "ready" ? {failureCode:null,failureReason:null,failedAt:null} : {}),
           sessionStatus: session.status,
           ...(failure ? {
             failureCode: failure.code,
@@ -3359,6 +3375,9 @@ export class WorktreeIntegrationJobService {
             retryable: failure.retryable
           } : {})
         },
+        ...(nextStatus === "ready" && job.details.conflictAutomation ? {
+          conflictAutomation:{...job.details.conflictAutomation,status:"running",failureCode:null,failureReason:null}
+        } : {}),
         ...(nextStatus === "failed" && job.details.conflictAutomation ? {
           conflictAutomation: blockedConflictAutomation(job, item, failure)
         } : {})

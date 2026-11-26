@@ -381,6 +381,7 @@ struct UnifiedConsoleView: View {
             } else {
                 normalConsoleNavigationContent
             }
+            ConflictDecisionInboxView()
         }
         .safeAreaInset(edge: .top, spacing: 0) { consoleSidebarHeader }
 
@@ -410,7 +411,6 @@ struct UnifiedConsoleView: View {
     /// Keep the first row aligned across panes; the sidebar alone grows for Create.
     private var consoleSidebarHeader: some View {
         VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing) {
-            ConflictDecisionInboxView()
             HStack(spacing: 4) {
                 Spacer(minLength: 8)
                 searchToggleButton
@@ -1346,9 +1346,21 @@ private struct ConflictDecisionInboxView: View {
 
     var body: some View {
         if !inbox.pending.isEmpty {
+            Divider()
             Button { showing.toggle() } label: {
-                Label("合并冲突待处理（\(inbox.pending.count)）", systemImage: "questionmark.bubble")
+                HStack(spacing: 8) {
+                    Image(systemName: "tray").accessibilityHidden(true)
+                    Text("合并冲突待处理")
+                    Spacer(minLength: 4)
+                    Text(inbox.pending.count, format: .number).monospacedDigit()
+                    Image(systemName: "chevron.up").font(.caption2).accessibilityHidden(true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("合并冲突待处理（\(inbox.pending.count)）"))
             .popover(isPresented: $showing) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
