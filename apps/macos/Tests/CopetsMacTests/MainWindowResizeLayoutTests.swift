@@ -314,18 +314,18 @@ struct MainWindowResizeLayoutTests {
 
     @Test
     func windowMinimumSizeIsSumOfVisibleColumnMinimums() {
-        // Navigation rail 64 + Work column 189 + transcript 360 + 12 padding.
+        // Navigation rail 64 + Project column 189 + transcript 360 + 12 padding.
         // The toolbar folds to its icon-only compact form below this floor, so
         // the `+` and placeholder stay inside the glass shell at 360pt.
         #expect(MainWindowMinimumSizePolicy.contentMinSize(
-            workColumnCollapsed: false, navigationShowsLabels: false
+            projectColumnCollapsed: false, navigationShowsLabels: false
         ) == NSSize(width: 625, height: 480))
-        // Collapsing the Work column gives its 189pt back to the user.
+        // Collapsing the Project column gives its 189pt back to the user.
         #expect(MainWindowMinimumSizePolicy.contentMinSize(
-            workColumnCollapsed: true, navigationShowsLabels: false
+            projectColumnCollapsed: true, navigationShowsLabels: false
         ) == NSSize(width: 436, height: 480))
         #expect(MainWindowMinimumSizePolicy.contentMinSize(
-            workColumnCollapsed: true, navigationShowsLabels: true
+            projectColumnCollapsed: true, navigationShowsLabels: true
         ) == NSSize(width: 540, height: 480))
         #expect(MainWindowMinimumSizePolicy.defaultContentMinSize
                 == NSSize(width: 625, height: 480))
@@ -453,7 +453,7 @@ struct MainWindowResizeLayoutTests {
         #expect(legacyBoard.contains("max: TwoPaneLayoutMetrics.sidebarMaximumWidth"))
         let nativeSplit = try String(contentsOf: sourceRoot.appendingPathComponent("ConsoleWindowSplitView.swift"), encoding: .utf8)
         #expect(unifiedConsole.contains("ConsoleWindowSplitView(mode: navigationMode"))
-        #expect(nativeSplit.contains("sidebar.minimumThickness = MainWindowMinimumSizePolicy.workColumnMinimumWidth"))
+        #expect(nativeSplit.contains("sidebar.minimumThickness = MainWindowMinimumSizePolicy.projectColumnMinimumWidth"))
         #expect(nativeSplit.contains("sidebar.maximumThickness = 900"))
         #expect(!unifiedConsole.contains("navigationResizeHandle"))
         #expect(!legacyBoard.contains("w * 0.34"))
@@ -498,7 +498,7 @@ struct MainWindowResizeLayoutTests {
 @MainActor
 final class MainWindowTitlebarDispatchTests: XCTestCase {
     // AppKit fixtures are retained through bundle teardown for the same reason
-    // as ApplicationTerminationUITests: Work-C invalid-object checking can
+    // as ApplicationTerminationUITests: Objective-C invalid-object checking can
     // otherwise over-release a window after Swift Testing's autorelease pool.
     private static var retainedWindows: [NSWindow] = []
 

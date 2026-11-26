@@ -55,7 +55,7 @@ private struct MemoryMultiChoiceMenu: View {
 
 enum ScopedMemoryPreference {
     static func isAvailable(ownerType: String, kind: String) -> Bool {
-        ["global", "work", "task"].contains(ownerType) && kind == "preference"
+        ["global", "project", "task"].contains(ownerType) && kind == "preference"
     }
 
     static func deliveryMode(enabled: Bool, contexts: Set<String>) -> String {
@@ -88,14 +88,14 @@ private struct ScopedMemoryPreferenceControls: View {
 @MainActor
 enum MemoryScopeLayer: String, CaseIterable {
     case task = "task"
-    case work
+    case project
     case global
     case agent
 
     var title: String {
         switch self {
         case .task: L10n("CorptieTask Memory")
-        case .work: L10n("Project Memory")
+        case .project: L10n("Project Memory")
         case .global: L10n("Global Memory")
         case .agent: L10n("Role Long-term Memory")
         }
@@ -103,7 +103,7 @@ enum MemoryScopeLayer: String, CaseIterable {
     var icon: String {
         switch self {
         case .task: "checklist"
-        case .work: "target"
+        case .project: "target"
         case .global: "globe"
         case .agent: "person.crop.circle.badge.checkmark"
         }
@@ -367,7 +367,7 @@ struct MemoryManagementView: View {
             L10n("Task → Project → Global memories apply across their scopes. Role memories remain a separate legacy layer.")
         case .owner(type: "agent", id: _):
             L10n("Only this Role's structured long-term layer is managed here. Project, CorptieTask, and runtime file memories remain separate.")
-        case .owner(type: "work", id: _):
+        case .owner(type: "project", id: _):
             L10n("Shared Project context. CorptieTask-local and Role long-term memories are managed separately.")
         case .owner(type: "task", id: _):
             L10n("The most specific task-local layer and the first layer considered during recall.")
@@ -749,7 +749,7 @@ struct MemoryCreationSheet: View {
             guard $0.currentSessionId != nil else { return nil }
             return MemoryOwnerOption(id: $0.id, label: $0.title)
         }
-        case "work": options = client.works.map { MemoryOwnerOption(id: $0.id, label: $0.name) }
+        case "project": options = client.projects.map { MemoryOwnerOption(id: $0.id, label: $0.name) }
         default: options = client.roles.map { MemoryOwnerOption(id: $0.roleId, label: $0.name) }
         }
         return options.sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }

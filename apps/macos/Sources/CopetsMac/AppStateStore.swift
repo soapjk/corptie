@@ -5,20 +5,39 @@ import CorptieClientCore
 struct ControlPlaneStatePayload: Decodable, Sendable {
     var sessions: [TaskSession]
     var tasks: [CorptieTask]
-    var works: [Work]
+    var projects: [Project]
     var roles: [Role]
     var skills: [Skill]
     var repositories: [GitRepository]
-    var integrationRuns: [ProjectIntegrationRun]
+    var integrationRuns: [RepositoryIntegrationRun]
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case sessions
         case tasks
-        case works
+        case projects
         case roles = "agents"
         case skills
         case repositories
         case integrationRuns
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case works
+    }
+}
+
+extension ControlPlaneStatePayload {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        sessions = try values.decode([TaskSession].self, forKey: .sessions)
+        tasks = try values.decode([CorptieTask].self, forKey: .tasks)
+        projects = try values.contains(.projects)
+            ? values.decode([Project].self, forKey: .projects)
+            : decoder.container(keyedBy: LegacyKeys.self).decode([Project].self, forKey: .works)
+        roles = try values.decode([Role].self, forKey: .roles)
+        skills = try values.decode([Skill].self, forKey: .skills)
+        repositories = try values.decode([GitRepository].self, forKey: .repositories)
+        integrationRuns = try values.decode([RepositoryIntegrationRun].self, forKey: .integrationRuns)
     }
 }
 
@@ -30,7 +49,7 @@ struct StateSnapshotEnvelope: Decodable, Sendable {
 struct StateEntityDeletes: Decodable, Sendable {
     var sessions: [String]
     var tasks: [String]
-    var works: [String]
+    var projects: [String]
     var roles: [String]
     var skills: [String]
     var repositories: [String]
@@ -39,11 +58,30 @@ struct StateEntityDeletes: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case sessions
         case tasks
-        case works
+        case projects
         case roles = "agents"
         case skills
         case repositories
         case integrationRuns
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case works
+    }
+}
+
+extension StateEntityDeletes {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        sessions = try values.decode([String].self, forKey: .sessions)
+        tasks = try values.decode([String].self, forKey: .tasks)
+        projects = try values.contains(.projects)
+            ? values.decode([String].self, forKey: .projects)
+            : decoder.container(keyedBy: LegacyKeys.self).decode([String].self, forKey: .works)
+        roles = try values.decode([String].self, forKey: .roles)
+        skills = try values.decode([String].self, forKey: .skills)
+        repositories = try values.decode([String].self, forKey: .repositories)
+        integrationRuns = try values.decode([String].self, forKey: .integrationRuns)
     }
 }
 
@@ -82,24 +120,24 @@ struct StateCacheScope: OptionSet {
     let rawValue: UInt8
     static let sessions = StateCacheScope(rawValue: 1 << 0)
     static let tasks = StateCacheScope(rawValue: 1 << 1)
-    static let works = StateCacheScope(rawValue: 1 << 2)
+    static let projects = StateCacheScope(rawValue: 1 << 2)
     static let roles = StateCacheScope(rawValue: 1 << 3)
     static let skills = StateCacheScope(rawValue: 1 << 4)
     static let repositories = StateCacheScope(rawValue: 1 << 5)
     static let integrationRuns = StateCacheScope(rawValue: 1 << 6)
     static let all: StateCacheScope = [
-        .sessions, .tasks, .works, .roles, .skills, .repositories, .integrationRuns
+        .sessions, .tasks, .projects, .roles, .skills, .repositories, .integrationRuns
     ]
 }
 
 struct NormalizedAppState: Equatable {
     var sessions: [String: TaskSession] = [:]
     var tasks: [String: CorptieTask] = [:]
-    var works: [String: Work] = [:]
+    var projects: [String: Project] = [:]
     var roles: [String: Role] = [:]
     var skills: [String: Skill] = [:]
     var repositories: [String: GitRepository] = [:]
-    var integrationRuns: [String: ProjectIntegrationRun] = [:]
+    var integrationRuns: [String: RepositoryIntegrationRun] = [:]
 }
 
 /// Constant-size commit counters. `$state` holds whole entity dictionaries, so
@@ -110,7 +148,7 @@ struct NormalizedAppState: Equatable {
 struct AppStateCommitToken: Equatable {
     var sessions: UInt64 = 0
     var tasks: UInt64 = 0
-    var works: UInt64 = 0
+    var projects: UInt64 = 0
     var roles: UInt64 = 0
     var skills: UInt64 = 0
     var repositories: UInt64 = 0
@@ -135,11 +173,11 @@ final class AppStateStore: ObservableObject {
     private var cachedSessions: [TaskSession]?
     private var cachedActiveSessions: [TaskSession]?
     private var cachedTasks: [CorptieTask]?
-    private var cachedWorks: [Work]?
+    private var cachedProjects: [Project]?
     private var cachedRoles: [Role]?
     private var cachedSkills: [Skill]?
     private var cachedRepositories: [GitRepository]?
-    private var cachedIntegrationRuns: [ProjectIntegrationRun]?
+    private var cachedIntegrationRuns: [RepositoryIntegrationRun]?
     private var cachedSessionAliases: [String: String]?
     private var hasAppliedAuthoritativeState = false
     private(set) var pendingCreatedSessionIDs = Set<String>()
@@ -167,10 +205,10 @@ final class AppStateStore: ObservableObject {
         cachedTasks = result
         return result
     }
-    var works: [Work] {
-        if let cachedWorks { return cachedWorks }
-        let result = state.works.values.sorted { $0.createdAt > $1.createdAt }
-        cachedWorks = result
+    var projects: [Project] {
+        if let cachedProjects { return cachedProjects }
+        let result = state.projects.values.sorted { $0.createdAt > $1.createdAt }
+        cachedProjects = result
         return result
     }
     var roles: [Role] {
@@ -193,7 +231,7 @@ final class AppStateStore: ObservableObject {
         cachedRepositories = result
         return result
     }
-    var integrationRuns: [ProjectIntegrationRun] {
+    var integrationRuns: [RepositoryIntegrationRun] {
         if let cachedIntegrationRuns { return cachedIntegrationRuns }
         let result = state.integrationRuns.values.sorted { $0.createdAt > $1.createdAt }
         cachedIntegrationRuns = result
@@ -210,7 +248,7 @@ final class AppStateStore: ObservableObject {
             cachedSessionAliases = nil
         }
         if scope.contains(.tasks) { cachedTasks = nil }
-        if scope.contains(.works) { cachedWorks = nil }
+        if scope.contains(.projects) { cachedProjects = nil }
         if scope.contains(.roles) { cachedRoles = nil }
         if scope.contains(.skills) { cachedSkills = nil }
         if scope.contains(.repositories) { cachedRepositories = nil }
@@ -220,7 +258,7 @@ final class AppStateStore: ObservableObject {
         token.sequence &+= 1
         if scope.contains(.sessions) { token.sessions &+= 1 }
         if scope.contains(.tasks) { token.tasks &+= 1 }
-        if scope.contains(.works) { token.works &+= 1 }
+        if scope.contains(.projects) { token.projects &+= 1 }
         if scope.contains(.roles) { token.roles &+= 1 }
         if scope.contains(.skills) { token.skills &+= 1 }
         if scope.contains(.repositories) { token.repositories &+= 1 }
@@ -233,7 +271,7 @@ final class AppStateStore: ObservableObject {
         let upserts = changes.upserts, deletes = changes.deletes
         if !upserts.sessions.isEmpty || !deletes.sessions.isEmpty { scope.insert(.sessions) }
         if !upserts.tasks.isEmpty || !deletes.tasks.isEmpty { scope.insert(.tasks) }
-        if !upserts.works.isEmpty || !deletes.works.isEmpty { scope.insert(.works) }
+        if !upserts.projects.isEmpty || !deletes.projects.isEmpty { scope.insert(.projects) }
         if !upserts.roles.isEmpty || !deletes.roles.isEmpty { scope.insert(.roles) }
         if !upserts.skills.isEmpty || !deletes.skills.isEmpty { scope.insert(.skills) }
         if !upserts.repositories.isEmpty || !deletes.repositories.isEmpty { scope.insert(.repositories) }
@@ -244,14 +282,14 @@ final class AppStateStore: ObservableObject {
     private static func merge(_ changes: StateChangeSetEnvelope, into next: inout NormalizedAppState) {
         upsert(changes.upserts.sessions, into: &next.sessions, id: \TaskSession.id)
         upsert(changes.upserts.tasks, into: &next.tasks, id: \CorptieTask.id)
-        upsert(changes.upserts.works, into: &next.works, id: \Work.id)
+        upsert(changes.upserts.projects, into: &next.projects, id: \Project.id)
         upsert(changes.upserts.roles, into: &next.roles, id: \Role.roleId)
         upsert(changes.upserts.skills, into: &next.skills, id: \Skill.skillId)
         upsert(changes.upserts.repositories, into: &next.repositories, id: \GitRepository.id)
-        upsert(changes.upserts.integrationRuns, into: &next.integrationRuns, id: \ProjectIntegrationRun.id)
+        upsert(changes.upserts.integrationRuns, into: &next.integrationRuns, id: \RepositoryIntegrationRun.id)
         for id in changes.deletes.sessions { next.sessions[id] = nil }
         for id in changes.deletes.tasks { next.tasks[id] = nil }
-        for id in changes.deletes.works { next.works[id] = nil }
+        for id in changes.deletes.projects { next.projects[id] = nil }
         for id in changes.deletes.roles { next.roles[id] = nil }
         for id in changes.deletes.skills { next.skills[id] = nil }
         for id in changes.deletes.repositories { next.repositories[id] = nil }
@@ -268,7 +306,7 @@ final class AppStateStore: ObservableObject {
         return state.sessions[resolved]
     }
     func task(_ id: String) -> CorptieTask? { state.tasks[id] }
-    func work(_ id: String) -> Work? { state.works[id] }
+    func project(_ id: String) -> Project? { state.projects[id] }
     func agent(_ id: String) -> Role? { state.roles[id] }
 
     @discardableResult
@@ -296,7 +334,7 @@ final class AppStateStore: ObservableObject {
         var scope: StateCacheScope = []
         if normalized.sessions != state.sessions { scope.insert(.sessions) }
         if normalized.tasks != state.tasks { scope.insert(.tasks) }
-        if normalized.works != state.works { scope.insert(.works) }
+        if normalized.projects != state.projects { scope.insert(.projects) }
         if normalized.roles != state.roles { scope.insert(.roles) }
         if normalized.skills != state.skills { scope.insert(.skills) }
         if normalized.repositories != state.repositories { scope.insert(.repositories) }
@@ -525,10 +563,10 @@ final class AppStateStore: ObservableObject {
         isReachable = true
     }
 
-    func hydrate(works: [Work]) {
+    func hydrate(projects: [Project]) {
         var next = state
-        Self.upsert(works, into: &next.works, id: \Work.id)
-        commit(next, touching: .works)
+        Self.upsert(projects, into: &next.projects, id: \Project.id)
+        commit(next, touching: .projects)
     }
 
     func hydrate(roles: [Role]) {
@@ -547,7 +585,7 @@ final class AppStateStore: ObservableObject {
         NormalizedAppState(
             sessions: Dictionary(uniqueKeysWithValues: payload.sessions.map { ($0.id, $0) }),
             tasks: Dictionary(uniqueKeysWithValues: payload.tasks.map { ($0.id, $0) }),
-            works: Dictionary(uniqueKeysWithValues: payload.works.map { ($0.id, $0) }),
+            projects: Dictionary(uniqueKeysWithValues: payload.projects.map { ($0.id, $0) }),
             roles: Dictionary(uniqueKeysWithValues: payload.roles.map { ($0.roleId, $0) }),
             skills: Dictionary(uniqueKeysWithValues: payload.skills.map { ($0.skillId, $0) }),
             repositories: Dictionary(uniqueKeysWithValues: payload.repositories.map { ($0.id, $0) }),

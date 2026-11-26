@@ -13,9 +13,9 @@ enum ArtifactExportOutcome: Equatable {
 final class ArtifactAPIClient: ObservableObject {
     static let shared = ArtifactAPIClient()
 
-    @Published private(set) var artifactsByWork: [String: [WorkArtifact]] = [:]
-    @Published private(set) var artifactsByCorptieTask: [String: [WorkArtifact]] = [:]
-    @Published private(set) var workLoadStates: [String: ArtifactCollectionLoadState] = [:]
+    @Published private(set) var artifactsByProject: [String: [ProjectArtifact]] = [:]
+    @Published private(set) var artifactsByCorptieTask: [String: [ProjectArtifact]] = [:]
+    @Published private(set) var projectLoadStates: [String: ArtifactCollectionLoadState] = [:]
     @Published private(set) var taskLoadStates: [String: ArtifactCollectionLoadState] = [:]
     @Published var errorMessage: String?
 
@@ -31,7 +31,7 @@ final class ArtifactAPIClient: ObservableObject {
         self.collectionCacheLimit = max(1, collectionCacheLimit)
     }
 
-    /// Work and Task collections share one LRU budget. Eviction also invalidates
+    /// Project and Task collections share one LRU budget. Eviction also invalidates
     /// in-flight responses, so a late request cannot resurrect an evicted list.
     private func touchCollection(_ key: String) {
         collectionRecency.removeAll { $0 == key }
@@ -39,11 +39,11 @@ final class ArtifactAPIClient: ObservableObject {
         while collectionRecency.count > collectionCacheLimit {
             let oldest = collectionRecency.removeFirst()
             requestTokens.removeValue(forKey: oldest)
-            if oldest.hasPrefix("work:") {
-                let id = String(oldest.dropFirst(5))
-                artifactsByWork.removeValue(forKey: id)
-                workLoadStates.removeValue(forKey: id)
-                workNextOffsets.removeValue(forKey: id)
+            if oldest.hasPrefix("project:") {
+                let id = String(oldest.dropFirst("project:".count))
+                artifactsByProject.removeValue(forKey: id)
+                projectLoadStates.removeValue(forKey: id)
+                projectNextOffsets.removeValue(forKey: id)
             } else {
                 let id = String(oldest.dropFirst(5))
                 artifactsByCorptieTask.removeValue(forKey: id)
@@ -55,16 +55,16 @@ final class ArtifactAPIClient: ObservableObject {
 
     private var requestTokens: [String: UUID] = [:]
     private var publishIdempotencyKeys: [String: String] = [:]
-    private var workNextOffsets: [String: Int] = [:]
+    private var projectNextOffsets: [String: Int] = [:]
     private var taskNextOffsets: [String: Int] = [:]
     private var externalRefreshTask: Task<Void, Never>?
     private static let requestTimeout: TimeInterval = 5
 
-    func artifact(artifactId: String, workId: String, taskId: String?) -> WorkArtifact? {
-        let key = taskId.map { "task:\($0)" } ?? "work:\(workId)"
+    func artifact(artifactId: String, projectId: String, taskId: String?) -> ProjectArtifact? {
+        let key = taskId.map { "task:\($0)" } ?? "project:\(projectId)"
         if collectionRecency.contains(key) { touchCollection(key) }
         let artifacts = taskId.flatMap { artifactsByCorptieTask[$0] }
-            ?? artifactsByWork[workId]
+            ?? artifactsByProject[projectId]
             ?? []
         return artifacts.first { $0.artifactId == artifactId }
     }
@@ -79,13 +79,13 @@ final class ArtifactAPIClient: ObservableObject {
         externalRefreshTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled, let self else { return }
-            let workIds = Set(self.artifactsByWork.keys)
-                .union(self.workLoadStates.keys)
+            let projectIds = Set(self.artifactsByProject.keys)
+                .union(self.projectLoadStates.keys)
             let taskIds = Set(self.artifactsByCorptieTask.keys)
                 .union(self.taskLoadStates.keys)
-            for workId in workIds.sorted() {
+            for projectId in projectIds.sorted() {
                 guard !Task.isCancelled else { return }
-                await self.refresh(workId: workId)
+                await self.refresh(projectId: projectId)
             }
             for taskId in taskIds.sorted() {
                 guard !Task.isCancelled else { return }
@@ -94,16 +94,16 @@ final class ArtifactAPIClient: ObservableObject {
         }
     }
 
-    func refresh(workId: String) async {
-        let key = "work:\(workId)"
+    func refresh(projectId: String) async {
+        let key = "project:\(projectId)"
         touchCollection(key)
         let token = UUID()
         requestTokens[key] = token
-        let previous = workLoadStates[workId]?.value ?? artifactsByWork[workId]
-        workLoadStates[workId] = .loading(previousValue: previous)
+        let previous = projectLoadStates[projectId]?.value ?? artifactsByProject[projectId]
+        projectLoadStates[projectId] = .loading(previousValue: previous)
         do {
             var components = URLComponents(
-                url: Self.endpointURL(baseURL: baseURL, path: "works/\(workId)/artifacts"),
+                url: Self.endpointURL(baseURL: baseURL, path: "projects/\(projectId)/artifacts"),
                 resolvingAgainstBaseURL: false
             )!
             components.queryItems = [URLQueryItem(name: "limit", value: "100")]
@@ -111,14 +111,14 @@ final class ArtifactAPIClient: ObservableObject {
             try Self.validateArtifactEnvelope(envelope)
             try Task.checkCancellation()
             guard requestTokens[key] == token else { return }
-            artifactsByWork[workId] = envelope.artifacts
-            workNextOffsets[workId] = envelope.nextOffset
-            workLoadStates[workId] = .loaded(envelope.artifacts)
+            artifactsByProject[projectId] = envelope.artifacts
+            projectNextOffsets[projectId] = envelope.nextOffset
+            projectLoadStates[projectId] = .loaded(envelope.artifacts)
         } catch is CancellationError {
             return
         } catch {
             guard requestTokens[key] == token else { return }
-            workLoadStates[workId] = .failed(message: Self.displayMessage(for: error), previousValue: previous)
+            projectLoadStates[projectId] = .failed(message: Self.displayMessage(for: error), previousValue: previous)
         }
     }
 
@@ -154,22 +154,22 @@ final class ArtifactAPIClient: ObservableObject {
         requestTokens.removeValue(forKey: "task:\(taskId)")
     }
 
-    func hasMore(workId: String, taskId: String?) -> Bool {
+    func hasMore(projectId: String, taskId: String?) -> Bool {
         if let taskId { return taskNextOffsets[taskId] != nil }
-        return workNextOffsets[workId] != nil
+        return projectNextOffsets[projectId] != nil
     }
 
-    func loadMore(workId: String, taskId: String?) async {
+    func loadMore(projectId: String, taskId: String?) async {
         guard !Task.isCancelled else { return }
-        let key = taskId.map { "task:\($0)" } ?? "work:\(workId)"
+        let key = taskId.map { "task:\($0)" } ?? "project:\(projectId)"
         guard collectionRecency.contains(key) else { return }
         touchCollection(key)
         let token = requestTokens[key]
         let offset: Int?
         if let taskId { offset = taskNextOffsets[taskId] }
-        else { offset = workNextOffsets[workId] }
+        else { offset = projectNextOffsets[projectId] }
         guard let offset else { return }
-        let path = taskId.map { "tasks/\($0)/artifacts" } ?? "works/\(workId)/artifacts"
+        let path = taskId.map { "tasks/\($0)/artifacts" } ?? "projects/\(projectId)/artifacts"
         do {
             var components = URLComponents(
                 url: Self.endpointURL(baseURL: baseURL, path: path),
@@ -192,13 +192,13 @@ final class ArtifactAPIClient: ObservableObject {
                 taskNextOffsets[taskId] = envelope.nextOffset
                 taskLoadStates[taskId] = .loaded(artifactsByCorptieTask[taskId] ?? [])
             } else {
-                guard workNextOffsets[workId] == offset else { return }
-                var known = Set((artifactsByWork[workId] ?? []).map(\.artifactId))
-                artifactsByWork[workId, default: []].append(
+                guard projectNextOffsets[projectId] == offset else { return }
+                var known = Set((artifactsByProject[projectId] ?? []).map(\.artifactId))
+                artifactsByProject[projectId, default: []].append(
                     contentsOf: envelope.artifacts.filter { known.insert($0.artifactId).inserted }
                 )
-                workNextOffsets[workId] = envelope.nextOffset
-                workLoadStates[workId] = .loaded(artifactsByWork[workId] ?? [])
+                projectNextOffsets[projectId] = envelope.nextOffset
+                projectLoadStates[projectId] = .loaded(artifactsByProject[projectId] ?? [])
             }
         } catch is CancellationError {
             return
@@ -207,15 +207,15 @@ final class ArtifactAPIClient: ObservableObject {
         }
     }
 
-    func loadRemainingTaskReferences(workId: String, taskId: String) async {
+    func loadRemainingTaskReferences(projectId: String, taskId: String) async {
         while !Task.isCancelled, let offset = taskNextOffsets[taskId] {
-            await loadMore(workId: workId, taskId: taskId)
+            await loadMore(projectId: projectId, taskId: taskId)
             // Errors and superseded requests must not become a retry loop.
             guard let next = taskNextOffsets[taskId], next > offset else { return }
         }
     }
 
-    func detail(artifact: WorkArtifact, version: Int, offset: Int = 0, turnExecutionId: String) async -> ArtifactDetailEnvelope? {
+    func detail(artifact: ProjectArtifact, version: Int, offset: Int = 0, turnExecutionId: String) async -> ArtifactDetailEnvelope? {
         guard let pinnedVersion = artifact.versions.first(where: { $0.version == version }) else {
             errorMessage = "The selected immutable Artifact version is unavailable."
             return nil
@@ -241,27 +241,27 @@ final class ArtifactAPIClient: ObservableObject {
         } catch { errorMessage = error.localizedDescription; return nil }
     }
 
-    func create(workId: String, title: String, summary: String, content: String, visibility: ArtifactVisibility, boundTaskId: String?) async -> WorkArtifact? {
+    func create(projectId: String, title: String, summary: String, content: String, visibility: ArtifactVisibility, boundTaskId: String?) async -> ProjectArtifact? {
         var body: [String: Any] = [
             "title": title, "summary": summary, "content": content, "visibility": visibility.rawValue
         ]
         if let boundTaskId { body["boundTaskId"] = boundTaskId }
-        return await mutate("works/\(workId)/artifacts", method: "POST", body: body)
+        return await mutate("projects/\(projectId)/artifacts", method: "POST", body: body)
     }
 
-    func importFile(workId: String, fileURL: URL, visibility: ArtifactVisibility, boundTaskId: String?) async -> ArtifactImportEnvelope? {
+    func importFile(projectId: String, fileURL: URL, visibility: ArtifactVisibility, boundTaskId: String?) async -> ArtifactImportEnvelope? {
         var body: [String: Any] = ["importPath": fileURL.path, "title": fileURL.lastPathComponent, "visibility": visibility.rawValue]
         if let boundTaskId { body["boundTaskId"] = boundTaskId }
         let result: ArtifactImportEnvelope? = await mutate(
-            "works/\(workId)/artifacts", method: "POST", body: body)
+            "projects/\(projectId)/artifacts", method: "POST", body: body)
         return result
     }
 
-    func publish(artifact: WorkArtifact, taskId: String?, content: String, summary: String) async -> Bool {
+    func publish(artifact: ProjectArtifact, taskId: String?, content: String, summary: String) async -> Bool {
         guard let taskId,
               artifact.availableActions?.contains("publish_and_repin") == true else {
             guard taskId == nil || artifact.availableActions?.contains("publish") == true else {
-                errorMessage = "This Artifact is read-only in the current Project Item."
+                errorMessage = L10n("This Artifact is read-only in this task.")
                 return false
             }
             let result: ArtifactPublicationEnvelope? = await mutate(
@@ -272,7 +272,7 @@ final class ArtifactAPIClient: ObservableObject {
         guard let reference = artifact.references.first(where: {
                   $0.taskId == taskId && $0.revokedAt == nil && $0.versionPolicy == "fixed"
               }) else {
-            errorMessage = "This Artifact is read-only in the current Project Item."
+            errorMessage = L10n("This Artifact is read-only in this task.")
             return false
         }
         let requestIdentity = [artifact.artifactId, String(artifact.resourceVersion),
@@ -305,7 +305,7 @@ final class ArtifactAPIClient: ObservableObject {
     }
 
     func markSuperseded(artifactId: String) async -> Bool {
-        let result: WorkArtifact? = await mutate("artifacts/\(artifactId)", method: "PATCH", body: ["status": "superseded"])
+        let result: ProjectArtifact? = await mutate("artifacts/\(artifactId)", method: "PATCH", body: ["status": "superseded"])
         return result != nil
     }
 
@@ -319,7 +319,7 @@ final class ArtifactAPIClient: ObservableObject {
         return result != nil
     }
 
-    func export(artifact: WorkArtifact, version: Int, destinationURL: URL, confirmRepositoryWrite: Bool, confirmOverwrite: Bool) async -> ArtifactExportOutcome {
+    func export(artifact: ProjectArtifact, version: Int, destinationURL: URL, confirmRepositoryWrite: Bool, confirmOverwrite: Bool) async -> ArtifactExportOutcome {
         do {
             let pin = try pinnedReference(artifact: artifact, version: version)
             var request = URLRequest(url: Self.endpointURL(baseURL: baseURL, path: "artifacts/\(artifact.artifactId)/export"))
@@ -347,7 +347,7 @@ final class ArtifactAPIClient: ObservableObject {
         }
     }
 
-    func localFile(artifact: WorkArtifact, version: Int) async throws -> ArtifactLocalFileReceipt {
+    func localFile(artifact: ProjectArtifact, version: Int) async throws -> ArtifactLocalFileReceipt {
         let pin = try pinnedReference(artifact: artifact, version: version)
         var components = URLComponents(
             url: Self.endpointURL(baseURL: baseURL, path: "artifacts/\(artifact.artifactId)/local-file"),
@@ -386,7 +386,7 @@ final class ArtifactAPIClient: ObservableObject {
         return receipt
     }
 
-    private func pinnedReference(artifact: WorkArtifact, version: Int) throws -> (referenceId: String, contentHash: String) {
+    private func pinnedReference(artifact: ProjectArtifact, version: Int) throws -> (referenceId: String, contentHash: String) {
         guard let reference = artifact.references.first(where: { $0.revokedAt == nil && $0.pinnedVersion == version }),
               let artifactVersion = artifact.versions.first(where: { $0.version == version && $0.contentHash == reference.pinnedHash }) else {
             throw EntityLaunchError(message: "Artifact content requires an active Reference pinned to this exact version and hash.", code: "ARTIFACT_NOT_FOUND_OR_FORBIDDEN")

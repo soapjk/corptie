@@ -41,8 +41,8 @@ struct SessionCollectionPatchTests {
         second = makeSession(id: "second", sessionKind: .assistantChat, status: .running)
         store.replaceAll(with: [first, second, worker])
         #expect(store.hasProcessingAssistantSessions)
-        second.sessionKind = .workChat
-        second.workId = "work:other"
+        second.sessionKind = .projectChat
+        second.projectId = "project:other"
         store.replaceAll(with: [first, second, worker])
         #expect(!store.hasProcessingAssistantSessions)
         first.executionStatus = "running"
@@ -59,20 +59,20 @@ struct SessionCollectionPatchTests {
         var task = makeCorptieTask(id: "task:one", lifecycleState: "in_progress")
         task.currentSessionId = "worker"
         task.executionStatus = "idle"
-        store.updateWorkTasks([task])
+        store.updateProjectTasks([task])
         var sessions = [
-            makeSession(id: "worker", sessionKind: .worker, taskId: task.id, workId: task.workId,
+            makeSession(id: "worker", sessionKind: .worker, taskId: task.id, projectId: task.projectId,
                 status: .running, lastAgentMessageSequence: 4, lastReadMessageSequence: 1),
-            makeSession(id: "chat", sessionKind: .workChat, workId: task.workId),
-            makeSession(id: "archive", sessionKind: .worker, taskId: task.id, workId: task.workId, archived: true),
+            makeSession(id: "chat", sessionKind: .projectChat, projectId: task.projectId),
+            makeSession(id: "archive", sessionKind: .worker, taskId: task.id, projectId: task.projectId, archived: true),
             makeSession(id: "assistant", sessionKind: .assistantChat, lastAgentMessageSequence: 7, lastReadMessageSequence: 1)
         ]
         func apply() {
             store.replaceAll(with: sessions)
-            #expect(store.workUnreadSummary == WorkRailUnreadSummary(sessions: sessions))
-            #expect(store.processingWorkIDs == ConsoleWorkActivityPolicy.processingWorkIDs(tasks: [task], sessions: sessions))
-            #expect(store.taskSessionLookup.workChat(for: task.workId)?.id == sessions.first {
-                $0.resolvedSessionKind == .workChat && $0.workId == task.workId && $0.archived != true
+            #expect(store.projectUnreadSummary == ProjectRailUnreadSummary(sessions: sessions))
+            #expect(store.processingProjectIDs == ConsoleProjectActivityPolicy.processingProjectIDs(tasks: [task], sessions: sessions))
+            #expect(store.taskSessionLookup.projectChat(for: task.projectId)?.id == sessions.first {
+                $0.resolvedSessionKind == .projectChat && $0.projectId == task.projectId && $0.archived != true
             }?.id)
             #expect(store.taskSessionLookup.session(for: task)?.id == TaskSessionLookup(sessions: sessions).session(for: task)?.id)
         }
@@ -80,7 +80,7 @@ struct SessionCollectionPatchTests {
         let activityRevision = store.outlineActivityRevision
         for index in 0..<20 {
             sessions[0] = makeSession(id: "worker", summary: "Streaming summary \(index)", sessionKind: .worker,
-                taskId: task.id, workId: task.workId, status: .running,
+                taskId: task.id, projectId: task.projectId, status: .running,
                 lastAgentMessageSequence: 4, lastReadMessageSequence: 1)
             apply()
             #expect(store.taskSessionLookup.session(for: task)?.summary == sessions[0].summary)
@@ -90,17 +90,17 @@ struct SessionCollectionPatchTests {
         apply()
         sessions[0].lastReadMessageSequence = 4
         apply()
-        sessions[1].workId = "work:other"
+        sessions[1].projectId = "project:other"
         apply()
-        #expect(store.taskSessionLookup.workChat(for: "work:other")?.id == "chat")
-        sessions[1] = makeSession(id: "chat", sessionKind: .workChat, workId: "work:other", archived: true)
+        #expect(store.taskSessionLookup.projectChat(for: "project:other")?.id == "chat")
+        sessions[1] = makeSession(id: "chat", sessionKind: .projectChat, projectId: "project:other", archived: true)
         apply()
-        #expect(store.taskSessionLookup.workChat(for: "work:other") == nil)
+        #expect(store.taskSessionLookup.projectChat(for: "project:other") == nil)
         sessions.removeFirst()
         apply()
         sessions = []
         apply()
-        #expect(store.workUnreadSummary.workIDs.isEmpty)
+        #expect(store.projectUnreadSummary.projectIDs.isEmpty)
     }
 
     @Test func authoritativeExecutionCompletionInvalidatesOnlyTheChangedStatusRow() {
@@ -258,13 +258,13 @@ struct SessionCollectionPatchTests {
         let current = makeSession(id: "one")
         let data = Data(
             """
-            {"sessions":[{"id":"one","title":"one","agent":"Codex","workId":"work:1","taskId":"task:1","status":"complete","progress":1,"summary":"Summary","updatedAt":"2026-08-12T00:00:00Z","accent":"cyan"}]}
+            {"sessions":[{"id":"one","title":"one","agent":"Codex","projectId":"project:1","taskId":"task:1","status":"complete","progress":1,"summary":"Summary","updatedAt":"2026-08-12T00:00:00Z","accent":"cyan"}]}
             """.utf8
         )
 
         let result = try await SessionPayloadProcessor().processSnapshot(data: data, current: [current])
 
-        #expect(result.sessions.first?.workId == "work:1")
+        #expect(result.sessions.first?.projectId == "project:1")
         #expect(result.sessions.first?.taskId == "task:1")
         #expect(result.patch.updated.first?.changedFields.contains(.metadata) == true)
     }
@@ -378,7 +378,7 @@ struct SessionCollectionPatchTests {
             rows: [worker, legacy, assistant],
             roles: [],
             tasks: [],
-            works: [],
+            projects: [],
             category: .assistant
         )
 
@@ -389,12 +389,12 @@ struct SessionCollectionPatchTests {
     }
 
     @Test
-    func workChatIsGroupedSeparatelyFromAssistantAndWorkerSessions() {
-        let work = SessionRowModel(session: makeSession(
-            id: "work-chat",
+    func projectChatIsGroupedSeparatelyFromAssistantAndWorkerSessions() {
+        let project = SessionRowModel(session: makeSession(
+            id: "project-chat",
             roleId: "assistant",
-            sessionKind: .workChat,
-            workId: "work:1"
+            sessionKind: .projectChat,
+            projectId: "project:1"
         ))
         let assistant = SessionRowModel(session: makeSession(
             id: "assistant-chat",
@@ -402,20 +402,20 @@ struct SessionCollectionPatchTests {
             sessionKind: .assistantChat
         ))
         let groups = makeSessionGroups(
-            rows: [work, assistant],
+            rows: [project, assistant],
             roles: [],
             tasks: [],
-            works: [makeWork(id: "work:1", name: "Sessions UI")],
-            category: .work
+            projects: [makeProject(id: "project:1", name: "Sessions UI")],
+            category: .project
         )
 
-        #expect(groups.map(\.key) == ["work:work:1"])
+        #expect(groups.map(\.key) == ["project:project:1"])
         #expect(groups.map(\.title) == ["Sessions UI"])
-        #expect(groups[0].rows.map(\.id) == ["work-chat"])
+        #expect(groups[0].rows.map(\.id) == ["project-chat"])
     }
 
     @Test
-    func activeWorkerSessionsExcludeBackendResolvedCompletedCorptieTasksAndGroupByWork() {
+    func activeWorkerSessionsExcludeBackendResolvedCompletedCorptieTasksAndGroupByProject() {
         let active = SessionRowModel(session: makeSession(
             id: "active-worker",
             sessionKind: .worker,
@@ -440,18 +440,18 @@ struct SessionCollectionPatchTests {
                 makeCorptieTask(id: "task:active", lifecycleState: "in_progress"),
                 makeCorptieTask(id: "task:completed", lifecycleState: "done")
             ],
-            works: [makeWork(id: "work:1", name: "Sessions UI")],
+            projects: [makeProject(id: "project:1", name: "Sessions UI")],
             category: .worker
         )
 
-        #expect(groups.map(\.key) == ["worker-work:work:1", "worker-work:__no_work__"])
+        #expect(groups.map(\.key) == ["worker-project:project:1", "worker-project:__no_project__"])
         #expect(groups.map(\.title) == ["Sessions UI", L10n("No Project")])
         #expect(groups[0].rows.map(\.id) == ["active-worker"])
         #expect(groups[1].rows.map(\.id) == ["orphaned-worker"])
     }
 
     @Test
-    func ungroupedWorkerSessionsAppearOnceWithoutAnWorkHeader() {
+    func ungroupedWorkerSessionsAppearOnceWithoutAnProjectHeader() {
         let first = SessionRowModel(session: makeSession(
             id: "first-worker",
             sessionKind: .worker,
@@ -470,7 +470,7 @@ struct SessionCollectionPatchTests {
                 makeCorptieTask(id: "task:first", lifecycleState: "in_progress"),
                 makeCorptieTask(id: "task:second", lifecycleState: "todo")
             ],
-            works: [makeWork(id: "work:1", name: "Sessions UI")],
+            projects: [makeProject(id: "project:1", name: "Sessions UI")],
             category: .worker,
             workerGroupingMode: .none
         )
@@ -509,7 +509,7 @@ struct SessionCollectionPatchTests {
                 makeCorptieTask(id: "task:newest", lifecycleState: "in_progress"),
                 makeCorptieTask(id: "task:metadata", lifecycleState: "in_progress")
             ],
-            works: [makeWork(id: "work:1", name: "Sessions UI")],
+            projects: [makeProject(id: "project:1", name: "Sessions UI")],
             category: .worker,
             workerGroupingMode: .none
         )
@@ -538,7 +538,7 @@ struct SessionCollectionPatchTests {
                 makeCorptieTask(id: "task:active", lifecycleState: "in_progress"),
                 makeCorptieTask(id: "task:completed", lifecycleState: "done")
             ],
-            works: [makeWork(id: "work:1", name: "Sessions UI")],
+            projects: [makeProject(id: "project:1", name: "Sessions UI")],
             category: .worker,
             workerScope: .archived
         )
@@ -551,10 +551,10 @@ struct SessionCollectionPatchTests {
     @Test
     func onlyAssistantSessionsAllowManualArchiveOperations() {
         let assistant = makeSession(id: "assistant", sessionKind: .assistantChat)
-        let work = makeSession(
-            id: "work",
-            sessionKind: .workChat,
-            workId: "work:1"
+        let project = makeSession(
+            id: "project",
+            sessionKind: .projectChat,
+            projectId: "project:1"
         )
         let worker = makeSession(
             id: "worker",
@@ -563,7 +563,7 @@ struct SessionCollectionPatchTests {
         )
 
         #expect(assistant.allowsManualArchive)
-        #expect(!work.allowsManualArchive)
+        #expect(!project.allowsManualArchive)
         #expect(!worker.allowsManualArchive)
     }
 
@@ -739,7 +739,7 @@ struct SessionCollectionPatchTests {
     }
 
     @Test
-    func unreadTabCountsUseSessionCategoryAndExcludeArchivedWorkSessions() {
+    func unreadTabCountsUseSessionCategoryAndExcludeArchivedProjectSessions() {
         let activeWorker = makeSession(
             id: "active-worker",
             sessionKind: .worker,
@@ -753,10 +753,10 @@ struct SessionCollectionPatchTests {
             lastAgentMessageSequence: 1,
             archived: true
         )
-        let work = makeSession(
-            id: "work",
-            sessionKind: .workChat,
-            workId: "work:1",
+        let project = makeSession(
+            id: "project",
+            sessionKind: .projectChat,
+            projectId: "project:1",
             lastAgentMessageSequence: 1
         )
         let assistant = makeSession(
@@ -764,14 +764,14 @@ struct SessionCollectionPatchTests {
             sessionKind: .assistantChat,
             status: .running
         )
-        let sessions = [activeWorker, archivedWorker, work, assistant]
+        let sessions = [activeWorker, archivedWorker, project, assistant]
         #expect(countUnreadSessions(
             in: sessions,
             category: .worker
         ) == 1)
         #expect(countUnreadSessions(
             in: sessions,
-            category: .work
+            category: .project
         ) == 1)
         #expect(countUnreadSessions(
             in: sessions,
@@ -782,7 +782,7 @@ struct SessionCollectionPatchTests {
     @Test
     func sessionCategoriesClassifyValidProductSessions() {
         #expect(SessionCategory(session: makeSession(id: "worker", sessionKind: .worker)) == .worker)
-        #expect(SessionCategory(session: makeSession(id: "work", sessionKind: .workChat)) == .work)
+        #expect(SessionCategory(session: makeSession(id: "project", sessionKind: .projectChat)) == .project)
         #expect(SessionCategory(session: makeSession(id: "assistant", sessionKind: .assistantChat)) == .assistant)
     }
 
@@ -796,7 +796,7 @@ struct SessionCollectionPatchTests {
             rows: rows,
             roles: [],
             tasks: [],
-            works: [],
+            projects: [],
             category: .assistant
         )
 
@@ -887,7 +887,7 @@ private func makeSession(
     roleId: String? = nil,
     sessionKind: SessionKind? = nil,
     taskId: String? = nil,
-    workId: String? = nil,
+    projectId: String? = nil,
     status: TaskStatus = .complete,
     updatedAt: String = "2026-08-12T00:00:00Z",
     lastMessageAt: String? = nil,
@@ -904,7 +904,7 @@ private func makeSession(
         agent: "Codex",
         roleId: roleId,
         sessionKind: sessionKind,
-        workId: workId,
+        projectId: projectId,
         taskId: taskId,
         status: status,
         progress: 1,
@@ -931,7 +931,7 @@ private func emptyControlPlaneState(sessions: [TaskSession]) -> ControlPlaneStat
     .init(
         sessions: sessions,
         tasks: [],
-        works: [],
+        projects: [],
         roles: [],
         skills: [],
         repositories: [],
@@ -939,8 +939,8 @@ private func emptyControlPlaneState(sessions: [TaskSession]) -> ControlPlaneStat
     )
 }
 
-private func makeWork(id: String, name: String) -> Work {
-    Work(
+private func makeProject(id: String, name: String) -> Project {
+    Project(
         id: id,
         workspaceId: "workspace:\(id)",
         name: name,
@@ -957,7 +957,7 @@ private func makeWork(id: String, name: String) -> Work {
 private func makeCorptieTask(id: String, lifecycleState: String) -> CorptieTask {
     CorptieTask(
         id: id,
-        workId: "work:1",
+        projectId: "project:1",
         title: id,
 
         priority: "medium",

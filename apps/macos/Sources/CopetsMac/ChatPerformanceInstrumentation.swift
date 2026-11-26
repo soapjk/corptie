@@ -122,13 +122,13 @@ final class SessionSwitchTrace {
     }
 
     /// Existing value inputs only: never inspect additional observable state for diagnostics.
-    struct WorkHeaderInputs: Equatable {
+    struct ProjectHeaderInputs: Equatable {
         let title: String
         let avatarPath: String?
         let expanded, selected, working, unread, chatSelected, chatRunning, unreadChat, active: Bool
     }
 
-    struct WorkHeaderMetric {
+    struct ProjectHeaderMetric {
         var count = 0
         var unchangedInputs = 0
         var changedInputs = 0
@@ -147,7 +147,7 @@ final class SessionSwitchTrace {
         let eventQueueMilliseconds: Double?
         var firstStageMilliseconds: [Stage: Double] = [:]
         var metrics: [Stage: Metric] = [:]
-        var workHeaders: [String: WorkHeaderMetric] = [:]
+        var projectHeaders: [String: ProjectHeaderMetric] = [:]
         var detailBodies = 0
         var cells: [String: [CellStage: Int]] = [:]
         var droppedEntities = 0
@@ -165,7 +165,7 @@ final class SessionSwitchTrace {
     private let log = OSLog(subsystem: "com.corptie.mac", category: "SessionSwitch")
     private let logger = Logger(subsystem: "com.corptie.mac", category: "SessionSwitch")
     private var nextID: UInt64 = 0
-    private(set) var workHeaderInputs: [String: WorkHeaderInputs] = [:]
+    private(set) var projectHeaderInputs: [String: ProjectHeaderInputs] = [:]
     private var expiryTask: Task<Void, Never>?
     private(set) var snapshot: Snapshot?
 
@@ -250,23 +250,23 @@ final class SessionSwitchTrace {
         snapshot = value
     }
 
-    func recordWorkHeader(workID: String, inputs: @autoclosure () -> WorkHeaderInputs) {
+    func recordProjectHeader(projectID: String, inputs: @autoclosure () -> ProjectHeaderInputs) {
         guard enabled else { return }
         let inputs = inputs()
-        let previous = workHeaderInputs[workID]
-        if previous == nil && workHeaderInputs.count >= 64 { workHeaderInputs.removeAll(keepingCapacity: true) }
-        workHeaderInputs[workID] = inputs
+        let previous = projectHeaderInputs[projectID]
+        if previous == nil && projectHeaderInputs.count >= 64 { projectHeaderInputs.removeAll(keepingCapacity: true) }
+        projectHeaderInputs[projectID] = inputs
         guard var value = current() else { return }
-        guard value.workHeaders[workID] != nil || value.workHeaders.count < 64 else {
+        guard value.projectHeaders[projectID] != nil || value.projectHeaders.count < 64 else {
             value.droppedEntities += 1; snapshot = value; return
         }
-        var metric = value.workHeaders[workID, default: WorkHeaderMetric()]
+        var metric = value.projectHeaders[projectID, default: ProjectHeaderMetric()]
         metric.count += 1
         if let previous {
             if previous == inputs { metric.unchangedInputs += 1 } else { metric.changedInputs += 1 }
         } else { metric.unknownInputs += 1 }
         if !inputs.expanded { metric.collapsed += 1 }
-        value.workHeaders[workID] = metric
+        value.projectHeaders[projectID] = metric
         snapshot = value
     }
 
@@ -293,8 +293,8 @@ final class SessionSwitchTrace {
         snapshot = nil
         logger.info("switch end id=\(value.id) reason=\(reason, privacy: .public) observedMs=\((self.clock() - value.start) * 1000)")
         logger.info("switch detail id=\(value.id) bodies=\(value.detailBodies) droppedEntities=\(value.droppedEntities)")
-        for (workID, metric) in value.workHeaders {
-            logger.info("switch work id=\(value.id) work=\(workID, privacy: .public) bodies=\(metric.count) unchanged=\(metric.unchangedInputs) changed=\(metric.changedInputs) unknown=\(metric.unknownInputs) collapsed=\(metric.collapsed)")
+        for (projectID, metric) in value.projectHeaders {
+            logger.info("switch project id=\(value.id) project=\(projectID, privacy: .public) bodies=\(metric.count) unchanged=\(metric.unchangedInputs) changed=\(metric.changedInputs) unknown=\(metric.unknownInputs) collapsed=\(metric.collapsed)")
         }
         for (rowID, stages) in value.cells {
             for stage in CellStage.allCases {

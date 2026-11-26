@@ -2,28 +2,28 @@ import AppKit
 import SwiftUI
 
 @MainActor
-protocol WorkColumnControlling: AnyObject {
-    func setWorkColumnCollapsed(_ collapsed: Bool)
+protocol ProjectColumnControlling: AnyObject {
+    func setProjectColumnCollapsed(_ collapsed: Bool)
 }
 
 /// Resolve the current native split at click time; no Session or page snapshot
 /// is captured in a toolbar action.
 @MainActor
-private func workColumnController(from view: NSView) -> (any WorkColumnControlling)? {
+private func projectColumnController(from view: NSView) -> (any ProjectColumnControlling)? {
     var responder: NSResponder? = view
     while let current = responder {
-        if let controller = current as? any WorkColumnControlling { return controller }
+        if let controller = current as? any ProjectColumnControlling { return controller }
         responder = current.nextResponder
     }
     return nil
 }
 
-struct WorkColumnCollapseButton: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSButton { WorkColumnCollapseControl() }
+struct ProjectColumnCollapseButton: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSButton { ProjectColumnCollapseControl() }
     func updateNSView(_ nsView: NSButton, context: Context) {}
 }
 
-private final class WorkColumnCollapseControl: NSButton {
+private final class ProjectColumnCollapseControl: NSButton {
     init() {
         super.init(frame: .init(x: 0, y: 0, width: 28, height: 28))
         isBordered = false
@@ -33,19 +33,19 @@ private final class WorkColumnCollapseControl: NSButton {
         contentTintColor = .secondaryLabelColor
         toolTip = L10n("Hide Sidebar")
         setAccessibilityLabel(L10n("Hide Sidebar"))
-        setAccessibilityIdentifier("work-outline-collapse")
+        setAccessibilityIdentifier("project-outline-collapse")
         target = self
         action = #selector(collapseColumn)
     }
     required init?(coder: NSCoder) { fatalError() }
     @objc private func collapseColumn() {
-        workColumnController(from: self)?.setWorkColumnCollapsed(true)
+        projectColumnController(from: self)?.setProjectColumnCollapsed(true)
     }
 }
 
 /// A small edge affordance, outside layout flow. Only its narrow leading strip
 /// intercepts clicks until hovered; it never reserves title or transcript width.
-final class WorkColumnRestoreHandle: NSView {
+final class ProjectColumnRestoreHandle: NSView {
     var expand: (() -> Void)?
     private let button = NSButton()
     private var tracking: NSTrackingArea?
@@ -54,7 +54,7 @@ final class WorkColumnRestoreHandle: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        identifier = .init("work-outline-restore")
+        identifier = .init("project-outline-restore")
         toolTip = L10n("Show Sidebar")
         button.isBordered = false
         button.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: L10n("Show Sidebar"))
@@ -70,7 +70,7 @@ final class WorkColumnRestoreHandle: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(L10n("Show Sidebar"))
-        setAccessibilityIdentifier("work-outline-restore")
+        setAccessibilityIdentifier("project-outline-restore")
     }
     required init?(coder: NSCoder) { fatalError() }
 

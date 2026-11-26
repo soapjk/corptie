@@ -33,9 +33,9 @@ extension BackendClient {
         isLoadingDetail = cachedDetail == nil
         usageController.publishCachedUsage(for: session.id)
         usageController.stopRefreshing()
-        selectedProjectWorktreeStatus = nil
-        selectedProjectIntegrationStatus = nil
-        projectWorktreeLoadError = nil
+        selectedRepositoryWorktreeStatus = nil
+        selectedRepositoryIntegrationStatus = nil
+        repositoryWorktreeLoadError = nil
         workspaceStatusController.invalidateRequests()
         workspaceRecoveryStatus = nil
         workspaceStatusController.stopRefreshing()
@@ -65,8 +65,8 @@ extension BackendClient {
             // Every supplementary request starts after local selection and
             // Timeline binding have committed. None can enter the click path.
             self.usageController.startRefreshing(for: session.id)
-            self.startProjectStatusFallbackRefresh(for: session, refreshImmediately: true)
-            if [.assistantChat, .workChat, .worker].contains(session.resolvedSessionKind) {
+            self.startRepositoryStatusFallbackRefresh(for: session, refreshImmediately: true)
+            if [.assistantChat, .projectChat, .worker].contains(session.resolvedSessionKind) {
                 // References are supplementary metadata. Do not put them in
                 // front of the message snapshot on the critical click path.
                 Task { [weak self] in await self?.loadContextReferences(for: session) }

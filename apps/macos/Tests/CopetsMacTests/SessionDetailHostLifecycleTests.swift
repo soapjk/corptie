@@ -8,12 +8,12 @@ import CorptieConversation
 @MainActor final class SessionDetailHostLifecycleTests: XCTestCase {
     private func session(_ id: String) -> TaskSession {
         TaskSession(id: id, title: id, agent: "Fixture", roleId: nil, sessionKind: .worker,
-            workId: "work", taskId: "task-\(id)", status: .complete, progress: 0, summary: "",
+            projectId: "project", taskId: "task-\(id)", status: .complete, progress: 0, summary: "",
             suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "2026-09-01",
             accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
     }
     private func scope(_ id: String, owner: String = "window", task: String? = nil) -> ClientDetailBusinessScope {
-        .init(serverID: "fixture", ownerID: owner, principalID: "local", sessionID: id, taskID: task ?? "task-\(id)", workID: "work")
+        .init(serverID: "fixture", ownerID: owner, principalID: "local", sessionID: id, taskID: task ?? "task-\(id)", projectID: "project")
     }
     private func seed(_ repository: ClientDetailBusinessRepository, _ scope: ClientDetailBusinessScope) throws {
         let bytes = Data("""

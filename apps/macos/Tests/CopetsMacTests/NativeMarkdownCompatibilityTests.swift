@@ -242,7 +242,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
     }
 
     @MainActor
-    func testCollaborationCardPrioritizesSessionWorkAndMessageWithoutAgentNames() throws {
+    func testCollaborationCardPrioritizesSessionProjectAndMessageWithoutAgentNames() throws {
         var collaboration = item(
             id: "collaboration",
             type: "userMessage",
@@ -262,11 +262,11 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         collaboration.collaborationTargetCorptieTaskId = "task:ui"
         collaboration.collaborationInitiatorSessionTitle = "Platform Project Chat"
         collaboration.collaborationInitiatorSessionId = "session:platform"
-        collaboration.collaborationInitiatorSessionKind = "workChat"
-        collaboration.collaborationSourceWorkName = "Platform"
-        collaboration.collaborationSourceWorkId = "work:platform"
-        collaboration.collaborationTargetWorkName = "macOS"
-        collaboration.collaborationTargetWorkId = "work:macos"
+        collaboration.collaborationInitiatorSessionKind = "projectChat"
+        collaboration.collaborationSourceProjectName = "Platform"
+        collaboration.collaborationSourceProjectId = "project:platform"
+        collaboration.collaborationTargetProjectName = "macOS"
+        collaboration.collaborationTargetProjectId = "project:macos"
         collaboration.collaborationTaskTitle = "Review collaboration card"
         collaboration.collaborationMessageKind = "change_request"
         collaboration.collaborationProcessingStatus = "running"
@@ -283,15 +283,15 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         XCTAssertEqual(route.destinationKind, .existingSession)
         XCTAssertEqual(route.routeLabel, L10n("发送到现有会话"))
         XCTAssertEqual(route.sourceSession, "Session · Platform Project Chat")
-        XCTAssertEqual(route.sourceWork, "Project · Platform")
+        XCTAssertEqual(route.sourceProject, "Project · Platform")
         XCTAssertEqual(route.targetName, "Session · Sessions UI")
-        XCTAssertEqual(route.targetWork, "Project · macOS")
+        XCTAssertEqual(route.targetProject, "Project · macOS")
         let visibleContent = [
             presentation.bodyMarkdown,
             route.sourceSession,
-            route.sourceWork,
+            route.sourceProject,
             route.targetName,
-            route.targetWork
+            route.targetProject
         ].joined(separator: "\n")
         XCTAssertFalse(visibleContent.contains("Platform Agent"))
         XCTAssertFalse(visibleContent.contains("macOS Agent"))
@@ -299,8 +299,8 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         XCTAssertFalse(visibleContent.contains("agent:macos"))
         XCTAssertFalse(visibleContent.contains("session:platform"))
         XCTAssertFalse(visibleContent.contains("session:ui"))
-        XCTAssertFalse(visibleContent.contains("work:platform"))
-        XCTAssertFalse(visibleContent.contains("work:macos"))
+        XCTAssertFalse(visibleContent.contains("project:platform"))
+        XCTAssertFalse(visibleContent.contains("project:macos"))
         XCTAssertFalse(visibleContent.contains("task:ui"))
         XCTAssertTrue(presentation.bodyMarkdown.contains("Please review the API contract."))
         XCTAssertEqual(presentation.messageText, "Please review the API contract.")
@@ -318,10 +318,10 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         message.collaborationInitiatorSessionTitle = "Source Project Chat"
         message.collaborationRecipientSessionId = "logical:target"
         message.collaborationRecipientSessionTitle = "Target Worker"
-        message.collaborationSourceWorkId = "work:source"
-        message.collaborationSourceWorkName = "Source Project"
-        message.collaborationTargetWorkId = "work:target"
-        message.collaborationTargetWorkName = "Target Project"
+        message.collaborationSourceProjectId = "project:source"
+        message.collaborationSourceProjectName = "Source Project"
+        message.collaborationTargetProjectId = "project:target"
+        message.collaborationTargetProjectName = "Target Project"
         message.collaborationMessageKind = "update"
         message.collaborationProcessingStatus = "sent"
 
@@ -349,10 +349,10 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         confirmation.presentationText = "Investigate the delivery failure."
         confirmation.collaborationInitiatorSessionTitle = "Source Worker"
         confirmation.collaborationInitiatorSessionId = "session:source"
-        confirmation.collaborationSourceWorkName = "Platform"
-        confirmation.collaborationSourceWorkId = "work:platform"
-        confirmation.collaborationTargetWorkName = "macOS"
-        confirmation.collaborationTargetWorkId = "work:macos"
+        confirmation.collaborationSourceProjectName = "Platform"
+        confirmation.collaborationSourceProjectId = "project:platform"
+        confirmation.collaborationTargetProjectName = "macOS"
+        confirmation.collaborationTargetProjectId = "project:macos"
         confirmation.collaborationTaskTitle = "Repair delivery"
         confirmation.collaborationConfirmationStatus = "pending"
 
@@ -365,19 +365,19 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         XCTAssertEqual(route.destinationKind, .newCorptieTask)
         XCTAssertEqual(route.routeLabel, L10n("将创建新的 CorptieTask"))
         XCTAssertEqual(route.sourceSession, "Session · Source Worker")
-        XCTAssertEqual(route.sourceWork, "Project · Platform")
+        XCTAssertEqual(route.sourceProject, "Project · Platform")
         XCTAssertEqual(route.targetName, "CorptieTask · Repair delivery")
-        XCTAssertEqual(route.targetWork, "Project · macOS")
+        XCTAssertEqual(route.targetProject, "Project · macOS")
         let visibleContent = [
             presentation.bodyMarkdown,
             route.sourceSession,
-            route.sourceWork,
+            route.sourceProject,
             route.targetName,
-            route.targetWork
+            route.targetProject
         ].joined(separator: "\n")
         XCTAssertFalse(visibleContent.contains("session:source"))
-        XCTAssertFalse(visibleContent.contains("work:platform"))
-        XCTAssertFalse(visibleContent.contains("work:macos"))
+        XCTAssertFalse(visibleContent.contains("project:platform"))
+        XCTAssertFalse(visibleContent.contains("project:macos"))
         XCTAssertTrue(presentation.bodyMarkdown.contains("Investigate the delivery failure."))
     }
 
@@ -417,8 +417,8 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         collaboration.collaborationInitiatorSessionTitle = "Historical Initiator Session"
         collaboration.collaborationRecipientSessionId = "session:recipient-current"
         collaboration.collaborationRecipientSessionTitle = "Recipient Worker Session"
-        collaboration.collaborationSourceWorkId = "work:source"
-        collaboration.collaborationTargetWorkId = "work:target"
+        collaboration.collaborationSourceProjectId = "project:source"
+        collaboration.collaborationTargetProjectId = "project:target"
 
         let presentation = try XCTUnwrap(nativeCollaborationCardPresentation(
             for: collaboration,
@@ -431,14 +431,14 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         let visibleContent = [
             presentation.bodyMarkdown,
             route.sourceSession,
-            route.sourceWork,
+            route.sourceProject,
             route.targetName,
-            route.targetWork
+            route.targetProject
         ].joined(separator: "\n")
         XCTAssertFalse(visibleContent.contains("agent:initiator"))
         XCTAssertFalse(visibleContent.contains("agent:recipient"))
-        XCTAssertFalse(visibleContent.contains("work:source"))
-        XCTAssertFalse(visibleContent.contains("work:target"))
+        XCTAssertFalse(visibleContent.contains("project:source"))
+        XCTAssertFalse(visibleContent.contains("project:target"))
         XCTAssertFalse(visibleContent.contains("session:historical-initiator"))
         XCTAssertFalse(visibleContent.contains("session:recipient-current"))
     }

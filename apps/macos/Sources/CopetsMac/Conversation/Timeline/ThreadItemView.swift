@@ -116,19 +116,19 @@ struct ThreadItemView: View {
                                 value: L10n("确认后创建目标 CorptieTask 与 Session")
                             )
                         }
-                        if let sourceWork = collaborationWork(
-                            name: item.collaborationSourceWorkName,
-                            id: item.collaborationSourceWorkId,
+                        if let sourceProject = collaborationProject(
+                            name: item.collaborationSourceProjectName,
+                            id: item.collaborationSourceProjectId,
                             fallback: L10n("来源项目")
                         ) {
-                            collaborationConfirmationField(icon: "arrow.up.right.square", label: "来源项目", value: sourceWork)
+                            collaborationConfirmationField(icon: "arrow.up.right.square", label: "来源项目", value: sourceProject)
                         }
-                        if let targetWork = collaborationWork(
-                            name: item.collaborationTargetWorkName,
-                            id: item.collaborationTargetWorkId,
+                        if let targetProject = collaborationProject(
+                            name: item.collaborationTargetProjectName,
+                            id: item.collaborationTargetProjectId,
                             fallback: L10n("目标项目")
                         ) {
-                            collaborationConfirmationField(icon: "arrow.down.left.square", label: "目标项目", value: targetWork)
+                            collaborationConfirmationField(icon: "arrow.down.left.square", label: "目标项目", value: targetProject)
                         }
                         collaborationConfirmationField(icon: "text.alignleft", label: "消息", value: collaborationPresentationText)
                     }
@@ -215,7 +215,7 @@ struct ThreadItemView: View {
         }
     }
 
-    private func collaborationWork(name: String?, id: String?, fallback: String) -> String? {
+    private func collaborationProject(name: String?, id: String?, fallback: String) -> String? {
         guard nonEmpty(id) != nil else { return nil }
         guard let name = nonEmpty(name), name != nonEmpty(id), !looksLikeTechnicalID(name) else { return fallback }
         return name
@@ -229,7 +229,7 @@ struct ThreadItemView: View {
     private func looksLikeTechnicalID(_ value: String) -> Bool {
         let normalized = value.lowercased()
         return normalized.hasPrefix("session:")
-            || normalized.hasPrefix("work:")
+            || normalized.hasPrefix("project:") || normalized.hasPrefix("work:")
             || normalized.hasPrefix("task:")
     }
 
@@ -327,12 +327,12 @@ struct ThreadItemView: View {
                         collaborationConfirmationField(
                             icon: "arrow.up.right.square",
                             label: "来源项目",
-                            value: collaborationSourceWorkName
+                            value: collaborationSourceProjectName
                         )
                         collaborationConfirmationField(
                             icon: "arrow.down.left.square",
                             label: "目标项目",
-                            value: collaborationTargetWorkName
+                            value: collaborationTargetProjectName
                         )
 
                         if let taskTitle = nonEmpty(item.collaborationTaskTitle) {
@@ -458,18 +458,18 @@ struct ThreadItemView: View {
         )
     }
 
-    private var collaborationSourceWorkName: String {
-        collaborationWork(
-            name: item.collaborationSourceWorkName,
-            id: item.collaborationSourceWorkId,
+    private var collaborationSourceProjectName: String {
+        collaborationProject(
+            name: item.collaborationSourceProjectName,
+            id: item.collaborationSourceProjectId,
             fallback: L10n("来源项目")
         ) ?? L10n("未关联项目")
     }
 
-    private var collaborationTargetWorkName: String {
-        collaborationWork(
-            name: item.collaborationTargetWorkName,
-            id: item.collaborationTargetWorkId,
+    private var collaborationTargetProjectName: String {
+        collaborationProject(
+            name: item.collaborationTargetProjectName,
+            id: item.collaborationTargetProjectId,
             fallback: L10n("目标项目")
         ) ?? L10n("未关联项目")
     }

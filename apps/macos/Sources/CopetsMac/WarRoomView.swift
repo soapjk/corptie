@@ -4,14 +4,14 @@ import CorptieConversation
 
 // 控制台主视图：三栏布局。
 //
-// 左栏使用原生 Work Sidebar；中栏平铺 CorptieTask 看板；右栏是独立的详情卡片。
+// 左栏使用原生 Project Sidebar；中栏平铺 CorptieTask 看板；右栏是独立的详情卡片。
 
-enum WarRoomWorkScope {
-    static let allSelectionId = "war-room:all-works"
+enum WarRoomProjectScope {
+    static let allSelectionId = "war-room:all-projects"
 
-    static func restoredSelection(savedId: String?, works: [Work]) -> String {
+    static func restoredSelection(savedId: String?, projects: [Project]) -> String {
         if savedId == allSelectionId { return allSelectionId }
-        if let savedId, works.contains(where: { $0.id == savedId }) { return savedId }
+        if let savedId, projects.contains(where: { $0.id == savedId }) { return savedId }
         return allSelectionId
     }
 }
@@ -21,26 +21,26 @@ struct WarRoomView: View {
     @StateObject private var backendClient = BackendClient.shared
     @EnvironmentObject private var router: AppTabRouter
     @EnvironmentObject private var sidebarState: TabSidebarState
-    @State private var selectedWorkId: String?
+    @State private var selectedProjectId: String?
     @State private var selectedCorptieTaskId: String?
     @State private var tasks: [CorptieTask] = []
     @State private var tasksReloadToken = 0
-    @State private var isCreatingWork = false
-    @State private var workPendingEdit: Work?
-    @State private var workPendingDeletion: Work?
-    @State private var workDeletionError: String?
+    @State private var isCreatingProject = false
+    @State private var projectPendingEdit: Project?
+    @State private var projectPendingDeletion: Project?
+    @State private var projectDeletionError: String?
     @State private var taskPendingEdit: CorptieTask?
     @State private var deletionPresentation: CorptieTask?
     @State private var deletionNotice: String?
     @State private var deletingCorptieTaskIds = Set<String>()
-    /// 记录用户最后选中的 Work，跨窗口/重启恢复，避免有 Work 时看板空白。
-    private static let lastSelectedWorkKey = "warRoom.lastSelectedWorkId"
-    /// 记录用户最后选中的 CorptieTask；与 Work 一起恢复，重启后直接展示其详情。
+    /// 记录用户最后选中的 Project，跨窗口/重启恢复，避免有 Project 时看板空白。
+    private static let lastSelectedProjectKey = "warRoom.lastSelectedWorkId"
+    /// 记录用户最后选中的 CorptieTask；与 Project 一起恢复，重启后直接展示其详情。
     private static let lastSelectedCorptieTaskKey = "warRoom.lastSelectedTaskId"
 
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebarState.visibility) {
-            workSidebar
+            projectSidebar
                 .toolbar(removing: .sidebarToggle)
                 .navigationSplitViewColumnWidth(
                     min: TwoPaneLayoutMetrics.sidebarWidth,
@@ -52,7 +52,7 @@ struct WarRoomView: View {
         }
         .toolbar(removing: .sidebarToggle)
         .task {
-            await client.refreshWorks()
+            await client.refreshProjects()
             // CorptieTask 只持久化绑定的 repository id；详情页需要仓库目录将其解析为名称。
             // App 重启后 repositories 缓存为空，若不主动刷新会把有效绑定误显示为“未绑定”。
             if client.repositories.isEmpty {
@@ -60,18 +60,18 @@ struct WarRoomView: View {
             }
         }
         .onAppear {
-            // 切 Tab 会重建视图、@State 重置为 nil，这里恢复上次选中的 Work。
-            restoreSelectionIfNeeded(client.works)
+            // 切 Tab 会重建视图、@State 重置为 nil，这里恢复上次选中的 Project。
+            restoreSelectionIfNeeded(client.projects)
         }
-        .task(id: selectedWorkId) {
+        .task(id: selectedProjectId) {
             // 选中目标变化时拉取其工作项（三栏共享同一份 tasks）
-            if selectedWorkId == WarRoomWorkScope.allSelectionId {
+            if selectedProjectId == WarRoomProjectScope.allSelectionId {
                 if let loaded = await client.allCorptieTasks() {
                     tasks = loaded
                 }
-            } else if let workId = selectedWorkId,
-               let work = client.works.first(where: { $0.id == workId }) {
-                if let loaded = await client.tasks(for: work) {
+            } else if let projectId = selectedProjectId,
+               let project = client.projects.first(where: { $0.id == projectId }) {
+                if let loaded = await client.tasks(for: project) {
                     tasks = loaded
                 }
             } else {
@@ -82,25 +82,25 @@ struct WarRoomView: View {
         .task(id: tasksReloadToken) {
             // 执行/换 Agent/保存后强制重新拉取，看板列与「当前执行」才能反映真实状态。
             guard tasksReloadToken != 0 else { return }
-            if selectedWorkId == WarRoomWorkScope.allSelectionId {
+            if selectedProjectId == WarRoomProjectScope.allSelectionId {
                 if let loaded = await client.allCorptieTasks() {
                     tasks = loaded
                 }
-            } else if let workId = selectedWorkId,
-               let work = client.works.first(where: { $0.id == workId }) {
-                if let loaded = await client.tasks(for: work) {
+            } else if let projectId = selectedProjectId,
+               let project = client.projects.first(where: { $0.id == projectId }) {
+                if let loaded = await client.tasks(for: project) {
                     tasks = loaded
                 }
             }
         }
-        .onChange(of: client.works) { _, works in
-            // 优先恢复仍存在的 Work；已删除或无记录时回到“全部”。
-            restoreSelectionIfNeeded(works)
+        .onChange(of: client.projects) { _, projects in
+            // 优先恢复仍存在的 Project；已删除或无记录时回到“全部”。
+            restoreSelectionIfNeeded(projects)
         }
-        .onChange(of: selectedWorkId) { _, newValue in
+        .onChange(of: selectedProjectId) { _, newValue in
             selectedCorptieTaskId = nil
             if let newValue {
-                Self.recordWorkId(newValue)
+                Self.recordProjectId(newValue)
             }
         }
         .onChange(of: tasks) { _, items in
@@ -114,8 +114,8 @@ struct WarRoomView: View {
                 Self.recordCorptieTaskId(newValue)
             }
         }
-        .sheet(item: $workPendingEdit) { work in
-            WorkDetailView(work: work)
+        .sheet(item: $projectPendingEdit) { project in
+            ProjectDetailView(project: project)
         }
         .sheet(item: $taskPendingEdit) { task in
             CorptieTaskEditView(task: task) {
@@ -123,28 +123,28 @@ struct WarRoomView: View {
             }
         }
         .alert(L10n("删除项目"), isPresented: Binding(
-            get: { workPendingDeletion != nil },
-            set: { if !$0 { workPendingDeletion = nil } }
+            get: { projectPendingDeletion != nil },
+            set: { if !$0 { projectPendingDeletion = nil } }
         )) {
             Button(L10n("删除"), role: .destructive) {
-                guard let work = workPendingDeletion else { return }
-                workPendingDeletion = nil
-                Task { await deleteWork(work) }
+                guard let project = projectPendingDeletion else { return }
+                projectPendingDeletion = nil
+                Task { await deleteProject(project) }
             }
-            Button(L10n("取消"), role: .cancel) { workPendingDeletion = nil }
+            Button(L10n("取消"), role: .cancel) { projectPendingDeletion = nil }
         } message: {
             Text(L10nFormat(
                 "Delete “%@”? All of its CorptieTasks will be deleted. This action cannot be undone.",
-                workPendingDeletion?.name ?? ""
+                projectPendingDeletion?.name ?? ""
             ))
         }
         .alert(L10n("Project deletion failed"), isPresented: Binding(
-            get: { workDeletionError != nil },
-            set: { if !$0 { workDeletionError = nil } }
+            get: { projectDeletionError != nil },
+            set: { if !$0 { projectDeletionError = nil } }
         )) {
-            Button(L10n("OK"), role: .cancel) { workDeletionError = nil }
+            Button(L10n("OK"), role: .cancel) { projectDeletionError = nil }
         } message: {
-            Text(workDeletionError ?? "")
+            Text(projectDeletionError ?? "")
         }
         .sheet(item: $deletionPresentation) { task in
             TaskDeletionInspectionView(task: task, client: client, onCancel: { deletionPresentation = nil }) { plan in
@@ -205,32 +205,32 @@ struct WarRoomView: View {
 
     // MARK: - Sidebar
 
-    private var workSidebar: some View {
-        List(selection: $selectedWorkId) {
+    private var projectSidebar: some View {
+        List(selection: $selectedProjectId) {
             Label(L10n("All"), systemImage: "square.grid.2x2")
-                .tag(WarRoomWorkScope.allSelectionId)
+                .tag(WarRoomProjectScope.allSelectionId)
 
-            if client.isLoading && client.works.isEmpty {
+            if client.isLoading && client.projects.isEmpty {
                 ProgressView()
                     .frame(maxWidth: .infinity, alignment: .center)
-            } else if client.works.isEmpty {
+            } else if client.projects.isEmpty {
                 sidebarEmptyState(L10n("No Projects"))
             } else {
-                ForEach(client.works) { work in
-                    workSidebarLabel(work)
+                ForEach(client.projects) { project in
+                    projectSidebarLabel(project)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
-                        .tag(work.id)
+                        .tag(project.id)
                         .contextMenu {
                             Button(L10n("View Tasks"), systemImage: "rectangle.grid.1x2") {
-                                selectedWorkId = work.id
+                                selectedProjectId = project.id
                             }
                             Button(L10n("编辑"), systemImage: "square.and.pencil") {
-                                workPendingEdit = work
+                                projectPendingEdit = project
                             }
                             Divider()
                             Button(L10n("删除"), systemImage: "trash", role: .destructive) {
-                                workPendingDeletion = work
+                                projectPendingDeletion = project
                             }
                         }
                 }
@@ -239,7 +239,7 @@ struct WarRoomView: View {
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
             Button {
-                isCreatingWork = true
+                isCreatingProject = true
             } label: {
                 Label(L10n("New Project"), systemImage: "plus")
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -250,7 +250,7 @@ struct WarRoomView: View {
             .background(.regularMaterial)
         }
         .overlay(alignment: .top) {
-            if let error = client.worksLoadError, backendClient.isOnline {
+            if let error = client.projectsLoadError, backendClient.isOnline {
                 Text(error)
                     .font(.caption)
                     .foregroundStyle(.red)
@@ -258,20 +258,20 @@ struct WarRoomView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .sheet(isPresented: $isCreatingWork) {
-            WorkCreateView()
+        .sheet(isPresented: $isCreatingProject) {
+            ProjectCreateView()
         }
     }
 
-    private func workSidebarLabel(_ work: Work) -> some View {
+    private func projectSidebarLabel(_ project: Project) -> some View {
         HStack(spacing: 8) {
             ObjectiveAvatarView(
-                objectiveID: work.id,
-                name: work.name,
-                avatarPath: work.avatarPath,
+                objectiveID: project.id,
+                name: project.name,
+                avatarPath: project.avatarPath,
                 size: 20
             )
-            Text(work.name)
+            Text(project.name)
                 .lineLimit(1)
         }
     }
@@ -289,8 +289,8 @@ struct WarRoomView: View {
     @ViewBuilder
     private var warRoomContent: some View {
         if let error = client.tasksLoadError,
-           (selectedWorkId == WarRoomWorkScope.allSelectionId
-            || client.works.contains(where: { $0.id == selectedWorkId })) {
+           (selectedProjectId == WarRoomProjectScope.allSelectionId
+            || client.projects.contains(where: { $0.id == selectedProjectId })) {
             ContentUnavailableView {
                 Label(L10n("CorptieTask 加载失败"), systemImage: "exclamationmark.triangle")
             } description: {
@@ -300,15 +300,15 @@ struct WarRoomView: View {
                     tasksReloadToken &+= 1
                 }
             }
-        } else if client.works.isEmpty {
+        } else if client.projects.isEmpty {
             ContentUnavailableView(
                 L10n("No Projects"),
                 systemImage: "target",
                 description: Text(L10n("通过助手对话或快捷输入创建第一个项目"))
             )
-        } else if selectedWorkId == WarRoomWorkScope.allSelectionId {
+        } else if selectedProjectId == WarRoomProjectScope.allSelectionId {
             CorptieTaskBoardView(
-                work: nil,
+                project: nil,
                 items: tasks,
                 selectedCorptieTaskId: $selectedCorptieTaskId,
                 pendingDeletionIds: pendingDeletionIds,
@@ -317,9 +317,9 @@ struct WarRoomView: View {
                 onRequestReload: { tasksReloadToken &+= 1 },
                 onRequestLoadMore: loadMoreTasks
             )
-        } else if let work = client.works.first(where: { $0.id == selectedWorkId }) {
+        } else if let project = client.projects.first(where: { $0.id == selectedProjectId }) {
             CorptieTaskBoardView(
-                work: work,
+                project: project,
                 items: tasks,
                 selectedCorptieTaskId: $selectedCorptieTaskId,
                 pendingDeletionIds: pendingDeletionIds,
@@ -344,10 +344,10 @@ struct WarRoomView: View {
     @ViewBuilder
     private var taskDetail: some View {
         if let task = tasks.first(where: { $0.id == selectedCorptieTaskId }) {
-            let owningWork = client.works.first(where: { $0.id == task.workId })
+            let owningProject = client.projects.first(where: { $0.id == task.projectId })
             CorptieTaskDetailView(
                 task: task,
-                contributorRoleIds: owningWork?.contributorRoleIds ?? [],
+                contributorRoleIds: owningProject?.contributorRoleIds ?? [],
                 isDeletionPending: pendingDeletionIds.contains(task.id),
                 onRequestDeletion: { prepareDeletion(task) },
                 onRequestReload: { tasksReloadToken &+= 1 }
@@ -357,33 +357,33 @@ struct WarRoomView: View {
         }
     }
 
-    // MARK: - 上次选中 Work 的持久化
+    // MARK: - 上次选中 Project 的持久化
 
-    private func restoreSelectionIfNeeded(_ works: [Work]) {
-        if selectedWorkId == WarRoomWorkScope.allSelectionId { return }
-        if let selectedWorkId,
-           works.contains(where: { $0.id == selectedWorkId }) {
+    private func restoreSelectionIfNeeded(_ projects: [Project]) {
+        if selectedProjectId == WarRoomProjectScope.allSelectionId { return }
+        if let selectedProjectId,
+           projects.contains(where: { $0.id == selectedProjectId }) {
             return
         }
-        let savedId = Self.restoredWorkId()
-        // 初次进入时快照可能尚未返回；先保留 Work 选择，避免把它过早覆盖为“全部”。
-        if works.isEmpty,
+        let savedId = Self.restoredProjectId()
+        // 初次进入时快照可能尚未返回；先保留 Project 选择，避免把它过早覆盖为“全部”。
+        if projects.isEmpty,
            let savedId,
-           savedId != WarRoomWorkScope.allSelectionId {
+           savedId != WarRoomProjectScope.allSelectionId {
             return
         }
-        selectedWorkId = WarRoomWorkScope.restoredSelection(
+        selectedProjectId = WarRoomProjectScope.restoredSelection(
             savedId: savedId,
-            works: works
+            projects: projects
         )
     }
 
-    private static func recordWorkId(_ id: String) {
-        CorptieAppEnvironment.userDefaults.set(id, forKey: lastSelectedWorkKey)
+    private static func recordProjectId(_ id: String) {
+        CorptieAppEnvironment.userDefaults.set(id, forKey: lastSelectedProjectKey)
     }
 
-    private static func restoredWorkId() -> String? {
-        CorptieAppEnvironment.userDefaults.string(forKey: lastSelectedWorkKey)
+    private static func restoredProjectId() -> String? {
+        CorptieAppEnvironment.userDefaults.string(forKey: lastSelectedProjectKey)
     }
 
     // MARK: - 上次选中 CorptieTask 的持久化
@@ -394,8 +394,8 @@ struct WarRoomView: View {
             return
         }
 
-        // 刷新列表时保留仍然有效的当前选择；首次进入或切换 Work 时，
-        // 优先恢复上次选择。若它已删除，则选择当前 Work 的第一个工作项，
+        // 刷新列表时保留仍然有效的当前选择；首次进入或切换 Project 时，
+        // 优先恢复上次选择。若它已删除，则选择当前 Project 的第一个工作项，
         // 保证详情栏不会停留在无效的空状态。
         if let selectedCorptieTaskId,
            items.contains(where: { $0.id == selectedCorptieTaskId }) {
@@ -421,13 +421,13 @@ struct WarRoomView: View {
         deletingCorptieTaskIds
     }
 
-    private func deleteWork(_ work: Work) async {
-        guard await client.deleteWork(workId: work.id) else {
-            workDeletionError = client.errorMessage ?? L10n("Unable to delete Project.")
+    private func deleteProject(_ project: Project) async {
+        guard await client.deleteProject(projectId: project.id) else {
+            projectDeletionError = client.errorMessage ?? L10n("Unable to delete Project.")
             return
         }
-        if selectedWorkId == work.id {
-            selectedWorkId = WarRoomWorkScope.allSelectionId
+        if selectedProjectId == project.id {
+            selectedProjectId = WarRoomProjectScope.allSelectionId
         }
     }
 

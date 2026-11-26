@@ -4,31 +4,31 @@ import CorptieClientCore
 import AppKit
 import SwiftUI
 
-struct WorkRailUnreadSummary: Equatable {
+struct ProjectRailUnreadSummary: Equatable {
     let hasUnreadAssistantSessions: Bool
-    let workIDs: Set<String>
+    let projectIDs: Set<String>
 
-    init(hasUnreadAssistantSessions: Bool, workIDs: Set<String>) {
+    init(hasUnreadAssistantSessions: Bool, projectIDs: Set<String>) {
         self.hasUnreadAssistantSessions = hasUnreadAssistantSessions
-        self.workIDs = workIDs
+        self.projectIDs = projectIDs
     }
 
     init(sessions: [TaskSession]) {
         var hasUnreadAssistantSessions = false
-        var workIDs = Set<String>()
+        var projectIDs = Set<String>()
 
         for session in sessions where isSessionUnread(session)
             && session.hasValidProductClassification
             && session.archived != true {
             if session.resolvedSessionKind == .assistantChat {
                 hasUnreadAssistantSessions = true
-            } else if let workID = session.workId, !workID.isEmpty {
-                workIDs.insert(workID)
+            } else if let projectID = session.projectId, !projectID.isEmpty {
+                projectIDs.insert(projectID)
             }
         }
 
         self.hasUnreadAssistantSessions = hasUnreadAssistantSessions
-        self.workIDs = workIDs
+        self.projectIDs = projectIDs
     }
 }
 
@@ -140,7 +140,7 @@ struct ConsoleSessionRow<MenuContent: View>: View {
     }
 }
 
-struct ConsoleWorkChatRowContent: View {
+struct ConsoleProjectChatRowContent: View {
     var isActive = true
     var showsHoverFeedback = true
     @ObservedObject var row: SessionRowModel
@@ -179,7 +179,7 @@ struct ConsoleWorkChatRowContent: View {
             .contentShape(Rectangle())
         }
         .accessibilityLabel(L10n("Open Project Chat"))
-        .accessibilityIdentifier("console.work-chat." + (session.workId ?? session.id))
+        .accessibilityIdentifier("console.project-chat." + (session.projectId ?? session.id))
         .buttonStyle(SessionSelectionPressStyle())
         .consoleHoverFeedback(enabled: showsHoverFeedback)
         .listRowBackground(

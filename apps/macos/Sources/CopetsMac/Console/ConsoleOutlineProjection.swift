@@ -7,15 +7,15 @@ struct ConsoleOutlineProjectionKey: Equatable, Sendable {
     let entityRevision: UInt64
     let sessionRevision: UInt64
     let search: String
-    let sort: WorkOutlineSort
+    let sort: ProjectOutlineSort
     var expandedTaskIDs: Set<String> = []
     var archiveRevision: UInt64 = 0
     var archiveFilterRevision: UInt64 = 0
     var showsArchive = false
 }
 
-/// Prepared when the inventory changes, never while toggling a Work card.
-struct ConsoleOutlineWorkRows {
+/// Prepared when the inventory changes, never while toggling a Project card.
+struct ConsoleOutlineProjectRows {
     static let empty = Self(orderedTasks: [])
     var structureRevision = 0
     let rootCount: Int
@@ -28,11 +28,11 @@ struct ConsoleOutlineWorkRows {
     init(orderedTasks: [CorptieTask]) {
         let roots = orderedTasks.filter { $0.parentTaskId == nil }
         nativeRoots = roots
-        nativePreviewRoots = Array(roots.prefix(WorkOutlineTaskDisclosurePolicy.defaultVisibleCount))
+        nativePreviewRoots = Array(roots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount))
         nativeChildren = Dictionary(grouping: orderedTasks.filter { $0.parentTaskId != nil }, by: { $0.parentTaskId! })
         rootCount = roots.count
         allRows = orderedTasks
-        let initialRootIDs = Set(roots.prefix(WorkOutlineTaskDisclosurePolicy.defaultVisibleCount).map(\.id))
+        let initialRootIDs = Set(roots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount).map(\.id))
         initialRows = orderedTasks.filter { initialRootIDs.contains($0.parentTaskId ?? $0.id) }
     }
 
@@ -42,7 +42,7 @@ struct ConsoleOutlineWorkRows {
         let ordered = group.nativeIDs.compactMap { tasks[$0] }
         let ids = Set(ordered.map(\.id))
         nativeRoots = ordered.filter { $0.parentTaskId == nil || !ids.contains($0.parentTaskId!) }
-        nativePreviewRoots = Array(nativeRoots.prefix(WorkOutlineTaskDisclosurePolicy.defaultVisibleCount))
+        nativePreviewRoots = Array(nativeRoots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount))
         nativeChildren = Dictionary(grouping: ordered.filter { $0.parentTaskId.map(ids.contains) == true }, by: { $0.parentTaskId! })
         rootCount = group.rootCount
         initialRows = group.initialIDs.compactMap { tasks[$0] }
@@ -51,17 +51,17 @@ struct ConsoleOutlineWorkRows {
 }
 
 struct ConsoleOutlineProjection {
-    let tasksByWorkID: [String: [CorptieTask]]
-    var works: [Work]
-    let processingWorkIDs: Set<String>
-    var workRowsByWorkID: [String: ConsoleOutlineWorkRows] = [:]
-    var archivedTasksByWorkID: [String: [CorptieTask]] = [:]
-    var archivedRowsByWorkID: [String: [SessionRowModel]] = [:]
-    static let empty = Self(tasksByWorkID: [:], works: [], processingWorkIDs: [])
+    let tasksByProjectID: [String: [CorptieTask]]
+    var projects: [Project]
+    let processingProjectIDs: Set<String>
+    var projectRowsByProjectID: [String: ConsoleOutlineProjectRows] = [:]
+    var archivedTasksByProjectID: [String: [CorptieTask]] = [:]
+    var archivedRowsByProjectID: [String: [SessionRowModel]] = [:]
+    static let empty = Self(tasksByProjectID: [:], projects: [], processingProjectIDs: [])
 }
 
 struct ConsoleOutlineTaskRecord: Equatable, Sendable {
-    let id: String, workID: String, parentID: String?, title: String, updatedAt: String
+    let id: String, projectID: String, parentID: String?, title: String, updatedAt: String
     let archived: Bool, done: Bool
     var pendingChildIDs: [String] = []
 }
@@ -70,7 +70,7 @@ struct ConsoleOutlineGroupSource: Equatable, Sendable {
     let records: [ConsoleOutlineTaskRecord]
     let directIDs: [String]
     let expanded: Set<String>
-    let sort: WorkOutlineSort
+    let sort: ProjectOutlineSort
     let activity: [String: String]
 }
 
@@ -84,34 +84,34 @@ struct ConsoleOutlineComputedGroup: Sendable {
 
 struct ConsoleOutlineComputation: Sendable {
     let key: ConsoleOutlineProjectionKey
-    var workIDs: [String]
+    var projectIDs: [String]
     let active: [String: ConsoleOutlineComputedGroup]
     let archived: [String: ConsoleOutlineComputedGroup]
     let archivedSessionIDs: [String: [String]]
-    let rebuiltWorkIDs: Set<String>
+    let rebuiltProjectIDs: Set<String>
     let usedMainThread: Bool
 }
 
 /// Only Sendable values cross the worker boundary; no observable stores or UI models.
 struct ConsoleOutlineSnapshot: Sendable {
-    struct WorkRecord: Sendable { let id: String }
+    struct ProjectRecord: Sendable { let id: String }
     let key: ConsoleOutlineProjectionKey
     let tasks: [ConsoleOutlineTaskRecord]
-    let works: [WorkRecord]
+    let projects: [ProjectRecord]
     let sessions: [TaskSession]
     let archivedSessions: [TaskSession]
 
-    @MainActor init(key: ConsoleOutlineProjectionKey, tasks: [CorptieTask], works: [Work],
+    @MainActor init(key: ConsoleOutlineProjectionKey, tasks: [CorptieTask], projects: [Project],
                     sessions: [TaskSession], archivedSessions: [TaskSession]) {
         self.key = key
         let searching = !key.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         self.tasks = tasks.lazy.filter { !ConflictSessionNavigation.isInternalTask($0.id) }.map {
-            ConsoleOutlineTaskRecord(id: $0.id, workID: $0.workId, parentID: $0.parentTaskId,
+            ConsoleOutlineTaskRecord(id: $0.id, projectID: $0.projectId, parentID: $0.parentTaskId,
                 title: searching || key.sort == .name ? $0.title : "",
                 updatedAt: key.sort == .updated ? $0.updatedAt : "", archived: $0.archived == true, done: $0.lifecycleState == "done",
                 pendingChildIDs: $0.hierarchy?.pendingChildren?.map(\.id) ?? [])
         }
-        self.works = works.map { WorkRecord(id: $0.id) }
+        self.projects = projects.map { ProjectRecord(id: $0.id) }
         self.sessions = key.sort == .updated ? sessions : []
         self.archivedSessions = key.showsArchive ? archivedSessions.filter { !ConflictSessionNavigation.isInternalTask($0.taskId) } : []
     }
@@ -132,14 +132,14 @@ struct ConsoleOutlineSnapshot: Sendable {
                     && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query))
             }
             var result: [String: ConsoleOutlineComputedGroup] = [:]
-            for (workID, direct) in Dictionary(grouping: matching, by: \.workID) {
+            for (projectID, direct) in Dictionary(grouping: matching, by: \.projectID) {
                 if Task.isCancelled { break }
                 let ids = Set(direct.map(\.id))
                 var included = ids
                 var parents: [ConsoleOutlineTaskRecord] = []
                 var pending = direct
                 while let item = pending.popLast() {
-                    if let id = item.parentID, included.insert(id).inserted, let parent = byID[id], parent.workID == workID {
+                    if let id = item.parentID, included.insert(id).inserted, let parent = byID[id], parent.projectID == projectID {
                         parents.append(parent); pending.append(parent)
                     }
                 }
@@ -151,18 +151,18 @@ struct ConsoleOutlineSnapshot: Sendable {
                 let source = ConsoleOutlineGroupSource(records: records, directIDs: direct.map(\.id),
                     expanded: key.showsArchive && key.search.isEmpty ? key.expandedTaskIDs.intersection(recordIDs) : recordIDs,
                     sort: key.sort, activity: activity)
-                if let cached = old[workID], cached.source == source { result[workID] = cached; continue }
-                rebuilt.insert(workID)
+                if let cached = old[projectID], cached.source == source { result[projectID] = cached; continue }
+                rebuilt.insert(projectID)
                 let ordered = key.sort.ordered(direct, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updatedAt },
                     activityAt: { activity[$0.id] }, prioritizesActivity: true) + parents
-                let nodes = ordered.map { TaskHierarchyIndex.Node(id: $0.id, workId: $0.workID, parentTaskId: $0.parentID) }
+                let nodes = ordered.map { TaskHierarchyIndex.Node(id: $0.id, projectId: $0.projectID, parentTaskId: $0.parentID) }
                 let hierarchy = TaskHierarchyIndex(nodes: nodes)
                 let orderedIDs = TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: source.expanded)
                 let roots = orderedIDs.filter { byID[$0]?.parentID == nil }
-                let initial = Set(roots.prefix(WorkOutlineTaskDisclosurePolicy.defaultVisibleCount))
-                result[workID] = ConsoleOutlineComputedGroup(source: source, rootCount: roots.count,
+                let initial = Set(roots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount))
+                result[projectID] = ConsoleOutlineComputedGroup(source: source, rootCount: roots.count,
                     initialIDs: orderedIDs.filter { initial.contains(hierarchy.rootByTaskID[$0] ?? $0) }, allIDs: orderedIDs, nativeIDs: TaskHierarchyIndex.visibleOrder(nodes: ordered.map {
-                        .init(id: $0.id, workId: $0.workID, parentTaskId: $0.parentID)
+                        .init(id: $0.id, projectId: $0.projectID, parentTaskId: $0.parentID)
                     }, expanded: recordIDs))
             }
             return result
@@ -174,20 +174,20 @@ struct ConsoleOutlineSnapshot: Sendable {
         for session in archivedSessions where session.resolvedSessionKind == .worker {
             if !query.isEmpty && ![session.title, session.summary, session.agent, session.external?.cwd ?? ""]
                 .contains(where: { $0.localizedCaseInsensitiveContains(query) }) { continue }
-            let workID = session.workId ?? session.taskId.flatMap { byID[$0]?.workID } ?? ""
-            if let taskID = session.taskId, excluded[workID]?.contains(taskID) == true { continue }
-            archiveIDs[workID, default: []].append(session.id)
+            let projectID = session.projectId ?? session.taskId.flatMap { byID[$0]?.projectID } ?? ""
+            if let taskID = session.taskId, excluded[projectID]?.contains(taskID) == true { continue }
+            archiveIDs[projectID, default: []].append(session.id)
         }
         guard !Task.isCancelled else { return nil }
-        // Work positions survive sort, activity and inventory refreshes. Only
-        // Task groups above use the selected ordering; newly seen Works append.
-        let incomingWorkIDs = works.map(\.id)
-        let incoming = Set(incomingWorkIDs)
-        let retained = (previous?.workIDs ?? []).filter { incoming.contains($0) }
+        // Project positions survive sort, activity and inventory refreshes. Only
+        // Task groups above use the selected ordering; newly seen Projects append.
+        let incomingProjectIDs = projects.map(\.id)
+        let incoming = Set(incomingProjectIDs)
+        let retained = (previous?.projectIDs ?? []).filter { incoming.contains($0) }
         let known = Set(retained)
-        let workIDs = retained + incomingWorkIDs.filter { !known.contains($0) }
-        return ConsoleOutlineComputation(key: key, workIDs: workIDs, active: active, archived: archived,
-            archivedSessionIDs: archiveIDs, rebuiltWorkIDs: rebuilt, usedMainThread: Thread.isMainThread)
+        let projectIDs = retained + incomingProjectIDs.filter { !known.contains($0) }
+        return ConsoleOutlineComputation(key: key, projectIDs: projectIDs, active: active, archived: archived,
+            archivedSessionIDs: archiveIDs, rebuiltProjectIDs: rebuilt, usedMainThread: Thread.isMainThread)
     }
 }
 
@@ -201,42 +201,42 @@ final class ConsoleOutlineProjectionStore: ObservableObject {
     private var worker: Task<ConsoleOutlineComputation?, Never>?
     private var generation: UInt64 = 0
     private(set) var computationCount = 0
-    private(set) var rebuiltWorkIDs: Set<String> = []
+    private(set) var rebuiltProjectIDs: Set<String> = []
     private(set) var lastComputationUsedMainThread = false
 
-    private static let manualWorkOrderKey = "console.workOutline.manualOrder.v1"
+    private static let manualProjectOrderKey = "console.workOutline.manualOrder.v1"
     private let defaults: UserDefaults?
-    private var manualWorkOrder: [String]
+    private var manualProjectOrder: [String]
 
     // Tests and transient projections remain in-memory unless a preferences
     // store is explicitly supplied by the application host.
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
-        manualWorkOrder = defaults?.stringArray(forKey: Self.manualWorkOrderKey) ?? []
+        manualProjectOrder = defaults?.stringArray(forKey: Self.manualProjectOrderKey) ?? []
     }
 
-    /// Reorder only the small Work inventory; reuse all prepared Task rows.
+    /// Reorder only the small Project inventory; reuse all prepared Task rows.
     @discardableResult
-    func moveWork(_ sourceID: String, relativeTo targetID: String, after: Bool) -> Bool {
+    func moveProject(_ sourceID: String, relativeTo targetID: String, after: Bool) -> Bool {
         guard sourceID != targetID,
-              let source = prepared.works.firstIndex(where: { $0.id == sourceID }),
-              prepared.works.contains(where: { $0.id == targetID }) else { return false }
-        var works = prepared.works
-        let moved = works.remove(at: source)
-        guard let target = works.firstIndex(where: { $0.id == targetID }) else { return false }
-        works.insert(moved, at: target + (after ? 1 : 0))
-        let ids = works.map(\.id)
-        guard ids != prepared.works.map(\.id) else { return false }
-        computation?.workIDs = ids
+              let source = prepared.projects.firstIndex(where: { $0.id == sourceID }),
+              prepared.projects.contains(where: { $0.id == targetID }) else { return false }
+        var projects = prepared.projects
+        let moved = projects.remove(at: source)
+        guard let target = projects.firstIndex(where: { $0.id == targetID }) else { return false }
+        projects.insert(moved, at: target + (after ? 1 : 0))
+        let ids = projects.map(\.id)
+        guard ids != prepared.projects.map(\.id) else { return false }
+        computation?.projectIDs = ids
         var next = prepared
-        next.works = works
+        next.projects = projects
         prepared = next
-        manualWorkOrder = ids
-        defaults?.set(ids, forKey: Self.manualWorkOrderKey)
+        manualProjectOrder = ids
+        defaults?.set(ids, forKey: Self.manualProjectOrderKey)
         return true
     }
 
-    func prepare(key: ConsoleOutlineProjectionKey, tasks: [CorptieTask], works: [Work], sessions: [TaskSession],
+    func prepare(key: ConsoleOutlineProjectionKey, tasks: [CorptieTask], projects: [Project], sessions: [TaskSession],
                  archivedRows: [SessionRowModel] = [], isCurrent: () -> Bool = { true }) async {
         requestedKey = key
         if preparedKey == key {
@@ -246,7 +246,7 @@ final class ConsoleOutlineProjectionStore: ObservableObject {
         generation &+= 1
         let requested = generation
         worker?.cancel()
-        let snapshot = ConsoleOutlineSnapshot(key: key, tasks: tasks, works: works, sessions: sessions,
+        let snapshot = ConsoleOutlineSnapshot(key: key, tasks: tasks, projects: projects, sessions: sessions,
             archivedSessions: archivedRows.map(\.session))
         let previous = computation
         let work = Task.detached(priority: .userInitiated) { snapshot.compute(previous: previous) }
@@ -256,27 +256,27 @@ final class ConsoleOutlineProjectionStore: ObservableObject {
         worker = nil
         guard !Task.isCancelled, isCurrent(), var result else { return }
         // A drag may have committed while the background snapshot was running.
-        let incoming = Set(result.workIDs)
-        let preferredOrder = manualWorkOrder.isEmpty ? (computation?.workIDs ?? []) : manualWorkOrder
+        let incoming = Set(result.projectIDs)
+        let preferredOrder = manualProjectOrder.isEmpty ? (computation?.projectIDs ?? []) : manualProjectOrder
         var seen: Set<String> = []
         let retained = preferredOrder.filter { incoming.contains($0) && seen.insert($0).inserted }
         let known = Set(retained)
-        result.workIDs = retained + result.workIDs.filter { !known.contains($0) }
+        result.projectIDs = retained + result.projectIDs.filter { !known.contains($0) }
         let tasksByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let worksByID = Dictionary(works.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let projectsByID = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let archivedByID = Dictionary(archivedRows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        var rows = result.active.mapValues { ConsoleOutlineWorkRows(group: $0, tasks: tasksByID) }
+        var rows = result.active.mapValues { ConsoleOutlineProjectRows(group: $0, tasks: tasksByID) }
         for id in rows.keys {
-            rows[id]?.structureRevision = result.rebuiltWorkIDs.contains(id)
-                ? computationCount + 1 : prepared.workRowsByWorkID[id]?.structureRevision ?? 0
+            rows[id]?.structureRevision = result.rebuiltProjectIDs.contains(id)
+                ? computationCount + 1 : prepared.projectRowsByProjectID[id]?.structureRevision ?? 0
         }
-        let projection = ConsoleOutlineProjection(tasksByWorkID: rows.mapValues(\.allRows),
-            works: result.workIDs.compactMap { worksByID[$0] }, processingWorkIDs: [], workRowsByWorkID: rows,
-            archivedTasksByWorkID: result.archived.mapValues { $0.allIDs.compactMap { tasksByID[$0] } },
-            archivedRowsByWorkID: result.archivedSessionIDs.mapValues { $0.compactMap { archivedByID[$0] } })
+        let projection = ConsoleOutlineProjection(tasksByProjectID: rows.mapValues(\.allRows),
+            projects: result.projectIDs.compactMap { projectsByID[$0] }, processingProjectIDs: [], projectRowsByProjectID: rows,
+            archivedTasksByProjectID: result.archived.mapValues { $0.allIDs.compactMap { tasksByID[$0] } },
+            archivedRowsByProjectID: result.archivedSessionIDs.mapValues { $0.compactMap { archivedByID[$0] } })
         computation = result
         preparedKey = key
-        rebuiltWorkIDs = result.rebuiltWorkIDs
+        rebuiltProjectIDs = result.rebuiltProjectIDs
         lastComputationUsedMainThread = result.usedMainThread
         computationCount += 1
         prepared = projection

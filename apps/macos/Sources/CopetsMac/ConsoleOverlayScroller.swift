@@ -20,28 +20,28 @@ struct ConsoleOverlayScroller: NSViewRepresentable {
     // Native small scroller starts at x=8; reserve its system lane plus a gap.
     static let leadingContentInset: CGFloat = NSScroller.scrollerWidth(for: .small, scrollerStyle: .overlay) + 12
     var placeOnLeadingEdge = false
-    var usesWorkStyle = false
+    var usesProjectStyle = false
     var allowsVerticalIndicator = true
 
     func makeNSView(context: Context) -> Probe {
-        Probe(placeOnLeadingEdge: placeOnLeadingEdge, usesWorkStyle: usesWorkStyle,
+        Probe(placeOnLeadingEdge: placeOnLeadingEdge, usesProjectStyle: usesProjectStyle,
               allowsVerticalIndicator: allowsVerticalIndicator)
     }
     func updateNSView(_ view: Probe, context: Context) {
         view.placeOnLeadingEdge = placeOnLeadingEdge
-        view.usesWorkStyle = usesWorkStyle
+        view.usesProjectStyle = usesProjectStyle
         view.allowsVerticalIndicator = allowsVerticalIndicator
         view.configure()
     }
 
     final class Probe: NSView {
         var placeOnLeadingEdge: Bool
-        var usesWorkStyle: Bool
+        var usesProjectStyle: Bool
         var allowsVerticalIndicator: Bool
 
-        init(placeOnLeadingEdge: Bool = false, usesWorkStyle: Bool = false, allowsVerticalIndicator: Bool = true) {
+        init(placeOnLeadingEdge: Bool = false, usesProjectStyle: Bool = false, allowsVerticalIndicator: Bool = true) {
             self.placeOnLeadingEdge = placeOnLeadingEdge
-            self.usesWorkStyle = usesWorkStyle
+            self.usesProjectStyle = usesProjectStyle
             self.allowsVerticalIndicator = allowsVerticalIndicator
             super.init(frame: .zero)
         }
@@ -62,8 +62,8 @@ struct ConsoleOverlayScroller: NSViewRepresentable {
         }
         func configure() {
             guard let scrollView = enclosingScrollView else { return }
-            if usesWorkStyle {
-                WorkNavigationScrollStyle.configure(scrollView, allowsVerticalIndicator: allowsVerticalIndicator)
+            if usesProjectStyle {
+                ProjectNavigationScrollStyle.configure(scrollView, allowsVerticalIndicator: allowsVerticalIndicator)
                 return
             }
             if !allowsVerticalIndicator, scrollView.hasVerticalScroller { scrollView.hasVerticalScroller = false }

@@ -85,7 +85,7 @@ struct CorptieTaskCardStatusTests {
         ) == .processing)
     }
 
-    @Test func workActivityIncludesOnlyWorksWithProcessingTasks() {
+    @Test func projectActivityIncludesOnlyProjectsWithProcessingTasks() {
         let task = makeCorptieTask(
             currentSessionId: "session:current",
             executionStatus: "idle"
@@ -95,16 +95,16 @@ struct CorptieTaskCardStatusTests {
             status: .running
         )
 
-        #expect(ConsoleWorkActivityPolicy.processingWorkIDs(
+        #expect(ConsoleProjectActivityPolicy.processingProjectIDs(
             tasks: [task],
             sessions: [runningSession]
-        ) == ["work:one"])
+        ) == ["project:one"])
 
         let blockedSession = makeCorptieTaskSession(
             id: "session:current",
             status: .blocked
         )
-        #expect(ConsoleWorkActivityPolicy.processingWorkIDs(
+        #expect(ConsoleProjectActivityPolicy.processingProjectIDs(
             tasks: [task],
             sessions: [blockedSession]
         ).isEmpty)
@@ -124,7 +124,7 @@ struct CorptieTaskCardStatusTests {
 private func makeCorptieTask(currentSessionId: String?, executionStatus: String?) -> CorptieTask {
     CorptieTask(
         id: "task:one",
-        workId: "work:one",
+        projectId: "project:one",
         title: "CorptieTask",
 
         priority: "medium",
@@ -150,7 +150,7 @@ private func makeCorptieTaskSession(
         agent: "Agent",
         roleId: "agent:one",
         sessionKind: .worker,
-        workId: "work:one",
+        projectId: "project:one",
         taskId: "task:one",
         status: status,
         progress: status == .running ? 0.5 : 1,

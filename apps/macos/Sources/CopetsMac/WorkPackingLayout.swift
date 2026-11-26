@@ -1,11 +1,11 @@
 import SwiftUI
 import RectanglePacking
 
-struct WorkPackingID: LayoutValueKey { static let defaultValue = "" }
+struct ProjectPackingID: LayoutValueKey { static let defaultValue = "" }
 
-/// Native grid owns Task arrangement; the existing canvas only places Works.
+/// Native grid owns Task arrangement; the existing canvas only places Projects.
 /// Width depends on viewport and count, never streamed text or selection.
-enum WorkTaskGridMetrics {
+enum ProjectTaskGridMetrics {
     static let minimumCardWidth: CGFloat = 192
     static let maximumCardWidth: CGFloat = 264
     static let spacing: CGFloat = 8
@@ -20,17 +20,17 @@ enum WorkTaskGridMetrics {
     }
 }
 
-struct WorkTaskCardGrid<Content: View>: View {
+struct ProjectTaskCardGrid<Content: View>: View {
     let itemCount: Int
     let availableWidth: CGFloat
     @ViewBuilder let content: Content
 
     var body: some View {
-        let width = WorkTaskGridMetrics.contentWidth(itemCount: itemCount, availableWidth: availableWidth)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: min(WorkTaskGridMetrics.minimumCardWidth, width),
-                                               maximum: WorkTaskGridMetrics.maximumCardWidth),
-                                    spacing: WorkTaskGridMetrics.spacing, alignment: .top)],
-                  alignment: .leading, spacing: WorkTaskGridMetrics.spacing) {
+        let width = ProjectTaskGridMetrics.contentWidth(itemCount: itemCount, availableWidth: availableWidth)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: min(ProjectTaskGridMetrics.minimumCardWidth, width),
+                                               maximum: ProjectTaskGridMetrics.maximumCardWidth),
+                                    spacing: ProjectTaskGridMetrics.spacing, alignment: .top)],
+                  alignment: .leading, spacing: ProjectTaskGridMetrics.spacing) {
             content
         }
         .frame(width: width, alignment: .leading)
@@ -38,10 +38,10 @@ struct WorkTaskCardGrid<Content: View>: View {
     }
 }
 
-/// Only the outer Work surface uses packing. No timers, preferences, per-card
+/// Only the outer Project surface uses packing. No timers, preferences, per-card
 /// observers or transcript reads participate in geometry.
-struct WorkPackingLayout: Layout {
-    var selectedWorkID: String?
+struct ProjectPackingLayout: Layout {
+    var selectedProjectID: String?
     var refreshRevision: Int
     var spacing: CGFloat = 12
     var contentLayout = false
@@ -50,8 +50,8 @@ struct WorkPackingLayout: Layout {
     struct Cache {
         var measured = false
         var measuredWidth: CGFloat = -1
-        var engine = WorkPackingEngine()
-        var items: [WorkPackingEngine.Item] = []
+        var engine = ProjectPackingEngine()
+        var items: [ProjectPackingEngine.Item] = []
         var contentWidth: CGFloat = 0
     }
 
@@ -79,14 +79,14 @@ struct WorkPackingLayout: Layout {
 
     private func update(width proposed: CGFloat?, subviews: Subviews, cache: inout Cache) {
         if !cache.measured {
-            cache.items = subviews.map { view -> WorkPackingEngine.Item in
+            cache.items = subviews.map { view -> ProjectPackingEngine.Item in
                 let ideal = view.sizeThatFits(.unspecified)
-                let itemWidth = WorkCardGrid.width(ideal: ideal.width, maximum: contentLayout ? 384 : 792)
+                let itemWidth = ProjectCardGrid.width(ideal: ideal.width, maximum: contentLayout ? 384 : 792)
                 let measured = view.sizeThatFits(ProposedViewSize(width: itemWidth, height: nil))
-                return .init(id: view[WorkPackingID.self],
+                return .init(id: view[ProjectPackingID.self],
                     size: CGSize(width: itemWidth, height: max(1, ceil(measured.height.isFinite ? measured.height : 1))))
             }
-            cache.contentWidth = contentLayout ? WorkCardGrid.contentWidth(items: cache.items, gap: spacing)
+            cache.contentWidth = contentLayout ? ProjectCardGrid.contentWidth(items: cache.items, gap: spacing)
                 : (cache.items.map(\.size.width).max() ?? 192)
             cache.measured = true
         }
@@ -95,27 +95,27 @@ struct WorkPackingLayout: Layout {
             requested.isFinite ? floor(requested) : cache.contentWidth)
         do {
             cache.engine.update(items: cache.items, width: width, spacing: spacing,
-                selectedWorkID: selectedWorkID, refreshRevision: refreshRevision)
+                selectedProjectID: selectedProjectID, refreshRevision: refreshRevision)
             cache.measuredWidth = width
             cache.measured = true
         }
     }
 }
 
-enum WorkCardGrid {
+enum ProjectCardGrid {
     static func width(ideal: CGFloat, maximum: CGFloat = 792) -> CGFloat {
         min(maximum, max(192, ceil((ideal.isFinite ? ideal : 192) / 24) * 24))
     }
-    static func contentWidth(items: [WorkPackingEngine.Item], gap: CGFloat) -> CGFloat {
+    static func contentWidth(items: [ProjectPackingEngine.Item], gap: CGFloat) -> CGFloat {
         let minimum = items.map(\.size.width).max() ?? 192
         guard items.count > 1 else { return minimum }
-        // Bounded content-only alternatives; never use the viewport to size a Work.
+        // Bounded content-only alternatives; never use the viewport to size a Project.
         let candidates = Set([minimum, max(minimum, 384), max(minimum, 576), max(minimum, 768)]).sorted()
         if items.count > 64 { return candidates.last! }
         var best = minimum, area = CGFloat.infinity
         for candidate in candidates {
-            var engine = WorkPackingEngine()
-            engine.update(items: items, width: candidate, spacing: gap, selectedWorkID: nil, refreshRevision: 0)
+            var engine = ProjectPackingEngine()
+            engine.update(items: items, width: candidate, spacing: gap, selectedProjectID: nil, refreshRevision: 0)
             let score = candidate * engine.height
             if score < area { area = score; best = candidate }
         }
@@ -125,7 +125,7 @@ enum WorkCardGrid {
 
 /// Pure geometry + a thin C bridge to upstream MaxRects. Input order stays
 /// deterministic even when a later card fills a hole above an earlier card.
-struct WorkPackingEngine {
+struct ProjectPackingEngine {
     struct Item: Equatable { let id: String; let size: CGSize }
     private(set) var frames: [CGRect] = []
     private(set) var height: CGFloat = 0
@@ -136,7 +136,7 @@ struct WorkPackingEngine {
     private var spacing: CGFloat = -1
 
     mutating func update(items next: [Item], width nextWidth: CGFloat, spacing nextSpacing: CGFloat,
-        selectedWorkID: String?, refreshRevision nextRefresh: Int) {
+        selectedProjectID: String?, refreshRevision nextRefresh: Int) {
         guard next != items || nextWidth != width || nextSpacing != spacing || nextRefresh != refreshRevision else { return }
         let gap = max(0, ceil(nextSpacing))
         var output = Array(repeating: CorptiePackedRect(), count: next.count)

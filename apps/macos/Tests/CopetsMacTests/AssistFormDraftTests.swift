@@ -17,7 +17,7 @@ final class AssistFormDraftTests: XCTestCase {
         )
         XCTAssertTrue(
             FormAssistOverwritePolicy.hasMeaningfulExistingContent(
-                formType: .work,
+                formType: .project,
                 values: ["name": "现有目标", "description": ""]
             )
         )
@@ -40,7 +40,7 @@ final class AssistFormDraftTests: XCTestCase {
         )
     }
 
-    func testDecodesCompleteAgentAndWorkDrafts() throws {
+    func testDecodesCompleteAgentAndProjectDrafts() throws {
         let agentData = Data(#"""
         {
           "formType": "agent",
@@ -52,9 +52,9 @@ final class AssistFormDraftTests: XCTestCase {
           }
         }
         """#.utf8)
-        let workData = Data(#"""
+        let projectData = Data(#"""
         {
-          "formType": "work",
+          "formType": "project",
           "fields": {
             "name": "统一创建页辅助填写",
             "description": "统一三个实体创建页的生成体验。",
@@ -65,12 +65,12 @@ final class AssistFormDraftTests: XCTestCase {
         """#.utf8)
 
         let agentDraft = try JSONDecoder().decode(AssistFormDraft.self, from: agentData)
-        let workDraft = try JSONDecoder().decode(AssistFormDraft.self, from: workData)
+        let projectDraft = try JSONDecoder().decode(AssistFormDraft.self, from: projectData)
 
         XCTAssertEqual(agentDraft.formType, AssistFormType.agent.rawValue)
         XCTAssertNil(agentDraft.fields["role"])
-        XCTAssertEqual(workDraft.formType, AssistFormType.work.rawValue)
-        XCTAssertNil(workDraft.fields["targetDate"])
+        XCTAssertEqual(projectDraft.formType, AssistFormType.project.rawValue)
+        XCTAssertNil(projectDraft.fields["targetDate"])
     }
 
     func testDecodesCompleteCorptieTaskDraft() throws {

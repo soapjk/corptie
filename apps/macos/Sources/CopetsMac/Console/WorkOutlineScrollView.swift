@@ -2,8 +2,8 @@ import AppKit
 
 /// A scroll-edge cue owned by AppKit. Only the divider changes when the list
 /// crosses its top boundary; scrolling never publishes SwiftUI state.
-final class WorkOutlineScrollView: NSScrollView {
-    // Keep this local to Work. AppKit can update the style after attaching a
+final class ProjectOutlineScrollView: NSScrollView {
+    // Keep this local to Project. AppKit can update the style after attaching a
     // window or changing input-device preferences; it must remain an overlay.
     override var scrollerStyle: NSScroller.Style {
         get { super.scrollerStyle }

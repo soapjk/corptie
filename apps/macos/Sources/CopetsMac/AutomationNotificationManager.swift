@@ -169,9 +169,9 @@ final class AutomationNotificationManager {
 
     private func notificationResourceIndex() -> NotificationResourceIndex {
         NotificationResourceIndex(
-            works: client.appState.works.map { .init(id: $0.id, name: $0.name) },
-            tasks: client.appState.tasks.map { .init(id: $0.id, title: $0.title, workID: $0.workId) },
-            sessions: client.sessions.map { .init(id: $0.id, workID: $0.workId, taskID: $0.taskId) }
+            projects: client.appState.projects.map { .init(id: $0.id, name: $0.name) },
+            tasks: client.appState.tasks.map { .init(id: $0.id, title: $0.title, projectID: $0.projectId) },
+            sessions: client.sessions.map { .init(id: $0.id, projectID: $0.projectId, taskID: $0.taskId) }
         )
     }
 }

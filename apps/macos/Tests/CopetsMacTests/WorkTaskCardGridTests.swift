@@ -4,27 +4,27 @@ import XCTest
 @testable import CorptieMac
 
 @MainActor
-final class WorkTaskCardGridTests: XCTestCase {
+final class ProjectTaskCardGridTests: XCTestCase {
     func testWidthIsBoundedAndIndependentOfTaskTextOrSelection() {
         for count in [0, 1, 2, 3, 1000] {
             for available in [CGFloat(140), 240, 420, 640, 1000] {
-                let width = WorkTaskGridMetrics.contentWidth(itemCount: count, availableWidth: available)
+                let width = ProjectTaskGridMetrics.contentWidth(itemCount: count, availableWidth: available)
                 XCTAssertGreaterThan(width, 0)
-                XCTAssertLessThanOrEqual(width + WorkTaskGridMetrics.groupHorizontalPadding, available)
-                XCTAssertLessThanOrEqual(width, WorkTaskGridMetrics.maximumContentWidth)
+                XCTAssertLessThanOrEqual(width + ProjectTaskGridMetrics.groupHorizontalPadding, available)
+                XCTAssertLessThanOrEqual(width, ProjectTaskGridMetrics.maximumContentWidth)
             }
         }
-        XCTAssertEqual(WorkTaskGridMetrics.contentWidth(itemCount: 1, availableWidth: 1000), 264)
-        XCTAssertEqual(WorkTaskGridMetrics.contentWidth(itemCount: 2, availableWidth: 1000), 536)
-        XCTAssertEqual(WorkTaskGridMetrics.contentWidth(itemCount: 3, availableWidth: 1000), 768)
-        XCTAssertEqual(WorkTaskGridMetrics.contentWidth(itemCount: 1000, availableWidth: 1000), 768)
-        XCTAssertTrue(WorkTaskGridMetrics.contentWidth(itemCount: 3, availableWidth: .infinity).isFinite)
+        XCTAssertEqual(ProjectTaskGridMetrics.contentWidth(itemCount: 1, availableWidth: 1000), 264)
+        XCTAssertEqual(ProjectTaskGridMetrics.contentWidth(itemCount: 2, availableWidth: 1000), 536)
+        XCTAssertEqual(ProjectTaskGridMetrics.contentWidth(itemCount: 3, availableWidth: 1000), 768)
+        XCTAssertEqual(ProjectTaskGridMetrics.contentWidth(itemCount: 1000, availableWidth: 1000), 768)
+        XCTAssertTrue(ProjectTaskGridMetrics.contentWidth(itemCount: 3, availableWidth: .infinity).isFinite)
     }
 
     func testNativeGridWrapsInSourceOrderWithoutOverlappingOrClippingLongTitles() throws {
         _ = NSApplication.shared
         for available in [CGFloat(240), 420, 640, 1000] {
-            let grid = WorkTaskCardGrid(itemCount: 6, availableWidth: available) {
+            let grid = ProjectTaskCardGrid(itemCount: 6, availableWidth: available) {
                 ForEach(0..<6, id: \.self) { id in
                     Self.card(id).background(GridCellProbe(id: id))
                 }
@@ -68,7 +68,7 @@ final class WorkTaskCardGridTests: XCTestCase {
 
     func testRepeatedGridLayoutFitsExistingStackBudget() {
         _ = NSApplication.shared
-        let grid = NSHostingView(rootView: WorkTaskCardGrid(itemCount: 60, availableWidth: 640) {
+        let grid = NSHostingView(rootView: ProjectTaskCardGrid(itemCount: 60, availableWidth: 640) {
             ForEach(0..<60, id: \.self) { Self.card($0) }
         })
         let stack = NSHostingView(rootView: VStack(alignment: .leading, spacing: 8) {
@@ -131,7 +131,7 @@ private struct GridCellProbe: NSViewRepresentable {
 /// Arrangement belongs to SwiftUI's VStack, not the rectangle packing engine.
 struct ContentSizedTaskCardLayout: Layout {
     static func cardWidth(ideal: CGFloat) -> CGFloat {
-        WorkCardGrid.width(ideal: ideal, maximum: 264)
+        ProjectCardGrid.width(ideal: ideal, maximum: 264)
     }
     func makeCache(subviews: Subviews) -> CGSize? { nil }
     func updateCache(_ cache: inout CGSize?, subviews: Subviews) { cache = nil }

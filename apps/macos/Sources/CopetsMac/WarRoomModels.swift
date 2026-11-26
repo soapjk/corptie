@@ -4,7 +4,7 @@ import CorptieClientCore
 
 // 统一控制台数据模型，对齐后端 entityHttpApi 的 canonical camelCase DTO。
 
-struct Work: Identifiable, Codable, Hashable, Sendable {
+struct Project: Identifiable, Codable, Hashable, Sendable {
     let id: String
     let workspaceId: String
     var name: String
@@ -34,7 +34,7 @@ struct Work: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-// 挂靠资源：Git 仓库（Work 涉及修改的 Workspace）
+// 挂靠资源：Git 仓库（Project 涉及修改的 Workspace）
 struct GitRepository: Identifiable, Codable, Hashable {
     let id: String
     let workspaceId: String
@@ -57,7 +57,7 @@ struct WorkspaceResource: Identifiable, Codable, Hashable {
     var id: String { workspaceId }
     var location: SSHWorkspaceLocation? = nil
 
-    var supportsWorkExecution: Bool { location == nil || location?.executionSupported == true }
+    var supportsProjectExecution: Bool { location == nil || location?.executionSupported == true }
 }
 
 struct SSHWorkspaceLocation: Codable, Hashable {
@@ -93,14 +93,14 @@ struct WorkspaceListEnvelope: Decodable {
     let workspaces: [WorkspaceResource]
 }
 
-func repositoryIDs(for work: Work?, in repositories: [GitRepository]) -> [String] {
-    guard let work else { return [] }
-    return repositories.filter { $0.workspaceId == work.workspaceId }.map(\.id)
+func repositoryIDs(for project: Project?, in repositories: [GitRepository]) -> [String] {
+    guard let project else { return [] }
+    return repositories.filter { $0.workspaceId == project.workspaceId }.map(\.id)
 }
 
 struct CorptieTask: Identifiable, Codable, Hashable {
     let id: String
-    var workId: String
+    var projectId: String
     var parentTaskId: String? = nil
     var hierarchy: TaskHierarchySummary? = nil
     var title: String
@@ -129,7 +129,7 @@ struct CorptieTask: Identifiable, Codable, Hashable {
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
         case id
-        case workId
+        case projectId
         case parentTaskId
         case hierarchy
         case title
@@ -155,6 +155,45 @@ struct CorptieTask: Identifiable, Codable, Hashable {
         case revision
         case createdAt
         case updatedAt
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case workId
+    }
+}
+
+extension CorptieTask {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        projectId = try values.contains(.projectId)
+            ? values.decode(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
+        hierarchy = try values.decodeIfPresent(TaskHierarchySummary.self, forKey: .hierarchy)
+        title = try values.decode(String.self, forKey: .title)
+        priority = try values.decode(String.self, forKey: .priority)
+        lifecycleState = try values.decode(String.self, forKey: .lifecycleState)
+        autoTitleEnabled = try values.decodeIfPresent(Bool.self, forKey: .autoTitleEnabled)
+        coordinationEnabled = try values.decodeIfPresent(Bool.self, forKey: .coordinationEnabled)
+        coordinationDispatches = try values.decodeIfPresent([ClientTaskCoordinationDispatch].self, forKey: .coordinationDispatches)
+        archived = try values.decodeIfPresent(Bool.self, forKey: .archived)
+        mainRoleId = try values.decodeIfPresent(String.self, forKey: .mainRoleId)
+        currentSessionId = try values.decodeIfPresent(String.self, forKey: .currentSessionId)
+        executionStatus = try values.decodeIfPresent(String.self, forKey: .executionStatus)
+        hasPendingScheduledWake = try values.decodeIfPresent(Bool.self, forKey: .hasPendingScheduledWake)
+        userSummary = try values.decodeIfPresent(TaskUserSummary.self, forKey: .userSummary)
+        deletionStatus = try values.decodeIfPresent(String.self, forKey: .deletionStatus)
+        deletionError = try values.decodeIfPresent(String.self, forKey: .deletionError)
+        acceptanceAssessment = try values.decodeIfPresent(CorptieTaskAcceptanceAssessment.self, forKey: .acceptanceAssessment)
+        completionSuggestion = try values.decodeIfPresent(CorptieTaskCompletionSuggestion.self, forKey: .completionSuggestion)
+        completionSource = try values.decodeIfPresent(CorptieTaskCompletionSource.self, forKey: .completionSource)
+        creationOrigin = try values.decodeIfPresent(CorptieTaskCreationOrigin.self, forKey: .creationOrigin)
+        resourceVersion = try values.decode(Int.self, forKey: .resourceVersion)
+        currentSnapshotId = try values.decodeIfPresent(String.self, forKey: .currentSnapshotId)
+        revision = try values.decode(Int.self, forKey: .revision)
+        createdAt = try values.decode(String.self, forKey: .createdAt)
+        updatedAt = try values.decode(String.self, forKey: .updatedAt)
     }
 }
 
@@ -201,24 +240,76 @@ struct CorptieTaskCompletionIntentReceipt: Codable, Hashable {
     let receiptId: String
     let intentToken: String
     let taskId: String
-    let workId: String
+    let projectId: String
     let interactionId: String
     let uiSurface: String
     let issuedAt: String
     let expiresAt: String
     let purpose: String
+
+    private enum CodingKeys: String, CodingKey {
+        case receiptId, intentToken, taskId, projectId, interactionId
+        case uiSurface, issuedAt, expiresAt, purpose
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case workId
+    }
+}
+
+extension CorptieTaskCompletionIntentReceipt {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        receiptId = try values.decode(String.self, forKey: .receiptId)
+        intentToken = try values.decode(String.self, forKey: .intentToken)
+        taskId = try values.decode(String.self, forKey: .taskId)
+        projectId = try values.contains(.projectId)
+            ? values.decode(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        interactionId = try values.decode(String.self, forKey: .interactionId)
+        uiSurface = try values.decode(String.self, forKey: .uiSurface)
+        issuedAt = try values.decode(String.self, forKey: .issuedAt)
+        expiresAt = try values.decode(String.self, forKey: .expiresAt)
+        purpose = try values.decode(String.self, forKey: .purpose)
+    }
 }
 
 struct CorptieTaskCompletionOperation: Codable, Hashable {
     let operationId: String
     let taskId: String
-    let workId: String
+    let projectId: String
     let result: String
     let sourceType: String
     let requestId: String
     let idempotencyKey: String
     let errorCode: String?
     let createdAt: String
+
+    private enum CodingKeys: String, CodingKey {
+        case operationId, taskId, projectId, result, sourceType
+        case requestId, idempotencyKey, errorCode, createdAt
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case workId
+    }
+}
+
+extension CorptieTaskCompletionOperation {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        operationId = try values.decode(String.self, forKey: .operationId)
+        taskId = try values.decode(String.self, forKey: .taskId)
+        projectId = try values.contains(.projectId)
+            ? values.decode(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        result = try values.decode(String.self, forKey: .result)
+        sourceType = try values.decode(String.self, forKey: .sourceType)
+        requestId = try values.decode(String.self, forKey: .requestId)
+        idempotencyKey = try values.decode(String.self, forKey: .idempotencyKey)
+        errorCode = try values.decodeIfPresent(String.self, forKey: .errorCode)
+        createdAt = try values.decode(String.self, forKey: .createdAt)
+    }
 }
 
 struct CorptieTaskCompletionEnvelope: Codable {
@@ -231,7 +322,7 @@ struct CorptieTaskCompletionEnvelope: Codable {
 /// value and never re-derives a target from navigation or current selection.
 struct CorptieTaskCompletionSubmission: Equatable {
     let taskId: String
-    let workId: String
+    let projectId: String
     let displayedTitle: String
     let receipt: CorptieTaskCompletionIntentReceipt
     let requestId: String
@@ -244,12 +335,12 @@ struct CorptieTaskCompletionSubmission: Equatable {
         idempotencyKey: String
     ) -> CorptieTaskCompletionSubmission? {
         guard receipt.taskId == task.id,
-              receipt.workId == task.workId,
+              receipt.projectId == task.projectId,
               !requestId.isEmpty,
               !idempotencyKey.isEmpty else { return nil }
         return CorptieTaskCompletionSubmission(
             taskId: task.id,
-            workId: task.workId,
+            projectId: task.projectId,
             displayedTitle: task.title,
             receipt: receipt,
             requestId: requestId,
@@ -295,7 +386,7 @@ struct CorptieTaskWorktreeStatus: Decodable, Equatable {
     let status: String
     let sessionId: String?
     let repositoryId: String?
-    let worktree: ProjectWorktreeStatus?
+    let worktree: RepositoryWorktreeStatus?
     let canReclaim: Bool
     let blocker: String?
     let detail: String?
@@ -331,7 +422,7 @@ struct CorptieTaskDeletionArtifact: Codable, Equatable, Identifiable {
 
 enum CorptieTaskArtifactDisposition: String, CaseIterable, Identifiable {
     case delete
-    case work
+    case project
     case retain
 
     var id: String { rawValue }
@@ -377,8 +468,25 @@ struct CorptieTaskDeletionOperationEnvelope: Decodable {
 }
 
 // 后端响应 envelope：GET /works → { works: [...] }；GET /tasks → { tasks: [...] }
-struct WorkListEnvelope: Codable {
-    let works: [Work]
+struct ProjectListEnvelope: Codable {
+    let projects: [Project]
+
+    private enum CodingKeys: String, CodingKey {
+        case projects
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case works
+    }
+}
+
+extension ProjectListEnvelope {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        projects = try values.contains(.projects)
+            ? values.decode([Project].self, forKey: .projects)
+            : decoder.container(keyedBy: LegacyKeys.self).decode([Project].self, forKey: .works)
+    }
 }
 
 struct CorptieTaskListEnvelope: Codable {
@@ -461,7 +569,7 @@ struct StartupBindingReceipt: Codable, Hashable {
     let schemaVersion: Int
     let status: String
     let startupOperationId: String
-    let workId: String
+    let projectId: String
     let taskId: String
     let logicalSessionId: String
     let repositoryId: String
@@ -483,14 +591,15 @@ struct StartupBindingReceipt: Codable, Hashable {
     let compensation: StartupCompensation
     let error: String?
     let receiptHash: String
+    private let usesLegacyProjectKey: Bool
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case schemaVersion, status, startupOperationId, workId, taskId, logicalSessionId
+        case schemaVersion, status, startupOperationId, projectId, taskId, logicalSessionId
         case repositoryId, worktreeId, canonicalWorktreePath, headIdentity, providerBindingId
         case bindingGeneration, sourceCommitOid, sourceTreeOid, baseRef, repositoryInventoryVersion
         case workspaceResourceVersion, resourceVersion, providerContextHash, toolContractHash
         case instructionSourcesHash, phaseTimestamps
-        case compensation, error, receiptHash
+        case compensation, error, receiptHash, workId
     }
 
     init(from decoder: Decoder) throws {
@@ -505,7 +614,11 @@ struct StartupBindingReceipt: Codable, Hashable {
             )
         }
         startupOperationId = try container.decode(String.self, forKey: .startupOperationId)
-        workId = try container.decode(String.self, forKey: .workId)
+        usesLegacyProjectKey = container.contains(.workId)
+        guard !(usesLegacyProjectKey && container.contains(.projectId)) else {
+            throw DecodingError.dataCorruptedError(forKey: .projectId, in: container, debugDescription: "Ambiguous project binding")
+        }
+        projectId = try container.decode(String.self, forKey: usesLegacyProjectKey ? .workId : .projectId)
         taskId = try container.decode(String.self, forKey: .taskId)
         logicalSessionId = try container.decode(String.self, forKey: .logicalSessionId)
         repositoryId = try container.decode(String.self, forKey: .repositoryId)
@@ -534,7 +647,7 @@ struct StartupBindingReceipt: Codable, Hashable {
         error = try container.decodeIfPresent(String.self, forKey: .error)
         receiptHash = try container.decode(String.self, forKey: .receiptHash)
         guard error == nil, bindingGeneration > 0, workspaceResourceVersion > 0, resourceVersion > 0,
-              startupOperationId.hasPrefix("startup:"), workId.hasPrefix("work:"),
+              startupOperationId.hasPrefix("startup:"), (projectId.hasPrefix("project:") || projectId.hasPrefix("work:")),
               taskId.hasPrefix("task:"), repositoryId.hasPrefix("repository:"),
               worktreeId.hasPrefix("worktree:"), providerBindingId.hasPrefix("startup-binding:"),
               logicalSessionId.hasPrefix("session:") || logicalSessionId.hasPrefix("logical:"),
@@ -557,7 +670,7 @@ struct StartupBindingReceipt: Codable, Hashable {
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(status, forKey: .status)
         try container.encode(startupOperationId, forKey: .startupOperationId)
-        try container.encode(workId, forKey: .workId)
+        try container.encode(projectId, forKey: usesLegacyProjectKey ? .workId : .projectId)
         try container.encode(taskId, forKey: .taskId)
         try container.encode(logicalSessionId, forKey: .logicalSessionId)
         try container.encode(repositoryId, forKey: .repositoryId)
@@ -718,10 +831,10 @@ struct CorptieTaskStartupReady: Codable {
     }
 }
 
-/// Shared macOS projection of the authoritative WorkSessionStartCommand.
+/// Shared macOS projection of the authoritative ProjectSessionStartCommand.
 /// Task startup callers must provide a source logical Session; Agent is only
 /// the assignee resource and never the actor.
-struct WorkSessionStartRequest: Codable, Equatable {
+struct ProjectSessionStartRequest: Codable, Equatable {
     let taskId: String
     let assigneeRoleId: String
     let expectedTaskVersion: Int
@@ -774,7 +887,7 @@ struct SessionCreateEnvelope: Codable {
     let session: TaskSession
 }
 
-struct WorkSessionCreateEnvelope: Codable {
+struct ProjectSessionCreateEnvelope: Codable {
     let session: TaskSession
     let start: CorptieTaskStartupReady
 }

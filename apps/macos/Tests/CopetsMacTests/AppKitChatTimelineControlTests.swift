@@ -1229,10 +1229,10 @@ final class AppKitChatTimelineControlTests: XCTestCase {
                 routeLabel: "A new CorptieTask will be created",
                 sourceLabel: "Source",
                 sourceSession: "Session · Platform planning",
-                sourceWork: "Project · Platform",
+                sourceProject: "Project · Platform",
                 targetLabel: "Target",
                 targetName: "CorptieTask · Review API",
-                targetWork: "Project · macOS"
+                targetProject: "Project · macOS"
             ),
             expandableTurnId: nil,
             isExpanded: false,

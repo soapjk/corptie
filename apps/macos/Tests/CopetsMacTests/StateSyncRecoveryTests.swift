@@ -15,7 +15,7 @@ private actor SnapshotTestServer {
         requests += 1
         let revision = requests == 1 ? 1 : 5
         if requests == 1 { await withCheckedContinuation { gate = $0 } }
-        return Data("{\"revision\":\(revision),\"state\":{\"sessions\":[],\"tasks\":[],\"works\":[],\"agents\":[],\"skills\":[],\"repositories\":[],\"integrationRuns\":[]}}".utf8)
+        return Data("{\"revision\":\(revision),\"state\":{\"sessions\":[],\"tasks\":[],\"projects\":[],\"agents\":[],\"skills\":[],\"repositories\":[],\"integrationRuns\":[]}}".utf8)
     }
     func release() { gate?.resume(); gate = nil }
 }
@@ -81,9 +81,9 @@ private actor SnapshotTestServer {
     /// publish the normalized state only once (plus the initial snapshot).
     func testBurstOfChangeSetFramesAdvancesEveryRevisionWithOneBatch() async throws {
         let url = URL(string: "http://127.0.0.1:54321")!
-        let snapshot = Data(#"{"revision":1,"state":{"sessions":[],"tasks":[],"works":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}"#.utf8)
+        let snapshot = Data(#"{"revision":1,"state":{"sessions":[],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}"#.utf8)
         func payload(_ revision: Int) -> String {
-            #"{"snapshotRequired":false,"baseRevision":\#(revision - 1),"revision":\#(revision),"upserts":{"sessions":[],"tasks":[],"works":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]},"deletes":{"sessions":[],"tasks":[],"works":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}"#
+            #"{"snapshotRequired":false,"baseRevision":\#(revision - 1),"revision":\#(revision),"upserts":{"sessions":[],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]},"deletes":{"sessions":[],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}"#
         }
         let frames = (2...6).map { "event: state-change-set\ndata: \(payload($0))\n\n" }.joined()
 

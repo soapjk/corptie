@@ -526,11 +526,11 @@ struct MemoryCenterView: View {
     private func prepareOwners() async {
         // Capture immutable inventory snapshots; construct the projection outside
         // the UI executor, never when the scope picker is first clicked.
-        let works = client.works, tasks = client.tasks, roles = client.roles
+        let projects = client.projects, tasks = client.tasks, roles = client.roles
         let globalTitle = L10n("Global Memory"), legacyTitle = L10n("Legacy Role layer")
         let result = await Task.detached(priority: .utility) {
             var values: [MemoryCenterOwner] = [.init(type: "global", resourceID: "user:local", title: globalTitle)]
-            values += works.map { .init(type: "work", resourceID: $0.id, title: $0.name) }
+            values += projects.map { .init(type: "project", resourceID: $0.id, title: $0.name) }
             values += tasks.map { .init(type: "task", resourceID: $0.id, title: $0.title, isStarted: $0.currentSessionId != nil) }
             values += roles.map { .init(type: "agent", resourceID: $0.roleId, title: "\($0.name) · \(legacyTitle)") }
             return values

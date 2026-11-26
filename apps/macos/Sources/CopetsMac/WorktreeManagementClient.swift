@@ -8,7 +8,7 @@ final class WorktreeManagementClient: ObservableObject {
 
     @Published private(set) var repositories: [ManagedRepository] = []
     @Published private(set) var detail: ManagedRepositoryDetail?
-    @Published private(set) var projectStatus: ProjectDevelopmentServiceStatus?
+    @Published private(set) var repositoryStatus: RepositoryDevelopmentServiceStatus?
     @Published private(set) var job: WorktreeIntegrationJob?
     var visibleJob: WorktreeIntegrationJob? { job?.status == "canceled" ? nil : job }
     @Published private(set) var jobPollingGeneration: UInt = 0
@@ -66,7 +66,7 @@ final class WorktreeManagementClient: ObservableObject {
     }
 
     var selectedWorktree: ManagedWorktree? {
-        detail?.project.worktrees.first { $0.worktreeId == selection.worktreeId }
+        detail?.inventory.worktrees.first { $0.worktreeId == selection.worktreeId }
     }
 
     var candidate: WorktreeIntegrationCandidate? { candidateReview.candidate }
@@ -110,7 +110,7 @@ final class WorktreeManagementClient: ObservableObject {
                 )
             } else {
                 detail = nil
-                projectStatus = nil
+                repositoryStatus = nil
                 job = nil
                 listLoadState = .idle
             }
@@ -130,7 +130,7 @@ final class WorktreeManagementClient: ObservableObject {
         selection.repositoryId = id
         selection.worktreeId = nil
         detail = nil
-        projectStatus = nil
+        repositoryStatus = nil
         job = nil
         listLoadState = id == nil ? .idle : .loading
         guard let id else { return }
@@ -225,13 +225,13 @@ final class WorktreeManagementClient: ObservableObject {
                     selection.repositoryId = repositoryId
                     selection.worktreeId = nil
                     detail = nil
-                    projectStatus = nil
+                    repositoryStatus = nil
                     job = nil
                 }
                 await loadRepository(repositoryId, force: true, presentsLoadingState: false)
                 guard !Task.isCancelled else { return false }
                 guard detail?.repository.id == repositoryId,
-                      let worktrees = detail?.project.worktrees else { continue }
+                      let worktrees = detail?.inventory.worktrees else { continue }
                 if let jobId = target.jobId, target.repositoryId == repositoryId {
                     let envelope: WorktreeIntegrationJobEnvelope = try await get("worktree-management/jobs/\(jobId)")
                     guard envelope.job.repositoryId == repositoryId else { return false }
@@ -264,7 +264,7 @@ final class WorktreeManagementClient: ObservableObject {
               let worktreeId = selection.worktreeId else { return }
         await mutate(category: .worktree, name: "Worktree synchronization", repositoryID: repositoryId) {
             let _: WorktreeActionAcknowledgement = try await self.post(
-                "projects/\(repositoryId)/workspaces/\(worktreeId)/actions/synchronize",
+                "repositories/\(repositoryId)/workspaces/\(worktreeId)/actions/synchronize",
                 body: [:]
             )
             await self.loadRepository(repositoryId, force: true)
@@ -317,8 +317,8 @@ final class WorktreeManagementClient: ObservableObject {
         pushingWorktreeIds.insert(worktree.worktreeId)
         defer { pushingWorktreeIds.remove(worktree.worktreeId) }
         do {
-            let envelope: ProjectWorkspaceActionEnvelope<GitHubPushResult> = try await post(
-                "projects/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/push",
+            let envelope: RepositoryWorkspaceActionEnvelope<GitHubPushResult> = try await post(
+                "repositories/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/push",
                 body: [:]
             )
             guard envelope.result.pushed else {
@@ -375,7 +375,7 @@ final class WorktreeManagementClient: ObservableObject {
     func cleanupMergedWorktrees(_ worktrees: [ManagedWorktree], expectedRepositoryID: String? = nil) async {
         guard !isMutating, let repositoryId = selection.repositoryId,
               expectedRepositoryID == nil || repositoryId == expectedRepositoryID,
-              let project = detail?.project,
+              let inventory = detail?.inventory,
               !worktrees.isEmpty else { return }
         cleanupResult = nil
         isMutating = true
@@ -386,7 +386,7 @@ final class WorktreeManagementClient: ObservableObject {
 
         let confirmedIds = Set(worktrees.map(\.worktreeId))
         var removed: [WorktreeDeletionResult] = []
-        var skipped = project.worktrees.compactMap { worktree -> WorktreeDeletionResult? in
+        var skipped = inventory.worktrees.compactMap { worktree -> WorktreeDeletionResult? in
             guard !worktree.isMain,
                   !confirmedIds.contains(worktree.worktreeId),
                   let blocker = ManagedWorktreeDeletionPolicy.blocker(for: worktree) else { return nil }
@@ -404,7 +404,7 @@ final class WorktreeManagementClient: ObservableObject {
         for (offset, worktree) in worktrees.enumerated() {
             cleanupProgress = .deleting(
                 worktree,
-                mainPath: project.mainPath,
+                mainPath: inventory.mainPath,
                 currentIndex: offset + 1,
                 total: worktrees.count
             )
@@ -463,8 +463,8 @@ final class WorktreeManagementClient: ObservableObject {
         isMutating = true
         defer { isMutating = false }
         do {
-            let preparation: ProjectWorkspaceActionEnvelope<WorktreeCommitPreparation> = try await post(
-                "projects/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/commit-prepare",
+            let preparation: RepositoryWorkspaceActionEnvelope<WorktreeCommitPreparation> = try await post(
+                "repositories/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/commit-prepare",
                 body: [:]
             )
             errorMessage = nil
@@ -480,8 +480,8 @@ final class WorktreeManagementClient: ObservableObject {
     func generateIndividualCommitMessage(for worktree: ManagedWorktree) async -> String? {
         guard let repositoryId = selection.repositoryId, worktree.dirty == true else { return nil }
         do {
-            let message: ProjectWorkspaceActionEnvelope<WorktreeCommitMessageResult> = try await post(
-                "projects/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/commit-message",
+            let message: RepositoryWorkspaceActionEnvelope<WorktreeCommitMessageResult> = try await post(
+                "repositories/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/commit-message",
                 body: [:]
             )
             errorMessage = nil
@@ -514,12 +514,12 @@ final class WorktreeManagementClient: ObservableObject {
                 if let privateFilesDecision { body["privateFilesDecision"] = privateFilesDecision }
                 body["neverRemindPrivateFiles"] = neverRemindPrivateFiles
                 let _: WorktreeActionAcknowledgement = try await post(
-                    "projects/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/merge",
+                    "repositories/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/merge",
                     body: body
                 )
             } else if synchronizeWithMain {
                 let _: WorktreeActionAcknowledgement = try await post(
-                    "projects/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/synchronize",
+                    "repositories/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/synchronize",
                     body: [:]
                 )
             }
@@ -527,7 +527,7 @@ final class WorktreeManagementClient: ObservableObject {
             if restartService {
                 stage = "Development service operation"
                 let _: WorktreeActionAcknowledgement = try await post(
-                    "projects/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/restart",
+                    "repositories/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/restart",
                     body: [:]
                 )
             }
@@ -556,7 +556,7 @@ final class WorktreeManagementClient: ObservableObject {
         neverRemindPrivateFiles: Bool,
         reviewId: String? = nil,
         decisions: [String: WorktreeCommitPolicyAction] = [:],
-        artifactWorkId: String? = nil
+        artifactProjectId: String? = nil
     ) async -> IndividualWorktreeCommitOutcome {
         guard let repositoryId = selection.repositoryId,
               worktree.isMain,
@@ -572,9 +572,9 @@ final class WorktreeManagementClient: ObservableObject {
             if let privateFilesDecision { body["privateFilesDecision"] = privateFilesDecision }
             if let reviewId { body["reviewId"] = reviewId }
             if !decisions.isEmpty { body["decisions"] = decisions.keys.sorted().map { ["path": $0, "action": decisions[$0]!.rawValue] } }
-            if let artifactWorkId { body["artifactWorkId"] = artifactWorkId }
-            let envelope: ProjectWorkspaceActionEnvelope<WorktreeCommitResult> = try await post(
-                "projects/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/commit",
+            if let artifactProjectId { body["artifactProjectId"] = artifactProjectId }
+            let envelope: RepositoryWorkspaceActionEnvelope<WorktreeCommitResult> = try await post(
+                "repositories/\(repositoryId)/workspaces/\(worktree.worktreeId)/actions/commit",
                 body: body
             )
             guard envelope.result.committed == true || envelope.result.noChanges == true else {
@@ -606,14 +606,14 @@ final class WorktreeManagementClient: ObservableObject {
             var body: [String: Any] = [:]
             if let profileId { body["profileId"] = profileId }
             let _: WorktreeActionAcknowledgement = try await self.post(
-                "projects/\(repositoryId)/development-service/actions/\(action)",
+                "repositories/\(repositoryId)/development-service/actions/\(action)",
                 body: body
             )
             await self.loadRepository(repositoryId, force: true)
         }
     }
 
-    func scanMainIntegrationSources(repositoryID: String) async throws -> ManagedGitProject {
+    func scanMainIntegrationSources(repositoryID: String) async throws -> ManagedGitRepository {
         let result: ManagedRepositoryDetail = try await get(
             "worktree-management/repositories/\(repositoryID)",
             queryItems: [URLQueryItem(name: "forceFresh", value: "true")]
@@ -621,19 +621,19 @@ final class WorktreeManagementClient: ObservableObject {
         guard selection.repositoryId == repositoryID, result.repository.id == repositoryID else {
             throw CancellationError()
         }
-        return result.project
+        return result.inventory
     }
 
     func prepareFreshPlan() async {
-        guard let project = detail?.project else { await prepareCandidate(body: [:]); return }
-        let sources = project.worktrees.filter { !$0.isMain && ($0.pendingIntegration == true || $0.hierarchy != nil) }.map(\.worktreeId)
+        guard let inventory = detail?.inventory else { await prepareCandidate(body: [:]); return }
+        let sources = inventory.worktrees.filter { !$0.isMain && ($0.pendingIntegration == true || $0.hierarchy != nil) }.map(\.worktreeId)
         guard !sources.isEmpty else { await prepareCandidate(body: [:]); return }
         await prepareMainIntegration(sourceWorktreeIds: sources)
     }
 
     func prepareMainIntegration(sourceWorktreeIds: [String]) async {
-        guard let project = detail?.project, !sourceWorktreeIds.isEmpty else { return }
-        await prepareBranchOperation(operationType: "integrate", sourceWorktreeIds: sourceWorktreeIds.sorted(), targetWorktreeId: project.mainWorktreeId)
+        guard let inventory = detail?.inventory, !sourceWorktreeIds.isEmpty else { return }
+        await prepareBranchOperation(operationType: "integrate", sourceWorktreeIds: sourceWorktreeIds.sorted(), targetWorktreeId: inventory.mainWorktreeId)
     }
 
     func prepareBranchOperation(
@@ -653,12 +653,12 @@ final class WorktreeManagementClient: ObservableObject {
     }
 
     func prepareHierarchyOperation(_ tree: ManagedWorktree, action: String, receiptID: String? = nil) async {
-        guard let h=tree.hierarchy, let project=detail?.project else { return }
+        guard let h=tree.hierarchy, let inventory=detail?.inventory else { return }
         let own = action == "merge_own_children" || action == "sync_own_children"
         let normalized = action.replacingOccurrences(of: "_own_", with: "_")
-        let children=project.worktrees.filter { $0.hierarchy?.parentTaskId == (own ? h.taskId : h.rootTaskId) }.map(\.worktreeId)
+        let children=inventory.worktrees.filter { $0.hierarchy?.parentTaskId == (own ? h.taskId : h.rootTaskId) }.map(\.worktreeId)
         let sources = ["merge_children","sync_children"].contains(normalized) ? (!own && h.role == "child" ? [tree.worktreeId] : children) : [tree.worktreeId]
-        let target = ["merge_children","sync_children"].contains(normalized) ? (own ? tree.worktreeId : h.parentWorktreeId ?? tree.worktreeId) : project.mainWorktreeId
+        let target = ["merge_children","sync_children"].contains(normalized) ? (own ? tree.worktreeId : h.parentWorktreeId ?? tree.worktreeId) : inventory.mainWorktreeId
         await prepareBranchOperation(operationType: ["sync_children","sync_main"].contains(normalized) ? "sync" : "merge",
             sourceWorktreeIds:sources,targetWorktreeId:target,taskScope:h.scope(action,receiptId:receiptID),syncStrategy:action == "sync_main" ? "merge" : nil)
     }
@@ -1126,34 +1126,34 @@ final class WorktreeManagementClient: ObservableObject {
                 "worktree-management/repositories/\(id)",
                 queryItems: force ? [URLQueryItem(name: "forceFresh", value: "true")] : []
             )
-            async let serviceRequest: ProjectDevelopmentServiceStatus? = try? get("projects/\(id)/development-service")
+            async let serviceRequest: RepositoryDevelopmentServiceStatus? = try? get("repositories/\(id)/development-service")
             var response = try await detailRequest
             let detailMilliseconds = milliseconds(since: startedAt)
             guard generation == detailGeneration, selection.repositoryId == id else { return }
             applyJob(response.latestJob)
             // An earlier inventory read must not cache an older Job over a
             // terminal event that arrived while that read was in flight.
-            response = ManagedRepositoryDetail(repository: response.repository, project: response.project, latestJob: job)
+            response = ManagedRepositoryDetail(repository: response.repository, inventory: response.inventory, latestJob: job)
             detail = response
-            selection.reconcile(repositories: repositories, worktrees: response.project.worktrees)
+            selection.reconcile(repositories: repositories, worktrees: response.inventory.worktrees)
             listLoadState = .loaded
             errorMessage = nil
             detailCache[id] = CachedRepositoryDetail(
                 detail: response,
-                projectStatus: projectStatus,
+                repositoryStatus: repositoryStatus,
                 loadedAt: now()
             )
             scheduleGitHubPushInspection()
-            let refreshedProjectStatus = await serviceRequest
+            let refreshedRepositoryStatus = await serviceRequest
             let serviceMilliseconds = milliseconds(since: startedAt)
             guard generation == detailGeneration, selection.repositoryId == id else { return }
-            projectStatus = refreshedProjectStatus
+            repositoryStatus = refreshedRepositoryStatus
             let refreshedDetail = detail.flatMap { current in
                 current.repository.id == id ? current : nil
             } ?? response
             let cached = CachedRepositoryDetail(
                 detail: refreshedDetail,
-                projectStatus: refreshedProjectStatus,
+                repositoryStatus: refreshedRepositoryStatus,
                 loadedAt: now()
             )
             detailCache[id] = cached
@@ -1173,7 +1173,7 @@ final class WorktreeManagementClient: ObservableObject {
             guard generation == detailGeneration else { return }
             if detail?.repository.id != id {
                 detail = nil
-                projectStatus = nil
+                repositoryStatus = nil
                 job = nil
                 selection.worktreeId = nil
             }
@@ -1185,9 +1185,9 @@ final class WorktreeManagementClient: ObservableObject {
     private func apply(_ cached: CachedRepositoryDetail, repositoryId: String) {
         guard selection.repositoryId == repositoryId else { return }
         detail = cached.detail
-        projectStatus = cached.projectStatus
+        repositoryStatus = cached.repositoryStatus
         applyJob(cached.detail.latestJob)
-        selection.reconcile(repositories: repositories, worktrees: cached.detail.project.worktrees)
+        selection.reconcile(repositories: repositories, worktrees: cached.detail.inventory.worktrees)
         listLoadState = .loaded
         errorMessage = nil
         scheduleGitHubPushInspection()
@@ -1215,7 +1215,7 @@ final class WorktreeManagementClient: ObservableObject {
         gitHubPushInspectionTask?.cancel()
         guard let repositoryId = selection.repositoryId,
               let worktreeId = selection.worktreeId,
-              detail?.project.worktrees.first(where: { $0.worktreeId == worktreeId })?.gitHubPush == nil else {
+              detail?.inventory.worktrees.first(where: { $0.worktreeId == worktreeId })?.gitHubPush == nil else {
             return
         }
         gitHubPushInspectionTask = Task { [weak self] in
@@ -1234,14 +1234,14 @@ final class WorktreeManagementClient: ObservableObject {
                   envelope.repositoryId == repositoryId,
                   envelope.worktreeId == worktreeId,
                   detail?.repository.id == repositoryId,
-                  let index = detail?.project.worktrees.firstIndex(where: {
+                  let index = detail?.inventory.worktrees.firstIndex(where: {
                       $0.worktreeId == worktreeId
                   }) else { return }
-            detail?.project.worktrees[index].gitHubPush = envelope.gitHubPush
+            detail?.inventory.worktrees[index].gitHubPush = envelope.gitHubPush
             if let detail, let cached = detailCache[repositoryId] {
                 detailCache[repositoryId] = CachedRepositoryDetail(
                     detail: detail,
-                    projectStatus: cached.projectStatus,
+                    repositoryStatus: cached.repositoryStatus,
                     loadedAt: cached.loadedAt
                 )
             }
@@ -1275,7 +1275,7 @@ final class WorktreeManagementClient: ObservableObject {
         }
     }
 
-    func localState(repositoryId: String, worktreeId: String, repair: Bool = false) async throws -> ClientWorkLocalState {
+    func localState(repositoryId: String, worktreeId: String, repair: Bool = false) async throws -> ClientProjectLocalState {
         let path = "worktree-management/repositories/\(repositoryId)/worktrees/\(worktreeId)/local-state"
         if repair { return try await post(path, body: [:]) }
         return try await get(path)
@@ -1342,13 +1342,13 @@ final class WorktreeManagementClient: ObservableObject {
 
 private struct CachedRepositoryDetail {
     let detail: ManagedRepositoryDetail
-    let projectStatus: ProjectDevelopmentServiceStatus?
+    let repositoryStatus: RepositoryDevelopmentServiceStatus?
     let loadedAt: Date
 }
 
 private struct WorktreeActionAcknowledgement: Decodable {}
 
-private struct ProjectWorkspaceActionEnvelope<Result: Decodable>: Decodable {
+private struct RepositoryWorkspaceActionEnvelope<Result: Decodable>: Decodable {
     let result: Result
 }
 

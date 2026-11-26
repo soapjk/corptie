@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Hide only the disclosure geometry, retaining AppKit's collapse capability.
 /// Returning false from shouldShowOutlineCellForItem also disables collapse
-/// paths in AppKit; Work headers supply their own folder toggle instead.
+/// paths in AppKit; Project headers supply their own folder toggle instead.
 final class ConsoleNativeOutlineView: NSOutlineView {
     var showsDisclosure: (Any) -> Bool = { _ in true }
     override func frameOfOutlineCell(atRow row: Int) -> NSRect {
@@ -41,7 +41,7 @@ struct ConsoleNativeOutlineGroup<Row: Identifiable> where Row.ID == String {
     var rowIsExpanded: (Row) -> Bool = { _ in false }
     var rowExpansionChanged: (Row, Bool) -> Void = { _, _ in }
     var rowIsExpandable: (Row) -> Bool = { _ in false }
-    var workOrderDrop: ((String, Bool) -> Bool)? = nil
+    var projectOrderDrop: ((String, Bool) -> Bool)? = nil
 }
 
 struct ConsoleOutlinePresentationStamp: Equatable {
@@ -52,11 +52,11 @@ struct ConsoleOutlinePresentationStamp: Equatable {
     let projectionKey: ConsoleOutlineProjectionKey?
     let selectedSessionID: String?
     let selectedTaskID: String?
-    let selectedWorkID: String?
+    let selectedProjectID: String?
     let online: Bool
     let language: String
     let search: String
-    var fullyExpandedWorkIDs: Set<String> = []
+    var fullyExpandedProjectIDs: Set<String> = []
     var expandedTaskIDs: Set<String> = []
     var showingArchive = false
     var sidebarActive = true
@@ -247,13 +247,13 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
 
         func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { false }
 
-        private func workDrop(_ outline: NSOutlineView, info: NSDraggingInfo, item: Any?, childIndex: Int)
+        private func projectDrop(_ outline: NSOutlineView, info: NSDraggingInfo, item: Any?, childIndex: Int)
             -> (sourceID: String, target: Node, after: Bool, insertion: Int)? {
-            let type = NSPasteboard.PasteboardType(ConsoleWorkOrderDragItem.typeIdentifier)
+            let type = NSPasteboard.PasteboardType(ConsoleProjectOrderDragItem.typeIdentifier)
             guard info.draggingPasteboard.pasteboardItems?.count == 1,
                   let data = info.draggingPasteboard.data(forType: type),
                   let sourceID = String(data: data, encoding: .utf8),
-                  let sourceIndex = roots.firstIndex(where: { $0.id == sourceID && $0.group?.workOrderDrop != nil })
+                  let sourceIndex = roots.firstIndex(where: { $0.id == sourceID && $0.group?.projectOrderDrop != nil })
             else { return nil }
             let target: Node
             let after: Bool
@@ -270,7 +270,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
                 target = last
                 after = true
             } else { return nil }
-            guard target.group?.workOrderDrop != nil,
+            guard target.group?.projectOrderDrop != nil,
                   let targetIndex = roots.firstIndex(where: { $0 === target }) else { return nil }
             let insertion = targetIndex + (after ? 1 : 0)
             guard insertion != sourceIndex, insertion != sourceIndex + 1 else { return nil }
@@ -279,7 +279,7 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
 
         func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo,
                          proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
-            guard let drop = workDrop(outlineView, info: info, item: item, childIndex: index) else { return [] }
+            guard let drop = projectDrop(outlineView, info: info, item: item, childIndex: index) else { return [] }
             // The native list owns the insertion indicator and destination;
             // the hosted title only supplies the existing Transferable preview.
             outlineView.setDropItem(nil, dropChildIndex: drop.insertion)
@@ -289,8 +289,8 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
 
         func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo,
                          item: Any?, childIndex index: Int) -> Bool {
-            guard let drop = workDrop(outlineView, info: info, item: item, childIndex: index) else { return false }
-            return drop.target.group?.workOrderDrop?(drop.sourceID, drop.after) ?? false
+            guard let drop = projectDrop(outlineView, info: info, item: item, childIndex: index) else { return false }
+            return drop.target.group?.projectOrderDrop?(drop.sourceID, drop.after) ?? false
         }
 
         func outlineView(_ outlineView: NSOutlineView, shouldCollapseItem item: Any) -> Bool {
@@ -340,15 +340,15 @@ private struct ConsoleNativeOutlineBridge<Row: Identifiable, Content: View>: NSV
         outline.backgroundColor = .clear
         outline.dataSource = context.coordinator
         outline.delegate = context.coordinator
-        outline.registerForDraggedTypes([NSPasteboard.PasteboardType(ConsoleWorkOrderDragItem.typeIdentifier)])
-        let scroll = WorkOutlineScrollView()
+        outline.registerForDraggedTypes([NSPasteboard.PasteboardType(ConsoleProjectOrderDragItem.typeIdentifier)])
+        let scroll = ProjectOutlineScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
-        scroll.verticalScroller = WorkOutlineThinScroller()
+        scroll.verticalScroller = ProjectOutlineThinScroller()
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
         scroll.documentView = outline
-        WorkNavigationScrollStyle.configure(scroll)
+        ProjectNavigationScrollStyle.configure(scroll)
         context.coordinator.update(outline, initial: true)
         return scroll
     }

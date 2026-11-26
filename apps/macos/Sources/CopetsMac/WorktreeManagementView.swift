@@ -14,7 +14,7 @@ private struct WorktreeLocalStateSheet: View {
     let worktree: ManagedWorktree
     @ObservedObject var client: WorktreeManagementClient
     @Environment(\.dismiss) private var dismiss
-    @State private var state: ClientWorkLocalState?
+    @State private var state: ClientProjectLocalState?
     @State private var error: String?
 
     var body: some View {
@@ -305,7 +305,7 @@ struct WorktreeManagementView: View {
     @State private var pendingRollbackJob: WorktreeIntegrationJob?
     @State private var stopAfterRollbackDismissal: String?
     @State private var showingIntegrationSelection = false
-    @State private var scannedIntegrationProject: ManagedGitProject?
+    @State private var scannedIntegrationRepository: ManagedGitRepository?
     @State private var scanningIntegrationSources = false
     @State private var integrationSources: [String]?
 
@@ -355,7 +355,7 @@ struct WorktreeManagementView: View {
                 repositoryColumn
             }.frame(width: 360, height: 500).background(WorkbenchStyle.sidebarColor)
         }
-        .onChange(of: client.detail?.project.worktrees, initial: true) { _, trees in
+        .onChange(of: client.detail?.inventory.worktrees, initial: true) { _, trees in
             rebuildProjection(trees: trees ?? [])
             let previous = selectedWorktreeIds.count
             selectedWorktreeIds = WorktreeBatchSelectionPolicy.reconcile(selectedWorktreeIds, trees: trees ?? [])
@@ -365,7 +365,7 @@ struct WorktreeManagementView: View {
         }
         .task(id: "\(worktreeQuery):\(statusFilter.rawValue)") {
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-            rebuildProjection(trees: client.detail?.project.worktrees ?? [])
+            rebuildProjection(trees: client.detail?.inventory.worktrees ?? [])
         }
         .onChange(of: expandedHierarchyWorktrees) { _, _ in updateVisibleTrees() }
         .onChange(of: client.selection.worktreeId) { _, id in
@@ -413,21 +413,21 @@ struct WorktreeManagementView: View {
             WorktreeIntegrationFlowSheet(client: client, isPresented: $showingPlan)
         }
         .sheet(isPresented: $showingIntegrationSelection, onDismiss: {
-            let repositoryID = scannedIntegrationProject?.repositoryId
-            scannedIntegrationProject = nil
+            let repositoryID = scannedIntegrationRepository?.repositoryId
+            scannedIntegrationRepository = nil
             guard let sources = integrationSources, client.selection.repositoryId == repositoryID else { return }
             integrationSources = nil
             showingPlan = true
             Task { await client.prepareMainIntegration(sourceWorktreeIds: sources) }
         }) {
-            WorktreeMainIntegrationSelection(worktrees: scannedIntegrationProject?.worktrees ?? []) { sources in
+            WorktreeMainIntegrationSelection(worktrees: scannedIntegrationRepository?.worktrees ?? []) { sources in
                 integrationSources = sources
             }
         }
         .sheet(item: $batchOperationDraft) { draft in
             WorktreeBatchOperationFlowSheet(
                 draft: draft,
-                worktrees: client.detail?.project.worktrees ?? [],
+                worktrees: client.detail?.inventory.worktrees ?? [],
                 client: client,
                 onClose: { batchOperationDraft = nil }
             )
@@ -703,8 +703,8 @@ struct WorktreeManagementView: View {
             if let selectionNotice {
                 Text(selectionNotice).font(.callout).foregroundStyle(.secondary).padding(12)
             }
-            if let project = client.detail?.project {
-                if !isBatchSelecting { worktreeActions(project).disabled(!isBackendOnline) }
+            if let inventory = client.detail?.inventory {
+                if !isBatchSelecting { worktreeActions(inventory).disabled(!isBackendOnline) }
                 if let job = client.visibleJob {
                     Button {
                         detailTab = .execution
@@ -718,7 +718,7 @@ struct WorktreeManagementView: View {
                         }
                     }.buttonStyle(.plain).font(.callout).padding(12)
                 }
-                if project.worktrees.isEmpty {
+                if inventory.worktrees.isEmpty {
                     ContentUnavailableView(L10n("No Git Worktrees"), systemImage: "arrow.triangle.branch")
                 } else {
                     ScrollViewReader { proxy in
@@ -774,7 +774,7 @@ struct WorktreeManagementView: View {
                         }
                         .task(id: worktreeScrollRequest) {
                             guard let request = worktreeScrollRequest,
-                                  project.worktrees.contains(where: {
+                                  inventory.worktrees.contains(where: {
                                       $0.worktreeId == request.worktreeId
                                   }) else { return }
                             // Selection is applied after an async repository load. Let
@@ -786,7 +786,7 @@ struct WorktreeManagementView: View {
                             proxy.scrollTo(request.worktreeId, anchor: .center)
                         }
                     }
-                    if isBatchSelecting { batchActionBar(project).disabled(!isBackendOnline) }
+                    if isBatchSelecting { batchActionBar(inventory).disabled(!isBackendOnline) }
                 }
             } else if client.isLoading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -806,7 +806,7 @@ struct WorktreeManagementView: View {
         .accessibilityIdentifier("worktree.list.column")
     }
 
-    private func batchSelectionHeader(_ project: ManagedGitProject) -> some View {
+    private func batchSelectionHeader(_ inventory: ManagedGitRepository) -> some View {
         HStack(spacing: 8) {
             if isBatchSelecting {
                 Text(L10nFormat("%d selected", selectedWorktreeIds.count))
@@ -837,10 +837,10 @@ struct WorktreeManagementView: View {
         }
     }
 
-    private func batchActionBar(_ project: ManagedGitProject) -> some View {
+    private func batchActionBar(_ inventory: ManagedGitRepository) -> some View {
         HStack(spacing: 8) {
             Button {
-                presentBatchOperation(.merge, project: project)
+                presentBatchOperation(.merge, inventory: inventory)
             } label: {
                 Label(L10n("Merge Into…"), systemImage: "arrow.triangle.merge")
                     .frame(maxWidth: .infinity)
@@ -848,7 +848,7 @@ struct WorktreeManagementView: View {
             .buttonStyle(.borderedProminent)
             .disabled(selectedWorktreeIds.isEmpty || client.isMutating)
             Button {
-                presentBatchOperation(.synchronize, project: project)
+                presentBatchOperation(.synchronize, inventory: inventory)
             } label: {
                 Label(L10n("Synchronize…"), systemImage: "arrow.triangle.2.circlepath")
                     .frame(maxWidth: .infinity)
@@ -862,9 +862,9 @@ struct WorktreeManagementView: View {
         .accessibilityIdentifier("worktree.batch.actions")
     }
 
-    private func presentBatchOperation(_ kind: WorktreeBatchOperationKind, project: ManagedGitProject) {
+    private func presentBatchOperation(_ kind: WorktreeBatchOperationKind, inventory: ManagedGitRepository) {
         let selectedSet = Set(selectedWorktreeIds)
-        let selected = project.worktrees
+        let selected = inventory.worktrees
             .filter { selectedSet.contains($0.worktreeId) && isBatchEligible($0) }
             .sorted { left, right in
                 if left.isMain != right.isMain { return !left.isMain }
@@ -875,7 +875,7 @@ struct WorktreeManagementView: View {
             }
             .map(\.worktreeId)
         guard !selected.isEmpty else { return }
-        let mainId = project.worktrees.first(where: \.isMain)?.worktreeId
+        let mainId = inventory.worktrees.first(where: \.isMain)?.worktreeId
         let target = kind == .synchronize && selected.count > 1 ? selected[0] : (mainId ?? selected[0])
         batchOperationDraft = WorktreeBatchOperationDraft(kind: kind, sourceWorktreeIds: selected, targetWorktreeId: target)
     }
@@ -1113,7 +1113,7 @@ struct WorktreeManagementView: View {
                 Text(L10n("No integration result")).foregroundStyle(.secondary)
             }
         }
-        if let projectStatus = client.projectStatus { developmentServiceSection(projectStatus) }
+        if let repositoryStatus = client.repositoryStatus { developmentServiceSection(repositoryStatus) }
     }
 
 
@@ -1174,9 +1174,9 @@ struct WorktreeManagementView: View {
         .help(capability.reason ?? title)
     }
 
-    private func worktreeActions(_ project: ManagedGitProject) -> some View {
-        let eligible = ManagedWorktreeDeletionPolicy.eligibleWorktrees(from: project.worktrees)
-        let stale = project.worktrees.filter { $0.isStaleRegistration && ManagedWorktreeDeletionPolicy.blocker(for: $0) == nil }
+    private func worktreeActions(_ inventory: ManagedGitRepository) -> some View {
+        let eligible = ManagedWorktreeDeletionPolicy.eligibleWorktrees(from: inventory.worktrees)
+        let stale = inventory.worktrees.filter { $0.isStaleRegistration && ManagedWorktreeDeletionPolicy.blocker(for: $0) == nil }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button {
@@ -1186,10 +1186,10 @@ struct WorktreeManagementView: View {
                     Task {
                         defer { scanningIntegrationSources = false }
                         do {
-                            scannedIntegrationProject = try await client.scanMainIntegrationSources(repositoryID: project.repositoryId)
+                            scannedIntegrationRepository = try await client.scanMainIntegrationSources(repositoryID: inventory.repositoryId)
                             showingIntegrationSelection = true
                         } catch is CancellationError { }
-                        catch { if client.selection.repositoryId == project.repositoryId { selectionNotice = error.localizedDescription } }
+                        catch { if client.selection.repositoryId == inventory.repositoryId { selectionNotice = error.localizedDescription } }
                     }
                 } label: {
                     Label(scanningIntegrationSources ? L10n("Scanning Worktrees…") : L10n("Merge All into main"), systemImage: "arrow.triangle.merge")
@@ -1201,13 +1201,13 @@ struct WorktreeManagementView: View {
 
                 Menu {
                     Button(role: .destructive) {
-                        pendingCleanup = WorktreeCleanupRequest(repositoryID: project.repositoryId, worktrees: stale)
+                        pendingCleanup = WorktreeCleanupRequest(repositoryID: inventory.repositoryId, worktrees: stale)
                     } label: {
                         Label(L10n("Clean Stale Registrations"), systemImage: "trash")
                     }
                     .disabled(stale.isEmpty || client.isMutating)
                     Button(role: .destructive) {
-                        pendingCleanup = WorktreeCleanupRequest(repositoryID: project.repositoryId, worktrees: eligible)
+                        pendingCleanup = WorktreeCleanupRequest(repositoryID: inventory.repositoryId, worktrees: eligible)
                     } label: {
                         Label(L10n("Clean Up Orphaned Worktrees"), systemImage: "trash")
                     }
@@ -1733,8 +1733,8 @@ struct WorktreeManagementView: View {
             if !showsSelection || !isBatchSelecting {
                 Label(title, systemImage: systemImage).font(.headline)
             }
-            if showsSelection, let project = client.detail?.project {
-                batchSelectionHeader(project)
+            if showsSelection, let inventory = client.detail?.inventory {
+                batchSelectionHeader(inventory)
             } else {
                 Spacer()
             }
@@ -1819,7 +1819,7 @@ struct WorktreeManagementView: View {
     }
 
     @ViewBuilder
-    private func developmentServiceSection(_ status: ProjectDevelopmentServiceStatus) -> some View {
+    private func developmentServiceSection(_ status: RepositoryDevelopmentServiceStatus) -> some View {
         detailSection(L10n("Repository Development Service")) {
             HStack {
                 Label(serviceLabel(status.service), systemImage: "server.rack")
@@ -1867,7 +1867,7 @@ struct WorktreeManagementView: View {
         }
     }
 
-    private func serviceLabel(_ service: ProjectServiceStatus) -> String {
+    private func serviceLabel(_ service: RepositoryServiceStatus) -> String {
         switch service.freshness {
         case "current": L10n("Running main latest")
         case "stale": L10n("Restart required")
@@ -1880,7 +1880,7 @@ struct WorktreeManagementView: View {
         }
     }
 
-    private func serviceColor(_ service: ProjectServiceStatus) -> Color {
+    private func serviceColor(_ service: RepositoryServiceStatus) -> Color {
         switch service.freshness {
         case "current": .green
         case "stopped": .secondary
@@ -1967,7 +1967,7 @@ private struct IndividualWorktreeOperationView: View {
     @State private var isPreparing = true
     @State private var isAutoFilling = false
     @State private var markdownDecisions: [String: WorktreeCommitPolicyAction] = [:]
-    @State private var artifactWorkId: String?
+    @State private var artifactProjectId: String?
     @State private var submissionError: String?
     @State private var requiresReview = false
 
@@ -2056,7 +2056,7 @@ private struct IndividualWorktreeOperationView: View {
                             Text(L10n("Add matching paths to .gitignore")).tag(String?.some("ignore"))
                             Text(L10n("Include files in this commit")).tag(String?.some("include"))
                         }
-                        Toggle(L10n("Do not remind me again for this project"), isOn: $neverRemindPrivateFiles)
+                        Toggle(L10n("Do not remind me again for this repository"), isOn: $neverRemindPrivateFiles)
                     }
                 }
             }
@@ -2065,9 +2065,9 @@ private struct IndividualWorktreeOperationView: View {
                 Text(L10n("Document commit needs confirmation")).font(.headline)
                 WorktreeCommitPolicyFileList(files: blocker.files, decisions: $markdownDecisions, isMutating: client.isMutating)
                 if let owners = blocker.artifactOwners, owners.count > 1 {
-                    Picker(L10n("Artifact Project"), selection: $artifactWorkId) {
+                    Picker(L10n("Artifact Project"), selection: $artifactProjectId) {
                         Text(L10n("Choose…")).tag(String?.none)
-                        ForEach(owners) { owner in Text(owner.title).tag(Optional(owner.workId)) }
+                        ForEach(owners) { owner in Text(owner.title).tag(Optional(owner.projectId)) }
                     }
                 } else if blocker.artifactOwners?.isEmpty == true {
                     Text(L10n("No Project owns this repository. Artifact conversion and tracking approval are unavailable."))
@@ -2135,7 +2135,7 @@ private struct IndividualWorktreeOperationView: View {
                     return file.supportedActions.contains(action.rawValue)
                 }) else { return false }
                 let needsOwner = blocker.files.contains { ["artifact", "track"].contains($0.appliedAction ?? markdownDecisions[$0.path]?.rawValue ?? "") }
-                if needsOwner, (blocker.artifactOwners?.count ?? 0) > 1, artifactWorkId == nil { return false }
+                if needsOwner, (blocker.artifactOwners?.count ?? 0) > 1, artifactProjectId == nil { return false }
             }
             return true
         }
@@ -2193,7 +2193,7 @@ private struct IndividualWorktreeOperationView: View {
                     neverRemindPrivateFiles: neverRemind,
                     reviewId: preparation?.reviewId,
                     decisions: decisions,
-                    artifactWorkId: artifactWorkId
+                    artifactProjectId: artifactProjectId
                 )
                 switch outcome {
                 case .completed: onClose()
@@ -2488,7 +2488,7 @@ private func localizedIntegrationRisk(_ risk: WorktreeIntegrationRisk) -> String
     case "WORKTREE_BRANCH_AMBIGUOUS": L10n("The branch for this Worktree cannot be determined safely.")
     case "UNRESOLVED_CONFLICTS": L10n("This Worktree contains unresolved conflicts.")
     case "ACTIVE_SESSION_IN_PROGRESS": L10n("An active Session is still modifying this Worktree. Stop it before integrating.")
-    case "GIT_LOCAL_AGENT_SYMLINK_NOT_COMMITTABLE": L10n("Local Agent configuration links cannot be committed. Replace them with real project files first.")
+    case "GIT_LOCAL_AGENT_SYMLINK_NOT_COMMITTABLE": L10n("Local Agent configuration links cannot be committed. Replace them with real repository files first.")
     default: risk.message
     }
 }
@@ -2687,7 +2687,7 @@ private struct WorktreeIntegrationFlowSheet: View {
                 .frame(width: 520, height: 260)
             } else if let candidate = client.candidate {
                 if candidate.noWorkRequired {
-                    WorktreeIntegrationNoWorkReview(candidate: candidate, client: client, isPresented: $isPresented)
+                    WorktreeIntegrationNoProjectReview(candidate: candidate, client: client, isPresented: $isPresented)
                 } else {
                     WorktreeIntegrationPlanReview(candidate: candidate, client: client, isPresented: $isPresented)
                 }
@@ -2755,7 +2755,7 @@ private struct WorktreeDeliveryNotices: View {
     }
 }
 
-private struct WorktreeIntegrationNoWorkReview: View {
+private struct WorktreeIntegrationNoProjectReview: View {
     let candidate: WorktreeIntegrationCandidate
     @ObservedObject var client: WorktreeManagementClient
     @Binding var isPresented: Bool
@@ -2883,7 +2883,7 @@ private struct WorktreeIntegrationPlanReview: View {
                                     Text(L10n("Include files in this commit")).tag("include")
                                 }
                                 Toggle(
-                                    L10n("Do not remind me again for this project"),
+                                    L10n("Do not remind me again for this repository"),
                                     isOn: neverRemindBinding(for: item.worktreeId)
                                 )
                             }

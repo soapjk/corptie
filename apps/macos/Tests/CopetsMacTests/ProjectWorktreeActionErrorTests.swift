@@ -3,26 +3,26 @@ import Testing
 @testable import CorptieMac
 
 @MainActor
-struct ProjectWorktreeActionErrorTests {
+struct RepositoryWorktreeActionErrorTests {
     @Test
     func integrationEntryExplainsEveryNonRunnableState() {
-        #expect(ProjectWorktreeIntegrationEntryState(
+        #expect(RepositoryWorktreeIntegrationEntryState(
             eligibleCount: 1, conflictCount: 0, isRunning: false
         ) == .ready)
-        #expect(ProjectWorktreeIntegrationEntryState(
+        #expect(RepositoryWorktreeIntegrationEntryState(
             eligibleCount: 0, conflictCount: 0, isRunning: false
         ) == .noEligibleWorktrees)
-        #expect(ProjectWorktreeIntegrationEntryState(
+        #expect(RepositoryWorktreeIntegrationEntryState(
             eligibleCount: 2, conflictCount: 1, isRunning: false
         ) == .unresolvedConflicts)
-        #expect(ProjectWorktreeIntegrationEntryState(
+        #expect(RepositoryWorktreeIntegrationEntryState(
             eligibleCount: 2, conflictCount: 0, isRunning: true
         ) == .running)
     }
 
     @Test
     func integrationLaunchGateRejectsRepeatedStartsUntilCompletion() {
-        var gate = ProjectWorktreeIntegrationLaunchGate()
+        var gate = RepositoryWorktreeIntegrationLaunchGate()
 
         let firstStart = gate.begin()
         #expect(firstStart)
@@ -47,7 +47,7 @@ struct ProjectWorktreeActionErrorTests {
         let contents = try String(contentsOf: source, encoding: .utf8)
 
         #expect(contents.contains("handleIntegrationEntry(integrationEntryState)"))
-        #expect(contents.contains("case .ready:\n            backendClient.dismissProjectWorktreeActionError()\n            showingIntegrationConfirmation = true"))
+        #expect(contents.contains("case .ready:\n            backendClient.dismissRepositoryWorktreeActionError()\n            showingIntegrationConfirmation = true"))
         #expect(contents.contains(".disabled(integrationEntryState == .running)"))
         #expect(contents.contains("No completed Worktrees are eligible for integration."))
         #expect(contents.contains("Worktree integration failures"))
@@ -58,20 +58,20 @@ struct ProjectWorktreeActionErrorTests {
     func actionErrorSurvivesSessionStreamReconnection() {
         let client = BackendClient()
 
-        client.recordProjectWorktreeActionError("Merge conflict in server.mjs")
+        client.recordRepositoryWorktreeActionError("Merge conflict in server.mjs")
         client.markBackendConnectedFromSessionStream()
 
         #expect(client.lastError == nil)
-        #expect(client.projectWorktreeActionError == "Merge conflict in server.mjs")
+        #expect(client.repositoryWorktreeActionError == "Merge conflict in server.mjs")
     }
 
     @Test
     func actionErrorCanBeDismissedExplicitly() {
         let client = BackendClient()
-        client.recordProjectWorktreeActionError("Merge failed")
+        client.recordRepositoryWorktreeActionError("Merge failed")
 
-        client.dismissProjectWorktreeActionError()
+        client.dismissRepositoryWorktreeActionError()
 
-        #expect(client.projectWorktreeActionError == nil)
+        #expect(client.repositoryWorktreeActionError == nil)
     }
 }

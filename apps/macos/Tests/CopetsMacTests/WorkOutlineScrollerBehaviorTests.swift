@@ -4,23 +4,23 @@ import XCTest
 @testable import CorptieMac
 
 @MainActor
-final class WorkOutlineScrollerBehaviorTests: XCTestCase {
+final class ProjectOutlineScrollerBehaviorTests: XCTestCase {
     private struct Row: Identifiable { let id: String }
 
-    func testAllWorkSurfacesUseTheSameOverlayInsideTheViewportAtDifferentWidths() throws {
+    func testAllProjectSurfacesUseTheSameOverlayInsideTheViewportAtDifferentWidths() throws {
         _ = NSApplication.shared
         let native = ConsoleNativeOutline(groups: {
-            [ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("Project")),
+            [ConsoleNativeOutlineGroup(id: "project", header: AnyView(Text("Project")),
                 rows: (0..<100).map { Row(id: "row-\($0)") }, isExpanded: true)]
         }) { Text($0.id) }
         let list = List {
-            Text("Chat").background(ConsoleOverlayScroller(usesWorkStyle: true))
+            Text("Chat").background(ConsoleOverlayScroller(usesProjectStyle: true))
             ForEach(0..<100, id: \.self) { Text("Session \($0)") }
         }.listStyle(.plain)
         let cards = ScrollView {
             LazyVStack {
                 ForEach(0..<100, id: \.self) { Text("Task \($0)").frame(height: 60) }
-            }.background(ConsoleOverlayScroller(usesWorkStyle: true))
+            }.background(ConsoleOverlayScroller(usesProjectStyle: true))
         }
         for surface in [AnyView(native), AnyView(list), AnyView(cards)] {
             let host = NSHostingView(rootView: surface)
@@ -39,13 +39,13 @@ final class WorkOutlineScrollerBehaviorTests: XCTestCase {
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
                 let scroll = try XCTUnwrap(findScroll(host))
                 scroll.tile()
-                let thumb = try XCTUnwrap(scroll.verticalScroller as? WorkOutlineThinScroller)
+                let thumb = try XCTUnwrap(scroll.verticalScroller as? ProjectOutlineThinScroller)
                 XCTAssertEqual(scroll.scrollerStyle, .overlay)
                 XCTAssertTrue(scroll.autohidesScrollers)
                 XCTAssertEqual(thumb.controlSize, .small)
-                XCTAssertEqual(scroll.scrollerInsets.right, WorkNavigationScrollStyle.trailingClearance)
+                XCTAssertEqual(scroll.scrollerInsets.right, ProjectNavigationScrollStyle.trailingClearance)
                 let frame = scroll.convert(thumb.bounds, from: thumb)
-                XCTAssertLessThanOrEqual(frame.maxX, scroll.bounds.maxX - WorkNavigationScrollStyle.trailingClearance + 0.5)
+                XCTAssertLessThanOrEqual(frame.maxX, scroll.bounds.maxX - ProjectNavigationScrollStyle.trailingClearance + 0.5)
                 XCTAssertGreaterThanOrEqual(frame.minX, scroll.bounds.minX)
                 let knob = thumb.rect(for: .knob)
                 XCTAssertGreaterThan(knob.minX, thumb.bounds.minX)
@@ -58,7 +58,7 @@ final class WorkOutlineScrollerBehaviorTests: XCTestCase {
 
     func testCapsulePixelsAreSymmetricAtOneAndTwoTimesScale() throws {
         _ = NSApplication.shared
-        for thumb in [WorkOutlineThinScroller(frame: .init(x: 0, y: 0, width: 20, height: 200)),
+        for thumb in [ProjectOutlineThinScroller(frame: .init(x: 0, y: 0, width: 20, height: 200)),
                       TimelineIntentScroller(frame: .init(x: 0, y: 0, width: 20, height: 200))] {
             for size in [NSControl.ControlSize.small, .regular] {
                 thumb.controlSize = size
@@ -106,7 +106,7 @@ final class WorkOutlineScrollerBehaviorTests: XCTestCase {
         }
     }
 
-    func testTimelineReusesWorkStyleWithoutReplacingIntentOrShrinkingContent() throws {
+    func testTimelineReusesProjectStyleWithoutReplacingIntentOrShrinkingContent() throws {
         _ = NSApplication.shared
         let scroll = AppKitChatTimelineView.makeScrollView(tableView: NSTableView())
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 200),
@@ -116,17 +116,17 @@ final class WorkOutlineScrollerBehaviorTests: XCTestCase {
         defer { window.contentView = nil; window.orderOut(nil) }
         scroll.documentView = NSView(frame: .init(x: 0, y: 0, width: 300, height: 3000))
         let thumb = try XCTUnwrap(scroll.verticalScroller as? TimelineIntentScroller)
-        WorkNavigationScrollStyle.configure(scroll)
+        ProjectNavigationScrollStyle.configure(scroll)
         XCTAssertTrue(scroll.verticalScroller === thumb)
         XCTAssertTrue(scroll.autohidesScrollers)
         XCTAssertEqual(thumb.controlSize, .small)
-        XCTAssertEqual(scroll.scrollerInsets.right, WorkNavigationScrollStyle.trailingClearance)
+        XCTAssertEqual(scroll.scrollerInsets.right, ProjectNavigationScrollStyle.trailingClearance)
         for width in [220.0, 400.0, 284.0] {
             window.setContentSize(.init(width: width, height: 200))
             scroll.layoutSubtreeIfNeeded()
             scroll.tile()
             XCTAssertEqual(scroll.contentView.frame.width, width, accuracy: 0.5)
-            XCTAssertEqual(thumb.frame.maxX, width - WorkNavigationScrollStyle.trailingClearance, accuracy: 0.5)
+            XCTAssertEqual(thumb.frame.maxX, width - ProjectNavigationScrollStyle.trailingClearance, accuracy: 0.5)
             let knob = thumb.rect(for: .knob)
             if knob.width > 0 {
                 XCTAssertGreaterThan(knob.minX, thumb.bounds.minX)
@@ -140,9 +140,9 @@ final class WorkOutlineScrollerBehaviorTests: XCTestCase {
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 200),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let scroll = WorkOutlineScrollView(frame: .init(x: 0, y: 0, width: 300, height: 200))
+        let scroll = ProjectOutlineScrollView(frame: .init(x: 0, y: 0, width: 300, height: 200))
         scroll.documentView = NSView(frame: .init(x: 0, y: 0, width: 300, height: 3000))
-        WorkNavigationScrollStyle.configure(scroll)
+        ProjectNavigationScrollStyle.configure(scroll)
         window.contentView = scroll
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }
@@ -168,10 +168,10 @@ final class WorkOutlineScrollerBehaviorTests: XCTestCase {
         XCTAssertGreaterThan(abs(scroll.contentView.bounds.origin.y - before), 10)
     }
 
-    func testWorkKeepsOverlayWhenSystemRequestsLegacyStyle() throws {
-        let scroll = WorkOutlineScrollView(frame: .init(x: 0, y: 0, width: 300, height: 180))
+    func testProjectKeepsOverlayWhenSystemRequestsLegacyStyle() throws {
+        let scroll = ProjectOutlineScrollView(frame: .init(x: 0, y: 0, width: 300, height: 180))
         scroll.hasVerticalScroller = true
-        scroll.verticalScroller = WorkOutlineThinScroller()
+        scroll.verticalScroller = ProjectOutlineThinScroller()
         scroll.documentView = NSView(frame: .init(x: 0, y: 0, width: 300, height: 1200))
         for style in [NSScroller.Style.legacy, .overlay, .legacy] {
             scroll.scrollerStyle = style
@@ -183,7 +183,7 @@ final class WorkOutlineScrollerBehaviorTests: XCTestCase {
     }
 
     func testTrackDrawingLeavesEveryPixelTransparentEvenWhenHighlighted() throws {
-        let scroller = WorkOutlineThinScroller(frame: .init(x: 0, y: 0, width: 16, height: 180))
+        let scroller = ProjectOutlineThinScroller(frame: .init(x: 0, y: 0, width: 16, height: 180))
         let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 180,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 64, bitsPerPixel: 32))
@@ -203,13 +203,13 @@ final class WorkOutlineScrollerBehaviorTests: XCTestCase {
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 180),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let scroll = WorkOutlineScrollView(frame: .init(x: 0, y: 0, width: 300, height: 180))
+        let scroll = ProjectOutlineScrollView(frame: .init(x: 0, y: 0, width: 300, height: 180))
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
-        let scroller = WorkOutlineThinScroller()
+        let scroller = ProjectOutlineThinScroller()
         scroll.verticalScroller = scroller
         scroll.documentView = NSView(frame: .init(x: 0, y: 0, width: 300, height: 1200))
-        WorkNavigationScrollStyle.configure(scroll)
+        ProjectNavigationScrollStyle.configure(scroll)
         window.contentView = scroll
         window.orderBack(nil)
         defer { window.orderOut(nil); window.contentView = nil }

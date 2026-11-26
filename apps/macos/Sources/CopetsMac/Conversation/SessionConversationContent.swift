@@ -822,7 +822,7 @@ struct SessionConversationSurface: View {
     @ViewBuilder private var conversationHeader: some View {
         if let renderInputs {
             SessionConversationHeaderSurface(session: renderInputs.session, historicalWorkspacePath: displayedTimelineSnapshot?.cwd,
-                backendClient: backendClient, projectStatus: renderInputs.projectStatus,
+                backendClient: backendClient, repositoryStatus: renderInputs.repositoryStatus,
                 showsHistoricalThread: renderInputs.historicalThreadID != nil,
                 hasPendingScheduledWake: renderInputs.tasks.first { $0.id == renderInputs.session.taskId }?.hasPendingScheduledWake == true,
                 providers: renderInputs.providers, renderInputs: renderInputs)

@@ -6,27 +6,27 @@ import Testing
 
 @MainActor
 struct ConsoleOverlayScrollerTests {
-    @Test func workStyleConfigurationNeverReopensAClosedIndicatorGate() throws {
+    @Test func projectStyleConfigurationNeverReopensAClosedIndicatorGate() throws {
         let scroll = IndicatorEnableProbeScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 900))
         scroll.documentView = content
         scroll.hasVerticalScroller = true
         scroll.enableAttempts = 0
-        let probe = ConsoleOverlayScroller.Probe(usesWorkStyle: true, allowsVerticalIndicator: false)
+        let probe = ConsoleOverlayScroller.Probe(usesProjectStyle: true, allowsVerticalIndicator: false)
         content.addSubview(probe)
         for _ in 0..<3 { probe.configure() }
         #expect(!scroll.hasVerticalScroller)
         #expect(scroll.enableAttempts == 0, "Closed-gate configuration must never enable then hide")
-        #expect(scroll.verticalScroller is WorkOutlineThinScroller)
+        #expect(scroll.verticalScroller is ProjectOutlineThinScroller)
         #expect(scroll.autohidesScrollers)
         #expect(scroll.scrollerStyle == .overlay)
-        #expect(scroll.scrollerInsets.right == WorkNavigationScrollStyle.trailingClearance)
+        #expect(scroll.scrollerInsets.right == ProjectNavigationScrollStyle.trailingClearance)
 
         probe.allowsVerticalIndicator = true
         probe.configure()
         #expect(scroll.hasVerticalScroller)
         let sharedScroller = try #require(scroll.verticalScroller)
-        #expect(sharedScroller is WorkOutlineThinScroller)
+        #expect(sharedScroller is ProjectOutlineThinScroller)
         probe.allowsVerticalIndicator = false
         scroll.enableAttempts = 0
         for _ in 0..<3 { probe.configure() }
@@ -34,18 +34,18 @@ struct ConsoleOverlayScrollerTests {
         #expect(scroll.enableAttempts == 0)
         #expect(scroll.verticalScroller === sharedScroller)
 
-        // Other Work navigation callers retain their existing default policy.
-        WorkNavigationScrollStyle.configure(scroll)
+        // Other Project navigation callers retain their existing default policy.
+        ProjectNavigationScrollStyle.configure(scroll)
         #expect(scroll.hasVerticalScroller)
         #expect(scroll.verticalScroller === sharedScroller)
     }
 
-    @Test func hostedWorkOutlineKeepsScrollerLeftAndOutsideContentAfterResize() throws {
+    @Test func hostedProjectOutlineKeepsScrollerLeftAndOutsideContentAfterResize() throws {
         let host = NSHostingView(rootView: ScrollView {
             VStack {
-                Color.clear.frame(height: 900).background(WorkContentBoundsProbe())
+                Color.clear.frame(height: 900).background(ProjectContentBoundsProbe())
             }
-            .padding(.horizontal, ConsoleWorkOutlineMetrics.groupHorizontalInset)
+            .padding(.horizontal, ConsoleProjectOutlineMetrics.groupHorizontalInset)
             .background(ConsoleOverlayScroller(placeOnLeadingEdge: true))
         }.contentMargins(.leading, ConsoleOverlayScroller.leadingContentInset, for: .scrollContent))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
@@ -56,7 +56,7 @@ struct ConsoleOverlayScrollerTests {
             (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scrollView).first
         }
         func contentProbe(in view: NSView) -> NSView? {
-            if view.identifier?.rawValue == "test.work-content-bounds" { return view }
+            if view.identifier?.rawValue == "test.project-content-bounds" { return view }
             return view.subviews.lazy.compactMap(contentProbe).first
         }
         for width in [320.0, 420.0, 260.0] {
@@ -112,7 +112,7 @@ struct ConsoleOverlayScrollerTests {
         #expect(!scroll.contentView.drawsBackground)
     }
 
-    @Test func workOutlineScrollerAutoHidesOnTheLeadingEdge() throws {
+    @Test func projectOutlineScrollerAutoHidesOnTheLeadingEdge() throws {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
         scroll.hasVerticalScroller = true
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 600))
@@ -135,7 +135,7 @@ struct ConsoleOverlayScrollerTests {
         #expect(try #require(scroll.verticalScroller).frame.minX < 16)
     }
 
-    @Test func workRailScrollerAutoHidesOnTheLeadingEdge() throws {
+    @Test func projectRailScrollerAutoHidesOnTheLeadingEdge() throws {
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 64, height: 240))
         scroll.hasVerticalScroller = true
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 64, height: 600))
@@ -188,7 +188,7 @@ struct ConsoleOverlayScrollerTests {
             let viewport = scroll.contentView.bounds.width
             let lane = WorkbenchStyle.lane(viewportWidth: viewport)
             #expect(scroller.frame.width > 0, "the indicator must be placed")
-            #expect(abs(scroller.frame.maxX - (scroll.bounds.maxX - WorkNavigationScrollStyle.trailingClearance)) <= 1,
+            #expect(abs(scroller.frame.maxX - (scroll.bounds.maxX - ProjectNavigationScrollStyle.trailingClearance)) <= 1,
                     "indicator must share the Project column trailing clearance")
             #expect(scroller.frame.minX >= lane.maxX - 0.5,
                     "indicator must stay entirely inside the trailing gutter")
@@ -233,10 +233,10 @@ private final class IndicatorEnableProbeScrollView: NSScrollView {
     }
 }
 
-private struct WorkContentBoundsProbe: NSViewRepresentable {
+private struct ProjectContentBoundsProbe: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        view.identifier = .init("test.work-content-bounds")
+        view.identifier = .init("test.project-content-bounds")
         return view
     }
     func updateNSView(_ view: NSView, context: Context) {}

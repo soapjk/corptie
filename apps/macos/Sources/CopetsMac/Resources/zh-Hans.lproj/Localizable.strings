@@ -447,7 +447,7 @@
 "Worktree “%@” at %@ can be merged locally into main before the session is deleted. If it has uncommitted changes, this session will generate the commit message. No remote push will be performed." = "删除会话前，可以将 Worktree“%@”（路径：%@）在本地合并到 main。如果其中有未提交的修改，将由此会话生成提交信息。不会执行远程推送。";
 "Merge into main and Delete" = "合并到 main 并删除";
 "Delete Only" = "仅删除会话";
-"Manage project worktrees and service" = "管理项目 Worktree 和开发服务";
+"Manage repository worktrees and service" = "管理仓库 Worktree 和开发服务";
 "Checking for changes to push" = "正在检查可推送内容";
 "GitHub push is unavailable" = "GitHub 推送当前不可用";
 "No changes or commits to push" = "没有需要提交或推送的内容";
@@ -460,7 +460,7 @@
 "Service is running older or modified code" = "服务正在运行旧版或有修改的代码";
 "Service is stopped" = "服务未运行";
 "Service version is unknown" = "服务版本未知";
-"Project Worktrees" = "项目 Worktree";
+"Repository Worktrees" = "仓库 Worktree";
 "Clean Up Merged (%d)" = "清除已合并项 (%d)";
 "Integrate Completed (%d)" = "一键集成已完成项 (%d)";
 "Serially merge every completed Worktree in this Project into main" = "按顺序将此项目下所有已完成的 Worktree 合并到主分支";
@@ -512,7 +512,7 @@
 "Removed %d merged Worktrees" = "已清除 %d 个已合并的 Worktree";
 "Removed %d Worktrees; %d could not be removed:\n%@" = "已清除 %d 个 Worktree；%d 个无法清除：\n%@";
 "%d worktrees are not merged into main" = "还有 %d 个 Worktree 未合入 main";
-"Loading project worktrees" = "正在载入项目 Worktree";
+"Loading repository worktrees" = "正在载入仓库 Worktree";
 "Loading earlier messages…" = "正在加载更早消息…";
 "Load earlier messages" = "加载更早消息";
 "Earlier messages could not be loaded" = "历史消息加载失败";
@@ -520,7 +520,7 @@
 "Could not load earlier messages." = "无法加载更早消息。";
 "The history page did not advance." = "历史消息分页未能继续。";
 "The history cursor is no longer valid. Please retry." = "历史消息游标已失效，请重试。";
-"Could not load project worktrees" = "无法载入项目 Worktree";
+"Could not load repository worktrees" = "无法载入仓库 Worktree";
 "Complete and remove this worktree?" = "完成并删除这个 Worktree？";
 "Reclaim this Worktree?" = "回收这个 Worktree？";
 "Reclaim Worktree" = "回收 Worktree";
@@ -582,10 +582,10 @@
 "Local Agent files detected" = "检测到本地 Agent 文件";
 "Choose how Corptie should handle them before committing." = "提交前请选择 Corptie 应如何处理这些文件。";
 "Detected these local Agent files:" = "检测到以下本地 Agent 文件：";
-"Add matching paths to the project .gitignore" = "将匹配路径加入项目 .gitignore";
+"Add matching paths to the repository .gitignore" = "将匹配路径加入仓库 .gitignore";
 "Include these files in the commit" = "仍然提交这些文件";
-"Do not remind me again for this project" = "本项目不再提醒";
-"Corptie will append only the matching root paths to the project .gitignore. Existing rules will be preserved." = "Corptie 只会把命中的根路径追加到项目 .gitignore，已有规则会被保留。";
+"Do not remind me again for this repository" = "本仓库不再提醒";
+"Corptie will append only the matching root paths to the repository .gitignore. Existing rules will be preserved." = "Corptie 只会把命中的根路径追加到仓库 .gitignore，已有规则会被保留。";
 "These files may be stored in Git history and included in a GitHub push." = "这些文件可能会保存在 Git 历史中，并随 GitHub 推送上传。";
 "Update .gitignore and Commit" = "更新 .gitignore 并提交";
 "Commit These Files" = "仍然提交这些文件";
@@ -647,10 +647,10 @@
 "Not in sync with main" = "未与 main 同步";
 "Sync unknown" = "同步状态未知";
 "Unavailable" = "不可用";
-"Could not initialize project tools." = "无法初始化项目工具集。";
-"Project tools update started" = "已开始更新项目工具集";
-"Project tools initialization started" = "已开始初始化项目工具集";
-"Project service action failed." = "项目服务操作失败。";
+"Could not initialize repository tools." = "无法初始化仓库工具集。";
+"Repository tools update started" = "已开始更新仓库工具集";
+"Repository tools initialization started" = "已开始初始化仓库工具集";
+"Repository service action failed." = "仓库服务操作失败。";
 "Worktree action failed." = "Worktree 操作失败。";
 "Commit changes in this Worktree?" = "提交此 Worktree 中的修改？";
 "Commit changes" = "提交修改";
@@ -691,12 +691,12 @@
 "Could not generate commit message." = "无法生成 Commit Message。";
 "Service profile does not match the selected profile" = "服务运行配置与所选 Profile 不一致";
 "Running build cannot be verified" = "无法验证当前运行的构建产物";
-"Update the project toolset to verify this service" = "需要更新项目工具集才能验证此服务";
+"Update the repository toolset to verify this service" = "需要更新仓库工具集才能验证此服务";
 "Service is running but unhealthy" = "服务正在运行但健康检查失败";
 "Service profile" = "服务配置";
 "Rebuild and Restart" = "重新构建并重启";
 "Build and Start" = "构建并启动";
-"This project uses an older Corptie toolset." = "此项目正在使用旧版 Corptie 工具集。";
+"This repository uses an older Corptie toolset." = "此仓库正在使用旧版 Corptie 工具集。";
 "Update it before rebuilding or claiming that the running service is current." = "更新工具集后才能重新构建，并可靠判断运行版本是否最新。";
 "Service profile mismatch" = "服务配置不匹配";
 "Build version unverified" = "构建版本尚未验证";
@@ -725,7 +725,7 @@
 "Earliest banked reset expiry: %@" = "最早过期：%@";
 "Banked reset expiry unavailable" = "已存额度重置的过期时间暂不可用";
 
-/* Console, Sessions, Work, CorptieTask, and Agent surfaces */
+/* Console, Sessions, Project, CorptieTask, and Agent surfaces */
 "控制台" = "控制台";
 "设置" = "设置";
 "暂无会话" = "暂无会话";
@@ -1083,7 +1083,7 @@
 "Resolve the conflicts in main (%@), stage the resolved files, then choose Retry after Manual Resolution. Conflicts: %@" = "请在 main（%@）中解决冲突并暂存已解决的文件，然后选择“手动解决后重试”。冲突文件：%@";
 "Active Session: %@" = "活跃 Session：%@";
 "An active Session is still modifying this Worktree. Stop it before integrating." = "仍有活跃 Session 正在修改此 Worktree，请先停止该 Session 再执行集成。";
-"Local Agent configuration links cannot be committed. Replace them with real project files first." = "本地 Agent 配置链接不能提交，请先将其替换为真实的项目文件。";
+"Local Agent configuration links cannot be committed. Replace them with real repository files first." = "本地 Agent 配置链接不能提交，请先将其替换为真实的仓库文件。";
 "Session %@ is resolving conflicts in %@. Return here and retry after it finishes." = "会话 %@ 正在 %@ 中处理冲突。完成后请返回此处重试。";
 "The conflict Session stopped before completing. Open its Session to inspect or resume it." = "冲突处理会话尚未完成便已停止。请打开其会话检查或恢复执行。";
 "修改请求" = "修改请求";
@@ -1314,7 +1314,7 @@
 "Structured Memory for the selected owner." = "当前对象的结构化 Memory。";
 "Add Memory" = "新增记忆";
 "Add structured Memory" = "新增结构化 Memory";
-"Choose the narrowest scope that should be affected. CorptieTask is local, Project is shared by the work, and Role is long-term." = "请选择应受影响的最窄作用域：工作项是局部记忆，项目记忆在项目内共享，角色是长期记忆。";
+"Choose the narrowest scope that should be affected. CorptieTask is local, Project is shared by the project, and Role is long-term." = "请选择应受影响的最窄作用域：工作项是局部记忆，项目记忆在项目内共享，角色是长期记忆。";
 "Memory layer" = "Memory 层级";
 "All scopes" = "全部范围";
 "Extraction queue" = "提取队列";
@@ -2733,3 +2733,7 @@
 "Stop Task and Keep Merges" = "停止任务，保留已合并结果";
 "Stop this task and keep completed merges?" = "停止任务并保留已合并结果？";
 "Stop Task" = "停止任务";
+
+"Retry loading Artifacts" = "重新加载此处的 Artifact";
+
+"This Artifact is read-only in this task." = "此 Artifact 在当前工作项中为只读。";

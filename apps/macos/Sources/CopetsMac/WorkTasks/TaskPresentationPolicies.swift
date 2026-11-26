@@ -4,13 +4,13 @@ import CorptieConversation
 
 // MARK: - CorptieTask 混合看板
 
-enum WorkDiscussionRouteDecision: Equatable {
+enum ProjectDiscussionRouteDecision: Equatable {
     case open(sessionId: String)
     case create
 
-    static func resolve(workId: String, sessions: [TaskSession]) -> Self {
+    static func resolve(projectId: String, sessions: [TaskSession]) -> Self {
         if let session = sessions.first(where: {
-            $0.workId == workId && $0.resolvedSessionKind == .workChat
+            $0.projectId == projectId && $0.resolvedSessionKind == .projectChat
         }) {
             return .open(sessionId: session.id)
         }

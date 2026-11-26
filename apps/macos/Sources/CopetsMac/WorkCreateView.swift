@@ -1,13 +1,13 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// Work 创建弹窗：名称、唯一 Workspace 与 Contributor Agent。
+// Project 创建弹窗：名称、唯一 Workspace 与 Contributor Agent。
 
-struct WorkCreateView: View {
+struct ProjectCreateView: View {
     var isFirstRun = false
     var dismissOnCreated = true
     var onCancel: (() -> Void)? = nil
-    var onCreated: (Work) -> Void = { _ in }
+    var onCreated: (Project) -> Void = { _ in }
     @State private var isCreating = false
     @State private var creationError: String?
 
@@ -21,7 +21,7 @@ struct WorkCreateView: View {
     @State private var workspaceId: String?
     @State private var contributorRoleIds = Set<String>()
     @State private var avatarSourcePath: String?
-    @State private var creationId = "work:\(UUID().uuidString.lowercased())"
+    @State private var creationId = "project:\(UUID().uuidString.lowercased())"
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,7 +32,7 @@ struct WorkCreateView: View {
 
                     if !isFirstRun {
                         HStack(spacing: 12) {
-                            workAvatar(path: avatarSourcePath, size: 52)
+                            projectAvatar(path: avatarSourcePath, size: 52)
                             Button(L10n("选择头像")) { chooseAvatar() }
                             if avatarSourcePath != nil {
                                 Button(L10n("清除头像")) { avatarSourcePath = nil }
@@ -40,7 +40,7 @@ struct WorkCreateView: View {
                         }
 
                         FormAssistPanel(
-                            formType: .work,
+                            formType: .project,
                             promptHint: L10n("例如：统一三个创建页的一键填充体验，并确保生成内容可检查、可编辑。"),
                             currentValues: {
                                 [
@@ -70,7 +70,7 @@ struct WorkCreateView: View {
                     }
                     Divider()
 
-                    WorkResourcesEditor(
+                    ProjectResourcesEditor(
                         workspaceId: $workspaceId,
                         contributorRoleIds: $contributorRoleIds
                     )
@@ -99,7 +99,7 @@ struct WorkCreateView: View {
                 if let creationError { Text(creationError).font(.caption).foregroundStyle(.red) }
                 Button(L10n("取消")) { if let onCancel { onCancel() } else { dismiss() } }.disabled(isCreating)
                 Button(L10n(isCreating ? "正在创建…" : "创建")) {
-                    if isFirstRun { createFirstWork() }
+                    if isFirstRun { createFirstProject() }
                     else if create() { dismiss() }
                 }
                 .keyboardShortcut(.defaultAction)
@@ -115,17 +115,17 @@ struct WorkCreateView: View {
         .interactiveDismissDisabled(isCreating)
     }
 
-    private func createFirstWork() {
+    private func createFirstProject() {
         guard !isCreating else { return }
         isCreating = true
         creationError = nil
         Task { @MainActor in
             defer { isCreating = false }
-            if let work = await client.createWork(
+            if let project = await client.createProject(
                 id: creationId, name: name, description: detail.isEmpty ? nil : detail,
                 workspaceId: workspaceId, contributorRoleIds: Array(contributorRoleIds)
             ) {
-                onCreated(work)
+                onCreated(project)
                 if dismissOnCreated { dismiss() }
             } else {
                 creationError = client.errorMessage ?? L10n("项目创建失败，可重试。")
@@ -151,7 +151,7 @@ struct WorkCreateView: View {
             id: requestId,
             title: L10nFormat("创建项目：%@", validatedName)
         ) {
-            let work = await client.createWork(
+            let project = await client.createProject(
                 id: requestId,
                 name: validatedName,
                 description: requestDetail.isEmpty ? nil : requestDetail,
@@ -161,7 +161,7 @@ struct WorkCreateView: View {
                 workspaceId: requestWorkspaceId,
                 contributorRoleIds: requestContributorAgentIds
             )
-            if work != nil {
+            if project != nil {
                 return .success(L10nFormat("项目“%@”已创建。", validatedName))
             }
             return .failure(client.errorMessage ?? L10n("项目创建失败，可重试。"))
@@ -181,10 +181,10 @@ struct WorkCreateView: View {
 
     private var workspaceSupportsExecution: Bool {
         guard let workspaceId, let workspace = client.workspaces.first(where: { $0.workspaceId == workspaceId }) else { return true }
-        return workspace.supportsWorkExecution
+        return workspace.supportsProjectExecution
     }
 
-    private func workAvatar(path: String?, size: CGFloat) -> some View {
+    private func projectAvatar(path: String?, size: CGFloat) -> some View {
         ObjectiveAvatarView(
             objectiveID: creationId,
             name: name,

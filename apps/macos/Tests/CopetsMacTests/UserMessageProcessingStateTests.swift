@@ -9,8 +9,8 @@ final class UserMessageProcessingStateTests: XCTestCase {
             from: Data(
                 """
                 {
-                  "id": "work:message-2",
-                  "turnId": "work:message-2",
+                  "id": "project:message-2",
+                  "turnId": "project:message-2",
                   "turnStatus": "queued",
                   "type": "userMessage",
                   "title": "User",

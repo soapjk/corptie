@@ -80,7 +80,7 @@ import CorptieConversation
 @MainActor final class SessionPageRenderInputTests: XCTestCase {
     private func session(_ id: String = "page-a", task: String = "task-a") -> TaskSession {
         TaskSession(id: id, title: id, agent: "Fixture", roleId: nil, sessionKind: .worker,
-            workId: "work", taskId: task, status: .complete, progress: 0, summary: "",
+            projectId: "project", taskId: task, status: .complete, progress: 0, summary: "",
             suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: "2026-09-01",
             accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
     }
@@ -101,7 +101,7 @@ import CorptieConversation
         let timeline = SessionTimelineState(sessionID: value.id)
         let scope = ClientDetailBusinessScope(serverID: client.baseURL.absoluteString,
             ownerID: client.detailBusinessOwnerID, principalID: "local-user", sessionID: value.id,
-            taskID: value.taskId, workID: value.workId)
+            taskID: value.taskId, projectID: value.projectId)
         let inputs = SessionPageRenderInputs(session: value, scope: scope, backend: client,
             timeline: timeline, projection: projection ?? SessionPresentationState(cache: nil),
             entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source)
@@ -868,18 +868,18 @@ import CorptieConversation
         try assertGap(presentation: true)
     }
 
-    func testWorkColumnAnimationRetainsRealTranscriptAndMarkedComposer() async throws {
+    func testProjectColumnAnimationRetainsRealTranscriptAndMarkedComposer() async throws {
         _ = NSApplication.shared
         let (inputs, _, client, timeline) = makeInputs(richToolbar: true)
         client.markBackendConnectedFromSessionStream()
         timeline.apply(detail(200)); inputs.resume(); await settle()
-        let suite = "work-column-animation-" + UUID().uuidString
+        let suite = "project-column-animation-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let page = SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
             backendClient: client, showsHeader: false, renderInputs: inputs)
-        let split = ConsoleSplitController(mode: .workOutline, sidebar: Text("Project"), detail: page, defaults: defaults)
+        let split = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"), detail: page, defaults: defaults)
         split.reduceMotionOverride = false
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 1400, height: 800),
             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -907,7 +907,7 @@ import CorptieConversation
         let resizeCommits = coordinator.resizeLayoutCommitCount, resets = coordinator.sdkRowResetCount
         var samples = 0
         for collapsed in [true, false, true, false] {
-            split.setWorkColumnCollapsed(collapsed)
+            split.setProjectColumnCollapsed(collapsed)
             for _ in 0..<25 {
                 try await Task.sleep(for: .milliseconds(12))
                 samples += 1
@@ -922,7 +922,7 @@ import CorptieConversation
                 XCTAssertEqual((scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.maxY, 0, accuracy: 0.5)
             }
             XCTAssertEqual(split.splitViewItems[0].isCollapsed, collapsed)
-            XCTAssertNil(split.workColumnAnimationTarget)
+            XCTAssertNil(split.projectColumnAnimationTarget)
         }
         let stableSyncs = coordinator.documentHeightSyncCount
         for _ in 0..<16 { split.view.layoutSubtreeIfNeeded() }
@@ -984,7 +984,7 @@ import CorptieConversation
                 guard targetAvailable, id == target.id else { return nil }
                 return SessionPageRenderInputs(session: target,
                     scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                        principalID: "local-user", sessionID: target.id, taskID: target.taskId, workID: target.workId),
+                        principalID: "local-user", sessionID: target.id, taskID: target.taskId, projectID: target.projectId),
                     backend: client, timeline: SessionTimelineState(sessionID: target.id),
                     projection: SessionPresentationState(cache: nil), entities: EntityAPIClient(appState: source),
                     search: UnifiedSearchNavigation(), sourceState: source)
@@ -1024,7 +1024,7 @@ import CorptieConversation
                 allocations += 1
                 return SessionPageRenderInputs(session: value,
                     scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                        principalID: "local-user", sessionID: id, taskID: value.taskId, workID: value.workId),
+                        principalID: "local-user", sessionID: id, taskID: value.taskId, projectID: value.projectId),
                     backend: client, timeline: SessionTimelineState(sessionID: id),
                     projection: SessionPresentationState(cache: nil), entities: EntityAPIClient(appState: source),
                     search: UnifiedSearchNavigation(), sourceState: source)
@@ -1061,7 +1061,7 @@ import CorptieConversation
                 XCTAssertLessThan(observed?.entries.count ?? 0, 8)
                 return SessionPageRenderInputs(session: value,
                     scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                        principalID: "local-user", sessionID: id, taskID: value.taskId, workID: value.workId),
+                        principalID: "local-user", sessionID: id, taskID: value.taskId, projectID: value.projectId),
                     backend: client, timeline: SessionTimelineState(sessionID: id), projection: SessionPresentationState(cache: nil),
                     entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source)
             }, root: { Text($0.session.title) })
@@ -1148,7 +1148,7 @@ import CorptieConversation
             let timeline = SessionTimelineRepository.shared.state(for: id)
             return SessionPageRenderInputs(session: value,
                 scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                    principalID: "local-user", sessionID: id, taskID: value.taskId, workID: value.workId),
+                    principalID: "local-user", sessionID: id, taskID: value.taskId, projectID: value.projectId),
                 backend: client, timeline: timeline, projection: cache.state(for: id),
                 entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source)
         }, root: { inputs in
@@ -1224,7 +1224,7 @@ import CorptieConversation
         var body: some View {
             VStack {
                 SessionConversationHeaderSurface(session: inputs.session,
-                    backendClient: client, projectStatus: inputs.projectStatus,
+                    backendClient: client, repositoryStatus: inputs.repositoryStatus,
                     showsHistoricalThread: false, hasPendingScheduledWake: false,
                     providers: inputs.providers, renderInputs: inputs)
                 SessionModelMenuSurface(models: inputs.models, defaultModelID: inputs.defaultModel,

@@ -42,7 +42,7 @@ final class CollaborationProtocolModelTests: XCTestCase {
         XCTAssertEqual(response.messages.first?.recipientSessionId, "session:a")
     }
 
-    func testPendingConfirmationDecodesExplicitAgentSessionAndWorkRoute() throws {
+    func testPendingConfirmationDecodesExplicitAgentSessionAndProjectRoute() throws {
         let data = Data(#"""
         {
           "confirmationId": "confirmation:1",
@@ -50,10 +50,10 @@ final class CollaborationProtocolModelTests: XCTestCase {
           "initiatorName": "Stable Source Agent",
           "recipientAgentId": "agent:target",
           "recipientName": "Stable Target Agent",
-          "sourceWorkId": "work:source",
-          "sourceWorkName": "MarketCow",
-          "targetWorkId": "work:target",
-          "targetWorkName": "PolyMarket 实时套利",
+          "sourceProjectId": "project:source",
+          "sourceProjectName": "MarketCow",
+          "targetProjectId": "project:target",
+          "targetProjectName": "PolyMarket 实时套利",
           "initiatorSessionId": "logical:source",
           "initiatorSessionTitle": "Snapshot repair",
           "initiatorSessionKind": "worker",
@@ -72,7 +72,7 @@ final class CollaborationProtocolModelTests: XCTestCase {
 
         let confirmation = try JSONDecoder().decode(PendingCollaborationConfirmation.self, from: data)
         XCTAssertEqual(confirmation.initiatorName, "Stable Source Agent")
-        XCTAssertEqual(confirmation.targetWorkName, "PolyMarket 实时套利")
+        XCTAssertEqual(confirmation.targetProjectName, "PolyMarket 实时套利")
         XCTAssertEqual(confirmation.recipientSessionTitle, "One-hour shadow")
         XCTAssertEqual(confirmation.recipientSessionKind, "worker")
         XCTAssertEqual(confirmation.recipientCorptieTaskId, "task:target")

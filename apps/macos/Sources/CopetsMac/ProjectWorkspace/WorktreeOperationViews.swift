@@ -5,9 +5,9 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct ProjectIntegrationConflictCorptieTaskConfirmationView: View {
-    let run: ProjectIntegrationRun
-    let status: ProjectIntegrationStatusResponse
+struct RepositoryIntegrationConflictCorptieTaskConfirmationView: View {
+    let run: RepositoryIntegrationRun
+    let status: RepositoryIntegrationStatusResponse
     let isCreating: Bool
     let onConfirm: (String, String?) -> Void
     let onCancel: () -> Void
@@ -15,11 +15,11 @@ struct ProjectIntegrationConflictCorptieTaskConfirmationView: View {
     @State private var selectedRoleId = ""
     @State private var title = ""
 
-    private var conflicts: [ProjectIntegrationRunItem] {
+    private var conflicts: [RepositoryIntegrationRunItem] {
         run.items.filter { $0.status == "conflict" }
     }
 
-    private var selectedAgent: ProjectIntegrationRole? {
+    private var selectedAgent: RepositoryIntegrationRole? {
         status.eligibleAgents.first { $0.roleId == selectedRoleId }
     }
 
@@ -34,7 +34,7 @@ struct ProjectIntegrationConflictCorptieTaskConfirmationView: View {
                         .font(.system(size: 18, weight: .bold))
                     Text(L10nFormat(
                         "This CorptieTask will be created under Project %@ and start immediately.",
-                        status.work.name
+                        status.project.name
                     ))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(CorptiePalette.secondaryText)
@@ -74,7 +74,7 @@ struct ProjectIntegrationConflictCorptieTaskConfirmationView: View {
                 GridRow {
                     Text(L10n("Project"))
                         .foregroundStyle(CorptiePalette.secondaryText)
-                    Text(status.work.name)
+                    Text(status.project.name)
                         .fontWeight(.semibold)
                 }
                 GridRow {
@@ -310,17 +310,17 @@ struct PrivateAgentFilesDecisionView: View {
             .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
 
             Picker("", selection: $decision) {
-                Text(L10n("Add matching paths to the project .gitignore")).tag("ignore")
+                Text(L10n("Add matching paths to the repository .gitignore")).tag("ignore")
                 Text(L10n("Include these files in the commit")).tag("include")
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
 
-            Toggle(L10n("Do not remind me again for this project"), isOn: $neverRemind)
+            Toggle(L10n("Do not remind me again for this repository"), isOn: $neverRemind)
                 .font(.system(size: 11, weight: .medium))
 
             if decision == "ignore" {
-                Text(L10n("Corptie will append only the matching root paths to the project .gitignore. Existing rules will be preserved."))
+                Text(L10n("Corptie will append only the matching root paths to the repository .gitignore. Existing rules will be preserved."))
                     .font(.system(size: 10.5))
                     .foregroundStyle(CorptiePalette.secondaryText)
             } else {
@@ -338,9 +338,9 @@ struct PrivateAgentFilesDecisionView: View {
     }
 }
 
-struct ProjectWorktreeOperationView: View {
-    let worktree: ProjectWorktreeStatus
-    let status: ProjectWorktreeStatusResponse
+struct RepositoryWorktreeOperationView: View {
+    let worktree: RepositoryWorktreeStatus
+    let status: RepositoryWorktreeStatusResponse
     let onExecute: (Bool, Bool, Bool, Bool, Bool) -> Void
     let onCancel: () -> Void
 
@@ -351,8 +351,8 @@ struct ProjectWorktreeOperationView: View {
     @State private var restartService: Bool
 
     init(
-        worktree: ProjectWorktreeStatus,
-        status: ProjectWorktreeStatusResponse,
+        worktree: RepositoryWorktreeStatus,
+        status: RepositoryWorktreeStatusResponse,
         onExecute: @escaping (Bool, Bool, Bool, Bool, Bool) -> Void,
         onCancel: @escaping () -> Void
     ) {

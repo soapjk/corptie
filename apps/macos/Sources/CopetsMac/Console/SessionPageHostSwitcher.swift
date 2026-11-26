@@ -3,7 +3,7 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-/// The Work column remains outside this container. Each entry owns exactly
+/// The Project column remains outside this container. Each entry owns exactly
 /// one mounted conversation/editor/Detail tree; there is no nested Detail pool.
 struct ResidentSessionPageSwitcher<Fallback: View>: NSViewControllerRepresentable {
     let presentation: SessionPagePresentationState
@@ -24,7 +24,7 @@ struct ResidentSessionPageSwitcher<Fallback: View>: NSViewControllerRepresentabl
                 return SessionPageRenderInputs(session: session,
                     scope: ClientDetailBusinessScope(serverID: backend.baseURL.absoluteString,
                         ownerID: backend.detailBusinessOwnerID, principalID: "local-user", sessionID: id,
-                        taskID: session.taskId, workID: session.workId), backend: backend,
+                        taskID: session.taskId, projectID: session.projectId), backend: backend,
                     timeline: SessionTimelineRepository.shared.state(for: id), projection: cache.state(for: id))
             }, root: { inputs in
                 ResidentSessionPageRoot(inputs: inputs, backend: backend, cache: cache,
@@ -116,7 +116,7 @@ private struct ResidentSessionPageHeader: View {
     let backend: BackendClient
     var body: some View {
         SessionConversationHeaderSurface(session: inputs.session, historicalWorkspacePath: inputs.timelineSnapshot?.cwd,
-            backendClient: backend, projectStatus: inputs.projectStatus,
+            backendClient: backend, repositoryStatus: inputs.repositoryStatus,
             showsHistoricalThread: inputs.historicalThreadID != nil,
             hasPendingScheduledWake: inputs.tasks.first { $0.id == inputs.session.taskId }?.hasPendingScheduledWake == true,
             providers: inputs.providers, renderInputs: inputs)

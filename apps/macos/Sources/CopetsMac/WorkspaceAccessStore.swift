@@ -2,7 +2,7 @@ import Foundation
 
 /// Persists only directories that the user explicitly selected in a system
 /// open panel. Keeping the root access alive avoids asking again for each child
-/// folder while a Work is active.
+/// folder while a Project is active.
 @MainActor
 final class WorkspaceAccessStore {
     static let shared = WorkspaceAccessStore(defaults: CorptieAppEnvironment.userDefaults)

@@ -26,23 +26,23 @@ final class BackgroundTaskCenterTests: XCTestCase {
     func testSuccessfulTaskAutomaticallyDisappearsAfterConfiguredDelay() async throws {
         XCTAssertEqual(BackgroundTaskCenter.defaultSuccessVisibilityDuration, .seconds(3))
         let center = BackgroundTaskCenter(successVisibilityDuration: .milliseconds(200))
-        XCTAssertTrue(center.start(id: "work:auto-dismiss", title: "Create Project") {
+        XCTAssertTrue(center.start(id: "project:auto-dismiss", title: "Create Project") {
             .success("Created")
         })
 
-        try await waitForState(.succeeded, id: "work:auto-dismiss", center: center)
+        try await waitForState(.succeeded, id: "project:auto-dismiss", center: center)
         XCTAssertEqual(center.records.count, 1)
-        try await waitForRemoval(id: "work:auto-dismiss", center: center)
+        try await waitForRemoval(id: "project:auto-dismiss", center: center)
         XCTAssertTrue(center.records.isEmpty)
     }
 
     func testFailedTaskRemainsVisiblePastSuccessDismissalDelay() async throws {
         let center = BackgroundTaskCenter(successVisibilityDuration: .milliseconds(20))
-        XCTAssertTrue(center.start(id: "work:failure", title: "Create Project") {
+        XCTAssertTrue(center.start(id: "project:failure", title: "Create Project") {
             .failure("Backend unavailable")
         })
 
-        try await waitForState(.failed, id: "work:failure", center: center)
+        try await waitForState(.failed, id: "project:failure", center: center)
         try await Task.sleep(for: .milliseconds(60))
         XCTAssertEqual(center.records.first?.state, .failed)
     }
@@ -51,19 +51,19 @@ final class BackgroundTaskCenterTests: XCTestCase {
         let center = BackgroundTaskCenter()
         var invocationCount = 0
 
-        let first = center.start(id: "work:stable", title: "Create Project") {
+        let first = center.start(id: "project:stable", title: "Create Project") {
             invocationCount += 1
             try? await Task.sleep(for: .milliseconds(40))
             return .success("Created")
         }
-        let duplicate = center.start(id: "work:stable", title: "Create Project") {
+        let duplicate = center.start(id: "project:stable", title: "Create Project") {
             invocationCount += 1
             return .success("Duplicate")
         }
 
         XCTAssertTrue(first)
         XCTAssertFalse(duplicate)
-        try await waitForState(.succeeded, id: "work:stable", center: center)
+        try await waitForState(.succeeded, id: "project:stable", center: center)
         XCTAssertEqual(invocationCount, 1)
     }
 
@@ -85,14 +85,14 @@ final class BackgroundTaskCenterTests: XCTestCase {
 
     func testRunningTaskCannotBeDismissedAndCompletedTaskCan() async throws {
         let center = BackgroundTaskCenter()
-        XCTAssertTrue(center.start(id: "work:dismiss", title: "Create Project") {
+        XCTAssertTrue(center.start(id: "project:dismiss", title: "Create Project") {
             try? await Task.sleep(for: .milliseconds(30))
             return .success("Created")
         })
-        center.dismiss(id: "work:dismiss")
+        center.dismiss(id: "project:dismiss")
         XCTAssertEqual(center.records.count, 1)
-        try await waitForState(.succeeded, id: "work:dismiss", center: center)
-        center.dismiss(id: "work:dismiss")
+        try await waitForState(.succeeded, id: "project:dismiss", center: center)
+        center.dismiss(id: "project:dismiss")
         XCTAssertTrue(center.records.isEmpty)
     }
 

@@ -22,30 +22,30 @@ extension UnifiedConsoleView {
     }
 
     @ViewBuilder
-    func workTaskList(_ work: Work) -> some View {
+    func projectTaskList(_ project: Project) -> some View {
         if isShowingWorkerArchive {
-            archivedWorkerSessionList(work)
+            archivedWorkerSessionList(project)
         } else {
-            activeWorkTaskList(work)
+            activeProjectTaskList(project)
         }
     }
 
-    func archivedTasks(for workID: String, activity: [String: String]? = nil) -> [CorptieTask] {
+    func archivedTasks(for projectID: String, activity: [String: String]? = nil) -> [CorptieTask] {
         sortedOutlineTasks(entityClient.tasks.filter {
-            !ConflictSessionNavigation.isInternalTask($0.id) && $0.workId == workID && $0.archived == true
+            !ConflictSessionNavigation.isInternalTask($0.id) && $0.projectId == projectID && $0.archived == true
                 && (searchText.isEmpty || $0.title.localizedCaseInsensitiveContains(searchText))
         }, activity: activity)
     }
 
-    func archivedWorkerSessionList(_ work: Work) -> some View {
-        let archivedTasks = archivedTasks(for: work.id)
+    func archivedWorkerSessionList(_ project: Project) -> some View {
+        let archivedTasks = archivedTasks(for: project.id)
         let taskIDs = Set(archivedTasks.map(\.id))
         let rows = searchFilteredRows.filter { row in
             guard row.session.resolvedSessionKind == .worker else { return false }
             guard !taskIDs.contains(row.session.taskId ?? "") else { return false }
-            if row.session.workId == work.id { return true }
+            if row.session.projectId == project.id { return true }
             guard let taskId = row.session.taskId else { return false }
-            return entityClient.tasks.first(where: { $0.id == taskId })?.workId == work.id
+            return entityClient.tasks.first(where: { $0.id == taskId })?.projectId == project.id
         }
         return List {
             ForEach(hierarchyTasks(archivedTasks)) { task in
@@ -66,13 +66,13 @@ extension UnifiedConsoleView {
         .contentMargins(.top, 40, for: .scrollContent)
     }
 
-    func activeWorkTaskList(_ work: Work) -> some View {
-        let visible = hierarchyTasks(visibleWorkTasks)
+    func activeProjectTaskList(_ project: Project) -> some View {
+        let visible = hierarchyTasks(visibleProjectTasks)
         let visibleIDs = Set(visible.map(\.id))
         return List {
             Section {
-                if let row = workChatRows.first {
-                    workChatRow(row)
+                if let row = projectChatRows.first {
+                    projectChatRow(row)
                 } else {
                     Label(L10n("Start Project Chat"), systemImage: "scope")
                         .foregroundStyle(.secondary)
@@ -105,7 +105,7 @@ extension UnifiedConsoleView {
             if let sessionId = child.activity.sessionId {
                 NotificationCenter.default.openConversation(sessionId: sessionId, messageId: child.activity.messageId)
             } else if child.activity.phase == "preparation", !child.id.hasPrefix("dispatch:") {
-                taskStartupRecoveryTarget = .init(id: child.id, parentTaskId: parent.id, workId: parent.workId)
+                taskStartupRecoveryTarget = .init(id: child.id, parentTaskId: parent.id, projectId: parent.projectId)
             } else {
                 openTask(parent, session: workerSession(for: parent))
             }
@@ -125,7 +125,7 @@ extension UnifiedConsoleView {
         let isExpanded = expandedParentTaskIDs.contains(task.id)
             || (nativeDisclosure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let hasChildren = (task.hierarchy?.childCount ?? 0) > 0 || task.hierarchy?.pendingChildren?.isEmpty == false
-            || (nativeDisclosure && outlineProjection.workRowsByWorkID[task.workId]?.nativeChildren[task.id]?.isEmpty == false)
+            || (nativeDisclosure && outlineProjection.projectRowsByProjectID[task.projectId]?.nativeChildren[task.id]?.isEmpty == false)
         return HStack(spacing: 4) {
             taskRow(task, showsHoverFeedback: showsHoverFeedback)
             if let hierarchy = task.hierarchy, hierarchy.childCount > 0 {
@@ -175,13 +175,13 @@ extension UnifiedConsoleView {
         }
         let byID=Dictionary(all.map{($0.id,$0)},uniquingKeysWith:{$1})
         let expanded=searchText.isEmpty ? expandedParentTaskIDs : Set(all.map(\.id))
-        return TaskHierarchyIndex.visibleOrder(nodes:all.map{.init(id:$0.id,workId:$0.workId,parentTaskId:$0.parentTaskId)},expanded:expanded).compactMap{byID[$0]}
+        return TaskHierarchyIndex.visibleOrder(nodes:all.map{.init(id:$0.id,projectId:$0.projectId,parentTaskId:$0.parentTaskId)},expanded:expanded).compactMap{byID[$0]}
     }
 
     @ViewBuilder
-    func workChatRow(_ row: SessionRowModel, ownsContextMenu: Bool = true) -> some View {
+    func projectChatRow(_ row: SessionRowModel, ownsContextMenu: Bool = true) -> some View {
         let session = row.session
-        let rowView = ConsoleWorkChatRowContent(
+        let rowView = ConsoleProjectChatRowContent(
             isActive: sidebarState.isSelected,
             row: row,
             isSelected: selectionController.selectedSessionID == session.id
@@ -254,10 +254,10 @@ extension UnifiedConsoleView {
         let currentSession = sessionIndexStore.taskSessionLookup.currentSession(for: task)
         TaskFixedDisplayMenuItem(task: task)
         if session == nil && task.deletionStatus == nil {
-            Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id, parentTaskId: task.parentTaskId, workId: task.workId) }
+            Button(L10n("启动状态与恢复"), systemImage: "arrow.clockwise") { taskStartupRecoveryTarget = .init(id: task.id, parentTaskId: task.parentTaskId, projectId: task.projectId) }
         }
         if task.hierarchy?.canCreateChild == true {
-            Button(L10n("新建子任务"),systemImage:"plus") { taskCreationTarget=TaskCreationTarget(workID:task.workId,parentTaskId:task.id) }
+            Button(L10n("新建子任务"),systemImage:"plus") { taskCreationTarget=TaskCreationTarget(projectID:task.projectId,parentTaskId:task.id) }
         }
         if let id = task.parentTaskId, let parent = entityClient.task(id) {
             Button(L10n("打开父任务"),systemImage:"arrow.turn.up.left") {openTask(parent,session:workerSession(for:parent))}

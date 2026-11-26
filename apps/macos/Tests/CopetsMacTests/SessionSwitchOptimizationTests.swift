@@ -93,13 +93,13 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         XCTAssertEqual(activeCell.hostUpdateCount, activeHostsAfter)
     }
 
-    func testWorkHeaderEqualityRequiresActionScopeAndAllDisplayInputs() {
+    func testProjectHeaderEqualityRequiresActionScopeAndAllDisplayInputs() {
         let owner = NSObject(), otherOwner = NSObject()
-        let work = Work(id: "work:header-equality", workspaceId: "workspace:test", name: "Project",
+        let project = Project(id: "project:header-equality", workspaceId: "workspace:test", name: "Project",
             description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
             createdAt: "", updatedAt: "")
-        func header(_ scope: AnyObject?) -> ConsoleWorkOutlineHeader {
-            ConsoleWorkOutlineHeader(work: work, isExpanded: false, isSelected: false,
+        func header(_ scope: AnyObject?) -> ConsoleProjectOutlineHeader {
+            ConsoleProjectOutlineHeader(project: project, isExpanded: false, isSelected: false,
                 isWorking: false, hasUnread: false, toggleExpanded: {}, createTask: {}, actionOwner: scope ?? NSObject())
         }
         let baseline = header(owner)
@@ -108,17 +108,17 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         XCTAssertNotEqual(header(nil), header(nil), "Unscoped arbitrary closures cannot safely be skipped")
         let unscoped = header(nil)
         XCTAssertEqual(unscoped, unscoped, "Equality remains reflexive for an unscoped header")
-        func changed(_ edit: (inout ConsoleWorkOutlineHeader) -> Void) -> ConsoleWorkOutlineHeader {
+        func changed(_ edit: (inout ConsoleProjectOutlineHeader) -> Void) -> ConsoleProjectOutlineHeader {
             var value = baseline; edit(&value); return value
         }
         XCTAssertNotEqual(baseline, changed { $0.isActive = false })
-        var renamedWork = work; renamedWork.name = "Renamed"
-        let renamed = ConsoleWorkOutlineHeader(work: renamedWork, isExpanded: false, isSelected: false,
+        var renamedProject = project; renamedProject.name = "Renamed"
+        let renamed = ConsoleProjectOutlineHeader(project: renamedProject, isExpanded: false, isSelected: false,
             isWorking: false, hasUnread: false, toggleExpanded: {}, createTask: {}, actionOwner: owner)
         XCTAssertNotEqual(baseline, renamed)
     }
 
-    func testNativeWorkHeaderSkipsEqualParentUpdatesAndRefreshesChangedInputs() throws {
+    func testNativeProjectHeaderSkipsEqualParentUpdatesAndRefreshesChangedInputs() throws {
         let trace = SessionSwitchTrace.shared
         guard trace.begin(sessionID: "fixture:header-render") != nil else {
             throw XCTSkip("Run with Development CORPTIE_SESSION_SWITCH_TRACE=1 for native body counts")
@@ -126,12 +126,12 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         defer { trace.end(reason: "test") }
         _ = NSApplication.shared
         let owner = NSObject()
-        let work = Work(id: "work:header-render", workspaceId: "workspace:test", name: "Project",
+        let project = Project(id: "project:header-render", workspaceId: "workspace:test", name: "Project",
             description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
             createdAt: "", updatedAt: "")
         func header(expanded: Bool = false, selected: Bool = false, working: Bool = false,
-                    unread: Bool = false) -> ConsoleWorkOutlineHeader {
-            ConsoleWorkOutlineHeader(work: work, isExpanded: expanded, isSelected: selected,
+                    unread: Bool = false) -> ConsoleProjectOutlineHeader {
+            ConsoleProjectOutlineHeader(project: project, isExpanded: expanded, isSelected: selected,
                 isWorking: working, hasUnread: unread, toggleExpanded: {}, createTask: {}, actionOwner: owner)
         }
         let host = NSHostingView(rootView: header().equatable())
@@ -145,16 +145,16 @@ final class SessionSwitchOptimizationTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         }
         pump()
-        let before = try XCTUnwrap(trace.snapshot?.workHeaders[work.id]?.count)
+        let before = try XCTUnwrap(trace.snapshot?.projectHeaders[project.id]?.count)
         XCTAssertGreaterThan(before, 0)
         host.rootView = header().equatable(); pump()
-        XCTAssertEqual(trace.snapshot?.workHeaders[work.id]?.count, before)
+        XCTAssertEqual(trace.snapshot?.projectHeaders[project.id]?.count, before)
         let changed = [header(expanded: true), header(selected: true), header(working: true),
                        header(unread: true)]
         for value in changed {
-            let previous = trace.snapshot?.workHeaders[work.id]?.count ?? 0
+            let previous = trace.snapshot?.projectHeaders[project.id]?.count ?? 0
             host.rootView = value.equatable(); pump()
-            XCTAssertGreaterThan(trace.snapshot?.workHeaders[work.id]?.count ?? 0, previous,
+            XCTAssertGreaterThan(trace.snapshot?.projectHeaders[project.id]?.count ?? 0, previous,
                 "A real display input change must reach the native hosted header")
         }
     }
@@ -225,7 +225,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         }
     }
 
-    private func headerInputs(expanded: Bool = false, selected: Bool = false) -> SessionSwitchTrace.WorkHeaderInputs {
+    private func headerInputs(expanded: Bool = false, selected: Bool = false) -> SessionSwitchTrace.ProjectHeaderInputs {
         .init(title: "Project", avatarPath: nil, expanded: expanded, selected: selected,
               working: false, unread: false, chatSelected: false, chatRunning: false,
               unreadChat: false, active: true)
@@ -234,23 +234,23 @@ final class SessionSwitchOptimizationTests: XCTestCase {
     func testHeaderCountersDistinguishUnchangedChangedAndMissingBaseline() throws {
         let trace = SessionSwitchTrace(enabled: true, clock: { 100 })
         defer { trace.end(reason: "test") }
-        trace.recordWorkHeader(workID: "collapsed", inputs: headerInputs())
+        trace.recordProjectHeader(projectID: "collapsed", inputs: headerInputs())
         XCTAssertNil(trace.snapshot)
         trace.begin(sessionID: "one")
-        trace.recordWorkHeader(workID: "collapsed", inputs: headerInputs())
-        trace.recordWorkHeader(workID: "collapsed", inputs: headerInputs(selected: true))
-        trace.recordWorkHeader(workID: "new", inputs: headerInputs(expanded: true))
-        let metric = try XCTUnwrap(trace.snapshot?.workHeaders["collapsed"])
+        trace.recordProjectHeader(projectID: "collapsed", inputs: headerInputs())
+        trace.recordProjectHeader(projectID: "collapsed", inputs: headerInputs(selected: true))
+        trace.recordProjectHeader(projectID: "new", inputs: headerInputs(expanded: true))
+        let metric = try XCTUnwrap(trace.snapshot?.projectHeaders["collapsed"])
         XCTAssertEqual(metric.count, 2)
         XCTAssertEqual(metric.unchangedInputs, 1)
         XCTAssertEqual(metric.changedInputs, 1)
         XCTAssertEqual(metric.collapsed, 2)
-        XCTAssertEqual(trace.snapshot?.workHeaders["new"]?.unknownInputs, 1)
-        XCTAssertEqual(trace.snapshot?.workHeaders["new"]?.collapsed, 0)
+        XCTAssertEqual(trace.snapshot?.projectHeaders["new"]?.unknownInputs, 1)
+        XCTAssertEqual(trace.snapshot?.projectHeaders["new"]?.collapsed, 0)
         trace.begin(sessionID: "two")
-        XCTAssertTrue(trace.snapshot?.workHeaders.isEmpty == true)
-        trace.recordWorkHeader(workID: "collapsed", inputs: headerInputs(selected: true))
-        XCTAssertEqual(trace.snapshot?.workHeaders["collapsed"]?.unchangedInputs, 1)
+        XCTAssertTrue(trace.snapshot?.projectHeaders.isEmpty == true)
+        trace.recordProjectHeader(projectID: "collapsed", inputs: headerInputs(selected: true))
+        XCTAssertEqual(trace.snapshot?.projectHeaders["collapsed"]?.unchangedInputs, 1)
     }
 
     func testEntityCountersAreBoundedAndRejectWrongSessionAndExpiredWork() {
@@ -267,11 +267,11 @@ final class SessionSwitchOptimizationTests: XCTestCase {
             trace.recordCell(.miss, sessionID: "one", rowID: "row-\(index)")
         }
         for index in 0..<70 {
-            trace.recordWorkHeader(workID: "work-\(index)", inputs: headerInputs())
+            trace.recordProjectHeader(projectID: "project-\(index)", inputs: headerInputs())
         }
         XCTAssertEqual(trace.snapshot?.cells.count, 256)
-        XCTAssertEqual(trace.snapshot?.workHeaders.count, 64)
-        XCTAssertLessThanOrEqual(trace.workHeaderInputs.count, 64)
+        XCTAssertEqual(trace.snapshot?.projectHeaders.count, 64)
+        XCTAssertLessThanOrEqual(trace.projectHeaderInputs.count, 64)
         XCTAssertEqual(trace.snapshot?.droppedEntities, 50)
         trace.recordCell(.hit, sessionID: "one", rowID: "row-0")
         trace.recordCell(.hostAssigned, sessionID: "one", rowID: "row-0")
@@ -291,14 +291,14 @@ final class SessionSwitchOptimizationTests: XCTestCase {
             XCTFail("Disabled counters must not read clock")
             return 0
         })
-        func unexpectedInputs() -> SessionSwitchTrace.WorkHeaderInputs {
+        func unexpectedInputs() -> SessionSwitchTrace.ProjectHeaderInputs {
             XCTFail("Disabled counters must not evaluate input construction")
             return headerInputs()
         }
-        trace.recordWorkHeader(workID: "work", inputs: unexpectedInputs())
+        trace.recordProjectHeader(projectID: "project", inputs: unexpectedInputs())
         trace.recordDetailPanel(sessionID: "one")
         trace.recordCell(.miss, sessionID: "one", rowID: "row")
-        XCTAssertTrue(trace.workHeaderInputs.isEmpty)
+        XCTAssertTrue(trace.projectHeaderInputs.isEmpty)
         XCTAssertNil(trace.snapshot)
     }
 
@@ -388,28 +388,28 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         let prefix = "fixture:console-switch-\(UUID().uuidString)"
         let ids = [prefix + "-one", prefix + "-two"]
         let taskIDs = ids.map { $0 + "-task" }
-        let workIDs = ids.map { $0 + "-work" }
+        let projectIDs = ids.map { $0 + "-project" }
         defer {
             client.sessionSelectionController.clear()
             for id in ids { SessionTimelineRepository.shared.remove(id) }
             _ = store.apply(changeSet: .init(snapshotRequired: false, baseRevision: store.revision,
                 revision: store.revision + 1,
-                upserts: .init(sessions: [], tasks: [], works: [], roles: [], skills: [], repositories: [], integrationRuns: []),
-                deletes: .init(sessions: ids, tasks: taskIDs, works: workIDs, roles: [], skills: [], repositories: [], integrationRuns: [])))
+                upserts: .init(sessions: [], tasks: [], projects: [], roles: [], skills: [], repositories: [], integrationRuns: []),
+                deletes: .init(sessions: ids, tasks: taskIDs, projects: projectIDs, roles: [], skills: [], repositories: [], integrationRuns: [])))
         }
         let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 2, rawItemCount: 10, longMessageCharacters: 200))
         func seedFixtures() {
             for index in ids.indices {
-                let work = Work(id: workIDs[index], workspaceId: "workspace:" + workIDs[index], name: "Switch work \(index)",
+                let project = Project(id: projectIDs[index], workspaceId: "workspace:" + projectIDs[index], name: "Switch project \(index)",
                     description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
                     createdAt: "2026-10-24", updatedAt: "2026-10-24")
-                store.hydrate(works: [work])
-                _ = store.acceptCorptieTask(CorptieTask(id: taskIDs[index], workId: workIDs[index],
+                store.hydrate(projects: [project])
+                _ = store.acceptCorptieTask(CorptieTask(id: taskIDs[index], projectId: projectIDs[index],
                     title: "Switch task \(index)",   priority: "medium",
                     lifecycleState: "todo", mainRoleId: nil, currentSessionId: ids[index], executionStatus: "idle",
                     createdAt: "2026-10-24", updatedAt: "2026-10-24"))
                 _ = store.acceptCreatedSession(TaskSession(id: ids[index], title: "Switch task \(index)", agent: "Fixture",
-                    roleId: nil, sessionKind: .worker, workId: workIDs[index], taskId: taskIDs[index], status: .complete,
+                    roleId: nil, sessionKind: .worker, projectId: projectIDs[index], taskId: taskIDs[index], status: .complete,
                     progress: 1, summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,
                     updatedAt: "2026-10-24", accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil))
                 client.storeCachedDetail(fixture.detail, for: ids[index])
@@ -580,7 +580,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
     }
 
     private func task(_ id: String = "task:one", current: String? = nil) -> CorptieTask {
-        CorptieTask(id: id, workId: "work:one", title: id,
+        CorptieTask(id: id, projectId: "project:one", title: id,
             priority: "medium", lifecycleState: "todo", mainRoleId: nil, currentSessionId: current,
             executionStatus: "idle", createdAt: "2026-09-01", updatedAt: "2026-09-01")
     }
@@ -588,7 +588,7 @@ final class SessionSwitchOptimizationTests: XCTestCase {
     private func session(_ id: String, taskID: String? = "task:one", archived: Bool = false,
                          updatedAt: String = "2026-09-01", status: TaskStatus = .complete) -> TaskSession {
         TaskSession(id: id, title: id, agent: "Fixture", roleId: nil, sessionKind: .worker,
-            workId: "work:one", taskId: taskID, status: status, progress: 0, summary: "",
+            projectId: "project:one", taskId: taskID, status: status, progress: 0, summary: "",
             suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil, updatedAt: updatedAt,
             accent: .cyan, archived: archived, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
     }
@@ -650,8 +650,8 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         let store = ConsoleOutlineProjectionStore()
         let base = ConsoleOutlineProjectionKey(entityRevision: 1, sessionRevision: 1, search: "", sort: .standard)
         for _ in 0..<100 {
-            await store.prepare(key: base, tasks: [task()], works: [], sessions: [])
-            XCTAssertEqual(store.prepared.tasksByWorkID["work:one"]?.count, 1)
+            await store.prepare(key: base, tasks: [task()], projects: [], sessions: [])
+            XCTAssertEqual(store.prepared.tasksByProjectID["project:one"]?.count, 1)
         }
         XCTAssertEqual(store.computationCount, 1)
         XCTAssertFalse(store.lastComputationUsedMainThread)
@@ -662,17 +662,17 @@ final class SessionSwitchOptimizationTests: XCTestCase {
             ConsoleOutlineProjectionKey(entityRevision: 2, sessionRevision: 2, search: "query", sort: .updated),
             ConsoleOutlineProjectionKey(entityRevision: 2, sessionRevision: 2, search: "query", sort: .updated,
                 expandedTaskIDs: ["task:parent"])
-        ] { await store.prepare(key: key, tasks: [task()], works: [], sessions: []) }
+        ] { await store.prepare(key: key, tasks: [task()], projects: [], sessions: []) }
         XCTAssertEqual(store.computationCount, 6)
     }
 
     func testProjectionRejectsAnObsoleteInventoryBeforePublishing() async {
         let store = ConsoleOutlineProjectionStore()
         let key = ConsoleOutlineProjectionKey(entityRevision: 1, sessionRevision: 0, search: "", sort: .standard)
-        await store.prepare(key: key, tasks: [task()], works: [], sessions: [], isCurrent: { false })
+        await store.prepare(key: key, tasks: [task()], projects: [], sessions: [], isCurrent: { false })
         XCTAssertNil(store.preparedKey)
         XCTAssertEqual(store.computationCount, 0)
-        XCTAssertTrue(store.prepared.works.isEmpty)
+        XCTAssertTrue(store.prepared.projects.isEmpty)
     }
 
     func testArchiveProjectionPreparesDeduplicatedRowsAndSearchBeforeDisclosure() async {
@@ -684,13 +684,13 @@ final class SessionSwitchOptimizationTests: XCTestCase {
         let store = ConsoleOutlineProjectionStore()
         let key = ConsoleOutlineProjectionKey(entityRevision: 1, sessionRevision: 0, search: "", sort: .standard,
             showsArchive: true)
-        await store.prepare(key: key, tasks: [archivedTask], works: [], sessions: [], archivedRows: rows)
-        XCTAssertEqual(store.prepared.archivedTasksByWorkID["work:one"]?.map(\.id), [archivedTask.id])
-        XCTAssertEqual(store.prepared.archivedRowsByWorkID["work:one"]?.map(\.id), [history.id])
+        await store.prepare(key: key, tasks: [archivedTask], projects: [], sessions: [], archivedRows: rows)
+        XCTAssertEqual(store.prepared.archivedTasksByProjectID["project:one"]?.map(\.id), [archivedTask.id])
+        XCTAssertEqual(store.prepared.archivedRowsByProjectID["project:one"]?.map(\.id), [history.id])
         await store.prepare(key: .init(entityRevision: 1, sessionRevision: 0, search: "history", sort: .standard,
-            showsArchive: true), tasks: [archivedTask], works: [], sessions: [], archivedRows: rows)
-        XCTAssertTrue(store.prepared.archivedTasksByWorkID.isEmpty)
-        XCTAssertEqual(store.prepared.archivedRowsByWorkID["work:one"]?.map(\.id), [history.id])
+            showsArchive: true), tasks: [archivedTask], projects: [], sessions: [], archivedRows: rows)
+        XCTAssertTrue(store.prepared.archivedTasksByProjectID.isEmpty)
+        XCTAssertEqual(store.prepared.archivedRowsByProjectID["project:one"]?.map(\.id), [history.id])
     }
 
     func testTaskLookupBenchmarkReportsEquivalentResults() {

@@ -53,9 +53,9 @@ struct TaskSessionLookup {
     private var firstActiveByTaskID: [String: TaskSession] = [:]
     private var latestActiveByTaskID: [String: TaskSession] = [:]
     private var firstByTaskID: [String: TaskSession] = [:]
-    private var workChats: [String: TaskSession] = [:]
+    private var projectChats: [String: TaskSession] = [:]
     private var taskMembers: [String: [String]] = [:]
-    private var workChatMembers: [String: [String]] = [:]
+    private var projectChatMembers: [String: [String]] = [:]
     private var order: [String: Int] = [:]
 
     init(sessions: [TaskSession] = []) {
@@ -65,46 +65,46 @@ struct TaskSessionLookup {
             addMembership(session)
         }
         for id in taskMembers.keys { refreshTask(id) }
-        for id in workChatMembers.keys { refreshWorkChat(id) }
+        for id in projectChatMembers.keys { refreshProjectChat(id) }
     }
 
     mutating func apply(_ patch: SessionCollectionPatch, sessions: [TaskSession]) {
         if patch.hasStructuralChanges { self = Self(sessions: sessions); return }
-        var tasks: Set<String> = [], works: Set<String> = []
+        var tasks: Set<String> = [], projects: Set<String> = []
         for update in patch.updated {
             if let old = byID[update.sessionID] {
                 if let id = old.taskId { tasks.insert(id) }
-                if let id = old.workId { works.insert(id) }
-                if old.taskId != update.session.taskId || chatWork(old) != chatWork(update.session) {
+                if let id = old.projectId { projects.insert(id) }
+                if old.taskId != update.session.taskId || chatProject(old) != chatProject(update.session) {
                     removeMembership(old); addMembership(update.session)
                 }
             } else { addMembership(update.session) }
             byID[update.sessionID] = update.session
             if let id = update.session.taskId { tasks.insert(id) }
-            if let id = update.session.workId { works.insert(id) }
+            if let id = update.session.projectId { projects.insert(id) }
         }
         for id in tasks { refreshTask(id) }
-        for id in works { refreshWorkChat(id) }
+        for id in projects { refreshProjectChat(id) }
     }
 
-    func workChat(for workID: String) -> TaskSession? { workChats[workID] }
+    func projectChat(for projectID: String) -> TaskSession? { projectChats[projectID] }
     func firstSession(for taskID: String) -> TaskSession? { firstByTaskID[taskID] }
 
-    private func chatWork(_ session: TaskSession) -> String? {
-        session.resolvedSessionKind == .workChat && session.archived != true ? session.workId : nil
+    private func chatProject(_ session: TaskSession) -> String? {
+        session.resolvedSessionKind == .projectChat && session.archived != true ? session.projectId : nil
     }
     private mutating func addMembership(_ session: TaskSession) {
         if let id = session.taskId { taskMembers[id, default: []].append(session.id) }
-        if let id = chatWork(session) { workChatMembers[id, default: []].append(session.id) }
+        if let id = chatProject(session) { projectChatMembers[id, default: []].append(session.id) }
     }
     private mutating func removeMembership(_ session: TaskSession) {
         if let id = session.taskId {
             taskMembers[id]?.removeAll { $0 == session.id }
             if taskMembers[id]?.isEmpty == true { taskMembers[id] = nil }
         }
-        if let id = chatWork(session) {
-            workChatMembers[id]?.removeAll { $0 == session.id }
-            if workChatMembers[id]?.isEmpty == true { workChatMembers[id] = nil }
+        if let id = chatProject(session) {
+            projectChatMembers[id]?.removeAll { $0 == session.id }
+            if projectChatMembers[id]?.isEmpty == true { projectChatMembers[id] = nil }
         }
     }
     private mutating func refreshTask(_ id: String) {
@@ -117,8 +117,8 @@ struct TaskSessionLookup {
             $0.updatedAt == $1.updatedAt ? (order[$0.id] ?? .max) > (order[$1.id] ?? .max) : $0.updatedAt < $1.updatedAt
         }
     }
-    private mutating func refreshWorkChat(_ id: String) {
-        workChats[id] = (workChatMembers[id] ?? []).compactMap { byID[$0] }
+    private mutating func refreshProjectChat(_ id: String) {
+        projectChats[id] = (projectChatMembers[id] ?? []).compactMap { byID[$0] }
             .min { (order[$0.id] ?? .max) < (order[$1.id] ?? .max) }
     }
 
@@ -186,34 +186,34 @@ final class SessionIndexStore: ObservableObject {
     private(set) var contentRevision: UInt64 = 0
     private(set) var taskSessionLookup = TaskSessionLookup()
     @Published private(set) var outlineActivityRevision: UInt64 = 0
-    @Published private(set) var workUnreadSummary = WorkRailUnreadSummary(sessions: [])
-    @Published private(set) var processingWorkIDs: Set<String> = []
+    @Published private(set) var projectUnreadSummary = ProjectRailUnreadSummary(sessions: [])
+    @Published private(set) var processingProjectIDs: Set<String> = []
     @Published private(set) var hasProcessingAssistantSessions = false
     private var processingAssistantCount = 0
     private var unreadAssistantCount = 0
-    private var unreadWorkCounts: [String: Int] = [:]
-    private var workTasks: [String: CorptieTask] = [:]
+    private var unreadProjectCounts: [String: Int] = [:]
+    private var projectTasks: [String: CorptieTask] = [:]
     private var boundTasksBySession: [String: Set<String>] = [:]
     private var processingTasks: Set<String> = []
     private var processingCounts: [String: Int] = [:]
 
-    func updateWorkTasks(_ tasks: [CorptieTask]) {
-        workTasks = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+    func updateProjectTasks(_ tasks: [CorptieTask]) {
+        projectTasks = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         boundTasksBySession = [:]; processingTasks = []; processingCounts = [:]
         for task in tasks {
             if let id = task.currentSessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
                 boundTasksBySession[id, default: []].insert(task.id)
             }
             if taskSessionLookup.activity(for: task) == .processing {
-                processingTasks.insert(task.id); processingCounts[task.workId, default: 0] += 1
+                processingTasks.insert(task.id); processingCounts[task.projectId, default: 0] += 1
             }
         }
-        publishProcessingWorks()
+        publishProcessingProjects()
     }
 
-    private func publishProcessingWorks() {
+    private func publishProcessingProjects() {
         let ids = Set(processingCounts.compactMap { $0.value > 0 ? $0.key : nil })
-        if ids != processingWorkIDs { processingWorkIDs = ids }
+        if ids != processingProjectIDs { processingProjectIDs = ids }
     }
 
     private func updateOutlineSummaries(_ patch: SessionCollectionPatch) {
@@ -221,9 +221,9 @@ final class SessionIndexStore: ObservableObject {
             guard let session, isSessionUnread(session), session.hasValidProductClassification,
                   session.archived != true else { return }
             if session.resolvedSessionKind == .assistantChat { unreadAssistantCount += delta }
-            else if let id = session.workId, !id.isEmpty {
-                unreadWorkCounts[id, default: 0] += delta
-                if unreadWorkCounts[id] == 0 { unreadWorkCounts[id] = nil }
+            else if let id = session.projectId, !id.isEmpty {
+                unreadProjectCounts[id, default: 0] += delta
+                if unreadProjectCounts[id] == 0 { unreadProjectCounts[id] = nil }
             }
         }
         func processingAssistant(_ session: TaskSession?, delta: Int) {
@@ -239,29 +239,29 @@ final class SessionIndexStore: ObservableObject {
         for (old, new) in changes {
             unread(old, delta: -1); unread(new, delta: 1)
             processingAssistant(old, delta: -1); processingAssistant(new, delta: 1)
-            if old?.lastMessageAt != new?.lastMessageAt || old?.workId != new?.workId
+            if old?.lastMessageAt != new?.lastMessageAt || old?.projectId != new?.projectId
                 || old?.taskId != new?.taskId || old?.archived != new?.archived { activityChanged = true }
             for session in [old, new].compactMap({ $0 }) {
                 if let id = session.taskId { affectedTasks.insert(id) }
                 affectedTasks.formUnion(boundTasksBySession[session.id] ?? [])
             }
         }
-        if patch.hasStructuralChanges { affectedTasks.formUnion(workTasks.keys) }
-        let summary = WorkRailUnreadSummary(hasUnreadAssistantSessions: unreadAssistantCount > 0,
-            workIDs: Set(unreadWorkCounts.keys))
-        if summary != workUnreadSummary { workUnreadSummary = summary }
+        if patch.hasStructuralChanges { affectedTasks.formUnion(projectTasks.keys) }
+        let summary = ProjectRailUnreadSummary(hasUnreadAssistantSessions: unreadAssistantCount > 0,
+            projectIDs: Set(unreadProjectCounts.keys))
+        if summary != projectUnreadSummary { projectUnreadSummary = summary }
         let assistantProcessing = processingAssistantCount > 0
         if assistantProcessing != hasProcessingAssistantSessions { hasProcessingAssistantSessions = assistantProcessing }
         if activityChanged { outlineActivityRevision &+= 1 }
         for id in affectedTasks {
-            guard let task = workTasks[id] else { continue }
+            guard let task = projectTasks[id] else { continue }
             let next = taskSessionLookup.activity(for: task) == .processing
             if next != processingTasks.contains(id) {
                 if next { processingTasks.insert(id) } else { processingTasks.remove(id) }
-                processingCounts[task.workId, default: 0] += next ? 1 : -1
+                processingCounts[task.projectId, default: 0] += next ? 1 : -1
             }
         }
-        publishProcessingWorks()
+        publishProcessingProjects()
     }
 
     var sessions: [TaskSession] {

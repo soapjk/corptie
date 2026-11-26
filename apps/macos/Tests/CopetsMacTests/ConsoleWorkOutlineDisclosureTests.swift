@@ -6,7 +6,7 @@ import XCTest
 @testable import CorptieMac
 
 @MainActor
-final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
+final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
     @MainActor private final class BodyCounts {
         var root = 0
     }
@@ -28,7 +28,7 @@ final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
 
         var body: some View {
             ConsoleNativeOutline(groups: {
-                [ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("Project")),
+                [ConsoleNativeOutlineGroup(id: "project", header: AnyView(Text("Project")),
                     rows: nested ? Array(tasks.prefix(1)) : (state.showsAll ? tasks : Array(tasks.prefix(5))),
                     isExpanded: state.expanded, allowsCollapse: state.allowsCollapse, showsDisclosureIndicator: false, showsRowDisclosureIndicator: false, expansionChanged: { state.expanded = $0 },
                     childRows: { task in
@@ -77,17 +77,17 @@ final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
             outline.convert(projects.bounds, from: projects).minX, accuracy: 0.5)
     }
 
-    func testLayoutOnlyPresentationDoesNotReconfigureWorkRows() throws {
+    func testLayoutOnlyPresentationDoesNotReconfigureProjectRows() throws {
         _ = NSApplication.shared
         let probe = RefreshProbe()
         func root(_ revision: UInt64, showsAll: Bool = false) -> ConsoleNativeOutline<RefreshProbeRow, Text> {
             ConsoleNativeOutline(groups: {
-                [ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("Project")),
+                [ConsoleNativeOutlineGroup(id: "project", header: AnyView(Text("Project")),
                     rows: (showsAll ? ["session", "older"] : ["session"]).map { RefreshProbeRow(id: $0) }, isExpanded: true)]
             }, presentation: .init(entityRevision: revision, sessionRevision: 1, archiveRevision: 1,
                 projectionCount: 1, projectionKey: nil, selectedSessionID: nil, selectedTaskID: nil,
-                selectedWorkID: nil, online: true, language: "en", search: "",
-                fullyExpandedWorkIDs: showsAll ? ["work"] : [])) { row in
+                selectedProjectID: nil, online: true, language: "en", search: "",
+                fullyExpandedProjectIDs: showsAll ? ["project"] : [])) { row in
                 probe.configurations += 1
                 return Text(row.id)
             }
@@ -240,15 +240,15 @@ final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
 
     private func motionTasks(count: Int, session: TaskSession) -> [CorptieTask] {
         (0..<count).map { index in
-            CorptieTask(id: "task:\(index)", workId: "work:motion", title: "Task \(index) with a long title",
+            CorptieTask(id: "task:\(index)", projectId: "project:motion", title: "Task \(index) with a long title",
                   priority: "medium", lifecycleState: "in_progress",
                 mainRoleId: "role:motion", currentSessionId: session.id, executionStatus: "idle",
                 acceptanceAssessment: nil, completionSuggestion: nil, createdAt: "", updatedAt: "")
         }
     }
 
-    func testDefaultPreviewUsesPreparedFiveRootsAcrossRepeatedWorkToggles() async throws {
-        let suite = "ConsoleWorkOutlineDisclosureTests.preview.\(UUID().uuidString)"
+    func testDefaultPreviewUsesPreparedFiveRootsAcrossRepeatedProjectToggles() async throws {
+        let suite = "ConsoleProjectOutlineDisclosureTests.preview.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ConsoleOutlineExpansionPreferences(defaults: defaults)
@@ -259,11 +259,11 @@ final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
         var child = tasks.removeLast()
         child.parentTaskId = tasks[0].id
         tasks.insert(child, at: 1)
-        await store.prepare(key: key, tasks: tasks, works: [], sessions: [])
+        await store.prepare(key: key, tasks: tasks, projects: [], sessions: [])
         for _ in 0..<20 {
-            preferences.toggleWork(workID: "work:motion")
-            await store.prepare(key: key, tasks: tasks, works: [], sessions: [])
-            let rows = try XCTUnwrap(store.prepared.workRowsByWorkID["work:motion"])
+            preferences.toggleProject(projectID: "project:motion")
+            await store.prepare(key: key, tasks: tasks, projects: [], sessions: [])
+            let rows = try XCTUnwrap(store.prepared.projectRowsByProjectID["project:motion"])
             XCTAssertEqual(rows.rootCount, 999)
             XCTAssertEqual(rows.rows(showsAll: false).map(\.id), ["task:0", "task:999", "task:1", "task:2", "task:3", "task:4"])
             XCTAssertEqual(rows.rows(showsAll: true).count, 1_000)
@@ -272,13 +272,13 @@ final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
         XCTAssertFalse(store.lastComputationUsedMainThread)
     }
 
-    func testWorkChatEntryOpensWithoutHoverAndTitleIdentifiesItsWork() throws {
+    func testProjectChatEntryOpensWithoutHoverAndTitleIdentifiesItsProject() throws {
         _ = NSApplication.shared
         var session = try motionSession()
-        session.sessionKind = .workChat; session.taskId = nil; session.workId = "work:motion"
+        session.sessionKind = .projectChat; session.taskId = nil; session.projectId = "project:motion"
         let row = SessionRowModel(session: session)
         var opens = 0
-        let host = NSHostingView(rootView: ConsoleWorkChatRowContent(row: row, isSelected: false) { opens += 1 })
+        let host = NSHostingView(rootView: ConsoleProjectChatRowContent(row: row, isSelected: false) { opens += 1 })
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 280, height: 30),
             styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -294,163 +294,163 @@ final class ConsoleWorkOutlineDisclosureTests: XCTestCase {
         }
         settle(0.05)
         XCTAssertEqual(opens, 1)
-        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, workName: "Project A"), "Project A · \(L10n("Work Chat"))")
-        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, workName: nil), L10n("Project Chat"))
+        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, projectName: "Project A"), "Project A · \(L10n("Project Chat"))")
+        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, projectName: nil), L10n("Project Chat"))
         session.sessionKind = .worker
-        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, workName: "Project A"), session.title)
+        XCTAssertEqual(SessionConversationHeaderSurface.displayTitle(session: session, projectName: "Project A"), session.title)
     }
 
-    func testManualWorkOrderRestoresAfterRecreatingStoreAndInitialEmptyInventory() async throws {
-        let suite = "ConsoleWorkOutlineDisclosureTests.workOrder.\(UUID().uuidString)"
+    func testManualProjectOrderRestoresAfterRecreatingStoreAndInitialEmptyInventory() async throws {
+        let suite = "ConsoleProjectOutlineDisclosureTests.projectOrder.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        func work(_ id: String) -> Work {
-            Work(id: id, workspaceId: "workspace:test", name: id, description: "", status: "active",
+        func project(_ id: String) -> Project {
+            Project(id: id, workspaceId: "workspace:test", name: id, description: "", status: "active",
                 profile: "", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
         }
-        let works = [work("work:a"), work("work:b"), work("work:c")]
+        let projects = [project("project:a"), project("project:b"), project("project:c")]
         let store = ConsoleOutlineProjectionStore(defaults: defaults)
         await store.prepare(key: .init(entityRevision: 1, sessionRevision: 0, search: "", sort: .standard),
-            tasks: [], works: works, sessions: [])
-        XCTAssertTrue(store.moveWork("work:c", relativeTo: "work:a", after: false))
+            tasks: [], projects: projects, sessions: [])
+        XCTAssertTrue(store.moveProject("project:c", relativeTo: "project:a", after: false))
         let restored = ConsoleOutlineProjectionStore(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         await restored.prepare(key: .init(entityRevision: 0, sessionRevision: 0, search: "", sort: .standard),
-            tasks: [], works: [], sessions: [])
+            tasks: [], projects: [], sessions: [])
         await restored.prepare(key: .init(entityRevision: 1, sessionRevision: 0, search: "", sort: .name),
-            tasks: [], works: works, sessions: [])
-        XCTAssertEqual(restored.prepared.works.map(\.id), ["work:c", "work:a", "work:b"])
+            tasks: [], projects: projects, sessions: [])
+        XCTAssertEqual(restored.prepared.projects.map(\.id), ["project:c", "project:a", "project:b"])
         await restored.prepare(key: .init(entityRevision: 2, sessionRevision: 0, search: "", sort: .updated),
-            tasks: [], works: [work("work:new"), works[1], works[0]], sessions: [])
-        XCTAssertEqual(restored.prepared.works.map(\.id), ["work:a", "work:b", "work:new"])
-        XCTAssertTrue(restored.moveWork("work:new", relativeTo: "work:a", after: false))
+            tasks: [], projects: [project("project:new"), projects[1], projects[0]], sessions: [])
+        XCTAssertEqual(restored.prepared.projects.map(\.id), ["project:a", "project:b", "project:new"])
+        XCTAssertTrue(restored.moveProject("project:new", relativeTo: "project:a", after: false))
         let again = ConsoleOutlineProjectionStore(defaults: defaults)
         await again.prepare(key: .init(entityRevision: 3, sessionRevision: 0, search: "", sort: .standard),
-            tasks: [], works: [works[0], works[1], work("work:new")], sessions: [])
-        XCTAssertEqual(again.prepared.works.map(\.id), ["work:new", "work:a", "work:b"])
+            tasks: [], projects: [projects[0], projects[1], project("project:new")], sessions: [])
+        XCTAssertEqual(again.prepared.projects.map(\.id), ["project:new", "project:a", "project:b"])
     }
 
-    func testManualWorkOrderSurvivesRefreshAndInFlightPreparationWithoutRebuildingTasks() async throws {
+    func testManualProjectOrderSurvivesRefreshAndInFlightPreparationWithoutRebuildingTasks() async throws {
         let session = try motionSession(), store = ConsoleOutlineProjectionStore()
-        func work(_ id: String) -> Work {
-            Work(id: id, workspaceId: "workspace:test", name: id, description: "", status: "active",
+        func project(_ id: String) -> Project {
+            Project(id: id, workspaceId: "workspace:test", name: id, description: "", status: "active",
                 profile: "", tags: [], contributorRoleIds: [], createdAt: "", updatedAt: "")
         }
-        let works = [work("work:motion"), work("work:b"), work("work:c")]
+        let projects = [project("project:motion"), project("project:b"), project("project:c")]
         let tasks = motionTasks(count: 1_000, session: session)
         func key(_ revision: UInt64) -> ConsoleOutlineProjectionKey {
             .init(entityRevision: revision, sessionRevision: 0, search: "", sort: .name)
         }
-        await store.prepare(key: key(1), tasks: tasks, works: works, sessions: [])
+        await store.prepare(key: key(1), tasks: tasks, projects: projects, sessions: [])
         let count = store.computationCount
-        let revision = store.prepared.workRowsByWorkID[works[0].id]?.structureRevision
-        XCTAssertTrue(store.moveWork(works[2].id, relativeTo: works[0].id, after: false))
-        XCTAssertEqual(store.prepared.works.map(\.id), [works[2].id, works[0].id, works[1].id])
+        let revision = store.prepared.projectRowsByProjectID[projects[0].id]?.structureRevision
+        XCTAssertTrue(store.moveProject(projects[2].id, relativeTo: projects[0].id, after: false))
+        XCTAssertEqual(store.prepared.projects.map(\.id), [projects[2].id, projects[0].id, projects[1].id])
         XCTAssertEqual(store.computationCount, count)
-        XCTAssertEqual(store.prepared.workRowsByWorkID[works[0].id]?.structureRevision, revision)
-        XCTAssertFalse(store.moveWork("missing", relativeTo: works[0].id, after: false))
-        XCTAssertFalse(store.moveWork(works[0].id, relativeTo: works[0].id, after: false))
-        let pending = Task { await store.prepare(key: key(2), tasks: tasks, works: works.reversed(), sessions: []) }
+        XCTAssertEqual(store.prepared.projectRowsByProjectID[projects[0].id]?.structureRevision, revision)
+        XCTAssertFalse(store.moveProject("missing", relativeTo: projects[0].id, after: false))
+        XCTAssertFalse(store.moveProject(projects[0].id, relativeTo: projects[0].id, after: false))
+        let pending = Task { await store.prepare(key: key(2), tasks: tasks, projects: projects.reversed(), sessions: []) }
         while store.requestedKey != key(2) { await Task.yield() }
-        XCTAssertTrue(store.moveWork(works[2].id, relativeTo: works[1].id, after: true))
+        XCTAssertTrue(store.moveProject(projects[2].id, relativeTo: projects[1].id, after: true))
         await pending.value
-        XCTAssertEqual(store.prepared.works.map(\.id), works.map(\.id))
-        XCTAssertEqual(store.prepared.workRowsByWorkID[works[0].id]?.structureRevision, revision)
-        await store.prepare(key: key(3), tasks: tasks, works: works.reversed(), sessions: [])
-        XCTAssertEqual(store.prepared.works.map(\.id), works.map(\.id))
+        XCTAssertEqual(store.prepared.projects.map(\.id), projects.map(\.id))
+        XCTAssertEqual(store.prepared.projectRowsByProjectID[projects[0].id]?.structureRevision, revision)
+        await store.prepare(key: key(3), tasks: tasks, projects: projects.reversed(), sessions: [])
+        XCTAssertEqual(store.prepared.projects.map(\.id), projects.map(\.id))
     }
 
-    func testSortModesAndActivityKeepWorkPositionsWhileOrderingTasks() async throws {
+    func testSortModesAndActivityKeepProjectPositionsWhileOrderingTasks() async throws {
         let session = try motionSession(), store = ConsoleOutlineProjectionStore()
-        func work(_ id: String, _ name: String) -> Work {
-            Work(id: id, workspaceId: "workspace:test", name: name, description: "", status: "active",
+        func project(_ id: String, _ name: String) -> Project {
+            Project(id: id, workspaceId: "workspace:test", name: name, description: "", status: "active",
                 profile: "", tags: [], contributorRoleIds: [], createdAt: "2026-01-01", updatedAt: "2026-01-01")
         }
-        let first = work("work:motion", "Zulu"), second = work("work:other", "Alpha")
-        let added = work("work:new", "Aardvark")
+        let first = project("project:motion", "Zulu"), second = project("project:other", "Alpha")
+        let added = project("project:new", "Aardvark")
         let base = motionTasks(count: 2, session: session)
         var tasks = base
         tasks[0].title = "Zulu"; tasks[1].title = "Alpha"
         tasks[0].updatedAt = "2026-01-02"; tasks[1].updatedAt = "2026-01-01"
-        func prepare(_ revision: UInt64, _ sort: WorkOutlineSort, _ works: [Work], sessions: [TaskSession] = []) async {
+        func prepare(_ revision: UInt64, _ sort: ProjectOutlineSort, _ projects: [Project], sessions: [TaskSession] = []) async {
             await store.prepare(key: .init(entityRevision: revision, sessionRevision: revision, search: "", sort: sort),
-                tasks: tasks, works: works, sessions: sessions)
+                tasks: tasks, projects: projects, sessions: sessions)
         }
         await prepare(1, .standard, [first, second])
-        XCTAssertEqual(store.prepared.works.map(\.id), [first.id, second.id])
+        XCTAssertEqual(store.prepared.projects.map(\.id), [first.id, second.id])
         await prepare(2, .name, [second, first])
-        XCTAssertEqual(store.prepared.works.map(\.id), [first.id, second.id])
-        XCTAssertEqual(store.prepared.workRowsByWorkID[first.id]?.allRows.map(\.id), [tasks[1].id, tasks[0].id])
+        XCTAssertEqual(store.prepared.projects.map(\.id), [first.id, second.id])
+        XCTAssertEqual(store.prepared.projectRowsByProjectID[first.id]?.allRows.map(\.id), [tasks[1].id, tasks[0].id])
         var active = session
-        active.taskId = tasks[1].id; active.workId = second.id
+        active.taskId = tasks[1].id; active.projectId = second.id
         active.lastMessageAt = "2026-12-01"
         await prepare(3, .updated, [second, first], sessions: [active])
-        XCTAssertEqual(store.prepared.works.map(\.id), [first.id, second.id])
-        XCTAssertEqual(store.prepared.workRowsByWorkID[first.id]?.allRows.map(\.id), [tasks[1].id, tasks[0].id])
+        XCTAssertEqual(store.prepared.projects.map(\.id), [first.id, second.id])
+        XCTAssertEqual(store.prepared.projectRowsByProjectID[first.id]?.allRows.map(\.id), [tasks[1].id, tasks[0].id])
         await prepare(4, .name, [added, second, first])
-        XCTAssertEqual(store.prepared.works.map(\.id), [first.id, second.id, added.id])
+        XCTAssertEqual(store.prepared.projects.map(\.id), [first.id, second.id, added.id])
         await prepare(5, .updated, [added, second])
-        XCTAssertEqual(store.prepared.works.map(\.id), [second.id, added.id])
+        XCTAssertEqual(store.prepared.projects.map(\.id), [second.id, added.id])
     }
 
-    func testBackgroundPreparationReusesOtherWorksAndDiscardsSupersededRequests() async throws {
+    func testBackgroundPreparationReusesOtherProjectsAndDiscardsSupersededRequests() async throws {
         let session = try motionSession(), store = ConsoleOutlineProjectionStore()
         var tasks = motionTasks(count: 300, session: session)
         var other = motionTasks(count: 1, session: session)[0]
-        other.workId = "work:other"
-        // Different IDs across the two Works are required by the inventory contract.
-        other = CorptieTask(id: "task:other", workId: other.workId, title: "Other",
+        other.projectId = "project:other"
+        // Different IDs across the two Projects are required by the inventory contract.
+        other = CorptieTask(id: "task:other", projectId: other.projectId, title: "Other",
              priority: "medium", lifecycleState: "todo", mainRoleId: nil,
             currentSessionId: nil, executionStatus: nil, createdAt: "", updatedAt: "")
         tasks.append(other)
-        func key(_ revision: UInt64, sort: WorkOutlineSort = .standard) -> ConsoleOutlineProjectionKey {
+        func key(_ revision: UInt64, sort: ProjectOutlineSort = .standard) -> ConsoleOutlineProjectionKey {
             .init(entityRevision: revision, sessionRevision: 0, search: "", sort: sort)
         }
-        await store.prepare(key: key(1), tasks: tasks, works: [], sessions: [])
+        await store.prepare(key: key(1), tasks: tasks, projects: [], sessions: [])
         XCTAssertFalse(store.lastComputationUsedMainThread)
-        let structureRevision = store.prepared.workRowsByWorkID["work:motion"]?.structureRevision
+        let structureRevision = store.prepared.projectRowsByProjectID["project:motion"]?.structureRevision
         tasks[0].priority = "urgent"
-        await store.prepare(key: key(2), tasks: tasks, works: [], sessions: [])
-        XCTAssertTrue(store.rebuiltWorkIDs.isEmpty)
-        XCTAssertEqual(store.prepared.workRowsByWorkID["work:motion"]?.structureRevision, structureRevision)
-        XCTAssertEqual(store.prepared.workRowsByWorkID["work:motion"]?.allRows.first?.priority, tasks[0].priority)
-        await store.prepare(key: key(3, sort: .name), tasks: tasks, works: [], sessions: [])
+        await store.prepare(key: key(2), tasks: tasks, projects: [], sessions: [])
+        XCTAssertTrue(store.rebuiltProjectIDs.isEmpty)
+        XCTAssertEqual(store.prepared.projectRowsByProjectID["project:motion"]?.structureRevision, structureRevision)
+        XCTAssertEqual(store.prepared.projectRowsByProjectID["project:motion"]?.allRows.first?.priority, tasks[0].priority)
+        await store.prepare(key: key(3, sort: .name), tasks: tasks, projects: [], sessions: [])
         tasks[0].title = "ZZZ"
-        await store.prepare(key: key(4, sort: .name), tasks: tasks, works: [], sessions: [])
-        XCTAssertEqual(store.rebuiltWorkIDs, ["work:motion"])
+        await store.prepare(key: key(4, sort: .name), tasks: tasks, projects: [], sessions: [])
+        XCTAssertEqual(store.rebuiltProjectIDs, ["project:motion"])
         let large = motionTasks(count: 10_000, session: session)
-        let pending = Task { await store.prepare(key: key(5), tasks: large, works: [], sessions: []) }
+        let pending = Task { await store.prepare(key: key(5), tasks: large, projects: [], sessions: []) }
         for _ in 0..<1_000 {
             if store.requestedKey == key(5) { break }
             await Task.yield()
         }
         XCTAssertEqual(store.requestedKey, key(5))
-        await store.prepare(key: key(4, sort: .name), tasks: tasks, works: [], sessions: [])
+        await store.prepare(key: key(4, sort: .name), tasks: tasks, projects: [], sessions: [])
         await pending.value
         XCTAssertEqual(store.preparedKey, key(4, sort: .name), "Returning to an already prepared view must cancel a pending replacement")
-        XCTAssertEqual(store.prepared.workRowsByWorkID["work:motion"]?.allRows.count, 300)
+        XCTAssertEqual(store.prepared.projectRowsByProjectID["project:motion"]?.allRows.count, 300)
     }
 
-    func testChangingOneWorkDoesNotInvalidateOtherWorkOrChatObservers() throws {
-        let suite = "ConsoleWorkOutlineDisclosureTests.isolation.\(UUID().uuidString)"
+    func testChangingOneProjectDoesNotInvalidateOtherProjectOrChatObservers() throws {
+        let suite = "ConsoleProjectOutlineDisclosureTests.isolation.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = ConsoleOutlineExpansionPreferences(defaults: defaults)
         let selected = BodyCounts(), sibling = BodyCounts(), chat = BodyCounts()
-        withObservationTracking { _ = preferences.isWorkExpanded("work:a") }
+        withObservationTracking { _ = preferences.isProjectExpanded("project:a") }
             onChange: { MainActor.assumeIsolated { selected.root += 1 } }
-        withObservationTracking { _ = preferences.isWorkExpanded("work:b") }
+        withObservationTracking { _ = preferences.isProjectExpanded("project:b") }
             onChange: { MainActor.assumeIsolated { sibling.root += 1 } }
         withObservationTracking { _ = preferences.isAssistantCollapsed }
             onChange: { MainActor.assumeIsolated { chat.root += 1 } }
-        preferences.setWorkExpanded(true, workID: "work:a")
+        preferences.setProjectExpanded(true, projectID: "project:a")
         XCTAssertEqual(selected.root, 1)
         XCTAssertEqual(sibling.root, 0)
         XCTAssertEqual(chat.root, 0)
-        XCTAssertTrue(preferences.isWorkExpanded("work:a"))
-        XCTAssertFalse(preferences.isWorkExpanded("work:b"))
+        XCTAssertTrue(preferences.isProjectExpanded("project:a"))
+        XCTAssertFalse(preferences.isProjectExpanded("project:b"))
         let restored = ConsoleOutlineExpansionPreferences(defaults: defaults)
-        XCTAssertTrue(restored.isWorkExpanded("work:a"))
-        preferences.removeWork("work:a")
-        XCTAssertFalse(preferences.isWorkExpanded("work:a"))
+        XCTAssertTrue(restored.isProjectExpanded("project:a"))
+        preferences.removeProject("project:a")
+        XCTAssertFalse(preferences.isProjectExpanded("project:a"))
     }
 }

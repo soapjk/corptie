@@ -157,31 +157,31 @@ final class ComposerShellPolicyTests: XCTestCase {
         XCTAssertEqual(ComposerKeyPolicy.action(for: .escape, shift: false, hasMarkedText: false, mentionMenuActive: false), .passThrough)
     }
 
-    func testMentionCatalogOrdersWorksBeforeTheirSessionsAndOrphansLast() {
+    func testMentionCatalogOrdersProjectsBeforeTheirSessionsAndOrphansLast() {
         let suggestions = ComposerMentionCatalog.suggestions(
-            works: [.init(id: "w1", name: "Alpha"), .init(id: "w2", name: "Beta")],
+            projects: [.init(id: "w1", name: "Alpha"), .init(id: "w2", name: "Beta")],
             sessions: [
-                .init(id: "s-orphan", title: "Loose", workId: nil),
-                .init(id: "s-b", title: "Beta chat", workId: "w2"),
-                .init(id: "s-a", title: "Alpha chat", workId: "w1"),
-                .init(id: "s-current", title: "Me", workId: "w1"),
+                .init(id: "s-orphan", title: "Loose", projectId: nil),
+                .init(id: "s-b", title: "Beta chat", projectId: "w2"),
+                .init(id: "s-a", title: "Alpha chat", projectId: "w1"),
+                .init(id: "s-current", title: "Me", projectId: "w1"),
             ],
             currentSessionID: "s-current", activeMentionIDs: [], query: "")
 
-        XCTAssertEqual(suggestions.map(\.id), ["work:w1", "session:s-a", "work:w2", "session:s-b", "session:s-orphan"])
+        XCTAssertEqual(suggestions.map(\.id), ["project:w1", "session:s-a", "project:w2", "session:s-b", "session:s-orphan"])
         XCTAssertEqual(suggestions[1].detail, "Session · Project: Alpha")
         XCTAssertEqual(suggestions[4].detail, "Session")
     }
 
     func testMentionCatalogFiltersActiveMentionsAndQuery() {
-        let works: [ComposerMentionCatalog.Work] = [.init(id: "w1", name: "Alpha"), .init(id: "w2", name: "Beta")]
-        let filtered = ComposerMentionCatalog.suggestions(works: works, sessions: [], currentSessionID: "x",
-                                                          activeMentionIDs: ["work:w1"], query: " al ")
+        let projects: [ComposerMentionCatalog.Project] = [.init(id: "w1", name: "Alpha"), .init(id: "w2", name: "Beta")]
+        let filtered = ComposerMentionCatalog.suggestions(projects: projects, sessions: [], currentSessionID: "x",
+                                                          activeMentionIDs: ["project:w1"], query: " al ")
         XCTAssertTrue(filtered.isEmpty)
-        let matched = ComposerMentionCatalog.suggestions(works: works, sessions: [], currentSessionID: "x",
+        let matched = ComposerMentionCatalog.suggestions(projects: projects, sessions: [], currentSessionID: "x",
                                                          activeMentionIDs: [], query: "bet")
-        XCTAssertEqual(matched.map(\.id), ["work:w2"])
-        let saturated = ComposerMentionCatalog.suggestions(works: works, sessions: [], currentSessionID: "x",
+        XCTAssertEqual(matched.map(\.id), ["project:w2"])
+        let saturated = ComposerMentionCatalog.suggestions(projects: projects, sessions: [], currentSessionID: "x",
                                                            activeMentionIDs: Set((0..<8).map { "session:\($0)" }), query: "")
         XCTAssertTrue(saturated.isEmpty)
     }

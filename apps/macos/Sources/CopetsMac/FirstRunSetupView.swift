@@ -24,7 +24,7 @@ struct SchemaMigrationProgress: Decodable, Equatable {
     @MainActor var phaseLabel: String {
         switch phase {
         case "schema": return L10n("初始化数据结构")
-        case "work": return L10n("升级工作区数据")
+        case "project", "work": return L10n("升级工作区数据")
         case "memory": return L10n("升级记忆数据")
         case "routing": return L10n("升级会话路由")
         case "items": return L10n("升级消息数据")
@@ -108,10 +108,10 @@ struct ProviderRuntimeEnvironment: Decodable, Equatable {
 struct FirstRunStatus: Decodable {
     var providers: [FirstRunProvider]
     let completed: Bool
-    let hasWorks: Bool
+    let hasProjects: Bool
     var defaultProviderId: String?
     let assistantSessionId: String?
-    let workSessionId: String?
+    let projectSessionId: String?
 
     var canContinue: Bool { providers.contains { $0.enabled && $0.executable } }
 

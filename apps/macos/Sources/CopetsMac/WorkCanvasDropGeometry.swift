@@ -4,12 +4,12 @@ import RectanglePacking
 /// Reuse the existing native MaxRects bridge, reserving the dropped card first.
 /// Translate the packing origin, rather than rounding the user's world coordinate.
 /// Runs only on entry/drop; no physics, text reads or per-frame measurement.
-enum WorkCanvasClusterGeometry {
+enum ProjectCanvasClusterGeometry {
     static let nativePackingLimit = 256
     /// World-space density is content-driven, never a viewport-width constraint.
     static func packingWidth(_ frames: [String: CGRect], active: String) -> CGFloat {
         guard let anchor = frames[active] else { return 1 }
-        let gap = WorkCanvasDropGeometry.gap
+        let gap = ProjectCanvasDropGeometry.gap
         let largest = frames.values.map { ceil($0.width) }.max() ?? 1
         let neighbour = frames.filter { $0.key != active }.values.map { ceil($0.width) }.max()
         let pairWidth = neighbour.map { ceil(anchor.width) + gap + $0 } ?? largest
@@ -32,10 +32,10 @@ enum WorkCanvasClusterGeometry {
         let neighbour = frames.filter { $0.key != active }.values.map { ceil($0.width) }.max() ?? 0
         // Give the space beside the anchor full usable columns, not two
         // half-columns. This only translates the bin; its world point is fixed.
-        let slot = neighbour + WorkCanvasDropGeometry.gap
+        let slot = neighbour + ProjectCanvasDropGeometry.gap
         let localX = neighbour > 0 ? floor(centredX / slot) * slot : 0
         let origin = CGPoint(x: anchor.minX - localX, y: anchor.minY)
-        let gap = WorkCanvasDropGeometry.gap
+        let gap = ProjectCanvasDropGeometry.gap
         if stripWidth + gap <= 32768, ids.count <= nativePackingLimit,
            ids.allSatisfy({ frames[$0]!.height + gap <= 1_000_000 }),
            let pinnedIndex = ids.firstIndex(of: active) {
@@ -92,7 +92,7 @@ enum WorkCanvasClusterGeometry {
 /// One-shot, axis-aligned minimum translation. Occupied spans are merged before
 /// choosing a direction, so a short move into a third card is never accepted.
 /// This preserves uninvolved cards; it is not a global repacking algorithm.
-enum WorkCanvasDropGeometry {
+enum ProjectCanvasDropGeometry {
     static let gap: CGFloat = 12
 
     static func resolve(_ frames: [String: CGRect], active: String) -> [String: CGRect] {

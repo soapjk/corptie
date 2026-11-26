@@ -102,7 +102,7 @@
 "Worktree “%@” at %@ can be merged locally into main before the session is deleted. If it has uncommitted changes, this session will generate the commit message. No remote push will be performed." = "Worktree “%@” at %@ can be merged locally into main before the session is deleted. If it has uncommitted changes, this session will generate the commit message. No remote push will be performed.";
 "Merge into main and Delete" = "Merge into main and Delete";
 "Delete Only" = "Delete Only";
-"Manage project worktrees and service" = "Manage project worktrees and service";
+"Manage repository worktrees and service" = "Manage repository worktrees and service";
 "Checking for changes to push" = "Checking for changes to push";
 "GitHub push is unavailable" = "GitHub push is unavailable";
 "No changes or commits to push" = "No changes or commits to push";
@@ -115,7 +115,7 @@
 "Service is running older or modified code" = "Service is running older or modified code";
 "Service is stopped" = "Service is stopped";
 "Service version is unknown" = "Service version is unknown";
-"Project Worktrees" = "Project Worktrees";
+"Repository Worktrees" = "Repository Worktrees";
 "Clean Up Merged (%d)" = "Clean Up Merged (%d)";
 "Integrate Completed (%d)" = "Integrate Completed (%d)";
 "Serially merge every completed Worktree in this Project into main" = "Serially merge every completed Worktree in this Project into main";
@@ -170,7 +170,7 @@
 "Removed %d merged Worktrees" = "Removed %d merged Worktrees";
 "Removed %d Worktrees; %d could not be removed:\n%@" = "Removed %d Worktrees; %d could not be removed:\n%@";
 "%d worktrees are not merged into main" = "%d worktrees are not merged into main";
-"Loading project worktrees" = "Loading project worktrees";
+"Loading repository worktrees" = "Loading repository worktrees";
 "Loading earlier messages…" = "Loading earlier messages…";
 "Load earlier messages" = "Load earlier messages";
 "Earlier messages could not be loaded" = "Earlier messages could not be loaded";
@@ -178,7 +178,7 @@
 "Could not load earlier messages." = "Could not load earlier messages.";
 "The history page did not advance." = "The history page did not advance.";
 "The history cursor is no longer valid. Please retry." = "The history cursor is no longer valid. Please retry.";
-"Could not load project worktrees" = "Could not load project worktrees";
+"Could not load repository worktrees" = "Could not load repository worktrees";
 "Complete and remove this worktree?" = "Complete and remove this worktree?";
 "Reclaim this Worktree?" = "Reclaim this Worktree?";
 "Reclaim Worktree" = "Reclaim Worktree";
@@ -238,10 +238,10 @@
 "Local Agent files detected" = "Local Agent files detected";
 "Choose how Corptie should handle them before committing." = "Choose how Corptie should handle them before committing.";
 "Detected these local Agent files:" = "Detected these local Agent files:";
-"Add matching paths to the project .gitignore" = "Add matching paths to the project .gitignore";
+"Add matching paths to the repository .gitignore" = "Add matching paths to the repository .gitignore";
 "Include these files in the commit" = "Include these files in the commit";
-"Do not remind me again for this project" = "Do not remind me again for this project";
-"Corptie will append only the matching root paths to the project .gitignore. Existing rules will be preserved." = "Corptie will append only the matching root paths to the project .gitignore. Existing rules will be preserved.";
+"Do not remind me again for this repository" = "Do not remind me again for this repository";
+"Corptie will append only the matching root paths to the repository .gitignore. Existing rules will be preserved." = "Corptie will append only the matching root paths to the repository .gitignore. Existing rules will be preserved.";
 "These files may be stored in Git history and included in a GitHub push." = "These files may be stored in Git history and included in a GitHub push.";
 "Update .gitignore and Commit" = "Update .gitignore and Commit";
 "Commit These Files" = "Commit These Files";
@@ -303,10 +303,10 @@
 "Not in sync with main" = "Not in sync with main";
 "Sync unknown" = "Sync unknown";
 "Unavailable" = "Unavailable";
-"Could not initialize project tools." = "Could not initialize project tools.";
-"Project tools update started" = "Project tools update started";
-"Project tools initialization started" = "Project tools initialization started";
-"Project service action failed." = "Project service action failed.";
+"Could not initialize repository tools." = "Could not initialize repository tools.";
+"Repository tools update started" = "Repository tools update started";
+"Repository tools initialization started" = "Repository tools initialization started";
+"Repository service action failed." = "Repository service action failed.";
 "Worktree action failed." = "Worktree action failed.";
 "Commit changes in this Worktree?" = "Commit changes in this Worktree?";
 "Commit changes" = "Commit changes";
@@ -347,12 +347,12 @@
 "Could not generate commit message." = "Could not generate commit message.";
 "Service profile does not match the selected profile" = "Service profile does not match the selected profile";
 "Running build cannot be verified" = "Running build cannot be verified";
-"Update the project toolset to verify this service" = "Update the project toolset to verify this service";
+"Update the repository toolset to verify this service" = "Update the repository toolset to verify this service";
 "Service is running but unhealthy" = "Service is running but unhealthy";
 "Service profile" = "Service profile";
 "Rebuild and Restart" = "Rebuild and Restart";
 "Build and Start" = "Build and Start";
-"This project uses an older Corptie toolset." = "This project uses an older Corptie toolset.";
+"This repository uses an older Corptie toolset." = "This repository uses an older Corptie toolset.";
 "Update it before rebuilding or claiming that the running service is current." = "Update it before rebuilding or claiming that the running service is current.";
 "Service profile mismatch" = "Service profile mismatch";
 "Build version unverified" = "Build version unverified";
@@ -381,7 +381,7 @@
 "Earliest banked reset expiry: %@" = "Earliest banked reset expiry: %@";
 "Banked reset expiry unavailable" = "Banked reset expiry unavailable";
 
-/* Console, Sessions, Work, CorptieTask, and Agent surfaces */
+/* Console, Sessions, Project, CorptieTask, and Agent surfaces */
 "控制台" = "Console";
 "设置" = "Settings";
 "暂无会话" = "No Sessions";
@@ -702,7 +702,7 @@
 "Resolve the conflicts in main (%@), stage the resolved files, then choose Retry after Manual Resolution. Conflicts: %@" = "Resolve the conflicts in main (%@), stage the resolved files, then choose Retry after Manual Resolution. Conflicts: %@";
 "Active Session: %@" = "Active Session: %@";
 "An active Session is still modifying this Worktree. Stop it before integrating." = "An active Session is still modifying this Worktree. Stop it before integrating.";
-"Local Agent configuration links cannot be committed. Replace them with real project files first." = "Local Agent configuration links cannot be committed. Replace them with real project files first.";
+"Local Agent configuration links cannot be committed. Replace them with real repository files first." = "Local Agent configuration links cannot be committed. Replace them with real repository files first.";
 "Session %@ is resolving conflicts in %@. Return here and retry after it finishes." = "Session %@ is resolving conflicts in %@. Return here and retry after it finishes.";
 "The conflict Session stopped before completing. Open its Session to inspect or resume it." = "The conflict Session stopped before completing. Open its Session to inspect or resume it.";
 "修改请求" = "Change Request";
@@ -927,7 +927,7 @@
 "Structured Memory for the selected owner." = "Structured Memory for the selected owner.";
 "Add Memory" = "Add Memory";
 "Add structured Memory" = "Add structured Memory";
-"Choose the narrowest scope that should be affected. CorptieTask is local, Project is shared by the work, and Role is long-term." = "Choose the narrowest scope that should be affected. CorptieTask is local, Project is shared by the project, and Role is long-term.";
+"Choose the narrowest scope that should be affected. CorptieTask is local, Project is shared by the project, and Role is long-term." = "Choose the narrowest scope that should be affected. CorptieTask is local, Project is shared by the project, and Role is long-term.";
 "Memory layer" = "Memory layer";
 "All scopes" = "All scopes";
 "Extraction queue" = "Extraction queue";
@@ -2411,3 +2411,7 @@
 "合并冲突待处理（%lld）" = "Merge conflicts requiring attention (%lld)";
 
 "合并冲突待处理" = "Pending merge conflicts";
+
+"Retry loading Artifacts" = "Retry loading Artifacts";
+
+"This Artifact is read-only in this task." = "This Artifact is read-only in this task.";

@@ -20,8 +20,8 @@ final class MessageLinkResolverTests: XCTestCase {
     func testLegacyArtifactNamespacesAndEncodedIdentitiesRemainSupported() throws {
         for (link, id) in [
             ("artifact:report", "artifact:report"),
-            ("artifact:worker-work:report-1", "artifact:worker-work:report-1"),
-            ("artifact:worker-work%3Areport-1", "artifact:worker-work:report-1")
+            ("artifact:worker-project:report-1", "artifact:worker-project:report-1"),
+            ("artifact:worker-project%3Areport-1", "artifact:worker-project:report-1")
         ] {
             let result = try MessageLinkResolver.resolve(try XCTUnwrap(URL(string: link)), baseDirectory: nil).get()
             XCTAssertEqual(result.kind, .artifact(.init(id: id)))

@@ -97,7 +97,7 @@ final class IntrinsicHeightTableView: NSTableView {
 }
 
 /// Preserve reader intent while AppKit owns painting, hit testing and fading.
-class TimelineIntentScroller: WorkOutlineThinScroller {
+class TimelineIntentScroller: ProjectOutlineThinScroller {
     var onBegin: (() -> Void)?
     var onEnd: (() -> Void)?
     func beginScrollInteraction() { enclosingScrollView?.flashScrollers() }

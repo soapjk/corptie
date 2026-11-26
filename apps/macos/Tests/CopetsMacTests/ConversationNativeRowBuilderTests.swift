@@ -487,7 +487,7 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
                   "turnId": "session-channel-message:sent", "collaborationDirection": "outbound",
                   "presentationText": "Status update", "collaborationChannelId": "channel:authorized",
                   "collaborationInitiatorSessionId": "logical:source", "collaborationRecipientSessionId": "logical:target",
-                  "collaborationSourceWorkId": "work:source", "collaborationTargetWorkId": "work:target"]),
+                  "collaborationSourceProjectId": "project:source", "collaborationTargetProjectId": "project:target"]),
             item(["id": "t2", "type": "mcpToolCall", "presentationRole": NSNull(), "turnStatus": "running"])]
         let entries = ConversationTimeline.makeEntries(from: items)
         XCTAssertEqual(entries.map(\.id), ["message:u", "process:turn:one", "message:sent", "process:turn:one:process-segment:1"])
@@ -497,10 +497,10 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
         XCTAssertFalse(rows[2].isCommentary)
     }
 
-    func testCollaborationCardsAcceptEverySessionKindAndOptionalWorkInBothSkins() throws {
+    func testCollaborationCardsAcceptEverySessionKindAndOptionalProjectInBothSkins() throws {
         for direction in ["inbound", "outbound"] {
-            for sourceKind in ["assistantChat", "workChat", "worker"] {
-                for targetKind in ["assistantChat", "workChat", "worker"] {
+            for sourceKind in ["assistantChat", "projectChat", "worker"] {
+                for targetKind in ["assistantChat", "projectChat", "worker"] {
                     let message = try item([
                         "id": "collaboration", "type": "userMessage", "presentationRole": "collaboration",
                         "text": "Authored collaboration message", "presentationText": NSNull(),
@@ -508,8 +508,8 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
                         "collaborationInitiatorSessionId": "logical:source", "collaborationInitiatorSessionTitle": "Source",
                         "collaborationRecipientSessionId": "logical:target", "collaborationRecipientSessionTitle": "Target",
                         "collaborationInitiatorSessionKind": sourceKind, "collaborationRecipientSessionKind": targetKind,
-                        "collaborationSourceWorkId": sourceKind == "assistantChat" ? NSNull() : "work:source",
-                        "collaborationTargetWorkId": targetKind == "assistantChat" ? NSNull() : "work:target"
+                        "collaborationSourceProjectId": sourceKind == "assistantChat" ? NSNull() : "project:source",
+                        "collaborationTargetProjectId": targetKind == "assistantChat" ? NSNull() : "project:target"
                     ])
                     let row = builder().nativeAppKitRow(.init(kind: .message(message)), expandedTurnIds: [])
                     XCTAssertEqual(row.nativeStyle, .agent)
@@ -522,8 +522,8 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
                     XCTAssertTrue(row.metadata.contains(L10n(direction == "inbound" ? "收到" : "发出")))
                     let route = try XCTUnwrap(row.collaborationRoute)
                     XCTAssertEqual(route.destinationKind, .existingSession)
-                    if sourceKind == "assistantChat" { XCTAssertEqual(route.sourceWork, "Project · " + L10n("未关联项目")) }
-                    if targetKind == "assistantChat" { XCTAssertEqual(route.targetWork, "Project · " + L10n("未关联项目")) }
+                    if sourceKind == "assistantChat" { XCTAssertEqual(route.sourceProject, "Project · " + L10n("未关联项目")) }
+                    if targetKind == "assistantChat" { XCTAssertEqual(route.targetProject, "Project · " + L10n("未关联项目")) }
                     for skin in [ConversationSkin.classic, .codexFlat] {
                         XCTAssertEqual(skin.surface(for: row.contentSurfaceRole), .legacy)
                         let layout = LegacyTimelineLayoutReference.shared.layout(for: row, columnWidth: 900,

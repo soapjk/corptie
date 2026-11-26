@@ -37,7 +37,7 @@ struct SessionSelectionRecoveryPolicyTests {
         let client = BackendClient()
         let window = TestWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100),
                                 styleMask: [.titled], backing: .buffered, defer: false)
-        for kind in [SessionKind.assistantChat, .workChat, .worker] {
+        for kind in [SessionKind.assistantChat, .projectChat, .worker] {
             var target = session("focus-" + kind.rawValue)
             target.sessionKind = kind
             client.select(session: target)
@@ -66,7 +66,7 @@ struct SessionSelectionRecoveryPolicyTests {
 
     private func session(_ id: String, archived: Bool = false) -> TaskSession {
         TaskSession(id: id, title: id, agent: "Agent", roleId: "agent:one",
-            sessionKind: .worker, workId: "work:one", taskId: "task:one",
+            sessionKind: .worker, projectId: "project:one", taskId: "task:one",
             status: .complete, progress: 1, summary: "", suggestedOptions: nil,
             suggestedPrompt: nil, activityStatus: nil, updatedAt: "2026-10-30T00:00:00Z",
             accent: .cyan, archived: archived, pinned: false, sortOrder: nil,

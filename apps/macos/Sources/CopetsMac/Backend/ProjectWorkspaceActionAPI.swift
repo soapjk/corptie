@@ -2,7 +2,7 @@ import Foundation
 import CorptieClientCore
 
 @MainActor
-struct ProjectWorkspaceActionAPI {
+struct RepositoryWorkspaceActionAPI {
     let baseURL: URL
     let urlSession: URLSession
     let errorMessage: (Data) -> String?
@@ -16,32 +16,32 @@ struct ProjectWorkspaceActionAPI {
         )
     }
 
-    func serviceAction(projectID: String, action: String, body: [String: Any] = [:], fallback: String) async throws {
+    func serviceAction(repositoryID: String, action: String, body: [String: Any] = [:], fallback: String) async throws {
         _ = try await post(
-            path: "projects/\(projectID)/development-service/actions/\(action)",
+            path: "repositories/\(repositoryID)/development-service/actions/\(action)",
             body: body, fallback: fallback
         )
     }
 
-    func deleteMergedWorktree(projectID: String, worktreeID: String) async throws {
+    func deleteMergedWorktree(repositoryID: String, worktreeID: String) async throws {
         _ = try await post(
-            path: "projects/\(projectID)/workspaces/\(worktreeID)/actions/delete",
+            path: "repositories/\(repositoryID)/workspaces/\(worktreeID)/actions/delete",
             body: ["deleteBranch": true], fallback: L10n("Worktree action failed.")
         )
     }
 
     func worktreeAction(
-        sessionID: String, projectID: String?, worktreeID: String,
+        sessionID: String, repositoryID: String?, worktreeID: String,
         action: String, body: [String: Any]
-    ) async throws -> ProjectWorktreeActionResponse? {
+    ) async throws -> RepositoryWorktreeActionResponse? {
         let path: String
-        if action == "restart", let projectID {
-            path = "projects/\(projectID)/workspaces/\(worktreeID)/actions/restart"
+        if action == "restart", let repositoryID {
+            path = "repositories/\(repositoryID)/workspaces/\(worktreeID)/actions/restart"
         } else {
-            path = "sessions/\(sessionID)/project-worktrees/\(worktreeID)/\(action)"
+            path = "sessions/\(sessionID)/repository-worktrees/\(worktreeID)/\(action)"
         }
         let data = try await post(path: path, body: body, fallback: L10n("Worktree action failed."))
-        return try? JSONDecoder().decode(ProjectWorktreeActionResponse.self, from: data)
+        return try? JSONDecoder().decode(RepositoryWorktreeActionResponse.self, from: data)
     }
 
     /// Unresolved Git effects on this Session's repository (the fence behind
@@ -49,7 +49,7 @@ struct ProjectWorkspaceActionAPI {
     func gitEffects(sessionID: String, worktreeID: String) async throws -> [ClientGitWorkspaceEffect] {
         struct Envelope: Decodable { let effects: [ClientGitWorkspaceEffect] }
         let data = try await post(
-            path: "sessions/\(sessionID)/project-worktrees/\(worktreeID)/git-effects",
+            path: "sessions/\(sessionID)/repository-worktrees/\(worktreeID)/git-effects",
             body: ["worktreeId": worktreeID], fallback: L10n("Could not inspect Git operations."))
         return (try? JSONDecoder().decode(Envelope.self, from: data).effects) ?? []
     }
@@ -58,7 +58,7 @@ struct ProjectWorkspaceActionAPI {
                           decision: String, reason: String?) async throws -> [ClientGitWorkspaceEffect] {
         struct Envelope: Decodable { let effects: [ClientGitWorkspaceEffect] }
         let data = try await post(
-            path: "sessions/\(sessionID)/project-worktrees/\(worktreeID)/git-effect-resolve",
+            path: "sessions/\(sessionID)/repository-worktrees/\(worktreeID)/git-effect-resolve",
             body: ["worktreeId": worktreeID, "effectId": effectID, "decision": decision, "reason": reason as Any],
             fallback: L10n("Could not resolve the Git operation."))
         return (try? JSONDecoder().decode(Envelope.self, from: data).effects) ?? []

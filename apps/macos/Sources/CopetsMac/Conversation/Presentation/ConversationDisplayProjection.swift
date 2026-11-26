@@ -364,7 +364,7 @@ func nativeCollaborationCardPresentation(
         let lowercased = value.lowercased()
         guard value != normalizedID,
               !lowercased.hasPrefix("session:"),
-              !lowercased.hasPrefix("work:"),
+              !lowercased.hasPrefix("project:"), !lowercased.hasPrefix("work:"),
               !lowercased.hasPrefix("task:") else { return fallback }
         return value
     }
@@ -405,15 +405,15 @@ func nativeCollaborationCardPresentation(
         id: item.collaborationRecipientSessionId,
         fallback: L10n("目标会话信息不可用")
     )
-    let sourceWork = readableName(
-        item.collaborationSourceWorkName,
-        id: item.collaborationSourceWorkId,
-        fallback: nonEmpty(item.collaborationSourceWorkId) == nil ? L10n("未关联项目") : L10n("来源项目")
+    let sourceProject = readableName(
+        item.collaborationSourceProjectName,
+        id: item.collaborationSourceProjectId,
+        fallback: nonEmpty(item.collaborationSourceProjectId) == nil ? L10n("未关联项目") : L10n("来源项目")
     )
-    let targetWork = readableName(
-        item.collaborationTargetWorkName,
-        id: item.collaborationTargetWorkId,
-        fallback: nonEmpty(item.collaborationTargetWorkId) == nil ? L10n("未关联项目") : L10n("目标项目")
+    let targetProject = readableName(
+        item.collaborationTargetProjectName,
+        id: item.collaborationTargetProjectId,
+        fallback: nonEmpty(item.collaborationTargetProjectId) == nil ? L10n("未关联项目") : L10n("目标项目")
     )
     let message = nonEmpty(item.presentationText)
         ?? nonEmpty(item.text)
@@ -424,7 +424,7 @@ func nativeCollaborationCardPresentation(
         fallback: L10n("目标 Task")
     )
     var lines = ["**\(L10n("消息"))**", message]
-    // Work is optional metadata. Missing Session endpoints only suppress the
+    // Project is optional metadata. Missing Session endpoints only suppress the
     // route diagram, never the collaboration card or its authored message.
     let hasRoute = (hasSourceSession && hasTargetSession)
         || (hasSourceSession && isConfirmation && item.collaborationAuthorizationKind == "session_channel")
@@ -455,12 +455,12 @@ func nativeCollaborationCardPresentation(
             routeLabel: hasTargetSession ? L10n("发送到现有会话") : L10n("将创建新的 CorptieTask"),
             sourceLabel: L10n("来源"),
             sourceSession: "Session · \(sourceSession)",
-            sourceWork: "Project · \(sourceWork)",
+            sourceProject: "Project · \(sourceProject)",
             targetLabel: L10n("目标"),
             targetName: hasTargetSession
                 ? "Session · \(targetSession)"
                 : "CorptieTask · \(targetCorptieTask)",
-            targetWork: "Project · \(targetWork)"
+            targetProject: "Project · \(targetProject)"
         ) : nil
     )
 }

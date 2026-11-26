@@ -5,7 +5,7 @@ import SwiftUI
 
 enum ContextReferenceAddMode: String, Identifiable {
     case webURL
-    case work
+    case project
     case task
     case agent
     case session
@@ -14,7 +14,7 @@ enum ContextReferenceAddMode: String, Identifiable {
     var title: String {
         switch self {
         case .webURL: "添加网页链接"
-        case .work: "引用项目"
+        case .project: "引用项目"
         case .task: "引用 CorptieTask"
         case .agent: "引用角色"
         case .session: "引用其他会话"
@@ -23,7 +23,7 @@ enum ContextReferenceAddMode: String, Identifiable {
     var referenceType: SessionContextReferenceType {
         switch self {
         case .webURL: .webURL
-        case .work: .work
+        case .project: .project
         case .task: .task
         case .agent: .agent
         case .session: .session
@@ -119,7 +119,7 @@ struct ContextReferenceAddSheet: View {
         .frame(width: 430, height: mode == .webURL ? 230 : 460)
         .task {
             switch mode {
-            case .work: await entityClient.refreshWorks()
+            case .project: await entityClient.refreshProjects()
             case .task:
                 if let loaded = await entityClient.allCorptieTasks() {
                     tasks = loaded
@@ -132,8 +132,8 @@ struct ContextReferenceAddSheet: View {
 
     private var candidates: [ContextReferenceCandidate] {
         switch mode {
-        case .work:
-            entityClient.works.map { .init(id: $0.id, title: $0.name, subtitle: $0.status, systemImage: "scope") }
+        case .project:
+            entityClient.projects.map { .init(id: $0.id, title: $0.name, subtitle: $0.status, systemImage: "scope") }
         case .task:
             tasks.map { .init(id: $0.id, title: $0.title, subtitle: $0.lifecycleState, systemImage: "checklist") }
         case .agent:
@@ -189,7 +189,7 @@ extension SessionContextReferenceType {
         switch self {
         case .localFile: "doc"
         case .webURL: "globe"
-        case .work: "scope"
+        case .project: "scope"
         case .task: "checklist"
         case .agent: "person.2"
         case .session: "bubble.left.and.bubble.right"
