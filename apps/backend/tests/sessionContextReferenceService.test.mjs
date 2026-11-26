@@ -13,11 +13,11 @@ async function fixture(onChanged) {
   store.createSession({ id: "assistant-session", title: "Assistant", sessionKind: "assistantChat", status: "complete" });
   store.createSession({ id: "referenced-session", title: "Research", sessionKind: "assistantChat", status: "complete", summary: "Stored preview" });
   const agent = store.createAgent({ name: "Researcher", description: "Finds primary sources", role: "independentContributor", capabilities: ["research"] });
-  const work = store.createWork({
-    id: "work-a", name: "Ship-context", description: "Build references",
+  const project = store.createProject({
+    id: "project-a", name: "Ship-context", description: "Build references",
     contributorAgentIds: [agent.agentId]
   });
-  store.createTask({ id: "task-a", workId: work.id, title: "Implement-resolver"});
+  store.createTask({ id: "task-a", projectId: project.id, title: "Implement-resolver"});
   const localPath = join(directory, "reference.md");
   await writeFile(localPath, "# Local reference\nUse the shared Provider contract.");
   const service = new SessionContextReferenceService({
@@ -83,7 +83,7 @@ test("Assistant Sessions persist and resolve Provider-neutral context references
     const inputs = [
       { targetType: "localFile", locator: value.localPath },
       { targetType: "webURL", locator: "https://example.com/reference" },
-      { targetType: "work", targetId: "work-a" },
+      { targetType: "project", targetId: "project-a" },
       { targetType: "task", targetId: "task-a" },
       { targetType: "agent", targetId: value.agent.agentId },
       { targetType: "session", targetId: "referenced-session" }
@@ -91,13 +91,13 @@ test("Assistant Sessions persist and resolve Provider-neutral context references
     for (const input of inputs) await value.service.create("assistant-session", input);
 
     assert.deepEqual(value.service.list("assistant-session").map((reference) => reference.targetType).sort(), [
-      "agent", "localFile", "session", "task", "webURL", "work"
+      "agent", "localFile", "session", "task", "webURL", "project"
     ]);
     const resolved = await value.service.resolve("assistant-session");
     assert.ok(resolved.prompt.includes(JSON.stringify(value.localPath)));
     assert.doesNotMatch(resolved.prompt, /Use the shared Provider contract/);
     assert.match(resolved.prompt, /Web reference body/);
-    assert.match(resolved.prompt, /Work: Ship-context/);
+    assert.match(resolved.prompt, /Project: Ship-context/);
     assert.match(resolved.prompt, /Build references/);
     assert.match(resolved.prompt, /Task: Implement-resolver/);
     assert.match(resolved.prompt, /Agent: Researcher/);
@@ -129,11 +129,11 @@ test("Task Worker Sessions can manage and resolve references; self references an
   try {
     value.store.createSession({
       id: "worker", title: "Worker", sessionKind: "worker", status: "complete",
-      workId: "work-a", taskId: "task-a"
+      projectId: "project-a", taskId: "task-a"
     });
-    const created = await value.service.create("worker", { targetType: "work", targetId: "work-a" });
+    const created = await value.service.create("worker", { targetType: "project", targetId: "project-a" });
     assert.equal(value.service.list("worker").length, 1);
-    assert.match((await value.service.resolve("worker")).prompt, /Work: Ship-context/);
+    assert.match((await value.service.resolve("worker")).prompt, /Project: Ship-context/);
     await value.service.update("worker", created.referenceId, { enabled: false });
     assert.equal((await value.service.resolve("worker")).prompt, "");
     value.service.delete("worker", created.referenceId);
@@ -142,9 +142,9 @@ test("Task Worker Sessions can manage and resolve references; self references an
       value.service.create("assistant-session", { targetType: "session", targetId: "assistant-session" }),
       { code: "CONTEXT_REFERENCE_CYCLE" }
     );
-    await value.service.create("assistant-session", { targetType: "work", targetId: "work-a" });
+    await value.service.create("assistant-session", { targetType: "project", targetId: "project-a" });
     await assert.rejects(
-      value.service.create("assistant-session", { targetType: "work", targetId: "work-a" }),
+      value.service.create("assistant-session", { targetType: "project", targetId: "project-a" }),
       { code: "CONTEXT_REFERENCE_DUPLICATE" }
     );
   } finally {
@@ -157,7 +157,7 @@ test("context resolution obeys a total budget and disabled references are omitte
   const value = await fixture();
   try {
     const first = await value.service.create("assistant-session", { targetType: "localFile", locator: value.localPath });
-    const second = await value.service.create("assistant-session", { targetType: "work", targetId: "work-a" });
+    const second = await value.service.create("assistant-session", { targetType: "project", targetId: "project-a" });
     await value.service.update("assistant-session", second.referenceId, { enabled: false });
     const resolved = await value.service.resolve("assistant-session");
     assert.equal(resolved.documents.some((document) => document.referenceId === second.referenceId), false);

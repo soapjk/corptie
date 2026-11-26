@@ -16,15 +16,15 @@ const CONTEXT_RELATION_ORDER = Object.freeze({
 });
 
 export function buildArtifactContextIndex({ store, session } = {}) {
-  const workId = session?.workId ?? session?.work_id ?? null;
+  const projectId = session?.projectId ?? session?.project_id ?? null;
   const sessionKind = session?.sessionKind ?? session?.session_kind ?? null;
   const sessionId = session?.id ?? null;
   const taskId = session?.taskId ?? session?.task_id ?? null;
-  if (!store || !workId || !sessionId || !["worker", "workChat"].includes(sessionKind)) {
+  if (!store || !projectId || !sessionId || !["worker", "projectChat"].includes(sessionKind)) {
     return emptyIndex(sessionKind);
   }
   const references = store.listArtifactReferences({ includeRevoked: false }).filter((reference) =>
-    reference.workId === workId
+    reference.projectId === projectId
     && ((reference.sessionId && reference.sessionId === sessionId)
       || (sessionKind === "worker" && reference.taskId && reference.taskId === taskId))
   );
@@ -35,14 +35,14 @@ export function buildArtifactContextIndex({ store, session } = {}) {
     byArtifact.set(reference.artifactId, group);
   }
   const candidates = [];
-  for (const artifact of store.listArtifactsByWork(workId)) {
+  for (const artifact of store.listArtifactsByProject(projectId)) {
     const artifactId = artifact.artifactId;
     if (artifact.scope === "session" && artifact.boundSessionId !== sessionId) continue;
     if (artifact.scope === "task" && artifact.boundTaskId !== taskId) continue;
     const activeReferences = byArtifact.get(artifactId) ?? [];
-    if (!artifact || artifact.workId !== workId || artifact.status === "revoked") continue;
-    // Work access is not evidence that a document belongs in this Task's prompt.
-    if (sessionKind === "worker" && artifact.scope === "work" && activeReferences.length === 0) continue;
+    if (!artifact || artifact.projectId !== projectId || artifact.status === "revoked") continue;
+    // Project access is not evidence that a document belongs in this Task's prompt.
+    if (sessionKind === "worker" && artifact.scope === "project" && activeReferences.length === 0) continue;
     const pin = activeReferences.length > 0
       ? canonicalPin(activeReferences)
       : { pinnedVersion: artifact.approvedVersion ?? artifact.currentVersion, pinnedHash: null };
@@ -75,9 +75,9 @@ export function buildArtifactContextIndex({ store, session } = {}) {
       referenceIds: activeReferences.map((reference) => reference.referenceId).sort(),
       access: {
         read: true,
-        write: sessionKind === "workChat" || artifact.scope === "work"
+        write: sessionKind === "projectChat" || artifact.scope === "project"
           || (artifact.scope === "task" && artifact.boundTaskId === taskId),
-        delete: sessionKind === "workChat" || artifact.scope === "work"
+        delete: sessionKind === "projectChat" || artifact.scope === "project"
           || (artifact.scope === "task" && artifact.boundTaskId === taskId)
       },
       pendingUpdate: pending,

@@ -6,7 +6,7 @@ import { realpath } from "node:fs/promises";
 import { taskHierarchyError as error } from "../store/repositories/taskHierarchyRepository.mjs";
 import { TaskIntegrationAcceptanceService, hierarchyDigest } from "./taskIntegrationAcceptanceService.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
-import { ProjectWorkspaceSnapshotService } from "./projectWorkspaceSnapshotService.mjs";
+import { RepositoryWorkspaceSnapshotService } from "./repositoryWorkspaceSnapshotService.mjs";
 import { gitScalarOutput } from "../utils/gitScalarOutput.mjs";
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -83,7 +83,7 @@ export class TaskWorktreeHierarchyService {
       || input.sourceWorktreeIds.includes(input.targetWorktreeId)) throw error("TASK_HIERARCHY_CHANGED");
     const root=(await this.resolveTaskDelivery(scope.rootTaskId));
     const participatingChildren=(await this.deliveryChildren(root.task.id));
-    if(participatingChildren.some(child=>child.work_id!==root.task.work_id)) throw error("TASK_PARENT_INVALID");
+    if(participatingChildren.some(child=>child.project_id!==root.task.project_id)) throw error("TASK_PARENT_INVALID");
     if(scope.action!=="promote_parent" && (root.task.archived || root.task.lifecycle_state==="done" || root.task.deletion_status)) throw error("TASK_PARENT_UNAVAILABLE");
     if(root.binding.repository_id!==repositoryId) throw error("TASK_PARENT_INVALID");
     const childOperation=["merge_children","sync_children"].includes(scope.action);
@@ -169,7 +169,7 @@ export class TaskWorktreeHierarchyService {
       }
       const action=(available,reason=null)=>({available:Boolean(available),reason:available ? null : reason ?? "WORKTREE_UNAVAILABLE"});
       const operable=tree.availability==="available" && !tree.isDetached && baseline && !root.archived && !root.deletion_status
-        && (!parent || parent.work_id===task.work_id);
+        && (!parent || parent.project_id===task.project_id);
       const available=operable && root.lifecycle_state!=="done";
       result.push({...tree,hierarchy:{version:1,role:parent?"child":"parent",taskId:task.id,rootTaskId:root.id,
         parentTaskId:parent?.id ?? null,parentWorktreeId:parent?.worktree_id ?? null,
@@ -227,10 +227,10 @@ export class TaskWorktreeHierarchyService {
     if(!task?.parent_task_id)return null;
     if(existing)return existing;
     const { task:parent, binding, inventory } = (await this.resolveTaskDelivery(task.parent_task_id));
-    if (parent.work_id !== task.work_id || binding.repository_id !== repositoryId) throw error("TASK_PARENT_INVALID");
+    if (parent.project_id !== task.project_id || binding.repository_id !== repositoryId) throw error("TASK_PARENT_INVALID");
     if (parent.archived || parent.lifecycle_state === "done" || parent.deletion_status) throw error("TASK_PARENT_UNAVAILABLE");
     const path = inventory.canonicalPath || inventory.path;
-    const snapshot = await new ProjectWorkspaceSnapshotService().captureParentWorkspace({path,operationId:startupOperationId,
+    const snapshot = await new RepositoryWorkspaceSnapshotService().captureParentWorkspace({path,operationId:startupOperationId,
       bindingContext:{parentTaskId:parent.id,parentWorktreeId:binding.worktree_id,parentBindingRevision:binding.binding_revision},
       startupTiming,
       validate:async()=>{

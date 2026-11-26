@@ -69,7 +69,7 @@ export async function migrateDataRoot({
   sourceLayout,
   targetLayout,
   sourceDatabasePath = sourceLayout.databasePath,
-  keyTables = ["works", "tasks", "sessions", "artifact_versions"],
+  keyTables = ["projects", "tasks", "sessions", "artifact_versions"],
   beforeCommit,
   afterCommit,
   onPhase

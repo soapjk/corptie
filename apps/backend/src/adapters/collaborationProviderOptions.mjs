@@ -43,7 +43,7 @@ export function createCollaborationProviderOptions({
       includeMemories: false,
       scope: {
         sessionId: metadata?.sessionId ?? null,
-        workId: metadata?.workId ?? null,
+        projectId: metadata?.projectId ?? null,
         taskId: metadata?.taskId ?? null
       }
     });

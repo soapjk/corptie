@@ -6,19 +6,19 @@ import XCTest
 
 @MainActor
 final class UnifiedCreationOperationTests: XCTestCase {
-    private func input(work: String? = "work:one") -> UnifiedCreationSubmission {
+    private func input(project: String? = "project:one") -> UnifiedCreationSubmission {
         .init(requestID: "stable-request", messageID: "message:stable", deliveryID: "delivery:stable",
-            text: "First message retained while preparing", imageURLs: [], workID: work, parentTaskID: nil,
+            text: "First message retained while preparing", imageURLs: [], projectID: project, parentTaskID: nil,
             roleID: "agent:one", providerID: "provider:fixture", modelID: "model:one",
             permission: .init(sandbox: "read-only", approval: "on-request"), serviceTier: "priority",
             supportsPermissions: true, supportsServiceTier: true)
     }
 
     func testSlowCreationPublishesPendingBeforeIOAndBlocksDuplicateClicksForChatAndTask() async throws {
-        for work in [nil, "work:one"] as [String?] {
+        for project in [nil, "project:one"] as [String?] {
             let draft = UnifiedCreationDraft(), service = try CreationServiceStub()
             service.createDelay = .milliseconds(50)
-            let intent = input(work: work)
+            let intent = input(project: project)
             draft.start(intent, service: service)
             XCTAssertTrue(draft.submissionStarted)
             XCTAssertTrue(draft.busy)
@@ -63,7 +63,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
             XCTAssertNotNil(draft.error)
             draft.prompt = "A different draft after leaving"
             draft.providerID = "another-provider"
-            draft.start(input(work: nil), service: service)
+            draft.start(input(project: nil), service: service)
             await draft.operationTask?.value
             XCTAssertEqual(draft.stage, .completed)
             for retried in service.inputs + service.sent {
@@ -71,7 +71,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
                 XCTAssertEqual(retried.messageID, intent.messageID)
                 XCTAssertEqual(retried.deliveryID, intent.deliveryID)
                 XCTAssertEqual(retried.text, intent.text)
-                XCTAssertEqual(retried.workID, intent.workID)
+                XCTAssertEqual(retried.projectID, intent.projectID)
                 XCTAssertEqual(retried.parentTaskID, intent.parentTaskID)
                 XCTAssertEqual(retried.providerID, intent.providerID)
             }
@@ -176,9 +176,9 @@ final class UnifiedCreationOperationTests: XCTestCase {
                 """)
         }
         let service = UnifiedCreationService(backend: BackendClient(), urlSession: session)
-        do { _ = try await service.create(input(work: nil)) { _ in }; XCTFail("Pending receipt is not a Session") }
+        do { _ = try await service.create(input(project: nil)) { _ in }; XCTFail("Pending receipt is not a Session") }
         catch { }
-        let created = try await service.create(input(work: nil)) { _ in }
+        let created = try await service.create(input(project: nil)) { _ in }
         XCTAssertEqual(created.id, "session:created")
         XCTAssertEqual(attempts.count, 2)
         XCTAssertEqual(attempts.first, attempts.last)

@@ -4,7 +4,7 @@ import { fixtureDetailBusinessReadPorts as createDetailBusinessReadPorts } from 
 import { DetailBusinessReadCache } from "../src/application/detailBusinessReadCache.mjs";
 
 const scope = { session: { id: "legacy", sessionKind: "worker" }, logicalSessionId: "logical:sample",
-  task: { id: "task" }, work: { id: "work" } };
+  task: { id: "task" }, project: { id: "project" } };
 const identity = { sessionId: "logical:sample", serverId: "server", principalId: "device:a", accountId: "account", deviceId: "a", catalogProfile: "business-read-v1" };
 test("references and Artifact metadata never expose paths/URLs/content; fixed pending reference survives", async () => {
   const hash = "a".repeat(64), pendingHash = "b".repeat(64);
@@ -25,10 +25,10 @@ test("references and Artifact metadata never expose paths/URLs/content; fixed pe
 });
 test("focus task navigation only targets its exact non-archived associated Session", () => {
   const tasks = [{ id: "a", title: "A", current_session_id: "session-a" }, { id: "b", title: "B", current_session_id: "session-b" }];
-  const ports = createDetailBusinessReadPorts({ store: { listTasksByWork: () => tasks,
+  const ports = createDetailBusinessReadPorts({ store: { listTasksByProject: () => tasks,
     getSession: value => ({ id: value, taskId: "a" }),
     getLogicalSessionByLegacySessionId: value => ({ logicalSessionId: `logical:${value}`, legacySessionId: value }) } });
-  const result = ports.focusTasks.read({ ...scope, task: null, session: { ...scope.session, sessionKind: "workChat" } });
+  const result = ports.focusTasks.read({ ...scope, task: null, session: { ...scope.session, sessionKind: "projectChat" } });
   assert.deepEqual(result.items[0].sessionTarget, { resourceType: "session", id: "logical:session-a" });
   assert.equal(result.items[1].sessionTarget, null);
 });

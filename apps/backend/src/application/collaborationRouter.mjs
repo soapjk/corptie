@@ -1,6 +1,6 @@
 // 合作调度中心路由（14）：协作目录注册 + 中央路由打分 + 主动触发检测。
 //
-// 14.6 路由（已决 A：Work 一级路由）：
+// 14.6 路由（已决 A：项目一级路由）：
 //   score = w1·work_relevance + w2·capability_match + w3·trust
 //         + w4·availability_weight - w5·load_penalty
 // 14.7 主动触发检测（四类，前三默认开、第四默认关）。
@@ -24,7 +24,7 @@ function overlapRatio(candidateTags, requested) {
 
 // 14.6 五项权重（可调；work 一级权重最高，已决 A）。
 const ROUTE_WEIGHTS = {
-  work: 0.4,
+  project: 0.4,
   capability: 0.3,
   trust: 0.15,
   availability: 0.15,
@@ -58,10 +58,10 @@ export class CollaborationRouter {
     });
   }
 
-  registerWork({ workId, capabilityTags = [], description = "", policy = {} }) {
+  registerWork({ projectId, capabilityTags = [], description = "", policy = {} }) {
     return this.store.upsertCollaborator({
-      entryType: "work",
-      entryId: workId,
+      entryType: "project",
+      entryId: projectId,
       capabilityTags,
       description,
       policy
@@ -69,9 +69,9 @@ export class CollaborationRouter {
   }
 
   // 路由：给定协作请求，召回可用 Agent 并按分数降序返回（默认 top-k=3）。
-  // request: { workTags?, requiredCapabilities?, excludeAgentId?, topK? }
+  // request: { projectTags?, requiredCapabilities?, excludeAgentId?, topK? }
   route(request = {}) {
-    const { workTags = [], requiredCapabilities = [], excludeAgentId, topK = 3 } = request;
+    const { projectTags = [], requiredCapabilities = [], excludeAgentId, topK = 3 } = request;
     return this.store
       .listCollaborators("agent")
       .filter(
@@ -81,19 +81,19 @@ export class CollaborationRouter {
       )
       .map((agent) => ({
         candidate: agent,
-        score: this.scoreAgent(agent, { workTags, requiredCapabilities }),
-        reason: this.buildReason(agent, { workTags, requiredCapabilities })
+        score: this.scoreAgent(agent, { projectTags, requiredCapabilities }),
+        reason: this.buildReason(agent, { projectTags, requiredCapabilities })
       }))
       .sort((a, b) => b.score - a.score)
       .slice(0, topK);
   }
 
   // 14.6 五项打分：work 一级 + capability 二级 + trust + availability - load_penalty
-  scoreAgent(agent, { workTags, requiredCapabilities }) {
+  scoreAgent(agent, { projectTags, requiredCapabilities }) {
     const tags = parseJsonArray(agent.capability_tags_json);
     const w = this.weights;
 
-    const workScore = overlapRatio(tags, workTags);
+    const projectScore = overlapRatio(tags, projectTags);
     const capabilityScore = overlapRatio(tags, requiredCapabilities);
     const trust = Number(agent.trust_score ?? 0.5);
 
@@ -105,7 +105,7 @@ export class CollaborationRouter {
     const loadPenalty = Math.min(load * w.loadPenalty, 0.5);
 
     return (
-      w.work * workScore +
+      w.project * projectScore +
       w.capability * capabilityScore +
       w.trust * trust +
       w.availability * availabilityWeight -
@@ -113,12 +113,12 @@ export class CollaborationRouter {
     );
   }
 
-  buildReason(agent, { workTags, requiredCapabilities }) {
+  buildReason(agent, { projectTags, requiredCapabilities }) {
     const tags = parseJsonArray(agent.capability_tags_json);
-    const workScore = overlapRatio(tags, workTags);
+    const projectScore = overlapRatio(tags, projectTags);
     const capabilityScore = overlapRatio(tags, requiredCapabilities);
     return {
-      work_relevance: workScore,
+      work_relevance: projectScore,
       capability_match: capabilityScore,
       trust_score: Number(agent.trust_score ?? 0.5),
       availability: agent.availability,

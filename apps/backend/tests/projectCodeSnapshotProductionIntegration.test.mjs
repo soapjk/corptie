@@ -20,7 +20,7 @@ test("production composition invokes and persists one authoritative current-Work
   };
   const store = {
     readProjectCodeContext(id) { return readProjectCodeContext(this, { requireReady: () => fixture.startupReceipt }, id); },
-    assertLogicalWorkSessionBinding: () => ({ ...fixture.sessionContext, sessionId: "session:test" }),
+    assertLogicalProjectSessionBinding: () => ({ ...fixture.sessionContext, sessionId: "session:test" }),
     getLogicalSession: () => logical,
     getSession: () => ({ id: "session:test", sessionKind: "worker" }),
     getTask: () => ({ id: fixture.sessionContext.taskId }),

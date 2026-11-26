@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -32,7 +32,7 @@ async function fixture() {
     }
   };
   const service = new SessionWorkspaceOperationService({
-    store:workWorkspaceTestStore(store),
+    store:projectWorkspaceTestStore(store),
     collaborationCore: core,
     worktrees,
     inventory: (logical) => ({
@@ -77,13 +77,13 @@ function addScopedSession(f, suffix, options = {}) {
   const agent = f.store.createAgent({ id: `agent:${suffix}`, name: `Agent ${suffix}`, role: "independentContributor" });
   const repositoryId = `repository:${suffix}`;
   const workspaceId = addRepository(f.store, repositoryId);
-  const work = f.store.createWork({
+  const project = f.store.createProject({
     id: `work:${suffix}`,
     name: `Work_${suffix}`,
     contributorAgentIds: options.contributor === false ? [] : [agent.agentId],
     workspaceId
   });
-  const task = f.store.createTask({ workId: work.id, title: `Work_${suffix}` });
+  const task = f.store.createTask({ projectId: project.id, title: `Work_${suffix}` });
   const providerSessionId = `provider:${suffix}`;
   const logicalSessionId = `logical:${suffix}`;
   f.store.createSession({
@@ -91,7 +91,7 @@ function addScopedSession(f, suffix, options = {}) {
     title: `Session ${suffix}`,
     agentId: agent.agentId,
     sessionKind: "worker",
-    workId: work.id,
+    projectId: project.id,
     taskId: task.id
   });
   f.store.createLogicalSessionRoute({
@@ -111,16 +111,16 @@ function addScopedSession(f, suffix, options = {}) {
   f.core.bindSession({ agentId: agent.agentId, sessionId: providerSessionId });
   return {
     agentId: agent.agentId,
-    workId: work.id,
+    projectId: project.id,
     taskId: task.id,
     providerSessionId,
     logicalSessionId,
     repositoryId,
-    metadata: { sessionId: providerSessionId, providerBindingId: f.store.getLogicalSession(logicalSessionId).activeBinding.bindingId, workId: work.id, taskId: task.id }
+    metadata: { sessionId: providerSessionId, providerBindingId: f.store.getLogicalSession(logicalSessionId).activeBinding.bindingId, projectId: project.id, taskId: task.id }
   };
 }
 
-test("two Sessions in different Works create Workspaces with exact source context and repository isolation", async () => {
+test("two Sessions in different Projects create Workspaces with exact source context and repository isolation", async () => {
   const f = await fixture();
   try {
     const one = addScopedSession(f, "one");
@@ -133,20 +133,20 @@ test("two Sessions in different Works create Workspaces with exact source contex
       target_path: "/targets/two", branch: "feature/two", idempotency_key: "create:two"
     });
 
-    assert.equal(first.sourceContext.workId, one.workId);
+    assert.equal(first.sourceContext.projectId, one.projectId);
     assert.equal(first.sourceContext.sourceSessionId, one.logicalSessionId);
     assert.equal(first.sourceContext.repositoryId, one.repositoryId);
-    assert.equal(second.sourceContext.workId, two.workId);
+    assert.equal(second.sourceContext.projectId, two.projectId);
     assert.equal(second.sourceContext.sourceSessionId, two.logicalSessionId);
     assert.deepEqual(f.creates.map((call) => call.sessionId), [one.providerSessionId, two.providerSessionId]);
     assert.deepEqual((await f.service.listWorkspaces(one.metadata, one.agentId)).workspaces.map((item) => item.repositoryId), [one.repositoryId]);
     assert.deepEqual((await f.service.listWorkspaces(two.metadata, two.agentId)).workspaces.map((item) => item.repositoryId), [two.repositoryId]);
     assert.equal(f.audit.filter((entry) => entry.event === "workspace_creation_succeeded").length, 2);
     assert.deepEqual(
-      f.store.selectAll("SELECT work_id, source_session_id, status FROM workspace_creation_requests ORDER BY work_id"),
+      f.store.selectAll("SELECT project_id, source_session_id, status FROM workspace_creation_requests ORDER BY project_id"),
       [
-        { work_id: one.workId, source_session_id: one.providerSessionId, status: "succeeded" },
-        { work_id: two.workId, source_session_id: two.providerSessionId, status: "succeeded" }
+        { project_id: one.projectId, source_session_id: one.providerSessionId, status: "succeeded" },
+        { project_id: two.projectId, source_session_id: two.providerSessionId, status: "succeeded" }
       ]
     );
   } finally {
@@ -155,7 +155,7 @@ test("two Sessions in different Works create Workspaces with exact source contex
   }
 });
 
-test("regression: both legacy Agent-current-session lookups fail even though each source Session has a valid Work route", async () => {
+test("regression: both legacy Agent-current-session lookups fail even though each source Session has a valid Project route", async () => {
   const f = await fixture();
   try {
     const one = addScopedSession(f, "one");
@@ -188,15 +188,15 @@ test("regression: both legacy Agent-current-session lookups fail even though eac
     const second = await f.service.createWorktree(two.metadata, two.agentId, {
       target_path: "/targets/regression-two", idempotency_key: "regression:two"
     });
-    assert.equal(first.sourceContext.workId, one.workId);
-    assert.equal(second.sourceContext.workId, two.workId);
+    assert.equal(first.sourceContext.projectId, one.projectId);
+    assert.equal(second.sourceContext.projectId, two.projectId);
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });
   }
 });
 
-test("Workspace creation rejects missing, mismatched, and unauthorized Work context with a failure stage", async () => {
+test("Workspace creation rejects missing, mismatched, and unauthorized Project context with a failure stage", async () => {
   const f = await fixture();
   try {
     const scoped = addScopedSession(f, "one");
@@ -205,16 +205,16 @@ test("Workspace creation rejects missing, mismatched, and unauthorized Work cont
       { code: "WORKSPACE_SESSION_CONTEXT_REQUIRED", stage: "context_validation" }
     );
     await assert.rejects(
-      () => f.service.createWorktree({ ...scoped.metadata, workId: "work:other" }, scoped.agentId, { target_path: "/targets/mismatch" }),
-      { code: "WORKSPACE_WORK_CONTEXT_MISMATCH", stage: "context_validation" }
+      () => f.service.createWorktree({ ...scoped.metadata, projectId: "work:other" }, scoped.agentId, { target_path: "/targets/mismatch" }),
+      { code: "WORKSPACE_PROJECT_CONTEXT_MISMATCH", stage: "context_validation" }
     );
     await assert.rejects(
       () => f.service.createWorktree({ ...scoped.metadata, providerBindingId: "retired" }, scoped.agentId, { target_path: "/targets/forbidden" }),
       { code: "WORKSPACE_SESSION_ROUTE_STALE", stage: "route_validation" }
     );
     f.store.db.run("DELETE FROM agent_sessions WHERE session_id=?", [scoped.providerSessionId]);
-    f.store.db.run("DELETE FROM work_contributors WHERE work_id=?", [scoped.workId]);
-    assert.equal((await f.service.listWorkspaces(scoped.metadata, null)).sourceContext.workId, scoped.workId);
+    f.store.db.run("DELETE FROM work_contributors WHERE project_id=?", [scoped.projectId]);
+    assert.equal((await f.service.listWorkspaces(scoped.metadata, null)).sourceContext.projectId, scoped.projectId);
     f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id=?", [scoped.taskId]);
     await assert.rejects(
       () => f.service.createWorktree(scoped.metadata, scoped.agentId, { target_path: "/targets/outside" }),
@@ -249,12 +249,12 @@ test("identical Workspace retries replay the persisted result while conflicting 
       { code: "WORKSPACE_IDEMPOTENCY_CONFLICT", stage: "idempotency" }
     );
     assert.equal(f.audit.some((entry) => entry.event === "workspace_creation_replayed"), true);
-    f.store.deleteWork(scoped.workId);
-    assert.equal(f.store.getWork(scoped.workId), null);
+    f.store.deleteProject(scoped.projectId);
+    assert.equal(f.store.getProject(scoped.projectId), null);
     assert.equal(
-      f.store.selectOne("SELECT work_id FROM workspace_creation_requests WHERE operation_id=?", [created.request.operationId]).work_id,
-      scoped.workId,
-      "audit identity is retained without owning or blocking Work lifecycle"
+      f.store.selectOne("SELECT project_id FROM workspace_creation_requests WHERE operation_id=?", [created.request.operationId]).project_id,
+      scoped.projectId,
+      "audit identity is retained without owning or blocking Project lifecycle"
     );
   } finally {
     await f.store.close();

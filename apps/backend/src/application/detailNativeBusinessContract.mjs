@@ -18,9 +18,9 @@ const focusSummary = object({ state: string(64), focus: string(), progress: stri
 const memory = { memoryId: string(512), kind: string(64), content: string(), unavailable: boolean, snapshotAtRecall: boolean, updatedAt: nullable(string(64)), resourceVersion: integer };
 const schemas = {
   coordinationProgress: coordinationProgressSchema,
-  sessionInfo: object({ sessionId: string(512), workName: string() }),
+  sessionInfo: object({ sessionId: string(512), projectName: string() }),
   chatSummary: object({ text: string() }),
-  workOverview: object({ workId: string(512), name: string(), description: string() }),
+  projectOverview: object({ projectId: string(512), name: string(), description: string() }),
   taskInfo: extended({ taskId: string(512), title: string(), status: string(64), resourceRevision: string(512), summary }, { parentTaskId: nullable(string(512)), parentSessionId: nullable(string(512)), hierarchy: nullable(taskHierarchySummarySchema), coordinationEnabled: boolean, coordinationProgress: nullable(coordinationProgressSchema),
     coordinationExecution: nullable(extended({ status: { enum: ["off", "pending", "enforced", "unsupported"] }, reason: string(1024) }, {
       requests: array(object({ requestId: string(512), messageId: string(512), status: string(64), errorCode: nullable(string(512)), errorMessage: nullable(string()), cleanupError: nullable(string()), phase: string(64), relation: nullable(string(64)),

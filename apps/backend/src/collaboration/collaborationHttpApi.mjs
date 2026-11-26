@@ -71,7 +71,7 @@ export function handleCollaborationHttpRequest({
         if (!sessionCollaborationService) throw apiError("SESSION_COLLABORATION_UNAVAILABLE", "Session discovery is unavailable.", 503);
         return sendJson(response, 200, { sessions: (await sessionCollaborationService.discoverSessions(sessionMetadata, actorAgentId, {
           agentId: url.searchParams.get("agentId") || undefined,
-          workId: url.searchParams.get("workId") || undefined,
+          projectId: url.searchParams.get("projectId") || undefined,
           taskId: url.searchParams.get("taskId") || undefined,
           sessionKind: url.searchParams.get("sessionKind") || undefined
         })) });
@@ -138,7 +138,7 @@ export function handleCollaborationHttpRequest({
         const input = await readJson(request);
         const taskId = decodeURIComponent(scopedTaskAction[1]);
         if (input.taskId !== taskId) {
-          throw apiError("TASK_REFERENCE_MISMATCH", "Work Session command Task does not match the HTTP resource.", 409);
+          throw apiError("TASK_REFERENCE_MISMATCH", "Project Session command Task does not match the HTTP resource.", 409);
         }
         const result = await sessionCollaborationService.startTask(sessionMetadata, actorAgentId, input);
         return sendJson(response, 200, result);
@@ -325,12 +325,12 @@ export function handleCollaborationHttpRequest({
             actorAgentId,
             { ...input, recipientSessionId }
           )).sessionId;
-        } else if (!input.targetWorkId || !input.sessionAgentId) {
+        } else if (!input.targetProjectId || !input.sessionAgentId) {
           if (input.recipientSessionName) {
             throw recipientAliasError(aliasResolution);
           }
           throw apiError("SESSION_CREATION_RESOURCES_REQUIRED",
-            "Supply an exact recipient Session, or targetWorkId plus sessionAgentId so Corptie can create the target Task and Session.", 400);
+            "Supply an exact recipient Session, or targetProjectId plus sessionAgentId so Corptie can create the target Task and Session.", 400);
         }
         const channelRequest = (await sessionChannelService.requestChannel({
           ...input,
@@ -380,7 +380,7 @@ export async function resolveChannelRecipientSession(service, metadata, actorId,
   }
   const recipient = (await service.getSession(metadata, actorId, recipientSessionId));
   const mismatches = [];
-  if (input.targetWorkId && recipient.workId !== input.targetWorkId) mismatches.push("target_work_id");
+  if (input.targetProjectId && recipient.projectId !== input.targetProjectId) mismatches.push("target_project_id");
   if (input.sessionAgentId && recipient.agentId !== input.sessionAgentId) mismatches.push("session_agent_id");
   if (input.taskId && recipient.taskId !== input.taskId) mismatches.push("task_id");
   if (mismatches.length > 0) {
@@ -395,7 +395,7 @@ export async function resolveChannelRecipientSession(service, metadata, actorId,
 
 function safeCollaborationErrorMessage(error) {
   if (String(error?.code ?? "").startsWith("START_") && error?.stage && error.stage !== "validation") {
-    return `Work Session startup failed during ${error.stage}.`;
+    return `Project Session startup failed during ${error.stage}.`;
   }
   return String(error?.message ?? "Collaboration operation failed.")
     .replace(/(token|secret|password|authorization)\s*[=:]\s*\S+/gi, "$1=[redacted]")
@@ -461,7 +461,7 @@ function memoryMetadata(request) {
   return {
     sessionId: headerText(request, "x-corptie-session-id"),
     providerBindingId: headerText(request, "x-corptie-provider-binding-id"),
-    workId: headerText(request, "x-corptie-work-id"),
+    projectId: headerText(request, "x-corptie-project-id") || headerText(request, "x-corptie-work-id"),
     taskId: headerText(request, "x-corptie-task-id")
   };
 }
@@ -472,14 +472,14 @@ function withAuthoritativeBinding(agent, capabilities) {
     sessionId: capabilities.sourceSessionId,
     providerSessionId: capabilities.providerSessionId,
     currentSessionId: capabilities.sourceSessionId,
-    currentWorkId: capabilities.workId,
+    currentProjectId: capabilities.projectId,
     currentTaskId: capabilities.taskId,
     runtimeBinding: {
       authoritative: true,
       sessionId: capabilities.sourceSessionId,
       providerSessionId: capabilities.providerSessionId,
       sessionKind: capabilities.sessionKind,
-      workId: capabilities.workId,
+      projectId: capabilities.projectId,
       taskId: capabilities.taskId
     }
   };
@@ -571,9 +571,9 @@ async function requiredActor(request, core) {
 }
 
 function statusForCode(code) {
-  if (["AGENT_NOT_FOUND", "SERVICE_NOT_FOUND", "TASK_NOT_FOUND", "DELIVERY_NOT_FOUND", "WORK_NOT_FOUND", "TASK_NOT_FOUND"].includes(code)) return 404;
-  if (["ACTOR_NOT_AUTHORIZED", "SERVICE_OWNER_REQUIRED", "RECIPIENT_NOT_SERVICE_OWNER", "WORK_AGENT_NOT_AUTHORIZED", "MEMORY_SESSION_SCOPE_REQUIRED", "MEMORY_SCOPE_FORBIDDEN"].includes(code)) return 403;
-  if (["INVALID_TASK_TRANSITION", "TASK_TERMINAL", "IDEMPOTENCY_CONFLICT", "MEMORY_IDEMPOTENCY_CONFLICT", "QUESTION_FOLLOWUP_REQUIRES_NEW_TASK", "WORK_BOUNDARY_REQUIRED", "TASK_WORK_MISMATCH", "TASK_AGENT_MISMATCH", "TASK_TERMINAL", "RESOURCE_VERSION_CONFLICT"].includes(code)) return 409;
+  if (["AGENT_NOT_FOUND", "SERVICE_NOT_FOUND", "TASK_NOT_FOUND", "DELIVERY_NOT_FOUND", "PROJECT_NOT_FOUND", "TASK_NOT_FOUND"].includes(code)) return 404;
+  if (["ACTOR_NOT_AUTHORIZED", "SERVICE_OWNER_REQUIRED", "RECIPIENT_NOT_SERVICE_OWNER", "PROJECT_AGENT_NOT_AUTHORIZED", "MEMORY_SESSION_SCOPE_REQUIRED", "MEMORY_SCOPE_FORBIDDEN"].includes(code)) return 403;
+  if (["INVALID_TASK_TRANSITION", "TASK_TERMINAL", "IDEMPOTENCY_CONFLICT", "MEMORY_IDEMPOTENCY_CONFLICT", "QUESTION_FOLLOWUP_REQUIRES_NEW_TASK", "PROJECT_BOUNDARY_REQUIRED", "TASK_PROJECT_MISMATCH", "TASK_AGENT_MISMATCH", "TASK_TERMINAL", "RESOURCE_VERSION_CONFLICT"].includes(code)) return 409;
   if (["MEMORY_PERSISTENCE_FAILED", "MEMORY_IDEMPOTENCY_RECORD_INVALID"].includes(code)) return 500;
   return 400;
 }

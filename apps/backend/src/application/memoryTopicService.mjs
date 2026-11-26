@@ -22,7 +22,7 @@ export class MemoryTopicService {
     if (profile.contexts.length || !text) return profile;
     const startsDevelopment = /^(?:请|现在|可以|直接|帮我|开始|继续|着手|先|\s)*(?:开发|写代码|修改代码|调试|修复\s*bug)|^(?:please\s+)?(?:start coding|implement\b|debug\b|fix the bug\b)/iu.test(text);
     const resumesWork = /^(?:开始|继续|接着做|开工|continue|resume)[。.!！\s]*$/iu.test(text);
-    if (startsDevelopment || (resumesWork && session?.workId && this.store.getWork?.(session.workId)?.profile === "software")) {
+    if (startsDevelopment || (resumesWork && session?.projectId && this.store.getProject?.(session.projectId)?.profile === "software")) {
       return { ...profile, contexts: ["development"] };
     }
     return profile;
@@ -42,7 +42,7 @@ export class MemoryTopicService {
     const old = this.pending.get(session.id);
     if (old?.text === text && this.#sameRoute(old.route, route)
       && (requestId ? old.requestId === requestId : !old.requestId && !this.inFlight.has(session.id))
-      && ["agentId", "workId", "taskId", "sessionKind"].every(key => old.session[key] === session[key])) return;
+      && ["agentId", "projectId", "taskId", "sessionKind"].every(key => old.session[key] === session[key])) return;
     old?.resolve(null);
     this.inFlight.get(session.id)?.controller.abort();
     if (!old && this.pending.size >= this.pendingLimit) {
@@ -104,7 +104,7 @@ export class MemoryTopicService {
     if (this.closed) return false;
     const current = this.store.getSession ? this.store.getSession(job.session.id) : job.session;
     return !this.closed && this.pending.get(job.session.id) === job && current && current.archived !== true
-      && ["agentId", "workId", "taskId", "sessionKind"].every(key => current[key] === job.session[key])
+      && ["agentId", "projectId", "taskId", "sessionKind"].every(key => current[key] === job.session[key])
       && this.#sameRoute(job.route, this.#route(job.session.id));
   }
 
@@ -156,7 +156,7 @@ export class MemoryTopicService {
     try {
       classification = await this.classify({ message: job.text, previous,
         taskTitle: job.session.taskId ? this.store.getTask(job.session.taskId)?.title ?? "" : "",
-        workName: job.session.workId ? this.store.getWork(job.session.workId)?.name ?? "" : "" },
+        projectName: job.session.projectId ? this.store.getProject(job.session.projectId)?.name ?? "" : "" },
       { signal: job.controller.signal });
     } catch { /* Optional enrichment cannot fail an ordinary message. */ }
     const topics = validList(classification?.topics, TOPICS, 3);
@@ -184,7 +184,7 @@ export function createMemoryTopicClassifier({ backgroundAgent, cwd = process.cwd
     const result = await backgroundAgent.run({ purpose: "memory-topic-classification", cwd,
       signal, allowedRoots: [], permissionProfile: "read-only", executionPolicy: "no-tools",
       preferredProviderId: providerId, allowProviderFallback: false, preferredReasoning: "low", timeoutMs: 20_000,
-      developerInstructions: `Classify the CURRENT user message using prior topic, Task title and Work name as context. `
+      developerInstructions: `Classify the CURRENT user message using prior topic, Task title and Project name as context. `
         + `Do not infer topic from rigid keywords. Return JSON only: {"topics":[],"contexts":[],"keywords":[]}. `
         + `Topics: ${MEMORY_TOPICS.join(", ")}. Contexts: ${MEMORY_CONTEXTS.join(", ")}. `
         + `Keep up to 3 topics and 4 contexts; use empty arrays when uncertain.`,

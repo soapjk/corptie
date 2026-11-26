@@ -9,7 +9,7 @@ const UI_COMMANDS = {
   skills: "请通过 Skill 选择入口添加技能。", mention: "请通过消息输入框添加文件引用。",
   mcp: "请在工具管理中查看 MCP 连接。", apps: "请在插件管理中查看应用连接。",
   plugins: "请在插件管理中配置插件。", diff: "请在 Worktree 管理中查看变更。",
-  worktree: "请通过 Worktree 管理切换工作目录。", project: "请通过 Work 管理选择项目。",
+  worktree: "请通过 Worktree 管理切换工作目录。", project: "请通过项目管理选择项目。",
   login: "请在 Provider 设置中登录。", logout: "请在 Provider 设置中退出登录。",
   feedback: "请通过反馈入口提交；此命令不会自动上传日志。",
   plan: "当前命令入口尚未适配原生 Plan 模式。",

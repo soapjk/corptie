@@ -75,9 +75,9 @@ enum MainWindowInitialLayout {
 /// view; on its own it lets the window shrink further and clip the transcript.
 /// Keep one derived window floor and refresh it whenever a column collapses.
 enum MainWindowMinimumSizePolicy {
-    /// Work/Task outline column. Also used as the split item's minimumThickness.
-    static let workColumnMinimumWidth: CGFloat = 189
-    static let workColumnDefaultWidth: CGFloat = 284
+    /// Project/Task outline column. Also used as the split item's minimumThickness.
+    static let projectColumnMinimumWidth: CGFloat = 189
+    static let projectColumnDefaultWidth: CGFloat = 284
     /// Conversation transcript plus composer. The optional 324pt detail rail
     /// is an overlay that hides itself in narrow viewports, so it is not part
     /// of the floor.
@@ -93,20 +93,20 @@ enum MainWindowMinimumSizePolicy {
     /// Keep in sync with `MainWindowContentView`'s labelled rail width.
     static let labelledNavigationRailWidth: CGFloat = 168
 
-    static func contentMinSize(workColumnCollapsed: Bool, navigationShowsLabels: Bool) -> NSSize {
+    static func contentMinSize(projectColumnCollapsed: Bool, navigationShowsLabels: Bool) -> NSSize {
         let navigationWidth = navigationShowsLabels
             ? labelledNavigationRailWidth
             : MainNavigationRailLayout.width
-        let columns = (workColumnCollapsed ? 0 : workColumnMinimumWidth) + transcriptMinimumWidth
+        let columns = (projectColumnCollapsed ? 0 : projectColumnMinimumWidth) + transcriptMinimumWidth
         return NSSize(
             width: navigationWidth + columns + MainWindowPageLayoutMetrics.outerPadding * 2,
             height: minimumContentHeight
         )
     }
 
-    /// Startup state: the Work column is visible and the rail is compact.
+    /// Startup state: the Project column is visible and the rail is compact.
     static var defaultContentMinSize: NSSize {
-        contentMinSize(workColumnCollapsed: false, navigationShowsLabels: false)
+        contentMinSize(projectColumnCollapsed: false, navigationShowsLabels: false)
     }
 }
 

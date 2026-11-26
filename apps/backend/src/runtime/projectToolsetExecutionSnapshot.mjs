@@ -1,7 +1,7 @@
 import { lstat, opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { ensureProjectLocalState, readProjectLocalFile, writeProjectLocalFile, verifyProjectLocalState } from "./projectLocalStateDirectory.mjs";
+import { ensureRepositoryLocalState, readProjectLocalFile, writeProjectLocalFile, verifyRepositoryLocalState } from "./repositoryLocalStateDirectory.mjs";
 
 const pins = new WeakMap();
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -10,7 +10,7 @@ const fail = message => Object.assign(new Error(message), { code: "TOOLSET_SNAPS
 // The object is an opaque in-process capability. A caller cannot substitute a
 // different path/hash. Durable Toolset/Run receipts remain their existing truth.
 export async function pinToolsetExecution(state, identity, source, owner = "worktree") {
-  const shared = await ensureProjectLocalState(state.mainPath, { scope: "projectShared" });
+  const shared = await ensureRepositoryLocalState(state.mainPath, { scope: "projectShared" });
   const files = [];
   let bytes = 0;
   let entries = 0;
@@ -41,11 +41,11 @@ export async function pinToolsetExecution(state, identity, source, owner = "work
     const current = await readProjectLocalFile(shared, file.path);
     if (!file.content.equals(current.content) || file.executable !== current.executable) throw fail("Shared tool definitions changed while pinning; retry.");
   }
-  await verifyProjectLocalState(shared);
+  await verifyRepositoryLocalState(shared);
   const manifest = JSON.parse(files[0].content.toString("utf8"));
   if (JSON.stringify(manifest) !== JSON.stringify(state.manifest)) throw fail("Toolset manifest changed while pinning; retry.");
   const version = hash(JSON.stringify(files.map(file => ({ path: file.path, hash: hash(file.content), executable: file.executable }))));
-  const local = await ensureProjectLocalState(identity.canonicalPath, { scope: "worktreeLocal" });
+  const local = await ensureRepositoryLocalState(identity.canonicalPath, { scope: "worktreeLocal" });
   const prefix = `toolset-snapshots/${hash(String(owner))}/${version}`;
   for (const file of files) {
     const path = `${prefix}/${file.path}`;
@@ -68,7 +68,7 @@ export async function verifyToolsetExecution(pin, identity, source, owner = unde
   const data = pins.get(pin);
   if (!data || pin.repositoryId !== identity.repositoryId || pin.worktreeId !== identity.worktreeId
       || pin.sourceFingerprint !== source.fingerprint || (owner !== undefined && data.owner !== owner)) throw fail("Toolset snapshot binding does not match this execution.");
-  await verifyProjectLocalState(data.local);
+  await verifyRepositoryLocalState(data.local);
   for (const file of data.files) {
     const copy = await readProjectLocalFile(data.local, `${data.prefix}/${file.path}`);
     if (!copy.content.equals(file.content) || file.executable !== copy.executable) throw fail("Pinned toolset files changed; execution refused.");

@@ -21,7 +21,7 @@ export function handleSessionCollectionHttpRequest({
       ? Math.min(requestedLimit, 100)
       : 50;
     const requestedSessionKind = url.searchParams.get("sessionKind");
-    const sessionKind = requestedSessionKind && ["assistantChat", "workChat", "worker"].includes(requestedSessionKind)
+    const sessionKind = requestedSessionKind && ["assistantChat", "projectChat", "worker"].includes(requestedSessionKind)
       ? requestedSessionKind
       : null;
     if (requestedSessionKind && !sessionKind) {

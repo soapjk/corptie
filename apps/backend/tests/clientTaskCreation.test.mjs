@@ -7,9 +7,9 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 const identity = { deviceId: "device:test" };
-const input = { requestId: "create_123", workId: "work:test", title: "Task", mainAgentId: "agent:test", providerId: "provider:test" };
+const input = { requestId: "create_123", projectId: "work:test", title: "Task", mainAgentId: "agent:test", providerId: "provider:test" };
 
-test("creation options are Work-scoped, read-only and explicitly projected", async () => {
+test("creation options are Project-scoped, read-only and explicitly projected", async () => {
   const f = await fixture();
   try {
     f.store.createAgent({ id: "agent:outside", name: "Outside" });
@@ -24,7 +24,7 @@ test("creation options are Work-scoped, read-only and explicitly projected", asy
     const api = f.make();
     const choices = await api.taskCreationOptions(identity, "session:test", new URLSearchParams());
     assert.deepEqual(choices.agents, [{ id: "agent:test", name: "Test" }]);
-    assert.equal(choices.work.id, "work:test");
+    assert.equal(choices.project.id, "work:test");
     assert.equal(choices.defaultProviderId, "provider:test");
     assert.deepEqual(choices.priorities, ["low", "medium", "high", "urgent"]);
     assert.deepEqual(requests, [["session:test", null]]);
@@ -39,7 +39,7 @@ test("creation options are Work-scoped, read-only and explicitly projected", asy
     assert.equal(unavailableDefault.defaultProviderId, "provider:unavailable");
     await assert.rejects(api.taskCreationOptions(identity, "session:test", new URLSearchParams("providerId=provider:unsupported")),
       { code: "PROVIDER_CAPABILITY_UNAVAILABLE" });
-    for (const query of ["workId=other", "providerId=a&providerId=b", "providerId="]) {
+    for (const query of ["projectId=other", "providerId=a&providerId=b", "providerId="]) {
       await assert.rejects(api.taskCreationOptions(identity, "session:test", new URLSearchParams(query)), error => error.status === 400);
     }
   } finally { await f.close(); }
@@ -50,13 +50,13 @@ async function fixture() {
   const store = new CorptieStore({ dbPath: join(dir, "db.sqlite"), configPath: join(dir, "config.json") });
   await store.initialize();
   const agent = store.createAgent({ id: "agent:test", name: "Test" });
-  store.createWork({ id: "work:test", name: "Work", contributorAgentIds: [agent.agentId] });
-  store.createSession({ id: "session:test", title: "Source", sessionKind: "workChat", workId: "work:test", status: "complete" });
+  store.createProject({ id: "work:test", name: "Project", contributorAgentIds: [agent.agentId] });
+  store.createSession({ id: "session:test", title: "Source", sessionKind: "projectChat", projectId: "work:test", status: "complete" });
   let calls = 0;
   const taskCreation = { validate: async () => {}, create: async (source, intent) => {
     calls++;
     assert.equal(source, "session:test");
-    assert.equal(intent.taskInput.workId, "work:test");
+    assert.equal(intent.taskInput.projectId, "work:test");
     assert.match(intent.operationID, /^device-task:[a-f0-9]{64}$/);
     return { task: { id: "task:new", secret: "PRIVATE" }, session: { id: "session:new", external: { secret: "PRIVATE" } } };
   } };
@@ -64,11 +64,11 @@ async function fixture() {
   return { store, make, taskCreation, calls: () => calls, close: async () => { await store.close(); await rm(dir, { recursive: true, force: true }); } };
 }
 
-test("task creation uses paired-device identity, Work scope, shared callback and durable public receipt", async () => {
+test("task creation uses paired-device identity, Project scope, shared callback and durable public receipt", async () => {
   const f = await fixture();
   try {
     const api = f.make();
-    await assert.rejects(api.createTask(identity, "session:test", { ...input, workId: "work:other" }), { code: "TASK_OUTSIDE_WORK" });
+    await assert.rejects(api.createTask(identity, "session:test", { ...input, projectId: "work:other" }), { code: "TASK_OUTSIDE_PROJECT" });
     await assert.rejects(api.createTask(identity, "session:test", { ...input, mainAgentId: "agent:other" }), { code: "AGENT_NOT_FOUND" });
     for (const extra of [{ sourceSessionId: "session:other" }, { id: "task:chosen" }, { workspacePath: "/private" }]) {
       await assert.rejects(api.createTask(identity, "session:test", { ...input, ...extra }), { code: "INVALID_TASK_CREATION" });
@@ -77,7 +77,7 @@ test("task creation uses paired-device identity, Work scope, shared callback and
     const result = await api.createTask(identity, "session:test", input);
     assert.equal(result.status, "completed");
     assert.equal(result.kind, "create_task");
-    assert.deepEqual(result.taskResult, { taskId: "task:new", sessionId: "session:new", workId: "work:test" });
+    assert.deepEqual(result.taskResult, { taskId: "task:new", sessionId: "session:new", projectId: "work:test" });
     assert.equal(result.commandResult, undefined);
     assert.equal(JSON.stringify(result).includes("PRIVATE"), false);
     assert.deepEqual(await f.make().createTask(identity, "session:test", input), result);
@@ -102,14 +102,14 @@ test("identity changes and racing requests cannot dispatch twice", async () => {
 test("a proven saved Task with failed startup has a durable recoverable receipt, not an unknown outcome", async () => {
   const f = await fixture();
   try {
-    const task = f.store.createTask({ id: "task:partial", workId: input.workId, title: input.title, mainAgentId: input.mainAgentId });
+    const task = f.store.createTask({ id: "task:partial", projectId: input.projectId, title: input.title, mainAgentId: input.mainAgentId });
     let calls = 0;
     f.taskCreation.create = async () => { calls++; throw Object.assign(new Error("PRIVATE path"), {
       code: "PARENT_WORKTREE_DIRTY", taskId: task.id, startupOperationId: "startup:failed" }); };
     const receipt = await f.make().createTask(identity, "session:test", input);
     assert.equal(receipt.status, "failed");
     assert.equal(receipt.errorCode, "PARENT_WORKTREE_DIRTY");
-    assert.deepEqual(receipt.taskResult, { taskId: task.id, workId: input.workId, sessionId: "", startupOperationId: "startup:failed" });
+    assert.deepEqual(receipt.taskResult, { taskId: task.id, projectId: input.projectId, sessionId: "", startupOperationId: "startup:failed" });
     assert.equal(JSON.stringify(receipt).includes("PRIVATE"), false);
     assert.deepEqual(await f.make().createTask(identity, "session:test", input), receipt);
     assert.equal(calls, 1);
@@ -146,7 +146,7 @@ test("partial creation or lost response remains uncertain and is never automatic
 test('device child requests omit parent version and remain compatible with stale legacy requests',async()=>{
  const f=await fixture();
  try{
-  const parent=f.store.createTask({workId:input.workId,title:'Parent',mainAgentId:input.mainAgentId});
+  const parent=f.store.createTask({projectId:input.projectId,title:'Parent',mainAgentId:input.mainAgentId});
   f.store.updateTask(parent.id,{});
   const request={...input,parentTaskId:parent.id,requestId:'child_no_version'};
   const created=await f.make().createTask(identity,'session:test',request);assert.equal(created.status,'completed');

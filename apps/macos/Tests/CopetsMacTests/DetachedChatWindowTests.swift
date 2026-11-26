@@ -64,8 +64,8 @@ struct DetachedChatWindowTests {
         let source = try contents(of: "DetachedChatWindowManager.swift")
 
         #expect(source.contains("DetachedChatWindowTitle("))
-        #expect(source.contains("ObjectiveAvatarView(objectiveID: work.id"))
-        #expect(source.contains("Text(work.name)"))
+        #expect(source.contains("ObjectiveAvatarView(objectiveID: project.id"))
+        #expect(source.contains("Text(project.name)"))
         #expect(!source.contains(".platformGlassSurface(in: Capsule(), variant: .clear)"))
         #expect(source.contains(".background(Color(nsColor: .windowBackgroundColor))"))
         #expect(!source.contains(".background(.regularMaterial)"))

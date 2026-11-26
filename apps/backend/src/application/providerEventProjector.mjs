@@ -59,7 +59,7 @@ export class ProviderEventProjector {
           event.receivedAt
         )
       : null;
-    const correlatedWork = event.turnId
+    const correlatedProject = event.turnId
       ? this.store.getAgentTaskForTurn?.(sessionId, event.turnId)
         ?? this.store.claimRunningAgentTaskForProviderTurn?.(sessionId, event.turnId)
       : null;
@@ -97,7 +97,7 @@ export class ProviderEventProjector {
           : event.payload.item,
         event.bindingId,
         correlatedDelivery,
-        correlatedWork
+        correlatedProject
       ) || timelineChanged;
     }
     if (event.turnId && binding.isCurrentRoute !== false
@@ -180,7 +180,7 @@ export class ProviderEventProjector {
             item,
             event.bindingId,
             correlatedDelivery,
-            correlatedWork
+            correlatedProject
           ) || timelineChanged;
         }
       }

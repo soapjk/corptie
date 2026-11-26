@@ -1,5 +1,5 @@
 import {drainChildEffects} from "./helpers/drainChildEffects.mjs";
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import {CoordinationEffectDispatcher} from "../src/application/coordinationEffectDispatcher.mjs";
 import { CoordinationProgressService } from "../src/application/coordinationProgressService.mjs";
 import { ClientResourceAPI } from "../src/application/clientResourceAPI.mjs";
@@ -24,31 +24,31 @@ async function fixture(t,provider="codex-app-server",nested=false) {
   const store=new CorptieStore(options);await store.initialize({initializeRuntimeIndexes:false});
   t.after(async()=>{await artifacts.close();await store.close();await rm(directory,{recursive:true,force:true});});
   const agent=store.createAgent({name:"Delivery",provider});
-  const work=store.createWork({name:"Delivery",contributorAgentIds:[agent.agentId]});
-  const grandparent=nested ? store.createTask({workId:work.id,title:"Grandparent",mainAgentId:agent.agentId}) : null;
-  const parent=store.createTask({workId:work.id,title:"Parent",mainAgentId:agent.agentId,...(nested ? {parentTaskId:grandparent.id} : {})},{},
+  const project=store.createProject({name:"Delivery",contributorAgentIds:[agent.agentId]});
+  const grandparent=nested ? store.createTask({projectId:project.id,title:"Grandparent",mainAgentId:agent.agentId}) : null;
+  const parent=store.createTask({projectId:project.id,title:"Parent",mainAgentId:agent.agentId,...(nested ? {parentTaskId:grandparent.id} : {})},{},
     nested ? {expectedParentResourceVersion:grandparent.resource_version} : {});
-  const child=store.createTask({workId:work.id,title:"Child",parentTaskId:parent.id,mainAgentId:agent.agentId},{},
+  const child=store.createTask({projectId:project.id,title:"Child",parentTaskId:parent.id,mainAgentId:agent.agentId},{},
     {expectedParentResourceVersion:store.getTask(parent.id).resource_version});
-  store.upsertSession({id:"session:child",title:"Child",provider,status:"idle",sessionKind:"worker",workId:work.id,taskId:child.id,agentId:agent.agentId});
-  store.bindSessionToTask("session:child",child.id,work.id);
-  const artifacts=new ArtifactService({store:workWorkspaceTestStore(store),contentRoot:store.layout.artifactsDirectory});await artifacts.initialize({performMaintenance:false});
+  store.upsertSession({id:"session:child",title:"Child",provider,status:"idle",sessionKind:"worker",projectId:project.id,taskId:child.id,agentId:agent.agentId});
+  store.bindSessionToTask("session:child",child.id,project.id);
+  const artifacts=new ArtifactService({store:projectWorkspaceTestStore(store),contentRoot:store.layout.artifactsDirectory});await artifacts.initialize({performMaintenance:false});
   let service;
-  const deletion=new TaskDeletionService({store:workWorkspaceTestStore(store),
+  const deletion=new TaskDeletionService({store:projectWorkspaceTestStore(store),
     authorize:async ({actor,task})=>actor?.type==="child_delivery" && (await service.authorizesCleanup(task.id,actor.id)),
     inspectWorktree:async()=>({status:"none",worktree:null,blocker:null}),
     removeWorktree:async()=>assert.fail("Gitless child must not remove a Worktree"),
     deleteSession:async id=>store.deleteSession(id),
     handleArtifacts:async({artifacts,disposition})=>{assert.equal(disposition,"retain");return {artifactIds:(await artifacts.map(a=>a.artifactId))};}});
-  service=new ChildTaskDeliveryService({readChildArtifacts:input=>store.getChildArtifactReadPool().readChildArtifacts(input),store:workWorkspaceTestStore(store),gitWorkspaces:{},jobs:{},artifactService:artifacts,deletionService:deletion});
+  service=new ChildTaskDeliveryService({readChildArtifacts:input=>store.getChildArtifactReadPool().readChildArtifacts(input),store:projectWorkspaceTestStore(store),gitWorkspaces:{},jobs:{},artifactService:artifacts,deletionService:deletion});
   const requestShadow=service.requestShadowDelivery.bind(service);
   override(service,"requestShadowDelivery",async taskId=>{await requestShadow(taskId);await drainChildEffects(service);const row=store.selectOne("SELECT operation_id FROM child_task_delivery_operations WHERE child_task_id=? ORDER BY rowid DESC LIMIT 1",[taskId]);return row?(await service.repository.getOperation(row.operation_id)):null;});
-  const completion=new TaskCompletionService({store:workWorkspaceTestStore(store)});completion.childDelivery=service;
-  const context={kind:"local_user",actorId:actor.id,workId:work.id};
+  const completion=new TaskCompletionService({store:projectWorkspaceTestStore(store)});completion.childDelivery=service;
+  const context={kind:"local_user",actorId:actor.id,projectId:project.id};
   const issue=async(suffix="one",user=actor)=>(await completion.issueUserIntent(child.id,{requestId:`request:${suffix}`,interactionId:`click:${suffix}`,
     uiSurface:"task_completion_confirmation",displayedTaskId:child.id,displayedTaskTitle:store.getTask(child.id).title},user));
   const accept=async(receipt,user=actor)=>(await completion.completeFromUser(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:`accept:${receipt.requestId}`},user));
-  return {store,options,directory,grandparent,parent,child,agent,work,artifacts,service,deletion,completion,context,issue,accept};
+  return {store,options,directory,grandparent,parent,child,agent,project,artifacts,service,deletion,completion,context,issue,accept};
 }
 async function settled(f,id) {
   await drainChildEffects(f.service);
@@ -111,7 +111,7 @@ for(const provider of ["codex-app-server","claude-code"]) {
     const privateFile=await f.artifacts.create(f.context,{scope:"session",visibility:"session_private",boundSessionId:"session:child",title:"Private",content:"private"});
     // Pre-rollout rows have no trustworthy ownership provenance.
     f.store.db.run("DELETE FROM child_artifact_lifecycle WHERE artifact_id IN (?,?)", [owned.artifactId, privateFile.artifactId]);
-    const shared=await f.artifacts.create(f.context,{scope:"work",title:"Shared",content:"shared"});
+    const shared=await f.artifacts.create(f.context,{scope:"project",title:"Shared",content:"shared"});
     const before=f.store.listArtifactVersions(owned.artifactId).map(v=>[v.version,v.contentHash]);
     (await f.artifacts.createReference(f.context,owned.artifactId,{taskId:f.parent.id,relation:"research_evidence",versionPolicy:"fixed",version:1}));
     const receipt=await f.issue(); const result=await f.accept(receipt);
@@ -121,7 +121,7 @@ for(const provider of ["codex-app-server","claude-code"]) {
     assert.ok(f.store.getTask(f.parent.id));
     assert.equal(f.store.getArtifact(owned.artifactId).boundTaskId,f.parent.id);
     assert.equal(f.store.getArtifact(privateFile.artifactId).boundTaskId,f.parent.id);
-    assert.equal(f.store.getArtifact(shared.artifactId).scope,"work");
+    assert.equal(f.store.getArtifact(shared.artifactId).scope,"project");
     assert.deepEqual(f.store.listArtifactVersions(owned.artifactId).map(v=>[v.version,v.contentHash]),before);
     const parentRefs=f.store.listArtifactReferences({artifactId:owned.artifactId}).filter(r=>r.taskId===f.parent.id);
     assert.ok(parentRefs.some(r=>r.pinnedVersion===1 && r.relation==="research_evidence"));
@@ -145,7 +145,7 @@ test("shadow reclamation cleans working files without a user completion approval
   reply(f, fileLink(f, owned));
   const now = new Date().toISOString();
   f.store.createSession({ id: "session:main", title: "Main", provider: "codex-app-server", agentId: f.agent.agentId,
-    sessionKind: "worker", workId: f.work.id, taskId: f.parent.id });
+    sessionKind: "worker", projectId: f.project.id, taskId: f.parent.id });
   f.store.createLogicalSessionRoute({ logicalSessionId: "logical:main", legacySessionId: "session:main", providerId: "codex-app-server",
     providerThreadId: "main", providerSessionId: "session:main", boundCwd: "/tmp" });
   f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_task_id,shadow_session_id,state,scope_json,created_at,updated_at)
@@ -154,7 +154,7 @@ test("shadow reclamation cleans working files without a user completion approval
     VALUES(?,?,?,?,0,?,?)`, ["review:one", "logical:main", "logical:shadow", "review-turn", "技术验收通过", now]);
   f.store.db.run(`INSERT INTO coordination_shadow_reclamation(task_id,main_session_id,shadow_session_id,report_id,phase,recovery_json,created_at,updated_at)
     VALUES(?,?,?,?,'delivery','{"evidence":["final"]}',?,?)`, [f.child.id, "logical:main", "logical:shadow", "review:one", now, now]);
-  f.store.createSession({id:'session:shadow',title:'Summary',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',workId:f.work.id,taskId:f.parent.id,deferTaskProjection:true});
+  f.store.createSession({id:'session:shadow',title:'Summary',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',projectId:f.project.id,taskId:f.parent.id,deferTaskProjection:true});
   f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'session:shadow',providerId:'codex-app-server',providerThreadId:'shadow',providerSessionId:'session:shadow',boundCwd:'/tmp'});
   const operation = await f.service.requestShadowDelivery(f.child.id);
   const result = await settled(f, operation.operationId);
@@ -208,7 +208,7 @@ test("paired native acceptance is actor-bound and device revocation is revalidat
   assert.equal((await settled(f,accepted.childDelivery.operationId)).state,"completed");
 });
 test("machine assessment and historical done tasks never enqueue automatic retirement",async t=>{
-  const f=await fixture(t);const completion=new TaskCompletionService({store:workWorkspaceTestStore(f.store)});
+  const f=await fixture(t);const completion=new TaskCompletionService({store:projectWorkspaceTestStore(f.store)});
   const receipt=await completion.issueMacOSIntent(f.child.id,{requestId:"legacy",interactionId:"legacy",uiSurface:"task_completion_confirmation",
     displayedTaskId:f.child.id,displayedTaskTitle:f.child.title},actor);
   await completion.completeFromMacOS(f.child.id,{requestId:"legacy",intentToken:receipt.intentToken,idempotencyKey:"legacy"});
@@ -268,10 +268,10 @@ test("persisted approval and records survive database reload and startup recover
   const restored=new CorptieStore(f.options);await restored.initialize({initializeRuntimeIndexes:false});
   t.after(()=>restored.close());
   let resumed;
-  const deletion=new TaskDeletionService({store:workWorkspaceTestStore(restored),authorize:async ({actor,task})=>actor?.type==="child_delivery" && (await resumed.authorizesCleanup(task.id,actor.id)),
+  const deletion=new TaskDeletionService({store:projectWorkspaceTestStore(restored),authorize:async ({actor,task})=>actor?.type==="child_delivery" && (await resumed.authorizesCleanup(task.id,actor.id)),
     inspectWorktree:async()=>({status:"none",worktree:null}),removeWorktree:async()=>assert.fail("no Git"),
     deleteSession:async sessionId=>restored.deleteSession(sessionId),handleArtifacts:async()=>({disposition:"retain"})});
-  resumed=new ChildTaskDeliveryService({readChildArtifacts:input=>restored.getChildArtifactReadPool().readChildArtifacts(input),store:workWorkspaceTestStore(restored),gitWorkspaces:{},jobs:{},artifactService:f.artifacts,deletionService:deletion});
+  resumed=new ChildTaskDeliveryService({readChildArtifacts:input=>restored.getChildArtifactReadPool().readChildArtifacts(input),store:projectWorkspaceTestStore(restored),gitWorkspaces:{},jobs:{},artifactService:f.artifacts,deletionService:deletion});
   await resumed.recover();await drainChildEffects(resumed);await resumed.inFlight.get(id);
   assert.equal((await resumed.read(id)).state,"completed");
   assert.equal((await resumed.listParentDeliveries(f.parent.id)).items[0].operationId,id);
@@ -289,7 +289,7 @@ test("an Artifact create already preparing bytes cannot land in a retired child"
     assert.ok(f.store.getTask(f.child.id));
     assert.equal(final.state,"blocked");
   }
-  if(created.error) assert.ok(["CHILD_DELIVERY_IN_PROGRESS","ARTIFACT_TASK_NOT_FOUND","ARTIFACT_SCOPE_INVALID","ARTIFACT_CROSS_WORK_FORBIDDEN","ARTIFACT_TASK_FORBIDDEN"].includes(created.error.code),created.error.message);
+  if(created.error) assert.ok(["CHILD_DELIVERY_IN_PROGRESS","ARTIFACT_TASK_NOT_FOUND","ARTIFACT_SCOPE_INVALID","ARTIFACT_CROSS_PROJECT_FORBIDDEN","ARTIFACT_TASK_FORBIDDEN"].includes(created.error.code),created.error.message);
 });
 
 
@@ -385,9 +385,9 @@ test('reviewed preparation is single-flight and resumes from the same record aft
 
 async function shadowReviewFixture(t) {
  const f=await fixture(t),now=new Date().toISOString();
- f.store.createSession({id:'session:main',title:'Main',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',workId:f.work.id,taskId:f.parent.id});
+ f.store.createSession({id:'session:main',title:'Main',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',projectId:f.project.id,taskId:f.parent.id});
  f.store.createLogicalSessionRoute({logicalSessionId:'logical:main',legacySessionId:'session:main',providerId:'codex-app-server',providerThreadId:'main',providerSessionId:'session:main',boundCwd:'/tmp'});
- f.store.createSession({id:'session:shadow',title:'Summary',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',workId:f.work.id,taskId:f.parent.id,deferTaskProjection:true});
+ f.store.createSession({id:'session:shadow',title:'Summary',provider:'codex-app-server',agentId:f.agent.agentId,sessionKind:'worker',projectId:f.project.id,taskId:f.parent.id,deferTaskProjection:true});
  f.store.createLogicalSessionRoute({logicalSessionId:'logical:shadow',legacySessionId:'session:shadow',providerId:'codex-app-server',providerThreadId:'shadow',providerSessionId:'session:shadow',boundCwd:'/tmp'});
  f.store.db.run(`INSERT INTO coordination_shadow_sessions(main_session_id,parent_task_id,shadow_session_id,state,scope_json,created_at,updated_at) VALUES(?,?,?,'ready','[]',?,?)`,['logical:main',f.parent.id,'logical:shadow',now,now]);
  f.store.db.run(`INSERT INTO coordination_shadow_reports(report_id,main_session_id,shadow_session_id,source_turn_id,requirement_revision,body,created_at) VALUES(?,?,?,?,0,?,?)`,['review:auto','logical:main','logical:shadow','auto-turn','结果已检查',now]);
@@ -633,7 +633,7 @@ test("thirty child files deliver one fixed report, protect a screenshot and phys
   const paths = files.map(file => join(f.artifacts.contentRoot, f.store.getArtifactVersion(file.artifactId, 1).storageKey));
   const parentSession = "session:watcher";
   f.store.upsertSession({id:parentSession,title:"Parent",provider:"codex-app-server",status:"idle",sessionKind:"worker",
-    taskId:f.parent.id,workId:f.work.id,agentId:f.agent.agentId});
+    taskId:f.parent.id,projectId:f.project.id,agentId:f.agent.agentId});
   reply(f, fileLink(f, files[1]), "original-link", parentSession);
   reply(f, fileLink(f, files[2]), "interim");
   reply(f, fileLink(f, files[0]));
@@ -661,7 +661,7 @@ test("thirty child files deliver one fixed report, protect a screenshot and phys
     artifacts: f.store.selectAll("SELECT artifact_id,last_error FROM child_artifact_sweep WHERE last_error IS NOT NULL"),
     files: f.store.selectAll("SELECT storage_key,last_error FROM child_artifact_cleanup_files WHERE task_id=?", [f.child.id])
   }));
-  const api = new ClientResourceAPI({store:workWorkspaceTestStore(f.store),artifacts:f.artifacts});
+  const api = new ClientResourceAPI({store:projectWorkspaceTestStore(f.store),artifacts:f.artifacts});
   assert.deepEqual((await api.list(new URLSearchParams({status:"delivered"}))).items.map(item=>[item.id,item.matchedVersion]),
     [[files[0].artifactId,1]]);
   assert.equal(f.store.getArtifact(files[1].artifactId).boundTaskId, f.child.id);
@@ -683,7 +683,7 @@ test("thirty child files deliver one fixed report, protect a screenshot and phys
 
 test("keep a fixed older version across devices and reclaim a document cycle after the last keep is released", async t => {
   const f = await fixture(t), owner={deviceId:"device-one"}, peer={deviceId:"device-two"};
-  const api = new ClientResourceAPI({store:workWorkspaceTestStore(f.store),artifacts:f.artifacts});
+  const api = new ClientResourceAPI({store:projectWorkspaceTestStore(f.store),artifacts:f.artifacts});
   const first = await workingFile(f, "diagram");
   const second = await workingFile(f, "doc", fileLink(f, first));
   await f.artifacts.publishVersion(f.context, first.artifactId, {content:fileLink(f,second)});
@@ -744,7 +744,7 @@ test("physical deletion failure survives a database reopen and retries only the 
   const reopened=new CorptieStore(f.options);
   await reopened.initialize({initializeRuntimeIndexes:false});
   t.after(()=>reopened.close());
-  const resumed=new ArtifactService({store:workWorkspaceTestStore(reopened),contentRoot:f.artifacts.contentRoot});
+  const resumed=new ArtifactService({store:projectWorkspaceTestStore(reopened),contentRoot:f.artifacts.contentRoot});
   await resumed.initialize({performMaintenance:false});
   const metrics=await resumed.childCleanup.drain(f.child.id);
   assert.deepEqual(metrics,{releasedFiles:1,releasedBytes:Buffer.byteLength("temporary")});
@@ -773,13 +773,13 @@ test("the parent receives v3 while v1 and v4 remain distinct, and a legacy v1 op
   assert.equal(f.store.getArtifact(file.artifactId).currentVersion,4);
 });
 
-test("binary deliverable attachments keep nested drafts; wrong-Work and missing pins never become dependencies", async t => {
+test("binary deliverable attachments keep nested drafts; wrong-Project and missing pins never become dependencies", async t => {
   const f=await fixture(t);
   const dependency=await workingFile(f,"Image","bytes");
   const target={artifactId:dependency.artifactId,version:1,contentHash:f.store.getArtifactVersion(dependency.artifactId,1).contentHash};
   const report=await workingFile(f,"Report","PDF",{mimeType:"application/pdf",attachments:[target]});
-  const other=f.store.createWork({name:"Other",contributorAgentIds:[f.agent.agentId]});
-  await assert.rejects((f.artifacts.create({...f.context,workId:other.id},{scope:"work",title:"Invalid",content:"PDF",mimeType:"application/pdf",attachments:[target]})),
+  const other=f.store.createProject({name:"Other",contributorAgentIds:[f.agent.agentId]});
+  await assert.rejects((f.artifacts.create({...f.context,projectId:other.id},{scope:"project",title:"Invalid",content:"PDF",mimeType:"application/pdf",attachments:[target]})),
     {code:"ARTIFACT_ATTACHMENT_INVALID"});
   reply(f,fileLink(f,report));
   const accepted=await f.accept(await f.issue());
@@ -806,8 +806,8 @@ test("grandparent message survives two levels of reclamation without inheriting 
   const f=await fixture(t,"codex-app-server",true);
   const saved=await workingFile(f,"Saved"), transient=await workingFile(f,"Disposable");
   for (const [sessionId,task] of [["session:middle",f.parent],["session:root",f.grandparent]]) {
-    f.store.upsertSession({id:sessionId,title:task.title,provider:"codex-app-server",status:"idle",sessionKind:"worker",workId:f.work.id,taskId:task.id,agentId:f.agent.agentId});
-    f.store.bindSessionToTask(sessionId,task.id,f.work.id);
+    f.store.upsertSession({id:sessionId,title:task.title,provider:"codex-app-server",status:"idle",sessionKind:"worker",projectId:f.project.id,taskId:task.id,agentId:f.agent.agentId});
+    f.store.bindSessionToTask(sessionId,task.id,f.project.id);
   }
   reply(f,fileLink(f,saved),"root-link","session:root");
   reply(f,[fileLink(f,saved),fileLink(f,transient)].join("\n"));
@@ -857,8 +857,8 @@ test('a replaced shadow cannot prepare a previously reviewed child delivery',asy
 test('native reclamation skips file delivery and purges without a shadow or a completion approval', async t => {
   const f=await fixture(t);
   f.store.createSession({id:'session:parent',title:'Main',provider:'codex-app-server',agentId:f.agent.agentId,
-    sessionKind:'worker',workId:f.work.id,taskId:f.parent.id});
-  f.store.bindSessionToTask('session:parent',f.parent.id,f.work.id);
+    sessionKind:'worker',projectId:f.project.id,taskId:f.parent.id});
+  f.store.bindSessionToTask('session:parent',f.parent.id,f.project.id);
   f.store.createLogicalSessionRoute({logicalSessionId:'logical:main',legacySessionId:'session:parent',
     providerId:'codex-app-server',providerThreadId:'main',providerSessionId:'session:parent',boundCwd:'/tmp'});
   await assert.rejects(f.service.store.command('requestNativeChildReclamation',[f.child.id,{type:'agent',id:f.agent.agentId}]),{code:'TASK_DELETE_FORBIDDEN'});
@@ -907,16 +907,16 @@ test('native reclamation skips file delivery and purges without a shadow or a co
 
 test('native cleanup of an unbound legacy startup retains every worktree and rejects stale evidence', async t => {
   const f=await fixture(t);
-  const task=f.store.createTask({workId:f.work.id,title:'NeverStarted',parentTaskId:f.parent.id,mainAgentId:f.agent.agentId},{},
+  const task=f.store.createTask({projectId:f.project.id,title:'NeverStarted',parentTaskId:f.parent.id,mainAgentId:f.agent.agentId},{},
     {expectedParentResourceVersion:f.store.getTask(f.parent.id).resource_version});
   const workspace=f.store.getTaskWorkspaceContext(task).workspace.workspaceId;
   f.store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES('repo:legacy',?,'/tmp/test-legacy/.git',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",[workspace]);
   f.store.db.run("UPDATE tasks SET creation_state='failed' WHERE id=?",[task.id]);
-  f.store.db.run(`INSERT INTO work_session_startup_operations(startup_operation_id,work_id,task_id,assignee_agent_id,expected_task_version,
+  f.store.db.run(`INSERT INTO project_session_startup_operations(startup_operation_id,project_id,task_id,assignee_agent_id,expected_task_version,
     provider_id,repository_id,source_session_id,idempotency_key,request_fingerprint,correlation_id,allocated_at,updated_at,state,error_stage,compensation_state)
     VALUES('startup:legacy',?,?,?,1,'codex-app-server','repo:legacy','session:parent','key','fingerprint','correlation',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'failed_compensated','worktree_preparation','completed')`,
-    [f.work.id,task.id,f.agent.agentId]);
-  const audit=(id,event,details)=>f.store.db.run(`INSERT INTO work_session_startup_audit(audit_id,startup_operation_id,event,correlation_id,resource_version,details_json,created_at)
+    [f.project.id,task.id,f.agent.agentId]);
+  const audit=(id,event,details)=>f.store.db.run(`INSERT INTO project_session_startup_audit(audit_id,startup_operation_id,event,correlation_id,resource_version,details_json,created_at)
     VALUES(?,'startup:legacy',?,'correlation',1,?,CURRENT_TIMESTAMP)`,[id,event,JSON.stringify(details)]);
   const claim={claimId:'claim:legacy',phase:'prepare_worktree'};
   audit('claim','startup.effect_claimed',claim);

@@ -29,7 +29,7 @@ struct EntityRefreshGenerationTests {
             state: ControlPlaneStatePayload(
                 sessions: [performanceSessionFixture()],
                 tasks: [],
-                works: [],
+                projects: [],
                 roles: [],
                 skills: [],
                 repositories: [],
@@ -46,7 +46,7 @@ struct EntityRefreshGenerationTests {
             state: ControlPlaneStatePayload(
                 sessions: [performanceSessionFixture()],
                 tasks: [performanceCorptieTaskFixture()],
-                works: [],
+                projects: [],
                 roles: [],
                 skills: [],
                 repositories: [],
@@ -67,7 +67,7 @@ struct EntityRefreshGenerationTests {
             agent: "Codex",
             roleId: nil,
             sessionKind: .worker,
-            workId: nil,
+            projectId: nil,
             taskId: nil,
             status: .running,
             progress: 0,
@@ -89,7 +89,7 @@ struct EntityRefreshGenerationTests {
     private func performanceCorptieTaskFixture() -> CorptieTask {
         CorptieTask(
             id: "task:performance",
-            workId: "work:performance",
+            projectId: "project:performance",
             title: "Performance",
 
             priority: "medium",

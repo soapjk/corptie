@@ -11,17 +11,17 @@ async function fixture() {
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
   await store.initialize();
   const agent = store.createAgent({ name: "Budget Worker", provider: "codex-app-server" });
-  store.createWork({ id: "work:budget", name: "Budget", contributorAgentIds: [agent.agentId] });
-  store.createTask({ id: "task:budget", workId: "work:budget", title: "Budget", mainAgentId: agent.agentId });
+  store.createProject({ id: "work:budget", name: "Budget", contributorAgentIds: [agent.agentId] });
+  store.createTask({ id: "task:budget", projectId: "work:budget", title: "Budget", mainAgentId: agent.agentId });
   store.upsertSession({
     id: "session:budget", title: "Budget", provider: "codex-app-server", status: "running",
-    sessionKind: "worker", agentId: agent.agentId, workId: "work:budget", taskId: "task:budget"
+    sessionKind: "worker", agentId: agent.agentId, projectId: "work:budget", taskId: "task:budget"
   });
   store.bindSessionToTask("session:budget", "task:budget", "work:budget");
   const service = new ArtifactService({ store, contentRoot: join(directory, "artifacts") });
   await service.initialize();
   const context = {
-    actorId: agent.agentId, sessionId: "session:budget", workId: "work:budget",
+    actorId: agent.agentId, sessionId: "session:budget", projectId: "work:budget",
     taskId: "task:budget", providerBindingId: "binding:budget", turnId: "turn:one"
   };
   return { directory, store, service, context };

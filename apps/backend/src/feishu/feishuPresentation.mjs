@@ -375,22 +375,22 @@ export function buildCollaborationConfirmationCard({ sessionId, sessionTitle = "
     item?.collaborationRecipientSessionId,
     "目标会话"
   );
-  const sourceWork = readableCollaborationName(
-    item?.collaborationSourceWorkName,
-    item?.collaborationSourceWorkId,
-    "来源 Work"
+  const sourceProject = readableCollaborationName(
+    item?.collaborationSourceProjectName,
+    item?.collaborationSourceProjectId,
+    "来源项目"
   );
-  const targetWork = readableCollaborationName(
-    item?.collaborationTargetWorkName,
-    item?.collaborationTargetWorkId,
-    "目标 Work"
+  const targetProject = readableCollaborationName(
+    item?.collaborationTargetProjectName,
+    item?.collaborationTargetProjectId,
+    "目标项目"
   );
   const hasTargetSession = Boolean(optionalText(item?.collaborationRecipientSessionId));
   const taskTitle = optionalText(item?.collaborationRequestTitle);
   const instruction = optionalText(item?.presentationText) || "等待授权并发送通道消息。";
   const elements = [
     { tag: "markdown", content: `**来源会话 → 目标会话**\n${escapeCardMarkdown(sourceSession)} → ${escapeCardMarkdown(hasTargetSession ? targetSession : "确认后创建新的 Task 和目标会话")}` },
-    { tag: "markdown", content: `**来源 Work → 目标 Work**\n${escapeCardMarkdown(sourceWork)} → ${escapeCardMarkdown(targetWork)}` },
+    { tag: "markdown", content: `**来源项目 → 目标项目**\n${escapeCardMarkdown(sourceProject)} → ${escapeCardMarkdown(targetProject)}` },
     ...(!hasTargetSession && taskTitle ? [{ tag: "markdown", content: `**将创建 Task**\n${escapeCardMarkdown(taskTitle)}` }] : []),
     { tag: "markdown", content: `**消息**\n${escapeCardMarkdown(instruction)}` },
   ];
@@ -417,7 +417,7 @@ export function buildCollaborationConfirmationCard({ sessionId, sessionTitle = "
     title: optionalText(sessionTitle) || "授权并发送通道消息",
     subtitle: pending ? "Corptie · 授权并发送通道消息" : (confirmed ? "Corptie · 通道消息已发送" : "Corptie · 通道消息已取消"),
     template: pending ? "orange" : (confirmed ? "green" : "grey"),
-    summary: pending ? `确认从 ${sourceSession} 向 ${hasTargetSession ? targetSession : targetWork} 发起协作` : (confirmed ? "通道消息已确认发送" : "通道消息已取消"),
+    summary: pending ? `确认从 ${sourceSession} 向 ${hasTargetSession ? targetSession : targetProject} 发起协作` : (confirmed ? "通道消息已确认发送" : "通道消息已取消"),
     elements
   });
 }
@@ -433,15 +433,15 @@ export function buildCollaborationMessageCard({ sessionTitle = "", item }) {
     item?.collaborationRecipientSessionId,
     "目标会话"
   );
-  const sourceWork = readableCollaborationName(
-    item?.collaborationSourceWorkName,
-    item?.collaborationSourceWorkId,
-    "来源 Work"
+  const sourceProject = readableCollaborationName(
+    item?.collaborationSourceProjectName,
+    item?.collaborationSourceProjectId,
+    "来源项目"
   );
-  const targetWork = readableCollaborationName(
-    item?.collaborationTargetWorkName,
-    item?.collaborationTargetWorkId,
-    "目标 Work"
+  const targetProject = readableCollaborationName(
+    item?.collaborationTargetProjectName,
+    item?.collaborationTargetProjectId,
+    "目标项目"
   );
   const taskTitle = optionalText(item?.collaborationRequestTitle);
   const body = optionalText(item?.presentationText) || optionalText(item?.text) || "收到一条跨会话协作消息。";
@@ -452,7 +452,7 @@ export function buildCollaborationMessageCard({ sessionTitle = "", item }) {
     summary: taskTitle || plainTextSummary(body),
     elements: [
       { tag: "markdown", content: `**来源会话 → 目标会话**\n${escapeCardMarkdown(sourceSession)} → ${escapeCardMarkdown(targetSession)}` },
-      { tag: "markdown", content: `**来源 Work → 目标 Work**\n${escapeCardMarkdown(sourceWork)} → ${escapeCardMarkdown(targetWork)}` },
+      { tag: "markdown", content: `**来源项目 → 目标项目**\n${escapeCardMarkdown(sourceProject)} → ${escapeCardMarkdown(targetProject)}` },
       ...(taskTitle ? [{ tag: "markdown", content: `**任务**\n${escapeCardMarkdown(taskTitle)}` }] : []),
       { tag: "markdown", content: `**消息**\n${escapeCardMarkdown(body)}` }
     ]
@@ -462,7 +462,7 @@ export function buildCollaborationMessageCard({ sessionTitle = "", item }) {
 function readableCollaborationName(name, id, fallback) {
   const value = optionalText(name);
   const stableId = optionalText(id);
-  if (!value || value === stableId || /^(session|work|task):/i.test(value)) return fallback;
+  if (!value || value === stableId || /^(session|project|work|task):/i.test(value)) return fallback;
   return value;
 }
 

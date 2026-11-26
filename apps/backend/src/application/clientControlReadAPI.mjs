@@ -88,7 +88,7 @@ export class ClientControlReadAPI {
     try { result = await this.readRepository(id); }
     catch (error) { throw deviceError("REPOSITORY_UNAVAILABLE", error.statusCode === 404 ? 404 : 503); }
     return bounded({ schemaVersion: 1, repository: projections.repositories(result.repository),
-      worktrees: result.project.worktrees.map(row => ({ id: row.worktreeId, branchName: row.branchName ?? null,
+      worktrees: result.inventory.worktrees.map(row => ({ id: row.worktreeId, branchName: row.branchName ?? null,
         isMain: row.isMain, availability: row.availability, state: row.state, dirty: row.dirty ?? null,
         aheadOfMain: row.aheadOfMain ?? null, behindMain: row.behindMain ?? null,
         pendingIntegration: row.pendingIntegration })),

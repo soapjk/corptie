@@ -1,5 +1,5 @@
-import { workWorkspaceDataHandlers } from "../src/store/workWorkspaceDataCommands.mjs";
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceDataHandlers } from "../src/store/projectWorkspaceDataCommands.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -156,7 +156,7 @@ function memoryFixture({
   const configuredConflicts = [...remainingConflicts];
   let launchedSession = 0;
   const service = new WorktreeIntegrationJobService({
-    store:workWorkspaceTestStore(store),
+    store:projectWorkspaceTestStore(store),
     candidateTtlMs,
     now,
     inspectRepositorySummary,
@@ -388,8 +388,8 @@ test("repository listing uses the lightweight summary while preflight keeps the 
 
   const listed = await service.repository("repository:1");
   assert.equal(summaryCalls, 1);
-  assert.deepEqual(listed.project.worktrees.map((worktree) => worktree.worktreeId), ["wt:summary"]);
-  assert.equal(listed.project.worktrees[0].gitHubPush, null);
+  assert.deepEqual(listed.inventory.worktrees.map((worktree) => worktree.worktreeId), ["wt:summary"]);
+  assert.equal(listed.inventory.worktrees[0].gitHubPush, null);
   assert.deepEqual(pushStatusPaths, []);
 
   const selectedPush = await service.worktreeGitHubPushStatus("repository:1", "wt:feature");
@@ -921,8 +921,8 @@ test("completed Task bindings stop occupying a Worktree after their Session sett
   }];
 
   const detail = await service.repository("repository:1");
-  assert.deepEqual(detail.project.worktrees[1].associations, []);
-  assert.equal(detail.project.worktrees[1].deletionBlocker, null);
+  assert.deepEqual(detail.inventory.worktrees[1].associations, []);
+  assert.equal(detail.inventory.worktrees[1].deletionBlocker, null);
 
   const result = await service.deleteWorktree("repository:1", "wt:feature");
   assert.equal(result.status, "removed");
@@ -942,7 +942,7 @@ test("a running Session still blocks deletion after its Task completes", async (
   }];
 
   const detail = await service.repository("repository:1");
-  assert.deepEqual(detail.project.worktrees[1].associations.map((entry) => entry.taskId), [null]);
+  assert.deepEqual(detail.inventory.worktrees[1].associations.map((entry) => entry.taskId), [null]);
   await assert.rejects(() => service.deleteWorktree("repository:1", "wt:feature"), {
     code: "WORKTREE_IN_USE"
   });
@@ -964,9 +964,9 @@ test("detail and deletion share effective Task associations and report an action
   }];
 
   const detail = await service.repository("repository:1");
-  const associations = detail.project.worktrees[1].associations;
+  const associations = detail.inventory.worktrees[1].associations;
   assert.deepEqual(associations.map((entry) => entry.taskId), ["task:active"]);
-  assert.deepEqual(detail.project.worktrees[1].deletionBlocker, {
+  assert.deepEqual(detail.inventory.worktrees[1].deletionBlocker, {
     code: "TASK_ASSOCIATED",
     reason: "This Worktree is still associated with Task “Repair workspace routing” (task:active). Complete or move it before deleting the Worktree."
   });
@@ -2416,7 +2416,7 @@ test("a later automatic conflict blocker is explicit and retry skips already mer
 });
 
 test("an invalid Agent result stays paused and is never promoted into main", async () => {
-  const invalid = new Error("Commit every resolved project change, then retry.");
+  const invalid = new Error("Commit every resolved repository change, then retry.");
   invalid.code = "RESOLUTION_WORKTREE_DIRTY";
   const { service, calls } = memoryFixture({ conflictOnce: true, resolutionInspectionError: invalid });
   const plan = await service.preflight("repository:1");
@@ -2432,7 +2432,7 @@ test("an invalid Agent result stays paused and is never promoted into main", asy
   assert.equal(rejected.conflictAutomation.status, "blocked");
   assert.equal(rejected.availableActions.includes("resolve_conflict_with_agent"), true);
   assert.equal(rejected.audit.some((entry) => entry.code === "RESOLUTION_WORKTREE_DIRTY"), true);
-  assert.match(rejected.error, /Commit every resolved project change/);
+  assert.match(rejected.error, /Commit every resolved repository change/);
   assert.equal(calls.some((call) => call.startsWith("merge:integration:")), false);
 });
 
@@ -2661,10 +2661,10 @@ test("cleanup scan and execution share association rules for none, completed, an
   );
 
   const scan = await service.repository("repository:1");
-  const scanCandidates = scan.project.worktrees.filter((worktree) => !worktree.deletionBlocker);
+  const scanCandidates = scan.inventory.worktrees.filter((worktree) => !worktree.deletionBlocker);
   assert.deepEqual(scanCandidates.map((worktree) => worktree.worktreeId), ["wt:feature", "wt:completed"]);
-  assert.equal(scan.project.worktrees.find((worktree) => worktree.worktreeId === "wt:completed").associations.length, 0);
-  assert.deepEqual(scan.project.worktrees.find((worktree) => worktree.worktreeId === "wt:active").deletionBlocker, {
+  assert.equal(scan.inventory.worktrees.find((worktree) => worktree.worktreeId === "wt:completed").associations.length, 0);
+  assert.deepEqual(scan.inventory.worktrees.find((worktree) => worktree.worktreeId === "wt:active").deletionBlocker, {
     code: "TASK_ASSOCIATED",
     reason: "This Worktree is still associated with Task “Repair routing” (task:active). Complete or move it before deleting the Worktree."
   });
@@ -2692,7 +2692,7 @@ test("cleanup reports the latest Task blocker when association state changes aft
     featureDirty: false
   });
   const scan = await service.repository("repository:1");
-  assert.equal(scan.project.worktrees[1].deletionBlocker, null);
+  assert.equal(scan.inventory.worktrees[1].deletionBlocker, null);
 
   tasks.set("task:new", { id: "task:new", title: "New follow-up", status: "todo" });
   worktrees[1].sessions = [{
@@ -2817,7 +2817,7 @@ test("stale cleanup requires its explicit action and stays outside merged cleanu
     isDetached: true, branchName: null, cleanupAction: { kind: "remove_stale_registration", available: true } });
   service.removeStaleRegistration = async input => { calls.push(`registration:${input.worktreeId}`); return { registrationOnly: true, branchDeleted: false }; };
   const detail = await service.repository("repository:1");
-  assert.equal(detail.project.worktrees[1].cleanupAction.available, true);
+  assert.equal(detail.inventory.worktrees[1].cleanupAction.available, true);
   await assert.rejects(service.deleteWorktree("repository:1", "wt:feature"), { code: "WORKTREE_SCOPE_CHANGED" });
   const batch = await service.cleanupMergedWorktrees("repository:1", { worktreeIds: ["wt:feature"] });
   assert.equal(batch.counts.removed, 0);
@@ -2843,7 +2843,7 @@ test("selected integration scopes stay below the Store RPC limit with over 8 MiB
   const plan={items:[{worktreeId:"tree:b",mergeStatus:"conflict"}],targetWorktreeId:"tree:main",reservedWorktreeIds:["tree:b","tree:main"]};
   const queued=create("queued",{plan});
   const owner=create("paused",{plan,currentWorktreeId:"tree:b"},{phase:"conflict"});
-  const store=workWorkspaceTestStore(seed);
+  const store=projectWorkspaceTestStore(seed);
   await assert.rejects(store.listWorktreeIntegrationJobs(repositoryId),{code:"STORE_RESULT_TOO_LARGE"});
   assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",requested,true),owner.id);
   assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",["tree:c"],true),null);
@@ -2860,7 +2860,7 @@ test("an uncertain worktree outcome can still be explicitly canceled without ret
   // Route the service through the real central guard, then model the fenced
   // state exactly as holdWorktreeIntegrationOutcome persists it.
   fixture.store.transitionWorktreeIntegrationJob = (expected, patch) =>
-    workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(fixture.store, expected, patch);
+    projectWorkspaceDataHandlers.transitionWorktreeIntegrationJob(fixture.store, expected, patch);
   const current = fixture.store.getWorktreeIntegrationJob(plan.id);
   fixture.store.updateWorktreeIntegrationJob(plan.id, {
     status: "paused", phase: "outcome_unknown", error: "Git 或 Provider 操作结果待确认，系统不会自动重放。",
@@ -2888,13 +2888,13 @@ test("cancel merges a concurrent progress update and audit without validating an
     getWorktreeIntegrationJob: () => current,
     updateWorktreeIntegrationJob: (_, patch) => (current = { ...current, ...patch })
   };
-  const result = workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(store, original, {
+  const result = projectWorkspaceDataHandlers.transitionWorktreeIntegrationJob(store, original, {
     status: "cancellation_requested", phase: "stopping",
     details: { ...original.details, audit: ["started", "cancel"] }
   });
   assert.deepEqual(result.details.audit, ["started", "sync", "cancel"]);
   assert.equal(result.details.progress, 2);
-  assert.throws(() => workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(store, original, {
+  assert.throws(() => projectWorkspaceDataHandlers.transitionWorktreeIntegrationJob(store, original, {
     status: "completed"
   }), { code: "INTEGRATION_JOB_STATE_CHANGED" });
 });

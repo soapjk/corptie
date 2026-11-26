@@ -4,10 +4,10 @@ import Testing
 @testable import CorptieMac
 
 @MainActor
-struct WorkCanvasRenderingTests {
+struct ProjectCanvasRenderingTests {
     @Test func inactiveWorkspaceDoesNotMountCanvasInputOrCardContent() async throws {
         _ = NSApplication.shared
-        let workspace = ConsoleCardWorkspace(isActive: false, works: [], tasks: [], sessions: [],
+        let workspace = ConsoleCardWorkspace(isActive: false, projects: [], tasks: [], sessions: [],
             selectedTaskID: nil, query: "", attentionCount: .constant(0), openChat: { _ in }, createChat: {},
             openTask: { _, _ in }, clearSelection: {}, discuss: { _ in }, createTask: { _ in },
             taskMenu: { _ in EmptyView() }).environmentObject(BackendClient.shared)
@@ -26,28 +26,28 @@ struct WorkCanvasRenderingTests {
         #expect(canvasInputs(host) == 0, "An inactive canvas must not create native input views and render its cards")
     }
 
-    @Test func realTaskGridsKeepWideWorksInMultipleColumnsAfterCanvasLayout() async throws {
+    @Test func realTaskGridsKeepWideProjectsInMultipleColumnsAfterCanvasLayout() async throws {
         _ = NSApplication.shared
         for width in [CGFloat(600), 900] {
-            let snapshot = WorkCanvasLayoutSnapshot()
+            let snapshot = ProjectCanvasLayoutSnapshot()
             func surface(_ positions: [String: CGPoint]) -> some View {
-                FreeWorkCanvasLayout(positions: positions, viewport: CGSize(width: width, height: 600), snapshot: snapshot) {
-                    ForEach(0..<6, id: \.self) { work in
+                FreeProjectCanvasLayout(positions: positions, viewport: CGSize(width: width, height: 600), snapshot: snapshot) {
+                    ForEach(0..<6, id: \.self) { project in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Work \(work)").font(.caption)
-                            WorkTaskCardGrid(itemCount: 3, availableWidth: width) {
+                            Text("Project \(project)").font(.caption)
+                            ProjectTaskCardGrid(itemCount: 3, availableWidth: width) {
                                 ForEach(0..<3, id: \.self) { task in
                                     ConsoleConversationCardLabel(title: "Task \(task) with a realistic long title 中文",
                                         execution: .complete, needsAttention: false, status: "Completed",
                                         isSelected: false, isFixed: false, hasScheduledWake: false,
                                         isUnread: false, isActive: false) {
-                                            Text("Task summary for real Work grid sizing").font(.caption).lineLimit(3)
+                                            Text("Task summary for real Project grid sizing").font(.caption).lineLimit(3)
                                         }
                                 }
                             }
                         }
                         .modifier(CanvasGroupCardModifier(beginDrag: {}, updateDrag: { _ in }, cancelDrag: {}, finishDrag: {}))
-                        .layoutValue(key: WorkPackingID.self, value: String(work))
+                        .layoutValue(key: ProjectPackingID.self, value: String(project))
                     }
                 }.fixedSize().frame(width: width, height: 600, alignment: .topLeading).clipped()
             }
@@ -63,7 +63,7 @@ struct WorkCanvasRenderingTests {
             let initial = snapshot.frames
             #expect(initial.count == 6)
             #expect(initial.values.allSatisfy { $0.width >= 576 })
-            let clustered = WorkCanvasClusterGeometry.resolve(initial, active: "0", width: width)
+            let clustered = ProjectCanvasClusterGeometry.resolve(initial, active: "0", width: width)
             #expect(Set(clustered.values.map(\.minX)).count >= 2)
             #expect(clustered["0"] == initial["0"])
             host.rootView = surface(clustered.mapValues(\.origin))
@@ -75,18 +75,18 @@ struct WorkCanvasRenderingTests {
     }
 
     @Test func nativeViewportZoomDoesNotRebuildCardsOrRewriteWorldFrames() async throws {
-        let state = WorkCanvasViewportState()
-        let snapshot = WorkCanvasLayoutSnapshot()
+        let state = ProjectCanvasViewportState()
+        let snapshot = ProjectCanvasLayoutSnapshot()
         let probe = RenderProbe()
         var positions: [String: CGPoint] = [:]
         for index in 0..<20 {
             positions[String(index)] = CGPoint(x: CGFloat(index % 4) * 280, y: CGFloat(index / 4) * 160)
         }
-        let view = InfiniteWorkCanvasViewport(origin: .zero, isActive: false, cardDragging: false,
+        let view = InfiniteProjectCanvasViewport(origin: .zero, isActive: false, cardDragging: false,
                                              viewportState: state) {
-            FreeWorkCanvasLayout(positions: positions, viewport: CGSize(width: 800, height: 600), snapshot: snapshot) {
+            FreeProjectCanvasLayout(positions: positions, viewport: CGSize(width: 800, height: 600), snapshot: snapshot) {
                 ForEach(0..<20, id: \.self) { id in
-                    ProbeCard(probe: probe).layoutValue(key: WorkPackingID.self, value: String(id))
+                    ProbeCard(probe: probe).layoutValue(key: ProjectPackingID.self, value: String(id))
                 }
             }
         }.environmentObject(BackendClient.shared)
@@ -126,12 +126,12 @@ struct WorkCanvasRenderingTests {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent("Sources/CopetsMac/ConsoleCardWorkspace.swift"), encoding: .utf8)
-        #expect(!source.contains("onPreferenceChange(WorkCanvasOrigins"))
+        #expect(!source.contains("onPreferenceChange(ProjectCanvasOrigins"))
         #expect(!source.contains("@State private var canvasFrames"))
         #expect(source.contains("frames: layoutSnapshot.frames"))
         #expect(source.components(separatedBy: "saveCanvasPositions()").count == 3) // declaration + explicit entry/drop commit only
         #expect(source.contains("await viewportState.initialize(snapshot: layoutSnapshot"))
-        #expect(source.contains(".task(id: WorkCanvasEntryRequest"))
+        #expect(source.contains(".task(id: ProjectCanvasEntryRequest"))
         #expect(source.contains("if isFilteredCanvas"))
     }
 }
@@ -139,15 +139,15 @@ struct WorkCanvasRenderingTests {
 @MainActor private final class RenderProbe { var builds = 0 }
 private struct ProbeCard: View {
     let probe: RenderProbe
-    @Environment(\.workCanvasInteractionTransform) private var transform
+    @Environment(\.projectCanvasInteractionTransform) private var transform
     var body: some View {
         let _ = probe.builds += 1
         HStack {
-            ConsoleWorkTitle(title: "Task sample", isWorking: true)
+            ConsoleProjectTitle(title: "Task sample", isWorking: true)
             ConsoleScheduledWakeIcon()
         }.frame(width: 240, height: 100)
             .gesture(DragGesture().onChanged { value in
-                _ = WorkCanvasCamera.worldDelta(value.translation, scale: transform?.scale ?? 1)
+                _ = ProjectCanvasCamera.worldDelta(value.translation, scale: transform?.scale ?? 1)
             })
     }
 }

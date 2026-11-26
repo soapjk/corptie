@@ -1,6 +1,6 @@
 import { createCollaborationConfirmationCommands } from "../src/collaboration/collaborationConfirmationCommands.mjs";
 import { AsyncCollaborationCore, AsyncSessionChannelService } from "../src/application/asyncCoordinationServices.mjs";
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -8,15 +8,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { SessionCollaborationService } from "../src/application/sessionCollaborationService.mjs";
 import { handleCollaborationHttpRequest } from "../src/collaboration/collaborationHttpApi.mjs";
 import { CollaborationHttpClient } from "../src/mcp/collaborationHttpClient.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 
-test("Channel HTTP routing opens a request to an exact peer Work Chat Session", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "corptie-channel-work-chat-routing-"));
+test("Channel HTTP routing opens a request to an exact peer Project Chat Session", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "corptie-channel-project-chat-routing-"));
   const store = new CorptieStore({
     dbPath: join(directory, "corptie.sqlite"),
     configPath: join(directory, "config.json")
@@ -25,39 +25,39 @@ test("Channel HTTP routing opens a request to an exact peer Work Chat Session", 
   try {
     await store.initialize({resolveDataPath:false,initializeRuntimeIndexes:false});
     store.testDefaultProviderId="test-provider";
-    const core = new AsyncCollaborationCore({ store: workWorkspaceTestStore(store) });
-    const works = new WorkApplicationService({ store: workWorkspaceTestStore(store) });
+    const core = new AsyncCollaborationCore({ store: projectWorkspaceTestStore(store) });
+    const projects = new ProjectApplicationService({ store: projectWorkspaceTestStore(store) });
     const source = store.createAgent({
       id: "agent:channel-source", name: "Channel Source", role: "independentContributor"
     });
     const target = store.createAgent({
       id: "agent:channel-target", name: "Channel Target", role: "independentContributor"
     });
-    const sourceWork = (await works.createWork({
+    const sourceProject = (await projects.createProject({
       id: "work:channel-source", name: "Channel_Source", contributorAgentIds: [source.agentId]
     }));
-    const targetWork = (await works.createWork({
+    const targetProject = (await projects.createProject({
       id: "work:channel-target", name: "Channel_Target", contributorAgentIds: [target.agentId]
     }));
-    const sourceTask = (await works.createTask({
-      id: "task:channel-source", workId: sourceWork.id, title: "Open_exact_Channel",
+    const sourceTask = (await projects.createTask({
+      id: "task:channel-source", projectId: sourceProject.id, title: "Open_exact_Channel",
       mainAgentId: source.agentId
     }));
     (await bindSession(store, core, {
       providerSessionId: "provider:channel-source", logicalSessionId: "logical:channel-source",
-      agentId: source.agentId, workId: sourceWork.id, taskId: sourceTask.id
+      agentId: source.agentId, projectId: sourceProject.id, taskId: sourceTask.id
     }));
     (await bindSession(store, core, {
       providerSessionId: "provider:channel-target", logicalSessionId: "logical:channel-target",
-      agentId: target.agentId, workId: targetWork.id, taskId: null, kind: "workChat"
+      agentId: target.agentId, projectId: targetProject.id, taskId: null, kind: "projectChat"
     }));
     const collaboration = new SessionCollaborationService({
-      store: workWorkspaceTestStore(store), workService: works, collaborationCore: core,
+      store: projectWorkspaceTestStore(store), projectService: projects, collaborationCore: core,
       defaultProviderId: "test-provider",
-      workSessionStartApplicationService: { start: async () => { throw new Error("must not launch"); } }
+      projectSessionStartApplicationService: { start: async () => { throw new Error("must not launch"); } }
     });
     const channels = new AsyncSessionChannelService({
-      store: workWorkspaceTestStore(store), collaborationCore: core, idFactory: deterministicIds()
+      store: projectWorkspaceTestStore(store), collaborationCore: core, idFactory: deterministicIds()
     });
     const { resolveSessionChannelRequest } = createCollaborationConfirmationCommands({
       sessionChannelService: channels, sessionCollaborationService: collaboration, collaborationCore: core,
@@ -79,7 +79,7 @@ test("Channel HTTP routing opens a request to an exact peer Work Chat Session", 
       baseUrl: `http://127.0.0.1:${server.address().port}`,
       agentId: source.agentId,
       sessionScope: {
-        sessionId: "provider:channel-source", workId: sourceWork.id, taskId: sourceTask.id
+        sessionId: "provider:channel-source", projectId: sourceProject.id, taskId: sourceTask.id
       }
     });
 
@@ -87,11 +87,11 @@ test("Channel HTTP routing opens a request to an exact peer Work Chat Session", 
     await assert.rejects(client.get("/internal/collaboration/inbox"), { status: 404 });
     const result = await client.post("/internal/collaboration/channel-requests", {
       recipientSessionId: "logical:channel-target",
-      recipientSessionName: "Channel Target Work Chat",
+      recipientSessionName: "Channel Target Project Chat",
       sessionAgentId: target.agentId,
-      targetWorkId: targetWork.id,
+      targetProjectId: targetProject.id,
       body: "Please coordinate Discovery v3 incrementally.",
-      idempotencyKey: "channel:exact-work-chat"
+      idempotencyKey: "channel:exact-project-chat"
     });
 
     assert.equal(result.request.status, "pending");
@@ -120,7 +120,7 @@ test("Channel HTTP routing opens a request to an exact peer Work Chat Session", 
     assert.equal(receipts[0].request.firstMessageId,receipts[1].request.firstMessageId);
     assert.equal((await confirm()).request.firstMessageId,receipts[0].request.firstMessageId);
 
-    assert.equal(store.listTasksByWork(targetWork.id).length, 0);
+    assert.equal(store.listTasksByProject(targetProject.id).length, 0);
   } finally {
     if (server) await new Promise((resolve) => server.close(resolve));
     await store.close();
@@ -134,7 +134,7 @@ async function bindSession(store, core, input) {
     title: input.logicalSessionId,
     agentId: input.agentId,
     sessionKind: input.kind ?? "worker",
-    workId: input.workId,
+    projectId: input.projectId,
     taskId: input.taskId
   });
   store.createLogicalSessionRoute({

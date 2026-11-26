@@ -2,19 +2,19 @@ import AppKit
 import SwiftUI
 
 /// Camera coordinates are screen points; card coordinates never depend on zoom.
-struct WorkCanvasCamera: Equatable {
+struct ProjectCanvasCamera: Equatable {
     var scale: CGFloat = 1
     var translation = CGPoint(x: 10, y: 10)
 
-    static func located(frames: [String: CGRect], viewport: CGSize, selectedID: String?) -> WorkCanvasCamera {
+    static func located(frames: [String: CGRect], viewport: CGSize, selectedID: String?) -> ProjectCanvasCamera {
         let valid = frames.filter { $0.value.minX.isFinite && $0.value.minY.isFinite &&
             $0.value.width.isFinite && $0.value.height.isFinite && $0.value.width > 0 && $0.value.height > 0 }
         guard viewport.width.isFinite, viewport.height.isFinite, viewport.width > 20, viewport.height > 20,
-              let first = valid.values.first else { return WorkCanvasCamera() }
+              let first = valid.values.first else { return ProjectCanvasCamera() }
         let bounds = valid.values.reduce(first) { $0.union($1) }
         let fits = bounds.width <= viewport.width - 20 && bounds.height <= viewport.height - 20
         let target = fits ? bounds : (selectedID.flatMap { valid[$0] } ?? bounds)
-        return WorkCanvasCamera(scale: 1, translation: CGPoint(
+        return ProjectCanvasCamera(scale: 1, translation: CGPoint(
             x: target.width <= viewport.width - 20 ? viewport.width / 2 - target.midX : 10 - target.minX,
             y: target.height <= viewport.height - 20 ? viewport.height / 2 - target.midY : 10 - target.minY))
     }
@@ -37,22 +37,22 @@ struct WorkCanvasCamera: Equatable {
 
 /// Read only by gesture callbacks. Its identity is stable in the environment;
 /// changing zoom must not invalidate every card's body or layout measurement.
-@MainActor final class WorkCanvasInteractionTransform {
+@MainActor final class ProjectCanvasInteractionTransform {
     var scale: CGFloat = 1
 }
 
 @Observable @MainActor
-final class WorkCanvasViewportState {
-    private(set) var camera = WorkCanvasCamera()
+final class ProjectCanvasViewportState {
+    private(set) var camera = ProjectCanvasCamera()
     private(set) var renderScaleMultiplier: CGFloat = 1
-    let interactionTransform = WorkCanvasInteractionTransform()
+    let interactionTransform = ProjectCanvasInteractionTransform()
     private var renderScaleUpdate: Task<Void, Never>?
     @ObservationIgnored private(set) var entryPending = true
 
     func prepareForEntry() { entryPending = true }
     func cancelAutomaticEntry() { entryPending = false }
 
-    func initialize(snapshot: WorkCanvasLayoutSnapshot, viewport: CGSize, ids: [String],
+    func initialize(snapshot: ProjectCanvasLayoutSnapshot, viewport: CGSize, ids: [String],
                     selectedID: String?, previousAnchor: String?,
                     commit: ([String: CGRect], String) -> Void) async {
         guard viewport.width > 20, viewport.height > 20, !ids.isEmpty else { return }
@@ -66,7 +66,7 @@ final class WorkCanvasViewportState {
             }) {
                 let anchor = [selectedID, previousAnchor, ids.first].compactMap { $0 }
                     .first(where: { frames[$0] != nil })!
-                let clustered = WorkCanvasClusterGeometry.resolve(frames, active: anchor,
+                let clustered = ProjectCanvasClusterGeometry.resolve(frames, active: anchor,
                     width: max(1, viewport.width - 20), order: ids)
                 var transaction = Transaction(animation: nil)
                 transaction.disablesAnimations = true
@@ -82,7 +82,7 @@ final class WorkCanvasViewportState {
 
     func locate(frames: [String: CGRect], viewport: CGSize, selectedID: String?) {
         reset()
-        camera = WorkCanvasCamera.located(frames: frames, viewport: viewport, selectedID: selectedID)
+        camera = ProjectCanvasCamera.located(frames: frames, viewport: viewport, selectedID: selectedID)
     }
 
     func zoom(by factor: CGFloat, at point: CGPoint) {
@@ -107,7 +107,7 @@ final class WorkCanvasViewportState {
         renderScaleUpdate = nil
         renderScaleMultiplier = 1
         interactionTransform.scale = 1
-        camera = WorkCanvasCamera()
+        camera = ProjectCanvasCamera()
     }
 
     private func settleRendering(at scale: CGFloat) {
@@ -125,32 +125,32 @@ final class WorkCanvasViewportState {
         }
     }
 }
-private struct WorkCanvasTransformKey: EnvironmentKey {
-    static let defaultValue: WorkCanvasInteractionTransform? = nil
+private struct ProjectCanvasTransformKey: EnvironmentKey {
+    static let defaultValue: ProjectCanvasInteractionTransform? = nil
 }
 extension EnvironmentValues {
-    var workCanvasInteractionTransform: WorkCanvasInteractionTransform? {
-        get { self[WorkCanvasTransformKey.self] }
-        set { self[WorkCanvasTransformKey.self] = newValue }
+    var projectCanvasInteractionTransform: ProjectCanvasInteractionTransform? {
+        get { self[ProjectCanvasTransformKey.self] }
+        set { self[ProjectCanvasTransformKey.self] = newValue }
     }
 }
 
 /// Only this small view observes camera movement. No packing, persistence,
 /// transcript projection or bitmap rasterization is performed on wheel events.
-struct InfiniteWorkCanvasViewport<Content: View>: View {
+struct InfiniteProjectCanvasViewport<Content: View>: View {
     @Environment(\.displayScale) private var displayScale
     let origin: CGPoint
     let isActive: Bool
     let cardDragging: Bool
-    var layoutSnapshot: WorkCanvasLayoutSnapshot? = nil
+    var layoutSnapshot: ProjectCanvasLayoutSnapshot? = nil
     var selectedCardID: String? = nil
     @ViewBuilder let content: Content
-    @State private var viewportState: WorkCanvasViewportState
+    @State private var viewportState: ProjectCanvasViewportState
     @GestureState private var pan = CGSize.zero
 
     init(origin: CGPoint, isActive: Bool, cardDragging: Bool,
-         viewportState: WorkCanvasViewportState = WorkCanvasViewportState(),
-         layoutSnapshot: WorkCanvasLayoutSnapshot? = nil, selectedCardID: String? = nil,
+         viewportState: ProjectCanvasViewportState = ProjectCanvasViewportState(),
+         layoutSnapshot: ProjectCanvasLayoutSnapshot? = nil, selectedCardID: String? = nil,
          @ViewBuilder content: () -> Content) {
         self.origin = origin
         self.isActive = isActive
@@ -161,7 +161,7 @@ struct InfiniteWorkCanvasViewport<Content: View>: View {
         _viewportState = State(initialValue: viewportState)
     }
 
-    private var camera: WorkCanvasCamera { viewportState.camera }
+    private var camera: ProjectCanvasCamera { viewportState.camera }
 
     var body: some View {
         GeometryReader { viewport in
@@ -173,9 +173,9 @@ struct InfiniteWorkCanvasViewport<Content: View>: View {
                         .onEnded { value in
                             viewportState.pan(by: value.translation)
                         })
-                    .accessibilityLabel("Work 画布，滚轮缩放，拖动空白处平移")
+                    .accessibilityLabel("项目画布，滚轮缩放，拖动空白处平移")
                 content
-                    .environment(\.workCanvasInteractionTransform, viewportState.interactionTransform)
+                    .environment(\.projectCanvasInteractionTransform, viewportState.interactionTransform)
                     // Keep wheel updates compositor-only, then redraw leaf
                     // content once at the settled zoom's pixel density.
                     .environment(\.displayScale, displayScale * viewportState.renderScaleMultiplier)

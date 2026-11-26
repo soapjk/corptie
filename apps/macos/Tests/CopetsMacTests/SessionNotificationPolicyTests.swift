@@ -168,7 +168,7 @@ final class SessionNotificationPolicyTests: XCTestCase {
         )
     }
 
-    func testIndividualNotificationBodyIdentifiesOwningWorkAndTask() {
+    func testIndividualNotificationBodyIdentifiesOwningProjectAndTask() {
         let event = SessionNotificationEvent(
             id: "session:one:complete:2",
             kind: .completed,
@@ -181,7 +181,7 @@ final class SessionNotificationPolicyTests: XCTestCase {
                 updatedAt: "now",
                 lastAgentMessageSequence: 2,
                 resourceContext: NotificationResourceContext(
-                    workName: "BTC 五分钟反转策略",
+                    projectName: "BTC 五分钟反转策略",
                     taskTitle: "实盘全链路本地开发"
                 )
             ),
@@ -189,7 +189,7 @@ final class SessionNotificationPolicyTests: XCTestCase {
         )
 
         XCTAssertTrue(SessionNotificationContent.body(for: event).hasPrefix(
-            "Work：BTC 五分钟反转策略 · Task：实盘全链路本地开发\n"
+            "项目：BTC 五分钟反转策略 · Task：实盘全链路本地开发\n"
         ))
     }
 

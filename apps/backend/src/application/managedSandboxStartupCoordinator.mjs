@@ -1,9 +1,9 @@
-import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { access, cp, mkdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { decodeWorkSessionStartCommand } from "../contracts/workSessionStartCommand.mjs";
+import { decodeProjectSessionStartCommand } from "../contracts/projectSessionStartCommand.mjs";
 
 // Provider-neutral startup strategy for writable Tasks whose Workspace has no
 // Git capability. The source Workspace is never used as the Provider cwd: a
@@ -11,15 +11,15 @@ import { decodeWorkSessionStartCommand } from "../contracts/workSessionStartComm
 export class ManagedSandboxStartupCoordinator {
   constructor(options = {}) {
     this.store = options.store;
-    this.providerWorkSessionPort = options.providerWorkSessionPort;
+    this.providerProjectSessionPort = options.providerProjectSessionPort;
     this.onChanged = options.onChanged ?? (() => {});
     this.clock = options.clock ?? (() => new Date().toISOString());
     this.readRoot = typeof options.root === 'function' ? options.root : () => options.root;
     this.rootContext = new AsyncLocalStorage();
     this.inFlight = new Map();
     this.startingTasks = new Map();
-    if (!this.store || !this.providerWorkSessionPort) {
-      throw new TypeError("ManagedSandboxStartupCoordinator requires store and ProviderWorkSessionPort.");
+    if (!this.store || !this.providerProjectSessionPort) {
+      throw new TypeError("ManagedSandboxStartupCoordinator requires store and ProviderProjectSessionPort.");
     }
   }
 
@@ -32,7 +32,7 @@ export class ManagedSandboxStartupCoordinator {
   }
 
   async start(input = {}, authorization = {}) {
-    const command = decodeWorkSessionStartCommand(input);
+    const command = decodeProjectSessionStartCommand(input);
     const operationId = managedOperationId(command.taskId, command.idempotencyKey);
     const running = this.inFlight.get(operationId);
     if (running) return running;
@@ -78,7 +78,7 @@ export class ManagedSandboxStartupCoordinator {
     const workspaceId = required(authorization.workspaceId, "workspaceId");
     const fingerprint = digest(JSON.stringify({
       taskId: command.taskId,
-      workId: authorization.workId,
+      projectId: authorization.projectId,
       workspaceId,
       sourcePath,
       providerId: authorization.providerId,
@@ -103,9 +103,9 @@ export class ManagedSandboxStartupCoordinator {
         await this.#prepareCopy(sourcePath, rootPath, operationId);
         (await this.#assertNotDeleting(command.taskId));
         await this.#database("recordManagedSandboxPrepared",operationId);
-        session = await this.#effect(operationId,'create-session',()=>this.providerWorkSessionPort.createSession({
+        session = await this.#effect(operationId,'create-session',()=>this.providerProjectSessionPort.createSession({
           ...command,
-          workId: authorization.workId,
+          projectId: authorization.projectId,
           workspaceId,
           executionStrategy: "managedSandbox",
           workspace: { canonicalWorktreePath: rootPath, canonicalExecutionPath: rootPath },
@@ -122,10 +122,10 @@ export class ManagedSandboxStartupCoordinator {
       (await this.#assertNotDeleting(command.taskId));
       const activationClaim=await this.#database('claimManagedSandboxEffect',operationId,'activate-session');
       let activation;
-      try { activation=await this.providerWorkSessionPort.activateSession({
+      try { activation=await this.providerProjectSessionPort.activateSession({
         ...command,
         session,
-        workId: authorization.workId,
+        projectId: authorization.projectId,
         workspaceId,
         executionStrategy: "managedSandbox",
         workingDirectory: rootPath,
@@ -141,7 +141,7 @@ export class ManagedSandboxStartupCoordinator {
         startupOperationId: operationId,
         executionSpaceId: operationId,
         executionStrategy: "managedSandbox",
-        workId: authorization.workId,
+        projectId: authorization.projectId,
         taskId: command.taskId,
         workspaceId,
         logicalSessionId: logical.logicalSessionId,
@@ -168,7 +168,7 @@ export class ManagedSandboxStartupCoordinator {
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       if(session?.id && (await this.#row(operationId))?.status!=='ready') {
-        await this.#effect(operationId,'compensate-session',()=>this.providerWorkSessionPort.compensateSession({sessionId:session.id,startupOperationId:operationId,errorCode:error.code??'START_MANAGED_SANDBOX_FAILED'}),async (_,claim)=>(await this.#database('settleManagedSandboxEffect',claim,{compensated:true})));
+        await this.#effect(operationId,'compensate-session',()=>this.providerProjectSessionPort.compensateSession({sessionId:session.id,startupOperationId:operationId,errorCode:error.code??'START_MANAGED_SANDBOX_FAILED'}),async (_,claim)=>(await this.#database('settleManagedSandboxEffect',claim,{compensated:true})));
       }
       await this.#database('recordManagedSandboxFailure',operationId,{code:error.code??'START_MANAGED_SANDBOX_FAILED',message:safeMessage(error)});
       throw error;

@@ -11,8 +11,8 @@ final class TaskMemoryWindowManager: NSObject, NSWindowDelegate {
         show(ownerType: "task", ownerID: taskID, title: title)
     }
 
-    func show(workID: String, title: String) {
-        show(ownerType: "work", ownerID: workID, title: title)
+    func show(projectID: String, title: String) {
+        show(ownerType: "project", ownerID: projectID, title: title)
     }
 
     private func show(ownerType: String, ownerID: String, title: String) {
@@ -26,7 +26,7 @@ final class TaskMemoryWindowManager: NSObject, NSWindowDelegate {
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
-        window.title = "\(ownerType == "work" ? "Work 记忆" : "工作项记忆") · \(title)"
+        window.title = "\(ownerType == "project" ? "项目记忆" : "工作项记忆") · \(title)"
         window.contentMinSize = NSSize(width: 520, height: 360)
         window.contentViewController = NSHostingController(rootView:
             MemoryManagementView(scope: .owner(type: ownerType, id: ownerID)).padding(16)

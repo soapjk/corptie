@@ -4,7 +4,7 @@ import Testing
 struct ConversationDetailKindTests {
     @Test func classifiesExplicitSessionKindsWithoutProviderChecks() {
         #expect(ConversationDetailKind.resolve(.assistantChat) == .chatDetail)
-        #expect(ConversationDetailKind.resolve(.workChat) == .workDetail)
+        #expect(ConversationDetailKind.resolve(.projectChat) == .projectDetail)
         #expect(ConversationDetailKind.resolve(.worker) == .taskDetail)
         #expect(ConversationDetailKind.resolve(.legacy) == nil)
     }

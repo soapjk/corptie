@@ -30,17 +30,17 @@ test("startup recovery status is preview-readable while retries remain forbidden
 });
 
 test("local directory diagnosis is preview-readable but repairs remain forbidden", () => {
-  assert.equal(check(rejectDevelopmentPreviewWrite, "/works/work:test/local-state").blocked, false);
-  assert.equal(check(rejectDevelopmentPreviewWrite, "/works/work:test/local-state", "POST").blocked, true);
+  assert.equal(check(rejectDevelopmentPreviewWrite, "/projects/work:test/local-state").blocked, false);
+  assert.equal(check(rejectDevelopmentPreviewWrite, "/projects/work:test/local-state", "POST").blocked, true);
 });
 
 test("preview permits only the existing read surfaces and denies writes even on readable paths", () => {
   for (const path of ["/health", "/settings", "/settings/task-creation", "/first-run", "/events", "/sessions", "/search", "/state/snapshot", "/state/changes", "/state/events",
-    "/session-timelines/revisions", "/provider-model-usage?provider=fixture&model=model-a", "/works", "/tasks", "/agents", "/workspaces", "/repositories", "/artifacts", "/memories",
+    "/session-timelines/revisions", "/provider-model-usage?provider=fixture&model=model-a", "/projects", "/tasks", "/agents", "/workspaces", "/repositories", "/artifacts", "/memories",
     "/automations", "/scheduled-tasks", "/scheduled-session-tasks", "/scene-templates", "/scenes",
     "/sessions/id/stored-snapshot", "/sessions/id/timeline/window", "/sessions/id/fork", "/sessions/id/images", "/sessions/id/quick-messages",
     "/sessions/id/detail", "/sessions/id/detail/events", "/sessions/id/detail/capabilities", "/sessions/id/detail/receipts/request-1234",
-    "/works/id/tasks", "/works/id/task-hierarchy?limit=1", "/tasks/id/snapshots", "/artifacts/id", "/scenes/id/views/view", "/scenes/id/changes"]) {
+    "/projects/id/tasks", "/projects/id/task-hierarchy?limit=1", "/tasks/id/snapshots", "/artifacts/id", "/scenes/id/views/view", "/scenes/id/changes"]) {
     assert.equal(check(rejectDevelopmentPreviewWrite, path).blocked, false, path);
     for (const method of ["POST", "PUT", "PATCH", "DELETE", "HEAD"]) {
       const result = check(rejectDevelopmentPreviewWrite, path, method);
@@ -48,7 +48,7 @@ test("preview permits only the existing read surfaces and denies writes even on 
       assert.equal(result.response.body.code, "DEVELOPMENT_PREVIEW_READ_ONLY");
     }
   }
-  for (const path of ["/providers", "/internal/session/tool/catalog", "/projects/id/workspaces", "/sessions/id/interrupt", "/unknown"]) {
+  for (const path of ["/providers", "/internal/session/tool/catalog", "/repositories/id/workspaces", "/sessions/id/interrupt", "/unknown"]) {
     assert.equal(check(rejectDevelopmentPreviewWrite, path).blocked, true);
   }
   assert.equal(check(rejectDevelopmentPreviewWrite, "/unknown", "POST", { developmentPreview: false }).blocked, false);

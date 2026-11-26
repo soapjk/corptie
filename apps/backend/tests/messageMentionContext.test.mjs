@@ -6,7 +6,7 @@ const store = {
   getSession(id) {
     return id === "logical:review" ? { id, title: "Review Session" } : null;
   },
-  getWork(id) {
+  getProject(id) {
     return id === "work:console" ? { id, name: "Console" } : null;
   }
 };
@@ -14,20 +14,20 @@ const store = {
 test("message mentions resolve authoritative names and preserve resource boundaries", () => {
   const result = resolveMessageMentionContext(store, "logical:owner", [
     { targetType: "session", targetId: "logical:review", displayName: "Spoofed" },
-    { targetType: "work", targetId: "work:console", displayName: "Spoofed" },
+    { targetType: "project", targetId: "work:console", displayName: "Spoofed" },
     { targetType: "session", targetId: "logical:review", displayName: "Duplicate" }
   ]);
   assert.deepEqual(result.mentions, [
     { targetType: "session", targetId: "logical:review", displayName: "Review Session" },
-    { targetType: "work", targetId: "work:console", displayName: "Console" }
+    { targetType: "project", targetId: "work:console", displayName: "Console" }
   ]);
-  assert.match(result.prompt, /Work is context scope, not a message recipient/);
+  assert.match(result.prompt, /Project is context scope, not a message recipient/);
 });
 
 test("message mentions ignore self references and deleted resources", () => {
   assert.equal(resolveMessageMentionContext(store, "logical:review", [
     { targetType: "session", targetId: "logical:review", displayName: "Self" },
-    { targetType: "work", targetId: "work:missing", displayName: "Missing" }
+    { targetType: "project", targetId: "work:missing", displayName: "Missing" }
   ]), null);
 });
 

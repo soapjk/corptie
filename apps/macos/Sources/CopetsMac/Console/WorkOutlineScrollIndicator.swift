@@ -2,7 +2,7 @@ import AppKit
 
 /// AppKit owns knob geometry, tracking and layer fading. Only the capsule
 /// pixels are drawn here, avoiding the inherited bitmap's asymmetric caps.
-class WorkOutlineThinScroller: ConsoleThinScroller {
+class ProjectOutlineThinScroller: ConsoleThinScroller {
     override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
 
     override func drawKnob() {
@@ -13,9 +13,9 @@ class WorkOutlineThinScroller: ConsoleThinScroller {
     }
 }
 
-/// One local policy for all scrollable Work navigation surfaces.
+/// One local policy for all scrollable Project navigation surfaces.
 @MainActor
-enum WorkNavigationScrollStyle {
+enum ProjectNavigationScrollStyle {
     static let trailingClearance: CGFloat = 4
 
     static func configure(_ scroll: NSScrollView, allowsVerticalIndicator: Bool = true) {
@@ -23,8 +23,8 @@ enum WorkNavigationScrollStyle {
         // the indicator while applying the shared drawing/fading policy.
         if !allowsVerticalIndicator, scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
         if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
-        if !(scroll.verticalScroller is WorkOutlineThinScroller) {
-            scroll.verticalScroller = WorkOutlineThinScroller()
+        if !(scroll.verticalScroller is ProjectOutlineThinScroller) {
+            scroll.verticalScroller = ProjectOutlineThinScroller()
         }
         if !scroll.autohidesScrollers { scroll.autohidesScrollers = true }
         if scroll.drawsBackground { scroll.drawsBackground = false }

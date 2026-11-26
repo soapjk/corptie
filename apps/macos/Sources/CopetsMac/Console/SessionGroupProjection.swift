@@ -10,14 +10,14 @@ enum WorkerSessionScope: Equatable {
 }
 
 enum WorkerSessionGroupingMode: String, CaseIterable, Identifiable {
-    case work
+    case project
     case none
 
     var id: String { rawValue }
 
     @MainActor var title: String {
         switch self {
-        case .work: L10n("Group by Work")
+        case .project: L10n("Group by Project")
         case .none: L10n("All")
         }
     }
@@ -25,7 +25,7 @@ enum WorkerSessionGroupingMode: String, CaseIterable, Identifiable {
 
 enum SessionCategory: String, CaseIterable, Identifiable {
     case worker
-    case work
+    case project
     case assistant
 
     var id: String { rawValue }
@@ -33,7 +33,7 @@ enum SessionCategory: String, CaseIterable, Identifiable {
     init(session: TaskSession) {
         switch session.resolvedSessionKind {
         case .worker: self = .worker
-        case .workChat: self = .work
+        case .projectChat: self = .project
         case .assistantChat, .legacy: self = .assistant
         }
     }
@@ -41,7 +41,7 @@ enum SessionCategory: String, CaseIterable, Identifiable {
     @MainActor var title: String {
         switch self {
         case .worker: L10n("Worker")
-        case .work: L10n("Work")
+        case .project: L10n("Project")
         case .assistant: L10n("Assistant")
         }
     }
@@ -49,7 +49,7 @@ enum SessionCategory: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .worker: "hammer"
-        case .work: "scope"
+        case .project: "scope"
         case .assistant: "sparkles"
         }
     }
@@ -95,10 +95,10 @@ func makeSessionGroups(
     rows: [SessionRowModel],
     roles: [Role],
     tasks: [CorptieTask],
-    works: [Work],
+    projects: [Project],
     category: SessionCategory,
     workerScope: WorkerSessionScope = .active,
-    workerGroupingMode: WorkerSessionGroupingMode = .work
+    workerGroupingMode: WorkerSessionGroupingMode = .project
 ) -> [SessionGroup] {
     // Read each observable row exactly once. Repeated @Published property
     // access inside lazy filter + sort comparators dominated the 2,000-row
@@ -117,24 +117,24 @@ func makeSessionGroups(
     }
     let agentsByID = Dictionary(uniqueKeysWithValues: roles.map { ($0.roleId, $0) })
     let tasksByID = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
-    let worksByID = Dictionary(uniqueKeysWithValues: works.map { ($0.id, $0) })
+    let projectsByID = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
     var assistantOrder: [String] = []
     var assistantRows: [String: [SessionRowModel]] = [:]
-    var workOrder: [String] = []
-    var workTitles: [String: String] = [:]
+    var projectOrder: [String] = []
+    var projectTitles: [String: String] = [:]
     var visibleWorkerRows: [SessionRowModel] = []
     var workerRows: [String: [SessionRowModel]] = [:]
-    var workerWorkKeysByRowID: [String: String] = [:]
-    var workRows: [String: [SessionRowModel]] = [:]
+    var workerProjectKeysByRowID: [String: String] = [:]
+    var projectRows: [String: [SessionRowModel]] = [:]
 
-    func registerWork(_ workID: String?) -> String {
-        let trimmedID = workID?.trimmingCharacters(in: .whitespacesAndNewlines)
+    func registerProject(_ projectID: String?) -> String {
+        let trimmedID = projectID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedID = trimmedID.flatMap { $0.isEmpty ? nil : $0 }
-        let key = normalizedID ?? "__no_work__"
-        if workTitles[key] == nil {
-            workOrder.append(key)
-            workTitles[key] = normalizedID.flatMap { worksByID[$0]?.name }
-                ?? (normalizedID == nil ? L10n("No Work") : L10n("Unknown Work"))
+        let key = normalizedID ?? "__no_project__"
+        if projectTitles[key] == nil {
+            projectOrder.append(key)
+            projectTitles[key] = normalizedID.flatMap { projectsByID[$0]?.name }
+                ?? (normalizedID == nil ? L10n("No Project") : L10n("Unknown Project"))
         }
         return key
     }
@@ -147,17 +147,17 @@ func makeSessionGroups(
             let key = session.roleId ?? "__assistant_unbound__"
             if assistantRows[key] == nil { assistantOrder.append(key) }
             assistantRows[key, default: []].append(row)
-        case .workChat:
-            let workKey = registerWork(session.workId)
-            workRows[workKey, default: []].append(row)
+        case .projectChat:
+            let projectKey = registerProject(session.projectId)
+            projectRows[projectKey, default: []].append(row)
         case .worker:
             let task = session.taskId.flatMap { tasksByID[$0] }
             let isArchived = session.archived == true
             guard (workerScope == .archived) == isArchived else { continue }
             visibleWorkerRows.append(row)
-            let workKey = registerWork(task?.workId ?? session.workId)
-            workerWorkKeysByRowID[row.id] = workKey
-            workerRows[workKey, default: []].append(row)
+            let projectKey = registerProject(task?.projectId ?? session.projectId)
+            workerProjectKeysByRowID[row.id] = projectKey
+            workerRows[projectKey, default: []].append(row)
         case .legacy:
             continue
         }
@@ -176,9 +176,9 @@ func makeSessionGroups(
        !visibleWorkerRows.isEmpty {
         let rowSubtitles: [String: String] = Dictionary(
             uniqueKeysWithValues: visibleWorkerRows.compactMap { row -> (String, String)? in
-                guard let workKey = workerWorkKeysByRowID[row.id],
-                      let workTitle = workTitles[workKey] else { return nil }
-                return (row.id, workTitle)
+                guard let projectKey = workerProjectKeysByRowID[row.id],
+                      let projectTitle = projectTitles[projectKey] else { return nil }
+                return (row.id, projectTitle)
             }
         )
         groups.append(SessionGroup(
@@ -190,21 +190,21 @@ func makeSessionGroups(
         ))
         return groups
     }
-    for workKey in workOrder {
+    for projectKey in projectOrder {
         if category == .worker,
-           let rows = workerRows[workKey],
+           let rows = workerRows[projectKey],
            !rows.isEmpty {
             groups.append(SessionGroup(
-                key: "worker-work:\(workKey)",
-                title: workTitles[workKey] ?? L10n("Unknown Work"),
+                key: "worker-project:\(projectKey)",
+                title: projectTitles[projectKey] ?? L10n("Unknown Project"),
                 rows: rows
             ))
-        } else if category == .work,
-                  let rows = workRows[workKey],
+        } else if category == .project,
+                  let rows = projectRows[projectKey],
                   !rows.isEmpty {
             groups.append(SessionGroup(
-                key: "work:\(workKey)",
-                title: workTitles[workKey] ?? L10n("Unknown Work"),
+                key: "project:\(projectKey)",
+                title: projectTitles[projectKey] ?? L10n("Unknown Project"),
                 rows: rows
             ))
         }

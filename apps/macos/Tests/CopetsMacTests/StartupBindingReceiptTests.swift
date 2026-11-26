@@ -4,8 +4,8 @@ import Testing
 @testable import CorptieMac
 
 struct StartupBindingReceiptTests {
-    @Test func workSessionStartRequestUsesTheAuthoritativeFieldContract() throws {
-        let request = WorkSessionStartRequest(
+    @Test func projectSessionStartRequestUsesTheAuthoritativeFieldContract() throws {
+        let request = ProjectSessionStartRequest(
             taskId: "task:one",
             assigneeRoleId: "agent:worker",
             expectedTaskVersion: 3,
@@ -33,6 +33,20 @@ struct StartupBindingReceiptTests {
         #expect(decoded.receipt.schemaVersion == 2)
         #expect(decoded.receipt.bindingGeneration == 1)
         #expect(decoded.receipt.hasValidHash())
+    }
+
+    @Test func preservesExistingProjectIdentityInSignedReceipt() throws {
+        var envelope = try readyObject()
+        var receipt = try #require(envelope["receipt"] as? [String: Any])
+        receipt["projectId"] = "work:existing"
+        receipt["receiptHash"] = try hash(receipt)
+        envelope["receipt"] = receipt
+
+        let data = try JSONSerialization.data(withJSONObject: envelope)
+        let ready = try JSONDecoder().decode(CorptieTaskStartupReady.self, from: data)
+        #expect(ready.receipt.projectId == "work:existing")
+        #expect(ready.receipt.repositoryId == "repository:one")
+        #expect(ready.receipt.hasValidHash())
     }
 
     @Test func rejectsUnknownRequiredEnumInsteadOfDisplayingReady() throws {
@@ -102,7 +116,7 @@ struct StartupBindingReceiptTests {
             "schemaVersion": 2,
             "status": "ready",
             "startupOperationId": "startup:one",
-            "workId": "work:one",
+            "projectId": "project:one",
             "taskId": "task:one",
             "logicalSessionId": "session:one",
             "repositoryId": "repository:one",

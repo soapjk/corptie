@@ -306,7 +306,7 @@ def operate(request, repo, common, bindings):
         git(path, "add", "--", *paths)
         return {"staged": paths}
     if action == "merge":
-        # Publish into the Work's primary repository through an explicit
+        # Publish into the Project's primary repository through an explicit
         # authorized action; the worker Session stays in its isolated Worktree.
         expected_head(repo, data.get("expectedHeadOid"))
         require_clean(repo)
@@ -323,7 +323,7 @@ def main(request):
     if request.get("version") != VERSION:
         fail("REMOTE_PROTOCOL_MISMATCH", "Workspace protocol version mismatch.")
     # Native Workspace configuration can discover repository resources before
-    # a Work/Task exists. Every operation on a bound tree still needs a Session.
+    # a Project/Task exists. Every operation on a bound tree still needs a Session.
     resource_inspection = request.get("action") == "inspect" and request.get("resourceInspection") is True
     if not resource_inspection and (not isinstance(request.get("sessionId"), str) or not request["sessionId"]):
         fail("REMOTE_SESSION_REQUIRED", "A Session authorization context is required.")

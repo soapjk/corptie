@@ -9,15 +9,15 @@ import Testing
 struct ConsoleWindowSplitViewTests {
     @Test
     func hiddenHostsKeepStateAndReceiveLatestContentOnReactivation() {
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("One"), detail: Text("One"))
+        let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Text("One"), detail: Text("One"))
         controller.loadViewIfNeeded()
-        controller.update(mode: .workOutline, isActive: false, sidebar: Text("Inactive"), detail: Text("Inactive"))
+        controller.update(mode: .projectOutline, isActive: false, sidebar: Text("Inactive"), detail: Text("Inactive"))
         let before = controller.contentUpdateCount
         for _ in 0..<100 {
-            controller.update(mode: .workOutline, isActive: false, sidebar: Text("Hidden"), detail: Text("Hidden"))
+            controller.update(mode: .projectOutline, isActive: false, sidebar: Text("Hidden"), detail: Text("Hidden"))
         }
         #expect(controller.contentUpdateCount == before)
-        controller.update(mode: .workOutline, isActive: true, sidebar: Text("Latest"), detail: Text("Latest"))
+        controller.update(mode: .projectOutline, isActive: true, sidebar: Text("Latest"), detail: Text("Latest"))
         #expect(controller.contentUpdateCount == before + 1)
     }
 
@@ -56,7 +56,7 @@ struct ConsoleWindowSplitViewTests {
     @Test
     func sidebarOccupiesFullWindowAndCollapsedDividerRemainsReachable() throws {
         _ = NSApplication.shared
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"), detail: Text("Messages"))
+        let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"), detail: Text("Messages"))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
                               styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -64,7 +64,7 @@ struct ConsoleWindowSplitViewTests {
         window.titlebarAppearsTransparent = true
         window.contentViewController = controller
         controller.view.layoutSubtreeIfNeeded()
-        controller.update(mode: .workOutline, isActive: true, sidebar: Text("Work"), detail: Text("Messages"))
+        controller.update(mode: .projectOutline, isActive: true, sidebar: Text("Project"), detail: Text("Messages"))
         controller.view.layoutSubtreeIfNeeded()
 
         let sidebar = try #require(controller.splitViewItems.first)
@@ -88,35 +88,35 @@ struct ConsoleWindowSplitViewTests {
     @Test
     func switchingModesRetainsBothContentControllers() {
         _ = NSApplication.shared
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"), detail: Text("Draft"))
+        let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"), detail: Text("Draft"))
         _ = controller.view
         let original = controller.splitViewItems.map(\.viewController)
         controller.update(mode: .taskCards, isActive: true, sidebar: Text("Cards"), detail: Text("Draft"))
-        controller.update(mode: .workOutline, isActive: true, sidebar: Text("Groups"), detail: Text("Draft"))
+        controller.update(mode: .projectOutline, isActive: true, sidebar: Text("Groups"), detail: Text("Draft"))
         #expect(controller.splitViewItems.count == 2)
         #expect(controller.splitViewItems[0].viewController === original[0])
         #expect(controller.splitViewItems[1].viewController === original[1])
     }
 
     @Test
-    func workOutlineDefaultsToCompactColumnWidth() throws {
+    func projectOutlineDefaultsToCompactColumnWidth() throws {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/CopetsMac/ConsoleWindowSplitView.swift"),
             encoding: .utf8)
-        #expect(source.contains("mode == .taskCards ? 540 : MainWindowMinimumSizePolicy.workColumnDefaultWidth"))
+        #expect(source.contains("mode == .taskCards ? 540 : MainWindowMinimumSizePolicy.projectColumnDefaultWidth"))
         #expect(source.contains("console.nativeSidebar.listWidth.v2"))
     }
 
     @Test
-    func workToolbarCollapseAndEdgeRestoreRetainWidthAndHostedContent() throws {
+    func projectToolbarCollapseAndEdgeRestoreRetainWidthAndHostedContent() throws {
         _ = NSApplication.shared
         let suite = "ConsoleWindowSplitViewTests.collapse.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: WorkColumnCollapseButton(),
+        let controller = ConsoleSplitController(mode: .projectOutline, sidebar: ProjectColumnCollapseButton(),
             detail: Text("Current conversation"), defaults: defaults)
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1400, height: 800),
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -127,8 +127,8 @@ struct ConsoleWindowSplitViewTests {
         let children = controller.splitViewItems.map(\.viewController)
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
         let collapse = try #require(descendants(controller.view).compactMap { $0 as? NSButton }
-            .first { $0.accessibilityIdentifier() == "work-outline-collapse" })
-        let handle = try #require(descendants(controller.view).compactMap { $0 as? WorkColumnRestoreHandle }.first)
+            .first { $0.accessibilityIdentifier() == "project-outline-collapse" })
+        let handle = try #require(descendants(controller.view).compactMap { $0 as? ProjectColumnRestoreHandle }.first)
         #expect(handle.isHidden)
         NotificationCenter.default.post(name: ConsoleNativeSplitView.willBeginDividerTracking, object: controller.splitView)
         controller.splitView.setPosition(400, ofDividerAt: 0)
@@ -173,14 +173,14 @@ struct ConsoleWindowSplitViewTests {
     }
 
     @Test
-    func workColumnAnimatesBothWaysAndRapidReversalKeepsSavedWidth() async throws {
+    func projectColumnAnimatesBothWaysAndRapidReversalKeepsSavedWidth() async throws {
         _ = NSApplication.shared
         let suite = "ConsoleWindowSplitViewTests.motion.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(400, forKey: "console.nativeSidebar.listWidth.v2")
-        let controller = ConsoleSplitController(mode: .workOutline,
-            sidebar: WorkColumnCollapseButton(), detail: Text("Messages"), defaults: defaults)
+        let controller = ConsoleSplitController(mode: .projectOutline,
+            sidebar: ProjectColumnCollapseButton(), detail: Text("Messages"), defaults: defaults)
         controller.reduceMotionOverride = false
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 1400, height: 800),
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -203,7 +203,7 @@ struct ConsoleWindowSplitViewTests {
             detailRegion.layer?.presentation()?.frame.minX ?? detailRegion.frame.minX
         }
         for collapsed in [true, false] {
-            controller.setWorkColumnCollapsed(collapsed)
+            controller.setProjectColumnCollapsed(collapsed)
             var positions: [CGFloat] = []
             for _ in 0..<30 {
                 try await Task.sleep(for: .milliseconds(10))
@@ -212,16 +212,16 @@ struct ConsoleWindowSplitViewTests {
             #expect(positions.contains { $0 > 2 && $0 < expandedX - 2 },
                 "Both directions must present an intermediate position, not just change the boolean")
             #expect(controller.splitViewItems[0].isCollapsed == collapsed)
-            #expect(controller.workColumnAnimationTarget == nil)
+            #expect(controller.projectColumnAnimationTarget == nil)
             #expect(abs(detailRegion.frame.minX - (collapsed ? collapsedX : expandedX)) < 1)
         }
         for collapsed in [true, false, true, false] {
-            controller.setWorkColumnCollapsed(collapsed)
+            controller.setProjectColumnCollapsed(collapsed)
             try await Task.sleep(for: .milliseconds(35))
         }
         try await Task.sleep(for: .milliseconds(300))
         #expect(!controller.splitViewItems[0].isCollapsed)
-        #expect(controller.workColumnAnimationTarget == nil)
+        #expect(controller.projectColumnAnimationTarget == nil)
         #expect(abs(sidebar.view.frame.width - 400) < 1)
         #expect(abs(defaults.double(forKey: "console.nativeSidebar.listWidth.v2") - 400) < 1)
         #expect(controller.detailRootCommitCount == commits)
@@ -232,9 +232,9 @@ struct ConsoleWindowSplitViewTests {
         // Reduced motion follows the same controls and geometry without a transition.
         controller.reduceMotionOverride = true
         for collapsed in [true, false] {
-            controller.setWorkColumnCollapsed(collapsed)
+            controller.setProjectColumnCollapsed(collapsed)
             controller.view.layoutSubtreeIfNeeded()
-            #expect(controller.workColumnAnimationTarget == nil)
+            #expect(controller.projectColumnAnimationTarget == nil)
             #expect(controller.splitViewItems[0].isCollapsed == collapsed)
             #expect(abs(detailRegion.frame.minX - (collapsed ? collapsedX : expandedX)) < 1)
         }
@@ -246,7 +246,7 @@ struct ConsoleWindowSplitViewTests {
         let suite = "ConsoleWindowSplitViewTests.fixedWidth.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"),
+        let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"),
             detail: Text("Messages"), defaults: defaults)
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1200, height: 800),
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -280,7 +280,7 @@ struct ConsoleWindowSplitViewTests {
         #expect(controller.contentUpdateCount == updates, "Window resizing must not replace the hosted roots")
         #expect(abs(defaults.double(forKey: "console.nativeSidebar.listWidth.v2") - adjusted) < 1)
 
-        let restored = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"),
+        let restored = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"),
             detail: Text("Messages"), defaults: defaults)
         window.contentViewController = restored
         restored.view.layoutSubtreeIfNeeded()
@@ -289,7 +289,7 @@ struct ConsoleWindowSplitViewTests {
 
     @Test
     func sidebarPaneAnchorsAtTheTopAndCollapsesFromTheBottom() {
-        let pane = ConsolePaneController(root: Text("Work"), isSidebar: true)
+        let pane = ConsolePaneController(root: Text("Project"), isSidebar: true)
         pane.view.frame = NSRect(x: 0, y: 0, width: 284, height: 700)
         pane.view.layoutSubtreeIfNeeded()
         let heldSize = pane.host.view.frame.size
@@ -348,7 +348,7 @@ struct ConsoleWindowSplitViewTests {
 
     @Test
     func zeroSizedSidebarPaneSkipsFreezeWithoutHidingContent() {
-        let pane = ConsolePaneController(root: Text("Work"), isSidebar: true)
+        let pane = ConsolePaneController(root: Text("Project"), isSidebar: true)
         pane.view.frame = .zero
         pane.view.layoutSubtreeIfNeeded()
         pane.freezeForLiveResize()
@@ -364,7 +364,7 @@ struct ConsoleWindowSplitViewTests {
     @Test
     func liveResizeHoldsOnlySidebarGeometryWhileTranscriptKeepsEveryWidth() throws {
         _ = NSApplication.shared
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"), detail: Text("Messages"))
+        let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"), detail: Text("Messages"))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -425,20 +425,20 @@ struct ConsoleWindowSplitViewTests {
     @Test
     func liveResizeHoldsDetailRootAndCommitsLatestOnce() throws {
         _ = NSApplication.shared
-        let controller = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"), detail: Text("v0"))
+        let controller = ConsoleSplitController(mode: .projectOutline, sidebar: Text("Project"), detail: Text("v0"))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentViewController = controller
         defer { window.contentViewController = nil; window.close() }
         controller.view.layoutSubtreeIfNeeded()
-        controller.update(mode: .workOutline, isActive: true, sidebar: Text("Work"), detail: Text("v0"))
+        controller.update(mode: .projectOutline, isActive: true, sidebar: Text("Project"), detail: Text("v0"))
         #expect(controller.detailRootCommitCount == 1)
 
         controller.liveResizeOverride = true
         for frame in 1...12 {
-            controller.update(mode: .workOutline, isActive: true,
-                sidebar: Text("Work \(frame)"), detail: Text("v\(frame)"))
+            controller.update(mode: .projectOutline, isActive: true,
+                sidebar: Text("Project \(frame)"), detail: Text("v\(frame)"))
         }
         #expect(controller.detailRootCommitCount == 1,
             "The transcript tree must not be rebuilt on live-resize frames")

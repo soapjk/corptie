@@ -16,12 +16,12 @@ test("evolving a Task atomically freezes its prior revision as an immutable snap
     assert.equal(store.db.all("PRAGMA table_info(tasks)").some((column) => column.name === "goal"), false);
     assert.equal(store.db.all("PRAGMA table_info(task_snapshots)").some((column) => column.name === "goal"), false);
     const agent = store.createAgent({ name: "Revision worker", role: "independentContributor" });
-    const work = store.createWork({
-      name: "Continuous_work",
+    const project = store.createProject({
+      name: "Continuous_project",
       contributorAgentIds: [agent.agentId]
     });
     const task = store.createTask({
-      workId: work.id,
+      projectId: project.id,
       title: "First_problem"});
     store.upsertSession({
       id: "session:task-revision",
@@ -30,12 +30,12 @@ test("evolving a Task atomically freezes its prior revision as an immutable snap
       provider: "test",
       status: "running"
     });
-    store.bindSessionToTask("session:task-revision", task.id, work.id);
+    store.bindSessionToTask("session:task-revision", task.id, project.id);
 
     for (const next of [
       { description: "Changed", lifecycleState: "completed" },
       { description: "Changed", priority: "high" },
-      { description: "Changed", workId: "another-work" },
+      { description: "Changed", projectId: "another-project" },
       [], null
     ]) {
       assert.throws(() => store.reviseTask(task.id, {

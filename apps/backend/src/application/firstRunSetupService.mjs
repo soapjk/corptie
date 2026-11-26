@@ -6,8 +6,8 @@ import { executableFingerprint } from "../utils/externalCommand.mjs";
 // Provider-independent setup state. Reply tests are optional diagnostics:
 // entering the client requires configured, enabled executables, not reply proof.
 export class FirstRunSetupService {
-  constructor({ path, providers, hasWorks, hasProviderUsage = () => false, runtimeSettings = null, firstWorkSession = () => null, findAssistantSession, createAssistantSession, ensureAssistantGreeting = async () => {}, onDefaultChanged = () => {} }) {
-    Object.assign(this, { path, providers, hasWorks, hasProviderUsage, runtimeSettings, firstWorkSession, findAssistantSession, createAssistantSession, ensureAssistantGreeting, onDefaultChanged });
+  constructor({ path, providers, hasProjects, hasProviderUsage = () => false, runtimeSettings = null, firstProjectSession = () => null, findAssistantSession, createAssistantSession, ensureAssistantGreeting = async () => {}, onDefaultChanged = () => {} }) {
+    Object.assign(this, { path, providers, hasProjects, hasProviderUsage, runtimeSettings, firstProjectSession, findAssistantSession, createAssistantSession, ensureAssistantGreeting, onDefaultChanged });
     this.state = { providers: {}, completed: false };
     this.pending = Promise.resolve();
     this.settingsPending = Promise.resolve();
@@ -39,7 +39,7 @@ export class FirstRunSetupService {
     }
     // Existing installations must never re-enter onboarding on restart, even
     // if an older build left an incomplete first-run marker behind.
-    if (!this.state.completed && await this.hasWorks()) await this.save({ ...this.state, completed: true });
+    if (!this.state.completed && await this.hasProjects()) await this.save({ ...this.state, completed: true });
     // Older installations already execute sessions without an onboarding row.
     // Carry that existing use forward as intent, without fabricating reply proof.
     if (this.state.completed) {
@@ -96,10 +96,10 @@ export class FirstRunSetupService {
   async status() {
     await this.ensureDiscoveryScanned();
     return { providers: await Promise.all(this.providers.map((p) => this.row(p))),
-      completed: this.state.completed === true, hasWorks: await this.hasWorks(),
+      completed: this.state.completed === true, hasProjects: await this.hasProjects(),
       defaultProviderId: this.state.defaultProviderId ?? null,
       assistantSessionId: (await this.findAssistantSession())?.id ?? null,
-      workSessionId: (await this.firstWorkSession())?.id ?? null };
+      projectSessionId: (await this.firstProjectSession())?.id ?? null };
   }
 
   serialize(operation) {

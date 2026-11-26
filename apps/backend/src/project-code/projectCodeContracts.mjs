@@ -1,3 +1,4 @@
+import { projectIdentitySchema } from "../contracts/projectReceiptIdentity.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
@@ -68,6 +69,7 @@ export async function loadProjectCodeReceiptSchema() {
   }
   const schema = JSON.parse(bytes.toString("utf8"));
   assertClosedObjectSchemas(schema);
+  schema.$defs.RepositorySourceSnapshotReceipt = projectIdentitySchema(schema.$defs.RepositorySourceSnapshotReceipt);
   cachedSchema = Object.freeze(schema);
   return cachedSchema;
 }
@@ -90,7 +92,7 @@ export async function validateProjectCodeReceipt(receipt, definition) {
   const root = schema?.$defs?.[definition];
   if (!root) throw contractError("SNAPSHOT_CONTRACT_MISMATCH", `Unknown receipt definition: ${definition}`);
   const errors = [];
-  validateSchemaNode(receipt, root, schema, "$", errors);
+  validateSchemaNode(definition === "RepositorySourceSnapshotReceipt" ? receipt : receipt, root, schema, "$", errors);
   validateReceiptInvariants(receipt, definition, errors);
   if (errors.length > 0) {
     const code = definition === "SearchReceipt" ? "RECEIPT_REFERENCE_MISMATCH" : "SNAPSHOT_CONTRACT_MISMATCH";
@@ -203,6 +205,7 @@ async function loadToolsetValidationReceiptSchema() {
   }
   const schema = JSON.parse(bytes.toString("utf8"));
   assertClosedObjectSchemas(schema);
+  schema.properties.identity = projectIdentitySchema(schema.properties.identity, { namespaced: true });
   cachedToolsetSchema = Object.freeze(schema);
   return cachedToolsetSchema;
 }

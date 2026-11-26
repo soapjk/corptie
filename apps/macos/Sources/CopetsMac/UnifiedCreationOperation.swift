@@ -11,7 +11,7 @@ struct UnifiedCreationSubmission {
     let deliveryID: String
     let text: String
     let imageURLs: [URL]
-    let workID: String?
+    let projectID: String?
     let parentTaskID: String?
     let roleID: String
     let providerID: String
@@ -64,7 +64,7 @@ extension UnifiedCreationDraft {
         submissionStarted = true
         busy = true
         error = nil
-        stage = createdSession == nil ? (submission.workID == nil ? .creatingChat : .creatingTask) : stage
+        stage = createdSession == nil ? (submission.projectID == nil ? .creatingChat : .creatingTask) : stage
         operationTask = Task { @MainActor in
             defer { busy = false; operationTask = nil }
             // Give the committed presentation a chance to mount before starting
@@ -135,14 +135,14 @@ final class UnifiedCreationService: UnifiedCreationServing {
 
     func create(_ input: UnifiedCreationSubmission, progress: @escaping (UnifiedCreationStage) -> Void) async throws -> TaskSession {
         let data: Data
-        if let workID = input.workID {
+        if let projectID = input.projectID {
             let observation = UnifiedCreationProgressEvents.updates
                 .filter { $0.taskID == "task:\(input.requestID)" }
                 .sink { progress($0.stage) }
             defer { observation.cancel() }
             if taskCreationAttempted { try await recoverTaskIfSafe(input) }
             taskCreationAttempted = true
-            var fields: [String: Any] = ["id": "task:\(input.requestID)", "workId": workID,
+            var fields: [String: Any] = ["id": "task:\(input.requestID)", "projectId": projectID,
                 "title": "新任务_\(input.requestID.prefix(6))", "mainAgentId": input.roleID,
                 "providerId": input.providerID, "idempotencyKey": "task:\(input.requestID)"]
             if !input.modelID.isEmpty { fields["model"] = input.modelID }

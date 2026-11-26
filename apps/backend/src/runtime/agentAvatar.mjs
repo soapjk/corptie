@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { builtinRoleAvatarId, validateRoleAvatarReference } from "../domain/builtinRoleAvatar.mjs";
 import { copyFile, mkdir, readdir, rm } from "node:fs/promises";
 import os from "node:os";
-import { extname, join, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 
 // Agent 头像落盘约定（头像只属于 Agent，会话统一继承其头像）。
 //
@@ -58,12 +58,24 @@ export async function clearAgentAvatar(agentId, options = {}) {
   return existed;
 }
 
-export async function saveWorkAvatar(workId, sourcePath, options = {}) {
-  return saveManagedAvatar("works", workId, sourcePath, options);
+export async function saveProjectAvatar(projectId, sourcePath, options = {}) {
+  requireAvatarDirectoryId(projectId);
+  const path = await saveManagedAvatar("projects", projectId, sourcePath, options);
+  await clearManagedAvatarFiles("works", projectId, options);
+  return path;
 }
 
-export async function clearWorkAvatar(workId, options = {}) {
-  return clearManagedAvatarFiles("works", workId, options);
+export async function clearProjectAvatar(projectId, options = {}) {
+  requireAvatarDirectoryId(projectId);
+  const current = await clearManagedAvatarFiles("projects", projectId, options);
+  const legacy = await clearManagedAvatarFiles("works", projectId, options);
+  return current || legacy;
+}
+
+function requireAvatarDirectoryId(id) {
+  if (typeof id !== "string" || !id || id === "." || id === ".." || basename(id) !== id) {
+    throw Object.assign(new Error("Invalid project avatar directory."), { code: "INVALID_PROJECT_ID", statusCode: 400 });
+  }
 }
 
 async function clearAgentAvatarFiles(agentId, options = {}) {

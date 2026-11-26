@@ -18,11 +18,11 @@ async function createStore() {
 
 function createStartedTask(store) {
   const agent = store.createAgent({ id: "a1", name: "Agent", role: "independentContributor" });
-  store.createWork({ id: "o1", name: "Work", contributorAgentIds: [agent.agentId] });
-  store.createTask({ id: "wi1", workId: "o1", title: "Task" });
+  store.createProject({ id: "o1", name: "Project", contributorAgentIds: [agent.agentId] });
+  store.createTask({ id: "wi1", projectId: "o1", title: "Task" });
   store.createSession({
     id: "s1", title: "Worker", provider: "codex-app-server", status: "running",
-    workId: "o1", taskId: "wi1", agentId: "a1"
+    projectId: "o1", taskId: "wi1", agentId: "a1"
   });
 }
 
@@ -79,7 +79,7 @@ test("search 去抖缓存：第二次命中 cached", async () => {
       content: "git commit 流程"
     });
     const hub = new HubService({ store });
-    const scope = { agentId: "a1", sessionId: "s1", workId: "o1", taskId: "wi1" };
+    const scope = { agentId: "a1", sessionId: "s1", projectId: "o1", taskId: "wi1" };
 
     const first = hub.search("git commit", scope);
     assert.equal(first.cached, false);
@@ -119,7 +119,7 @@ test("缓存 key 含 agentId：同 task 不同 agent 不误命中", async () => 
     // a1 有 procedure 记忆，a2 没有
     store.createMemory({ ownerType: "agent", ownerId: "a1", kind: "procedure", content: "git commit 流程" });
     const hub = new HubService({ store });
-    const shared = { workId: "o1", taskId: "wi1", sessionId: "s1" };
+    const shared = { projectId: "o1", taskId: "wi1", sessionId: "s1" };
 
     const first = hub.search("git commit", { ...shared, agentId: "a1" });
     assert.equal(first.cached, false);

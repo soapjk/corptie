@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -110,7 +110,7 @@ test("continuation delivery fails closed when the logical route no longer matche
   assert.equal(fixture.work.size, 0);
 });
 
-test("continuation delivery fails closed when the Task points to another Work Session", async () => {
+test("continuation delivery fails closed when the Task points to another Project Session", async () => {
   const fixture = coordinatorFixture();
   const task = (await fixture.coordinator.enqueueForTransition("transition:one"));
   fixture.ownership.taskId = "task:replacement";
@@ -146,14 +146,14 @@ function coordinatorFixture() {
     logicalSessionId: "logical:one",
     sessionId: "session:one",
     taskId: "task:one",
-    workId: "work:one",
+    projectId: "work:one",
     agentId: "agent:one"
   };
   const work = new Map();
   const store = {
     getWorkspaceTransition: () => transition,
     getLogicalSession: () => logical,
-    assertLogicalWorkSessionBinding: () => ownership,
+    assertLogicalProjectSessionBinding: () => ownership,
     getAgentTask: (id) => work.get(id) ?? null,
     listWorkspaceTransitionsAwaitingContinuation: () => [transition],
     updateWorkspaceTransitionContinuation(_id, update) {
@@ -168,7 +168,7 @@ function coordinatorFixture() {
     }
   };
   const coordinator = new WorkspaceContinuationCoordinator({
-    store:workWorkspaceTestStore(store),
+    store:projectWorkspaceTestStore(store),
     resolveAgent: () => ({ agentId: "agent:one" }),
     enqueueWork(item) {
       if (!work.has(item.taskId)) work.set(item.taskId, { ...item, status: "queued" });

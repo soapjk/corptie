@@ -7,13 +7,13 @@ import { AGENT_PROVIDER_CAPABILITIES as C } from "../src/agent-provider/contract
 import { ToolHostService } from "../src/application/toolHostService.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
 import { collaborationDynamicTools } from "../src/collaboration/collaborationDynamicTools.mjs";
-import { buildWorkSessionContext } from "../src/application/workSessionContext.mjs";
+import { buildProjectSessionContext } from "../src/application/projectSessionContext.mjs";
 import { EXECUTION_CHECKLIST_INSTRUCTIONS } from "../src/application/executionChecklistInstructions.mjs";
 
 for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
   test(`${providerId}: custom startup and subsequent Worker messages both receive automatic checklist guidance`, async () => {
-    const session = { id: "session:existing", sessionKind: "worker", taskId: "task:one", workId: "work:one", status: "complete" };
-    const task = { id: "task:one", work_id: "work:one", title: "Work", revision: 1, resource_version: 1, lifecycle_state: "in_progress" };
+    const session = { id: "session:existing", sessionKind: "worker", taskId: "task:one", projectId: "work:one", status: "complete" };
+    const task = { id: "task:one", project_id: "work:one", title: "Project", revision: 1, resource_version: 1, lifecycle_state: "in_progress" };
     const reference = { sessionId: session.id, logicalSessionId: "logical:existing", providerId,
       providerSessionId: "native:existing", bindingId: "binding:existing", metadata: { session } };
     const sent = [];let remaining=1;
@@ -25,8 +25,8 @@ for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
       }
     })]);
     const service = createSessionApplicationComposition({
-      store: { selectAll: () => [], getSession: () => session, assertLogicalWorkSessionBinding: () => ({ taskId: task.id }),
-        getTask: () => task, getWork: () => ({ id: "work:one", name: "Work" }), selectOne: () => null,
+      store: { selectAll: () => [], getSession: () => session, assertLogicalProjectSessionBinding: () => ({ taskId: task.id }),
+        getTask: () => task, getProject: () => ({ id: "work:one", name: "Project" }), selectOne: () => null,
         getSessionToolCatalogMaterialization: () => null },
       agentProviderRegistry: registry, sessionBindingRepository: { resolve: () => reference },
       readVerificationContext: id => { assert.equal(id,reference.logicalSessionId);return {contextKey:'verification-state',contextReusable:false,prompt:`<corptie_verification_state>remaining=${remaining}</corptie_verification_state>`}; },
@@ -61,7 +61,7 @@ for (const providerId of ["codex-app-server", "claude-code", "openclacky"]) {
       sessionBindingRepository: { resolve: () => null }, emitEvent: () => {}
     });
     for (const [kind, source] of [["assistantChat", "agent"], ["worker", "entity"], ["worker", "mcp"],
-      ["worker", "integration-conflict"], ["workChat", "http"]]) {
+      ["worker", "integration-conflict"], ["projectChat", "http"]]) {
       await service.createSession(undefined, { sessionKind: kind }, { source, deferSessionBinding: true });
       assert.equal(calls.at(-1)[0], providerId);
       assert.equal(calls.at(-1)[1].model, "chosen");
@@ -205,17 +205,17 @@ test("deletion delegates the exact binding to one durable command", async () => 
 });
 
 test("Worker message context injects bounded selected references after authoritative Task binding", async () => {
-  const session = { id: "session:worker", sessionKind: "worker", taskId: "task:one", workId: "work:one" };
-  const task = { id: "task:one", work_id: "work:one", title: "Task one", description: "Build it",
+  const session = { id: "session:worker", sessionKind: "worker", taskId: "task:one", projectId: "work:one" };
+  const task = { id: "task:one", project_id: "work:one", title: "Task one", description: "Build it",
     acceptance_criteria: "Verified", verification_criteria: "Run tests", revision: 1, resource_version: 1 };
   const reference = { sessionId: session.id, logicalSessionId: "logical:one", bindingId: "binding:one" };
   const calls = [];
   const service = createSessionApplicationComposition({
     store: { selectAll: () => [],
       getSession: () => session,
-      assertLogicalWorkSessionBinding: () => ({ taskId: task.id }),
+      assertLogicalProjectSessionBinding: () => ({ taskId: task.id }),
       getTask: () => task,
-      getWork: () => ({ id: "work:one", name: "Work one" }),
+      getProject: () => ({ id: "work:one", name: "Project one" }),
       selectOne: () => null,
       getSessionToolCatalogMaterialization: () => null
     },
@@ -244,8 +244,8 @@ test("Worker message context injects bounded selected references after authorita
 
 test("Worker message context retains user-saved Global preferences independently of optional recall", async () => {
   const session = { id: "session:worker", sessionKind: "worker", taskId: "task:one",
-    workId: "work:one", agentId: "agent:one" };
-  const task = { id: "task:one", work_id: "work:one", title: "Task one",
+    projectId: "work:one", agentId: "agent:one" };
+  const task = { id: "task:one", project_id: "work:one", title: "Task one",
     description: "Build it", revision: 1, resource_version: 1 };
   const reference = { sessionId: session.id, logicalSessionId: "logical:one", bindingId: "binding:one" };
   const statuses = [];
@@ -253,8 +253,8 @@ test("Worker message context retains user-saved Global preferences independently
     memories: [{ id: "memory:global", content: "Run one combined test pass after development." }] };
   const service = createSessionApplicationComposition({
     store: { selectAll: () => [], getSession: () => session,
-      assertLogicalWorkSessionBinding: () => ({ taskId: task.id }),
-      getTask: () => task, getWork: () => ({ id: "work:one", name: "Work one" }),
+      assertLogicalProjectSessionBinding: () => ({ taskId: task.id }),
+      getTask: () => task, getProject: () => ({ id: "work:one", name: "Project one" }),
       selectOne: () => null, getSessionToolCatalogMaterialization: () => null },
     agentProviderRegistry: {}, sessionBindingRepository: { resolve: () => reference },
     artifactService: { indexForSession: () => assert.fail("ordinary messages must not build Artifact directories") },
@@ -275,25 +275,25 @@ test("Worker message context retains user-saved Global preferences independently
   assert.deepEqual(statuses, [["recall:global", "context_included"], ["recall:ordinary", "not_selected"]]);
 });
 
-test("Work Chat message context also includes references already allowed by its Detail UI", async () => {
-  const session = { id: "session:work-chat", sessionKind: "workChat", workId: "work:one" };
-  const reference = { sessionId: session.id, logicalSessionId: "logical:work-chat" };
+test("Project Chat message context also includes references already allowed by its Detail UI", async () => {
+  const session = { id: "session:project-chat", sessionKind: "projectChat", projectId: "work:one" };
+  const reference = { sessionId: session.id, logicalSessionId: "logical:project-chat" };
   const service = createSessionApplicationComposition({
     store: { selectAll: () => [], getSession: () => session },
     agentProviderRegistry: {}, sessionBindingRepository: { resolve: () => reference },
-    workChatContextService: { build: () => ({ prompt: "Work snapshot: authoritative scope" }) },
+    projectChatContextService: { build: () => ({ prompt: "Project snapshot: authoritative scope" }) },
     resolveContextReferences: async () => ({ prompt: "Reference: selected document" }),
     mcpAssignmentRevisionForAgent: () => null,
     emitEvent: () => {}
   });
   const context = await service.resolveMessageContext(reference, { message: { text: "Use the document" } });
-  assert.match(context.prompt, /Work snapshot: authoritative scope/);
+  assert.match(context.prompt, /Project snapshot: authoritative scope/);
   assert.match(context.prompt, /Reference: selected document/);
 });
 
-test("Work Chat records selected Memory only when it enters the provider-neutral context", async () => {
-  const session = { id: "session:work-memory", sessionKind: "workChat",
-    workId: "work:one", agentId: "agent:one" };
+test("Project Chat records selected Memory only when it enters the provider-neutral context", async () => {
+  const session = { id: "session:work-memory", sessionKind: "projectChat",
+    projectId: "work:one", agentId: "agent:one" };
   const reference = { sessionId: session.id, logicalSessionId: "logical:work-memory" };
   const statuses = [];
   const service = createSessionApplicationComposition({
@@ -302,7 +302,7 @@ test("Work Chat records selected Memory only when it enters the provider-neutral
     toolHostService: new ToolHostService({ resolveInvocation: input => input, registry: {}, catalog: new HostToolCatalog([
       { id: "collaboration", tools: collaborationDynamicTools, execute: () => null }
     ]) }),
-    workChatContextService: { build: () => ({ prompt: "Work context" }) },
+    projectChatContextService: { build: () => ({ prompt: "Project context" }) },
     resolveContextReferences: async () => null,
     mcpAssignmentRevisionForAgent: () => null,
     memoryRecallService: {
@@ -335,20 +335,20 @@ test("tool preparation warnings are presented as nonblocking system notices", ()
 
 // Real common context assembly and dispatch, with the optional model intentionally never resolving.
 for (const providerId of ['codex-app-server', 'claude-code', 'openclacky']) {
-  for (const sessionKind of ['assistantChat', 'workChat', 'worker']) {
+  for (const sessionKind of ['assistantChat', 'projectChat', 'worker']) {
     test(`${providerId}/${sessionKind}: optional classification cannot delay or replace the real send`, async () => {
       const { MemoryTopicService } = await import('../src/application/memoryTopicService.mjs');
       const session = { id: 'session:fast', title: 'Fast', sessionKind, status: 'complete',
-        agentId: 'agent:one', workId: 'work:one', taskId: 'task:one' };
+        agentId: 'agent:one', projectId: 'work:one', taskId: 'task:one' };
       const reference = { sessionId: session.id, providerId, providerSessionId: 'thread:one',
         logicalSessionId: 'logical:fast', bindingId: 'binding:fast', metadata: { session } };
       const task = { id: session.taskId, title: 'Required task', description: 'Keep required scope',
-        work_id: session.workId, revision: 1, resource_version: 1, lifecycle_state: 'in_progress' };
+        project_id: session.projectId, revision: 1, resource_version: 1, lifecycle_state: 'in_progress' };
       let classificationCalls = 0, sends = 0;
       const store = { selectAll: () => [], getSession: () => session, getSessionMemoryTopics: () => null,
         getLogicalSessionByLegacySessionId: () => null, getRuntimeState: () => null,
-        assertLogicalWorkSessionBinding: () => ({ taskId: task.id }),
-        getTask: () => task, getWork: () => ({ id: session.workId, name: 'Required Work' }),
+        assertLogicalProjectSessionBinding: () => ({ taskId: task.id }),
+        getTask: () => task, getProject: () => ({ id: session.projectId, name: 'Required Project' }),
         selectOne: () => null, getSessionToolCatalogMaterialization: () => null };
       const topics = new MemoryTopicService({ store,
         classify: () => { classificationCalls++; return new Promise(() => {}); } });
@@ -365,7 +365,7 @@ for (const providerId of ['codex-app-server', 'claude-code', 'openclacky']) {
       const service = createSessionApplicationComposition({ store, agentProviderRegistry: registry,
         sessionBindingRepository: { resolve: () => reference }, memoryTopicService: topics,
         assertForkDispatchAllowed() {}, assertSessionRecoveryMessageBoundary() {}, emitEvent() {},
-        workChatContextService: { build: () => ({ prompt: 'Required Work' }) },
+        projectChatContextService: { build: () => ({ prompt: 'Required Project' }) },
         artifactService: { indexForSession: () => assert.fail("ordinary messages must not build Artifact directories") },
         mcpAssignmentRevisionForAgent: () => null,
         resolveContextReferences: async () => ({ prompt: 'Required selected document' }),
@@ -416,8 +416,8 @@ function createSessionApplicationComposition(options) {
       const session = seed.getSession(reference.sessionId);
       const task = session.taskId ? seed.getTask?.(session.taskId) : null;
       const baseContext = session.sessionKind === 'worker'
-        ? buildWorkSessionContext({ session, task, work: seed.getWork?.(session.workId), artifactReferences: [] })
-        : session.sessionKind === 'workChat' ? await options.workChatContextService.build(session.workId, session) : null;
+        ? buildProjectSessionContext({ session, task, project: seed.getProject?.(session.projectId), artifactReferences: [] })
+        : session.sessionKind === 'projectChat' ? await options.projectChatContextService.build(session.projectId, session) : null;
       return { session, baseContext, mentionContext: null, directUserIntentContext: null };
     },
     getSession: async (...args) => seed.getSession(...args),

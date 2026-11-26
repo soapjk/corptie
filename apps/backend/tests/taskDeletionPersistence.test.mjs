@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -43,7 +43,7 @@ test("leaf retirement survives reload and retains parent identity without retiri
   const f = await fixture();
   try {
     const parent = f.store.getTask("task:delete");
-    f.store.createTask({ id: "task:child", workId: parent.work_id, title: "Child", parentTaskId: parent.id }, {},
+    f.store.createTask({ id: "task:child", projectId: parent.project_id, title: "Child", parentTaskId: parent.id }, {},
       { expectedParentResourceVersion: parent.resource_version });
     const before = f.store.getTask(parent.id).hierarchy_revision;
     const accepted = await f.deletion.request("task:child", { idempotencyKey: "leaf:retire" }, localUser);
@@ -69,20 +69,20 @@ async function fixture() {
   const store = new CorptieStore({ dbPath, configPath });
   await store.initialize();
   const agent = store.createAgent({ id: "agent:deletion", name: "Deletion", role: "independentContributor" });
-  store.createWork({ id: "work:delete", name: "Deletion", contributorAgentIds: [agent.agentId] });
-  store.createTask({ id: "task:delete", workId: "work:delete", title: "Deleteme", mainAgentId: agent.agentId });
+  store.createProject({ id: "work:delete", name: "Deletion", contributorAgentIds: [agent.agentId] });
+  store.createTask({ id: "task:delete", projectId: "work:delete", title: "Deleteme", mainAgentId: agent.agentId });
   const changed = [];
   const deletion = new TaskDeletionService({
-    store:workWorkspaceTestStore(store),
+    store:projectWorkspaceTestStore(store),
     authorize: ({ actor }) => actor?.type === "user" && actor.id === "user:local-macos",
     inspectWorktree: async () => ({ status: "none", worktree: null, blocker: null }),
     removeWorktree: async () => assert.fail("metadata-only deletion must not clean a Worktree"),
     deleteSession: async (sessionId) => store.deleteSession(sessionId),
     handleArtifacts: async ({ artifacts, disposition }) => {
       for (const artifact of artifacts ?? []) {
-        if (disposition === "work") {
+        if (disposition === "project") {
           store.updateArtifact(artifact.artifactId, {
-            visibility: "work_private", scope: "work", boundTaskId: null, boundSessionId: null
+            visibility: "project_private", scope: "project", boundTaskId: null, boundSessionId: null
           });
         } else if (disposition === "delete") {
           store.updateArtifact(artifact.artifactId, {
@@ -133,7 +133,7 @@ test("deletion request returns a durable operation before slow cleanup completes
     };
     f.store.createSession({
       id: "session:slow", title: "Slow", provider: "codex-app-server",
-      agentId: "agent:deletion", sessionKind: "worker", workId: "work:delete",
+      agentId: "agent:deletion", sessionKind: "worker", projectId: "work:delete",
       taskId: "task:delete", cwd: f.directory, deferTaskProjection: true, status: "idle"
     });
     const accepted = await f.deletion.request("task:delete", {
@@ -159,12 +159,12 @@ test("deletion request returns a durable operation before slow cleanup completes
   }
 });
 
-test("a bound Artifact can move to Work scope while deleting its Task", async () => {
+test("a bound Artifact can move to Project scope while deleting its Task", async () => {
   const f = await fixture();
   try {
     f.store.createArtifactMetadata({
       artifactId: "artifact:blocker",
-      workId: "work:delete",
+      projectId: "work:delete",
       title: "Required evidence",
       visibility: "task_private",
       boundTaskId: "task:delete",
@@ -172,11 +172,11 @@ test("a bound Artifact can move to Work scope while deleting its Task", async ()
       createdAt: "2026-08-26T00:00:00.000Z"
     });
     await f.deletion.delete("task:delete", {
-      mode: "safe", artifactDisposition: "work"
+      mode: "safe", artifactDisposition: "project"
     }, localUser);
     const artifact = f.store.getArtifact("artifact:blocker");
-    assert.equal(artifact.visibility, "work_private");
-    assert.equal(artifact.scope, "work");
+    assert.equal(artifact.visibility, "project_private");
+    assert.equal(artifact.scope, "project");
     assert.equal(artifact.boundTaskId, null);
     assert.equal(f.store.getTask("task:delete"), null);
   } finally {
@@ -196,7 +196,7 @@ test("deletion removes associated Worker Session history instead of detaching it
       provider: "codex-app-server",
       status: "complete",
       sessionKind: "worker",
-      workId: "work:delete",
+      projectId: "work:delete",
       taskId: "task:delete"
     });
     f.store.upsertTimelineItemProjection("session:delete", {
@@ -225,7 +225,7 @@ test("deletion retires a Task while preserving a legacy immutable cancellation a
   const f = await fixture();
   try {
     f.store.db.run(`INSERT INTO task_cancellation_operations (
-      operation_id, task_id, work_id, source_type, actor_session_id,
+      operation_id, task_id, project_id, source_type, actor_session_id,
       authority_type, authority_id, reason, idempotency_key, input_fingerprint,
       resource_version_before, resource_version_after, canceled_at, created_at
     ) VALUES ('legacy-cancellation', 'task:delete', 'work:delete', 'legacy', NULL,
@@ -263,8 +263,8 @@ test("root deletion cascades real child records and preserves unrelated Tasks ac
   const f=await fixture();
   try {
     const parent=f.store.getTask("task:delete");
-    f.store.createTask({id:"task:cascade",workId:parent.work_id,title:"Child",parentTaskId:parent.id},{},{});
-    f.store.createTask({id:"task:unrelated",workId:parent.work_id,title:"Unrelated"},{},{});
+    f.store.createTask({id:"task:cascade",projectId:parent.project_id,title:"Child",parentTaskId:parent.id},{},{});
+    f.store.createTask({id:"task:unrelated",projectId:parent.project_id,title:"Unrelated"},{},{});
     const accepted=await f.deletion.request(parent.id,{idempotencyKey:"cascade"},localUser);
     await f.deletion.inFlight.get(accepted.operation.operationId);
     assert.equal((await f.deletion.getOperation(accepted.operation.operationId)).state,"succeeded");
@@ -286,9 +286,9 @@ test("same-key failed cleanup resumes once, preserves intent and skips removed W
     f.deletion.removeWorktree = async () => { removals++; return { worktreeRemoved: true }; };
     f.deletion.handleArtifacts = async () => {
       if (++transfers === 1) throw Object.assign(new Error("transfer interrupted"), { code: "ARTIFACT_IDEMPOTENCY_CONFLICT" });
-      return { disposition: "work", artifactIds: [] };
+      return { disposition: "project", artifactIds: [] };
     };
-    const input = { idempotencyKey: "resume:one", artifactDisposition: "work" };
+    const input = { idempotencyKey: "resume:one", artifactDisposition: "project" };
     const first = await f.deletion.request("task:delete", input, localUser);
     await f.deletion.inFlight.get(first.operation.operationId);
     const failed = (await f.deletion.getOperation(first.operation.operationId));
@@ -307,7 +307,7 @@ test("same-key failed cleanup resumes once, preserves intent and skips removed W
     assert.equal(done.attempt, failed.attempt + 1);
     assert.equal(removals, 1);
     assert.equal(transfers, 2);
-    assert.equal(done.input.artifactDisposition, "work");
+    assert.equal(done.input.artifactDisposition, "project");
     assert.equal(f.store.getTask("task:delete"), null);
     const replay = await f.deletion.request("task:delete", input, localUser);
     assert.equal(replay.operation.state, "succeeded");

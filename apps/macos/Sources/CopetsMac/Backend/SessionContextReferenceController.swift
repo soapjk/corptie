@@ -27,7 +27,7 @@ final class SessionContextReferenceController {
     func loadContextReferences(for session: TaskSession? = nil, forceRefresh: Bool = false) async {
         if let session, selectedSession()?.id != session.id { return }
         guard let target = session ?? selectedSession(),
-              [.assistantChat, .workChat, .worker].contains(target.resolvedSessionKind) else {
+              [.assistantChat, .projectChat, .worker].contains(target.resolvedSessionKind) else {
             state.contextReferencesSessionID = nil
             state.selectedContextReferences = []
             state.isLoadingContextReferences = false
@@ -35,7 +35,7 @@ final class SessionContextReferenceController {
         }
         guard selectedSession()?.id == target.id else { return }
         if !forceRefresh, pendingSession?.id == target.id, pendingSession?.taskId == target.taskId,
-           pendingSession?.workId == target.workId, let pendingLoad {
+           pendingSession?.projectId == target.projectId, let pendingLoad {
             _ = try? await pendingLoad.value
             return
         }
@@ -120,7 +120,7 @@ final class SessionContextReferenceController {
 
     private func isCurrentOwner(_ session: TaskSession) -> Bool {
         guard let current = selectedSession(), current.archived != true else { return false }
-        return current.id == session.id && current.taskId == session.taskId && current.workId == session.workId
+        return current.id == session.id && current.taskId == session.taskId && current.projectId == session.projectId
     }
     private func owns(_ reference: SessionContextReference, session: TaskSession) -> Bool {
         isCurrentOwner(session) && (reference.ownerSessionId == session.id || reference.ownerSessionId == session.external?.logicalSessionId)

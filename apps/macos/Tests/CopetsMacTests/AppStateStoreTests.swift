@@ -7,7 +7,7 @@ struct AppStateStoreTests {
     @Test func taskMenuLookupTracksAuthoritativeUpdatesAndRemovalWithoutAnInventoryScan() throws {
         let store = AppStateStore()
         let client = EntityAPIClient(appState: store)
-        var task = CorptieTask(id: "task:menu", workId: "work:menu", title: "Before",
+        var task = CorptieTask(id: "task:menu", projectId: "project:menu", title: "Before",
              priority: "medium", lifecycleState: "in_progress", mainRoleId: nil,
             currentSessionId: nil, executionStatus: nil, acceptanceAssessment: nil, completionSuggestion: nil,
             createdAt: "2026-11-13T00:00:00Z", updatedAt: "2026-11-13T00:00:00Z")
@@ -50,12 +50,12 @@ struct AppStateStoreTests {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let snapshot = try decoder.decode(StateSnapshotEnvelope.self, from: data)
-        #expect(!snapshot.state.works.isEmpty)
+        #expect(!snapshot.state.projects.isEmpty)
         #expect(!snapshot.state.tasks.isEmpty)
         #expect(!snapshot.state.sessions.isEmpty)
         let store = AppStateStore()
         #expect(store.apply(snapshot: snapshot) == .applied)
-        #expect(store.works.count == snapshot.state.works.count)
+        #expect(store.projects.count == snapshot.state.projects.count)
         #expect(store.tasks.count == snapshot.state.tasks.count)
         #expect(store.sessions.count == snapshot.state.sessions.count)
     }
@@ -224,14 +224,14 @@ struct AppStateStoreTests {
           "state": {
             "sessions": [],
             "tasks": [],
-            "works": [],
+            "projects": [],
             "agents": [],
             "skills": [],
             "repositories": [],
             "integrationRuns": [{
               "id": "integration:1",
               "repositoryId": "repository:1",
-              "workId": "work:1",
+              "projectId": "project:1",
               "status": "completed",
               "mainHeadBefore": "main:before",
               "mainHeadAfter": "main:after",
@@ -281,7 +281,7 @@ struct AppStateStoreTests {
     @Test func snapshotDecodeErrorNamesTheMissingContractPath() {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let payload = Data(#"{"revision":1,"state":{"sessions":[],"tasks":[],"works":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[{}]}}"#.utf8)
+        let payload = Data(#"{"revision":1,"state":{"sessions":[],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[{}]}}"#.utf8)
 
         do {
             _ = try decoder.decode(StateSnapshotEnvelope.self, from: payload)
@@ -294,7 +294,7 @@ struct AppStateStoreTests {
     }
 
     @Test func snapshotRejectsLegacyCorptieTaskShape() {
-        let payload = Data(#"{"revision":13,"state":{"sessions":[],"tasks":[{"id":"task:legacy","workId":"work:1","title":"Legacy collaboration item","description":"","acceptanceCriteria":null,"priority":"medium","status":"done","mainAgentId":null,"currentSessionId":null,"executionStatus":null,"acceptanceAssessment":{"status":"passed","source":"collaboration","collaborationTaskId":"task:1","assessedAt":"2026-08-19T23:59:34.703Z"},"completionSuggestion":null,"createdAt":"2026-08-19T00:00:00Z","updatedAt":"2026-08-19T00:01:00Z"}],"works":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}"#.utf8)
+        let payload = Data(#"{"revision":13,"state":{"sessions":[],"tasks":[{"id":"task:legacy","projectId":"project:1","title":"Legacy collaboration item","description":"","acceptanceCriteria":null,"priority":"medium","status":"done","mainAgentId":null,"currentSessionId":null,"executionStatus":null,"acceptanceAssessment":{"status":"passed","source":"collaboration","collaborationTaskId":"task:1","assessedAt":"2026-08-19T23:59:34.703Z"},"completionSuggestion":null,"createdAt":"2026-08-19T00:00:00Z","updatedAt":"2026-08-19T00:01:00Z"}],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}}"#.utf8)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
 
@@ -304,7 +304,7 @@ struct AppStateStoreTests {
     }
 
     @Test func changeSetDecodesArtifactInvalidationsWithoutEmbeddingArtifactPayloads() throws {
-        let payload = Data(#"{"snapshotRequired":false,"baseRevision":20,"revision":22,"upserts":{"sessions":[],"tasks":[],"works":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]},"deletes":{"sessions":[],"tasks":[],"works":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]},"artifactInvalidations":["artifact:one"]}"#.utf8)
+        let payload = Data(#"{"snapshotRequired":false,"baseRevision":20,"revision":22,"upserts":{"sessions":[],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]},"deletes":{"sessions":[],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]},"artifactInvalidations":["artifact:one"]}"#.utf8)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
 
@@ -462,13 +462,13 @@ struct AppStateStoreTests {
 
 private extension ControlPlaneStatePayload {
     static func fixture(sessions: [TaskSession] = [], roles: [Role] = []) -> Self {
-        .init(sessions: sessions, tasks: [], works: [], roles: roles, skills: [], repositories: [], integrationRuns: [])
+        .init(sessions: sessions, tasks: [], projects: [], roles: roles, skills: [], repositories: [], integrationRuns: [])
     }
 }
 
 private extension StateEntityDeletes {
     static func fixture() -> Self {
-        .init(sessions: [], tasks: [], works: [], roles: [], skills: [], repositories: [], integrationRuns: [])
+        .init(sessions: [], tasks: [], projects: [], roles: [], skills: [], repositories: [], integrationRuns: [])
     }
 }
 
@@ -482,7 +482,7 @@ private extension TaskSession {
     ) -> Self {
         .init(
             id: id, title: title, agent: "Codex", roleId: nil, sessionKind: .worker,
-            workId: nil, taskId: nil, status: status, progress: 0,
+            projectId: nil, taskId: nil, status: status, progress: 0,
             summary: "", suggestedOptions: nil, suggestedPrompt: nil, activityStatus: nil,
             updatedAt: updatedAt, accent: .cyan, archived: false,
             pinned: false, sortOrder: 0, capabilities: nil,

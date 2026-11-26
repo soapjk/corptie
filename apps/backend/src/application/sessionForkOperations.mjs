@@ -1,4 +1,4 @@
-import {isWorkspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createScopedGitWorkspaceSnapshot as readScopedWorkspace } from "../utils/gitWorktreeInventory.mjs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
@@ -8,14 +8,14 @@ import { isPlatformAssistant } from "../utils/platformAssistantIdentity.mjs";
 // Composition of Task and assistant-chat forks with the same source binding
 // validation and workspace inventory contract.
 export function createSessionForkOperations({
-  store, layout, agentProviderRegistry, sessionApplicationService, workService,
-  workSessionStartApplicationService, chatResourceService, collaborationCore,
+  store, layout, agentProviderRegistry, sessionApplicationService, projectService,
+  projectSessionStartApplicationService, chatResourceService, collaborationCore,
   createSessionThroughApplication, emitEvent, createForkWorktree,
   cleanupArtifactCommitHook, createScopedGitWorkspaceSnapshot = readScopedWorkspace
 }) {
 const sessionForkService = new SessionForkService({
-  store, registry: agentProviderRegistry, sessionService: sessionApplicationService, workService,
-  startWorkSession: (command) => workSessionStartApplicationService.start(command),
+  store, registry: agentProviderRegistry, sessionService: sessionApplicationService, projectService,
+  startProjectSession: (command) => projectSessionStartApplicationService.start(command),
   copyMetadata: (...args) => chatResourceService.copyForkMetadata(...args),
   createChat: async ({ source, input }) => {
     const logical = await store.getLogicalSessionByLegacySessionId(source.session.id);

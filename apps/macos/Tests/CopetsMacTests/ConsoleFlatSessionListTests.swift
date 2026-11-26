@@ -8,7 +8,7 @@ final class ConsoleFlatSessionListTests: XCTestCase {
     func testSharedChatSectionKeepsGeometryAndProjectSubtitleHeight() throws {
         _ = NSApplication.shared
         let chats = try (0..<8).map { SessionRowModel(session: try session("chat-\($0)")) }
-        let project = SessionRowModel(session: try session("worker", workID: "work", taskID: "task"))
+        let project = SessionRowModel(session: try session("worker", projectID: "project", taskID: "task"))
         let collapsed = ConsoleChatSection.group(header: AnyView(Text("聊天")), rows: chats, showsAll: false)
         let expanded = ConsoleChatSection.group(header: AnyView(Text("聊天")), rows: chats, showsAll: true)
         XCTAssertEqual(collapsed.rows.count, 6)
@@ -57,13 +57,13 @@ final class ConsoleFlatSessionListTests: XCTestCase {
         XCTAssertEqual(outline.rect(ofRow: 0).height, 24 + outline.intercellSpacing.height)
     }
 
-    private func session(_ id: String, workID: String? = nil, taskID: String? = nil) throws -> TaskSession {
+    private func session(_ id: String, projectID: String? = nil, taskID: String? = nil) throws -> TaskSession {
         var value = try JSONDecoder().decode(TaskSession.self, from: Data("""
         {"id":"\(id)","title":"\(id)","agent":"provider-neutral","status":"complete",
          "progress":1,"summary":"","updatedAt":"2026-11-11T00:00:00Z","accent":"cyan"}
         """.utf8))
-        value.sessionKind = taskID != nil ? .worker : (workID != nil ? .workChat : .assistantChat)
-        value.workId = workID
+        value.sessionKind = taskID != nil ? .worker : (projectID != nil ? .projectChat : .assistantChat)
+        value.projectId = projectID
         value.taskId = taskID
         return value
     }
@@ -71,16 +71,16 @@ final class ConsoleFlatSessionListTests: XCTestCase {
     func testListKeepsChatGroupSeparateFromAllProjectAndChildTaskSessions() throws {
         let rows = try (0..<1_000).map { index in
             SessionRowModel(session: try session("session-\(index)",
-                workID: "work-\(index % 12)", taskID: "task-\(index)"))
+                projectID: "project-\(index % 12)", taskID: "task-\(index)"))
         }
         let chat = SessionRowModel(session: try session("chat"))
-        let workChat = SessionRowModel(session: try session("work-chat", workID: "work-0"))
-        let result = ConsoleFlatSessionList<EmptyView>.partitionedRows(rows + [chat, workChat], sort: .standard)
+        let projectChat = SessionRowModel(session: try session("project-chat", projectID: "project-0"))
+        let result = ConsoleFlatSessionList<EmptyView>.partitionedRows(rows + [chat, projectChat], sort: .standard)
         XCTAssertEqual(result.projects.count, 1_001)
         XCTAssertEqual(result.chats.count, 1)
         XCTAssertTrue(result.projects[999] === rows[999])
         XCTAssertTrue(result.chats[0] === chat)
-        XCTAssertTrue(result.projects[1_000] === workChat)
+        XCTAssertTrue(result.projects[1_000] === projectChat)
         XCTAssertFalse(result.projects.contains { $0.id == chat.id })
     }
 
@@ -106,14 +106,14 @@ final class ConsoleFlatSessionListTests: XCTestCase {
     }
 
     func testProjectSubtitleUsesDirectProjectThenTaskBindingAndUnassignedFallback() throws {
-        let names = ["work-a": "Project A", "work-b": "Project B"]
-        let tasks = ["child-task": "work-b"]
-        XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("direct", workID: "work-a", taskID: "child-task"),
-            workNames: names, taskWorks: tasks), "Project A")
+        let names = ["project-a": "Project A", "project-b": "Project B"]
+        let tasks = ["child-task": "project-b"]
+        XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("direct", projectID: "project-a", taskID: "child-task"),
+            projectNames: names, taskProjects: tasks), "Project A")
         XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("child", taskID: "child-task"),
-            workNames: names, taskWorks: tasks), "Project B")
+            projectNames: names, taskProjects: tasks), "Project B")
         XCTAssertEqual(ConsoleFlatSessionList<EmptyView>.projectName(for: try session("chat"),
-            workNames: names, taskWorks: tasks), L10n("未关联项目"))
+            projectNames: names, taskProjects: tasks), L10n("未关联项目"))
     }
 
     func testListReusesNameAndRecentActivityOrderingAndRestoresAsIndependentMode() throws {

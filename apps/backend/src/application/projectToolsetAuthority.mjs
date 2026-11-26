@@ -15,7 +15,7 @@ export function createProjectToolsetAuthority({
       ? await store.getLogicalSession(reference.logicalSessionId)
       : await store.getLogicalSessionByLegacySessionId(reference.sessionId);
     if (!logical?.logicalSessionId) throw Object.assign(new Error("Project Toolset requires an authenticated logical Session."), { code: "TOOLSET_PERMISSION_DENIED", statusCode: 403 });
-    const ownership = await store.assertLogicalWorkSessionBinding(logical.logicalSessionId);
+    const ownership = await store.assertLogicalProjectSessionBinding(logical.logicalSessionId);
     if (!ownership?.taskId) throw Object.assign(new Error("Project Toolset requires a Task-bound Session."), { code: "TOOLSET_PERMISSION_DENIED", statusCode: 403 });
     return Object.freeze({ logicalSessionId: logical.logicalSessionId, taskId: ownership.taskId });
   }

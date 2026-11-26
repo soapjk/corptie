@@ -5,20 +5,20 @@ import Testing
 struct ConsoleTaskSelectionPolicyTests {
     @Test
     func archivedTaskIsNotAnActiveSelectionUntilRestored() {
-        var task = makeTask(id: "task:archived", workID: "work:current")
+        var task = makeTask(id: "task:archived", projectID: "project:current")
         task.archived = true
-        #expect(!ConsoleTaskSelectionPolicy.isValidSelection(task: task, selectedWorkID: task.workId))
+        #expect(!ConsoleTaskSelectionPolicy.isValidSelection(task: task, selectedProjectID: task.projectId))
         task.archived = false
-        #expect(ConsoleTaskSelectionPolicy.isValidSelection(task: task, selectedWorkID: task.workId))
+        #expect(ConsoleTaskSelectionPolicy.isValidSelection(task: task, selectedProjectID: task.projectId))
     }
 
     @Test
     func preservesAnActiveTaskWithoutASessionAsAValidSelection() {
-        let task = makeTask(id: "task:target", workID: "work:current")
+        let task = makeTask(id: "task:target", projectID: "project:current")
 
         #expect(ConsoleTaskSelectionPolicy.isValidSelection(
             task: task,
-            selectedWorkID: "work:current"
+            selectedProjectID: "project:current"
         ))
         #expect(ConsoleTaskSelectionPolicy.session(for: task, in: []) == nil)
     }
@@ -27,18 +27,18 @@ struct ConsoleTaskSelectionPolicyTests {
     func rejectsAStaleCurrentSessionThatBelongsToAnotherTask() {
         let task = makeTask(
             id: "task:target",
-            workID: "work:current",
+            projectID: "project:current",
             currentSessionID: "session:stale"
         )
         let stale = makeSession(
             id: "session:stale",
             taskID: "task:other",
-            workID: "work:current"
+            projectID: "project:current"
         )
         let matching = makeSession(
             id: "session:matching",
             taskID: task.id,
-            workID: task.workId
+            projectID: task.projectId
         )
 
         #expect(ConsoleTaskSelectionPolicy.session(
@@ -49,7 +49,7 @@ struct ConsoleTaskSelectionPolicyTests {
 
     @Test
     func openingAnAssignedTaskWithoutASessionDoesNotCreateFromTheUI() {
-        var task = makeTask(id: "task:target", workID: "work:current")
+        var task = makeTask(id: "task:target", projectID: "project:current")
         task.mainRoleId = " agent:owner "
 
         #expect(ConsoleTaskOpenDecision.resolve(
@@ -60,11 +60,11 @@ struct ConsoleTaskSelectionPolicyTests {
 
     @Test
     func openingATaskWithASessionSelectsItWithoutCreatingAnother() {
-        let task = makeTask(id: "task:target", workID: "work:current")
+        let task = makeTask(id: "task:target", projectID: "project:current")
         let session = makeSession(
             id: "session:current",
             taskID: task.id,
-            workID: task.workId
+            projectID: task.projectId
         )
 
         #expect(ConsoleTaskOpenDecision.resolve(
@@ -75,12 +75,12 @@ struct ConsoleTaskSelectionPolicyTests {
 
     private func makeTask(
         id: String,
-        workID: String,
+        projectID: String,
         currentSessionID: String? = nil
     ) -> CorptieTask {
         CorptieTask(
             id: id,
-            workId: workID,
+            projectId: projectID,
             title: "Task",
 
             priority: "medium",
@@ -96,7 +96,7 @@ struct ConsoleTaskSelectionPolicyTests {
     private func makeSession(
         id: String,
         taskID: String,
-        workID: String
+        projectID: String
     ) -> TaskSession {
         TaskSession(
             id: id,
@@ -104,7 +104,7 @@ struct ConsoleTaskSelectionPolicyTests {
             agent: "Agent",
             roleId: "agent:one",
             sessionKind: .worker,
-            workId: workID,
+            projectId: projectID,
             taskId: taskID,
             status: .complete,
             progress: 1,

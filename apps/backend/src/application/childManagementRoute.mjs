@@ -7,7 +7,7 @@ export function childManagementRelation(store, senderId, recipientId) {
     return { logical, session, task: session?.taskId && store.getTask(session.taskId) };
   };
   const sender = resolve(senderId), recipient = resolve(recipientId);
-  if (!sender.task || !recipient.task || sender.task.work_id !== recipient.task.work_id) return null;
+  if (!sender.task || !recipient.task || sender.task.project_id !== recipient.task.project_id) return null;
   const parent = sender.task.parent_task_id === recipient.task.id ? recipient
     : recipient.task.parent_task_id === sender.task.id ? sender : null;
   if (!parent) return null;

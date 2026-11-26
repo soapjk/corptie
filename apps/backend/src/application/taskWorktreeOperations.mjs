@@ -2,7 +2,7 @@ import { inspectFailedStartupDeletion } from "./failedStartupDeletionInspection.
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 
 // Owns task worktree inspection and reclamation, independent of the HTTP runtime.
-export function createTaskWorktreeOperations({ store, gitWorkspaces, projectApplicationService, emitEvent }) {
+export function createTaskWorktreeOperations({ store, gitWorkspaces, repositoryApplicationService, emitEvent }) {
   function completedTaskStatus(status) {
     return ["done", "complete", "completed"].includes(String(status ?? ""));
   }
@@ -26,10 +26,10 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
     const sessions = snapshot?.sessions ?? await store.listSessionsByTask(taskId);
     const delivery = await store.getTaskDeliveryBinding?.(taskId);
     if (delivery) {
-      let project;
-      try { project = await gitWorkspaces.taskDeletionStatusForWorktree(delivery.repository_id, delivery.worktree_id); }
+      let repository;
+      try { repository = await gitWorkspaces.taskDeletionStatusForWorktree(delivery.repository_id, delivery.worktree_id); }
       catch (error) { return { status: "unavailable", worktree: null, blocker: error.code ?? "WORKTREE_UNAVAILABLE", detail: error.message }; }
-      const worktree = project.worktrees[0];
+      const worktree = repository.worktrees[0];
       if (!worktree || worktree.availability !== "available") return { status: "unavailable", worktree, blocker: "WORKTREE_UNAVAILABLE" };
       if (task.parent_task_id) worktree.deliveryComparison = await gitWorkspaces.taskDeletionDeliveryComparison(taskId, worktree);
       const {foreign, busy, job} = await store.readTaskWorktreeOccupancy(taskId, delivery.repository_id, worktree.worktreeId);
@@ -56,10 +56,10 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
         return { status: "none", sessionId: null, worktree: null, canReclaim: false, blocker: null };
       }
       try {
-        const project = await projectApplicationService.requireProject(repositoryId);
-        const knownWorktree = await store.readTaskStartupWorktree(task.id, project.id);
-        if (!knownWorktree) return { status: "none", sessionId: null, repositoryId: project.id, worktree: null, canReclaim: false, blocker: null };
-        const status = await gitWorkspaces.taskDeletionStatusForWorktree(project.id, knownWorktree.worktreeId);
+        const repository = await repositoryApplicationService.requireRepository(repositoryId);
+        const knownWorktree = await store.readTaskStartupWorktree(task.id, repository.id);
+        if (!knownWorktree) return { status: "none", sessionId: null, repositoryId: repository.id, worktree: null, canReclaim: false, blocker: null };
+        const status = await gitWorkspaces.taskDeletionStatusForWorktree(repository.id, knownWorktree.worktreeId);
         const worktree = status.worktrees[0] ?? null;
         if (!worktree) return { status: "none", sessionId: null, repositoryId: status.repositoryId, worktree: null, canReclaim: false, blocker: null };
         return {
@@ -90,9 +90,9 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
         retiredWorkspace: session.rawStatus?.workspaceRetired ?? null
       };
     }
-    let project;
+    let repository;
     try {
-      project = await gitWorkspaces.taskDeletionStatus(logical.logicalSessionId);
+      repository = await gitWorkspaces.taskDeletionStatus(logical.logicalSessionId);
     } catch (error) {
       return {
         status: "unavailable",
@@ -103,7 +103,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
         detail: error.message
       };
     }
-    const worktree = project.worktrees.find((candidate) => candidate.worktreeId === logical.activeWorkspaceId) ?? null;
+    const worktree = repository.worktrees.find((candidate) => candidate.worktreeId === logical.activeWorkspaceId) ?? null;
     if (!worktree || worktree.availability !== "available") {
       return { status: "unavailable", sessionId: session.id, worktree, canReclaim: false, blocker: "WORKTREE_UNAVAILABLE" };
     }
@@ -120,7 +120,7 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
     return {
       status: "available",
       sessionId: session.id,
-      repositoryId: project.repositoryId,
+      repositoryId: repository.repositoryId,
       worktree,
       canReclaim: blocker == null,
       blocker
@@ -130,14 +130,14 @@ export function createTaskWorktreeOperations({ store, gitWorkspaces, projectAppl
   async function removeTaskDeletionWorktree({ taskId, inspection, force, operationId, target }) {
     const worktree = inspection?.worktree ?? { worktreeId: target.worktreeId, sessions: [] };
     const repositoryId = inspection?.repositoryId ?? target.repositoryId;
-    const project = await projectApplicationService.requireProject(repositoryId);
+    const repository = await repositoryApplicationService.requireRepository(repositoryId);
     const logicalSessionIds = [];
     for (const item of worktree.sessions ?? []) {
       if (!taskId || (await store.getSession(item.sessionId))?.taskId === taskId) logicalSessionIds.push(item.logicalSessionId);
     }
-    const cleanup = await gitWorkspaces.removeWorktreeForProject({
+    const cleanup = await gitWorkspaces.removeWorktreeForRepository({
       repositoryId,
-      workingDirectory: project.mainPath,
+      workingDirectory: repository.mainPath,
       sourceWorktreeId: worktree.worktreeId,
       ignoreLogicalSessionIds: logicalSessionIds,
       deleteBranch: true,

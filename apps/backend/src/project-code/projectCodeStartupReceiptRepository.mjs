@@ -11,7 +11,7 @@ export class ProjectCodeStartupReceiptRepository {
   requireReady(logicalSessionId) {
     const receipt = this.get(logicalSessionId);
     if (!receipt) {
-      throw contractError("STARTUP_BINDING_NOT_READY", "The active Work Session has no authoritative ready StartupBindingReceipt.", 409);
+      throw contractError("STARTUP_BINDING_NOT_READY", "The active Project Session has no authoritative ready StartupBindingReceipt.", 409);
     }
     return receipt;
   }
@@ -21,8 +21,8 @@ export class ProjectCodeStartupReceiptRepository {
     try {
       row = this.store.selectOne(
         `SELECT r.receipt_json
-         FROM work_session_startup_receipts r
-         JOIN work_session_startup_bindings b
+         FROM project_session_startup_receipts r
+         JOIN project_session_startup_bindings b
            ON b.startup_operation_id=r.startup_operation_id
           AND b.provider_binding_id=r.provider_binding_id
          WHERE b.logical_session_id=? AND b.status='ready'
@@ -47,7 +47,7 @@ export class ProjectCodeStartupReceiptRepository {
     let row;
     try {
       row = this.store.selectOne(
-        "SELECT receipt_json FROM work_session_startup_receipts WHERE startup_operation_id=? AND receipt_hash=? LIMIT 1",
+        "SELECT receipt_json FROM project_session_startup_receipts WHERE startup_operation_id=? AND receipt_hash=? LIMIT 1",
         [reference.startupOperationId, reference.startupReceiptHash]
       );
     } catch (error) {
@@ -62,7 +62,7 @@ export class ProjectCodeStartupReceiptRepository {
 }
 
 export function readProjectCodeContext(store, startupReceipts, logicalSessionId) {
-  const ownership = store.assertLogicalWorkSessionBinding(logicalSessionId);
+  const ownership = store.assertLogicalProjectSessionBinding(logicalSessionId);
   return { ownership, logical: store.getLogicalSession(logicalSessionId),
     session: ownership.sessionId ? store.getSession(ownership.sessionId) : null,
     task: store.getTask(ownership.taskId), startupReceipt: startupReceipts.requireReady(logicalSessionId) };

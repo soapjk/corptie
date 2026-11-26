@@ -13,10 +13,10 @@ import { clientCommandPrincipalKey } from "./clientCommandPrincipal.mjs";
 import { validateSessionCommand, sessionCommandNeedsConfirmation } from "../commands/sessionCommandCatalog.mjs";
 import { parseSlashCommand } from "../commands/unifiedCommands.mjs";
 import { createClientTask, clientTaskCreationCatalog } from "./clientTaskCreation.mjs";
-import { clientDiscussionOptions, openClientDiscussion } from "./clientWorkDiscussion.mjs";
+import { clientDiscussionOptions, openClientDiscussion } from "./clientProjectDiscussion.mjs";
 import { clientChatCreationOptions, createClientChat } from "./clientChatCreation.mjs";
-import { clientTaskManagement, clientTaskDeletionPlan, clientWorkManagement, clientTaskCommand, clientWorkCommand, clientWorkCreationOptions, createClientWork } from "./clientEntityCommands.mjs";
-import { clientWorkLocalState } from "./clientEntityCommands.mjs";
+import { clientTaskManagement, clientTaskDeletionPlan, clientProjectManagement, clientTaskCommand, clientProjectCommand, clientProjectCreationOptions, createClientProject } from "./clientEntityCommands.mjs";
+import { clientProjectLocalState } from "./clientEntityCommands.mjs";
 import { publicSubagentActivity } from "../adapters/subagentActivityProjection.mjs";
 import { publicToolExecution } from "../utils/toolExecutionProjection.mjs";
 import { publicChangeSet } from "../utils/changeSetProjection.mjs";
@@ -89,8 +89,8 @@ const PUBLIC_PRESENTATION_STRING_FIELDS = [
   "collaborationInitiatorSessionId", "collaborationInitiatorSessionTitle",
   "collaborationInitiatorSessionKind", "collaborationRecipientSessionId",
   "collaborationRecipientSessionTitle", "collaborationRecipientSessionKind",
-  "collaborationSourceWorkId", "collaborationSourceWorkName",
-  "collaborationTargetWorkId", "collaborationTargetWorkName",
+  "collaborationSourceProjectId", "collaborationSourceProjectName",
+  "collaborationTargetProjectId", "collaborationTargetProjectName",
   "collaborationSourceTaskId", "collaborationTargetTaskId",
   "collaborationRelation", "collaborationRouteStatus", "collaborationRequestTitle",
   "collaborationMessageKind", "collaborationProcessingStatus",
@@ -172,7 +172,7 @@ function publicClientMessage(item) {
 
 /** v1 text messaging + stop commands. Provider-neutral callbacks, durable at-most-once dispatch. */
 export class ClientSessionAPI {
-  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, workDiscussion = null, markRead = null, readiness = null, usage = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
+  constructor({ preparations = null, providerSettings = null, chatCreation = null, searchPage = null, deleteUserMessage = null, cancelQueuedMessage = null, quickMessages = null, userMessageNavigation = null, messageStore, imageUploads = null, store, readWindow, send, stop, actions, resolveSession = id => id, readSession = null, composer = null, images = null, schedule = null, conversationCommands = null, taskCreation = null, projectDiscussion = null, markRead = null, readiness = null, usage = null, entityCommands = null, respondToApproval = null, respondToUserInput = null, respondToSessionChannelRequest = null, onReceiptChanged = null, inspector = null, admitReliableMessage = null }) {
     this.providerSettings = providerSettings;
     this.preparations = preparations;
     this.chatCreation = chatCreation;
@@ -196,8 +196,8 @@ export class ClientSessionAPI {
     // Host callback so read receipts publish through the same state-sync path as the desktop route.
     this.markRead = markRead ?? ((sessionId, throughSequence) => store.markSessionMessagesRead(sessionId, throughSequence));
     this.taskCreation = taskCreation;
-    this.workDiscussion = workDiscussion;
-    // Host Work / Task management services (desktop entity routes); absent hosts answer CAPABILITY_UNSUPPORTED.
+    this.projectDiscussion = projectDiscussion;
+    // Host Project / Task management services (desktop entity routes); absent hosts answer CAPABILITY_UNSUPPORTED.
     this.entityCommands = entityCommands;
     this.respondToApproval = respondToApproval;
     this.respondToUserInput = respondToUserInput;
@@ -257,10 +257,10 @@ export class ClientSessionAPI {
     await this.schemaReady;
     return createClientTask(this, identity, sourceSessionId, input, revalidateIdentity);
   }
-  discussionOptions(identity, workId) { return clientDiscussionOptions(this, identity, workId); }
-  async openDiscussion(identity, workId, input, revalidateIdentity = null) {
+  discussionOptions(identity, projectId) { return clientDiscussionOptions(this, identity, projectId); }
+  async openDiscussion(identity, projectId, input, revalidateIdentity = null) {
     await this.schemaReady;
-    return openClientDiscussion(this, identity, workId, input, revalidateIdentity);
+    return openClientDiscussion(this, identity, projectId, input, revalidateIdentity);
   }
   taskManagement(identity, taskId) { return clientTaskManagement(this, identity, taskId); }
   async taskDeletionNotification(_identity, operationId) {
@@ -270,25 +270,25 @@ export class ClientSessionAPI {
     return { notification: projectTaskDeletionNotification(operation) };
   }
   taskDeletionPlan(identity, taskId) { return clientTaskDeletionPlan(this, identity, taskId); }
-  workManagement(identity, workId) { return clientWorkManagement(this, identity, workId); }
-  workLocalState(identity, workId) { return clientWorkLocalState(this, identity, workId); }
+  projectManagement(identity, projectId) { return clientProjectManagement(this, identity, projectId); }
+  projectLocalState(identity, projectId) { return clientProjectLocalState(this, identity, projectId); }
   chatCreationOptions() { return clientChatCreationOptions(this); }
   async createChat(identity, input, revalidateIdentity = null) {
     await this.schemaReady;
     return createClientChat(this, identity, input, revalidateIdentity);
   }
-  workCreationOptions() { return clientWorkCreationOptions(this); }
-  async createWork(identity, input, revalidateIdentity = null) {
+  projectCreationOptions() { return clientProjectCreationOptions(this); }
+  async createProject(identity, input, revalidateIdentity = null) {
     await this.schemaReady;
-    return createClientWork(this, identity, input, revalidateIdentity);
+    return createClientProject(this, identity, input, revalidateIdentity);
   }
   async taskCommand(identity, taskId, command, input, revalidateIdentity = null) {
     await this.schemaReady;
     return clientTaskCommand(this, identity, taskId, command, input, revalidateIdentity);
   }
-  async workCommand(identity, workId, command, input, revalidateIdentity = null) {
+  async projectCommand(identity, projectId, command, input, revalidateIdentity = null) {
     await this.schemaReady;
-    return clientWorkCommand(this, identity, workId, command, input, revalidateIdentity);
+    return clientProjectCommand(this, identity, projectId, command, input, revalidateIdentity);
   }
   taskCreationOptions(identity, sourceSessionId, query) {
     return clientTaskCreationCatalog(this, identity, sourceSessionId, query);
@@ -628,10 +628,10 @@ export class ClientSessionAPI {
       sendMentions: true,
       reliableMessages: this.admitReliableMessage ? { version: 1, maximumAgeSeconds: 604800, messageIdentityVersion: 2 } : null,
       scheduleMessage: Boolean(this.schedule),
-      createTask: { available: Boolean(this.taskCreation) && Boolean(resolved.session.workId),
-        reason: !this.taskCreation ? "CAPABILITY_UNSUPPORTED" : !resolved.session.workId ? "WORK_REQUIRED" : null },
-      taskStartupRecovery: { available: Boolean(this.taskCreation?.startup) && Boolean(resolved.session.workId),
-        reason: !this.taskCreation?.startup ? "CAPABILITY_UNSUPPORTED" : !resolved.session.workId ? "WORK_REQUIRED" : null },
+      createTask: { available: Boolean(this.taskCreation) && Boolean(resolved.session.projectId),
+        reason: !this.taskCreation ? "CAPABILITY_UNSUPPORTED" : !resolved.session.projectId ? "PROJECT_REQUIRED" : null },
+      taskStartupRecovery: { available: Boolean(this.taskCreation?.startup) && Boolean(resolved.session.projectId),
+        reason: !this.taskCreation?.startup ? "CAPABILITY_UNSUPPORTED" : !resolved.session.projectId ? "PROJECT_REQUIRED" : null },
       collaborationConfirmation: {
         available: Boolean(this.respondToSessionChannelRequest),
         reason: this.respondToSessionChannelRequest
@@ -763,14 +763,16 @@ export class ClientSessionAPI {
         return this.receipt(identity, requestId);
       }
     }
-    return { schemaVersion: 1, requestId: row.request_id, sessionId: row.session_id, kind: row.kind,
+    const kind = row.kind;
+    const result = row.result_json ? JSON.parse(row.result_json) : null;
+    return { schemaVersion: 1, requestId: row.request_id, sessionId: row.session_id, kind,
       status: row.status === "dispatching" && !this.inFlight.has(key) ? "unknown" : row.status,
       errorCode: row.error_code, updatedAt: row.updated_at,
       ...(row.kind === "send" && row.status === "accepted" && await this.messageStore.getMessageDelivery(`delivery:client:${createHash("sha256").update(key).digest("hex")}`)
         ? { messageId: `client:${createHash("sha256").update(key).digest("hex")}` } : {}),
-      ...(row.result_json ? { [row.kind === "create_task" ? "taskResult" : row.kind === "open_work_discussion" ? "discussionResult"
+      ...(row.result_json ? { [row.kind === "create_task" ? "taskResult" : row.kind === "open_project_discussion" ? "discussionResult"
         : row.kind.startsWith("inspector:") ? "inspectorResult"
-        : /^(task|work|chat)_/.test(row.kind) ? "entityResult" : "commandResult"]: JSON.parse(row.result_json) } : {}) };
+        : /^(task|project|chat)_/.test(kind) ? "entityResult" : "commandResult"]: result } : {}) };
   }
 
   async commandCatalog(identity, id) {
@@ -856,7 +858,7 @@ export class ClientSessionAPI {
     if (images.length && !(await this.images?.available(resolved.session))) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
     if (!Array.isArray(mentions) || mentions.length > 8 || mentions.some(mention => !mention
       || Object.keys(mention).some(key => !["targetType", "targetId", "displayName"].includes(key))
-      || !["work", "session", "skill", "mcp"].includes(mention.targetType) || typeof mention.targetId !== "string"
+      || !["project", "session", "skill", "mcp"].includes(mention.targetType) || typeof mention.targetId !== "string"
       || !mention.targetId.trim() || mention.targetId.length > 200 || typeof mention.displayName !== "string"
       || !mention.displayName || mention.displayName.length > 200)) throw deviceError("INVALID_MENTIONS", 400);
     if (input.schedule !== undefined) {

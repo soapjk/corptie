@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import CorptieMac
 
-struct WorkCanvasLayoutSnapshotTests {
+struct ProjectCanvasLayoutSnapshotTests {
     @Test func concurrentReadersReceiveCompleteIndependentSnapshots() {
-        let snapshot = WorkCanvasLayoutSnapshot()
+        let snapshot = ProjectCanvasLayoutSnapshot()
         snapshot.frames = ["first": .zero, "second": .zero]
 
         DispatchQueue.concurrentPerform(iterations: 500) { index in

@@ -4,12 +4,12 @@ import Testing
 @MainActor
 struct CorptieTaskSessionSourcePolicyTests {
     @Test
-    func ignoresAGloballySelectedSessionFromAnotherWork() {
-        let foreign = makeSession(id: "session:foreign", kind: .workChat, workId: "work:other")
-        let local = makeSession(id: "session:local", kind: .workChat, workId: "work:target")
+    func ignoresAGloballySelectedSessionFromAnotherProject() {
+        let foreign = makeSession(id: "session:foreign", kind: .projectChat, projectId: "project:other")
+        let local = makeSession(id: "session:local", kind: .projectChat, projectId: "project:target")
 
         let resolved = CorptieTaskSessionSourcePolicy.resolve(
-            workId: "work:target",
+            projectId: "project:target",
             preferred: foreign,
             sessions: [foreign, local]
         )
@@ -18,12 +18,12 @@ struct CorptieTaskSessionSourcePolicyTests {
     }
 
     @Test
-    func prefersTheWorksOwnChatOverWorkerSessions() {
-        let worker = makeSession(id: "session:worker", kind: .worker, workId: "work:target")
-        let chat = makeSession(id: "session:chat", kind: .workChat, workId: "work:target")
+    func prefersTheProjectsOwnChatOverWorkerSessions() {
+        let worker = makeSession(id: "session:worker", kind: .worker, projectId: "project:target")
+        let chat = makeSession(id: "session:chat", kind: .projectChat, projectId: "project:target")
 
         let resolved = CorptieTaskSessionSourcePolicy.resolve(
-            workId: "work:target",
+            projectId: "project:target",
             preferred: nil,
             sessions: [worker, chat]
         )
@@ -33,25 +33,25 @@ struct CorptieTaskSessionSourcePolicyTests {
 
     @Test
     func rejectsArchivedAndUnauthenticatedCandidates() {
-        var archived = makeSession(id: "session:archived", kind: .workChat, workId: "work:target")
+        var archived = makeSession(id: "session:archived", kind: .projectChat, projectId: "project:target")
         archived = replacingArchived(archived, true)
-        let legacy = makeSession(id: "codex:legacy", kind: .workChat, workId: "work:target")
+        let legacy = makeSession(id: "codex:legacy", kind: .projectChat, projectId: "project:target")
 
         #expect(CorptieTaskSessionSourcePolicy.resolve(
-            workId: "work:target",
+            projectId: "project:target",
             preferred: nil,
             sessions: [archived, legacy]
         ) == nil)
     }
 
-    private func makeSession(id: String, kind: SessionKind, workId: String) -> TaskSession {
+    private func makeSession(id: String, kind: SessionKind, projectId: String) -> TaskSession {
         TaskSession(
             id: id,
             title: id,
             agent: "Agent",
             roleId: "agent:one",
             sessionKind: kind,
-            workId: workId,
+            projectId: projectId,
             taskId: kind == .worker ? "task:one" : nil,
             status: .complete,
             progress: 1,
@@ -77,7 +77,7 @@ struct CorptieTaskSessionSourcePolicyTests {
             agent: session.agent,
             roleId: session.roleId,
             sessionKind: session.sessionKind,
-            workId: session.workId,
+            projectId: session.projectId,
             taskId: session.taskId,
             status: session.status,
             progress: session.progress,

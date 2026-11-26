@@ -3,10 +3,10 @@ import { readMergeText } from "../runtime/untrackedMergeDecision.mjs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { createMarkdownArtifactDecision } from "./markdownCommitPolicyService.mjs";
-import { ProjectWorktreeIntegrationService } from "./projectWorktreeIntegrationService.mjs";
+import { RepositoryWorktreeIntegrationService } from "./repositoryWorktreeIntegrationService.mjs";
 import { WorktreeIntegrationJobService } from "./worktreeIntegrationJobService.mjs";
 import { integrationTrackingTargets } from "./worktreeIntegrationGraph.mjs";
-import {isWorkspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 
@@ -25,54 +25,54 @@ function isDeletedSession(session) {
     || session?.deletionStatus === "deleted" || Boolean(session?.deleted_at ?? session?.deletedAt);
 }
 
-// Project-level integration wiring, including explicit conflict Session launch.
+// Repository-level integration wiring, including explicit conflict Session launch.
 // Both services share the host's Store and Git services; no runtime is started here.
 export function createWorktreeIntegrationServices({
-  store, settings = () => ({}), projectApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
-  workService, artifactService, agentProviderRegistry, startPreparedWorkSession,
+  store, settings = () => ({}), repositoryApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
+  projectService, artifactService, agentProviderRegistry, startPreparedProjectSession,
   admitReliableSessionMessage, prepareConflictSession, reclaimConflictTask, emitEvent, presentTaskForClient,
   authorizeAutomaticFollow
 }) {
   const applyArtifactDecision = createMarkdownArtifactDecision({store,gitWorkspaces,artifactService,
     resolveOwner:async input=>(await store.readCommitPolicyArtifactBinding(input.item)),
     trackingTargets:async(input,path)=>integrationTrackingTargets(await store.getWorktreeIntegrationJob(input.jobId),path)});
-  const projectWorktreeIntegrationService = new ProjectWorktreeIntegrationService({
+  const repositoryWorktreeIntegrationService = new RepositoryWorktreeIntegrationService({
     store,
-    inspectProject: async (projectId, options = {}) => {
-      const project = await projectApplicationService.requireProject(projectId);
-      return gitWorkspaces.projectStatusForPath(project.mainPath, project.id, {
+    inspectRepository: async (repositoryId, options = {}) => {
+      const repository = await repositoryApplicationService.requireRepository(repositoryId);
+      return gitWorkspaces.repositoryStatusForPath(repository.mainPath, repository.id, {
         inspectionLevel: "integration",
         reason: "integration_status",
         ...options
       });
     },
-    mergeWorktree: ({ projectId, mainPath, worktreeId }) => gitWorkspaces.mergeWorktreeIntoMainForProject({
-      repositoryId: projectId,
+    mergeWorktree: ({ repositoryId, mainPath, worktreeId }) => gitWorkspaces.mergeWorktreeIntoMainForRepository({
+      repositoryId,
       workingDirectory: mainPath,
       sourceWorktreeId: worktreeId,
       synchronizeSource: false
     }),
-    createConflictWorkspace: async ({ projectId, runId }) => {
-      const project = await projectApplicationService.requireProject(projectId);
-      return gitWorkspaces.createIntegrationWorktreeForProject({
-        repositoryId: project.id,
-        workingDirectory: project.mainPath,
+    createConflictWorkspace: async ({ repositoryId, runId }) => {
+      const repository = await repositoryApplicationService.requireRepository(repositoryId);
+      return gitWorkspaces.createIntegrationWorktreeForRepository({
+        repositoryId: repository.id,
+        workingDirectory: repository.mainPath,
         runId
       });
     },
     createAndLaunchConflictTask: async ({
-      work, projectId, agent, workspace, title, prompt,
+      project, repositoryId, agent, workspace, title, prompt,
       integrationRunId, sourceSessionId
     }) => {
-      const task = await workService.createTask({
-        workId: work.id,
+      const task = await projectService.createTask({
+        projectId: project.id,
         title,
         priority: "high",
         mainAgentId: agent.agentId
       }, { creationPending: true });
       let session;
       try {
-        session = await startPreparedWorkSession({
+        session = await startPreparedProjectSession({
           assigneeAgentId: agent.agentId,
           taskId: task.id,
           providerId: settings().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
@@ -89,7 +89,7 @@ export function createWorktreeIntegrationServices({
       const finalized = (await store.finalizeConflictResolutionLaunch({
         sessionId: session.id,
         taskId: task.id,
-        workId: work.id,
+        projectId: project.id,
         agentId: agent.agentId,
         integrationRunId
       }));
@@ -118,7 +118,7 @@ export function createWorktreeIntegrationServices({
         error.code = "REPOSITORY_MAIN_UNAVAILABLE";
         throw error;
       }
-      return gitWorkspaces.managementInspectionForProject(path, repositoryId, options);
+      return gitWorkspaces.managementInspectionForRepository(path, repositoryId, options);
     },
     inspectRepository: async (repositoryId, options = {}) => {
       const path = (await store.resolveWorkspacePath(repositoryId));
@@ -127,7 +127,7 @@ export function createWorktreeIntegrationServices({
         error.code = "REPOSITORY_MAIN_UNAVAILABLE";
         throw error;
       }
-      return gitWorkspaces.integrationInspectionForProject(path, repositoryId, options);
+      return gitWorkspaces.integrationInspectionForRepository(path, repositoryId, options);
     },
     inspectCommitProtection: (path) => gitCommitProtection.inspect(path),
     assertRepositoryWritable:repositoryId=>{
@@ -174,8 +174,8 @@ export function createWorktreeIntegrationServices({
     rebaseSource: (input) => gitWorkspaces.rebaseIntegrationSource(input),
     inspectSyncWorktree: input => gitWorkspaces.inspectSyncWorktree(input),
     fastForwardSource: (input) => gitWorkspaces.fastForwardIntegrationSource(input),
-    prepareConvergence: (input) => gitWorkspaces.createConvergenceWorktreeForProject(input),
-    cleanupConvergence: (input) => gitWorkspaces.removeConvergenceWorktreeForProject(input),
+    prepareConvergence: (input) => gitWorkspaces.createConvergenceWorktreeForRepository(input),
+    cleanupConvergence: (input) => gitWorkspaces.removeConvergenceWorktreeForRepository(input),
     allocateConflictSessionWorkspace: job => {
       const recorded = job.audit?.find(entry => entry.event === "conflict_workspace_created");
       if (recorded) {
@@ -183,7 +183,7 @@ export function createWorktreeIntegrationServices({
         // a clean scratch branch belong to execution and may safely fail later.
         return { worktreeId: recorded.worktreeId, branchName: recorded.branchName, path: recorded.worktreePath };
       }
-      return gitWorkspaces.createIntegrationWorktreeForProject({
+      return gitWorkspaces.createIntegrationWorktreeForRepository({
         repositoryId: job.repositoryId, workingDirectory: job.plan.mainPath, runId: job.id,
         targetPath: job.plan.mainPath, targetWorktreeId: job.plan.mainWorktreeId
       });
@@ -198,7 +198,7 @@ export function createWorktreeIntegrationServices({
         messageId: `integration-diagnostic:${messageId}`, deliveryId: `delivery:integration-diagnostic:${messageId}` });
     },
     inspectLegacyConflict: input => gitWorkspaces.inspectLegacyConflict(input),
-    prepareConflictResolution: (input) => gitWorkspaces.prepareIntegrationConflictResolutionForProject({
+    prepareConflictResolution: (input) => gitWorkspaces.prepareIntegrationConflictResolutionForRepository({
       repositoryId: input.repositoryId,
       workingDirectory: input.mainPath,
       targetPath: input.mainPath,
@@ -210,7 +210,7 @@ export function createWorktreeIntegrationServices({
       jobId: input.jobId
     }),
     reclaimConflictTask,
-    inspectConflictResolution: (input) => gitWorkspaces.inspectIntegrationConflictResolutionForProject(input),
+    inspectConflictResolution: (input) => gitWorkspaces.inspectIntegrationConflictResolutionForRepository(input),
     containsMergeHeads: async (target, heads) => {
       for (const head of heads) {
         if (!await gitWorkspaces.gitSucceeds(target.path, ["merge-base", "--is-ancestor", head, target.headOid])) return false;
@@ -280,13 +280,13 @@ export function createWorktreeIntegrationServices({
         error.code = "CONFLICT_AGENT_UNAVAILABLE";
         throw error;
       }
-      if (resumeUnstarted && (existingTask.work_id !== context.work.id || existingTask.main_agent_id !== context.agent.agentId)) {
+      if (resumeUnstarted && (existingTask.project_id !== context.project.id || existingTask.main_agent_id !== context.agent.agentId)) {
         throw Object.assign(new Error("Conflict Task ownership has changed."), { code: "CONFLICT_PLAN_SESSION_UNAVAILABLE" });
       }
       const sourceTask = context?.sourceTask ?? existingTask;
-      const work = hasExistingPlanSession || recoverableStartup
-        ? (await store.getWork(existingTask.work_id))
-        : context.work;
+      const project = hasExistingPlanSession || recoverableStartup
+        ? (await store.getProject(existingTask.project_id))
+        : context.project;
       const agent = existingAgent ?? context.agent;
       const nextPlanGeneration = planTasks.reduce((latest, candidate) => Math.max(latest, planGeneration(candidate)), 0) + 1;
       const replacementSuffix = recordedPlanWasDeleted ? `:replacement-${nextPlanGeneration}` : "";
@@ -335,7 +335,7 @@ export function createWorktreeIntegrationServices({
         "7. 完成本轮后正常结束当前执行，报告本轮解决提交。由原集成任务验证提交、更新本轮目标分支并推进后续步骤。"
       ].join("\n");
       if (recoverableStartup) {
-        const recoveredSession = await startPreparedWorkSession({
+        const recoveredSession = await startPreparedProjectSession({
           assigneeAgentId: existingAgent.agentId,
           taskId: existingTask.id,
           providerId: recoverableStartup.provider_id,
@@ -376,7 +376,7 @@ export function createWorktreeIntegrationServices({
         if (createOnly) return { taskId: existingTask.id, sessionId: existingSession.id,
           sessionName: existingSession.title, agentId: agent.agentId, agentName: agent.name, reused: true };
         await prepareConflictSession?.(existingSession.id);
-        await workService.updateTask(existingTask.id, {
+        await projectService.updateTask(existingTask.id, {
           title,
           lifecycleState: "in_progress",
           mainAgentId: agent.agentId
@@ -405,10 +405,10 @@ export function createWorktreeIntegrationServices({
           reused: true
         };
       }
-      const sourceSessionId = await store.readIntegrationWorkChatAuthority(work.id);
-      const task = resumeUnstarted ? existingTask : await workService.createTask({
+      const sourceSessionId = await store.readIntegrationProjectChatAuthority(project.id);
+      const task = resumeUnstarted ? existingTask : await projectService.createTask({
         id: planTaskId,
-        workId: work.id,
+        projectId: project.id,
         title,
         autoTitleEnabled: false,
         priority: "high",
@@ -418,7 +418,7 @@ export function createWorktreeIntegrationServices({
       try {
         const providerId = settings().newSessionDefaults?.taskCreation?.providerId
           ?? await providerIdForSourceTask(store, agentProviderRegistry, sourceTask);
-        session = await startPreparedWorkSession({
+        session = await startPreparedProjectSession({
           assigneeAgentId: agent.agentId,
           taskId: task.id,
           providerId,
@@ -448,7 +448,7 @@ export function createWorktreeIntegrationServices({
     removeStaleRegistration: ({ repositoryId, mainPath, worktreeId }) => gitWorkspaces.removeStaleWorktreeRegistration({
       repositoryId, workingDirectory: mainPath, sourceWorktreeId: worktreeId
     }),
-    removeWorktree: ({ repositoryId, mainPath, worktreeId, ignoreLogicalSessionIds }) => gitWorkspaces.removeWorktreeForProject({
+    removeWorktree: ({ repositoryId, mainPath, worktreeId, ignoreLogicalSessionIds }) => gitWorkspaces.removeWorktreeForRepository({
       repositoryId,
       workingDirectory: mainPath,
       sourceWorktreeId: worktreeId,
@@ -462,5 +462,5 @@ export function createWorktreeIntegrationServices({
     },
     onEvent: emitEvent
   });
-  return { projectWorktreeIntegrationService, worktreeIntegrationJobService };
+  return { repositoryWorktreeIntegrationService, worktreeIntegrationJobService };
 }

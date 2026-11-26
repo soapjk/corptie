@@ -5,7 +5,7 @@ import { basename, isAbsolute, resolve } from "node:path";
 export const SESSION_CONTEXT_REFERENCE_TYPES = Object.freeze([
   "localFile",
   "webURL",
-  "work",
+  "project",
   "task",
   "agent",
   "session"
@@ -197,7 +197,7 @@ export class SessionContextReferenceService {
     const sessionId = requiredText(ownerSessionId, "ownerSessionId");
     const session = this.store.getSession(sessionId);
     if (!session) throw serviceError("SESSION_NOT_FOUND", `Session not found: ${sessionId}`, 404);
-    if (!["assistantChat", "workChat", "worker"].includes(session.sessionKind)) {
+    if (!["assistantChat", "projectChat", "worker"].includes(session.sessionKind)) {
       throw serviceError("CONTEXT_REFERENCES_REQUIRE_ASSISTANT", "Context references are unavailable for this Session kind.", 409);
     }
     return session;
@@ -239,9 +239,9 @@ export class SessionContextReferenceService {
       };
     }
     const targetId = requiredText(input.targetId, "targetId");
-    if (targetType === "work") {
-      const target = this.store.getWork(targetId);
-      if (!target) throw serviceError("WORK_NOT_FOUND", "Work not found.", 404);
+    if (targetType === "project") {
+      const target = this.store.getProject(targetId);
+      if (!target) throw serviceError("PROJECT_NOT_FOUND", "Project not found.", 404);
       return { targetKey: targetId, targetId, displayName: target.name };
     }
     if (targetType === "task") {
@@ -299,7 +299,7 @@ export class SessionContextReferenceService {
     switch (reference.targetType) {
       case "localFile": return this.resolveLocalFile(reference);
       case "webURL": return { title: reference.snapshotTitle ?? reference.displayName, text: reference.snapshotText ?? "" };
-      case "work": return this.resolveWork(reference);
+      case "project": return this.resolveProject(reference);
       case "task": return this.resolveTask(reference);
       case "agent": return this.resolveAgent(reference);
       case "session": return this.resolveSession(reference);
@@ -333,11 +333,11 @@ export class SessionContextReferenceService {
     ].join("\n") };
   }
 
-  resolveWork(reference) {
-    const value = this.store.getWork(reference.targetId);
-    if (!value) throw serviceError("WORK_NOT_FOUND", "Referenced Work no longer exists.", 404);
+  resolveProject(reference) {
+    const value = this.store.getProject(reference.targetId);
+    if (!value) throw serviceError("PROJECT_NOT_FOUND", "Referenced Project no longer exists.", 404);
     return {
-      title: `Work: ${value.name}`,
+      title: `Project: ${value.name}`,
       text: lines([
         ["Status", value.status], ["Profile", value.profile], ["Description", value.description],
         ["Workspace id", value.workspaceId]
@@ -351,7 +351,7 @@ export class SessionContextReferenceService {
     return {
       title: `Task: ${value.title}`,
       text: lines([
-        ["Status", value.lifecycle_state], ["Priority", value.priority], ["Work id", value.work_id]
+        ["Status", value.lifecycle_state], ["Priority", value.priority], ["Project id", value.project_id]
       ])
     };
   }

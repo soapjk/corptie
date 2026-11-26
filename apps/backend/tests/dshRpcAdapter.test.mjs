@@ -47,15 +47,15 @@ test("DSH Session list marks revision-zero Sessions reusable without detail read
   assert.equal(listed.items[0].blank, true);
 });
 
-test("DSH Session creation reuses the Work's unique Work Chat", async () => {
+test("DSH Session creation reuses the Project's unique Project Chat", async () => {
   const calls = [];
   const result = await dispatchDshRequest("session.create", { workspaceId: "work:one" }, {
     store: {
       listSessions: () => [{
         id: "session:existing",
-        workId: "work:one",
+        projectId: "work:one",
         agentId: "agent:one",
-        sessionKind: "workChat",
+        sessionKind: "projectChat",
         updatedAt: "2026-08-26T10:00:00Z",
         external: { cwd: "/repo" }
       }]
@@ -69,7 +69,7 @@ test("DSH Session creation reuses the Work's unique Work Chat", async () => {
   assert.deepEqual(calls, []);
 });
 
-test("DSH Session creation refuses an Work with no existing Agent binding", async () => {
+test("DSH Session creation refuses an Project with no existing Agent binding", async () => {
   await assert.rejects(
     dispatchDshRequest("session.create", { workspaceId: "work:empty" }, {
       store: { listSessions: () => [] },
@@ -230,12 +230,12 @@ test("mapSessionSummary 映射 TaskSession → SessionSummary", () => {
     id: "pty:123",
     status: "running",
     updatedAt: "2026-08-16T00:00:00.000Z",
-    external: { cwd: "/tmp/work" },
+    external: { cwd: "/tmp/project" },
   });
   assert.equal(summary.sessionId, "pty:123");
   assert.equal(summary.running, true);
   assert.equal(summary.blank, false);
-  assert.equal(summary.cwd, "/tmp/work");
+  assert.equal(summary.cwd, "/tmp/project");
   assert.equal(summary.updatedAt, Date.parse("2026-08-16T00:00:00.000Z"));
   // 无 title 的 session 不产生 projections，前端回退 cwd 目录名。
   assert.equal(summary.projections, undefined);
@@ -247,7 +247,7 @@ test("mapSessionSummary 把 title 映射进 projections.values.title", () => {
     title: "完成release一键安装能力",
     status: "complete",
     updatedAt: "2026-08-16T04:53:12.000Z",
-    external: { cwd: "/Volumes/T9/projects/llmay-suite/investrace" },
+    external: { cwd: "/Volumes/T9/repositories/llmay-suite/investrace" },
   });
   assert.equal(summary.sessionId, "codex:abc");
   assert.equal(summary.projections.values.title, "完成release一键安装能力");
@@ -265,28 +265,28 @@ test("mapSessionList 映射数组", () => {
   assert.equal(items[1].running, true);
 });
 
-// ---- workspace mapper (Work → WorkspaceView) ----
+// ---- workspace mapper (Project → WorkspaceView) ----
 
-test("mapWorkspaceList 把 Work 映射为 WorkspaceView，session 按 workId 归组", () => {
-  const works = [
+test("mapWorkspaceList 把项目映射为 WorkspaceView，session 按 projectId 归组", () => {
+  const projects = [
     { id: "work:o1", name: "目标一", createdAt: "2026-08-16T00:00:00.000Z", updatedAt: "2026-08-16T01:00:00.000Z" },
     { id: "work:o2", name: "目标二", createdAt: "2026-08-15T00:00:00.000Z", updatedAt: "2026-08-15T01:00:00.000Z" },
   ];
   const sessions = [
-    { id: "session:s1", workId: "work:o1" },
-    { id: "session:s2", workId: "work:o1" },
-    { id: "session:s3", workId: "work:o2" },
-    { id: "session:s4", workId: null }, // 未归属 work 的 session 被忽略
+    { id: "session:s1", projectId: "work:o1" },
+    { id: "session:s2", projectId: "work:o1" },
+    { id: "session:s3", projectId: "work:o2" },
+    { id: "session:s4", projectId: null }, // 未归属 work 的 session 被忽略
   ];
-  const activePath = new Map([["work:o1", "/volumes/T9/projects/a"]]);
+  const activePath = new Map([["work:o1", "/volumes/T9/repositories/a"]]);
 
-  const items = mapWorkspaceList(works, sessions, activePath);
+  const items = mapWorkspaceList(projects, sessions, activePath);
 
   assert.equal(items.length, 2);
   assert.equal(items[0].workspaceId, "work:o1");
   assert.equal(items[0].title, "目标一");
   assert.deepEqual(items[0].sessionIds, ["session:s1", "session:s2"]);
-  assert.equal(items[0].path, "/volumes/T9/projects/a");
+  assert.equal(items[0].path, "/volumes/T9/repositories/a");
   assert.equal(items[0].createdAt, "2026-08-16T00:00:00.000Z");
   assert.equal(items[1].workspaceId, "work:o2");
   assert.deepEqual(items[1].sessionIds, ["session:s3"]);

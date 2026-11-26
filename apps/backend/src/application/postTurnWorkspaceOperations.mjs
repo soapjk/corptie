@@ -1,4 +1,4 @@
-import {isWorkspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 

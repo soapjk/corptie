@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import CorptieMac
 
-struct WorkCanvasCameraTests {
+struct ProjectCanvasCameraTests {
     @MainActor @Test func entryWaitsForVisibleLayoutThenClustersAndLocatesOnlyOnce() async throws {
-        let state = WorkCanvasViewportState(), snapshot = WorkCanvasLayoutSnapshot()
+        let state = ProjectCanvasViewportState(), snapshot = ProjectCanvasLayoutSnapshot()
         let frames = ["a": CGRect(x: -1000, y: -2000, width: 240, height: 100),
                       "selected": CGRect(x: 5000.25, y: 9000.75, width: 240, height: 100)]
         var commits = 0
@@ -33,7 +33,7 @@ struct WorkCanvasCameraTests {
     }
 
     @MainActor @Test func interactionDuringFirstLayoutCancelsCompactionAndCameraJump() async throws {
-        let state = WorkCanvasViewportState(), snapshot = WorkCanvasLayoutSnapshot()
+        let state = ProjectCanvasViewportState(), snapshot = ProjectCanvasLayoutSnapshot()
         var commits = 0
         let entry = Task { @MainActor in
             await state.initialize(snapshot: snapshot, viewport: CGSize(width: 800, height: 600),
@@ -51,26 +51,26 @@ struct WorkCanvasCameraTests {
     @Test func entryCentersCompactBoundsAtReadableScaleIncludingNegativeCoordinates() {
         let frames = ["a": CGRect(x: -700, y: -800, width: 240, height: 120),
                       "b": CGRect(x: -448, y: -800, width: 240, height: 120)]
-        let camera = WorkCanvasCamera.located(frames: frames, viewport: CGSize(width: 800, height: 600), selectedID: nil)
+        let camera = ProjectCanvasCamera.located(frames: frames, viewport: CGSize(width: 800, height: 600), selectedID: nil)
         #expect(camera.scale == 1)
         let bounds = frames.values.reduce(CGRect.null) { $0.union($1) }
         #expect(bounds.midX + camera.translation.x == 400)
         #expect(bounds.midY + camera.translation.y == 300)
     }
 
-    @Test func largeInventoryPrioritizesSelectedWorkWithoutShrinkingText() {
+    @Test func largeInventoryPrioritizesSelectedProjectWithoutShrinkingText() {
         let frames = ["a": CGRect(x: 1200, y: 3000, width: 240, height: 120),
                       "selected": CGRect(x: 1500, y: 9000, width: 300, height: 900)]
-        let camera = WorkCanvasCamera.located(frames: frames, viewport: CGSize(width: 800, height: 600), selectedID: "selected")
+        let camera = ProjectCanvasCamera.located(frames: frames, viewport: CGSize(width: 800, height: 600), selectedID: "selected")
         #expect(camera.scale == 1)
         #expect(frames["selected"]!.midX + camera.translation.x == 400)
         #expect(frames["selected"]!.minY + camera.translation.y == 10)
-        let start = WorkCanvasCamera.located(frames: frames, viewport: CGSize(width: 800, height: 600), selectedID: nil)
+        let start = ProjectCanvasCamera.located(frames: frames, viewport: CGSize(width: 800, height: 600), selectedID: nil)
         #expect(frames["a"]!.minY + start.translation.y == 10)
     }
 
     @MainActor @Test func userInteractionCancelsPendingEntryAndLocateIsOneShot() {
-        let state = WorkCanvasViewportState()
+        let state = ProjectCanvasViewportState()
         #expect(state.entryPending)
         state.pan(by: CGSize(width: 1, height: 0))
         #expect(!state.entryPending)
@@ -89,7 +89,7 @@ struct WorkCanvasCameraTests {
     }
     @MainActor
     @Test func settledZoomRaisesRenderResolutionWithoutOversamplingZoomedOutContent() async throws {
-        let state = WorkCanvasViewportState()
+        let state = ProjectCanvasViewportState()
         state.zoom(by: 2, at: .zero)
         #expect(state.renderScaleMultiplier == 1)
         // The 120 ms debounce runs on the main actor; loaded test runs may
@@ -106,7 +106,7 @@ struct WorkCanvasCameraTests {
     }
 
     @Test func zoomKeepsWorldPointUnderPointerIncludingLimits() {
-        var camera = WorkCanvasCamera()
+        var camera = ProjectCanvasCamera()
         camera.translation = CGPoint(x: -1200, y: 480)
         let pointer = CGPoint(x: 340, y: 270)
         let expected = camera.worldPoint(at: pointer)
@@ -120,7 +120,7 @@ struct WorkCanvasCameraTests {
     }
 
     @Test func invalidWheelInputDoesNotCorruptCamera() {
-        var camera = WorkCanvasCamera()
+        var camera = ProjectCanvasCamera()
         let original = camera
         camera.zoom(by: .nan, at: .zero)
         camera.zoom(by: .infinity, at: .zero)
@@ -130,19 +130,19 @@ struct WorkCanvasCameraTests {
 
     @Test func scaledDragHasSameScreenDistanceAndAllowsNegativeWorldPositions() throws {
         for scale in [0.2, 0.5, 1, 2, 3] {
-            let delta = WorkCanvasCamera.worldDelta(CGSize(width: -120, height: -60), scale: scale)
+            let delta = ProjectCanvasCamera.worldDelta(CGSize(width: -120, height: -60), scale: scale)
             #expect(abs(delta.width * scale + 120) < 0.000001)
-            let position = FreeWorkCanvasGeometry.moved(.zero, by: delta)
+            let position = FreeProjectCanvasGeometry.moved(.zero, by: delta)
             #expect(position.x < 0 && position.y < 0)
             let data = try JSONEncoder().encode(["a": position])
             let saved = try JSONDecoder().decode([String: CGPoint].self, from: data)
-            let items = [WorkPackingEngine.Item(id: "a", size: CGSize(width: 240, height: 120))]
-            #expect(FreeWorkCanvasGeometry.frames(items: items, positions: saved, initialWidth: 600)[0].origin == position)
+            let items = [ProjectPackingEngine.Item(id: "a", size: CGSize(width: 240, height: 120))]
+            #expect(FreeProjectCanvasGeometry.frames(items: items, positions: saved, initialWidth: 600)[0].origin == position)
         }
     }
 
     @Test func negativeLayoutOriginDoesNotMoveWorldContentOnScreen() {
-        let camera = WorkCanvasCamera(scale: 0.5, translation: CGPoint(x: 400, y: 300))
+        let camera = ProjectCanvasCamera(scale: 0.5, translation: CGPoint(x: 400, y: 300))
         let world = CGPoint(x: -320, y: -170)
         for origin in [CGPoint.zero, CGPoint(x: -500, y: -1000)] {
             let local = CGPoint(x: world.x - origin.x, y: world.y - origin.y)

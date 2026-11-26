@@ -1,4 +1,4 @@
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -40,14 +40,14 @@ async function fixture() {
   const store = new CorptieStore({ dbPath: join(dir, "db.sqlite"), configPath: join(dir, "config.json") });
   await store.initialize();
   store.createAgent({ id: "agent:test", name: "Test" });
-  store.createWork({ id: "work:test", name: "Test", contributorAgentIds: ["agent:test"] });
-  store.createSession({ id: "s", workId: "work:test", title: "Test" });
+  store.createProject({ id: "work:test", name: "Test", contributorAgentIds: ["agent:test"] });
+  store.createSession({ id: "s", projectId: "work:test", title: "Test" });
   const calls = [];
-  const inspector = new ClientInspectorAPI({ store, databaseStore: workWorkspaceTestStore(store), resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }),
+  const inspector = new ClientInspectorAPI({ store, databaseStore: projectWorkspaceTestStore(store), resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }),
     references: { list: () => [], create: async (id, fields) => { calls.push([id, fields]); return { id: "ref" }; } },
     artifacts: { list: () => [], get: async (...args) => args },
     schedules: { list: () => [] }, providers: () => [], observability: { latestSummary: () => null, summary: () => null } });
-  const api = new ClientSessionAPI({ store: workWorkspaceTestStore(store), inspector });
+  const api = new ClientSessionAPI({ store: projectWorkspaceTestStore(store), inspector });
   return { store, inspector, api, calls, close: async () => { await store.close(); await rm(dir, { recursive: true, force: true }); } };
 }
 test("section failures are not projected as empty successful results", async () => {
@@ -81,9 +81,9 @@ test("paired-device Detail reads active schedules with the scheduler actor and r
 test("task Detail snapshot omits retired definition fields on both clients", async () => {
   const f = await fixture();
   try {
-    const task = f.store.createTask({ workId: "work:test", title: "Task",
+    const task = f.store.createTask({ projectId: "work:test", title: "Task",
         mainAgentId: "agent:test" });
-    f.store.createSession({ id: "s:task", title: "Worker", workId: "work:test", taskId: task.id, agentId: "agent:test" });
+    f.store.createSession({ id: "s:task", title: "Worker", projectId: "work:test", taskId: task.id, agentId: "agent:test" });
     const snapshot = await f.inspector.snapshot(identity, "s:task");
     assert.equal(snapshot.taskId, task.id);
     assert.equal(Object.hasOwn(snapshot.taskDefinition, "description"), false);
@@ -95,20 +95,20 @@ test("task Detail snapshot omits retired definition fields on both clients", asy
     f.store.updateTask(task.id, { autoTitleEnabled: false });
     assert.equal((await f.inspector.snapshot(identity, "s:task")).taskDefinition.autoTitleEnabled, false);
     assert.equal(f.store.getTask(task.id).auto_title_enabled, 0);
-    const workSnapshot = await f.inspector.snapshot(identity, "s");
-    assert.equal(workSnapshot.sections.focusTasks[0].id, task.id);
-    assert.equal(workSnapshot.sections.focusTasks[0].taskRevision, task.revision);
+    const projectSnapshot = await f.inspector.snapshot(identity, "s");
+    assert.equal(projectSnapshot.sections.focusTasks[0].id, task.id);
+    assert.equal(projectSnapshot.sections.focusTasks[0].taskRevision, task.revision);
   } finally { await f.close(); }
 });
 test("mobile Detail recall snapshot includes the selected memory content", async () => {
   const f = await fixture();
   try {
-    const memory = f.store.createMemory({ ownerType: "work", ownerId: "work:test", kind: "fact",
+    const memory = f.store.createMemory({ ownerType: "project", ownerId: "work:test", kind: "fact",
       content: "Original recall context", sourceType: "user", trustLevel: "trusted", promotionStatus: "active" });
     f.store.createMemoryRecallAudit({ sessionId: "s", phase: "turn", mode: "lightweight",
       reason: "routine_context", candidateIds: [memory.id], selectedIds: [memory.id],
       diagnostics: { selectedEntries: [{ id: memory.id, kind: "fact", content: "Original recall context",
-        ownerType: "work", ownerId: "work:test", snapshotAtRecall: true }] } });
+        ownerType: "project", ownerId: "work:test", snapshotAtRecall: true }] } });
     f.store.updateMemory(memory.id, { content: "Changed later" });
     const snapshot = await f.inspector.snapshot(identity, "s");
     assert.equal(snapshot.sections.recalls[0].selectedEntries[0].content, "Original recall context");
@@ -118,7 +118,7 @@ test("mobile Detail recall snapshot includes the selected memory content", async
 test("commands share durable receipts, reject field injection and never replay side effects", async () => {
   const f = await fixture();
   try {
-    const input = { requestId: "reference-create-123", action: "reference.create", fields: { targetType: "work", targetId: "work:test" } };
+    const input = { requestId: "reference-create-123", action: "reference.create", fields: { targetType: "project", targetId: "work:test" } };
     const result = await f.inspector.command(f.api, identity, "s", input);
     assert.equal(result.status, "completed"); assert.equal(result.kind, "inspector:reference.create");
     await f.inspector.command(f.api, identity, "s", input); assert.equal(f.calls.length, 1);
@@ -133,9 +133,9 @@ test("commands share durable receipts, reject field injection and never replay s
 test("reads validate ownership and keep one immutable per-document paging identity", async () => {
   const f = await fixture();
   try {
-    f.store.createWork({id:"other",name:"Other",contributorAgentIds:["agent:test"]});
-    for (const [artifactId,workId] of [["own","work:test"],["outside","other"]])
-      f.store.createArtifactMetadata({artifactId,workId,title:artifactId,visibility:"work_private",actorId:"fixture",createdAt:new Date().toISOString()});
+    f.store.createProject({id:"other",name:"Other",contributorAgentIds:["agent:test"]});
+    for (const [artifactId,projectId] of [["own","work:test"],["outside","other"]])
+      f.store.createArtifactMetadata({artifactId,projectId,title:artifactId,visibility:"project_private",actorId:"fixture",createdAt:new Date().toISOString()});
     await assert.rejects(() => f.inspector.read(identity, "s", "artifact", { id: "outside" }), { code: "ARTIFACT_NOT_FOUND" });
     await assert.rejects(() => f.inspector.read(identity, "s", "artifact", { id: "own" }), { code: "INVALID_READ_ID" });
     const args = await f.inspector.read(identity, "s", "artifact", { id: "own", readId: "document-12345", version: 3, contentHash: "abc", offset: 10 });
@@ -149,8 +149,8 @@ test("reads validate ownership and keep one immutable per-document paging identi
 test("header read exposes only authorized presentation metadata", async () => {
   const f = await fixture();
   try {
-    const task = f.store.createTask({ workId: "work:test", title: "Header_task", mainAgentId: "agent:test" });
-    f.store.createSession({ id: "s:header", workId: "work:test", taskId: task.id, title: "Header",
+    const task = f.store.createTask({ projectId: "work:test", title: "Header_task", mainAgentId: "agent:test" });
+    f.store.createSession({ id: "s:header", projectId: "work:test", taskId: task.id, title: "Header",
       provider: "claude-sdk", cwd: "/project/fallback",
       raw: { secret: "private", workspace: { path: "/project/active", branchName: "feature/ui",
         continuationState: "failed", transitionStrategy: "handoff" } } });

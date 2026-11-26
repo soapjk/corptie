@@ -27,11 +27,11 @@ function fixture() {
   const gitWorkspaces = {
     taskDeletionStatus: async () => ({ repositoryId: "repository:one", worktrees: [worktree] }),
     removeMergedWorktree: async (input) => { calls.push(["removeMerged", input]); return { removed: true }; },
-    removeWorktreeForProject: async (input) => { calls.push(["remove", input]); return { removed: true }; }
+    removeWorktreeForRepository: async (input) => { calls.push(["remove", input]); return { removed: true }; }
   };
   const operations = createTaskWorktreeOperations({
     store, gitWorkspaces,
-    projectApplicationService: { requireProject: async () => ({ mainPath: "/project" }) },
+    repositoryApplicationService: { requireRepository: async () => ({ mainPath: "/repository" }) },
     emitEvent: (...args) => calls.push(["event", ...args])
   });
   return { operations, calls, task, session, logical, worktree, store };
@@ -85,7 +85,7 @@ test("deletion forwards explicit force confirmation and only retires matching ro
     inspection, force: true
   });
   assert.deepEqual(f.calls, [["remove", {
-    repositoryId: "repository:one", workingDirectory: "/project",
+    repositoryId: "repository:one", workingDirectory: "/repository",
     sourceWorktreeId: "tree:one", ignoreLogicalSessionIds: ["logical:one"],
     deleteBranch: true, forceDeleteUnmerged: true,
     acknowledgeIrrecoverable: true

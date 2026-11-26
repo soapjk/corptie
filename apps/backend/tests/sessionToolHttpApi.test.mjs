@@ -6,7 +6,7 @@ import { handleSessionToolHttpRequest } from "../src/application/sessionToolHttp
 
 function fixture() {
   const calls = [];
-  const session = { id: "session", agentId: "agent", sessionKind: "workChat", workId: "work" };
+  const session = { id: "session", agentId: "agent", sessionKind: "projectChat", projectId: "project" };
   const evidence = { kind: "session-binding", sessionId: "session", providerBindingId: "binding" };
   const resolve = createSessionToolContextResolver({
     store: {
@@ -97,15 +97,15 @@ test("tool body and execution failures preserve status and fallback error codes"
   assert.equal((await f.dispatch("/internal/session/tool/catalog/revision", { method: "GET" }).result).body.code, "SESSION_TOOL_CATALOG_FAILED");
 });
 
-test("Work Chat uses exact binding and checks matching Work", async () => {
+test("Project Chat uses exact binding and checks matching Project", async () => {
   const f = fixture();
-  assert.equal((await f.dispatch("/internal/work-chat/tool", { body: { workId: "work", tool: "test.tool" } }).result).status, 200);
+  assert.equal((await f.dispatch("/internal/project-chat/tool", { body: { projectId: "project", tool: "test.tool" } }).result).status, 200);
   assert.equal(f.calls.length, 1);
   for (const input of [
-    { body: { workId: "other" } },
-    { body: { workId: "work" }, headers: { "x-corptie-provider-binding-id": "other" } }
+    { body: { projectId: "other" } },
+    { body: { projectId: "project" }, headers: { "x-corptie-provider-binding-id": "other" } }
   ]) {
-    const result = await f.dispatch("/internal/work-chat/tool", input).result;
+    const result = await f.dispatch("/internal/project-chat/tool", input).result;
     assert.equal(result.status, 403);
     assert.equal(result.body.code, "SESSION_TOOL_SCOPE_REQUIRED");
   }

@@ -70,10 +70,10 @@ test("collaboration confirmation cards send explicit confirm and reject callback
       collaborationConfirmationStatus: "pending",
       collaborationInitiatorSessionId: "session:checkout",
       collaborationInitiatorSessionTitle: "结算会话",
-      collaborationSourceWorkId: "work:checkout",
-      collaborationSourceWorkName: "结算稳定性",
-      collaborationTargetWorkId: "work:payments",
-      collaborationTargetWorkName: "支付可靠性",
+      collaborationSourceProjectId: "work:checkout",
+      collaborationSourceProjectName: "结算稳定性",
+      collaborationTargetProjectId: "work:payments",
+      collaborationTargetProjectName: "支付可靠性",
       collaborationRequestTitle: "修复支付回调",
       presentationText: "请修复重复回调问题。",
     }
@@ -107,8 +107,8 @@ test("resolved collaboration confirmation cards contain no actions", () => {
       collaborationConfirmationStatus: "confirmed",
       collaborationInitiatorSessionId: "session:checkout",
       collaborationInitiatorSessionTitle: "结算会话",
-      collaborationTargetWorkId: "work:payments",
-      collaborationTargetWorkName: "支付可靠性",
+      collaborationTargetProjectId: "work:payments",
+      collaborationTargetProjectName: "支付可靠性",
       presentationText: "Please fix it."
     }
   });
@@ -125,10 +125,10 @@ test("inbound collaboration messages use presentation text instead of the truste
       collaborationInitiatorSessionTitle: "Checkout Session",
       collaborationRecipientSessionId: "session:payments",
       collaborationRecipientSessionTitle: "Payments Session",
-      collaborationSourceWorkId: "work:checkout",
-      collaborationSourceWorkName: "Checkout Reliability",
-      collaborationTargetWorkId: "work:payments",
-      collaborationTargetWorkName: "Payment Reliability",
+      collaborationSourceProjectId: "work:checkout",
+      collaborationSourceProjectName: "Checkout Reliability",
+      collaborationTargetProjectId: "work:payments",
+      collaborationTargetProjectName: "Payment Reliability",
       collaborationRequestTitle: "Investigate callback",
       presentationText: "Only the task-scoped request is shown.",
       text: "<peer_content>internal envelope</peer_content>"
@@ -338,7 +338,7 @@ test("workspace and agent cards carry opaque workspace ids instead of local path
   const workspace = {
     id: "ws_opaque",
     name: "corptie",
-    path: "/Users/example/projects/corptie"
+    path: "/Users/example/repositories/corptie"
   };
   const workspaceCard = buildWorkspacePickerCard({ workspaces: [workspace] });
   const workspaceAction = cardButtons(workspaceCard).find((button) =>

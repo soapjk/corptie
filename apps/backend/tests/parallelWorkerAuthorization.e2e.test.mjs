@@ -12,16 +12,16 @@ test("same Agent parallel Workers read project Artifacts but mutate only exact T
   try {
     await store.initialize();
     const agent = store.createAgent({ name: "Shared Worker", provider: "codex-app-server" });
-    store.createWork({ id: "work:parallel", name: "Parallel", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "work:parallel", name: "Parallel", contributorAgentIds: [agent.agentId] });
     for (const suffix of ["a", "b"]) {
       store.createTask({
-        id: `task:${suffix}`, workId: "work:parallel",
-        title: `Work-${suffix}`, mainAgentId: agent.agentId
+        id: `task:${suffix}`, projectId: "work:parallel",
+        title: `Project-${suffix}`, mainAgentId: agent.agentId
       });
       store.upsertSession({
         id: `session:${suffix}`, title: `Session ${suffix}`, provider: "codex-app-server",
         status: "running", sessionKind: "worker", agentId: agent.agentId,
-        workId: "work:parallel", taskId: `task:${suffix}`
+        projectId: "work:parallel", taskId: `task:${suffix}`
       });
       store.bindSessionToTask(`session:${suffix}`, `task:${suffix}`, "work:parallel");
     }
@@ -29,7 +29,7 @@ test("same Agent parallel Workers read project Artifacts but mutate only exact T
     await service.initialize();
     const context = (suffix) => ({
       actorId: agent.agentId, sessionId: `session:${suffix}`,
-      workId: "work:parallel", taskId: `task:${suffix}`
+      projectId: "work:parallel", taskId: `task:${suffix}`
     });
     const artifactA = await service.create(context("a"), {
       title: "A only", content: "a", idempotencyKey: "artifact-a"

@@ -2,7 +2,7 @@ import { sessionToolTestContext } from "./helpers/sessionToolTestAuthority.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { SessionMailboxService } from "../src/application/sessionMailboxService.mjs";
 import { ExecutionChecklistService } from "../src/application/executionChecklistService.mjs";
 import { executionChecklistDynamicTools, callExecutionChecklistTool } from "../src/application/executionChecklistDynamicTools.mjs";
@@ -17,10 +17,10 @@ async function fixture(t, providerId = "codex-app-server", dbPath = ":memory:") 
   const store = new CorptieStore({ dbPath, configPath: "/unused-checklist-config", manageProcessEnvironment: false });
   await store.initialize({ resolveDataPath: false }); t.after(() => store.close());
   const role = store.createAgent({ name: "Worker" });
-  const work = new WorkApplicationService({ store }).createWork({ name: "Checklists", contributorAgentIds: [role.agentId] });
-  const task = store.createTask({ workId: work.id, title: "Finite_work", mainAgentId: role.agentId });
+  const project = new ProjectApplicationService({ store }).createProject({ name: "Checklists", contributorAgentIds: [role.agentId] });
+  const task = store.createTask({ projectId: project.id, title: "Finite_project", mainAgentId: role.agentId });
   const sessionId = "provider:checklist";
-  store.createSession({ id: sessionId, agentId: role.agentId, title: "Checklist", provider: providerId, workId: work.id, taskId: task.id, raw: { activeTurnId: "initial" }, sessionKind: "worker" });
+  store.createSession({ id: sessionId, agentId: role.agentId, title: "Checklist", provider: providerId, projectId: project.id, taskId: task.id, raw: { activeTurnId: "initial" }, sessionKind: "worker" });
   store.createLogicalSessionRoute({ logicalSessionId: "logical:checklist", legacySessionId: sessionId,
     providerThreadId: "checklist", providerSessionId: sessionId, providerId, boundCwd: "/tmp", sessionName: "Checklist" });
   const logical = store.getLogicalSessionByLegacySessionId(sessionId);
@@ -71,7 +71,7 @@ test("SQLite reopen retains progress and dedup receipts without any continuation
   t.after(() => rm(dir, { recursive: true, force: true }));
   const dbPath = join(dir, "state.sqlite");
   const f = await fixture(t, "codex-app-server", dbPath); f.create();
-  const child = f.store.createTask({ workId: f.task.work_id, parentTaskId: f.task.id, mainAgentId: f.task.main_agent_id, title: "Durable_child" });
+  const child = f.store.createTask({ projectId: f.task.project_id, parentTaskId: f.task.id, mainAgentId: f.task.main_agent_id, title: "Durable_child" });
   f.update({ action: "assign", itemIds: [f.service.read(f.task.id).steps[0].stepId], taskId: child.id });
   const value = f.service.read(f.task.id), command = { action: "status", itemId: value.steps[0].stepId,
     status: "completed", operationId: "durable-completion", expectedRevision: value.revision };
@@ -112,11 +112,11 @@ test("model tool creates through authenticated binding and returns bounded remai
   const f = await fixture(t);
   const metadata = sessionToolTestContext(f.store, { sessionId: f.logical.logicalSessionId, providerBindingId: f.context.bindingId });
   const response = callExecutionChecklistTool(f.service, { context: metadata, arguments: { action: "create", expectedRevision: 0,
-    operationId: "tool-create", steps: Array.from({ length: 100 }, (_, index) => ({ text: `Work ${index}` })) } });
+    operationId: "tool-create", steps: Array.from({ length: 100 }, (_, index) => ({ text: `Project ${index}` })) } });
   assert.equal(response.totalSteps, 100); assert.equal(response.checklist.steps.length, 8);
   assert.equal(response.remaining.length, 8); assert.equal(response.checklist.authorizationRef, undefined);
   const page = callExecutionChecklistTool(f.service, { context: metadata, arguments: { action: "get", offset: 20, limit: 10 } });
-  assert.equal(page.checklist.steps[0].text, "Work 20"); assert.equal(page.nextOffset, 30);
+  assert.equal(page.checklist.steps[0].text, "Project 20"); assert.equal(page.nextOffset, 30);
 
 });
 
@@ -150,7 +150,7 @@ test("old stopped states are ignored without modifying progress or resuming anyt
     f.store.db.run("UPDATE execution_checklists SET body_json=? WHERE task_id=?", [JSON.stringify(old), f.task.id]);
     assert.equal(f.service.read(f.task.id).lifecycle, "active");
     assert.equal(f.service.display(old).stopReason, null);
-    f.update({ action: "edit", itemId: old.steps[0].stepId, text: "Work still editable" });
+    f.update({ action: "edit", itemId: old.steps[0].stepId, text: "Project still editable" });
     assert.equal(f.wakes.length, 0);
   }
 });
@@ -159,7 +159,7 @@ test("retirement removes only unsent legacy checklist messages, leaving ordinary
   const f = await fixture(t); f.create();
   for (const id of ["legacy", "ordinary", "running"]) {
     f.store.enqueueAgentTask({ taskId: id, agentId: f.store.getSession(f.logical.legacySessionId).agentId,
-      sessionId: f.logical.legacySessionId, kind: "user", priority: 0, text: "Work",
+      sessionId: f.logical.legacySessionId, kind: "user", priority: 0, text: "Project",
       source: id === "ordinary" ? { type: "desktop" } : { checklistTaskId: f.task.id } });
   }
   f.store.claimAgentTask("running");
@@ -172,7 +172,7 @@ test("retirement removes only unsent legacy checklist messages, leaving ordinary
 
 test("assignment supports many items per child, reassignment and removal without controlling child execution", async t => {
   const f = await fixture(t); f.create();
-  const makeChild = title => f.store.createTask({ workId: f.task.work_id, parentTaskId: f.task.id,
+  const makeChild = title => f.store.createTask({ projectId: f.task.project_id, parentTaskId: f.task.id,
     mainAgentId: f.task.main_agent_id, title });
   const child = makeChild("API"), other = makeChild("UI");
   const ids = f.service.read(f.task.id).steps.slice(0, 2).map(s => s.stepId);

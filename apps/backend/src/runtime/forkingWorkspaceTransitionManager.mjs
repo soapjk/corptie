@@ -1,4 +1,4 @@
-import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "../application/workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "../application/projectWorkspaceOutcome.mjs";
 import { randomUUID } from "node:crypto";
 import {
   permissionSnapshotFromAppServerResponse,

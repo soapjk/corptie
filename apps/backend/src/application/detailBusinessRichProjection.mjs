@@ -195,8 +195,8 @@ export function projectDetailBusinessRich(scope, readResults = {}, { profile, ge
     cards[0].actions = { edit: { id: "edit", kind: "navigation", operation: "editor.open", label: text("编辑 Task"), available: true,
       target: { resourceType: "task", id: scope.task.id }, expectedResourceRevision: String(scope.task.revision) } };
   }
-  if (scope.session.sessionKind === "workChat" && scope.work) cards.push({ id: "work-overview", template: contentTemplate,
-    fields: { title: bounded(scope.work.name, 512), state: "只读 Work 概述", body: bounded(scope.work.description, 32768) } });
+  if (scope.session.sessionKind === "projectChat" && scope.project) cards.push({ id: "project-overview", template: contentTemplate,
+    fields: { title: bounded(scope.project.name, 512), state: "只读项目概述", body: bounded(scope.project.description, 32768) } });
   for (const [name, result] of Object.entries(readResults)) {
     if (!(presentation ? DETAIL_PRESENTATION_BUSINESS_MODULES : DETAIL_RICH_BUSINESS_MODULES).includes(name)) throw new Error("DETAIL_BUSINESS_RICH_MODULE_UNAVAILABLE");
     cards.push(moduleCard(name, result));
@@ -231,7 +231,7 @@ export function projectDetailBusinessRich(scope, readResults = {}, { profile, ge
       for (const item of Object.values(card.page.items)) {
         const target = card.id === "business-focusTasks" ? card.navigationTargets[item.id]
           : { resourceType: { contextReference: "reference", automation: "schedule" }[item.resourceType] ?? item.resourceType, id: item.id };
-        if (!target || !["session", "task", "work", "schedule", "artifact", "memory", "reference"].includes(target.resourceType)) continue;
+        if (!target || !["session", "task", "project", "schedule", "artifact", "memory", "reference"].includes(target.resourceType)) continue;
         const id = `open-${detailV2Hash({ type: target.resourceType, id: target.id }).slice(7, 31)}`;
         item.actionId = id;
         actions[id] = { id, kind: "navigation", operation: "resource.open", label: text("打开"), available: true, target };

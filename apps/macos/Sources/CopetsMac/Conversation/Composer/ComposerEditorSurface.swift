@@ -62,7 +62,7 @@ struct ComposerEditorSurface: View {
             guard request.active, request.query != nil else { mentionSearch.invalidate(); return }
             await mentionSearch.search(request, sessionID: sessionId,
                 sessions: renderInputs?.mentionSessions ?? backendClient.appState.sessions,
-                works: renderInputs?.works ?? backendClient.appState.works,
+                projects: renderInputs?.projects ?? backendClient.appState.projects,
                 draft: editorController.draft.text, abilities: abilities)
         }
         .task(id: "\(sessionId):\(mentions.query != nil && acceptsPresentationUpdates)") {

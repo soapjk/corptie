@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import {environmentName} from "../src/store/storeDataLocation.mjs";
 import {clientProjectionFixture} from "./helpers/clientProjectionFixture.mjs";
 import { ClientReadAPI } from "../src/application/clientReadAPI.mjs";
@@ -15,14 +15,14 @@ test("real Store inventory is paginated and excludes private implementation fiel
     await store.initialize();
     const agent = store.createAgent({ id: "agent:test", name: "TestAgent" });
     for (const suffix of ["One", "Two"]) {
-      const work = store.createWork({ id: `work:${suffix}`, name: `Work${suffix}`, contributorAgentIds: [agent.agentId] });
-      const task = store.createTask({ id: `task:${suffix}`, workId: work.id, title: `Task${suffix}`,
+      const project = store.createProject({ id: `work:${suffix}`, name: `Project${suffix}`, contributorAgentIds: [agent.agentId] });
+      const task = store.createTask({ id: `task:${suffix}`, projectId: project.id, title: `Task${suffix}`,
         mainAgentId: agent.agentId});
       store.createSession({ id: `session:${suffix}`, title: `Session${suffix}`, sessionKind: "worker",
-        workId: work.id, taskId: task.id, agentId: agent.agentId, status: "complete", summary: "PRIVATE_IMPLEMENTATION_MARKER" });
+        projectId: project.id, taskId: task.id, agentId: agent.agentId, status: "complete", summary: "PRIVATE_IMPLEMENTATION_MARKER" });
     }
-    const api = new ClientReadAPI(workWorkspaceTestStore(store));
-    for (const kind of ["works", "tasks", "sessions"]) {
+    const api = new ClientReadAPI(projectWorkspaceTestStore(store));
+    for (const kind of ["projects", "tasks", "sessions"]) {
       const first = (await api.list(kind, new URLSearchParams("limit=1")));
       assert.equal(first.items.length, 1);
       assert.equal(first.hasMore, true);
@@ -39,8 +39,8 @@ test("real Store inventory is paginated and excludes private implementation fiel
         await assert.rejects(async () => (await api.list(kind, new URLSearchParams(query))), error => error.status === 400);
       }
     }
-    const workCursor = (await api.list("works", new URLSearchParams("limit=1"))).nextCursor;
-    await assert.rejects(async () => (await api.list("sessions", new URLSearchParams({ cursor: workCursor }))), { code: "INVALID_CURSOR" });
+    const projectCursor = (await api.list("projects", new URLSearchParams("limit=1"))).nextCursor;
+    await assert.rejects(async () => (await api.list("sessions", new URLSearchParams({ cursor: projectCursor }))), { code: "INVALID_CURSOR" });
 
     const task = store.listTaskPage({ limit: 10, includeCompleted: true }).items[0];
     store.db.run("UPDATE tasks SET current_session_id = ? WHERE id = ?", ["session:One", task.id]);
@@ -50,38 +50,38 @@ test("real Store inventory is paginated and excludes private implementation fiel
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
-test("works advertise avatar availability only; bytes resolve solely from the managed avatars root", async () => {
+test("projects advertise avatar availability only; bytes resolve solely from the managed avatars root", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-client-avatar-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
   try {
     await store.initialize();
     const avatarsRoot = join(directory, "avatars");
-    const managed = join(avatarsRoot, "works", "work:managed", "avatar.png");
-    await mkdir(join(avatarsRoot, "works", "work:managed"), { recursive: true });
+    const managed = join(avatarsRoot, "projects", "work:managed", "avatar.png");
+    await mkdir(join(avatarsRoot, "projects", "work:managed"), { recursive: true });
     await writeFile(managed, Buffer.from("89504e470d0a1a0a", "hex"));
     const stray = join(directory, "secret.png");
     await writeFile(stray, "PRIVATE");
     const agent = store.createAgent({ id: "agent:test", name: "TestAgent" });
-    store.createWork({ id: "work:managed", name: "Managed", contributorAgentIds: [agent.agentId], avatarPath: managed });
-    store.createWork({ id: "work:stray", name: "Stray", contributorAgentIds: [agent.agentId], avatarPath: stray });
-    store.createWork({ id: "work:plain", name: "Plain", contributorAgentIds: [agent.agentId] });
-    const api = new ClientReadAPI(workWorkspaceTestStore(store), { avatarsRoot });
-    const items = (await api.list("works", new URLSearchParams())).items;
+    store.createProject({ id: "work:managed", name: "Managed", contributorAgentIds: [agent.agentId], avatarPath: managed });
+    store.createProject({ id: "work:stray", name: "Stray", contributorAgentIds: [agent.agentId], avatarPath: stray });
+    store.createProject({ id: "work:plain", name: "Plain", contributorAgentIds: [agent.agentId] });
+    const api = new ClientReadAPI(projectWorkspaceTestStore(store), { avatarsRoot });
+    const items = (await api.list("projects", new URLSearchParams())).items;
     const byId = Object.fromEntries(items.map(item => [item.id, item]));
     assert.equal(byId["work:managed"].hasAvatar, true);
     assert.equal(byId["work:stray"].hasAvatar, true);
     assert.equal(byId["work:plain"].hasAvatar, false);
     assert.equal(JSON.stringify(items).includes(directory), false, "paths never leave the host");
-    const resolved = await api.workAvatar("work:managed");
+    const resolved = await api.projectAvatar("work:managed");
     assert.equal(resolved.path, managed);
     assert.equal(resolved.contentType, "image/png");
     assert.equal(resolved.size, 8);
     assert.match(resolved.etag, /^"[0-9a-f]+-[0-9a-f]+"$/);
     for (const id of ["work:stray", "work:plain", "work:missing"]) {
-      await assert.rejects(api.workAvatar(id), error => error.status === 404);
+      await assert.rejects(api.projectAvatar(id), error => error.status === 404);
     }
-    await assert.rejects(api.workAvatar(""), error => error.status === 400);
-    await assert.rejects(api.workAvatar("work:managed/../../secret"), error => error.status === 404);
+    await assert.rejects(api.projectAvatar(""), error => error.status === 400);
+    await assert.rejects(api.projectAvatar("work:managed/../../secret"), error => error.status === 404);
   } finally { await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 

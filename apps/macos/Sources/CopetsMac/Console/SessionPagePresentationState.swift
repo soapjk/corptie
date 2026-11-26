@@ -64,7 +64,7 @@ final class SessionPageRenderInputs {
     private(set) var historyState: EarlierHistoryLoadState = .idle
     private(set) var historicalThreadID: String?
     private(set) var workspaceRecovery: WorkspaceRecoveryStatus?
-    private(set) var projectStatus: ProjectWorktreeStatusResponse?
+    private(set) var repositoryStatus: RepositoryWorktreeStatusResponse?
     private(set) var usage: SessionUsageResponse?
     private(set) var usageLoadState: UsageLoadState = .loading
     private(set) var restart: SessionRestartActivity?
@@ -80,8 +80,8 @@ final class SessionPageRenderInputs {
     private(set) var restarting = false
     private(set) var verifyingBinding = false
     private(set) var tasks: [CorptieTask] = []
-    private(set) var works: [Work] = []
-    private(set) var workName: String?
+    private(set) var projects: [Project] = []
+    private(set) var projectName: String?
     private(set) var roles: [Role] = []
     private(set) var mentionSessions: [TaskSession] = []
     private(set) var mentionCatalogRevision: UInt64 = 0
@@ -255,7 +255,7 @@ final class SessionPageRenderInputs {
         retainedEditor?.suspendPresentation(); suspendNativePresentation?()
         stopSubscriptions(); pending = []
         timelineSnapshot = nil; displayCache = nil; cacheKey = nil
-        workspaceRecovery = nil; projectStatus = nil; usage = nil
+        workspaceRecovery = nil; repositoryStatus = nil; usage = nil
     }
     /// Display values never authorize an operation. Re-read the exact binding.
     func actionSession(generation: UInt64) -> TaskSession? {
@@ -263,7 +263,7 @@ final class SessionPageRenderInputs {
               scope.serverID == backend.baseURL.absoluteString, scope.ownerID == backend.detailBusinessOwnerID,
               backend.sessionSelectionController.selectedSessionID == scope.sessionID,
               let current = latestSession(), current.archived != true,
-              current.taskId == scope.taskID, current.workId == scope.workID else { return nil }
+              current.taskId == scope.taskID, current.projectId == scope.projectID else { return nil }
         return current
     }
     private func latestSession() -> TaskSession? {
@@ -271,7 +271,7 @@ final class SessionPageRenderInputs {
     }
     private func validBinding() -> Bool {
         guard !businessHandle.retired, let current = latestSession(), current.hasValidProductClassification else { return false }
-        return current.id == scope.sessionID && current.taskId == scope.taskID && current.workId == scope.workID
+        return current.id == scope.sessionID && current.taskId == scope.taskID && current.projectId == scope.projectID
             && scope.serverID == backend.baseURL.absoluteString && scope.ownerID == backend.detailBusinessOwnerID
             && Binding(current) == binding
     }
@@ -336,7 +336,7 @@ final class SessionPageRenderInputs {
         }
         if changes.contains(.supplementary), ownsSelection {
             let source = backend.supplementaryDataController
-            workspaceRecovery = source.workspaceRecoveryStatus; projectStatus = source.selectedProjectWorktreeStatus
+            workspaceRecovery = source.workspaceRecoveryStatus; repositoryStatus = source.selectedRepositoryWorktreeStatus
             usage = source.selectedSessionUsage
             usageLoadState = source.usageLoadState
         }
@@ -353,12 +353,12 @@ final class SessionPageRenderInputs {
             loadingModels = source.isLoadingCodexModels
         }
         if changes.contains(.entities) {
-            tasks = entities.tasks; works = entities.works; roles = entities.roles
+            tasks = entities.tasks; projects = entities.projects; roles = entities.roles
             mentionSessions = backend.sessions
         }
         if changes.contains(.entities) || changes.contains(.metadata) {
             mentionCatalogRevision &+= 1
-            workName = session.workId.flatMap { sourceState.work($0)?.name }
+            projectName = session.projectId.flatMap { sourceState.project($0)?.name }
         }
         if changes.contains(.search) {
             searchTarget = search.target?.sessionID == scope.sessionID ? search.target : nil

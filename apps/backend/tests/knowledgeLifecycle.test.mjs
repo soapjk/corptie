@@ -51,7 +51,7 @@ test('topic pause waits for admission and model flights while retaining pending 
  const admitted=deferred(),admissionRelease=deferred(),modelEntered=deferred(),modelRelease=deferred();
  let first=true,profile=null,version=0,reservation,models=0;
  const session={id:'topic:session'};
- const store={query(){},readMemoryTopicSnapshot:async()=>{if(first){first=false;admitted.resolve();await admissionRelease.promise;}return {session,scopeProof:'scope',profile,profileHash:String(version),idle:true,work:null,taskTitle:''};},
+ const store={query(){},readMemoryTopicSnapshot:async()=>{if(first){first=false;admitted.resolve();await admissionRelease.promise;}return {session,scopeProof:'scope',profile,profileHash:String(version),idle:true,project:null,taskTitle:''};},
   command:async(method,[{args:[input]}])=>{if(method==='reserveMemoryTopicRequest'){reservation=input.requestId;return true;}
    assert.equal(method,'commitMemoryTopicProfile');assert.equal(input.requestId,reservation);assert.equal(input.expectedProfileHash,String(version));profile=input.profile;version++;return {profileHash:String(version)};}};
  const topics=new AsyncMemoryTopicService({store,classify:async()=>{models++;modelEntered.resolve();await modelRelease.promise;return {topics:['programming'],contexts:['development'],keywords:['retained']};}});

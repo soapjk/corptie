@@ -10,8 +10,8 @@ struct MacResourcePage: View {
     init(router: AppTabRouter) { self.router = router; selection = router.selectionState }
     var body: some View {
         ResourceBrowser(focus: $router.resourceFocus, active: selection.selectedTab == .resources,
-            works: entities.works.map { ($0.id, $0.name) },
-            currentWorkId: BackendClient.shared.selectedSession?.workId,
+            projects: entities.projects.map { ($0.id, $0.name) },
+            currentProjectId: BackendClient.shared.selectedSession?.projectId,
             api: { ClientResourceAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop) },
             openSession: { router.openSession($0, source: .deepLink) },
             revealFile: { focus in

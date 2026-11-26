@@ -8,7 +8,7 @@ test('snapshot normalizes every collection and shares an immutable payload per r
  let builds=0;const sync=service({snapshot:async()=>{builds++;return {revision:4,state:{sessions:[{id:'s1'}]}};}});
  const [a,b]=await Promise.all([sync.snapshot(),sync.snapshot()]);
  assert.equal(a,b);assert.equal(builds,1);assert.deepEqual(a.state.sessions,[{id:'s1'}]);
- for(const key of ['tasks','works','agents','skills','repositories','integrationRuns'])assert.deepEqual(a.state[key],[]);
+ for(const key of ['tasks','projects','agents','skills','repositories','integrationRuns'])assert.deepEqual(a.state[key],[]);
  assert.equal(await sync.snapshot(),a);assert.equal(sync.diagnostics().snapshotBuilds,1);
 });
 

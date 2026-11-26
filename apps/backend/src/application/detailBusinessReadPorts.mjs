@@ -38,19 +38,19 @@ const durations = value => Object.fromEntries(Object.entries(value ?? {}).filter
 export function createDetailBusinessReadPorts({ databaseStore, references, artifacts, schedules, observability,
   providerRegistry, readWorktree, verificationBudgetService = null, localScheduleActor = { type: "user", id: "user:local-macos" } }) {
   const context = (scope, identity) => ({ kind: "local_user", actorId: identity.principalId
-    ?? (identity.deviceId ? `client-device:${identity.deviceId}` : "local-user"), workId: scope.work?.id });
-  const binding = scope => ({ sessionId: scope.session.id, taskId: scope.task?.id ?? null, workId: scope.work?.id ?? null });
+    ?? (identity.deviceId ? `client-device:${identity.deviceId}` : "local-user"), projectId: scope.project?.id });
+  const binding = scope => ({ sessionId: scope.session.id, taskId: scope.task?.id ?? null, projectId: scope.project?.id ?? null });
   const ports = {
-    focusTasks: { dependencies: ["task", "work", "sessionMetadata"], read: scope =>
-      scope.session.sessionKind === "workChat" && scope.work ? databaseStore.readDetailFocusTasks(binding(scope)) : page([]) },
+    focusTasks: { dependencies: ["task", "project", "sessionMetadata"], read: scope =>
+      scope.session.sessionKind === "projectChat" && scope.project ? databaseStore.readDetailFocusTasks(binding(scope)) : page([]) },
     references: { dependencies: ["reference"], read: async scope => {
       const rows = await references.list(scope.session.id);
       return page(rows.slice(0, 20).map(safeReference), rows.length > 20);
     } },
-    artifacts: { dependencies: ["artifact", "task", "work"], read: async (scope, identity) => {
-      if (!scope.work && !artifacts.listForSession) return page([]);
-      const options = { limit: 21, offset: 0, currentWorkOnly: true };
-      const rows = (scope.task || !scope.work) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
+    artifacts: { dependencies: ["artifact", "task", "project"], read: async (scope, identity) => {
+      if (!scope.project && !artifacts.listForSession) return page([]);
+      const options = { limit: 21, offset: 0, currentProjectOnly: true };
+      const rows = (scope.task || !scope.project) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
         : scope.task ? await artifacts.listForTask(context(scope, identity), scope.task.id, options) : await artifacts.list(context(scope, identity), options);
       return page(rows.slice(0, 20).map(row => artifact(row, scope)), rows.length > 20);
     } },
@@ -121,9 +121,9 @@ export function createDetailBusinessReadPorts({ databaseStore, references, artif
   };
   ports.artifacts.readPage = async (scope, identity, cursor = null, limit = 20) => {
     bounds(cursor, limit); const start = offset(cursor);
-    if (!scope.work && !artifacts.listForSession) return { items: [], hasMore: false, sourceCursor: null };
-    const options = { limit: limit + 1, offset: start, currentWorkOnly: true };
-    const rows = (scope.task || !scope.work) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
+    if (!scope.project && !artifacts.listForSession) return { items: [], hasMore: false, sourceCursor: null };
+    const options = { limit: limit + 1, offset: start, currentProjectOnly: true };
+    const rows = (scope.task || !scope.project) && artifacts.listForSession ? await artifacts.listForSession(context(scope, identity), scope.session.id, scope.task?.id ?? null, options)
       : scope.task ? await artifacts.listForTask(context(scope, identity), scope.task.id, options) : await artifacts.list(context(scope, identity), options);
     return { items: rows.slice(0, limit).map(row => artifact(row, scope)), hasMore: rows.length > limit,
       sourceCursor: rows.length > limit ? String(start + limit) : null };

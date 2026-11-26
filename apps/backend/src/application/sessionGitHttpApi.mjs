@@ -1,14 +1,14 @@
 export function handleSessionGitHttpRequest({
-  request, response, url, prepareGitHubPush, generateGitHubPushCommitMessage,
-  confirmGitHubPush, projectWorktreeStatus, mergeProjectWorktree, prepareProjectWorktreeCommit,
-  generateProjectWorktreeCommitMessage, commitProjectWorktree, completeProjectWorktree,
-  operateProjectWorktree, restartProjectWorktree, setWorktreeAutoFollow,
+  request, response, url, requireSessionReference, prepareGitHubPush, generateGitHubPushCommitMessage,
+  confirmGitHubPush, repositoryWorktreeStatus, mergeRepositoryWorktree, prepareRepositoryWorktreeCommit,
+  generateRepositoryWorktreeCommitMessage, commitRepositoryWorktree, completeRepositoryWorktree,
+  operateRepositoryWorktree, restartRepositoryWorktree, setWorktreeAutoFollow,
   readUnresolvedGitEffects, resolveGitEffect, readJson, sendJson, errorStatus
 }) {
   const sessionGitHubPushMatch = url.pathname.match(
     /^\/sessions\/([^/]+)\/github-push\/(prepare|commit-message|confirm)$/
   );
-  const sessionProjectWorktreesMatch = url.pathname.match(/^\/sessions\/([^/]+)\/project-worktrees$/);
+  const sessionRepositoryWorktreesMatch = url.pathname.match(/^\/sessions\/([^/]+)\/repository-worktrees$/);
   const sessionWorktreeCardMatch = url.pathname.match(/^\/sessions\/([^/]+)\/worktree-detail$/);
   const autoFollowMatch = url.pathname.match(/^\/sessions\/([^/]+)\/worktree-auto-follow$/);
   if (request.method === "POST" && autoFollowMatch) {
@@ -17,8 +17,8 @@ export function handleSessionGitHttpRequest({
       .catch(error => sendJson(response, errorStatus(error, 400), { error: error.message, code: error.code ?? null }));
     return true;
   }
-  const sessionProjectWorktreeActionMatch = url.pathname.match(
-    /^\/sessions\/([^/]+)\/project-worktrees\/([^/]+)\/(merge|complete|restart|operate|commit|commit-prepare|commit-message|git-effects|git-effect-resolve)$/
+  const sessionRepositoryWorktreeActionMatch = url.pathname.match(
+    /^\/sessions\/([^/]+)\/repository-worktrees\/([^/]+)\/(merge|complete|restart|operate|commit|commit-prepare|commit-message|git-effects|git-effect-resolve)$/
   );
   if (request.method === "POST" && sessionGitHubPushMatch) {
     const sessionId = decodeURIComponent(sessionGitHubPushMatch[1]);
@@ -33,35 +33,35 @@ export function handleSessionGitHttpRequest({
       .catch((error) => sendJson(response, errorStatus(error, 400), { error: error.message }));
     return true;
   }
-  if (request.method === "GET" && (sessionProjectWorktreesMatch || sessionWorktreeCardMatch)) {
-    const sessionId = decodeURIComponent((sessionProjectWorktreesMatch ?? sessionWorktreeCardMatch)[1]);
-    projectWorktreeStatus(sessionId, sessionWorktreeCardMatch ? { detailCard: true } : undefined)
+  if (request.method === "GET" && (sessionRepositoryWorktreesMatch || sessionWorktreeCardMatch)) {
+    const sessionId = decodeURIComponent((sessionRepositoryWorktreesMatch ?? sessionWorktreeCardMatch)[1]);
+    repositoryWorktreeStatus(sessionId, sessionWorktreeCardMatch ? { detailCard: true } : undefined)
       .then((result) => sendJson(response, 200, result))
       .catch((error) => sendJson(response, errorStatus(error, 400), { error: error.message }));
     return true;
   }
-  if (request.method === "POST" && sessionProjectWorktreeActionMatch) {
-    const sessionId = decodeURIComponent(sessionProjectWorktreeActionMatch[1]);
-    const sourceWorktreeId = decodeURIComponent(sessionProjectWorktreeActionMatch[2]);
-    const action = sessionProjectWorktreeActionMatch[3];
-    readJson(request)
-      .then((input) => action === "merge"
-        ? mergeProjectWorktree(sessionId, sourceWorktreeId, input)
+  if (request.method === "POST" && sessionRepositoryWorktreeActionMatch) {
+    const requestedSessionId = decodeURIComponent(sessionRepositoryWorktreeActionMatch[1]);
+    const sourceWorktreeId = decodeURIComponent(sessionRepositoryWorktreeActionMatch[2]);
+    const action = sessionRepositoryWorktreeActionMatch[3];
+    Promise.all([readJson(request), requireSessionReference(requestedSessionId)])
+      .then(([input, { sessionId }]) => action === "merge"
+        ? mergeRepositoryWorktree(sessionId, sourceWorktreeId, input)
         : action === "commit-prepare"
-          ? prepareProjectWorktreeCommit(sessionId, sourceWorktreeId)
+          ? prepareRepositoryWorktreeCommit(sessionId, sourceWorktreeId)
         : action === "commit-message"
-          ? generateProjectWorktreeCommitMessage(sessionId, sourceWorktreeId)
+          ? generateRepositoryWorktreeCommitMessage(sessionId, sourceWorktreeId)
         : action === "commit"
-          ? commitProjectWorktree(sessionId, sourceWorktreeId, input)
+          ? commitRepositoryWorktree(sessionId, sourceWorktreeId, input)
         : action === "complete"
-          ? completeProjectWorktree(sessionId, sourceWorktreeId, input)
+          ? completeRepositoryWorktree(sessionId, sourceWorktreeId, input)
           : action === "operate"
-            ? operateProjectWorktree(sessionId, sourceWorktreeId, input)
+            ? operateRepositoryWorktree(sessionId, sourceWorktreeId, input)
         : action === "git-effects"
           ? readUnresolvedGitEffects(sessionId, sourceWorktreeId)
         : action === "git-effect-resolve"
           ? resolveGitEffect(sessionId, sourceWorktreeId, input)
-          : restartProjectWorktree(sessionId, sourceWorktreeId))
+          : restartRepositoryWorktree(sessionId, sourceWorktreeId))
       .then((result) => sendJson(response, 200, result))
       .catch((error) => sendJson(response, errorStatus(error, 400), {
         error: error.message,

@@ -13,7 +13,7 @@ final class ComposerConfigurationTests: XCTestCase {
     }
     func testCreationOptionsSurviveNavigationAndRetry() {
         let draft = UnifiedCreationDraft()
-        draft.prepare(.init(workID: "work"))
+        draft.prepare(.init(projectID: "project"))
         draft.permission = .init(sandbox: "read-only", approval: "on-request")
         draft.serviceTier = "priority"
         draft.prompt = "Hello"
@@ -23,9 +23,9 @@ final class ComposerConfigurationTests: XCTestCase {
         XCTAssertEqual(draft.permission.sandbox, "read-only")
         XCTAssertEqual(draft.serviceTier, "priority")
         draft.submissionStarted = true
-        draft.selectWork(nil)
+        draft.selectProject(nil)
         XCTAssertEqual(draft.requestID, request)
-        XCTAssertEqual(draft.workID, "work")
+        XCTAssertEqual(draft.projectID, "project")
         XCTAssertFalse(draft.configurationApplied)
     }
     func testTransitionReleasesSnapshotAndRevealsDestination() async throws {

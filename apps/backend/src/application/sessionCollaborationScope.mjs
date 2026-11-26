@@ -14,11 +14,11 @@ function sessionScope(store, metadata, options) {
   const session = resolveCollaborationSession(store, sourceId);
   if (!session) throw coded("SOURCE_SESSION_NOT_FOUND", "Authenticated source Session was not found.");
   const logical = store.getLogicalSession(sourceId) ?? store.getLogicalSessionByLegacySessionId(session.id);
-  const claimedWorkId = optional(metadata?.workId);
+  const claimedProjectId = optional(metadata?.projectId);
   const claimedTaskId = optional(metadata?.taskId);
-  if ((options.mutation || options.validateContext) && claimedWorkId && claimedWorkId !== session.workId) {
+  if ((options.mutation || options.validateContext) && claimedProjectId && claimedProjectId !== session.projectId) {
     throw coded("COLLABORATION_CONTEXT_MISMATCH",
-      `Runtime Work ${claimedWorkId} does not match authenticated Session ${logical?.logicalSessionId ?? session.id} bound Work ${session.workId ?? "none"}. Refresh the Session route before retrying.`, 409);
+      `Runtime Project ${claimedProjectId} does not match authenticated Session ${logical?.logicalSessionId ?? session.id} bound Project ${session.projectId ?? "none"}. Refresh the Session route before retrying.`, 409);
   }
   if ((options.mutation || options.validateContext) && claimedTaskId && claimedTaskId !== session.taskId) {
     throw coded("COLLABORATION_CONTEXT_MISMATCH",
@@ -41,9 +41,9 @@ export function collaborationScope(store, collaborationCore, metadata, actorId, 
 export function assertCollaborationCreationSource(store, scope) {
   if (!scope.logical || scope.logical.archived || scope.session.archived || scope.session.deletedAt
     || scope.logical.activeBinding?.state !== "active") throw coded("STALE_SESSION_ROUTE", "An active authenticated Session is required for Task creation.", 409);
-  if (!["workChat", "worker"].includes(scope.session.sessionKind)) throw coded("COLLABORATION_CREATE_FORBIDDEN", "A bound Work Chat or Worker Session is required.", 403);
-  if (scope.session.sessionKind === "worker" && store.getTask(scope.session.taskId)?.work_id !== scope.session.workId) {
-    throw coded("COLLABORATION_CONTEXT_MISMATCH", "Worker Task does not belong to the authenticated Work.", 409);
+  if (!["projectChat", "worker"].includes(scope.session.sessionKind)) throw coded("COLLABORATION_CREATE_FORBIDDEN", "A bound Project Chat or Worker Session is required.", 403);
+  if (scope.session.sessionKind === "worker" && store.getTask(scope.session.taskId)?.project_id !== scope.session.projectId) {
+    throw coded("COLLABORATION_CONTEXT_MISMATCH", "Worker Task does not belong to the authenticated Project.", 409);
   }
 }
 

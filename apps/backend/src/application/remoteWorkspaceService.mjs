@@ -36,7 +36,7 @@ export class RemoteWorkspaceService {
     const operationInput = structuredClone(input);
     const binding = structuredClone(await this.resolveSessionBinding(sessionId));
     if (!binding || binding.sessionId !== sessionId || binding.workspace?.transport !== "ssh"
-      || !binding.taskId || !binding.workId) {
+      || !binding.taskId || !binding.projectId) {
       throw new RemoteWorkspaceError("REMOTE_SESSION_BINDING_REQUIRED", "An authoritative remote Task/Session Workspace binding is required.");
     }
     const workspace = binding.workspace;
@@ -55,7 +55,7 @@ export class RemoteWorkspaceService {
       }
       operationId = sha256(JSON.stringify([identity, sessionId, options.idempotencyKey]));
       const authorization = await this.authorizeMutation({
-        sessionId, taskId: binding.taskId, workId: binding.workId,
+        sessionId, taskId: binding.taskId, projectId: binding.projectId,
         workspaceIdentity: identity, hostIdentity: workspace.hostIdentity,
         repositoryRoot: root, worktreePath: path, action,
         input: structuredClone(operationInput), operationId

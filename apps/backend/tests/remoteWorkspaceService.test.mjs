@@ -31,8 +31,8 @@ async function setup(t) {
   const workspace = { transport: "ssh", rootPath: repo, hostIdentity,
     identity: sshWorkspaceIdentity(hostIdentity, repo), connectionRef: "credential:fixture" };
   const routes = new Map([
-    ["session:a", { sessionId: "session:a", taskId: "task:a", workId: "work:fixture", workspace, worktreePath: join(root, "task a ' $(echo injection)") }],
-    ["session:b", { sessionId: "session:b", taskId: "task:b", workId: "work:fixture", workspace, worktreePath: join(root, "task b") }]
+    ["session:a", { sessionId: "session:a", taskId: "task:a", projectId: "work:fixture", workspace, worktreePath: join(root, "task a ' $(echo injection)") }],
+    ["session:b", { sessionId: "session:b", taskId: "task:b", projectId: "work:fixture", workspace, worktreePath: join(root, "task b") }]
   ]);
   const states = [];
   const approvals = [];
@@ -176,9 +176,9 @@ test("dirty, ignored, active-process, main and stale-HEAD cleanup protections", 
   const { call, create, baseOid, routes, repo } = await setup(t);
   await create();
   const tree = routes.get("session:a").worktreePath;
-  await writeFile(join(tree, "user-work.txt"), "preserve");
+  await writeFile(join(tree, "user-project.txt"), "preserve");
   await assert.rejects(call("remove", { expectedHeadOid: baseOid }), { code: "REMOTE_WORKTREE_DIRTY" });
-  await rm(join(tree, "user-work.txt"));
+  await rm(join(tree, "user-project.txt"));
   await assert.rejects(call("remove", { expectedHeadOid: "a".repeat(40) }), { code: "REMOTE_HEAD_CHANGED" });
   await writeFile(join(tree, "ignored"), "local cache");
   // Make the fixture ignore a file as well as the ignored/ directory.
@@ -229,7 +229,7 @@ test("remote login Git environment cannot redirect operations outside the bound 
   const f = await setup(t);
   const original = f.transport.spawnProcess;
   f.transport.spawnProcess = (binary, args, options) => original(binary, args, {
-    ...options, env: { ...options.env, GIT_DIR: "/nonexistent-wrong-git-dir", GIT_WORK_TREE: "/wrong-worktree", GIT_INDEX_FILE: "/wrong-index" }
+    ...options, env: { ...options.env, GIT_DIR: "/nonexistent-wrong-git-dir", GIT_PROJECT_TREE: "/wrong-worktree", GIT_INDEX_FILE: "/wrong-index" }
   });
   assert.equal((await f.call("inspect")).rootPath, f.repo);
   await f.create();

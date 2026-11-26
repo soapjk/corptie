@@ -38,7 +38,7 @@ final class BackendEventRouter {
         let loadScheduledTasks: (TaskSession) async -> Void
         let scheduleTimelineSync: (TaskSession, Int) -> Void
         let timelineRevision: (String, Int) -> Void
-        let projectStatus: (String) -> Void
+        let repositoryStatus: (String) -> Void
         let terminalAutomation: (AutomationTerminalNotificationEvent) -> Void
         let automationRefresh: (String?) -> Void
         let workspaceSwitched: (TaskSession) -> Void
@@ -157,10 +157,13 @@ final class BackendEventRouter {
             ports.timelineRevision(event.payload.sessionId, event.payload.timelineRevision)
             return
         }
-        if eventName == "ProjectWorkspaceChanged"
+        if eventName == "RepositoryWorkspaceChanged"
+            || eventName == "RepositoryWorktreeIntegrationStarted"
+            || eventName == "RepositoryWorktreeIntegrationCompleted"
+            || eventName == "ProjectWorkspaceChanged"
             || eventName == "ProjectWorktreeIntegrationStarted"
             || eventName == "ProjectWorktreeIntegrationCompleted" {
-            ports.projectStatus(data)
+            ports.repositoryStatus(data)
             return
         }
         if eventName == "AutomationSessionActivationRequested" {
@@ -211,7 +214,7 @@ final class BackendEventRouter {
                 ports.workspaceSwitched(event.payload.session)
             }
             if let selectedSession = ports.selectedSession() { await ports.loadScheduledTasks(selectedSession) }
-            ports.projectStatus(data)
+            ports.repositoryStatus(data)
             return
         }
         if eventName == "SessionWorkspaceSwitchFailed" {

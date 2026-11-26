@@ -29,7 +29,7 @@ export class TaskIntegrationAcceptanceService {
     const parentTreeOid=await this.scalar(path,["rev-parse",`${parentHeadOid}^{tree}`]);
     const children=[];
     for (const child of rows) {
-      if(child.work_id!==task.work_id) throw fail("TASK_PARENT_INVALID");
+      if(child.project_id!==task.project_id) throw fail("TASK_PARENT_INVALID");
       let item;
       try { item=(await this.delivery.resolveTaskDelivery(child.id,{allowAdoption:false})); }
       catch (cause) { if(requireIncluded) throw Object.assign(fail("CHILDREN_NOT_INTEGRATED",cause.message),{diagnosis:cause.diagnosis}); children.push({taskId:child.id,worktreeId:null,sourceHeadOid:null,includedInParent:false});continue; }

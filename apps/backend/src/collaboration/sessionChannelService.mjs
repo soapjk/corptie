@@ -77,7 +77,7 @@ export class SessionChannelService {
       messageKind: normalizeMessageKind(input.messageKind),
       deliveryIntent: normalizeDeliveryIntent(input.deliveryIntent),
       inReplyToMessageId: optionalText(input.inReplyToMessageId),
-      targetWorkId: optionalText(input.targetWorkId),
+      targetProjectId: optionalText(input.targetProjectId),
       sessionAgentId: optionalText(input.sessionAgentId),
       taskId: optionalText(input.taskId),
       title: optionalText(input.title),
@@ -108,13 +108,13 @@ export class SessionChannelService {
     const sourceLogical = this.#requireActiveLogicalSession(sourceId, "sourceSessionId");
     const recipientLogical = this.#requireLogicalSession(recipientId, "recipientSessionId");
     const source = this.#resourceContext(sourceLogical.logicalSessionId), recipient = this.#resourceContext(recipientLogical.logicalSessionId);
-    if (!source.taskId || !recipient.taskId || !source.workId || source.workId !== recipient.workId) return null;
+    if (!source.taskId || !recipient.taskId || !source.projectId || source.projectId !== recipient.projectId) return null;
     const sourceTask = this.store.getTask(source.taskId), recipientTask = this.store.getTask(recipient.taskId);
     if (!sourceTask || !recipientTask) return null;
     const parent = recipientTask.parent_task_id === sourceTask.id ? sourceTask : recipientTask;
     const child = recipientTask.parent_task_id === sourceTask.id ? recipientTask : sourceTask;
     if (!parent || !child || child.parent_task_id !== parent.id
-      || parent.work_id !== child.work_id || parent.work_id !== source.workId
+      || parent.project_id !== child.project_id || parent.project_id !== source.projectId
       || parent.archived || child.archived || parent.deletion_status || child.deletion_status
       || sourceTask.current_session_id !== sourceLogical.legacySessionId
       || recipientTask.current_session_id !== recipientLogical.legacySessionId) return null;
@@ -124,10 +124,10 @@ export class SessionChannelService {
       sourceSessionId:sourceLogical.logicalSessionId,recipientSessionId:recipientLogical.logicalSessionId};
   }
 
-  taskLineage(taskId, workId) {
+  taskLineage(taskId, projectId) {
     const ancestors = new Set();
     let current = this.store.getTask(taskId);
-    while (current && current.work_id === workId && !ancestors.has(current.id)) {
+    while (current && current.project_id === projectId && !ancestors.has(current.id)) {
       ancestors.add(current.id);
       if (!current.parent_task_id) return { rootId: current.id, ancestors };
       current = this.store.getTask(current.parent_task_id);
@@ -139,8 +139,8 @@ export class SessionChannelService {
     const source=this.#requireActiveLogicalSession(sourceId,"sourceSessionId");
     const recipient=this.#requireLogicalSession(recipientId,"recipientSessionId");
     const a=this.#resourceContext(source.logicalSessionId),b=this.#resourceContext(recipient.logicalSessionId);
-    if(!a.taskId || !b.taskId || !a.workId || a.workId!==b.workId) return null;
-    const sourceLine=this.taskLineage(a.taskId,a.workId), recipientLine=this.taskLineage(b.taskId,b.workId);
+    if(!a.taskId || !b.taskId || !a.projectId || a.projectId!==b.projectId) return null;
+    const sourceLine=this.taskLineage(a.taskId,a.projectId), recipientLine=this.taskLineage(b.taskId,b.projectId);
     if(!sourceLine || !recipientLine || sourceLine.rootId!==recipientLine.rootId ||
        (!sourceLine.ancestors.has(b.taskId) && !recipientLine.ancestors.has(a.taskId))) return null;
     for (const id of new Set([...sourceLine.ancestors, ...recipientLine.ancestors])) {
@@ -690,7 +690,7 @@ export class SessionChannelService {
     const session = logical.legacySessionId ? this.store.getSession(logical.legacySessionId) : null;
     return {
       sessionId: logical.logicalSessionId,
-      workId: session?.workId ?? null,
+      projectId: session?.projectId ?? null,
       taskId: session?.taskId ?? null,
       agentId: session?.agentId ?? this.collaborationCore.getAgentForSession(logical.logicalSessionId)?.agentId ?? null,
       repositoryId: logical.repositoryId ?? null,
@@ -801,7 +801,7 @@ function sameChannelRequest(existing, input, recipientSessionId) {
     && stored.messageKind === normalizeMessageKind(input.messageKind)
     && (stored.deliveryIntent ?? "action_required") === normalizeDeliveryIntent(input.deliveryIntent)
     && (stored.inReplyToMessageId ?? null) === optionalText(input.inReplyToMessageId)
-    && (stored.targetWorkId ?? null) === optionalText(input.targetWorkId)
+    && (stored.targetProjectId ?? null) === optionalText(input.targetProjectId)
     && (stored.sessionAgentId ?? null) === optionalText(input.sessionAgentId)
     && (stored.taskId ?? null) === optionalText(input.taskId)
     && (stored.title ?? null) === optionalText(input.title)

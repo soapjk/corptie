@@ -1,0 +1,42 @@
+export class ProjectNotFoundError extends Error {
+  constructor(projectId) {
+    super(`Project not found: ${projectId}`);
+    this.name = "ProjectNotFoundError";
+    this.code = "PROJECT_NOT_FOUND";
+  }
+}
+
+export class TaskNotFoundError extends Error {
+  constructor(taskId) {
+    super(`Task not found: ${taskId}`);
+    this.name = "TaskNotFoundError";
+    this.code = "TASK_NOT_FOUND";
+  }
+}
+
+export class SessionNotFoundError extends Error {
+  constructor(sessionId) {
+    super(`Session not found: ${sessionId}`);
+    this.name = "SessionNotFoundError";
+    this.code = "SESSION_NOT_FOUND";
+  }
+}
+
+export class EntityCreationConflictError extends Error {
+  constructor(entityType, id) {
+    super(`${entityType} creation ID is already bound to different input: ${id}`);
+    this.name = "EntityCreationConflictError";
+    this.code = "ENTITY_CREATION_CONFLICT";
+    this.statusCode = 409;
+  }
+}
+
+export class DependencyCycleError extends Error {
+  constructor(taskId, targetTaskId) {
+    super(
+      `Dependency would create a cycle: ${taskId} -> ${targetTaskId}`
+    );
+    this.name = "DependencyCycleError";
+    this.code = "CYCLE_DETECTED";
+  }
+}

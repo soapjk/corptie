@@ -1,16 +1,16 @@
 import Foundation
 
 /// Chooses the Session actor used to authorize Task creation and companion
-/// Session recovery. The actor must belong to the same Work; global UI
-/// selection is only a preference and may never leak across Work boundaries.
+/// Session recovery. The actor must belong to the same Project; global UI
+/// selection is only a preference and may never leak across Project boundaries.
 enum CorptieTaskSessionSourcePolicy {
     static func resolve(
-        workId: String,
+        projectId: String,
         preferred: TaskSession?,
         sessions: [TaskSession]
     ) -> TaskSession? {
         let candidates = sessions.filter {
-            $0.workId == workId
+            $0.projectId == projectId
                 && $0.archived != true
                 && sourceSessionId(for: $0) != nil
         }
@@ -18,7 +18,7 @@ enum CorptieTaskSessionSourcePolicy {
            candidates.contains(where: { $0.id == preferred.id }) {
             return preferred
         }
-        return candidates.first(where: { $0.resolvedSessionKind == .workChat })
+        return candidates.first(where: { $0.resolvedSessionKind == .projectChat })
             ?? candidates.first(where: { $0.resolvedSessionKind == .worker })
             ?? candidates.first
     }

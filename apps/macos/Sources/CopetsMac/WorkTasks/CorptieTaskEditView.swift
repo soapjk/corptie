@@ -43,7 +43,7 @@ struct CorptieTaskEditView: View {
                 Text(L10n("Role")).font(.caption).foregroundStyle(.secondary)
                 Picker("Role", selection: $mainRoleID) {
                     Text(L10n("保留当前设置")).tag(task.mainRoleId ?? "")
-                    ForEach(AppStateStore.shared.work(task.workId)?.contributorRoleIds ?? [], id: \.self) { id in
+                    ForEach(AppStateStore.shared.project(task.projectId)?.contributorRoleIds ?? [], id: \.self) { id in
                         if id != task.mainRoleId { Text(AppStateStore.shared.agent(id)?.name ?? id).tag(id) }
                     }
                 }.labelsHidden()

@@ -228,11 +228,11 @@ async function main() {
     store = new CorptieStore(storeOptions);
     await store.initialize();
     const agent = store.createAgent({ id: "agent:synthetic-summary", name: "SyntheticSummary", workDir: workspace });
-    store.createWork({ id: "work:synthetic-summary", name: "SyntheticSummary", contributorAgentIds: [agent.agentId] });
-    store.createTask({ id: taskID, workId: "work:synthetic-summary", mainAgentId: agent.agentId,
+    store.createProject({ id: "work:synthetic-summary", name: "SyntheticSummary", contributorAgentIds: [agent.agentId] });
+    store.createTask({ id: taskID, projectId: "work:synthetic-summary", mainAgentId: agent.agentId,
       title: "SyntheticSummary"});
     store.createSession({ id: sessionID, title: "SyntheticSummary", provider: CODEX_APP_SERVER_PROVIDER_ID,
-      agentId: agent.agentId, workId: "work:synthetic-summary", taskId: taskID,
+      agentId: agent.agentId, projectId: "work:synthetic-summary", taskId: taskID,
       // Match initialized Store metadata: startup fills null sort_order values.
       // A persistence comparison must not mistake that unrelated normalization
       // for a hidden background summary modifying the conversation.

@@ -3,11 +3,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { allowsPlatformCatalog } from "./platformCatalogPermission.mjs";
 import { stableJson } from "./platformConfirmationService.mjs";
-import { validateEntityName } from "../domain/workTaskValidation.mjs";
+import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 
 const PLATFORM_OPERATIONS = Object.freeze({
   corptie_platform_agents_manage: ["list", "get", "create", "update", "delete"],
-  corptie_platform_works_manage: ["list", "get", "create", "update", "delete"],
+  corptie_platform_projects_manage: ["list", "get", "create", "update", "delete"],
   corptie_platform_tasks_manage: ["list", "get", "create", "update", "delete", "dependencies", "add_dependency", "remove_dependency"],
   corptie_platform_sessions_manage: ["list", "get", "create", "interrupt", "resume", "disconnect", "rename", "archive", "pin", "delete", "clear", "restart", "respond_to_approval", "manage_turn_changes", "list_models", "read_account_usage", "read_session_usage", "switch_model", "switch_reasoning", "update_permissions"],
   corptie_platform_artifacts_manage: ["list", "get", "search", "create", "update_metadata", "import", "publish", "reference", "revoke_reference", "acknowledge_reference", "change_visibility", "supersede", "revoke", "restore_artifact", "verify_integrity", "export", "backup", "restore"],
@@ -16,8 +16,8 @@ const PLATFORM_OPERATIONS = Object.freeze({
 
 const PLATFORM_DOMAIN_COVERAGE = Object.freeze([
   { domain: "Agent", tool: "corptie_platform_agents_manage", boundary: "Store Agent resource service" },
-  { domain: "Work", tool: "corptie_platform_works_manage", boundary: "WorkApplicationService" },
-  { domain: "Task", tool: "corptie_platform_tasks_manage", boundary: "WorkApplicationService" },
+  { domain: "Project", tool: "corptie_platform_projects_manage", boundary: "ProjectApplicationService" },
+  { domain: "Task", tool: "corptie_platform_tasks_manage", boundary: "ProjectApplicationService" },
   { domain: "Session", tool: "corptie_platform_sessions_manage", boundary: "SessionApplicationService / AgentProviderRegistry" },
   { domain: "Artifact", tool: "corptie_platform_artifacts_manage", boundary: "ArtifactService" },
   { domain: "Collaboration", tool: "corptie_platform_collaboration_manage", boundary: "CollaborationCore and shared Session lifecycle" },
@@ -36,21 +36,21 @@ const CONFIRMED_ARTIFACT_ACTIONS = new Set(["change_visibility", "supersede", "r
 export class PlatformOperationService {
   constructor(options = {}) {
     Object.assign(this, {
-      store: options.store, workService: options.workService, sessionService: options.sessionService,
+      store: options.store, projectService: options.projectService, sessionService: options.sessionService,
       artifactService: options.artifactService,
       confirmationService: options.confirmationService,
       sessionRuntimeReleaseService: options.sessionRuntimeReleaseService ?? null,
       listSessions: options.listSessions ?? ((input) => options.sessionService.listSessions(input)),
       createSession: options.createSession, onEntityChanged: options.onEntityChanged ?? null,
       createTask: options.createTask,
-      initializeWork: options.initializeWork,
-      verifyCreatedWork: options.verifyCreatedWork,
+      initializeProject: options.initializeProject,
+      verifyCreatedProject: options.verifyCreatedProject,
       idFactory: options.idFactory ?? randomUUID, clock: options.clock ?? (() => new Date().toISOString())
     });
-    if (!this.store || !this.workService || !this.sessionService) throw new TypeError("PlatformOperationService requires store, workService, and sessionService.");
+    if (!this.store || !this.projectService || !this.sessionService) throw new TypeError("PlatformOperationService requires store, projectService, and sessionService.");
     if (typeof this.createSession !== "function") throw new TypeError("PlatformOperationService requires createSession().");
     if (typeof this.createTask !== "function") throw new TypeError("PlatformOperationService requires createTask().");
-    this.workCreationTail = Promise.resolve();
+    this.projectCreationTail = Promise.resolve();
   }
 
   emitEntityChanged(type, entity, action) { this.onEntityChanged?.(type, { action, entity }); return entity; }
@@ -60,9 +60,9 @@ export class PlatformOperationService {
   }
 
   async execute(input = {}) {
-    if (input.tool === "corptie_platform_works_manage" && input.arguments?.action === "create") {
-      const operation = this.workCreationTail.then(() => this.executeOperation(input));
-      this.workCreationTail = operation.catch(() => {});
+    if (input.tool === "corptie_platform_projects_manage" && input.arguments?.action === "create") {
+      const operation = this.projectCreationTail.then(() => this.executeOperation(input));
+      this.projectCreationTail = operation.catch(() => {});
       return operation;
     }
     return this.executeOperation(input);
@@ -88,16 +88,16 @@ export class PlatformOperationService {
       if (prior) {
         if (prior.request_digest !== requestDigest) throw coded("IDEMPOTENCY_CONFLICT", "idempotency_key is already bound to different platform input.");
         const receipt = JSON.parse(prior.result_json);
-        if (input.tool === "corptie_platform_works_manage" && action === "create") {
-          if (typeof this.verifyCreatedWork !== "function") throw coded("WORK_INITIALIZATION_UNAVAILABLE", "Work creation receipt verification is unavailable.");
-          await this.verifyCreatedWork(receipt.result);
+        if (input.tool === "corptie_platform_projects_manage" && action === "create") {
+          if (typeof this.verifyCreatedProject !== "function") throw coded("PROJECT_INITIALIZATION_UNAVAILABLE", "Project creation receipt verification is unavailable.");
+          await this.verifyCreatedProject(receipt.result);
         }
         return { ...receipt, idempotentReplay: true };
       }
     }
     let result;
-    if (input.tool === "corptie_platform_works_manage" && action === "create") {
-      return this.#works(args, async value => {
+    if (input.tool === "corptie_platform_projects_manage" && action === "create") {
+      return this.#projects(args, async value => {
         // Initialization can await filesystem/Provider work. Recheck the exact
         // Session grant before committing its receipt, including revocation.
         await this.store.readPlatformAdminSession({ sessionId: input.sessionId });
@@ -107,7 +107,7 @@ export class PlatformOperationService {
     switch (input.tool) {
       case "corptie_platform_capabilities": result = this.capabilities(); break;
       case "corptie_platform_agents_manage": result = await this.#roles(args); break;
-      case "corptie_platform_works_manage": result = await this.#works(args); break;
+      case "corptie_platform_projects_manage": result = await this.#projects(args); break;
       case "corptie_platform_tasks_manage": result = await this.#tasks(args, binding); break;
       case "corptie_platform_sessions_manage": result = await this.#sessions(args, binding); break;
       case "corptie_platform_artifacts_manage": result = await this.#artifacts(args, binding, input.tool); break;
@@ -141,41 +141,41 @@ export class PlatformOperationService {
     }
   }
 
-  async #works(args, commit) {
-    assertKnown(args, ["action", "work_id", "name", "patch", "directory", "git", "agent_id", "provider_id", "idempotency_key"]);
+  async #projects(args, commit) {
+    assertKnown(args, ["action", "project_id", "name", "patch", "directory", "git", "agent_id", "provider_id", "idempotency_key"]);
     switch (required(args.action, "action")) {
-      case "list": return this.workService.listWorks();
-      case "get": return this.workService.getWork(required(args.work_id, "work_id"));
+      case "list": return this.projectService.listProjects();
+      case "get": return this.projectService.getProject(required(args.project_id, "project_id"));
       case "create": {
-        if (typeof this.initializeWork !== "function") throw coded("WORK_INITIALIZATION_UNAVAILABLE", "Complete Work initialization is unavailable; metadata-only creation is forbidden.");
-        if (!optional(args.idempotency_key)) throw coded("IDEMPOTENCY_KEY_REQUIRED", "idempotency_key is required for Work creation.");
-        return this.initializeWork({
-          work: { ...plainObject(args.patch ?? {}, "patch"), name: validateEntityName(args.name, "name", "Work") },
+        if (typeof this.initializeProject !== "function") throw coded("PROJECT_INITIALIZATION_UNAVAILABLE", "Complete Project initialization is unavailable; metadata-only creation is forbidden.");
+        if (!optional(args.idempotency_key)) throw coded("IDEMPOTENCY_KEY_REQUIRED", "idempotency_key is required for Project creation.");
+        return this.initializeProject({
+          project: { ...plainObject(args.patch ?? {}, "patch"), name: validateEntityName(args.name, "name", "Project") },
           directory: args.directory, git: args.git, agentId: args.agent_id, providerId: args.provider_id
         }, { commit });
       }
       case "update": {
-        if (args.patch?.name !== undefined) validateEntityName(args.patch.name, "name", "Work");
-        return this.workService.updateWork(required(args.work_id, "work_id"), args.patch ?? {});
+        if (args.patch?.name !== undefined) validateEntityName(args.patch.name, "name", "Project");
+        return this.projectService.updateProject(required(args.project_id, "project_id"), args.patch ?? {});
       }
-      case "delete": await this.workService.deleteWork(required(args.work_id, "work_id")); return { deleted: true };
-      default: throw unsupported("Work", args.action);
+      case "delete": await this.projectService.deleteProject(required(args.project_id, "project_id")); return { deleted: true };
+      default: throw unsupported("Project", args.action);
     }
   }
 
   async #tasks(args, binding) {
-    assertKnown(args, ["action", "task_id", "target_task_id", "work_id", "title", "agent_id", "provider_id", "dependency_type", "patch",
+    assertKnown(args, ["action", "task_id", "target_task_id", "project_id", "title", "agent_id", "provider_id", "dependency_type", "patch",
       "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key", "expected_parent_resource_version"]);
     switch (required(args.action, "action")) {
-      case "list": return args.work_id ? this.workService.listTasksByWork(args.work_id) : this.workService.listTasks();
-      case "get": return this.workService.getTask(required(args.task_id, "task_id"));
+      case "list": return args.project_id ? this.projectService.listTasksByProject(args.project_id) : this.projectService.listTasks();
+      case "get": return this.projectService.getTask(required(args.task_id, "task_id"));
       case "create": {
         const title = validateEntityName(args.title, "title", "Task");
         const authorization = await this.#authorizeTaskCreation(args, binding);
         const created = await this.createTask({
           taskInput: {
             ...(args.patch ?? {}),
-            workId: required(args.work_id, "work_id"),
+            projectId: required(args.project_id, "project_id"),
             title,
             mainAgentId: required(args.agent_id, "agent_id")
           },
@@ -188,12 +188,12 @@ export class PlatformOperationService {
       }
       case "update": {
         if (args.patch?.title !== undefined) validateEntityName(args.patch.title, "title", "Task");
-        return this.workService.updateTask(required(args.task_id, "task_id"), args.patch ?? {});
+        return this.projectService.updateTask(required(args.task_id, "task_id"), args.patch ?? {});
       }
-      case "delete": await this.workService.deleteTask(required(args.task_id, "task_id")); return { deleted: true };
-      case "dependencies": return this.workService.listDependencies(required(args.task_id, "task_id"));
-      case "add_dependency": return this.workService.addDependency(required(args.task_id, "task_id"), required(args.target_task_id, "target_task_id"), args.dependency_type ?? "depends_on");
-      case "remove_dependency": await this.workService.removeDependency(required(args.task_id, "task_id"), required(args.target_task_id, "target_task_id")); return { removed: true };
+      case "delete": await this.projectService.deleteTask(required(args.task_id, "task_id")); return { deleted: true };
+      case "dependencies": return this.projectService.listDependencies(required(args.task_id, "task_id"));
+      case "add_dependency": return this.projectService.addDependency(required(args.task_id, "task_id"), required(args.target_task_id, "target_task_id"), args.dependency_type ?? "depends_on");
+      case "remove_dependency": await this.projectService.removeDependency(required(args.task_id, "task_id"), required(args.target_task_id, "target_task_id")); return { removed: true };
       default: throw unsupported("Task", args.action);
     }
   }
@@ -248,10 +248,10 @@ export class PlatformOperationService {
   }
 
   async #artifacts(args, binding, tool) {
-    assertKnown(args, ["action", "work_id", "artifact_id", "reference_id", "title", "summary", "content", "query", "limit", "offset", "version", "visibility", "scope", "kind", "category_path", "tags", "aliases", "keywords", "kinds", "category_prefix", "bound_task_id", "bound_session_id", "repository_locator", "mime_type", "approval_status", "task_id", "session_id", "relation", "required", "version_policy", "reason", "source_path", "destination_path", "confirmation_id", "confirmed_repository_write", "confirmed_overwrite", "include_revoked", "idempotency_key"]);
+    assertKnown(args, ["action", "project_id", "artifact_id", "reference_id", "title", "summary", "content", "query", "limit", "offset", "version", "visibility", "scope", "kind", "category_path", "tags", "aliases", "keywords", "kinds", "category_prefix", "bound_task_id", "bound_session_id", "repository_locator", "mime_type", "approval_status", "task_id", "session_id", "relation", "required", "version_policy", "reason", "source_path", "destination_path", "confirmation_id", "confirmed_repository_write", "confirmed_overwrite", "include_revoked", "idempotency_key"]);
     if (!this.artifactService) throw coded("PLATFORM_ARTIFACTS_UNAVAILABLE", "Artifact platform service is unavailable.");
-    const workId = required(args.work_id, "work_id");
-    const context = { kind: "platform_admin", actorId: binding.actorSessionId, sessionId: binding.actorSessionId, workId };
+    const projectId = required(args.project_id, "project_id");
+    const context = { kind: "platform_admin", actorId: binding.actorSessionId, sessionId: binding.actorSessionId, projectId };
     const action = required(args.action, "action");
     if (CONFIRMED_ARTIFACT_ACTIONS.has(action) || (action === "create" && args.visibility === "repository_tracked")) {
       if (!this.confirmationService) throw coded("PLATFORM_CONFIRMATION_UNAVAILABLE", "Server confirmation service is unavailable.");
@@ -272,32 +272,32 @@ export class PlatformOperationService {
       case "supersede": return this.artifactService.supersede(context, required(args.artifact_id, "artifact_id"));
       case "revoke": return this.artifactService.revokeArtifact(context, required(args.artifact_id, "artifact_id"), required(args.reason, "reason"));
       case "restore_artifact": return this.artifactService.restoreArtifact(context, required(args.artifact_id, "artifact_id"));
-      case "verify_integrity": { const artifact = await this.store.getArtifact(required(args.artifact_id, "artifact_id")); if (!artifact || artifact.workId !== workId) throw coded("ARTIFACT_NOT_FOUND", "Artifact not found in the selected Work."); return this.artifactService.verifyIntegrity(artifact.artifactId); }
+      case "verify_integrity": { const artifact = await this.store.getArtifact(required(args.artifact_id, "artifact_id")); if (!artifact || artifact.projectId !== projectId) throw coded("ARTIFACT_NOT_FOUND", "Artifact not found in the selected Project."); return this.artifactService.verifyIntegrity(artifact.artifactId); }
       case "export": assertAbsolute(args.destination_path, "destination_path"); return this.artifactService.exportArtifact(context, required(args.artifact_id, "artifact_id"), { version: args.version, destinationPath: args.destination_path, confirmed: true, confirmedRepositoryWrite: args.confirmed_repository_write === true, confirmedOverwrite: args.confirmed_overwrite === true });
-      case "backup": assertAbsolute(args.destination_path, "destination_path"); return this.artifactService.backupWork(context, { destinationPath: args.destination_path, confirmed: true });
-      case "restore": assertAbsolute(args.source_path, "source_path"); return this.artifactService.restoreWork(context, { sourcePath: args.source_path, confirmed: true });
+      case "backup": assertAbsolute(args.destination_path, "destination_path"); return this.artifactService.backupProject(context, { destinationPath: args.destination_path, confirmed: true });
+      case "restore": assertAbsolute(args.source_path, "source_path"); return this.artifactService.restoreProject(context, { sourcePath: args.source_path, confirmed: true });
       default: throw unsupported("Artifact", action);
     }
   }
 
   async #collaboration(args, binding) {
-    assertKnown(args, ["action", "session_id", "work_id", "agent_id", "task_id", "resource_version", "title", "priority", "provider_id",
+    assertKnown(args, ["action", "session_id", "project_id", "agent_id", "task_id", "resource_version", "title", "priority", "provider_id",
       "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"]);
     switch (required(args.action, "action")) {
-      case "discover_sessions": return { sessions: await this.store.listPlatformSessionDescriptors(args.work_id ?? null, args.agent_id ?? null) };
+      case "discover_sessions": return { sessions: await this.store.listPlatformSessionDescriptors(args.project_id ?? null, args.agent_id ?? null) };
       case "get_session": return found(await this.store.getPlatformSessionDescriptor(required(args.session_id, "session_id")), "SESSION_NOT_FOUND");
       case "create_task": {
         if (Object.hasOwn(args, "acceptance_criteria")) {
           throw coded("INVALID_INPUT", "Task definition fields have been removed.", 400);
         }
         const authorization = await this.#authorizeTaskCreation(args, binding);
-        const workId = required(args.work_id, "work_id");
-        found(await this.store.getWork(workId), "WORK_NOT_FOUND");
+        const projectId = required(args.project_id, "project_id");
+        found(await this.store.getProject(projectId), "PROJECT_NOT_FOUND");
         const agentId = required(args.agent_id, "agent_id");
         found(await this.store.getAgent(agentId), "AGENT_NOT_FOUND");
         const created = await this.createTask({
           taskInput: {
-            workId,
+            projectId,
             title: required(args.title, "title"),
             priority: args.priority ?? "medium",
             mainAgentId: agentId
@@ -342,16 +342,16 @@ export class PlatformOperationService {
 
 function artifactCreateInput(args, confirmedRepositoryTracked) { return { title: args.title, summary: args.summary, content: args.content, visibility: args.visibility, scope: args.scope, kind: args.kind, categoryPath: args.category_path, tags: args.tags, aliases: args.aliases, keywords: args.keywords, boundTaskId: args.bound_task_id, boundSessionId: args.bound_session_id, repositoryLocator: args.repository_locator, confirmedRepositoryTracked, mimeType: args.mime_type, approvalStatus: args.approval_status }; }
 function receiptTarget(tool, args, result) {
-  const type = tool.includes("artifacts") ? "Artifact" : tool.includes("collaboration") ? "Collaboration" : tool.includes("sessions") ? "Session" : tool.includes("tasks") ? "Task" : tool.includes("works") ? "Work" : tool.includes("agents") ? "Agent" : "Platform";
+  const type = tool.includes("artifacts") ? "Artifact" : tool.includes("collaboration") ? "Collaboration" : tool.includes("sessions") ? "Session" : tool.includes("tasks") ? "Task" : tool.includes("projects") ? "Project" : tool.includes("agents") ? "Agent" : "Platform";
   const createdId = result?.artifact?.artifactId ?? result?.artifactId ?? result?.task?.id
     ?? result?.confirmation?.confirmationId ?? result?.agentId ?? result?.id ?? null;
   const requestedId = type === "Artifact"
-    ? (args.artifact_id ?? args.reference_id ?? args.work_id)
+    ? (args.artifact_id ?? args.reference_id ?? args.project_id)
     : type === "Session" ? args.session_id
       : type === "Task" ? args.task_id
-        : type === "Work" ? args.work_id
+        : type === "Project" ? args.project_id
           : type === "Agent" ? args.agent_id
-            : (args.session_id ?? args.task_id ?? args.work_id);
+            : (args.session_id ?? args.task_id ?? args.project_id);
   const version = result?.resourceVersion ?? result?.resource_version ?? result?.version?.version ?? null;
   return { type, id: createdId ?? requestedId ?? null, version };
 }

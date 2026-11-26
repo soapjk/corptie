@@ -208,7 +208,7 @@ final class SessionCompletionSoundManager: NSObject, @preconcurrency UNUserNotif
     private func handleSessionsUpdate(_ sessions: [TaskSession]) {
         let activeSnapshots = SessionNotificationScope.activeSnapshots(
             from: sessions,
-            works: client.appState.works,
+            projects: client.appState.projects,
             tasks: client.appState.tasks
         )
         for sessionID in soundTransitionTracker.completedSessionIDs(for: activeSnapshots) {

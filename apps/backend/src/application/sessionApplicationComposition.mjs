@@ -1,7 +1,7 @@
 import { renderProviderSwitchHistory } from "./sessionRecovery.mjs";
 import { DEVELOPMENT_WORKFLOW_INSTRUCTIONS } from "./executionChecklistInstructions.mjs";
 import { SessionApplicationService } from "../agent-provider/sessionApplicationService.mjs";
-import { mergeWorkerSessionContexts } from "./workSessionContext.mjs";
+import { mergeWorkerSessionContexts } from "./projectSessionContext.mjs";
 import { CHART_PRESENTATION_INSTRUCTIONS } from "./chartPresentationInstructions.mjs";
 import { sessionResponsibilityInstructions } from "./sessionResponsibilityInstructions.mjs";
 import { conversationMessageText, normalizeConversationMessage } from "./conversationMessage.mjs";
@@ -14,7 +14,7 @@ import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
 export function createSessionApplicationComposition({
   store, readSettings = () => ({}), agentProviderRegistry, sessionBindingRepository, toolHostService, toolMaterializationPort,
   requiredToolDomainsForSession, assertForkDispatchAllowed, assertSessionRecoveryMessageBoundary,
-  recoverSession, requireSessionReference, workChatContextService, resolveContextReferences,
+  recoverSession, requireSessionReference, projectChatContextService, resolveContextReferences,
   artifactService, memoryRecallService, memoryTopicService, mcpAssignmentRevisionForAgent,
   resolveAssignedCapabilities = () => [], readVerificationContext = () => null,
   ensureCollaborationAgentForSession, ensureLogicalRouteForProviderSession,
@@ -85,7 +85,7 @@ export function createSessionApplicationComposition({
         logicalSessionId: recoveredReference.logicalSessionId,
         providerBindingId: recoveredReference.bindingId,
         sessionKind: recoveredSession?.sessionKind ?? "legacy",
-        workId: recoveredSession?.workId ?? null,
+        projectId: recoveredSession?.projectId ?? null,
         taskId: recoveredSession?.taskId ?? null,
         desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
       });
@@ -104,19 +104,19 @@ export function createSessionApplicationComposition({
       const recallScope = session ? {
         sessionId: session.id,
         agentId: session.agentId ?? null,
-        workId: session.workId ?? null,
+        projectId: session.projectId ?? null,
         taskId: session.taskId ?? null
       } : null;
       const currentMessage = conversationMessageText(messageContext.message);
       const needsReferences = snapshot.hasEnabledReferences !== false && (session?.sessionKind === "worker"
-        || session?.sessionKind === "assistantChat" || (session?.sessionKind === "workChat" && session.workId));
+        || session?.sessionKind === "assistantChat" || (session?.sessionKind === "projectChat" && session.projectId));
       const [referenceContext, topicProfile, discoveryContext, assignedCapabilities, assignmentRevision, verificationContext] = await Promise.all([
         needsReferences ? resolveContextReferences(reference.sessionId) : null,
         session && memoryTopicService ? memoryTopicService.profileForMessage(session, currentMessage) : { topics: [], contexts: [], keywords: [] },
         toolHostService?.discoveryContext({
           actorId: session?.agentId,
           metadata: { purpose: "session", sessionKind: session?.sessionKind ?? "legacy",
-            sessionId: session?.id, workId: session?.workId ?? null, taskId: session?.taskId ?? null,
+            sessionId: session?.id, projectId: session?.projectId ?? null, taskId: session?.taskId ?? null,
             logicalSessionId: reference.logicalSessionId, providerId: reference.providerId,
             providerBindingId: reference.bindingId }
         }),
@@ -127,11 +127,11 @@ export function createSessionApplicationComposition({
           messageContext.source?.messageId ?? messageContext.source?.deliveryId ?? messageContext.idempotencyKey ?? null)
       ]);
       let baseContext = snapshot.baseContext;
-      if (session?.sessionKind === "workChat" && session.workId) {
+      if (session?.sessionKind === "projectChat" && session.projectId) {
         if (referenceContext?.prompt) {
           baseContext = { ...baseContext, prompt: `${baseContext.prompt}\n\n${referenceContext.prompt}`,
             contextSections: [...(baseContext.contextSections ?? [
-              { id: "work-context", prompt: baseContext.prompt, reusable: true }
+              { id: "project-context", prompt: baseContext.prompt, reusable: true }
             ]), { id: "context-references", prompt: referenceContext.prompt, reusable: true }] };
         }
       } else if (session?.sessionKind === "assistantChat") {
@@ -147,7 +147,7 @@ export function createSessionApplicationComposition({
       if (globalPreferences?.memories.length) {
         const lines = globalPreferences.memories.map((memory) => `- [${memory.owner_type ?? "global"}] ${memory.content}`);
         globalPreferenceContext = {
-          prompt: `<corptie_applicable_preferences>\nApply these preferences in context. A more specific Task or Work exception takes precedence over a broader preference. Follow the current direct user instruction and higher-priority rules.\n${lines.join("\n")}\n</corptie_applicable_preferences>`,
+          prompt: `<corptie_applicable_preferences>\nApply these preferences in context. A more specific Task or Project exception takes precedence over a broader preference. Follow the current direct user instruction and higher-priority rules.\n${lines.join("\n")}\n</corptie_applicable_preferences>`,
           globalPreferenceRecall: globalPreferences
         };
       }
@@ -256,5 +256,5 @@ function referenceIdentity(reference) {
   return Object.fromEntries(["sessionId", "logicalSessionId", "bindingId", "routingVersion", "providerId", "providerSessionId"].map(key => [key, reference[key] ?? null]));
 }
 function creationScope(context = {}) {
-  return Object.fromEntries(["source", "actorId", "workId", "taskId", "shadowOwnerSessionId", "requestId", "previousShadowId", "expectedOwnerBindingId", "expectedRequirementRevision"].map(key => [key, context[key] ?? null]));
+  return Object.fromEntries(["source", "actorId", "projectId", "taskId", "shadowOwnerSessionId", "requestId", "previousShadowId", "expectedOwnerBindingId", "expectedRequirementRevision"].map(key => [key, context[key] ?? null]));
 }

@@ -307,7 +307,7 @@ function authenticatedSession(input, snapshot = input.snapshot) {
   return Object.freeze({
     logicalSessionId: input.sessionContext.logicalSessionId,
     taskId: input.sessionContext.taskId,
-    workId: input.sessionContext.workId,
+    projectId: input.sessionContext.projectId,
     repositoryId: snapshot.receipt.repositoryId,
     worktreeId: snapshot.receipt.worktreeId
   });

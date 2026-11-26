@@ -3,7 +3,7 @@ import { deviceError } from "./clientDeviceAuthority.mjs";
 
 const requests = new AsyncLocalStorage();
 const binding = scope => JSON.stringify([scope.session.id, scope.logicalSessionId, scope.routingVersion,
-  scope.bindingId, scope.task?.id, scope.work?.id]);
+  scope.bindingId, scope.task?.id, scope.project?.id]);
 
 // The renderer and its final credential guards are synchronous. Only data
 // returned by a Worker for this request can enter their projection.

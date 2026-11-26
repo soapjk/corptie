@@ -22,9 +22,9 @@ export class ChildArtifactCleanup {
     const store = this.store;
     store.runInTransaction(() => {
       store.db.run(`UPDATE child_artifact_lifecycle SET retired_task_id=? WHERE artifact_id IN (
-        SELECT a.artifact_id FROM artifacts a WHERE a.work_id=? AND a.visibility!='repository_tracked'
+        SELECT a.artifact_id FROM artifacts a WHERE a.project_id=? AND a.visibility!='repository_tracked'
           AND (a.bound_task_id=? OR a.bound_session_id IN (SELECT value FROM json_each(?))))`,
-      [operation.taskId, operation.workId, operation.taskId, JSON.stringify(operation.snapshot.sessionIds)]);
+      [operation.taskId, operation.projectId, operation.taskId, JSON.stringify(operation.snapshot.sessionIds)]);
       store.db.run("INSERT OR IGNORE INTO child_artifact_sweep(artifact_id) SELECT artifact_id FROM child_artifact_lifecycle WHERE retired_task_id=?", [operation.taskId]);
     });
   }

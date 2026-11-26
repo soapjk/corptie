@@ -30,11 +30,11 @@ struct DetailHeaderView: View {
     var body: some View {
         SessionConversationHeaderSurface(session: session, historicalWorkspacePath: historicalWorkspacePath,
             activity: activity, backendClient: backendClient,
-            projectStatus: supplementaryData.selectedSessionID == session?.id ? supplementaryData.selectedProjectWorktreeStatus : nil,
+            repositoryStatus: supplementaryData.selectedSessionID == session?.id ? supplementaryData.selectedRepositoryWorktreeStatus : nil,
             showsHistoricalThread: backendClient.sessionSelectionController.selectedSessionID == session?.id && backendClient.viewingHistoricalThreadId != nil,
             hasPendingScheduledWake: session?.taskId.flatMap { id in entityClient.tasks.first { $0.id == id } }?.hasPendingScheduledWake == true,
             providers: modelCatalog.agentProviders,
-            workName: session?.workId.flatMap { AppStateStore.shared.work($0)?.name })
+            projectName: session?.projectId.flatMap { AppStateStore.shared.project($0)?.name })
     }
 }
 
@@ -58,45 +58,45 @@ struct SessionConversationHeaderSurface: View {
     @State private var sessionTitleCopyFeedbackTask: Task<Void, Never>?
     @State private var didCopyWorkspacePath = false
     @State private var workspacePathCopyFeedbackTask: Task<Void, Never>?
-    struct ProjectStatusSnapshot {
+    struct RepositoryStatusSnapshot {
         let serverID: String
         let sessionID: String?
         let workspacePath: String?
-        let status: ProjectWorktreeStatusResponse
-        func value(serverID: String, sessionID: String?, workspacePath: String?) -> ProjectWorktreeStatusResponse? {
+        let status: RepositoryWorktreeStatusResponse
+        func value(serverID: String, sessionID: String?, workspacePath: String?) -> RepositoryWorktreeStatusResponse? {
             self.serverID == serverID && self.sessionID == sessionID && self.workspacePath == workspacePath ? status : nil
         }
     }
-    @State private var lastProjectStatus: ProjectStatusSnapshot?
-    private let incomingProjectStatus: ProjectWorktreeStatusResponse?
-    private var displayedProjectStatus: ProjectWorktreeStatusResponse? {
-        incomingProjectStatus ?? lastProjectStatus?.value(serverID: backendClient.baseURL.absoluteString, sessionID: session?.id, workspacePath: workspacePath)
+    @State private var lastRepositoryStatus: RepositoryStatusSnapshot?
+    private let incomingRepositoryStatus: RepositoryWorktreeStatusResponse?
+    private var displayedRepositoryStatus: RepositoryWorktreeStatusResponse? {
+        incomingRepositoryStatus ?? lastRepositoryStatus?.value(serverID: backendClient.baseURL.absoluteString, sessionID: session?.id, workspacePath: workspacePath)
     }
     private let showsHistoricalThread: Bool
     private let hasPendingScheduledWake: Bool
     private let providers: [AgentProviderDescriptor]
     private let renderInputs: SessionPageRenderInputs?
-    private let workName: String?
+    private let projectName: String?
 
     init(session: TaskSession?, historicalWorkspacePath: String? = nil,
          activity: ConversationDetailPresentationActivity? = nil, backendClient: BackendClient,
-         projectStatus: ProjectWorktreeStatusResponse?, showsHistoricalThread: Bool,
+         repositoryStatus: RepositoryWorktreeStatusResponse?, showsHistoricalThread: Bool,
          hasPendingScheduledWake: Bool, providers: [AgentProviderDescriptor],
-         renderInputs: SessionPageRenderInputs? = nil, workName: String? = nil) {
+         renderInputs: SessionPageRenderInputs? = nil, projectName: String? = nil) {
         self.session = session; self.historicalWorkspacePath = historicalWorkspacePath
         self.activity = renderInputs?.activity ?? activity; self.backendClient = backendClient
-        self.incomingProjectStatus = projectStatus; self.showsHistoricalThread = showsHistoricalThread
+        self.incomingRepositoryStatus = repositoryStatus; self.showsHistoricalThread = showsHistoricalThread
         self.hasPendingScheduledWake = hasPendingScheduledWake; self.providers = providers
         self.renderInputs = renderInputs
-        self.workName = workName ?? renderInputs?.workName
+        self.projectName = projectName ?? renderInputs?.projectName
     }
 
     var body: some View {
         let _ = SessionSwitchTrace.shared.mark(.headerBody, sessionID: session?.id ?? "")
         headerControls
-            .onChange(of: incomingProjectStatus, initial: true) { _, status in
+            .onChange(of: incomingRepositoryStatus, initial: true) { _, status in
                 guard let status else { return }
-                lastProjectStatus = ProjectStatusSnapshot(serverID: backendClient.baseURL.absoluteString, sessionID: session?.id, workspacePath: workspacePath, status: status)
+                lastRepositoryStatus = RepositoryStatusSnapshot(serverID: backendClient.baseURL.absoluteString, sessionID: session?.id, workspacePath: workspacePath, status: status)
             }
             .onReceive(backendClient.gitHubPushController.$preparation.dropFirst().whilePresented(isPresentationActive)) { preparation in
                 guard canAct else { return }
@@ -280,7 +280,7 @@ struct SessionConversationHeaderSurface: View {
                 if let cwd = workspacePath, !cwd.isEmpty {
                     Button(action: copyWorkspacePath) {
                         HStack(spacing: 4) {
-                            Text(projectName ?? URL(fileURLWithPath: cwd).lastPathComponent)
+                            Text(repositoryName ?? URL(fileURLWithPath: cwd).lastPathComponent)
                                 .lineLimit(1)
                             copyConfirmation(visible: didCopyWorkspacePath)
                         }
@@ -291,9 +291,9 @@ struct SessionConversationHeaderSurface: View {
                     .buttonStyle(.plain)
                     .help(L10nFormat("Copy full workspace path: %@", cwd))
                 }
-                if let status = displayedProjectStatus {
-                    ProjectServiceStatusDot(status: status.service)
-                        .help(projectServiceStatusHelp(status))
+                if let status = displayedRepositoryStatus {
+                    RepositoryServiceStatusDot(status: status.service)
+                        .help(repositoryServiceStatusHelp(status))
                 }
             }
 
@@ -304,28 +304,28 @@ struct SessionConversationHeaderSurface: View {
 
     private var selectedTitle: String? {
         guard let session else { return nil }
-        return Self.displayTitle(session: session, workName: workName)
+        return Self.displayTitle(session: session, projectName: projectName)
     }
 
-    static func displayTitle(session: TaskSession, workName: String?) -> String {
-        guard session.resolvedSessionKind == .workChat else { return session.title }
-        guard let name = workName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
-            return L10n("Work Chat")
+    static func displayTitle(session: TaskSession, projectName: String?) -> String {
+        guard session.resolvedSessionKind == .projectChat else { return session.title }
+        guard let name = projectName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+            return L10n("Project Chat")
         }
-        return "\(name) · \(L10n("Work Chat"))"
+        return "\(name) · \(L10n("Project Chat"))"
     }
 
-    private var selectedSessionWorktree: ProjectWorktreeStatus? {
+    private var selectedSessionWorktree: RepositoryWorktreeStatus? {
         guard let sessionId = session?.id,
-              let status = displayedProjectStatus else { return nil }
-        if let bound = status.project.worktrees.first(where: { worktree in
+              let status = displayedRepositoryStatus else { return nil }
+        if let bound = status.repository.worktrees.first(where: { worktree in
             worktree.sessions.contains(where: { $0.sessionId == sessionId })
         }) {
             return bound
         }
         guard let workspacePath else { return nil }
         let normalized = URL(fileURLWithPath: workspacePath).standardizedFileURL.path
-        return status.project.worktrees.first {
+        return status.repository.worktrees.first {
             URL(fileURLWithPath: $0.path).standardizedFileURL.path == normalized
         }
     }
@@ -351,7 +351,7 @@ struct SessionConversationHeaderSurface: View {
     }
 
     private var hasWorktreeTarget: Bool {
-        session?.external?.workspace?.repositoryId != nil || displayedProjectStatus != nil
+        session?.external?.workspace?.repositoryId != nil || displayedRepositoryStatus != nil
     }
 
     @ViewBuilder
@@ -404,7 +404,7 @@ struct SessionConversationHeaderSurface: View {
         Button {
             openWorktreeManagement()
         } label: {
-            Label(L10n("Manage project worktrees and service"), systemImage: "arrow.triangle.branch")
+            Label(L10n("Manage repository worktrees and service"), systemImage: "arrow.triangle.branch")
         }
         .disabled(!hasWorktreeTarget)
 
@@ -431,7 +431,7 @@ struct SessionConversationHeaderSurface: View {
         AppDelegate.shared?.openWorktreeManagement(
             repositoryId: WorktreeNavigationTarget.preferredRepositoryId(
                 sessionRepositoryId: session?.external?.workspace?.repositoryId,
-                loadedProjectRepositoryId: displayedProjectStatus?.project.repositoryId
+                loadedRepositoryId: displayedRepositoryStatus?.repository.repositoryId
             ),
             worktreeId: selectedSessionWorktree?.worktreeId
                 ?? session?.external?.workspace?.id,
@@ -439,14 +439,14 @@ struct SessionConversationHeaderSurface: View {
         )
     }
 
-    private func projectServiceStatusHelp(_ status: ProjectWorktreeStatusResponse) -> String {
+    private func repositoryServiceStatusHelp(_ status: RepositoryWorktreeStatusResponse) -> String {
         let service: String
         switch status.service.freshness {
         case "current": service = L10n("Service is running the latest code")
         case "stale": service = L10n("Service is running older or modified code")
         case "configurationMismatch": service = L10n("Service profile does not match the selected profile")
         case "unverifiedBuild": service = L10n("Running build cannot be verified")
-        case "toolsetUpdateRequired": service = L10n("Update the project toolset to verify this service")
+        case "toolsetUpdateRequired": service = L10n("Update the repository toolset to verify this service")
         case "unhealthy": service = L10n("Service is running but unhealthy")
         case "stopped": service = L10n("Service is stopped")
         default: service = L10n("Service version is unknown")
@@ -472,10 +472,10 @@ struct SessionConversationHeaderSurface: View {
         return sessionPath?.isEmpty == false ? sessionPath : nil
     }
 
-    private var projectName: String? {
-        let projectPath = session?.external?.workspace?.projectPath?
+    private var repositoryName: String? {
+        let repositoryPath = session?.external?.workspace?.repositoryPath?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let path = projectPath?.isEmpty == false ? projectPath : workspacePath
+        let path = repositoryPath?.isEmpty == false ? repositoryPath : workspacePath
         guard let path, !path.isEmpty else { return nil }
         return URL(fileURLWithPath: path).standardizedFileURL.lastPathComponent
     }

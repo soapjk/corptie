@@ -9,18 +9,18 @@ test("plain text messages remain compatible", () => {
   assert.deepEqual(normalizeConversationMessage("  hello  "), { text: "hello", images: [] });
 });
 
-test("structured messages preserve validated one-turn Work and Session mentions", () => {
+test("structured messages preserve validated one-turn Project and Session mentions", () => {
   assert.deepEqual(normalizeConversationMessage({
     text: "coordinate this",
     mentions: [
-      { targetType: "work", targetId: "work:one", displayName: "Console" },
+      { targetType: "project", targetId: "work:one", displayName: "Console" },
       { targetType: "session", targetId: "logical:two", displayName: "Reviewer" }
     ]
   }), {
     text: "coordinate this",
     images: [],
     mentions: [
-      { targetType: "work", targetId: "work:one", displayName: "Console" },
+      { targetType: "project", targetId: "work:one", displayName: "Console" },
       { targetType: "session", targetId: "logical:two", displayName: "Reviewer" }
     ]
   });

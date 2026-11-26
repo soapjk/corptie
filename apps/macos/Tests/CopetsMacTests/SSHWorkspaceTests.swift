@@ -8,12 +8,12 @@ final class SSHWorkspaceTests: XCTestCase {
     func testLocalWorkspaceDecodingKeepsExistingExecutionBehavior() throws {
         let workspace = try JSONDecoder().decode(WorkspaceResource.self, from: Data(#"{"workspaceId":"workspace:local","kind":"linkedLocal","ownership":"userManaged","rootPath":"/local","canonicalRootPath":"/local","status":"ready"}"#.utf8))
         XCTAssertNil(workspace.location)
-        XCTAssertTrue(workspace.supportsWorkExecution)
+        XCTAssertTrue(workspace.supportsProjectExecution)
     }
 
     func testRemoteConnectionDoesNotImplyVerifiedExecution() throws {
         let workspace = try JSONDecoder().decode(WorkspaceResource.self, from: Data(#"{"workspaceId":"workspace:ssh","kind":"sshRemote","ownership":"externalManaged","rootPath":"/remote/repo","canonicalRootPath":"/remote/repo","status":"pending","location":{"transport":"ssh","connectionId":"ssh:host","hostIdentity":"host:key","hostLabel":"Development","hostAlias":"dev","rootPath":"/remote/repo","identity":"ssh-workspace:one","connectionState":"connected","cwdIsSandbox":false,"executionSupported":false}}"#.utf8))
-        XCTAssertFalse(workspace.supportsWorkExecution)
+        XCTAssertFalse(workspace.supportsProjectExecution)
         XCTAssertEqual(workspace.location?.connectionState, "connected")
         XCTAssertEqual(workspace.location?.cwdIsSandbox, false)
         let roundtrip = try JSONDecoder().decode(WorkspaceResource.self, from: JSONEncoder().encode(workspace))

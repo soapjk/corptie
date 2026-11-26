@@ -80,13 +80,13 @@ struct SessionNotificationSnapshot: Equatable {
 enum SessionNotificationScope {
     static func activeSnapshots(
         from sessions: [TaskSession],
-        works: [Work] = [],
+        projects: [Project] = [],
         tasks: [CorptieTask] = []
     ) -> [SessionNotificationSnapshot] {
         let resourceIndex = NotificationResourceIndex(
-            works: works.map { .init(id: $0.id, name: $0.name) },
-            tasks: tasks.map { .init(id: $0.id, title: $0.title, workID: $0.workId) },
-            sessions: sessions.map { .init(id: $0.id, workID: $0.workId, taskID: $0.taskId) }
+            projects: projects.map { .init(id: $0.id, name: $0.name) },
+            tasks: tasks.map { .init(id: $0.id, title: $0.title, projectID: $0.projectId) },
+            sessions: sessions.map { .init(id: $0.id, projectID: $0.projectId, taskID: $0.taskId) }
         )
         return sessions
             .filter { $0.archived != true }

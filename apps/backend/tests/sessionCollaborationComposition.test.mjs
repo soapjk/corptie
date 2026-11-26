@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createSessionCollaborationComposition } from "../src/application/sessionCollaborationComposition.mjs";
-import { WorkSessionStartApplicationService } from "../src/application/workSessionStartApplicationService.mjs";
+import { ProjectSessionStartApplicationService } from "../src/application/projectSessionStartApplicationService.mjs";
 
 function compose(getService) {
   return createSessionCollaborationComposition({
-    store: { query() { throw new Error("Wiring test must not read the database."); }, command() { throw new Error("Wiring test must not write the database."); } }, workService: {}, collaborationCore: {}, defaultProviderId: "test",
-    getWorkSessionStartApplicationService: getService
-  }).workSessionStartApplicationService;
+    store: { query() { throw new Error("Wiring test must not read the database."); }, command() { throw new Error("Wiring test must not write the database."); } }, projectService: {}, collaborationCore: {}, defaultProviderId: "test",
+    getProjectSessionStartApplicationService: getService
+  }).projectSessionStartApplicationService;
 }
 
 test("production collaboration port resolves startup lazily and preserves arguments, this and results", async () => {
@@ -49,7 +49,7 @@ test("production collaboration port delegates real startup proof lookup includin
       throw Object.assign(new Error("No Sandbox receipt"), { code: "START_REFERENCE_INVALID" });
     }
   };
-  const service = new WorkSessionStartApplicationService({ store: {}, providerRegistry: {}, coordinator, managedSandboxCoordinator });
+  const service = new ProjectSessionStartApplicationService({ store: {}, providerRegistry: {}, coordinator, managedSandboxCoordinator });
   const port = compose(() => service);
   assert.equal((await port.getSessionBinding("logical:git")), gitProof);
   assert.equal((await port.getSessionBinding("logical:sandbox")), sandboxProof);
@@ -66,6 +66,6 @@ test("server uses the tested collaboration composition with a delayed startup ge
   assert.match(source, /import \{ createSessionCollaborationComposition \} from "\.\/application\/sessionCollaborationComposition\.mjs"/);
   const wiring = source.match(/sessionCollaborationService = createSessionCollaborationComposition\(\{([\s\S]*?)\n\}\);/);
   assert.ok(wiring);
-  assert.match(wiring[1], /getWorkSessionStartApplicationService: \(\) => workSessionStartApplicationService/);
-  assert.ok(source.indexOf(wiring[0]) < source.indexOf("= createWorkSessionStartupComposition({"));
+  assert.match(wiring[1], /getProjectSessionStartApplicationService: \(\) => projectSessionStartApplicationService/);
+  assert.ok(source.indexOf(wiring[0]) < source.indexOf("= createProjectSessionStartupComposition({"));
 });

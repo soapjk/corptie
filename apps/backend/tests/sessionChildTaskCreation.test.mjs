@@ -1,4 +1,4 @@
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { seedCoordinationStartupReceipt } from "./helpers/coordinationStartupTestReceipt.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
 import test from "node:test";
@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Ajv from "ajv";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { createSessionCollaborationComposition } from "../src/application/sessionCollaborationComposition.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { collaborationDynamicTools, callCollaborationDynamicTool } from "../src/collaboration/collaborationDynamicTools.mjs";
@@ -24,15 +24,15 @@ async function fixture(t, providerId = "codex-app-server") {
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), dataRoot: directory, configPath: join(directory, "config.json"), manageProcessEnvironment: false });
   await store.initialize({ resolveDataPath: false, initializeRuntimeIndexes: false });
   store.testDefaultProviderId=providerId;
-  const namedStore=workWorkspaceTestStore(store);
+  const namedStore=projectWorkspaceTestStore(store);
   t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
-  const core = new CollaborationCore(store), workService = new WorkApplicationService({ store: namedStore });
+  const core = new CollaborationCore(store), projectService = new ProjectApplicationService({ store: namedStore });
   const agent = store.createAgent({ name: "Worker", role: "independentContributor" });
-  const work = await workService.createWork({ name: "Child_test", contributorAgentIds: [agent.agentId] });
-  const root = store.createTask({ workId: work.id, title: "Parent", mainAgentId: agent.agentId });
+  const project = await projectService.createProject({ name: "Child_test", contributorAgentIds: [agent.agentId] });
+  const root = store.createTask({ projectId: project.id, title: "Parent", mainAgentId: agent.agentId });
   const open = (id, taskId, kind = "worker") => {
     store.createSession({ id: `provider:${id}`, agentId: agent.agentId, title: id, provider: providerId,
-      workId: work.id, taskId, sessionKind: kind });
+      projectId: project.id, taskId, sessionKind: kind });
     store.createLogicalSessionRoute({ logicalSessionId: `session:${id}`, legacySessionId: `provider:${id}`,
       providerThreadId: id, providerSessionId: `provider:${id}`, providerId, boundCwd: "/tmp", sessionName: id });
     core.bindSession({ agentId: agent.agentId, sessionId: `provider:${id}` });
@@ -64,13 +64,13 @@ async function fixture(t, providerId = "codex-app-server") {
     getSessionBinding(id) { return proofs.get(id); }
   };
   let startupService = null;
-  const service = createSessionCollaborationComposition({ store: namedStore, workService, collaborationCore: core,
-    getWorkSessionStartApplicationService: () => startupService, defaultProviderId: providerId });
+  const service = createSessionCollaborationComposition({ store: namedStore, projectService, collaborationCore: core,
+    getProjectSessionStartApplicationService: () => startupService, defaultProviderId: providerId });
   // Match server order: collaboration is constructed before startup service.
   startupService = starter;
   const input = (patch = {}) => ({ title: "Child", agentId: agent.agentId, parentTaskId: root.id,
     expectedParentResourceVersion: store.getTask(root.id).resource_version, ...evidence(), idempotencyKey: "child:one", ...patch });
-  return { store, namedStore, core, workService, work, root, agent, service, source, open, evidence, starts, starter, proofs, input };
+  return { store, namedStore, core, projectService, project, root, agent, service, source, open, evidence, starts, starter, proofs, input };
 }
 
 test("ordinary Worker creates and replays a child without platform administration on every Provider", async t => {
@@ -147,16 +147,16 @@ test("production collaboration composition fails closed on invalid proofs and re
     f.starter.start = async command => {
       const proof=await start(command),id=proof.receipt.startupOperationId;
       if(invalid==='missing'){
-        const row=f.store.selectOne('SELECT * FROM work_session_startup_receipts WHERE startup_operation_id=?',[id]);
-        f.store.db.run('DELETE FROM work_session_startup_receipts WHERE startup_operation_id=?',[id]);
-        restore=()=>f.store.db.run(`INSERT INTO work_session_startup_receipts(${Object.keys(row).join(',')}) VALUES(${Object.keys(row).map(()=>'?').join(',')})`,Object.values(row));
+        const row=f.store.selectOne('SELECT * FROM project_session_startup_receipts WHERE startup_operation_id=?',[id]);
+        f.store.db.run('DELETE FROM project_session_startup_receipts WHERE startup_operation_id=?',[id]);
+        restore=()=>f.store.db.run(`INSERT INTO project_session_startup_receipts(${Object.keys(row).join(',')}) VALUES(${Object.keys(row).map(()=>'?').join(',')})`,Object.values(row));
       }else if(invalid==='pending'){
-        f.store.db.run("UPDATE work_session_startup_bindings SET status='binding' WHERE startup_operation_id=?",[id]);
-        restore=()=>f.store.db.run("UPDATE work_session_startup_bindings SET status='ready' WHERE startup_operation_id=?",[id]);
+        f.store.db.run("UPDATE project_session_startup_bindings SET status='binding' WHERE startup_operation_id=?",[id]);
+        restore=()=>f.store.db.run("UPDATE project_session_startup_bindings SET status='ready' WHERE startup_operation_id=?",[id]);
       }else{
         const field=invalid==='wrong-task'?'task_id':'legacy_session_id',old=invalid==='wrong-task'?proof.task.id:proof.session.id;
-        f.store.db.run(`UPDATE work_session_startup_operations SET ${field}=? WHERE startup_operation_id=?`,[invalid==='wrong-task'?f.root.id:f.source.sessionId,id]);
-        restore=()=>f.store.db.run(`UPDATE work_session_startup_operations SET ${field}=? WHERE startup_operation_id=?`,[old,id]);
+        f.store.db.run(`UPDATE project_session_startup_operations SET ${field}=? WHERE startup_operation_id=?`,[invalid==='wrong-task'?f.root.id:f.source.sessionId,id]);
+        restore=()=>f.store.db.run(`UPDATE project_session_startup_operations SET ${field}=? WHERE startup_operation_id=?`,[old,id]);
       }
       return proof;
     };
@@ -183,8 +183,8 @@ test("production collaboration composition fails closed on invalid proofs and re
   });
 });
 
-test("Work Chat may choose a same-Work root; parent Session replacement preserves discovery", async t => {
-  const f = await fixture(t), chat = f.open("chat", null, "workChat");
+test("Project Chat may choose a same-Project root; parent Session replacement preserves discovery", async t => {
+  const f = await fixture(t), chat = f.open("chat", null, "projectChat");
   const input = { ...f.input(), ...f.evidence(chat) };
   const created = await f.service.createTaskAndSession(chat, f.agent.agentId, input);
   const replacement = f.open("parent-replacement", f.root.id);
@@ -193,16 +193,16 @@ test("Work Chat may choose a same-Work root; parent Session replacement preserve
   const childSession = { sessionId: f.store.getTask(created.task.id).current_session_id };
   assert.equal((await f.service.getTask(childSession, f.agent.agentId, f.root.id)).id, f.root.id);
   assert.equal((await f.service.getTask(childSession, f.agent.agentId, f.root.id)).referencesAvailable, false);
-  const outsider = f.store.createTask({ workId: f.work.id, title: "Unrelated" });
+  const outsider = f.store.createTask({ projectId: f.project.id, title: "Unrelated" });
   (await assert.rejects(async () => (await f.service.getTask(childSession, f.agent.agentId, outsider.id)), { code: "TASK_OUTSIDE_SCOPE" }));
 });
 
 test("parent scope is enforced while nested child Sessions may create their own children", async t => {
   const f = await fixture(t), initial = f.store.listTasks().length;
-  const other = f.store.createTask({ workId: f.work.id, title: "Other_root" });
+  const other = f.store.createTask({ projectId: f.project.id, title: "Other_root" });
   await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, f.input({ parentTaskId: other.id })), { code: "TASK_PARENT_OUTSIDE_SCOPE" });
   assert.equal(f.store.listTasks().length, initial + 1);
-  const child = f.store.createTask({ workId: f.work.id, title: "Existing_child", parentTaskId: f.root.id }, {}, { expectedParentResourceVersion: f.store.getTask(f.root.id).resource_version });
+  const child = f.store.createTask({ projectId: f.project.id, title: "Existing_child", parentTaskId: f.root.id }, {}, { expectedParentResourceVersion: f.store.getTask(f.root.id).resource_version });
   const childSource = f.open("child-source", child.id);
   await assert.doesNotReject((f.service.createTaskAndSession(childSource, f.agent.agentId, { ...f.input(), parentTaskId: child.id, ...f.evidence(childSource) })));
   assert.equal((await f.service.capabilities(childSource, f.agent.agentId)).taskHierarchyCapabilities.createChild, true);
@@ -227,7 +227,7 @@ test("failed startup retains the original Task, recovery details and frozen defa
   f.proofs.clear();
   f.starter.getSessionBinding=undefined;
   assert.equal((await f.service.createTaskAndSession(f.source, f.agent.agentId, input)).task.id,created.task.id,"Worker uses the durable startup receipt even when the host proof cache is absent");
-  f.store.db.run("UPDATE work_session_startup_bindings SET status='retired' WHERE task_id=?",[created.task.id]);
+  f.store.db.run("UPDATE project_session_startup_bindings SET status='retired' WHERE task_id=?",[created.task.id]);
   await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, input), { code: "START_REFERENCE_INVALID" });
 });
 
@@ -266,14 +266,14 @@ test("ordinary Session discovers the child-capable tool but not platform adminis
   assert.equal((await f.service.capabilities(f.source, f.agent.agentId)).actions.includes("tasks.create_child"), true);
 });
 
-test("cross-Work parents and non-Contributors never persist a Task", async t => {
-  const f = await fixture(t), chat = f.open("chat-denial", null, "workChat");
+test("cross-Project parents and non-Contributors never persist a Task", async t => {
+  const f = await fixture(t), chat = f.open("chat-denial", null, "projectChat");
   const outsider = f.store.createAgent({ name: "Outsider", role: "independentContributor" });
-  const otherWork = (await f.workService.createWork({ name: "Other_work", contributorAgentIds: [outsider.agentId] }));
-  const otherRoot = f.store.createTask({ workId: otherWork.id, title: "Other_parent" });
+  const otherProject = (await f.projectService.createProject({ name: "Other_project", contributorAgentIds: [outsider.agentId] }));
+  const otherRoot = f.store.createTask({ projectId: otherProject.id, title: "Other_parent" });
   const before = f.store.listTasks().length;
   await assert.rejects(f.service.createTaskAndSession(chat, f.agent.agentId, { ...f.input(), ...f.evidence(chat), parentTaskId: otherRoot.id }), { code: "TASK_PARENT_OUTSIDE_SCOPE" });
-  await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, f.input({ agentId: outsider.agentId })), { code: "AGENT_OUTSIDE_WORK" });
+  await assert.rejects(f.service.createTaskAndSession(f.source, f.agent.agentId, f.input({ agentId: outsider.agentId })), { code: "AGENT_OUTSIDE_PROJECT" });
   assert.equal(f.store.listTasks().length, before);
   assert.equal(f.starts.length, 0);
 });
@@ -424,9 +424,9 @@ for (const provider of ['codex-app-server','claude-sdk','openclacky']) test(`chi
  TaskWorktreeHierarchyService.prototype.validateCreate=async function(...args){
   const result=await original.apply(this,args);
   if(++checked===1){
-   await f.workService.updateTask(f.root.id,{title:'Renamed_parent',priority:'low'});
+   await f.projectService.updateTask(f.root.id,{title:'Renamed_parent',priority:'low'});
    f.store.db.run('UPDATE tasks SET user_summary_json=?,resource_version=resource_version+1 WHERE id=?',['{"state":"stale"}',f.root.id]);
-   f.store.createTask({workId:f.work.id,title:'Concurrent_sibling',parentTaskId:f.root.id});
+   f.store.createTask({projectId:f.project.id,title:'Concurrent_sibling',parentTaskId:f.root.id});
   }
   return result;
  };

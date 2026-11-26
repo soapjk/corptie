@@ -38,26 +38,26 @@ function directorySegment(store, kind, id, title) {
 export function resolveArtifactStorageContainer(store, artifact) {
   const segment = (kind, id, title) => directorySegment(store, kind, id, title);
   let owner = "";
-  if (artifact.workId) {
-    const work = store.getWork(artifact.workId);
-    if (!work) throw storageError("Artifact Work no longer exists; retain its original content.");
-    owner = join("works", segment("work", artifact.workId, work.name));
+  if (artifact.projectId) {
+    const project = store.getProject(artifact.projectId);
+    if (!project) throw storageError("Artifact Project no longer exists; retain its original content.");
+    owner = join("projects", segment("project", artifact.projectId, project.name));
   }
   if (artifact.scope === "task") {
     const task = store.getTask(artifact.boundTaskId);
-    if (!task || task.work_id !== artifact.workId) throw storageError("Artifact Task binding is unavailable.");
+    if (!task || task.project_id !== artifact.projectId) throw storageError("Artifact Task binding is unavailable.");
     owner = join(owner, "tasks", segment("task", artifact.boundTaskId, task.title));
   } else if (artifact.scope === "session") {
     const session = store.getSession(artifact.boundSessionId);
-    if (!session || (session.workId ?? session.work_id ?? null) !== (artifact.workId ?? null)) throw storageError("Artifact Session binding is unavailable.");
+    if (!session || (session.projectId ?? session.project_id ?? null) !== (artifact.projectId ?? null)) throw storageError("Artifact Session binding is unavailable.");
     const taskId = session.taskId ?? session.task_id;
     if (taskId) {
       const task = store.getTask(taskId);
-      if (!task || task.work_id !== artifact.workId) throw storageError("Artifact Session Task is unavailable.");
+      if (!task || task.project_id !== artifact.projectId) throw storageError("Artifact Session Task is unavailable.");
       owner = join(owner, "tasks", segment("task", taskId, task.title));
     }
     owner = join(owner, "sessions", segment("session", artifact.boundSessionId, session.title));
-  } else if (artifact.scope !== "work" || !artifact.workId) {
+  } else if (artifact.scope !== "project" || !artifact.projectId) {
     throw storageError("Artifact ownership scope is invalid.");
   }
   return join(owner, "artifacts", segment("artifact", artifact.artifactId, artifact.title));
@@ -73,7 +73,7 @@ function storageDirectoryIdentities(store, artifacts) {
   const add = (kind, id) => { if (id) ids.set(JSON.stringify([kind, id]), [kind, id]); };
   for (const artifact of artifacts) {
     add("artifact", artifact.artifactId);
-    add("work", artifact.workId);
+    add("project", artifact.projectId);
     add("task", artifact.boundTaskId);
     if (artifact.boundSessionId) {
       add("session", artifact.boundSessionId);
@@ -95,12 +95,13 @@ export function restoreArtifactStorageDirectories(store, rows = [], artifacts = 
   store.runInTransaction(() => {
     for (const row of rows) {
       if (!allowed.has(JSON.stringify([row.entity_kind, row.entity_id]))
-        || !["work", "task", "session", "artifact"].includes(row.entity_kind)
+        || !["project", "task", "session", "artifact"].includes(row.entity_kind)
         || typeof row.entity_id !== "string" || !/^[a-z0-9_]+$/u.test(row.directory_key)
         || typeof row.directory_name !== "string" || Buffer.byteLength(row.directory_name) > 200
         || /[\x00-\x1f\x7f<>:"/\\|?*]/u.test(row.directory_name)
         || row.directory_name.startsWith(".")
-        || !row.directory_name.endsWith(`--${row.entity_kind[0]}_${row.directory_key}`)) {
+        || (!row.directory_name.endsWith(`--${row.entity_kind[0]}_${row.directory_key}`)
+          && !(row.entity_kind === "project" && row.directory_name.endsWith(`--w_${row.directory_key}`)))) {
         throw storageError("Invalid backed-up Artifact directory identity.");
       }
       if (store.selectOne("SELECT 1 FROM artifact_storage_directories WHERE entity_kind=? AND entity_id=?", [row.entity_kind, row.entity_id])) continue;

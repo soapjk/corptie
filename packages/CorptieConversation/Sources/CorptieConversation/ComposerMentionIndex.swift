@@ -20,7 +20,7 @@ extension ComposerMentionCatalog {
             var detail: String {
                 switch kind {
                 case .work: workLabel
-                case .session: workName.map { "Session · Work: \($0)" } ?? "Session"
+                case .session: workName.map { "Session · Project: \($0)" } ?? "Session"
                 case .skill: "Skill"
                 case .mcp: "MCP"
                 }
@@ -29,7 +29,7 @@ extension ComposerMentionCatalog {
 
         private let entries: [Entry]
 
-        public init(works: [Work], sessions: [Session], workLabel: String = "Work", abilities: [Ability] = []) throws {
+        public init(works: [Work], sessions: [Session], workLabel: String = "Project", abilities: [Ability] = []) throws {
             let groups = Dictionary(grouping: sessions, by: { $0.workId ?? "" })
             let workIDs = Set(works.map(\.id))
             var entries: [Entry] = []

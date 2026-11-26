@@ -1,11 +1,11 @@
 // Authenticated Session-scoped Task commands. Agent IDs here are binding
 // resources from the existing tool contract, not independent authorization actors.
 export function createSessionTaskCommands({
-  store, collaborationCore, workService, taskCompletionService, presentTaskForClient
+  store, collaborationCore, projectService, taskCompletionService, presentTaskForClient
 }) {
   async function reportTaskAcceptanceForAgent(agentId, input = {}, metadata = {}) {
     const { sessionId, task, expectedExecution } = await resolveBoundTaskForAgent(agentId, metadata);
-    return presentTaskForClient(await workService.recordAcceptanceAssessment(task.id, {
+    return presentTaskForClient(await projectService.recordAcceptanceAssessment(task.id, {
       sourceSessionId: sessionId,
       expectedExecution,
       results: input.results,
@@ -18,7 +18,7 @@ export function createSessionTaskCommands({
   }
   async function captureTaskIntegrationForAgent(agentId,input={},metadata={}) {
     const {task,sessionId,expectedExecution}=await resolveBoundTaskForAgent(agentId,metadata);
-    return workService.integrationAcceptance.captureSnapshot(task.id,input,{revalidate:async()=>{
+    return projectService.integrationAcceptance.captureSnapshot(task.id,input,{revalidate:async()=>{
       const current=await resolveBoundTaskForAgent(agentId,metadata);
       if(current.task.id!==task.id || current.sessionId!==sessionId || current.expectedExecution.bindingId!==expectedExecution.bindingId || current.expectedExecution.routingVersion!==expectedExecution.routingVersion) {
         throw Object.assign(new Error("Session binding changed during integration snapshot capture."),{code:"TASK_SESSION_MISMATCH",statusCode:403});

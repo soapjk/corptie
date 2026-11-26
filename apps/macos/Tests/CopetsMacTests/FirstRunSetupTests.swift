@@ -243,7 +243,7 @@ struct FirstRunSetupTests {
         #expect(form.canEnterFirstRun)
         form.edit(ready.id, enabled: false)
         form.receive(FirstRunStatus(providers: [ready, missingBinary, missingAccount], completed: false,
-            hasWorks: false, defaultProviderId: nil, assistantSessionId: nil, workSessionId: nil))
+            hasProjects: false, defaultProviderId: nil, assistantSessionId: nil, projectSessionId: nil))
         #expect(form.values[ready.id]?.enabled == false)
         #expect(!form.canEnterFirstRun)
     }
@@ -332,7 +332,7 @@ struct FirstRunSetupTests {
         #expect(FirstRunStatus.requiresSetup(nil))
         #expect(FirstRunStatus.requiresSetup(try decode(enabled: false, executable: false)))
         let completed = try JSONDecoder().decode(FirstRunStatus.self, from: Data(
-            "{\"providers\":[],\"completed\":true,\"hasWorks\":false}".utf8))
+            "{\"providers\":[],\"completed\":true,\"hasProjects\":false}".utf8))
         #expect(!FirstRunStatus.requiresSetup(completed))
     }
 
@@ -340,8 +340,8 @@ struct FirstRunSetupTests {
     func setupWindowSizingOnlyRunsForKnownIncompleteSetupAndNotOnResize() async throws {
         for completed in [false, true] {
             var sizingRequests = 0
-            let status = FirstRunStatus(providers: [], completed: completed, hasWorks: false,
-                defaultProviderId: nil, assistantSessionId: nil, workSessionId: nil)
+            let status = FirstRunStatus(providers: [], completed: completed, hasProjects: false,
+                defaultProviderId: nil, assistantSessionId: nil, projectSessionId: nil)
             let host = NSHostingView(rootView: FirstRunSetupRoot(initialStatus: status,
                 storeReadiness: Empty<Bool, Never>().eraseToAnyPublisher(),
                 onSetupRequired: { sizingRequests += 1 }) { EmptyView() })
@@ -365,8 +365,8 @@ struct FirstRunSetupTests {
             FirstRunProvider(id: name, name: name, path: "/fixture/engine",
                 executable: true, enabled: true, checkState: "unknown", message: nil)
         }
-        let status = FirstRunStatus(providers: providers, completed: false, hasWorks: false,
-            defaultProviderId: nil, assistantSessionId: nil, workSessionId: nil)
+        let status = FirstRunStatus(providers: providers, completed: false, hasProjects: false,
+            defaultProviderId: nil, assistantSessionId: nil, projectSessionId: nil)
         let host = NSHostingView(rootView: FirstRunSetupRoot(initialStatus: status,
             storeReadiness: Empty<Bool, Never>().eraseToAnyPublisher()) { EmptyView() })
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
@@ -522,14 +522,14 @@ struct FirstRunSetupTests {
     @MainActor
     private func draft(for providers: [FirstRunProvider]) -> ProviderSettingsDraft {
         let draft = ProviderSettingsDraft()
-        draft.receive(FirstRunStatus(providers: providers, completed: false, hasWorks: false,
-            defaultProviderId: nil, assistantSessionId: nil, workSessionId: nil))
+        draft.receive(FirstRunStatus(providers: providers, completed: false, hasProjects: false,
+            defaultProviderId: nil, assistantSessionId: nil, projectSessionId: nil))
         return draft
     }
 
     private func decode(enabled: Bool, executable: Bool, checkState: String = "available") throws -> FirstRunStatus {
         let data = Data("""
-        {"providers":[{"id":"provider","name":"Provider","path":"/tmp/provider","executable":\(executable),"enabled":\(enabled),"checkState":"\(checkState)"}],"completed":false,"hasWorks":false}
+        {"providers":[{"id":"provider","name":"Provider","path":"/tmp/provider","executable":\(executable),"enabled":\(enabled),"checkState":"\(checkState)"}],"completed":false,"hasProjects":false}
         """.utf8)
         return try JSONDecoder().decode(FirstRunStatus.self, from: data)
     }
@@ -543,8 +543,8 @@ struct FirstRunSetupTests {
                              enabled: false, checkState: "missing", message: nil),
             FirstRunProvider(id: "openclacky", name: "OpenClacky", path: "", executable: false,
                              enabled: false, checkState: "missing", message: nil)
-        ], completed: false, hasWorks: false, defaultProviderId: "codex-app-server",
-           assistantSessionId: nil, workSessionId: nil)
+        ], completed: false, hasProjects: false, defaultProviderId: "codex-app-server",
+           assistantSessionId: nil, projectSessionId: nil)
         for (width, appearance) in [(CGFloat(560), NSAppearance.Name.aqua), (CGFloat(960), .darkAqua)] {
             let view = NSHostingView(rootView: FirstRunSetupRoot(initialStatus: status) { EmptyView() })
             view.appearance = NSAppearance(named: appearance)

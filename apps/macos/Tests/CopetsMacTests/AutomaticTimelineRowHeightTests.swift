@@ -84,8 +84,8 @@ final class AutomaticTimelineRowHeightTests: XCTestCase {
             let text = NativeMarkdownTextCache.shared.value(text: String(repeating: "Long user message 中文 with wrapping content.\n", count: 80), style: .user, typography: typography)
             let details = NativeMarkdownTextCache.shared.value(text: "事件类型：创建\n创建时间：2026-11-05\n执行计划：每天\n过期时间：未设置", style: .agent)
             let route = NativeCollaborationRoutePresentation(destinationKind: .existingSession,
-                routeLabel: "会话协作", sourceLabel: "来源", sourceSession: "Source", sourceWork: "Work",
-                targetLabel: "目标", targetName: "Target", targetWork: "Work")
+                routeLabel: "会话协作", sourceLabel: "来源", sourceSession: "Source", sourceProject: "Project",
+                targetLabel: "目标", targetName: "Target", targetProject: "Project")
             let kinds: [SDKProbeMessageRow.Kind] = [.user, .images,
                 .table(table, .measured(table, width: 620, typography: typography)), .chart(chart), .question(question),
                 .scheduled(details), .collaboration(route)]

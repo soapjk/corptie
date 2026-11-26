@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -65,7 +65,7 @@ test("short-delay HTTP schedule wakes the same logical Session in a new queued T
       resolveCompleted(finished);
     };
     service = new ScheduledSessionTaskService({
-      store: workWorkspaceTestStore(store),
+      store: projectWorkspaceTestStore(store),
       environment: "development",
       tickMs: 10,
       missedGraceMs: 500,

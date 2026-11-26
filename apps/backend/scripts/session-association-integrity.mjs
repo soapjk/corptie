@@ -24,7 +24,7 @@ if (args.apply) {
   try {
     await store.initialize();
     const before = store.sessionAssociationIssues();
-    const repair = store.repairOrphanedWorkSessions({
+    const repair = store.repairOrphanedProjectSessions({
       repairedBy: args.actor ?? "session-association-integrity",
       reason: args.reason ?? "Production association integrity repair"
     });

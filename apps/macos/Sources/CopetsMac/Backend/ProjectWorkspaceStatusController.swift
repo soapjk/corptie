@@ -3,17 +3,17 @@ import Foundation
 /// Owns Workspace status requests, their stale-response sequence and refresh tasks.
 /// The existing supplementary controller remains the sole published state owner.
 @MainActor
-final class ProjectWorkspaceStatusController {
+final class RepositoryWorkspaceStatusController {
     private let baseURL: URL
     private let urlSession: URLSession
     private let state: SessionSupplementaryDataController
     private let selectedSession: () -> TaskSession?
-    private let projectID: (TaskSession) -> String?
+    private let repositoryID: (TaskSession) -> String?
     private let suppressBackgroundPolling: () -> Bool
     private let errorMessage: (Data) -> String?
-    private var projectStatusRefreshTask: Task<Void, Never>?
-    private var projectStatusEventRefreshTask: Task<Void, Never>?
-    private var projectStatusRequestSequence = 0
+    private var repositoryStatusRefreshTask: Task<Void, Never>?
+    private var repositoryStatusEventRefreshTask: Task<Void, Never>?
+    private var repositoryStatusRequestSequence = 0
     private var lastEventRefreshAt: Date?
     private static let eventRefreshMinimumInterval: TimeInterval = 2.0
 
@@ -21,7 +21,7 @@ final class ProjectWorkspaceStatusController {
         baseURL: URL, urlSession: URLSession = .shared,
         state: SessionSupplementaryDataController,
         selectedSession: @escaping () -> TaskSession?,
-        projectID: @escaping (TaskSession) -> String?,
+        repositoryID: @escaping (TaskSession) -> String?,
         suppressBackgroundPolling: @escaping () -> Bool,
         errorMessage: @escaping (Data) -> String?
     ) {
@@ -29,33 +29,33 @@ final class ProjectWorkspaceStatusController {
         self.urlSession = urlSession
         self.state = state
         self.selectedSession = selectedSession
-        self.projectID = projectID
+        self.repositoryID = repositoryID
         self.suppressBackgroundPolling = suppressBackgroundPolling
         self.errorMessage = errorMessage
     }
 
     func invalidateRequests() {
-        projectStatusRequestSequence &+= 1
+        repositoryStatusRequestSequence &+= 1
     }
 
     func stopRefreshing() {
-        projectStatusRefreshTask?.cancel()
-        projectStatusRefreshTask = nil
-        projectStatusEventRefreshTask?.cancel()
-        projectStatusEventRefreshTask = nil
+        repositoryStatusRefreshTask?.cancel()
+        repositoryStatusRefreshTask = nil
+        repositoryStatusEventRefreshTask?.cancel()
+        repositoryStatusEventRefreshTask = nil
         lastEventRefreshAt = nil
     }
 
-    func startProjectStatusFallbackRefresh(
+    func startRepositoryStatusFallbackRefresh(
         for session: TaskSession,
         refreshImmediately: Bool
     ) {
-        projectStatusRefreshTask?.cancel()
+        repositoryStatusRefreshTask?.cancel()
         guard !suppressBackgroundPolling() else {
-            projectStatusRefreshTask = nil
+            repositoryStatusRefreshTask = nil
             return
         }
-        projectStatusRefreshTask = Task { [weak self] in
+        repositoryStatusRefreshTask = Task { [weak self] in
             if refreshImmediately { await self?.loadWorkspaceStatus(for: session) }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
@@ -66,17 +66,17 @@ final class ProjectWorkspaceStatusController {
     }
 
     func loadWorkspaceStatus(for session: TaskSession) async {
-        if projectID(session) != nil {
-            await loadProjectWorktreeStatus(for: session)
+        if repositoryID(session) != nil {
+            await loadRepositoryWorktreeStatus(for: session)
         } else {
             await loadWorkspaceRecoveryStatus(for: session)
         }
     }
 
-    func scheduleSelectedProjectStatusEventRefresh(data: String) {
+    func scheduleSelectedRepositoryStatusEventRefresh(data: String) {
         guard let session = selectedSession() else { return }
-        if let eventProjectId = Self.projectId(fromEventData: data),
-           eventProjectId != projectID(session) {
+        if let eventRepositoryId = Self.repositoryId(fromEventData: data),
+           eventRepositoryId != repositoryID(session) {
             return
         }
         // ProjectWorkspaceChanged bursts (startup replay, batched git events)
@@ -88,16 +88,16 @@ final class ProjectWorkspaceStatusController {
         if let last = lastEventRefreshAt,
            now.timeIntervalSince(last) < Self.eventRefreshMinimumInterval {
             let remaining = Self.eventRefreshMinimumInterval - now.timeIntervalSince(last)
-            projectStatusEventRefreshTask?.cancel()
-            projectStatusEventRefreshTask = Task { [weak self] in
+            repositoryStatusEventRefreshTask?.cancel()
+            repositoryStatusEventRefreshTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(remaining))
                 guard !Task.isCancelled, self?.selectedSession()?.id == session.id else { return }
                 await self?.performEventRefresh(for: session)
             }
             return
         }
-        projectStatusEventRefreshTask?.cancel()
-        projectStatusEventRefreshTask = Task { [weak self] in
+        repositoryStatusEventRefreshTask?.cancel()
+        repositoryStatusEventRefreshTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled, self?.selectedSession()?.id == session.id else { return }
             await self?.performEventRefresh(for: session)
@@ -106,30 +106,30 @@ final class ProjectWorkspaceStatusController {
 
     private func performEventRefresh(for session: TaskSession) async {
         lastEventRefreshAt = Date()
-        await loadProjectWorktreeStatus(for: session)
+        await loadRepositoryWorktreeStatus(for: session)
     }
 
-    nonisolated private static func projectId(fromEventData data: String) -> String? {
+    nonisolated private static func repositoryId(fromEventData data: String) -> String? {
         guard let bytes = data.data(using: .utf8),
               let envelope = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               let payload = envelope["payload"] as? [String: Any] else { return nil }
-        return payload["projectId"] as? String
-            ?? payload["repositoryId"] as? String
+        return payload["repositoryId"] as? String
             ?? (payload["run"] as? [String: Any])?["repositoryId"] as? String
+            ?? payload["projectId"] as? String
     }
 
 
-    func loadProjectWorktreeStatus(for session: TaskSession) async {
+    func loadRepositoryWorktreeStatus(for session: TaskSession) async {
         guard selectedSession()?.id == session.id else { return }
-        projectStatusRequestSequence &+= 1
-        let requestSequence = projectStatusRequestSequence
-        if state.selectedProjectWorktreeStatus == nil {
-            state.projectWorktreeLoadError = nil
+        repositoryStatusRequestSequence &+= 1
+        let requestSequence = repositoryStatusRequestSequence
+        if state.selectedRepositoryWorktreeStatus == nil {
+            state.repositoryWorktreeLoadError = nil
         }
         do {
             let url: URL
-            if let projectId = projectID(session) {
-                let base = baseURL.appending(path: "projects/\(projectId)/workspaces")
+            if let repositoryId = repositoryID(session) {
+                let base = baseURL.appending(path: "repositories/\(repositoryId)/workspaces")
                 if let activeWorkspaceId = session.external?.workspace?.id,
                    !activeWorkspaceId.isEmpty,
                    var components = URLComponents(url: base, resolvingAgainstBaseURL: false) {
@@ -141,57 +141,57 @@ final class ProjectWorkspaceStatusController {
                     url = base
                 }
             } else {
-                url = baseURL.appending(path: "sessions/\(session.id)/project-worktrees")
+                url = baseURL.appending(path: "sessions/\(session.id)/repository-worktrees")
             }
             let (data, response) = try await urlSession.data(from: url)
             guard let httpResponse = response as? HTTPURLResponse,
                   httpResponse.statusCode == 200 else {
                 if selectedSession()?.id == session.id,
-                   requestSequence == projectStatusRequestSequence {
-                    state.projectWorktreeLoadError = errorMessage(data)
-                        ?? L10n("Could not load project worktrees")
+                   requestSequence == repositoryStatusRequestSequence {
+                    state.repositoryWorktreeLoadError = errorMessage(data)
+                        ?? L10n("Could not load repository worktrees")
                 }
                 await loadWorkspaceRecoveryStatus(for: session)
                 return
             }
-            let status = try JSONDecoder().decode(ProjectWorktreeStatusResponse.self, from: data)
+            let status = try JSONDecoder().decode(RepositoryWorktreeStatusResponse.self, from: data)
             guard selectedSession()?.id == session.id,
-                  requestSequence == projectStatusRequestSequence else { return }
-            state.selectedProjectWorktreeStatus = status
-            state.projectWorktreeLoadError = nil
+                  requestSequence == repositoryStatusRequestSequence else { return }
+            state.selectedRepositoryWorktreeStatus = status
+            state.repositoryWorktreeLoadError = nil
             state.workspaceRecoveryStatus = nil
-            await loadProjectIntegrationStatus(for: session, projectId: status.project.repositoryId)
+            await loadRepositoryIntegrationStatus(for: session, repositoryId: status.repository.repositoryId)
         } catch {
             if selectedSession()?.id == session.id,
-               requestSequence == projectStatusRequestSequence {
-                state.projectWorktreeLoadError = error.localizedDescription
+               requestSequence == repositoryStatusRequestSequence {
+                state.repositoryWorktreeLoadError = error.localizedDescription
             }
             await loadWorkspaceRecoveryStatus(for: session)
         }
     }
 
-    private func loadProjectIntegrationStatus(for session: TaskSession, projectId: String) async {
+    private func loadRepositoryIntegrationStatus(for session: TaskSession, repositoryId: String) async {
         guard selectedSession()?.id == session.id,
-              let workId = session.workId?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !workId.isEmpty else {
-            state.selectedProjectIntegrationStatus = nil
+              let projectId = session.projectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !projectId.isEmpty else {
+            state.selectedRepositoryIntegrationStatus = nil
             return
         }
         do {
             let url = baseURL.appending(
-                path: "projects/\(projectId)/works/\(workId)/integrations"
+                path: "repositories/\(repositoryId)/projects/\(projectId)/integrations"
             )
             let (data, response) = try await urlSession.data(from: url)
             guard let httpResponse = response as? HTTPURLResponse,
                   (200..<300).contains(httpResponse.statusCode) else {
-                state.selectedProjectIntegrationStatus = nil
+                state.selectedRepositoryIntegrationStatus = nil
                 return
             }
-            let result = try JSONDecoder().decode(ProjectIntegrationStatusResponse.self, from: data)
+            let result = try JSONDecoder().decode(RepositoryIntegrationStatusResponse.self, from: data)
             guard selectedSession()?.id == session.id else { return }
-            state.selectedProjectIntegrationStatus = result
+            state.selectedRepositoryIntegrationStatus = result
         } catch {
-            state.selectedProjectIntegrationStatus = nil
+            state.selectedRepositoryIntegrationStatus = nil
         }
     }
 

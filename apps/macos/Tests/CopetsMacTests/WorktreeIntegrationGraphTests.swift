@@ -64,7 +64,7 @@ struct WorktreeIntegrationGraphTests {
     @Test func mainMergeEntryDoesNotDisableTheWholeRepositoryForHierarchicalMembers() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent("Sources/CopetsMac/WorktreeManagementView.swift"), encoding: .utf8)
-        #expect(!source.contains(".disabled(project.worktrees.contains{$0.hierarchy != nil}"))
+        #expect(!source.contains(".disabled(inventory.worktrees.contains{$0.hierarchy != nil}"))
         #expect(source.contains("showingIntegrationSelection = true"))
         #expect(source.contains("graph.addedWorktreeIds"))
         #expect(source.contains("Open Parent Acceptance Session"))

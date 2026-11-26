@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import {AsyncCorptieStore} from "../src/store/asyncCorptieStore.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -16,13 +16,13 @@ async function fixture(t) {
   await store.initialize({ resolveDataPath: false });
   t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
   const agent = store.createAgent({ name: "Test", provider: "codex-app-server" });
-  const work = store.createWork({ name: "Test", contributorAgentIds: [agent.agentId] });
-  const parent = store.createTask({ title: "Parent", workId: work.id, mainAgentId: agent.agentId });
-  const child = store.createTask({ title: "Child", workId: work.id, mainAgentId: agent.agentId, parentTaskId: parent.id }, {},
+  const project = store.createProject({ name: "Test", contributorAgentIds: [agent.agentId] });
+  const parent = store.createTask({ title: "Parent", projectId: project.id, mainAgentId: agent.agentId });
+  const child = store.createTask({ title: "Child", projectId: project.id, mainAgentId: agent.agentId, parentTaskId: parent.id }, {},
     { expectedParentResourceVersion: store.getTask(parent.id).resource_version });
   store.upsertSession({ id: "session:main", title: "Parent", provider: "codex-app-server", agentId: agent.agentId,
-    workId: work.id, taskId: parent.id, sessionKind: "worker", status: "idle" });
-  store.bindSessionToTask("session:main", parent.id, work.id);
+    projectId: project.id, taskId: parent.id, sessionKind: "worker", status: "idle" });
+  store.bindSessionToTask("session:main", parent.id, project.id);
   store.createLogicalSessionRoute({logicalSessionId:"logical:parent",legacySessionId:"session:main",
     providerThreadId:"thread:parent",providerSessionId:"session:main",providerId:"codex-app-server",boundCwd:directory,sessionName:"Parent"});
   const calls = [], events = [];
@@ -30,9 +30,9 @@ async function fixture(t) {
     dirty: false, statusSummary: "", mergedIntoMain: false, deliveryComparison: { delivered: false, commitCount: 1 } } };
   store.db.run(`INSERT INTO task_delivery_worktrees(task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
     VALUES (?, 'fixture', 'worktree:child', 'fixture', 'now', 'now')`, [child.id]);
-  const port = workWorkspaceTestStore(store);
+  const port = projectWorkspaceTestStore(store);
   const deletion = new TaskDeletionService({ store: port,
-    authorize: ({ actor, task }) => task.work_id === work.id && (actor.type === "parent_session" && actor.id === "logical:parent"
+    authorize: ({ actor, task }) => task.project_id === project.id && (actor.type === "parent_session" && actor.id === "logical:parent"
       || actor.type === "user" && ["user:local-macos", "user:paired-device:device"].includes(actor.id)),
     inspectWorktree: async () => typeof inspection === "function" ? inspection() : inspection,
     removeWorktree: async () => { calls.push("remove"); return {}; },
@@ -87,7 +87,7 @@ test("explicit user click admits one existing deletion operation and replay does
 
 test("pending confirmation survives service reconstruction and paired approval uses the authenticated user", async t => {
   const f = await fixture(t), receipt = await f.request();
-  const restored = new ChildTaskDiscardConfirmationService({ store: workWorkspaceTestStore(f.store), deletion: f.deletion });
+  const restored = new ChildTaskDiscardConfirmationService({ store: projectWorkspaceTestStore(f.store), deletion: f.deletion });
   assert.equal((await restored.pendingNotices())[0].id, receipt.confirmationId);
   const api = new ClientSessionAPI({ store: f.store, resolveSession: () => f.reference.sessionId,
     respondToApproval: (_session, input, source) => restored.respond(f.reference, input, source) });
@@ -169,7 +169,7 @@ test("a pending confirmation expires when the child work has since been delivere
 
 test("clean parent cleanup asks once if a cascaded descendant still has unmerged work", async t => {
   const f = await fixture(t);
-  const nested = f.store.createTask({ title: "Nested", parentTaskId: f.child.id, workId: f.child.work_id, mainAgentId: f.child.main_agent_id }, {},
+  const nested = f.store.createTask({ title: "Nested", parentTaskId: f.child.id, projectId: f.child.project_id, mainAgentId: f.child.main_agent_id }, {},
     { expectedParentResourceVersion: f.store.getTask(f.child.id).resource_version });
   const inspect = f.deletion.inspectWorktree;
   f.setInspection(delivered());

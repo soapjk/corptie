@@ -310,7 +310,7 @@ private struct NativeBusinessCard: View {
         case .summary(let value): NativeBusinessTextSection(title: "会话摘要", text: value.text)
         case .work(let value):
             Text(value.name).font(.system(size: 12, weight: .medium))
-            NativeBusinessTextSection(title: "Work 概述", text: value.description)
+            NativeBusinessTextSection(title: "项目概述", text: value.description)
         case .task(let value):
             NativeBusinessProperty(title: "当前重点", value: value.summary.focus.isEmpty ? "暂无" : value.summary.focus)
             NativeBusinessProperty(title: "进展", value: value.summary.progress.isEmpty ? "暂无" : value.summary.progress)
@@ -348,7 +348,7 @@ private struct NativeBusinessCard: View {
                 }
             }
         case .focus(let list):
-            Text("当前 Work 中需要关注的未完成 Task，点击可打开对应会话。")
+            Text("当前项目中需要关注的未完成 Task，点击可打开对应会话。")
                 .font(.caption).foregroundStyle(.secondary)
             listContainer(count: list.items.count) {
                 ForEach(list.items) { row in
@@ -518,7 +518,7 @@ private struct NativeBusinessCard: View {
         case "sessionInfo": "会话信息"
         case "chatSummary": "会话摘要"
         case "taskInfo": "Task 信息"
-        case "workOverview": "Work 概述"
+        case "workOverview": "项目概述"
         case "focusTasks": "待关注 Task"
         case "contextReferences": "引用"
         case "artifacts": "Artifact"

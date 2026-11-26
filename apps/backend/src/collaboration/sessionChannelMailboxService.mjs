@@ -319,5 +319,5 @@ export function batchPresentation(items) {
 }
 
 function sameRecipientContext(left = {}, right = {}) {
-  return ["workId", "taskId", "routingVersion"].every(key => (left[key] ?? null) === (right[key] ?? null));
+  return ["projectId", "taskId", "routingVersion"].every(key => (left[key] ?? null) === (right[key] ?? null));
 }

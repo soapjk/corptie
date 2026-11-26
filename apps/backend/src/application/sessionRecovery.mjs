@@ -40,7 +40,7 @@ const ATTEMPT_FIELDS = new Set([
   "sourceBindingId", "sourceProviderSessionId", "sourceRoutingVersion", "sourceBindingGeneration",
   "targetBindingGeneration", "capabilityRevision", "boundarySequence", "boundaryTurnId",
   "triggerDeliveryId",
-  "repositoryId", "workspaceId", "worktreeId", "boundCwd", "workId", "taskId",
+  "repositoryId", "workspaceId", "worktreeId", "boundCwd", "projectId", "taskId",
   "instructionSources", "permissionSnapshot", "toolCatalog", "artifactReferences", "contextReferences",
   "strategy", "manifest", "manifestHash", "state", "cancelRequested", "replacement", "error",
   "metrics", "createdAt", "updatedAt", "completedAt"
@@ -207,7 +207,8 @@ export function renderReplayManifestForProvider(manifestInput) {
   return lines.join("\n");
 }
 
-export function normalizeSessionRecoveryAttempt(input) {
+export function normalizeSessionRecoveryAttempt(stored) {
+  const input = stored;
   assertClosedObject(input, ATTEMPT_FIELDS, "SessionRecoveryAttempt");
   const result = {
     ...input,

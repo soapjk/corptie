@@ -3,7 +3,7 @@ import CorptieClientCore
 
 enum NewSessionKind: String, CaseIterable, Identifiable {
     case assistantChat
-    case workChat
+    case projectChat
     case worker
 
     var id: String { rawValue }
@@ -11,7 +11,7 @@ enum NewSessionKind: String, CaseIterable, Identifiable {
     @MainActor var title: String {
         switch self {
         case .assistantChat: L10n("Assistant Chat")
-        case .workChat: L10n("Work Chat")
+        case .projectChat: L10n("Project Chat")
         case .worker: L10n("Worker Session")
         }
     }
@@ -51,7 +51,7 @@ enum WorkerSessionBackgroundRetryDecision: Equatable {
 }
 
 /// 统一 Session 创建入口。
-/// 任意 Agent 均可创建聊天；Work Chat 绑定 Work；Worker Session 同时绑定 Task。
+/// 任意 Agent 均可创建聊天；Project Chat 绑定 Project；Worker Session 同时绑定 Task。
 struct NewSessionCreationSheet: View {
     @ObservedObject private var modelCatalog = BackendClient.shared.modelCatalog
     @ObservedObject private var client = EntityAPIClient.shared
@@ -59,7 +59,7 @@ struct NewSessionCreationSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let fixedAgent: Role?
-    let fixedWork: Work?
+    let fixedProject: Project?
     let fixedCorptieTask: CorptieTask?
     let fixedKind: NewSessionKind?
     let submitsInBackground: Bool
@@ -68,7 +68,7 @@ struct NewSessionCreationSheet: View {
     @State private var kind: NewSessionKind
     @State private var selectedRoleId: String?
     @State private var selectedCorptieTaskId: String?
-    @State private var selectedWorkId: String?
+    @State private var selectedProjectId: String?
     @State private var sessionTitle = ""
     @State private var selectedProviderId = ""
     @State private var titleWasEdited = false
@@ -79,14 +79,14 @@ struct NewSessionCreationSheet: View {
 
     init(
         fixedAgent: Role? = nil,
-        fixedWork: Work? = nil,
+        fixedProject: Project? = nil,
         fixedCorptieTask: CorptieTask? = nil,
         fixedKind: NewSessionKind? = nil,
         submitsInBackground: Bool = false,
         onCreated: @escaping (TaskSession) -> Void = { _ in }
     ) {
         self.fixedAgent = fixedAgent
-        self.fixedWork = fixedWork
+        self.fixedProject = fixedProject
         self.fixedCorptieTask = fixedCorptieTask
         self.fixedKind = fixedKind
         self.submitsInBackground = submitsInBackground
@@ -94,14 +94,14 @@ struct NewSessionCreationSheet: View {
         let initialKind: NewSessionKind
         if fixedCorptieTask != nil {
             initialKind = .worker
-        } else if fixedWork != nil {
-            initialKind = .workChat
+        } else if fixedProject != nil {
+            initialKind = .projectChat
         } else {
             initialKind = fixedKind ?? .assistantChat
         }
         _kind = State(initialValue: initialKind)
         _selectedRoleId = State(initialValue: fixedAgent?.roleId)
-        _selectedWorkId = State(initialValue: fixedWork?.id)
+        _selectedProjectId = State(initialValue: fixedProject?.id)
         _selectedCorptieTaskId = State(initialValue: fixedCorptieTask?.id)
         _sessionTitle = State(initialValue: SessionCreationTitlePolicy.defaultTitle(
             taskTitle: fixedCorptieTask?.title,
@@ -115,7 +115,7 @@ struct NewSessionCreationSheet: View {
             Text(L10n("新建会话"))
                 .font(.title3.bold())
 
-            if fixedKind == nil, fixedAgent == nil, fixedWork == nil {
+            if fixedKind == nil, fixedAgent == nil, fixedProject == nil {
                 Picker(L10n("会话类型"), selection: $kind) {
                     ForEach(NewSessionKind.allCases) { option in
                         Text(option.title).tag(option)
@@ -137,8 +137,8 @@ struct NewSessionCreationSheet: View {
             switch kind {
             case .assistantChat:
                 assistantSection
-            case .workChat:
-                workSection
+            case .projectChat:
+                projectSection
             case .worker:
                 workerSection
             }
@@ -173,9 +173,9 @@ struct NewSessionCreationSheet: View {
         .frame(width: 500, height: 620)
         .task {
             async let roles: Void = client.refreshRoles()
-            async let works: Void = client.refreshWorks()
+            async let projects: Void = client.refreshProjects()
             if modelCatalog.agentProviders.isEmpty { await backendClient.loadProviders() }
-            _ = await (roles, works)
+            _ = await (roles, projects)
             reconcileProviderSelection()
             normalizeAgentSelection()
             applySuggestedTitle()
@@ -186,9 +186,9 @@ struct NewSessionCreationSheet: View {
             if kind == .worker, fixedCorptieTask == nil, tasks.isEmpty {
                 await loadCorptieTasks()
             }
-            if kind == .workChat, client.works.isEmpty {
-                await client.refreshWorks()
-                if selectedWorkId == nil { selectedWorkId = client.works.first?.id }
+            if kind == .projectChat, client.projects.isEmpty {
+                await client.refreshProjects()
+                if selectedProjectId == nil { selectedProjectId = client.projects.first?.id }
             }
         }
         .onChange(of: selectedRoleId) { _, _ in applySuggestedTitle() }
@@ -196,8 +196,8 @@ struct NewSessionCreationSheet: View {
             normalizeAgentSelection()
             applySuggestedTitle()
         }
-        .onChange(of: selectedWorkId) { _, _ in
-            if kind == .workChat { normalizeAgentSelection() }
+        .onChange(of: selectedProjectId) { _, _ in
+            if kind == .projectChat { normalizeAgentSelection() }
         }
         .onChange(of: modelCatalog.agentProviders) { _, _ in reconcileProviderSelection() }
     }
@@ -333,32 +333,32 @@ struct NewSessionCreationSheet: View {
     }
 
     @ViewBuilder
-    private var workSection: some View {
+    private var projectSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L10n("选择 Work"))
+            Text(L10n("选择项目"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            if let fixedWork {
+            if let fixedProject {
                 selectedRow(
-                    title: fixedWork.name,
-                    subtitle: fixedWork.description.isEmpty ? fixedWork.status : fixedWork.description,
+                    title: fixedProject.name,
+                    subtitle: fixedProject.description.isEmpty ? fixedProject.status : fixedProject.description,
                     systemImage: "target"
                 )
-            } else if client.works.isEmpty {
+            } else if client.projects.isEmpty {
                 ContentUnavailableView(
-                    L10n("暂无 Work"),
+                    L10n("暂无项目"),
                     systemImage: "scope",
-                    description: Text(L10n("Work Chat 必须绑定一个 Work。"))
+                    description: Text(L10n("项目讨论必须绑定一个项目。"))
                 )
                 .frame(maxWidth: .infinity, minHeight: 120)
             } else {
-                List(client.works, selection: $selectedWorkId) { work in
+                List(client.projects, selection: $selectedProjectId) { project in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(work.name).font(.body.weight(.medium))
-                        Text(work.description.isEmpty ? work.status : work.description)
+                        Text(project.name).font(.body.weight(.medium))
+                        Text(project.description.isEmpty ? project.status : project.description)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    .tag(work.id)
+                    .tag(project.id)
                 }
                 .listStyle(.inset)
                 .frame(minHeight: 150)
@@ -366,27 +366,27 @@ struct NewSessionCreationSheet: View {
         }
         if fixedAgent == nil {
             choiceSection(
-                title: L10n("选择 Work 角色"),
-                emptyTitle: L10n("Work 暂无可用角色"),
-                emptyDescription: L10n("请先在 Work 详情中分配角色。"),
-                rows: workAgents
+                title: L10n("选择项目角色"),
+                emptyTitle: L10n("项目暂无可用角色"),
+                emptyDescription: L10n("请先在项目详情中分配角色。"),
+                rows: projectAgents
             ) { agent in agentChoiceRow(agent) }
         }
     }
 
-    private var workAgents: [Role] {
-        let work = fixedWork ?? client.works.first(where: { $0.id == selectedWorkId })
-        guard let work else { return [] }
-        let contributorIds = Set(work.contributorRoleIds)
+    private var projectAgents: [Role] {
+        let project = fixedProject ?? client.projects.first(where: { $0.id == selectedProjectId })
+        guard let project else { return [] }
+        let contributorIds = Set(project.contributorRoleIds)
         return client.roles.filter { contributorIds.contains($0.roleId) }
     }
 
     private var workerRoles: [Role] {
         guard let task = selectedCorptieTask,
-              let work = client.works.first(where: { $0.id == task.workId }) else {
+              let project = client.projects.first(where: { $0.id == task.projectId }) else {
             return client.roles
         }
-        let assignedIds = Set(work.contributorRoleIds)
+        let assignedIds = Set(project.contributorRoleIds)
         return client.roles.filter { assignedIds.contains($0.roleId) }
     }
 
@@ -396,7 +396,7 @@ struct NewSessionCreationSheet: View {
               modelCatalog.agentProviders.descriptor(matching: selectedProviderId)?.isExecutionEnabled != false else { return false }
         switch kind {
         case .assistantChat: return true
-        case .workChat: return selectedWorkId != nil
+        case .projectChat: return selectedProjectId != nil
         case .worker: return selectedCorptieTaskId != nil
         }
     }
@@ -476,10 +476,10 @@ struct NewSessionCreationSheet: View {
 
     private func normalizeAgentSelection() {
         if let fixedAgent {
-            if let fixedWork {
-                kind = .workChat
-                selectedWorkId = fixedWork.id
-                selectedRoleId = fixedWork.contributorRoleIds.contains(fixedAgent.roleId) ? fixedAgent.roleId : nil
+            if let fixedProject {
+                kind = .projectChat
+                selectedProjectId = fixedProject.id
+                selectedRoleId = fixedProject.contributorRoleIds.contains(fixedAgent.roleId) ? fixedAgent.roleId : nil
             } else if fixedCorptieTask != nil {
                 kind = .worker
                 selectedRoleId = fixedAgent.roleId
@@ -491,7 +491,7 @@ struct NewSessionCreationSheet: View {
         let candidates: [Role]
         switch kind {
         case .assistantChat: candidates = client.roles
-        case .workChat: candidates = workAgents
+        case .projectChat: candidates = projectAgents
         case .worker: candidates = workerRoles
         }
         if !candidates.contains(where: { $0.roleId == selectedRoleId }) {
@@ -546,13 +546,13 @@ struct NewSessionCreationSheet: View {
                     providerId: selectedProviderId,
                     title: requestedTitle
                 )
-            case .workChat:
-                guard let workId = selectedWorkId else {
+            case .projectChat:
+                guard let projectId = selectedProjectId else {
                     isCreating = false
                     return
                 }
-                result = await client.startWorkChat(
-                    workId: workId,
+                result = await client.startProjectChat(
+                    projectId: projectId,
                     roleId: roleId,
                     providerId: selectedProviderId,
                     title: requestedTitle

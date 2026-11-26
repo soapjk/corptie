@@ -86,7 +86,7 @@ export class CollaborationHttpClient {
           ...(this.roleId ? { "x-corptie-role-id": this.roleId } : {}),
           ...(this.sessionScope.sessionId ? { "x-corptie-session-id": this.sessionScope.sessionId } : {}),
           ...(this.sessionScope.providerBindingId ? { "x-corptie-provider-binding-id": this.sessionScope.providerBindingId } : {}),
-          ...(this.sessionScope.workId ? { "x-corptie-work-id": this.sessionScope.workId } : {}),
+          ...(this.sessionScope.projectId ? { "x-corptie-project-id": this.sessionScope.projectId } : {}),
           ...(this.sessionScope.taskId ? { "x-corptie-task-id": this.sessionScope.taskId } : {})
         }
       });

@@ -2,17 +2,17 @@ import SwiftUI
 import CorptieConversation
 
 /// Renders the workspace rail; selection and sheet ownership remain in the console.
-struct ConsoleWorkRail: View {
-    let works: [Work]
+struct ConsoleProjectRail: View {
+    let projects: [Project]
     let sessions: [TaskSession]
-    let selectedWorkId: String?
+    let selectedProjectId: String?
     let selectAssistantSpace: () -> Void
-    let selectWorkSpace: (String) -> Void
-    let editWork: (Work) -> Void
-    let deleteWork: (Work) -> Void
+    let selectProjectSpace: (String) -> Void
+    let editProject: (Project) -> Void
+    let deleteProject: (Project) -> Void
 
     var body: some View {
-        let unreadSummary = WorkRailUnreadSummary(
+        let unreadSummary = ProjectRailUnreadSummary(
             sessions: sessions
         )
         return VStack(spacing: 8) {
@@ -22,7 +22,7 @@ struct ConsoleWorkRail: View {
                 consoleRailIcon(
                     systemImage: "sparkles",
                     label: L10n("Assistant"),
-                    isSelected: selectedWorkId == nil,
+                    isSelected: selectedProjectId == nil,
                     hasUnread: unreadSummary.hasUnreadAssistantSessions
                 )
             }
@@ -34,41 +34,41 @@ struct ConsoleWorkRail: View {
             ScrollViewReader { scrollProxy in
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 8) {
-                        ForEach(works) { work in
+                        ForEach(projects) { project in
                             Button {
-                                selectWorkSpace(work.id)
+                                selectProjectSpace(project.id)
                             } label: {
                                 consoleRailIcon(
-                                    text: workInitials(work.name),
-                                    avatarPath: work.avatarPath,
-                                    objectiveID: work.id,
-                                    label: work.name,
-                                    isSelected: selectedWorkId == work.id,
-                                    hasUnread: unreadSummary.workIDs.contains(work.id)
+                                    text: projectInitials(project.name),
+                                    avatarPath: project.avatarPath,
+                                    objectiveID: project.id,
+                                    label: project.name,
+                                    isSelected: selectedProjectId == project.id,
+                                    hasUnread: unreadSummary.projectIDs.contains(project.id)
                                 )
                                 .contextMenu {
                                     Button(L10n("编辑"), systemImage: "square.and.pencil") {
-                                        editWork(work)
+                                        editProject(project)
                                     }
                                     Divider()
                                     Button(L10n("删除"), systemImage: "trash", role: .destructive) {
-                                        deleteWork(work)
+                                        deleteProject(project)
                                     }
                                 }
                             }
                             .buttonStyle(.plain)
-                            .id(work.id)
+                            .id(project.id)
                         }
                     }
                     .padding(.vertical, 10)
                     .background(ConsoleOverlayScroller(placeOnLeadingEdge: true))
                 }
-                .mask(workRailScrollMask)
+                .mask(projectRailScrollMask)
                 .onAppear {
-                    scrollSelectedWorkIntoView(using: scrollProxy, animated: false)
+                    scrollSelectedProjectIntoView(using: scrollProxy, animated: false)
                 }
-                .onChange(of: selectedWorkId) { _, _ in
-                    scrollSelectedWorkIntoView(using: scrollProxy, animated: true)
+                .onChange(of: selectedProjectId) { _, _ in
+                    scrollSelectedProjectIntoView(using: scrollProxy, animated: true)
                 }
             }
 
@@ -76,7 +76,7 @@ struct ConsoleWorkRail: View {
         .padding(.vertical, 10)
     }
 
-    private var workRailScrollMask: some View {
+    private var projectRailScrollMask: some View {
         VStack(spacing: 0) {
             LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                 .frame(height: 10)
@@ -86,12 +86,12 @@ struct ConsoleWorkRail: View {
         }
     }
 
-    private func scrollSelectedWorkIntoView(
+    private func scrollSelectedProjectIntoView(
         using proxy: ScrollViewProxy,
         animated: Bool
     ) {
-        guard let selectedWorkId else { return }
-        let action = { proxy.scrollTo(selectedWorkId, anchor: .center) }
+        guard let selectedProjectId else { return }
+        let action = { proxy.scrollTo(selectedProjectId, anchor: .center) }
         if animated {
             withAnimation(.easeInOut(duration: 0.18), action)
         } else {
@@ -157,7 +157,7 @@ struct ConsoleWorkRail: View {
         .animation(.easeInOut(duration: 0.15), value: hasUnread)
     }
 
-    private func workInitials(_ name: String) -> String {
+    private func projectInitials(_ name: String) -> String {
         let compact = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return compact.isEmpty ? "?" : String(compact.prefix(2)).uppercased()
     }

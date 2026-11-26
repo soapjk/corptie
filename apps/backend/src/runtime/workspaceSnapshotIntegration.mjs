@@ -1,4 +1,4 @@
-import {workspaceOutcomeUnknown} from "../application/workWorkspaceOutcome.mjs";
+import {workspaceOutcomeUnknown} from "../application/projectWorkspaceOutcome.mjs";
 const coded = (code,message=code,extra={}) => Object.assign(new Error(message),{code,statusCode:409,...extra});
 const identity = ["-c","user.name=Corptie","-c","user.email=snapshot@corptie.local","-c","commit.gpgsign=false"];
 

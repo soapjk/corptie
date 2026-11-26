@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
@@ -25,12 +25,12 @@ async function fixture(t,{owner=true}={}) {
   const repository=store.getGitRepository(snapshot.repository.id),workspace=store.listGitWorktrees(repository.id).find(tree=>tree.isMain);
   if(owner) {
     const agent=store.createAgent({name:"Fixture",role:"independentContributor"});
-    store.createWork({name:"Fixture",workspaceId:repository.workspaceId,contributorAgentIds:[agent.agentId]});
+    store.createProject({name:"Fixture",workspaceId:repository.workspaceId,contributorAgentIds:[agent.agentId]});
   }
   const artifactService=new ArtifactService({store,contentRoot:join(directory,"artifacts")});
   await artifactService.initialize();
-  const manager=new GitWorkspaceManager({store:workWorkspaceTestStore(store),ensureCommitGate:(path,args)=>assertManagedArtifactGitOperation(path,args,{verifyPromotion:fixed=>artifactService.verifyRepositoryPromotion(fixed)})}),service=new MarkdownCommitPolicyService({store:workWorkspaceTestStore(store),gitWorkspaces:manager,artifactService});
-  const context={project:{id:repository.id,mainPath:root},workspace};
+  const manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(store),ensureCommitGate:(path,args)=>assertManagedArtifactGitOperation(path,args,{verifyPromotion:fixed=>artifactService.verifyRepositoryPromotion(fixed)})}),service=new MarkdownCommitPolicyService({store:projectWorkspaceTestStore(store),gitWorkspaces:manager,artifactService});
+  const context={repository:{id:repository.id,mainPath:root},workspace};
   const prepare=()=>service.inspectCommitPolicy(context);
   const commit=(reviewId,decisions,extra={})=>service.commit(context,{reviewId,commitMessage:"User supplied message",decisions,...extra},async()=>null);
   return {directory,root,git,store,manager,service,artifactService,context,prepare,commit};
@@ -38,7 +38,7 @@ async function fixture(t,{owner=true}={}) {
 
 test("rollback review allows a main commit while a rollback writer or Git merge still blocks it",async t=>{
   const f=await fixture(t);
-  const job=f.store.createWorktreeIntegrationJob({repositoryId:f.context.project.id,status:"cancellation_requested",
+  const job=f.store.createWorktreeIntegrationJob({repositoryId:f.context.repository.id,status:"cancellation_requested",
     phase:"rollback_running",planFingerprint:"test",details:{plan:{reservedWorktreeIds:[f.context.workspace.worktreeId]}}});
   await writeFile(join(f.root,"code.js"),"changed");
   let review=await f.prepare();

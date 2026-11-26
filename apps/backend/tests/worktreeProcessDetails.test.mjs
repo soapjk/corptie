@@ -8,7 +8,7 @@ test('system states distinguish a live reparented process from a zombie and expo
     const pid = Number(args[1]);
     return { stdout: pid === 10 ? '1 S 01:10 node\n' : pid === 11 ? '100 Z 00:05 node\n' : '100 R 00:01 /Applications/Editor.app/Contents/MacOS/Editor\n' };
   };
-  const rows = await worktreeProcessDetails([10, 11, 12].map(pid => ({ pid, path: '/work' })), { execute });
+  const rows = await worktreeProcessDetails([10, 11, 12].map(pid => ({ pid, path: '/project' })), { execute });
   assert.equal(rows[0].state, 'waiting');
   assert.equal(rows[0].orphaned, true);
   assert.equal(rows[0].executablePath, '/opt/homebrew/bin/node');
@@ -16,11 +16,11 @@ test('system states distinguish a live reparented process from a zombie and expo
   assert.equal(rows[1].orphaned, false);
   assert.equal(rows[2].applicationName, 'Editor');
   assert.equal(rows[2].applicationPath, '/Applications/Editor.app');
-  assert.equal(rows[2].workingDirectory, '/work');
+  assert.equal(rows[2].workingDirectory, '/project');
 });
 
 test('missing process details remain explicit and do not fabricate a name or purpose', async () => {
-  const [row] = await worktreeProcessDetails([{ pid: 10, path: '/work' }], { execute: async () => { throw new Error('denied'); } });
+  const [row] = await worktreeProcessDetails([{ pid: 10, path: '/project' }], { execute: async () => { throw new Error('denied'); } });
   assert.equal(row.detailError, 'PROCESS_DETAILS_UNAVAILABLE');
   assert.equal(row.state, 'unknown');
   assert.equal(row.processName, undefined);
@@ -37,7 +37,7 @@ test('process observations have bounded parallelism and never request arguments 
     running--;
     return { stdout: '100 T 00:01 /bin/sleep\n' };
   };
-  const rows = await worktreeProcessDetails(Array.from({ length: 20 }, (_, pid) => ({ pid: pid + 10, path: '/work' })), { execute });
+  const rows = await worktreeProcessDetails(Array.from({ length: 20 }, (_, pid) => ({ pid: pid + 10, path: '/project' })), { execute });
   assert.equal(rows.length, 20);
   assert.equal(maximum, 4);
   assert.equal(rows.every(row => row.state === 'stopped'), true);

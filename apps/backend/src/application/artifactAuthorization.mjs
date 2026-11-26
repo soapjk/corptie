@@ -25,10 +25,10 @@ export class SessionAuthorizationResolver {
     if (!agent) throw bindingError("Session Agent binding is invalid.");
     if (!invocation && input.actorId && input.actorId !== session.agentId) throw bindingError("Authenticated Agent does not match the Session binding.");
     const sessionKind = session.sessionKind;
-    if (!["worker", "workChat", "assistantChat"].includes(sessionKind)) throw bindingError("Session kind is invalid.");
+    if (!["worker", "projectChat", "assistantChat"].includes(sessionKind)) throw bindingError("Session kind is invalid.");
     if (input.expectedSessionKind && input.expectedSessionKind !== sessionKind) throw bindingError("Session kind changed.");
-    const work = session.workId ? this.store.getWork(session.workId) : null;
-    if (sessionKind !== "assistantChat" && !work) throw bindingError("Session Work binding is invalid.");
+    const project = session.projectId ? this.store.getProject(session.projectId) : null;
+    if (sessionKind !== "assistantChat" && !project) throw bindingError("Session Project binding is invalid.");
     let task = null;
     if (sessionKind === "worker") {
       task = session.taskId ? this.store.getTask(session.taskId) : null;
@@ -36,7 +36,7 @@ export class SessionAuthorizationResolver {
       // write still require the exact current Session; a shadow is not its owner.
       const delegatedRead = input.allowCoordinationRead === true && logical
         && coordinationDelegation(this.store, logical.logicalSessionId)?.taskId === task?.id;
-      if (!task || task.work_id !== work.id
+      if (!task || task.project_id !== project.id
         || task.current_session_id !== session.id && !delegatedRead
         || task.deletion_status === "deleting") {
         throw bindingError("Worker Session no longer owns its exact Task binding.");
@@ -55,7 +55,7 @@ export class SessionAuthorizationResolver {
     const authorizationRevision = revision([
       logicalSessionId, logical?.routingVersion ?? 0, providerBindingId,
       session.id, session.updatedAt ?? "", sessionKind, session.agentId,
-      work?.id, task?.id ?? "", task?.resource_version ?? 0,
+      project?.id, task?.id ?? "", task?.resource_version ?? 0,
       task?.updated_at ?? ""
     ]);
     return Object.freeze({
@@ -63,7 +63,7 @@ export class SessionAuthorizationResolver {
       productSessionId: session.id,
       sessionKind,
       agentId: session.agentId,
-      workId: work?.id ?? null,
+      projectId: project?.id ?? null,
       taskId: task?.id ?? null,
       providerBindingId,
       authorizationRevision,
@@ -89,7 +89,7 @@ export class ArtifactReferenceAuthorizer {
     // Body access always names the exact authorization record. Merely having
     // some related Reference is not an implicit content grant.
     if (!explicitReferenceId) throw hiddenArtifactError();
-    const isManager = ["workChat", "local_user", "platform_admin"].includes(context.kind);
+    const isManager = ["projectChat", "local_user", "platform_admin"].includes(context.kind);
     const references = this.store.listArtifactReferences({ artifactId }).filter((reference) =>
       !reference.revokedAt
       && (context.productSessionId || isManager

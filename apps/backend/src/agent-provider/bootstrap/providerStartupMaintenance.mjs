@@ -6,7 +6,7 @@ import { ensureCorptieOpenClackyRuntime as prepareOpenClackyRuntime } from "../.
 // Provider-specific startup composition. Creating this runner performs no I/O;
 // the host schedules it only after the listener and Store are ready.
 export function createProviderStartupMaintenance({
-  workSessionStartupCoordinator, projectToolsetInitializer,
+  projectSessionStartupCoordinator, projectToolsetInitializer,
   environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
   codexRuntime, openClackyManager, emptyCodexBindingPreflight,
   toolBootstrapBindingPreflight, setProviderRuntimeReadiness,
@@ -19,7 +19,7 @@ export function createProviderStartupMaintenance({
   ensureCorptieOpenClackyRuntime = prepareOpenClackyRuntime,
 }) {
   async function runProviderStartupMaintenance(worktreeSource) {
-    const recoveredInterruptedTaskStarts = await workSessionStartupCoordinator.recoverInterruptedStarts();
+    const recoveredInterruptedTaskStarts = await projectSessionStartupCoordinator.recoverInterruptedStarts();
     if (recoveredInterruptedTaskStarts > 0) {
       console.warn(`[task-start-recovery] ${JSON.stringify({ recoveredInterruptedTaskStarts })}`);
     }

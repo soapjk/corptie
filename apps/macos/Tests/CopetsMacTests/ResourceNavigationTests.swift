@@ -15,8 +15,8 @@ import CorptieClientCore
         #expect(router.selectedTab == .console)
         #expect(router.pendingSessionId == "session:source")
         #expect(router.resourceFocus == focus)
-        router.openResource(.init(id: "", workId: "work:one"))
-        #expect(router.resourceFocus?.workId == "work:one")
+        router.openResource(.init(id: "", projectId: "project:one"))
+        #expect(router.resourceFocus?.projectId == "project:one")
         #expect(router.selectedTab == .resources)
     }
 }

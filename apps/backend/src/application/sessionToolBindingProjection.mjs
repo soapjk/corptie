@@ -12,7 +12,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       platformAdmin: isPlatformSession(store,session),
       purpose: "session",
       sessionKind: session?.sessionKind ?? "legacy",
-      workId: session?.workId ?? null,
+      projectId: session?.projectId ?? null,
       taskId: session?.taskId ?? null,
       sessionId: session?.id ?? null,
       logicalSessionId: logical?.logicalSessionId ?? session?.external?.logicalSessionId ?? null,
@@ -31,8 +31,8 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
     const startupAuthorization = session?.sessionKind === "worker" && task?.current_session_id !== session.id
       ? (store.selectOne(
         `SELECT startup.startup_operation_id, startup.resource_version
-         FROM work_session_startup_operations startup
-         JOIN work_session_startup_bindings binding
+         FROM project_session_startup_operations startup
+         JOIN project_session_startup_bindings binding
            ON binding.startup_operation_id=startup.startup_operation_id
          WHERE startup.task_id=? AND startup.legacy_session_id=? AND startup.logical_session_id=?
            AND startup.provider_id=? AND startup.state IN ('session_bound','provider_bound')
@@ -61,7 +61,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       tombstoned: session?.deletedAt != null,
       sessionId: session?.id ?? null,
       sessionKind: session?.sessionKind ?? "legacy",
-      workId: session?.workId ?? null,
+      projectId: session?.projectId ?? null,
       taskId: session?.taskId ?? null,
       currentTaskSessionId: task?.current_session_id ?? null,
       taskSessionAuthorization: task?.current_session_id === session?.id
@@ -94,7 +94,7 @@ export function createSessionToolBindingProjection({ store, prepareDesiredReplac
       tombstoned: false,
       sessionId: session?.id ?? null,
       sessionKind: session?.sessionKind ?? "legacy",
-      workId: session?.workId ?? null,
+      projectId: session?.projectId ?? null,
       taskId: session?.taskId ?? null,
       currentTaskSessionId: task?.current_session_id ?? null,
       agentId: session?.agentId ?? null,

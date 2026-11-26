@@ -192,8 +192,8 @@ test("real TLS route boundary and authenticated local approval", async () => {
   await writeFile(avatarPath, Buffer.from("89504e470d0a1a0a", "hex"));
   const gateway = new ClientDeviceGateway(f.authority, { readAPI: {
     list: (kind, query) => ({ schemaVersion: 1, items: [{ id: `${kind}:one` }], limit: query.get("limit") }),
-    workAvatar: async workId => {
-      if (workId !== "work:one") throw Object.assign(new Error("AVATAR_NOT_FOUND"), { code: "AVATAR_NOT_FOUND", status: 404 });
+    projectAvatar: async projectId => {
+      if (projectId !== "work:one") throw Object.assign(new Error("AVATAR_NOT_FOUND"), { code: "AVATAR_NOT_FOUND", status: 404 });
       return { path: avatarPath, contentType: "image/png", size: 8, etag: '"8-1"' };
     }
   }, controlAPI: {
@@ -202,9 +202,9 @@ test("real TLS route boundary and authenticated local approval", async () => {
   }, worktreeAPI: {
     localState: async (repositoryId, worktreeId, input) => ({ schemaVersion: 1, repositoryId, worktreeId,
       state: input === null ? "missing" : "ready", scope: "worktreeLocal" }),
-    repository: async (id, options) => ({ repository: { id }, project: { worktrees: [] }, options }),
+    repository: async (id, options) => ({ repository: { id }, inventory: { worktrees: [] }, options }),
     gitHubPushStatus: async (repositoryId, worktreeId) => ({ repositoryId, worktreeId, gitHubPush: { available: true } }),
-    developmentService: async repositoryId => ({ projectId: repositoryId, service: { state: "stopped" } }),
+    developmentService: async repositoryId => ({ repositoryId, service: { state: "stopped" } }),
     job: id => ({ job: { id, status: "running" } }),
     createPlan: async (repositoryId, input) => ({ job: { id: "job:one", repositoryId, input } }),
     createCandidate: async (repositoryId, input) => ({ candidate: { id: "candidate:one", repositoryId, input } }),
@@ -258,7 +258,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     },
     receipt(identity, requestId) { return { requestId, deviceId: identity.deviceId }; },
     capabilities() { return { schemaVersion: 1 }; },
-    workCreationOptions() { return { schemaVersion: 1, agents: [{ id: "agent:test", name: "Test" }] }; },
+    projectCreationOptions() { return { schemaVersion: 1, agents: [{ id: "agent:test", name: "Test" }] }; },
     chatCreation: {},
     chatCreationOptions() { return { schemaVersion: 1, agents: [{ id: "agent:test", name: "Test" }], providers: [] }; },
     createChat(identity, input, revalidate) {
@@ -266,9 +266,9 @@ test("real TLS route boundary and authenticated local approval", async () => {
       return { schemaVersion: 1, requestId: input.requestId, kind: "chat_create", status: "completed",
         entityResult: { sessionId: "session:new", title: input.title } };
     },
-    createWork(identity, input, revalidate) {
+    createProject(identity, input, revalidate) {
       assert.equal(revalidate().deviceId, identity.deviceId);
-      return { schemaVersion: 1, requestId: input.requestId, kind: "work_create", status: "completed" };
+      return { schemaVersion: 1, requestId: input.requestId, kind: "project_create", status: "completed" };
     },
     createTask(identity, sessionId, input, revalidate) {
       assert.equal(revalidate().deviceId, identity.deviceId);
@@ -318,16 +318,16 @@ test("real TLS route boundary and authenticated local approval", async () => {
     async taskDeletionPlan(identity, taskId) {
       return { schemaVersion: 1, taskId, status: "safe" };
     },
-    workManagement(identity, workId) {
-      return { schemaVersion: 1, work: { id: workId }, actions: {} };
+    projectManagement(identity, projectId) {
+      return { schemaVersion: 1, project: { id: projectId }, actions: {} };
     },
     taskCommand(identity, taskId, command, input, revalidate) {
       assert.equal(revalidate().deviceId, identity.deviceId);
       return { schemaVersion: 1, requestId: input.requestId, kind: `task_${command}`, status: "completed", entityResult: { taskId } };
     },
-    workCommand(identity, workId, command, input, revalidate) {
+    projectCommand(identity, projectId, command, input, revalidate) {
       assert.equal(revalidate().deviceId, identity.deviceId);
-      return { schemaVersion: 1, requestId: input.requestId, kind: `work_${command}`, status: "completed", entityResult: { workId } };
+      return { schemaVersion: 1, requestId: input.requestId, kind: `work_${command}`, status: "completed", entityResult: { projectId } };
     }
   } });
   const remoteAgent = new https.Agent({ keepAlive: true });
@@ -394,14 +394,14 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal(reliable.body.status, "accepted");
     assert.equal(reliableCalls.length, 1);
     assert.equal((await call(`${reliableRoute}?unsafe=1`, { token: creds.accessToken, method: "POST", value: {} })).status, 403);
-    assert.equal((await call("/client/v1/works?limit=1")).status, 401);
-    for (const kind of ["works", "tasks", "sessions"]) {
+    assert.equal((await call("/client/v1/projects?limit=1")).status, 401);
+    for (const kind of ["projects", "tasks", "sessions"]) {
       const page = await call(`/client/v1/${kind}?limit=1`, { token: creds.accessToken });
       assert.equal(page.status, 200);
       assert.equal(page.body.items[0].id, `${kind}:one`);
       assert.equal((await call(`/client/v1/${kind}`, { method: "POST", token: creds.accessToken, value: {} })).status, 404);
     }
-    const avatarRoute = "/client/v1/works/work%3Aone/avatar";
+    const avatarRoute = "/client/v1/projects/work%3Aone/avatar";
     assert.equal((await call(avatarRoute)).status, 401);
     const avatar = await call(avatarRoute, { token: creds.accessToken });
     assert.equal(avatar.status, 200);
@@ -409,7 +409,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal(avatar.headers["x-content-type-options"], "nosniff");
     assert.equal(avatar.raw.toString("hex"), "89504e470d0a1a0a");
     assert.equal((await call(avatarRoute, { token: creds.accessToken, headers: { "if-none-match": '"8-1"' } })).status, 304);
-    assert.equal((await call("/client/v1/works/work%3Atwo/avatar", { token: creds.accessToken })).status, 404);
+    assert.equal((await call("/client/v1/projects/work%3Atwo/avatar", { token: creds.accessToken })).status, 404);
     assert.equal((await call(`${avatarRoute}?x=1`, { token: creds.accessToken })).status, 403);
     assert.equal((await call(avatarRoute, { token: creds.accessToken, method: "POST", value: {} })).status, 404);
     for (const path of ["/settings", "/state/snapshot", "/internal/client-devices", "/sessions/x/messages"]) {
@@ -568,14 +568,14 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call(`${newChatPath}?x=1`, { token: creds.accessToken })).status, 403);
     assert.equal((await call(newChatPath, { token: creds.accessToken, method: "DELETE" })).status, 404);
     gateway.buckets.clear();
-    const newWorkPath = "/client/v1/works/create";
-    assert.equal((await call(newWorkPath)).status, 401);
-    assert.equal((await call(newWorkPath, { token: creds.accessToken })).body.agents[0].id, "agent:test");
-    const newWork = await call(newWorkPath, { token: creds.accessToken, method: "POST", value: { requestId: "work_create_1", name: "Work" } });
-    assert.equal(newWork.status, 202);
-    assert.equal(newWork.body.kind, "work_create");
-    assert.equal((await call(`${newWorkPath}?x=1`, { token: creds.accessToken })).status, 403);
-    assert.equal((await call(newWorkPath, { token: creds.accessToken, method: "DELETE" })).status, 404);
+    const newProjectPath = "/client/v1/projects/create";
+    assert.equal((await call(newProjectPath)).status, 401);
+    assert.equal((await call(newProjectPath, { token: creds.accessToken })).body.agents[0].id, "agent:test");
+    const newProject = await call(newProjectPath, { token: creds.accessToken, method: "POST", value: { requestId: "project_create_1", name: "Project" } });
+    assert.equal(newProject.status, 202);
+    assert.equal(newProject.body.kind, "project_create");
+    assert.equal((await call(`${newProjectPath}?x=1`, { token: creds.accessToken })).status, 403);
+    assert.equal((await call(newProjectPath, { token: creds.accessToken, method: "DELETE" })).status, 404);
     const createInput = { requestId: "create_123", title: "Task" };
     const cancelPath = "/client/v1/sessions/session%3Atest/cancel-queued-message";
     // Route coverage is independent of the production burst-limit test.
@@ -593,7 +593,7 @@ test("real TLS route boundary and authenticated local approval", async () => {
     const choices = await call(`${createPath}?providerId=provider%3Atest`, { token: creds.accessToken });
     assert.equal(choices.status, 200);
     assert.equal(choices.body.providerId, "provider:test");
-    assert.equal((await call(`${createPath}?work=other`, { token: creds.accessToken, method: "POST", value: createInput })).status, 403);
+    assert.equal((await call(`${createPath}?project=other`, { token: creds.accessToken, method: "POST", value: createInput })).status, 403);
     // Pairing approval exposes every client feature supported by the server.
     assert.equal((await call("/client/v1/search?q=history")).status, 401);
     assert.equal((await call("/client/v1/search?q=history", { token: creds.accessToken })).body.query, "history");
@@ -604,10 +604,10 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal((await call(operationPath, { token: creds.accessToken, method: "POST", value: {} })).status, 404);
     assert.equal((await call(operationPath + "?unsafe=1", { token: creds.accessToken })).status, 403);
     const taskPath = "/client/v1/tasks/task%3Aone";
-    const workPath = "/client/v1/works/work%3Aone";
+    const projectPath = "/client/v1/projects/work%3Aone";
     const capabilities = (await call("/client/v1/capabilities", { token: creds.accessToken })).body;
     assert.equal(capabilities.taskManagement, true);
-    assert.equal(capabilities.workManagement, true);
+    assert.equal(capabilities.projectManagement, true);
     assert.equal((await call(`${taskPath}/management`, { token: creds.accessToken })).body.task.id, "task:one");
     assert.equal((await call(`${taskPath}/deletion`, { token: creds.accessToken })).body.status, "safe");
     assert.equal((await call(`${taskPath}/management?x=1`, { token: creds.accessToken })).status, 403);
@@ -619,11 +619,11 @@ test("real TLS route boundary and authenticated local approval", async () => {
     assert.equal(archived.body.kind, "task_archive");
     assert.deepEqual(archived.body.entityResult, { taskId: "task:one" });
     assert.equal((await call(`${taskPath}/delete`, { token: creds.accessToken, method: "POST", value: { requestId: "delete_1234", mode: "safe" } })).body.kind, "task_delete");
-    assert.equal((await call(`${workPath}/management`, { token: creds.accessToken })).body.work.id, "work:one");
-    const workUpdate = await call(`${workPath}/update`, { token: creds.accessToken, method: "POST", value: { requestId: "update_work1", name: "New" } });
-    assert.equal(workUpdate.status, 202, JSON.stringify(workUpdate.body));
-    assert.equal(workUpdate.body.kind, "work_update");
-    assert.equal((await call(`${workPath}/deletion`, { token: creds.accessToken })).status, 404);
+    assert.equal((await call(`${projectPath}/management`, { token: creds.accessToken })).body.project.id, "work:one");
+    const projectUpdate = await call(`${projectPath}/update`, { token: creds.accessToken, method: "POST", value: { requestId: "update_work1", name: "New" } });
+    assert.equal(projectUpdate.status, 202, JSON.stringify(projectUpdate.body));
+    assert.equal(projectUpdate.body.kind, "project_update");
+    assert.equal((await call(`${projectPath}/deletion`, { token: creds.accessToken })).status, 404);
     const sent = await call(messagesPath, { token: creds.accessToken, method: "POST", value: { requestId: "request_123", text: "test" } });
     assert.equal(sent.status, 202);
     assert.equal(sent.body.kind, "send");

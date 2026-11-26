@@ -28,14 +28,14 @@ export function prepareClaudeProviderSessionInput(input = {}, {
 
 // The startup coordinator supplies an already verified ExecutionSpace.
 // This port checks inventory ownership; it does not create or switch a Workspace.
-export async function startPreparedWorkSession({
+export async function startPreparedProjectSession({
   taskId, assigneeAgentId, providerId, title, workspace, idempotencyKey, sourceSessionId,
   dispatchInitialTurn = true, initialPrompt
-}, { store, workService, workSessionStartApplicationService }) {
-  const command = await store.command("claimPreparedWorkSessionLaunch", [{
+}, { store, projectService, projectSessionStartApplicationService }) {
+  const command = await store.command("claimPreparedProjectSessionLaunch", [{
     taskId, assigneeAgentId, providerId, title, workspace, idempotencyKey, sourceSessionId,
     dispatchInitialTurn, initialPrompt
   }]);
-  const started = await workSessionStartApplicationService.start(command);
+  const started = await projectSessionStartApplicationService.start(command);
   return started.session;
 }

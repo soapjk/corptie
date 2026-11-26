@@ -1,4 +1,4 @@
-import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 
@@ -89,8 +89,8 @@ export class SessionWorkspaceOperationService {
     const target = (await this.store.getGitWorktree(targetWorktreeId));
     if (!target || target.repositoryId !== scope.logical.repositoryId) {
       throw coded(
-        "WORKSPACE_OUTSIDE_WORK",
-        `Worktree ${targetWorktreeId} is not in the repository authorized for Work ${scope.session.workId}.`,
+        "WORKSPACE_OUTSIDE_PROJECT",
+        `Worktree ${targetWorktreeId} is not in the repository authorized for Project ${scope.session.projectId}.`,
         403,
         "authorization"
       );
@@ -168,13 +168,13 @@ export class SessionWorkspaceOperationService {
   }
 
   async #claim(scope,actorId,idempotencyKey,fingerprint,targetPath,input) {
-    return (await this.store.claimSessionWorkspaceCreation({sessionId:scope.session.id,workId:scope.session.workId,taskId:scope.session.taskId,providerBindingId:scope.logical.activeBinding.bindingId},actorId,idempotencyKey,fingerprint,targetPath,input,scope.logical));
+    return (await this.store.claimSessionWorkspaceCreation({sessionId:scope.session.id,projectId:scope.session.projectId,taskId:scope.session.taskId,providerBindingId:scope.logical.activeBinding.bindingId},actorId,idempotencyKey,fingerprint,targetPath,input,scope.logical));
   }
   async #scope(metadata,actorId,options={}) { return (await this.store.readSessionWorkspaceScope(metadata,actorId,options)); }
   #failureAudit(metadata, actorId, input, error) {
     this.#audit("workspace_creation_rejected", {
       sourceSessionId: metadata?.sessionId ?? null,
-      workId: metadata?.workId ?? null,
+      projectId: metadata?.projectId ?? null,
       taskId: metadata?.taskId ?? null,
       targetPath: input?.target_path ?? null,
       failureStage: error.stage ?? "context_validation",
@@ -192,7 +192,7 @@ function context(scope) {
   return {
     sourceSessionId: scope.logical.logicalSessionId,
     providerSessionId: scope.session.id,
-    workId: scope.session.workId,
+    projectId: scope.session.projectId,
     taskId: scope.session.taskId ?? null,
     repositoryId: scope.logical.repositoryId
   };

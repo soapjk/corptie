@@ -39,7 +39,7 @@ async function scenario(name, forceFresh) {
   const wallStartedAt = performance.now();
   const requests = Array.from({ length: clientCount }, async () => {
     const startedAt = performance.now();
-    await manager.projectStatusForPath(repositoryPath, repositoryId, {
+    await manager.repositoryStatusForPath(repositoryPath, repositoryId, {
       inspectionLevel: "management",
       forceFresh,
       includeDiffStat: false,

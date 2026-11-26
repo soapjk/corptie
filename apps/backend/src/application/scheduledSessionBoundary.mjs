@@ -24,13 +24,13 @@ export function createScheduledSessionBoundary({
       throw error;
     }
     if (actor.type === "user" && actor.id === "user:local-macos") {
-      return { workId: session.workId ?? null, session };
+      return { projectId: session.projectId ?? null, session };
     }
     // A paired client acts for its user, never impersonates a Session or local admin.
     // Recheck durable device authority on each scheduler operation/delivery.
     if (actor.type === "user" && actor.id?.startsWith("user:paired-device:")
         && await canDeliverScheduledMessage(actor.id.slice("user:paired-device:".length))) {
-      return { workId: session.workId ?? null, session };
+      return { projectId: session.projectId ?? null, session };
     }
     if (actor.type !== "session" || actor.id !== logicalSessionId) {
       const error = new Error(`Actor ${actor.id} is not authorized for logical Session ${logicalSessionId}.`);
@@ -39,7 +39,7 @@ export function createScheduledSessionBoundary({
     }
     await store.readSessionToolInvocation({ evidence: { kind: "session-binding", sessionId: session.id,
       providerBindingId: actor.providerBindingId ?? reference.logical.activeBinding?.bindingId } });
-    return { workId: session.workId ?? null, session };
+    return { projectId: session.projectId ?? null, session };
   }
 
   async function enqueueScheduledSessionWork(input) {

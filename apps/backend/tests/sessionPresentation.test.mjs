@@ -118,7 +118,7 @@ test("a stored provider-neutral session kind survives provider refresh", () => {
   assert.equal(merged.sessionKind, "assistantChat");
 });
 
-test("stored Task, Work, and Agent bindings survive a third-party Provider refresh", () => {
+test("stored Task, Project, and Agent bindings survive a third-party Provider refresh", () => {
   const merged = mergeStoredSessionPresentation(
     {
       id: "openclacky:session-a",
@@ -130,7 +130,7 @@ test("stored Task, Work, and Agent bindings survive a third-party Provider refre
       id: "openclacky:session-a",
       title: "Stored",
       agentId: "agent:liang",
-      workId: "work:poly",
+      projectId: "work:poly",
       taskId: "task:poly",
       sessionKind: "worker",
       external: {}
@@ -138,7 +138,7 @@ test("stored Task, Work, and Agent bindings survive a third-party Provider refre
   );
 
   assert.equal(merged.agentId, "agent:liang");
-  assert.equal(merged.workId, "work:poly");
+  assert.equal(merged.projectId, "work:poly");
   assert.equal(merged.taskId, "task:poly");
   assert.equal(merged.sessionKind, "worker");
 });
@@ -259,11 +259,11 @@ test("the stored project path survives a provider refresh with a process directo
     },
     {
       id: "codex:thread-a",
-      external: { cwd: "/Volumes/T9/projects/corptie" }
+      external: { cwd: "/Volumes/T9/repositories/corptie" }
     }
   );
 
-  assert.equal(merged.external.cwd, "/Volumes/T9/projects/corptie");
+  assert.equal(merged.external.cwd, "/Volumes/T9/repositories/corptie");
 });
 
 test("a gateway snapshot prefers the Corptie summary title over detail title", () => {
@@ -286,17 +286,17 @@ test("a gateway snapshot falls back to the provider title when no local title ex
 test("a gateway snapshot keeps the saved project path when provider detail reports its process directory", () => {
   assert.equal(
     preferredSessionCwd(
-      { external: { cwd: "/Volumes/T9/projects/corptie" } },
+      { external: { cwd: "/Volumes/T9/repositories/corptie" } },
       { cwd: "/Applications/Corptie.app/Contents/Resources/backend" }
     ),
-    "/Volumes/T9/projects/corptie"
+    "/Volumes/T9/repositories/corptie"
   );
 });
 
 test("a gateway snapshot uses the provider path only when no saved project path exists", () => {
   assert.equal(
-    preferredSessionCwd({}, { cwd: "/Volumes/T9/projects/new-project" }),
-    "/Volumes/T9/projects/new-project"
+    preferredSessionCwd({}, { cwd: "/Volumes/T9/repositories/new-project" }),
+    "/Volumes/T9/repositories/new-project"
   );
 });
 

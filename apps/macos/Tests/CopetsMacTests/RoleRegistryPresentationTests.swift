@@ -42,7 +42,7 @@ struct RoleRegistryPresentationTests {
             source: "/private/source", installedAt: "2026-11-01", updatedAt: "2026-11-01")
         func payload(_ sessions: [TaskSession]) -> ControlPlaneStatePayload {
             .init(
-                sessions: sessions, tasks: [], works: [], roles: [role], skills: [skill],
+                sessions: sessions, tasks: [], projects: [], roles: [role], skills: [skill],
                 repositories: [],
                 integrationRuns: [])
         }
@@ -67,7 +67,7 @@ struct RoleRegistryPresentationTests {
         var edited = role()
         func payload(_ roles: [Role]) -> ControlPlaneStatePayload {
             .init(
-                sessions: [], tasks: [], works: [], roles: roles, skills: [], repositories: [],
+                sessions: [], tasks: [], projects: [], roles: roles, skills: [], repositories: [],
                 integrationRuns: [])
         }
         store.apply(snapshot: .init(revision: 1, state: payload([edited])))
@@ -104,7 +104,7 @@ struct RoleRegistryPresentationTests {
         TaskSession(
             id: "session:one", title: "Changed chat", agent: "Test", roleId: nil,
             sessionKind: .worker,
-            workId: nil, taskId: nil, status: .running, progress: 0, summary: "",
+            projectId: nil, taskId: nil, status: .running, progress: 0, summary: "",
             suggestedOptions: nil,
             suggestedPrompt: nil, activityStatus: nil, updatedAt: "2026-11-01", accent: .cyan,
             archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil,

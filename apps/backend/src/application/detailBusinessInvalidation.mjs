@@ -1,6 +1,6 @@
 import { detailSessionMetadata as metadata } from "./detailSessionMetadata.mjs";
 
-export const DETAIL_RESOURCE_TYPES = Object.freeze(["session", "sessionMetadata", "task", "work", "artifact", "reference", "memory", "recall", "schedule", "provider", "agent", "turn", "worktree", "workspace", "repository"]);
+export const DETAIL_RESOURCE_TYPES = Object.freeze(["session", "sessionMetadata", "task", "project", "artifact", "reference", "memory", "recall", "schedule", "provider", "agent", "turn", "worktree", "workspace", "repository"]);
 
 
 /** Durable log routes store changes; supplementary events route their own
@@ -51,21 +51,21 @@ export class DetailBusinessInvalidation {
         const {session, fingerprint} = change;
         if (this.sessions.get(change.entityId) !== fingerprint) {
           this.invalidate({ resourceType: "sessionMetadata", sessionId: change.entityId });
-          // A Work focus list belongs to a different Session. Its navigation
+          // A Project focus list belongs to a different Session. Its navigation
           // availability depends on the Task's associated Session binding.
-          if (session?.taskId) this.invalidate({ resourceType: "task", ...(session.workId ? { workId: session.workId } : {}) });
+          if (session?.taskId) this.invalidate({ resourceType: "task", ...(session.projectId ? { projectId: session.projectId } : {}) });
           else if (!session) this.invalidate({ resourceType: "task" });
           this.sessions.delete(change.entityId); this.sessions.set(change.entityId, fingerprint);
           while (this.sessions.size > 64) this.sessions.delete(this.sessions.keys().next().value);
         }
       } else if (resourceType === "task") {
-        const workId = change.workId;
+        const projectId = change.projectId;
         // Task deletion may no longer have a readable owner. In that case
         // invalidate Task-dependent ports, not unrelated heavy modules.
-        this.invalidate({ resourceType, ...(workId ? { workId } : {}) });
+        this.invalidate({ resourceType, ...(projectId ? { projectId } : {}) });
       } else if (DETAIL_RESOURCE_TYPES.includes(resourceType)) {
         this.invalidate({ resourceType, ...(resourceType === "task" ? { taskId: change.entityId }
-          : resourceType === "work" ? { workId: change.entityId } : {}) });
+          : resourceType === "project" ? { projectId: change.entityId } : {}) });
       } else if (resourceType === "integrationRun") this.invalidate({ resourceType: "worktree" });
     }
   }

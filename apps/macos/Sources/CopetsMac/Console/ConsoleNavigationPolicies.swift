@@ -88,37 +88,37 @@ enum ConsoleNavigationCardWidthPolicy {
 }
 
 enum ConsoleNavigationMode: String, CaseIterable {
-    case workOutline
+    case projectOutline
     case sessionList
     case taskCards
 
     static func resolved(_ rawValue: String) -> Self {
-        Self(rawValue: rawValue) ?? .workOutline
+        Self(rawValue: rawValue) ?? .projectOutline
     }
 
     @MainActor
     var accessibilityValue: String {
         switch self {
-        case .workOutline: L10n("Expanded Work list")
+        case .projectOutline: L10n("Expanded Project list")
         case .sessionList: L10n("列表")
         case .taskCards: "卡片 · 实验"
         }
     }
 }
 
-typealias ConsoleWorkOutlineMetrics = CorptieConversation.ConsoleWorkOutlineMetrics
+typealias ConsoleProjectOutlineMetrics = CorptieConversation.ConsoleProjectOutlineMetrics
 
-typealias ConsoleWorkFlowingGradientPolicy = CorptieConversation.ConsoleWorkFlowingGradientPolicy
+typealias ConsoleProjectFlowingGradientPolicy = CorptieConversation.ConsoleProjectFlowingGradientPolicy
 
-enum ConsoleWorkActivityPolicy {
-    static func processingWorkIDs(
+enum ConsoleProjectActivityPolicy {
+    static func processingProjectIDs(
         tasks: [CorptieTask],
         sessions: [TaskSession]
     ) -> Set<String> {
         let lookup = TaskSessionLookup(sessions: sessions)
         return Set(tasks.lazy.compactMap { task in
             lookup.activity(for: task) == .processing
-                ? task.workId
+                ? task.projectId
                 : nil
         })
     }
@@ -128,41 +128,41 @@ enum ConsoleWorkActivityPolicy {
 @MainActor @Observable
 final class ConsoleOutlineExpansionPreferences {
     // The saved collection is storage, not a shared UI invalidation source.
-    @ObservationIgnored private(set) var expandedWorkIDs: Set<String>
-    @ObservationIgnored private var workStates: [String: WorkState] = [:]
-    @MainActor @Observable fileprivate final class WorkState {
+    @ObservationIgnored private(set) var expandedProjectIDs: Set<String>
+    @ObservationIgnored private var projectStates: [String: ProjectState] = [:]
+    @MainActor @Observable fileprivate final class ProjectState {
         var isExpanded: Bool
         init(isExpanded: Bool) { self.isExpanded = isExpanded }
     }
     private(set) var isAssistantCollapsed: Bool
-    private let store: WorkOutlineExpansionStore
+    private let store: ProjectOutlineExpansionStore
 
     init(defaults: UserDefaults = CorptieAppEnvironment.userDefaults) {
-        store = WorkOutlineExpansionStore(defaults: defaults)
-        expandedWorkIDs = store.load()
+        store = ProjectOutlineExpansionStore(defaults: defaults)
+        expandedProjectIDs = store.load()
         isAssistantCollapsed = !store.loadChat()
     }
 
-    func isWorkExpanded(_ workID: String) -> Bool {
-        if let state = workStates[workID] { return state.isExpanded }
-        let state = WorkState(isExpanded: expandedWorkIDs.contains(workID))
-        workStates[workID] = state
+    func isProjectExpanded(_ projectID: String) -> Bool {
+        if let state = projectStates[projectID] { return state.isExpanded }
+        let state = ProjectState(isExpanded: expandedProjectIDs.contains(projectID))
+        projectStates[projectID] = state
         return state.isExpanded
     }
 
-    func setWorkExpanded(_ isExpanded: Bool, workID: String) {
-        guard expandedWorkIDs.contains(workID) != isExpanded else { return }
+    func setProjectExpanded(_ isExpanded: Bool, projectID: String) {
+        guard expandedProjectIDs.contains(projectID) != isExpanded else { return }
         if isExpanded {
-            expandedWorkIDs.insert(workID)
+            expandedProjectIDs.insert(projectID)
         } else {
-            expandedWorkIDs.remove(workID)
+            expandedProjectIDs.remove(projectID)
         }
-        workStates[workID]?.isExpanded = isExpanded
-        store.save(expandedWorkIDs)
+        projectStates[projectID]?.isExpanded = isExpanded
+        store.save(expandedProjectIDs)
     }
 
-    func toggleWork(workID: String) {
-        setWorkExpanded(!expandedWorkIDs.contains(workID), workID: workID)
+    func toggleProject(projectID: String) {
+        setProjectExpanded(!expandedProjectIDs.contains(projectID), projectID: projectID)
     }
 
     func setAssistantExpanded(_ isExpanded: Bool) {
@@ -176,14 +176,14 @@ final class ConsoleOutlineExpansionPreferences {
         setAssistantExpanded(isAssistantCollapsed)
     }
 
-    func removeWork(_ workID: String) {
-        workStates.removeValue(forKey: workID)?.isExpanded = false
-        guard expandedWorkIDs.remove(workID) != nil else { return }
-        store.save(expandedWorkIDs)
+    func removeProject(_ projectID: String) {
+        projectStates.removeValue(forKey: projectID)?.isExpanded = false
+        guard expandedProjectIDs.remove(projectID) != nil else { return }
+        store.save(expandedProjectIDs)
     }
 }
 
-typealias ConsoleWorkTitle = CorptieConversation.ConsoleWorkTitle
+typealias ConsoleProjectTitle = CorptieConversation.ConsoleProjectTitle
 
 /// Read the Chat expansion in its own observation scope, not the Console root.
 struct ConsoleAssistantExpansionScope<Content: View>: View {
@@ -260,8 +260,8 @@ struct ConsoleGroupStatusIndicators: View {
     }
 }
 
-struct ConsoleWorkOutlineHeader: View {
-    let work: Work
+struct ConsoleProjectOutlineHeader: View {
+    let project: Project
     let isExpanded: Bool
     let isSelected: Bool
     let isWorking: Bool
@@ -279,19 +279,19 @@ struct ConsoleWorkOutlineHeader: View {
     @FocusState private var isCreateTaskFocused: Bool
 
     var body: some View {
-        let _ = SessionSwitchTrace.shared.recordWorkHeader(workID: work.id, inputs: .init(
-            title: work.name, avatarPath: work.avatarPath, expanded: isExpanded,
+        let _ = SessionSwitchTrace.shared.recordProjectHeader(projectID: project.id, inputs: .init(
+            title: project.name, avatarPath: project.avatarPath, expanded: isExpanded,
             selected: isSelected, working: isWorking, unread: hasUnread,
             chatSelected: false, chatRunning: false,
             unreadChat: false, active: isActive))
-        WorkOutlineHeaderRow(toggleExpanded: toggleExpanded) {
+        ProjectOutlineHeaderRow(toggleExpanded: toggleExpanded) {
             Button(action: toggleExpanded) {
                 HStack(spacing: 7) {
-                    WorkOutlineFolderIcon(isExpanded: isExpanded)
+                    ProjectOutlineFolderIcon(isExpanded: isExpanded)
                         .stroke(.secondary, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
                         .frame(width: 18, height: 14)
-                        .animation(reduceMotion ? nil : ConsoleWorkOutlineMetrics.disclosureAnimation, value: isExpanded)
-                    ConsoleWorkTitle(title: work.name, isWorking: isWorking, isActive: isActive)
+                        .animation(reduceMotion ? nil : ConsoleProjectOutlineMetrics.disclosureAnimation, value: isExpanded)
+                    ConsoleProjectTitle(title: project.name, isWorking: isWorking, isActive: isActive)
                         .font(WorkbenchTypography.font(for: .navigation))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -300,9 +300,9 @@ struct ConsoleWorkOutlineHeader: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(work.name)
+            .accessibilityLabel(project.name)
             .accessibilityValue(accessibilityValue)
-            .help(isExpanded ? L10n("Collapse Work") : L10n("Expand Work"))
+            .help(isExpanded ? L10n("Collapse Project") : L10n("Expand Project"))
         } discussion: {
             EmptyView()
         } actions: {
@@ -319,8 +319,8 @@ struct ConsoleWorkOutlineHeader: View {
             .consoleHoverFeedback()
             .focused($isCreateTaskFocused)
             .opacity(isHovering || isCreateTaskFocused ? 1 : 0)
-            .accessibilityLabel(L10nFormat("Create Task in %@", work.name))
-            .help(L10nFormat("Create Task in %@", work.name))
+            .accessibilityLabel(L10nFormat("Create Task in %@", project.name))
+            .help(L10nFormat("Create Task in %@", project.name))
         }
         .onHover { isHovering = $0 }
     }
@@ -331,10 +331,10 @@ struct ConsoleWorkOutlineHeader: View {
     }
 }
 
-extension ConsoleWorkOutlineHeader: Equatable {
+extension ConsoleProjectOutlineHeader: Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.actionOwner === rhs.actionOwner else { return false }
-        return lhs.work == rhs.work
+        return lhs.project == rhs.project
             && lhs.isExpanded == rhs.isExpanded
             && lhs.isSelected == rhs.isSelected
             && lhs.isWorking == rhs.isWorking
@@ -346,9 +346,9 @@ extension ConsoleWorkOutlineHeader: Equatable {
 enum ConsoleTaskSelectionPolicy {
     static func isValidSelection(
         task: CorptieTask,
-        selectedWorkID: String?
+        selectedProjectID: String?
     ) -> Bool {
-        task.workId == selectedWorkID
+        task.projectId == selectedProjectID
             && task.lifecycleState != "done"
             && task.archived != true
             && task.deletionStatus != "deleting"
@@ -390,7 +390,7 @@ enum ConsoleSelectionRefreshPolicy {
     }
 }
 
-// 统一控制台：Work/Assistant 导航、Task 列、消息列和详情列。
+// 统一控制台：Project/Assistant 导航、Task 列、消息列和详情列。
 //   左 sidebar  — 会话列表（CompactSessionRow，固定窄列，窗口级连续侧栏）
 //   中 content  — 对话（复用旧版 DetailView，吃满剩余宽度，纸面卡片质感）
 //   详情信息   — 右侧竖列常驻 side panel（固定宽度，无收起按钮，模仿 Rudder IssueDetail 的 rail）
@@ -402,7 +402,7 @@ enum ConsoleSelectionRefreshPolicy {
 //   - 窄列固定像素宽度，主工作区吃掉剩余空间。
 
 /// The front flap opens without changing the header's icon or row geometry.
-struct WorkOutlineFolderIcon: Shape {
+struct ProjectOutlineFolderIcon: Shape {
     var opening: CGFloat
 
     init(isExpanded: Bool) { opening = isExpanded ? 1 : 0 }
@@ -453,7 +453,7 @@ struct ConsolePrimarySectionHeading: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            ConsoleWorkTitle(title: title, isWorking: isProcessing,
+            ConsoleProjectTitle(title: title, isWorking: isProcessing,
                 isActive: isActive, fontSize: 12, weight: .medium)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)

@@ -44,7 +44,7 @@ final class ComposerMentionSearch {
     }
 
     func search(_ request: Request, sessionID: String, sessions: [TaskSession],
-                works: [Work], draft: String, abilities: [ComposerMentionCatalog.Ability] = []) async {
+                projects: [Project], draft: String, abilities: [ComposerMentionCatalog.Ability] = []) async {
         guard request.active, let query = request.query else { invalidate(); return }
         guard request != lastRequest else { return }
         lastRequest = request
@@ -56,17 +56,17 @@ final class ComposerMentionSearch {
         matches = []; selectedIndex = 0; isLoading = true
         searchCount += 1
         if retainedDirectory == nil { directoryBuildCount += 1 }
-        let workLabel = L10n("Work")
+        let projectLabel = L10n("Project")
         let task = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
             let index: ComposerMentionCatalog.Index
             if let retainedDirectory { index = retainedDirectory }
             else {
-                let sourceWorks = works.map { ComposerMentionCatalog.Work(id: $0.id, name: $0.name) }
+                let sourceProjects = projects.map { ComposerMentionCatalog.Project(id: $0.id, name: $0.name) }
                 let sourceSessions = sessions.filter { $0.archived != true }.map {
-                    ComposerMentionCatalog.Session(id: $0.id, title: $0.title, workId: $0.workId)
+                    ComposerMentionCatalog.Session(id: $0.id, title: $0.title, projectId: $0.projectId)
                 }
-                index = try ComposerMentionCatalog.Index(works: sourceWorks, sessions: sourceSessions, workLabel: workLabel, abilities: abilities)
+                index = try ComposerMentionCatalog.Index(projects: sourceProjects, sessions: sourceSessions, projectLabel: projectLabel, abilities: abilities)
             }
             let excluded = Set(request.selectedMentions.filter {
                 draft.contains("@\($0.displayName)")
@@ -108,7 +108,7 @@ final class ComposerMentionSearch {
         return ComposerMentionCandidate(mention: ConversationMention(
             targetType: targetType,
             targetId: value.targetId, displayName: value.displayName),
-            detail: value.kind == .work ? L10n("Work") : value.detail, symbol: value.symbol)
+            detail: value.kind == .project ? L10n("Project") : value.detail, symbol: value.symbol)
     }
 
     func move(_ delta: Int) {

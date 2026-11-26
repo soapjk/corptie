@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { access, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -31,7 +31,7 @@ async function fixture() {
     "---", "name: investrace", "description: Record investment decisions", "---", "Investrace instructions"
   ].join("\n"));
   const service = new SkillRegistryService({
-    store: workWorkspaceTestStore(store),
+    store: projectWorkspaceTestStore(store),
     skillsDirs: { test: runtime, second: runtimeSecond },
     cacheRoot
   });
@@ -178,7 +178,7 @@ test("same-source registration is serialized and aliases cannot create duplicate
     const input = { sourceType: "local", source: value.source, sourceSubpath: "skills/alpha", assist: false };
     assert.equal((await value.service.previewInstall(input)).status, "new_install");
     assert.equal((await value.service.list()).length, 0);
-    const second = new SkillRegistryService({ store: workWorkspaceTestStore(value.store), skillsDirs: { test: value.runtime }, cacheRoot: value.cacheRoot });
+    const second = new SkillRegistryService({ store: projectWorkspaceTestStore(value.store), skillsDirs: { test: value.runtime }, cacheRoot: value.cacheRoot });
     const results = await Promise.allSettled([value.service.register(input), second.register(input)]);
     assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
     assert.equal(results.find((result) => result.status === "rejected").reason.code, "SKILL_ALREADY_REGISTERED");
@@ -236,7 +236,7 @@ test("managed installation survives source removal, store reopen and idempotent 
     await value.store.close();
     value.store = new CorptieStore({ dbPath: join(value.directory, "corptie.sqlite"), configPath: join(value.directory, "config.json") });
     await value.store.initialize();
-    const service = new SkillRegistryService({ store: workWorkspaceTestStore(value.store), skillsDirs: { test: value.runtime }, cacheRoot: value.cacheRoot });
+    const service = new SkillRegistryService({ store: projectWorkspaceTestStore(value.store), skillsDirs: { test: value.runtime }, cacheRoot: value.cacheRoot });
     const replay = await service.register(input);
     assert.equal(replay.skillId, installed.skillId);
     assert.equal(replay.idempotentReplay, true);
@@ -305,7 +305,7 @@ test("explicit Git update checks out fresh content while preserving ID and assig
   try {
     let version = "one";
     let clones = 0;
-    const service = new SkillRegistryService({ store: workWorkspaceTestStore(value.store), cacheRoot: value.cacheRoot,
+    const service = new SkillRegistryService({ store: projectWorkspaceTestStore(value.store), cacheRoot: value.cacheRoot,
       skillsDirs: { test: value.runtime }, exec: async (command, args) => {
         assert.equal(command, "git");
         const target = args.at(-1);
@@ -1217,7 +1217,7 @@ test("partial runtime cleanup failure is audited, returns failure, and restores 
     const agent = value.store.createAgent({ name: "Assigned" });
     value.store.setAgentRegistrySkills(agent.agentId, [skill.skillId]);
     const failing = new SkillRegistryService({
-      store: workWorkspaceTestStore(value.store),
+      store: projectWorkspaceTestStore(value.store),
       skillsDirs: { test: value.runtime, second: value.runtimeSecond },
       cacheRoot: value.cacheRoot,
       removePath: async (path, options) => {

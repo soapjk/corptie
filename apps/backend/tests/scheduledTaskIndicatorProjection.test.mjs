@@ -15,21 +15,21 @@ async function fixture() {
   });
   await store.initialize();
   const agent = store.createAgent({ id: "agent:owner", name: "Owner" });
-  const work = store.createWork({
+  const project = store.createProject({
     id: "work:one",
-    name: "WorkOne",
+    name: "ProjectOne",
     contributorAgentIds: [agent.agentId]
   });
   const task = store.createTask({
     id: "task:one",
-    workId: work.id,
+    projectId: project.id,
     title: "TaskOne",
     mainAgentId: agent.agentId
   });
   const session = store.createSession({
     id: "session:one",
     title: "SessionOne",
-    workId: work.id,
+    projectId: project.id,
     taskId: task.id,
     agentId: agent.agentId,
     sessionKind: "worker",
@@ -70,11 +70,11 @@ test("Chat wake indicator needs no Task and publishes cancellation to the Sessio
   const f = await fixture();
   try {
     const options = { environment: "development", now: "2026-09-05T00:00:00.000Z" };
-    for (const kind of ["assistantChat", "workChat"]) {
+    for (const kind of ["assistantChat", "projectChat"]) {
       const id = `session:${kind}`;
       const logicalSessionId = `logical:${kind}`;
       f.store.createSession({ id, title: kind, sessionKind: kind, status: "complete",
-        workId: kind === "workChat" ? "work:one" : null, agentId: "agent:owner" });
+        projectId: kind === "projectChat" ? "work:one" : null, agentId: "agent:owner" });
       f.store.createLogicalSessionRoute({ logicalSessionId, legacySessionId: id,
         providerId: "test-provider", providerThreadId: id, providerSessionId: id,
         boundCwd: f.directory, sessionName: kind });

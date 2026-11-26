@@ -27,7 +27,7 @@ export class DetailBusinessReadCache {
     for (const entry of this.scopes.values()) {
       if (change.sessionId && ![entry.identity.sessionId, entry.resources.sessionId].includes(change.sessionId)) continue;
       if (change.taskId && entry.resources.taskId !== change.taskId) continue;
-      if (change.workId && entry.resources.workId !== change.workId) continue;
+      if (change.projectId && entry.resources.projectId !== change.projectId) continue;
       for (const [name, module] of entry.modules) if (!known || this.ports[name].dependencies.includes(change.resourceType)) {
         module.epoch++; module.dirty = true;
       }
@@ -44,7 +44,7 @@ export class DetailBusinessReadCache {
     if (sourceRead !== undefined && typeof sourceRead !== "function") throw new TypeError("Invalid host read port");
     const port = this.ports[name];
     if (!port) return { state: "error", code: "DETAIL_MODULE_UNAVAILABLE" };
-    const resources = { sessionId: scope.session.id, taskId: scope.task?.id ?? null, workId: scope.work?.id ?? null };
+    const resources = { sessionId: scope.session.id, taskId: scope.task?.id ?? null, projectId: scope.project?.id ?? null };
     const key = digest(identity), binding = digest(resources);
     let entry = this.scopes.get(key);
     if (entry && entry.binding !== binding) { this.remove(key); entry = null; }

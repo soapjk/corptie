@@ -73,7 +73,7 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
                     || scroll.verticalScroller?.alphaValue == 0)
             }
             func assertGateClosed() {
-                XCTAssertTrue(scrollerProbe.usesWorkStyle)
+                XCTAssertTrue(scrollerProbe.usesProjectStyle)
                 XCTAssertFalse(scrollerProbe.allowsVerticalIndicator)
                 // Re-enter the same shared configuration used during native
                 // layout; it must not override the disclosure's closed gate.
@@ -102,9 +102,9 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
             XCTAssertTrue(scroll.autohidesScrollers)
             if count == 80 {
                 XCTAssertTrue(scroll.hasVerticalScroller)
-                XCTAssertTrue(scroll.verticalScroller is WorkOutlineThinScroller)
+                XCTAssertTrue(scroll.verticalScroller is ProjectOutlineThinScroller)
                 XCTAssertEqual(scroll.verticalScroller?.controlSize, .small)
-                XCTAssertEqual(scroll.scrollerInsets.right, WorkNavigationScrollStyle.trailingClearance)
+                XCTAssertEqual(scroll.scrollerInsets.right, ProjectNavigationScrollStyle.trailingClearance)
                 XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, scroll.contentView.bounds.height + 1)
             } else {
                 XCTAssertLessThanOrEqual(try XCTUnwrap(scroll.documentView).frame.height, scroll.contentView.bounds.height + 1)
@@ -178,7 +178,7 @@ final class TaskExecutionChecklistTimelineTests: XCTestCase {
         let router = BackendEventRouter(ports: .init(channelMessage: { _ in }, loadSettings: {},
             syncNewSessionDefaults: {}, loadProviders: {}, reconcileTimelineRevisions: {}, loadAutomations: {},
             selectedSession: { nil }, loadScheduledTasks: { _ in }, scheduleTimelineSync: { _, _ in },
-            timelineRevision: { _, _ in }, projectStatus: { _ in }, terminalAutomation: { _ in },
+            timelineRevision: { _, _ in }, repositoryStatus: { _ in }, terminalAutomation: { _ in },
             automationRefresh: { _ in }, workspaceSwitched: { _ in }, workspaceSwitchFailed: { _ in },
             usageEvent: { _ in }, inventoryEvent: { _ in }, sessionCleared: { _ in }))
         var received: ConversationExecutionPlan?

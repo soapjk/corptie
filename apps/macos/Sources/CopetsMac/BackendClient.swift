@@ -159,25 +159,25 @@ final class BackendClient: ObservableObject {
         get { supplementaryDataController.isLoadingContextReferences }
         set { supplementaryDataController.isLoadingContextReferences = newValue }
     }
-    var selectedProjectWorktreeStatus: ProjectWorktreeStatusResponse? {
-        get { supplementaryDataController.selectedProjectWorktreeStatus }
-        set { supplementaryDataController.selectedProjectWorktreeStatus = newValue }
+    var selectedRepositoryWorktreeStatus: RepositoryWorktreeStatusResponse? {
+        get { supplementaryDataController.selectedRepositoryWorktreeStatus }
+        set { supplementaryDataController.selectedRepositoryWorktreeStatus = newValue }
     }
-    var selectedProjectIntegrationStatus: ProjectIntegrationStatusResponse? {
-        get { supplementaryDataController.selectedProjectIntegrationStatus }
-        set { supplementaryDataController.selectedProjectIntegrationStatus = newValue }
+    var selectedRepositoryIntegrationStatus: RepositoryIntegrationStatusResponse? {
+        get { supplementaryDataController.selectedRepositoryIntegrationStatus }
+        set { supplementaryDataController.selectedRepositoryIntegrationStatus = newValue }
     }
-    var projectWorktreeLoadError: String? {
-        get { supplementaryDataController.projectWorktreeLoadError }
-        set { supplementaryDataController.projectWorktreeLoadError = newValue }
+    var repositoryWorktreeLoadError: String? {
+        get { supplementaryDataController.repositoryWorktreeLoadError }
+        set { supplementaryDataController.repositoryWorktreeLoadError = newValue }
     }
-    private(set) var projectWorktreeActionError: String? { get { sessionCommandController.projectWorktreeActionError } set { sessionCommandController.projectWorktreeActionError = newValue } }
-    private(set) var isLoadingProjectWorktrees: Bool {
-        get { supplementaryDataController.isLoadingProjectWorktrees }
-        set { supplementaryDataController.isLoadingProjectWorktrees = newValue }
+    private(set) var repositoryWorktreeActionError: String? { get { sessionCommandController.repositoryWorktreeActionError } set { sessionCommandController.repositoryWorktreeActionError = newValue } }
+    private(set) var isLoadingRepositoryWorktrees: Bool {
+        get { supplementaryDataController.isLoadingRepositoryWorktrees }
+        set { supplementaryDataController.isLoadingRepositoryWorktrees = newValue }
     }
-    private(set) var projectWorktreeActionIds: Set<String> { get { sessionCommandController.projectWorktreeActionIds } set { sessionCommandController.projectWorktreeActionIds = newValue } }
-    private(set) var isCleaningMergedProjectWorktrees: Bool { get { sessionCommandController.isCleaningMergedProjectWorktrees } set { sessionCommandController.isCleaningMergedProjectWorktrees = newValue } }
+    private(set) var repositoryWorktreeActionIds: Set<String> { get { sessionCommandController.repositoryWorktreeActionIds } set { sessionCommandController.repositoryWorktreeActionIds = newValue } }
+    private(set) var isCleaningMergedRepositoryWorktrees: Bool { get { sessionCommandController.isCleaningMergedRepositoryWorktrees } set { sessionCommandController.isCleaningMergedRepositoryWorktrees = newValue } }
     private(set) var isIntegratingCompletedWorktrees: Bool { get { sessionCommandController.isIntegratingCompletedWorktrees } set { sessionCommandController.isIntegratingCompletedWorktrees = newValue } }
     private(set) var isCreatingIntegrationConflictCorptieTask: Bool { get { sessionCommandController.isCreatingIntegrationConflictCorptieTask } set { sessionCommandController.isCreatingIntegrationConflictCorptieTask = newValue } }
     var gitHubPushPreparation: GitHubPushPreparation? { gitHubPushController.preparation }
@@ -194,24 +194,24 @@ final class BackendClient: ObservableObject {
         set { sessionCommandController.isRecoveringWorkspace = newValue }
     }
     var worktreeCommitReviewPrompt: WorktreeCommitReviewPrompt? {
-        projectWorkspaceCommandController.worktreeCommitReviewPrompt
+        repositoryWorkspaceCommandController.worktreeCommitReviewPrompt
     }
-    var gitEffectReview: ProjectWorkspaceCommandController.GitEffectReview? {
-        projectWorkspaceCommandController.gitEffectReview
+    var gitEffectReview: RepositoryWorkspaceCommandController.GitEffectReview? {
+        repositoryWorkspaceCommandController.gitEffectReview
     }
     var unresolvedGitEffects: [ClientGitWorkspaceEffect] {
-        projectWorkspaceCommandController.unresolvedGitEffects
+        repositoryWorkspaceCommandController.unresolvedGitEffects
     }
-    var gitEffectReviewBusy: Bool { projectWorkspaceCommandController.gitEffectReviewBusy }
-    var gitEffectReviewError: String? { projectWorkspaceCommandController.gitEffectReviewError }
+    var gitEffectReviewBusy: Bool { repositoryWorkspaceCommandController.gitEffectReviewBusy }
+    var gitEffectReviewError: String? { repositoryWorkspaceCommandController.gitEffectReviewError }
     func loadUnresolvedGitEffects(sessionID: String, worktreeID: String) async {
-        await projectWorkspaceCommandController.loadUnresolvedGitEffects(sessionID: sessionID, worktreeID: worktreeID)
+        await repositoryWorkspaceCommandController.loadUnresolvedGitEffects(sessionID: sessionID, worktreeID: worktreeID)
     }
     func resolveGitEffect(effectID: String, decision: String) async {
-        await projectWorkspaceCommandController.resolveGitEffect(effectID: effectID, decision: decision)
+        await repositoryWorkspaceCommandController.resolveGitEffect(effectID: effectID, decision: decision)
     }
     func closeGitEffectReview() {
-        projectWorkspaceCommandController.closeGitEffectReview()
+        repositoryWorkspaceCommandController.closeGitEffectReview()
     }
     private(set) var isGeneratingWorktreeCommitMessage: Bool { get { sessionCommandController.isGeneratingWorktreeCommitMessage } set { sessionCommandController.isGeneratingWorktreeCommitMessage = newValue } }
     var selectedScheduledTasks: [ScheduledSessionTask] {
@@ -390,7 +390,7 @@ final class BackendClient: ObservableObject {
         }
     )
     lazy var sessionForkAPI = SessionForkAPI(baseURL: baseURL, urlSession: .shared)
-    private lazy var workspaceActionAPI = ProjectWorkspaceActionAPI(
+    private lazy var workspaceActionAPI = RepositoryWorkspaceActionAPI(
         baseURL: baseURL, urlSession: .shared,
         errorMessage: { Self.errorMessage(from: $0) }
     )
@@ -443,8 +443,8 @@ final class BackendClient: ObservableObject {
         timelineRevision: { [weak self] sessionID, revision in
             self?.applyTimelineRevisionAdvance(sessionId: sessionID, revision: revision)
         },
-        projectStatus: { [weak self] data in
-            self?.scheduleSelectedProjectStatusEventRefresh(data: data)
+        repositoryStatus: { [weak self] data in
+            self?.scheduleSelectedRepositoryStatusEventRefresh(data: data)
         },
         terminalAutomation: { [weak self] event in
             self?.automationTerminalEvents.send(event)
@@ -484,19 +484,19 @@ final class BackendClient: ObservableObject {
         state: supplementaryDataController,
         selectedSessionID: { [weak self] in self?.selectedSession?.id }
     )
-    lazy var workspaceStatusController = ProjectWorkspaceStatusController(
+    lazy var workspaceStatusController = RepositoryWorkspaceStatusController(
         baseURL: baseURL, state: supplementaryDataController,
         selectedSession: { [weak self] in self?.selectedSession },
-        projectID: { [weak self] in self?.projectId(for: $0) },
+        repositoryID: { [weak self] in self?.repositoryId(for: $0) },
         suppressBackgroundPolling: { [weak self] in self?.suppressBackgroundPolling ?? true },
         errorMessage: { Self.errorMessage(from: $0) }
     )
-    lazy var projectWorkspaceCommandController = ProjectWorkspaceCommandController(
+    lazy var repositoryWorkspaceCommandController = RepositoryWorkspaceCommandController(
         baseURL: baseURL, workspaceActionAPI: workspaceActionAPI,
         workspaceStatusController: workspaceStatusController,
         supplementary: supplementaryDataController, commands: sessionCommandController,
         currentSession: { [weak self] in self?.selectedSession },
-        projectID: { [weak self] in self?.projectId(for: $0) },
+        repositoryID: { [weak self] in self?.repositoryId(for: $0) },
         onCreatedSession: { [weak self] in
             self?.acceptCreatedSession($0, selectImmediately: true)
         },
@@ -511,7 +511,7 @@ final class BackendClient: ObservableObject {
         reportError: { [weak self] in self?.lastError = $0 },
         reportStatus: { [weak self] in self?.sendStatusMessage = $0 },
         refreshStatus: { [weak self] session in
-            await self?.loadProjectWorktreeStatus(for: session)
+            await self?.loadRepositoryWorktreeStatus(for: session)
         },
         errorMessage: { Self.errorMessage(from: $0) }
     )
@@ -678,12 +678,12 @@ final class BackendClient: ObservableObject {
         applyConnectionState(reachable: appState.isReachable)
     }
 
-    func dismissProjectWorktreeActionError() {
-        projectWorkspaceCommandController.dismissProjectWorktreeActionError()
+    func dismissRepositoryWorktreeActionError() {
+        repositoryWorkspaceCommandController.dismissRepositoryWorktreeActionError()
     }
 
-    func recordProjectWorktreeActionError(_ message: String) {
-        projectWorkspaceCommandController.recordProjectWorktreeActionError(message)
+    func recordRepositoryWorktreeActionError(_ message: String) {
+        repositoryWorkspaceCommandController.recordRepositoryWorktreeActionError(message)
     }
 
     nonisolated static func applyingSessionCollectionPatch(
@@ -910,20 +910,20 @@ final class BackendClient: ObservableObject {
         viewingHistoricalThreadId = nil
         selectedSessionUsage = nil
         selectedContextReferences = []
-        selectedProjectWorktreeStatus = nil
-        projectWorktreeLoadError = nil
+        selectedRepositoryWorktreeStatus = nil
+        repositoryWorktreeLoadError = nil
         workspaceStatusController.invalidateRequests()
         workspaceRecoveryStatus = nil
         gitHubPushController.clearPreparation()
-        projectWorkspaceCommandController.clearWorktreeCommitReview()
+        repositoryWorkspaceCommandController.clearWorktreeCommitReview()
         isLoadingDetail = false
     }
 
 
-    private func projectId(for session: TaskSession) -> String? {
-        let projectId = session.external?.workspace?.repositoryId?
+    private func repositoryId(for session: TaskSession) -> String? {
+        let repositoryId = session.external?.workspace?.repositoryId?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return projectId?.isEmpty == false ? projectId : nil
+        return repositoryId?.isEmpty == false ? repositoryId : nil
     }
 
     func refreshSelectedUsage() async {

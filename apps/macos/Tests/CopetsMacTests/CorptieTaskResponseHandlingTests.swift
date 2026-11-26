@@ -16,7 +16,7 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
             {
               "tasks": [{
                 "id": "task:one",
-                "work_id": "work:one",
+                "project_id": "project:one",
                 "title": "Keep the data visible",
                 "description": "",
                 "acceptance_criteria": "",
@@ -48,7 +48,7 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
             {
               "tasks": [{
                 "id": "task:partial",
-                "work_id": "work:one",
+                "project_id": "project:one",
                 "title": "Partial start",
                 "description": "",
                 "acceptance_criteria": "",
@@ -78,7 +78,7 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
             {
               "tasks": [{
                 "id": "task:passed",
-                "work_id": "work:one",
+                "project_id": "project:one",
                 "title": "Independent states",
                 "description": "",
                 "acceptance_criteria": "Tests pass",
@@ -131,7 +131,7 @@ final class CorptieTaskResponseHandlingTests: XCTestCase {
             {
               "tasks": [{
                 "id": "task:legacy",
-                "work_id": "work:one",
+                "project_id": "project:one",
                 "title": "Legacy",
                 "description": "",
                 "acceptance_criteria": "",

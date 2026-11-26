@@ -149,18 +149,18 @@ test("pages are bounded, stable IDs unique, and unsupported modules are not sile
   reads.data.items = Array.from({ length: 21 }, (_, i) => ({ resource: { resourceType: "reference", id: String(i) } }));
   assert.throws(() => projectDetailBusinessRich(scope, { references: reads }, options));
 });
-test("Work projection uses the same immutable content structure; identity changes reset revisions", async () => {
+test("Project projection uses the same immutable content structure; identity changes reset revisions", async () => {
   const worker = projectDetailBusinessRich(scope, {}, options);
-  const workScope = { session: { sessionKind: "workChat" }, logicalSessionId: "logical:work",
-    work: { id: "work", name: "Work title", description: "Work body", path: "/private" } };
-  const work = projectDetailBusinessRich(workScope, {}, { ...options, previous: worker });
-  assert.equal(work.revision, 1);
-  assert.equal(work.manifest.cards["work-overview"].templateHash, worker.manifest.cards["task-information"].templateHash);
-  assert.equal(work.instances["work-overview"].fields.body, "Work body");
-  assert.doesNotMatch(JSON.stringify(work), /private/);
-  assert.throws(() => { Object.values(work.templates)[0].card.title.fallback = "mutated"; });
-  const bad = structuredClone(work); bad.stateHash = "sha256:" + "0".repeat(64);
-  assert.throws(() => projectDetailBusinessRich(workScope, {}, { ...options, previous: bad }));
+  const projectScope = { session: { sessionKind: "projectChat" }, logicalSessionId: "logical:project",
+    project: { id: "project", name: "Project title", description: "Project body", path: "/private" } };
+  const project = projectDetailBusinessRich(projectScope, {}, { ...options, previous: worker });
+  assert.equal(project.revision, 1);
+  assert.equal(project.manifest.cards["project-overview"].templateHash, worker.manifest.cards["task-information"].templateHash);
+  assert.equal(project.instances["project-overview"].fields.body, "Project body");
+  assert.doesNotMatch(JSON.stringify(project), /private/);
+  assert.throws(() => { Object.values(project.templates)[0].card.title.fallback = "mutated"; });
+  const bad = structuredClone(project); bad.stateHash = "sha256:" + "0".repeat(64);
+  assert.throws(() => projectDetailBusinessRich(projectScope, {}, { ...options, previous: bad }));
 });
 
 const newModules = ["recalls", "schedules", "provider", "turn", "worktree"];

@@ -18,7 +18,7 @@ test("steady-state restart never shells out for executable discovery during init
   // Pre-seed a completed setup so this is a restart, not a first run.
   await writeFile(join(root, "setup.json"), JSON.stringify({ providers: {}, completed: true }));
   const service = new FirstRunSetupService({
-    path: () => join(root, "setup.json"), providers: [provider], hasWorks: () => true,
+    path: () => join(root, "setup.json"), providers: [provider], hasProjects: () => true,
     findAssistantSession: () => null
   });
   await service.initialize();
@@ -38,7 +38,7 @@ test("first run still scans executables eagerly so onboarding has candidates", a
     configure: async () => {}, probe: async () => ({ ok: true }),
     programDiscovery: { scan: async () => { scans++; return []; }, describe: () => ({}), controlledPath: () => null } };
   const service = new FirstRunSetupService({
-    path: () => join(root, "setup.json"), providers: [provider], hasWorks: () => false,
+    path: () => join(root, "setup.json"), providers: [provider], hasProjects: () => false,
     findAssistantSession: () => null
   });
   await service.initialize();
@@ -141,7 +141,7 @@ async function fixture(t) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const binary = join(root, "provider with spaces");
   await writeFile(binary, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-  let works = false, session = null, launches = 0;
+  let projects = false, session = null, launches = 0;
   const configured = [], probes = [];
   const options = {
     path: () => join(root, "setup.json"),
@@ -150,7 +150,7 @@ async function fixture(t) {
       configure: async path => configured.push({ id, path }),
       probe: async path => { probes.push({ id, path }); return { ok: true }; }
     })),
-    hasWorks: () => works, findAssistantSession: () => session,
+    hasProjects: () => projects, findAssistantSession: () => session,
     createAssistantSession: async provider => {
       launches += 1;
       await new Promise(resolve => setTimeout(resolve, 5));
@@ -159,7 +159,7 @@ async function fixture(t) {
   };
   const service = new FirstRunSetupService(options);
   await service.initialize();
-  return { service, options, binary, configured, probes, setWorks: () => { works = true; }, launches: () => launches };
+  return { service, options, binary, configured, probes, setProjects: () => { projects = true; }, launches: () => launches };
 }
 
 test("environment checks commit only successful candidates and invalidate on Home config changes", async t => {
@@ -309,18 +309,18 @@ test("concurrent Chat preparation and restart reuse the same Session", async t =
   await f.service.check({ providerId: "claude-sdk", path: f.binary });
   await Promise.all([f.service.prepareAssistant(), f.service.prepareAssistant()]);
   assert.equal(f.launches(), 1);
-  f.setWorks();
+  f.setProjects();
   assert.equal((await f.service.complete()).completed, true);
 });
 
-test("existing Work skips setup and remains completed after Works are removed", async t => {
+test("existing Project skips setup and remains completed after Projects are removed", async t => {
   const f = await fixture(t);
   await writeFile(f.options.path(), JSON.stringify({ completed: false, providers: {} }));
-  f.setWorks();
+  f.setProjects();
   const restarted = new FirstRunSetupService(f.options);
   await restarted.initialize();
   assert.equal((await restarted.status()).completed, true);
-  const empty = new FirstRunSetupService({ ...f.options, hasWorks: () => false });
+  const empty = new FirstRunSetupService({ ...f.options, hasProjects: () => false });
   await empty.initialize();
   assert.equal((await empty.status()).completed, true);
   assert.equal(f.probes.length, 0);
@@ -329,14 +329,14 @@ test("existing Work skips setup and remains completed after Works are removed", 
 test("new installs require setup while legacy installs without markers skip it", async t => {
   const f = await fixture(t);
   assert.equal((await f.service.status()).completed, false);
-  f.setWorks();
+  f.setProjects();
   const legacy = new FirstRunSetupService(f.options);
   await legacy.initialize();
   assert.equal((await legacy.status()).completed, true);
 });
 
 for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
-  test(`${providerId}: single-step completion creates Chat without a Work`, async t => {
+  test(`${providerId}: single-step completion creates Chat without a Project`, async t => {
     const f = await fixture(t);
     await assert.rejects(f.service.complete());
     await f.service.check({ providerId, path: f.binary });
@@ -345,7 +345,7 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     await f.service.setEnabled({ providerId, path: f.binary, enabled: true });
     const done = await f.service.complete();
     assert.equal(done.completed, true);
-    assert.equal(done.hasWorks, false);
+    assert.equal(done.hasProjects, false);
     const restarted = new FirstRunSetupService(f.options);
     await restarted.initialize();
     assert.equal((await restarted.status()).completed, true);
@@ -367,7 +367,7 @@ test("concurrent completion initializes once and greeting retry reuses the Sessi
   assert.equal(f.launches(), 1);
   assert.equal(greetings, 2);
   assert.equal((await f.service.status()).completed, true);
-  assert.equal((await f.service.status()).hasWorks, false);
+  assert.equal((await f.service.status()).hasProjects, false);
 });
 
 test("completed retries respect removal of the assistant Session", async t => {

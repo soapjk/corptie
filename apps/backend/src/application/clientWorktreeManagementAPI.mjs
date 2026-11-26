@@ -11,13 +11,13 @@ const JOB_ACTIONS = new Set([
 
 /**
  * Provider-neutral Worktree management facade for paired devices. It invokes the
- * same project services as the desktop routes but exposes only an explicit,
+ * same repository services as the desktop routes but exposes only an explicit,
  * permission-gated action allowlist; it never forwards arbitrary HTTP paths.
  */
 export class ClientWorktreeManagementAPI {
-  constructor({ worktrees, projects, emit = () => {} }) {
+  constructor({ worktrees, repositoryApplicationService, emit = () => {} }) {
     this.worktrees = worktrees;
-    this.projects = projects;
+    this.repositoryApplicationService = repositoryApplicationService;
     this.emit = emit;
   }
 
@@ -38,7 +38,7 @@ export class ClientWorktreeManagementAPI {
 
   async localState(repositoryId, worktreeId, input = null) {
     if (input !== null && (!input || Array.isArray(input) || Object.keys(input).length)) {
-      throw deviceError("INVALID_WORK_COMMAND", 400);
+      throw deviceError("INVALID_PROJECT_COMMAND", 400);
     }
     const result = await this.worktrees.worktreeLocalState(validId(repositoryId, "INVALID_REPOSITORY_ID"),
       validId(worktreeId, "INVALID_WORKTREE_ID"), { repair: input !== null });
@@ -46,7 +46,7 @@ export class ClientWorktreeManagementAPI {
   }
 
   async developmentService(repositoryId) {
-    return this.projects.readDevelopmentService(validId(repositoryId, "INVALID_REPOSITORY_ID"));
+    return this.repositoryApplicationService.readDevelopmentService(validId(repositoryId, "INVALID_REPOSITORY_ID"));
   }
 
   async job(jobId) {
@@ -82,16 +82,16 @@ export class ClientWorktreeManagementAPI {
       this.emit("WorktreeGitOperationChanged", { repositoryId, worktreeId, result });
       return { result };
     }
-    const result = await this.projects.runWorkspaceAction(repositoryId, worktreeId, action, input, {kind:"paired_device"});
-    this.emit("ProjectWorkspaceChanged", { projectId: repositoryId, workspaceId: worktreeId, action, result });
+    const result = await this.repositoryApplicationService.runWorkspaceAction(repositoryId, worktreeId, action, input, {kind:"paired_device"});
+    this.emit("RepositoryWorkspaceChanged", { repositoryId, workspaceId: worktreeId, action, result });
     return result;
   }
 
   async developmentServiceAction(repositoryId, action, input) {
     repositoryId = validId(repositoryId, "INVALID_REPOSITORY_ID");
     if (!SERVICE_ACTIONS.has(action)) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
-    const result = await this.projects.runDevelopmentServiceAction(repositoryId, action, input);
-    this.emit("ProjectDevelopmentServiceChanged", { projectId: repositoryId, action, result });
+    const result = await this.repositoryApplicationService.runDevelopmentServiceAction(repositoryId, action, input);
+    this.emit("RepositoryDevelopmentServiceChanged", { repositoryId, action, result });
     return result;
   }
 

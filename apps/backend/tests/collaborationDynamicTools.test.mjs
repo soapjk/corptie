@@ -160,7 +160,7 @@ test("dynamic Channel open maps tool input to the authenticated collaboration HT
 
   const result = await callCollaborationDynamicTool(client, "corptie_collaboration_channel_open", {
     session_agent_id: "agent-b",
-    target_work_id: "work-b",
+    target_project_id: "project-b",
     title: "Peer Session",
     body: "Add the endpoint",
     message_kind: "question",
@@ -171,7 +171,7 @@ test("dynamic Channel open maps tool input to the authenticated collaboration HT
     path: "/internal/collaboration/channel-requests",
     body: {
       sessionAgentId: "agent-b",
-      targetWorkId: "work-b",
+      targetProjectId: "project-b",
       title: "Peer Session",
       body: "Add the endpoint",
       messageKind: "question",
@@ -187,7 +187,7 @@ test("dynamic Channel open rejects an empty success response instead of reportin
   await assert.rejects(
     callCollaborationDynamicTool({ post: async () => ({}) }, "corptie_collaboration_channel_open", {
       session_agent_id: "agent-b",
-      target_work_id: "work-b",
+      target_project_id: "project-b",
       body: "Add the endpoint",
       idempotency_key: "open-empty"
     }),
@@ -244,7 +244,7 @@ test("dynamic read tools use the same backend endpoints as the MCP transport", a
   assert.deepEqual(result, { agents: [] });
 });
 
-test("Session discovery maps an explicit peer Work boundary", async () => {
+test("Session discovery maps an explicit peer Project boundary", async () => {
   const calls = [];
   const client = {
     get: async (path, search) => {
@@ -255,17 +255,17 @@ test("Session discovery maps an explicit peer Work boundary", async () => {
 
   await callCollaborationDynamicTool(client, "corptie_sessions_discover", {
     agent_id: "agent:marketcow",
-    work_id: "work:marketcow",
-    session_kind: "workChat"
+    project_id: "work:marketcow",
+    session_kind: "projectChat"
   });
 
   assert.deepEqual(calls, [{
     path: "/internal/collaboration/sessions",
     search: {
       agentId: "agent:marketcow",
-      workId: "work:marketcow",
+      projectId: "work:marketcow",
       taskId: undefined,
-      sessionKind: "workChat"
+      sessionKind: "projectChat"
     }
   }]);
 });

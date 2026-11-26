@@ -3,19 +3,19 @@ import Testing
 
 @testable import CorptieMac
 
-struct ProjectStatusRefreshLifecycleTests {
+struct RepositoryStatusRefreshLifecycleTests {
     @Test
-    func projectStatusUsesEventRefreshAndLowFrequencyFallback() throws {
-        let source = try backendClientSource() + projectWorkspaceSource()
+    func repositoryStatusUsesEventRefreshAndLowFrequencyFallback() throws {
+        let source = try backendClientSource() + repositoryWorkspaceSource()
             + backendEventRouterSource()
         let controller = try workspaceStatusSource()
         #expect(controller.contains("Task.sleep(for: .seconds(60))"))
-        #expect(!projectStatusRefreshBlock(controller).contains("Task.sleep(for: .seconds(5))"))
-        #expect(source.contains("workspaceStatusController.startProjectStatusFallbackRefresh"))
-        #expect(source.contains("eventName == \"ProjectWorkspaceChanged\""))
-        #expect(source.contains("eventName == \"ProjectWorktreeIntegrationStarted\""))
-        #expect(source.contains("eventName == \"ProjectWorktreeIntegrationCompleted\""))
-        #expect(source.contains("scheduleSelectedProjectStatusEventRefresh(data: data)"))
+        #expect(!repositoryStatusRefreshBlock(controller).contains("Task.sleep(for: .seconds(5))"))
+        #expect(source.contains("workspaceStatusController.startRepositoryStatusFallbackRefresh"))
+        #expect(source.contains("eventName == \"RepositoryWorkspaceChanged\""))
+        #expect(source.contains("eventName == \"RepositoryWorktreeIntegrationStarted\""))
+        #expect(source.contains("eventName == \"RepositoryWorktreeIntegrationCompleted\""))
+        #expect(source.contains("scheduleSelectedRepositoryStatusEventRefresh(data: data)"))
     }
 
     @Test
@@ -23,11 +23,11 @@ struct ProjectStatusRefreshLifecycleTests {
         let controller = try workspaceStatusSource()
         #expect(controller.contains("eventRefreshMinimumInterval"))
         #expect(controller.contains("lastEventRefreshAt"))
-        let eventRefresh = functionBody(named: "func scheduleSelectedProjectStatusEventRefresh(", in: controller)
+        let eventRefresh = functionBody(named: "func scheduleSelectedRepositoryStatusEventRefresh(", in: controller)
         #expect(eventRefresh.contains("timeIntervalSince(last) < Self.eventRefreshMinimumInterval"))
         #expect(eventRefresh.contains("performEventRefresh(for: session)"))
         // The 60s fallback is untouched and only the event path is throttled.
-        let fallback = functionBody(named: "func startProjectStatusFallbackRefresh(", in: controller)
+        let fallback = functionBody(named: "func startRepositoryStatusFallbackRefresh(", in: controller)
         #expect(fallback.contains("Task.sleep(for: .seconds(60))"))
         #expect(!fallback.contains("eventRefreshMinimumInterval"))
         let stop = functionBody(named: "func stopRefreshing()", in: controller)
@@ -35,17 +35,17 @@ struct ProjectStatusRefreshLifecycleTests {
     }
 
     @Test
-    func pageAndApplicationLifecycleCancelProjectStatusTasks() throws {
+    func pageAndApplicationLifecycleCancelRepositoryStatusTasks() throws {
         let source = try backendClientSource()
         let close = functionBody(named: "func closeDetail()", in: source)
-        let resign = functionBody(named: "func applicationDidResignActive()", in: try projectWorkspaceSource())
+        let resign = functionBody(named: "func applicationDidResignActive()", in: try repositoryWorkspaceSource())
         #expect(close.contains("workspaceStatusController.stopRefreshing()"))
         #expect(resign.contains("workspaceStatusController.stopRefreshing()"))
         let stop = functionBody(named: "func stopRefreshing()", in: try workspaceStatusSource())
-        #expect(stop.contains("projectStatusRefreshTask?.cancel()"))
-        #expect(stop.contains("projectStatusEventRefreshTask?.cancel()"))
-        #expect(stop.contains("projectStatusRefreshTask = nil"))
-        #expect(stop.contains("projectStatusEventRefreshTask = nil"))
+        #expect(stop.contains("repositoryStatusRefreshTask?.cancel()"))
+        #expect(stop.contains("repositoryStatusEventRefreshTask?.cancel()"))
+        #expect(stop.contains("repositoryStatusRefreshTask = nil"))
+        #expect(stop.contains("repositoryStatusEventRefreshTask = nil"))
     }
 
     @Test
@@ -86,7 +86,7 @@ struct ProjectStatusRefreshLifecycleTests {
             "Sources/CopetsMac/Backend/BackendClientSelection.swift"), encoding: .utf8)
     }
 
-    private func projectWorkspaceSource() throws -> String {
+    private func repositoryWorkspaceSource() throws -> String {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         return try String(contentsOf: root.appendingPathComponent(
@@ -100,8 +100,8 @@ struct ProjectStatusRefreshLifecycleTests {
             "Sources/CopetsMac/Backend/BackendEventRouter.swift"), encoding: .utf8)
     }
 
-    private func projectStatusRefreshBlock(_ source: String) -> String {
-        functionBody(named: "func startProjectStatusFallbackRefresh(", in: source)
+    private func repositoryStatusRefreshBlock(_ source: String) -> String {
+        functionBody(named: "func startRepositoryStatusFallbackRefresh(", in: source)
     }
 
     private func workspaceStatusSource() throws -> String {

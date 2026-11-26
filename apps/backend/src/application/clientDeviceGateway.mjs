@@ -17,7 +17,7 @@ import { createDetailBusinessActionService } from "./detailBusinessActionComposi
 import { handleDetailActionHttp } from "./detailActionHttpAdapter.mjs";
 import { ClientResourceAPI } from "./clientResourceAPI.mjs";
 import { TaskIntegrationAcceptanceService } from "./taskIntegrationAcceptanceService.mjs";
-import { worktreeErrorBody } from "./projectWorkspaceHttpApi.mjs";
+import { worktreeErrorBody } from "./repositoryWorkspaceHttpApi.mjs";
 import { handleChildTaskDeliveryHttp } from "./childTaskDeliveryHttp.mjs";
 
 export const reply = (response, status, body) => {
@@ -101,7 +101,7 @@ export class ClientDeviceGateway {
   limit(request) {
     const now = Date.now();
     for (const [key, value] of this.buckets) if (value.until <= now) this.buckets.delete(key);
-    const read = request.method === "GET" && /^\/client\/v1\/(resources|works|tasks|sessions|commands|control|worktrees|task-deletion-operations|search)(\/|\?|$)/.test(request.url);
+    const read = request.method === "GET" && /^\/client\/v1\/(resources|projects|tasks|sessions|commands|control|worktrees|task-deletion-operations|search)(\/|\?|$)/.test(request.url);
     const upload = /^\/client\/v1\/sessions\/[^/]+\/image-uploads(?:\/|$)/.test(request.url);
     const key = `${request.socket.remoteAddress}:${upload ? "upload" : read ? "read" : "command"}`;
     let bucket = this.buckets.get(key);
@@ -140,13 +140,13 @@ export class ClientDeviceGateway {
       const search = path === "/client/v1/search";
       const resource = /^\/client\/v1\/resources(?:\/([^/]+)(?:\/(read|commands))?)?$/.exec(path);
       const eventV2 = path === "/client/v2/events";
-      const inventory = /^\/client\/v1\/(works|tasks|sessions)$/.exec(path);
-      const taskHierarchy = /^\/client\/v1\/works\/([^/]+)\/task-hierarchy$/.exec(path);
-      const discussion = /^\/client\/v1\/works\/([^/]+)\/discussion$/.exec(path);
+      const inventory = /^\/client\/v1\/(projects|tasks|sessions)$/.exec(path);
+      const taskHierarchy = /^\/client\/v1\/projects\/([^/]+)\/task-hierarchy$/.exec(path);
+      const discussion = /^\/client\/v1\/projects\/([^/]+)\/discussion$/.exec(path);
       const deletionOperation = /^\/client\/v1\/task-deletion-operations\/([^/]+)$/.exec(path);
       const taskEntity = /^\/client\/v1\/tasks\/([^/]+)\/(management|deletion|update|archive|restart|delete)$/.exec(path);
-      const workEntity = /^\/client\/v1\/works\/([^/]+)\/(management|update|delete|local-state|repair-local-state)$/.exec(path);
-      const workAvatar = /^\/client\/v1\/works\/([^/]+)\/avatar$/.exec(path);
+      const projectEntity = /^\/client\/v1\/projects\/([^/]+)\/(management|update|delete|local-state|repair-local-state)$/.exec(path);
+      const projectAvatar = /^\/client\/v1\/projects\/([^/]+)\/avatar$/.exec(path);
       const control = /^\/client\/v1\/control\/(automations|agents|skills|repositories)$/.exec(path);
       const repository = /^\/client\/v1\/control\/repositories\/([^/]+)$/.exec(path);
       const worktreeRepository = /^\/client\/v1\/worktrees\/repositories\/([^/]+)$/.exec(path);
@@ -240,7 +240,7 @@ export class ClientDeviceGateway {
       }
       if (taskHierarchy && this.readAPI) {
         if (request.method !== "GET") throw deviceError("REQUEST_NOT_ALLOWED", 405);
-        return reply(response, 200, await this.readAPI.store.readEntityTaskHierarchyPage(decode(taskHierarchy[1], "INVALID_WORK_ID"), [...url.searchParams]));
+        return reply(response, 200, await this.readAPI.store.readEntityTaskHierarchyPage(decode(taskHierarchy[1], "INVALID_PROJECT_ID"), [...url.searchParams]));
       }
       if (resource && this.resourceAPI) {
         const resourceIdentity = { ...identity, revalidate: () => {
@@ -248,7 +248,7 @@ export class ClientDeviceGateway {
           if (current.deviceId !== identity.deviceId) throw deviceError("DEVICE_AUTH_CHANGED", 403);
         } };
         const id = resource[1] ? decode(resource[1], "INVALID_RESOURCE_ID") : null;
-        if (id === "works" && !resource[2] && request.method === "GET") return reply(response, 200, await this.resourceAPI.works(url.searchParams));
+        if (id === "projects" && !resource[2] && request.method === "GET") return reply(response, 200, await this.resourceAPI.projects(url.searchParams));
         if (!id && request.method === "GET") return reply(response, 200, await this.resourceAPI.list(url.searchParams));
         if (!id && request.method === "POST") return reply(response, 201, await this.resourceAPI.create(resourceIdentity, await body(request, 262144)));
         if (id && !resource[2] && request.method === "GET") return reply(response, 200, await this.resourceAPI.detail(identity, id, url.searchParams.has("version") ? Number(url.searchParams.get("version")) : null));
@@ -382,29 +382,29 @@ export class ClientDeviceGateway {
         }
         throw deviceError("ROUTE_NOT_AVAILABLE", 404);
       }
-      if (path === "/client/v1/works/create" && this.sessionAPI) {
+      if (path === "/client/v1/projects/create" && this.sessionAPI) {
         if (request.method === "GET") {
-          const result = await this.sessionAPI.workCreationOptions();
+          const result = await this.sessionAPI.projectCreationOptions();
           this.authenticateRequest(request);
           return reply(response, 200, result);
         }
         if (request.method === "POST") {
           const input = await body(request, 64 * 1024);
-          return reply(response, 202, await this.sessionAPI.createWork(this.authenticateRequest(request),
+          return reply(response, 202, await this.sessionAPI.createProject(this.authenticateRequest(request),
             input, () => this.authenticateRequest(request)));
         }
         throw deviceError("ROUTE_NOT_AVAILABLE", 404);
       }
       if (discussion && this.sessionAPI && ["GET", "POST"].includes(request.method)) {
-        let workId;
-        try { workId = decodeURIComponent(discussion[1]); } catch { throw deviceError("INVALID_WORK_ID", 400); }
+        let projectId;
+        try { projectId = decodeURIComponent(discussion[1]); } catch { throw deviceError("INVALID_PROJECT_ID", 400); }
         if (request.method === "GET") {
-          const result = await this.sessionAPI.discussionOptions(identity, workId);
+          const result = await this.sessionAPI.discussionOptions(identity, projectId);
           this.authenticateRequest(request);
           return reply(response, 200, result);
         }
         const input = await body(request);
-        return reply(response, 202, await this.sessionAPI.openDiscussion(this.authenticateRequest(request), workId,
+        return reply(response, 202, await this.sessionAPI.openDiscussion(this.authenticateRequest(request), projectId,
           input, () => this.authenticateRequest(request)));
       }
       if (deletionOperation && request.method === "GET" && this.sessionAPI) {
@@ -412,15 +412,15 @@ export class ClientDeviceGateway {
         this.authenticateRequest(request);
         return reply(response, 200, result);
       }
-      if ((taskEntity || workEntity) && this.sessionAPI) {
+      if ((taskEntity || projectEntity) && this.sessionAPI) {
         let entityId;
-        try { entityId = decodeURIComponent((taskEntity ?? workEntity)[1]); } catch { throw deviceError(taskEntity ? "INVALID_TASK_ID" : "INVALID_WORK_ID", 400); }
-        const route = (taskEntity ?? workEntity)[2];
+        try { entityId = decodeURIComponent((taskEntity ?? projectEntity)[1]); } catch { throw deviceError(taskEntity ? "INVALID_TASK_ID" : "INVALID_PROJECT_ID", 400); }
+        const route = (taskEntity ?? projectEntity)[2];
         const isRead = route === "management" || route === "deletion" || route === "local-state";
         if (request.method === "GET" && isRead) {
-          const result = route === "local-state" ? await this.sessionAPI.workLocalState(identity, entityId)
+          const result = route === "local-state" ? await this.sessionAPI.projectLocalState(identity, entityId)
             : route === "deletion" ? await this.sessionAPI.taskDeletionPlan(identity, entityId)
-            : taskEntity ? await this.sessionAPI.taskManagement(identity, entityId) : await this.sessionAPI.workManagement(identity, entityId);
+            : taskEntity ? await this.sessionAPI.taskManagement(identity, entityId) : await this.sessionAPI.projectManagement(identity, entityId);
           this.authenticateRequest(request);
           return reply(response, 200, result);
         }
@@ -430,7 +430,7 @@ export class ClientDeviceGateway {
           const revalidate = () => this.authenticateRequest(request);
           return reply(response, 202, await (taskEntity
             ? this.sessionAPI.taskCommand(current, entityId, route, input, revalidate)
-            : this.sessionAPI.workCommand(current, entityId, route, input, revalidate)));
+            : this.sessionAPI.projectCommand(current, entityId, route, input, revalidate)));
         }
         throw deviceError("ROUTE_NOT_AVAILABLE", 404);
       }
@@ -666,10 +666,10 @@ export class ClientDeviceGateway {
       if (request.method === "GET" && inventory && this.readAPI) {
         return reply(response, 200, await this.readAPI.list(inventory[1], url.searchParams));
       }
-      if (request.method === "GET" && workAvatar && this.readAPI?.workAvatar) {
-        let workId;
-        try { workId = decodeURIComponent(workAvatar[1]); } catch { throw deviceError("INVALID_WORK_ID", 400); }
-        const avatar = await this.readAPI.workAvatar(workId);
+      if (request.method === "GET" && projectAvatar && this.readAPI?.projectAvatar) {
+        let projectId;
+        try { projectId = decodeURIComponent(projectAvatar[1]); } catch { throw deviceError("INVALID_PROJECT_ID", 400); }
+        const avatar = await this.readAPI.projectAvatar(projectId);
         this.authenticateRequest(request);
         if (request.headers["if-none-match"] === avatar.etag) { response.writeHead(304, { etag: avatar.etag }); return response.end(); }
         return streamFile(response, avatar);
@@ -679,10 +679,10 @@ export class ClientDeviceGateway {
       if (request.method === "GET" && path === "/client/v1/capabilities") {
         return reply(response, 200, { schemaVersion: 1, service: "corptie", deviceAuthentication: true,
           businessAPI: Boolean(this.readAPI), readOnly: !this.sessionAPI && !this.worktreeAPI,
-          workDiscussion: Boolean(this.sessionAPI?.workDiscussion),
+          projectDiscussion: Boolean(this.sessionAPI?.projectDiscussion),
           taskManagement: Boolean(this.sessionAPI?.entityCommands),
-          workManagement: Boolean(this.sessionAPI?.entityCommands),
-          workCreation: Boolean(this.sessionAPI?.entityCommands?.createWork),
+          projectManagement: Boolean(this.sessionAPI?.entityCommands),
+          projectCreation: Boolean(this.sessionAPI?.entityCommands?.createProject),
           chatCreation: Boolean(this.sessionAPI?.chatCreation),
           search: this.sessionAPI?.search ? { schemaVersion: 1 } : null,
           inventoryLists: Boolean(this.readAPI), messages: Boolean(this.sessionAPI),

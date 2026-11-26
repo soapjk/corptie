@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../src/agent-provider/contracts.mjs";
 import { SessionForkService } from "../src/application/sessionForkService.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 
 async function fixture(t, { forkWhileBusy = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), "corptie-session-fork-"));
@@ -29,7 +29,7 @@ async function fixture(t, { forkWhileBusy = true } = {}) {
       bindingId: binding.bindingId, status: "completed", createdAt: "2026-09-01T00:00:00Z" });
   }
   let creates = 0;
-  const service = new SessionForkService({ store:workWorkspaceTestStore(store), registry: {
+  const service = new SessionForkService({ store:projectWorkspaceTestStore(store), registry: {
     requireCapability() {},
     supports: (_providerId, capability) => capability === AGENT_PROVIDER_CAPABILITIES.SESSION_FORK_WHILE_BUSY && forkWhileBusy,
     get: () => ({ descriptor: { displayName: "Test" } })
@@ -37,7 +37,7 @@ async function fixture(t, { forkWhileBusy = true } = {}) {
     sessionService: { referenceFor: async id => ({ sessionId: id, logicalSessionId: `logical:${id}`,
       routingVersion: store.getLogicalSessionByLegacySessionId(id).routingVersion,
       bindingId: store.getLogicalSessionByLegacySessionId(id).activeBinding.bindingId, providerId: "test", providerSessionId: id }) },
-    workService: new WorkApplicationService({ store:workWorkspaceTestStore(store) }), startWorkSession: async () => { throw new Error("Unexpected Task creation"); },
+    projectService: new ProjectApplicationService({ store:projectWorkspaceTestStore(store) }), startProjectSession: async () => { throw new Error("Unexpected Task creation"); },
     createChat: async () => { creates++; return session("target"); } });
   const input = { requestId: "request-12345678", itemId: "a1", sourceBindingId: binding.bindingId, title: "测试分支" };
   return { store, service, input, session, creates: () => creates };
@@ -91,38 +91,38 @@ test("fork preview identifies the exact source turn and validates Task priority"
   assert.equal(preview.priority, "medium");
   await assert.rejects(service.create("source", { ...input, priority: "immediate" }), { code: "INVALID_FORK_INPUT" });
 });
-test("Work Chat cannot fork", async t => {
+test("Project Chat cannot fork", async t => {
   const { store, service, input, creates } = await fixture(t);
-  const work = store.createWork({name:"WorkChat",contributorAgentIds:["agent:test"]});
-  store.bindSessionToWork("source", work.id);
+  const project = store.createProject({name:"ProjectChat",contributorAgentIds:["agent:test"]});
+  store.bindSessionToProject("source", project.id);
   await assert.rejects(service.create("source", input), { code: "FORK_KIND_UNSUPPORTED" });
   assert.equal(creates(), 0);
 });
 
-test("Task fork retains Work and Agent, applies confirmed fields, and never dispatches a turn", async t => {
+test("Task fork retains Project and Agent, applies confirmed fields, and never dispatches a turn", async t => {
   const { store, service, input, session, creates } = await fixture(t);
   const root = store.getLogicalSessionByLegacySessionId("source").activeBinding.boundCwd;
   const workspace = store.createWorkspace({kind: "linkedLocal", ownership: "userManaged", rootPath: root, canonicalRootPath:root});
-  const work = (await service.workService.createWork({ name: "项目", workspaceId: workspace.workspaceId, contributorAgentIds: ["agent:test"] }));
-  const parent = (await service.workService.createTask({ workId: work.id, title: "原任务", mainAgentId: "agent:test"}));
-  store.bindSessionToTask("source", parent.id, work.id);
+  const project = (await service.projectService.createProject({ name: "项目", workspaceId: workspace.workspaceId, contributorAgentIds: ["agent:test"] }));
+  const parent = (await service.projectService.createTask({ projectId: project.id, title: "原任务", mainAgentId: "agent:test"}));
+  store.bindSessionToTask("source", parent.id, project.id);
   const now = new Date().toISOString();
   store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES(?,?,?,?,?)",
     ["repo:test",workspace.workspaceId,join(root,".git"),now,now]);
-  service.startWorkSession = async command => {
+  service.startProjectSession = async command => {
     assert.equal(command.dispatchInitialTurn, false);
     assert.equal(command.providerId, "test");
     assert.equal(command.assigneeAgentId, "agent:test");
     assert.equal((await service.contextForTask(command.taskId)).session.id, "source");
     session("child");
-    store.bindSessionToTask("child", command.taskId, work.id);
+    store.bindSessionToTask("child", command.taskId, project.id);
     return { status: "ready", session: store.getSession("child") };
   };
   const result = await service.create("source", { ...input,
      priority: "high" });
   const child = store.getTask(result.taskId);
   assert.notEqual(child.id, parent.id);
-  assert.equal(child.work_id, work.id);
+  assert.equal(child.project_id, project.id);
   assert.equal(Object.hasOwn(child, "description"), false);
   assert.equal(Object.hasOwn(child, "acceptance_criteria"), false);
   assert.equal(Object.hasOwn(child, "verification_criteria"), false);

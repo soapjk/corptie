@@ -32,11 +32,11 @@ export class ClientInspectorAPI {
   constructor(options) { Object.assign(this, options); }
   scope(id, identity) {
     if (this.store.readDetailDocumentScope) {
-      const { session, logicalSessionId, routingVersion, task, work } = currentDetailScope(this.store, id);
-      const workId = work?.id ?? task?.work_id ?? session.workId ?? null;
+      const { session, logicalSessionId, routingVersion, task, project } = currentDetailScope(this.store, id);
+      const projectId = project?.id ?? task?.project_id ?? session.projectId ?? null;
       const actorId = `client-device:${identity.deviceId}`;
-      return { session, sessionId: session.id, logicalSessionId, routingVersion, task, workId,
-        actor: { type: "user", id: actorId }, context: { kind: "local_user", actorId, workId } };
+      return { session, sessionId: session.id, logicalSessionId, routingVersion, task, projectId,
+        actor: { type: "user", id: actorId }, context: { kind: "local_user", actorId, projectId } };
     }
     let reference;
     try { reference = this.resolveSession(id); }
@@ -47,17 +47,17 @@ export class ClientInspectorAPI {
     const session = this.store.getSession(reference.sessionId);
     if (!session || session.archived) throw deviceError("SESSION_NOT_FOUND", 404);
     const task = session.taskId ? this.store.getTask(session.taskId) : null;
-    const workId = task?.work_id ?? session.workId ?? null;
+    const projectId = task?.project_id ?? session.projectId ?? null;
     return { session, sessionId: reference.sessionId, logicalSessionId: reference.logicalSessionId, routingVersion: reference.routingVersion,
-      task, workId, actor: { type: "user", id: `client-device:${identity.deviceId}` },
-      context: { kind: "local_user", actorId: `client-device:${identity.deviceId}`, workId } };
+      task, projectId, actor: { type: "user", id: `client-device:${identity.deviceId}` },
+      context: { kind: "local_user", actorId: `client-device:${identity.deviceId}`, projectId } };
   }
   readScope(id, identity) {
     return this.databaseStore.readClientInspectorScope(id, `client-device:${identity.deviceId}`);
   }
   async snapshot(identity, id) {
     const scope = await this.readScope(id, identity);
-    const { session, task, workId, sessionId } = scope;
+    const { session, task, projectId, sessionId } = scope;
     const sections = {};
     const errors = {};
     // Independent sections retain independent failures; an Artifact timeout is not an empty list.
@@ -84,12 +84,12 @@ export class ClientInspectorAPI {
       sections, errors };
   }
   async artifactPage(scope, offset) {
-    const { task, workId, context } = scope;
-    const options = { limit: 20, offset, currentWorkOnly: true };
-    const sourceAware = (task || !workId) && this.artifacts.listForSession;
+    const { task, projectId, context } = scope;
+    const options = { limit: 20, offset, currentProjectOnly: true };
+    const sourceAware = (task || !projectId) && this.artifacts.listForSession;
     const rows = sourceAware ? await this.artifacts.listForSession(context, scope.sessionId, task?.id ?? null, { ...options, limit: 21 }) : null;
     const items = rows ? rows.slice(0, 20) : task ? await this.artifacts.listForTask(context, task.id, options) : await this.artifacts.list(context, options);
-    const total = rows ? offset + items.length + Number(rows.length > 20) : task ? await this.databaseStore.countArtifactsReferencedByTask(task.id) : await this.databaseStore.countArtifactsByWork(workId);
+    const total = rows ? offset + items.length + Number(rows.length > 20) : task ? await this.databaseStore.countArtifactsReferencedByTask(task.id) : await this.databaseStore.countArtifactsByProject(projectId);
     const projected = items.map(item => ({ ...item,
       versions: (item.versions ?? []).map(({ storageKey, ...version }) => version),
       audit: (item.audit ?? []).slice(0, 30)
@@ -148,14 +148,14 @@ export class ClientInspectorAPI {
   artifact(scope, id) {
     if (this.databaseStore) return this.databaseStore.readClientInspectorArtifact(databaseScope(scope), id);
     const artifact = this.store.getArtifact(id);
-    if (!artifact || artifact.workId !== scope.workId) throw deviceError("ARTIFACT_NOT_FOUND", 404);
+    if (!artifact || artifact.projectId !== scope.projectId) throw deviceError("ARTIFACT_NOT_FOUND", 404);
     return artifact;
   }
   memory(scope, id) {
     if (this.databaseStore) return this.databaseStore.readClientInspectorMemory(databaseScope(scope), id);
     const memory = this.store.getMemory(id);
-    if (!memory || memory.owner_type !== (scope.task ? "task" : "work")
-        || memory.owner_id !== (scope.task?.id ?? scope.workId)) throw deviceError("MEMORY_NOT_FOUND", 404);
+    if (!memory || memory.owner_type !== (scope.task ? "task" : "project")
+        || memory.owner_id !== (scope.task?.id ?? scope.projectId)) throw deviceError("MEMORY_NOT_FOUND", 404);
     return memory;
   }
   command(api, identity, sessionId, input, revalidate) {
@@ -193,11 +193,11 @@ export class ClientInspectorAPI {
       case "reference.delete": await this.references.delete(sessionId, fields.id); return { removed: true };
       case "reference.refresh": return this.references.refresh(sessionId, fields.id);
       case "artifact.create": {
-        if (!scope.workId) throw deviceError("WORK_REQUIRED", 409);
+        if (!scope.projectId) throw deviceError("PROJECT_REQUIRED", 409);
         if (fields.versionPolicy && !["fixed", "latest_approved"].includes(fields.versionPolicy)) throw deviceError("INVALID_VERSION_POLICY", 400);
         if (fields.relation && !["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"].includes(fields.relation)) throw deviceError("INVALID_ARTIFACT_RELATION", 400);
         const artifact = await this.artifacts.create(context, { ...fields,
-          visibility: task ? "task_private" : "work_private", boundTaskId: task?.id });
+          visibility: task ? "task_private" : "project_private", boundTaskId: task?.id });
         if (task) {
           try { await this.artifacts.createReference(context, artifact.artifactId, {
             taskId: task.id, relation: fields.relation ?? "implementation_spec", required: fields.required === true, versionPolicy: fields.versionPolicy ?? "fixed"
@@ -211,7 +211,7 @@ export class ClientInspectorAPI {
           return this.artifacts.publishAndRepin(context, fields.id,
             { ...fields, taskId: task.id, idempotencyKey: fingerprint });
         }
-        if (task && artifact.scope !== "work") throw deviceError("ARTIFACT_READ_ONLY", 409);
+        if (task && artifact.scope !== "project") throw deviceError("ARTIFACT_READ_ONLY", 409);
         return this.artifacts.publishVersion(context, fields.id, fields);
       }
       case "artifact.reference": {
@@ -221,7 +221,7 @@ export class ClientInspectorAPI {
       }
       case "artifact.acknowledge": case "artifact.unreference": {
         const reference = await this.databaseStore.getArtifactReference(fields.id);
-        if (!reference || reference.workId !== scope.workId || reference.taskId !== task?.id) throw deviceError("REFERENCE_NOT_FOUND", 404);
+        if (!reference || reference.projectId !== scope.projectId || reference.taskId !== task?.id) throw deviceError("REFERENCE_NOT_FOUND", 404);
         if (fields.confirmed !== true) throw deviceError("CONFIRMATION_REQUIRED", 409);
         return action === "artifact.acknowledge" ? this.artifacts.acknowledgePendingReference(context, fields.id)
           : this.artifacts.revokeReference(context, fields.id, fields.reason);
@@ -238,8 +238,8 @@ export class ClientInspectorAPI {
       }
       case "task.update": {
         if (!task) throw deviceError("TASK_REQUIRED", 409);
-        if (fields.mainAgentId && !((await this.databaseStore.getWork(scope.workId))?.contributorAgentIds ?? []).includes(fields.mainAgentId)) {
-          throw deviceError("AGENT_OUTSIDE_WORK", 403);
+        if (fields.mainAgentId && !((await this.databaseStore.getProject(scope.projectId))?.contributorAgentIds ?? []).includes(fields.mainAgentId)) {
+          throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
         }
         return this.updateTask(task.id, fields);
       }
@@ -257,5 +257,5 @@ export class ClientInspectorAPI {
 }
 
 function databaseScope(scope) {
-  return { sessionId: scope.sessionId, taskId: scope.task?.id ?? null, workId: scope.workId ?? null, actorId: scope.actor.id };
+  return { sessionId: scope.sessionId, taskId: scope.task?.id ?? null, projectId: scope.projectId ?? null, actorId: scope.actor.id };
 }

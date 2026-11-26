@@ -55,10 +55,10 @@ final class SessionSupplementaryDataController: ObservableObject {
     var contextReferencesSessionID: String?
     @Published var selectedContextReferences: [SessionContextReference] = []
     @Published var isLoadingContextReferences = false
-    @Published var selectedProjectWorktreeStatus: ProjectWorktreeStatusResponse?
-    @Published var selectedProjectIntegrationStatus: ProjectIntegrationStatusResponse?
-    @Published var projectWorktreeLoadError: String?
-    @Published var isLoadingProjectWorktrees = false
+    @Published var selectedRepositoryWorktreeStatus: RepositoryWorktreeStatusResponse?
+    @Published var selectedRepositoryIntegrationStatus: RepositoryIntegrationStatusResponse?
+    @Published var repositoryWorktreeLoadError: String?
+    @Published var isLoadingRepositoryWorktrees = false
     @Published var workspaceRecoveryStatus: WorkspaceRecoveryStatus?
     @Published var selectedScheduledTasks: [ScheduledSessionTask] = []
     @Published var isLoadingScheduledTasks = false
@@ -108,9 +108,9 @@ final class SessionCommandController: ObservableObject {
     @Published var isSwitchingReasoning = false
     @Published var connectionTransitionSessionIds = Set<String>()
     @Published var restartingSessionIds = Set<String>()
-    @Published var projectWorktreeActionError: String?
-    @Published var projectWorktreeActionIds = Set<String>()
-    @Published var isCleaningMergedProjectWorktrees = false
+    @Published var repositoryWorktreeActionError: String?
+    @Published var repositoryWorktreeActionIds = Set<String>()
+    @Published var isCleaningMergedRepositoryWorktrees = false
     @Published var isIntegratingCompletedWorktrees = false
     @Published var isCreatingIntegrationConflictCorptieTask = false
     @Published var isRecoveringWorkspace = false

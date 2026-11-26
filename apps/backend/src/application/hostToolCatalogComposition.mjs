@@ -13,7 +13,7 @@ import { skillDynamicTools, callSkillDynamicTool } from "./skillDynamicTools.mjs
 import { scheduledSessionTaskDynamicTools, callScheduledSessionTaskDynamicTool } from "./scheduledSessionTaskDynamicTools.mjs";
 import { taskAcceptanceDynamicTools, callTaskAcceptanceDynamicTool } from "./taskAcceptanceDynamicTools.mjs";
 import { platformDynamicTools, callPlatformDynamicTool } from "./platformDynamicTools.mjs";
-import { workChatDynamicTools, callWorkChatDynamicTool } from "./workChatDynamicTools.mjs";
+import { projectChatDynamicTools, callProjectChatDynamicTool } from "./projectChatDynamicTools.mjs";
 import { sceneDynamicTools, callSceneDynamicTool } from "../scenes/sceneDynamicTools.mjs";
 import { contextReadDynamicTools, callContextReadDynamicTool } from "./contextReadDynamicTools.mjs";
 import { integrationRegistryDynamicTools, callIntegrationRegistryDynamicTool } from "./integrationRegistryDynamicTools.mjs";
@@ -26,7 +26,7 @@ export function createHostToolCatalog({
   reportTaskAcceptanceForAgent, completeTaskForSession, captureTaskIntegrationForAgent,
   reviseTaskForSession, sceneService,
   getToolMaterializationPort, getPlatformOperationService,
-  getWorkChatOperationService, getSessionMailboxService, contextReadService, mcpRegistryService, onIntegrationChanged
+  getProjectChatOperationService, getSessionMailboxService, contextReadService, mcpRegistryService, onIntegrationChanged
 }) {
   return new HostToolCatalog([
     ...(verificationBudgetService ? [{ id: "verification", tools: verificationBudgetDynamicTools,
@@ -83,7 +83,7 @@ export function createHostToolCatalog({
           sessionScope: {
             sessionId: input.metadata?.sessionId,
             providerBindingId: input.metadata?.providerBindingId,
-            workId: input.metadata?.workId,
+            projectId: input.metadata?.projectId,
             taskId: input.metadata?.taskId
           }
         });
@@ -122,10 +122,10 @@ export function createHostToolCatalog({
       execute: (input) => callPlatformDynamicTool(getPlatformOperationService(), input)
     },
     {
-      id: "work-chat",
-      tools: workChatDynamicTools,
+      id: "project-chat",
+      tools: projectChatDynamicTools,
       authorize: ({ metadata }) => Boolean(metadata?.sessionId),
-      execute: (input) => callWorkChatDynamicTool(getWorkChatOperationService(), input)
+      execute: (input) => callProjectChatDynamicTool(getProjectChatOperationService(), input)
     },
     {
       id: "context-read",

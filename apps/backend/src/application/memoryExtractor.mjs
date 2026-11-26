@@ -27,7 +27,7 @@ function parse(value) {
 export function ownerForKind(_kind, scope, requestedScope = "task") {
   switch (requestedScope) {
     case "global": return { ownerType: "global", ownerId: GLOBAL_OWNER_ID };
-    case "work": return scope.workId ? { ownerType: "work", ownerId: scope.workId } : null;
+    case "project": return scope.projectId ? { ownerType: "project", ownerId: scope.projectId } : null;
     case "task": return scope.taskId ? { ownerType: "task", ownerId: scope.taskId } : null;
     default: return null;
   }
@@ -194,7 +194,7 @@ export class MemoryExtractor {
 
   commitExtraction({ sessionId, scope, afterSequence, endSequence, history, reprocess, backfill, validated, existing }) {
     const currentScope = this.resolveExecutionScope(sessionId, scope);
-    if (["workId", "taskId", "agentId", "providerId"].some(key => currentScope[key] !== scope[key])) {
+    if (["projectId", "taskId", "agentId", "providerId"].some(key => currentScope[key] !== scope[key])) {
       throw failure("MEMORY_SCOPE_MISMATCH", "Session scope changed while the model was running.");
     }
     return this.store.runInTransaction(() => {
@@ -327,28 +327,28 @@ export class MemoryExtractor {
         if (terms.size < 48) terms.add(word);
       }
     }
-    return this.readCandidates({ sessionId, workId: scope.workId, taskId: scope.taskId,
+    return this.readCandidates({ sessionId, projectId: scope.projectId, taskId: scope.taskId,
       itemIds: messages.map(message => message.itemId), terms: [...terms] });
   }
 
   resolveExecutionScope(sessionId, claimedScope = {}) {
     const session = this.store.getSession(sessionId);
     if (!session) throw failure("SESSION_NOT_FOUND", `Session not found: ${sessionId}`);
-    if (!["worker", "workChat", "assistantChat"].includes(session.sessionKind)) {
+    if (!["worker", "projectChat", "assistantChat"].includes(session.sessionKind)) {
       throw failure("MEMORY_SESSION_KIND_UNSUPPORTED", "Unsupported Session kind for Memory extraction.");
     }
     const task = session.taskId ? this.store.getTask(session.taskId) : null;
-    if (session.sessionKind === "worker" && (!task || task.work_id !== session.workId)) {
-      throw failure("INVALID_TASK_SESSION", "Session is not bound to its Task and Work.");
+    if (session.sessionKind === "worker" && (!task || task.project_id !== session.projectId)) {
+      throw failure("INVALID_TASK_SESSION", "Session is not bound to its Task and Project.");
     }
-    if (session.workId && !this.store.getWork(session.workId)) {
-      throw failure("WORK_NOT_FOUND", "Session references a missing Work.");
+    if (session.projectId && !this.store.getProject(session.projectId)) {
+      throw failure("PROJECT_NOT_FOUND", "Session references a missing Project.");
     }
-    const derived = { workId: session.workId ?? null,
+    const derived = { projectId: session.projectId ?? null,
       taskId: session.sessionKind === "worker" ? session.taskId : null,
       agentId: session.agentId ?? task?.main_agent_id ?? null,
       providerId: session.provider ?? null };
-    for (const key of ["workId", "taskId", "agentId"]) {
+    for (const key of ["projectId", "taskId", "agentId"]) {
       const claimed = typeof claimedScope[key] === "string" ? claimedScope[key].trim() : "";
       if (claimed && claimed !== derived[key]) throw failure("MEMORY_SCOPE_MISMATCH", `${key} does not match Session binding.`);
     }

@@ -8,8 +8,8 @@ function fixture() {
     ["recipient", { legacySessionId: "legacy-recipient", sessionName: "Recipient logical" }]
   ]);
   const sessions = new Map([
-    ["legacy-sender", { title: "Sender", agentId: "agent-s", workId: "work-s", taskId: "task-s", sessionKind: "task" }],
-    ["legacy-recipient", { title: "Recipient", agentId: "agent-r", workId: "work-r", taskId: "task-r", sessionKind: "work_chat" }]
+    ["legacy-sender", { title: "Sender", agentId: "agent-s", projectId: "work-s", taskId: "task-s", sessionKind: "task" }],
+    ["legacy-recipient", { title: "Recipient", agentId: "agent-r", projectId: "work-r", taskId: "task-r", sessionKind: "project_chat" }]
   ]);
   const deliveries = new Map();
   const store = {
@@ -20,7 +20,7 @@ function fixture() {
     getSession: id => sessions.get(id),
     getAgent: id => ({ name: id }),
     getTask: id => ({ id, collaboration_relation: "delegated" }),
-    getWork: id => ({ name: id })
+    getProject: id => ({ name: id })
   };
   const api = createCollaborationTimelinePresentation({
     store,
@@ -66,7 +66,7 @@ test("channel inbound input stays in the mailbox instead of becoming a user mess
     channel: { channelId: "channel" },
     message: {
       senderSessionId: "sender", recipientSessionId: "recipient", body: "verified",
-      resourceContext: { sender: { workId: "work-s", taskId: "task-s" }, recipient: { workId: "work-r" } }
+      resourceContext: { sender: { projectId: "work-s", taskId: "task-s" }, recipient: { projectId: "work-r" } }
     }
   });
   logical.get("sender").sessionName = "Updated";
@@ -84,12 +84,12 @@ test("outbound channel projection keeps sender identity and resource context pre
     channel: { channelId: "channel" },
     message: {
       messageId: "message", senderSessionId: "sender", recipientSessionId: "recipient", body: "hello",
-      resourceContext: { sender: { workId: "recorded-work", taskId: "recorded-task" } }
+      resourceContext: { sender: { projectId: "recorded-work", taskId: "recorded-task" } }
     }
   }, "sender");
   assert.equal(item.id, "session-channel-message:message:outbound");
   assert.equal(item.collaborationDirection, "outbound");
-  assert.equal(item.collaborationSourceWorkId, "recorded-work");
+  assert.equal(item.collaborationSourceProjectId, "recorded-work");
   assert.equal(item.collaborationSourceTaskId, "recorded-task");
   assert.equal(item.collaborationSenderAgentId, "agent-s");
   assert.equal(item.productSessionId, "sender");
@@ -105,7 +105,7 @@ test("confirmation projections retain distinct authorization contracts and fallb
   assert.equal(channel.turnStatus, "completed");
   assert.equal(channel.collaborationAuthorizationKind, "session_channel");
   assert.equal(channel.collaborationRecipientSessionTitle, "Recipient logical");
-  assert.equal(channel.collaborationSourceWorkName, "work-s");
+  assert.equal(channel.collaborationSourceProjectName, "work-s");
   assert.equal(channel.collaborationTargetTaskId, "task-r");
 });
 

@@ -1,31 +1,31 @@
 import Foundation
 
 extension BackendClient {
-    func refreshSelectedProjectWorktrees() async {
+    func refreshSelectedRepositoryWorktrees() async {
         guard let selectedSession else { return }
-        await loadProjectWorktreeStatus(for: selectedSession)
+        await loadRepositoryWorktreeStatus(for: selectedSession)
     }
 
     func applicationDidBecomeActive() {
         guard let selectedSession else { return }
         reconcileVisibleConversation(selectedSession)
-        startProjectStatusFallbackRefresh(for: selectedSession, refreshImmediately: true)
+        startRepositoryStatusFallbackRefresh(for: selectedSession, refreshImmediately: true)
     }
 
     func applicationDidResignActive() {
         workspaceStatusController.stopRefreshing()
     }
 
-    func startProjectStatusFallbackRefresh(for session: TaskSession, refreshImmediately: Bool) {
-        workspaceStatusController.startProjectStatusFallbackRefresh(for: session, refreshImmediately: refreshImmediately)
+    func startRepositoryStatusFallbackRefresh(for session: TaskSession, refreshImmediately: Bool) {
+        workspaceStatusController.startRepositoryStatusFallbackRefresh(for: session, refreshImmediately: refreshImmediately)
     }
 
     func loadWorkspaceStatus(for session: TaskSession) async {
         await workspaceStatusController.loadWorkspaceStatus(for: session)
     }
 
-    func scheduleSelectedProjectStatusEventRefresh(data: String) {
-        workspaceStatusController.scheduleSelectedProjectStatusEventRefresh(data: data)
+    func scheduleSelectedRepositoryStatusEventRefresh(data: String) {
+        workspaceStatusController.scheduleSelectedRepositoryStatusEventRefresh(data: data)
     }
 
     func prepareGitHubPush() {
@@ -52,90 +52,90 @@ extension BackendClient {
         )
     }
 
-    func loadProjectWorktreeStatus(for session: TaskSession) async {
-        await workspaceStatusController.loadProjectWorktreeStatus(for: session)
+    func loadRepositoryWorktreeStatus(for session: TaskSession) async {
+        await workspaceStatusController.loadRepositoryWorktreeStatus(for: session)
     }
 
-    func integrateCompletedWorktrees() { projectWorkspaceCommandController.integrateCompletedWorktrees() }
+    func integrateCompletedWorktrees() { repositoryWorkspaceCommandController.integrateCompletedWorktrees() }
 
     func createIntegrationConflictCorptieTask(runId: String, roleId: String, title: String? = nil) {
-        projectWorkspaceCommandController.createIntegrationConflictCorptieTask(
+        repositoryWorkspaceCommandController.createIntegrationConflictCorptieTask(
             runId: runId, roleId: roleId, title: title
         )
     }
 
     func loadWorkspaceRecoveryStatus(for session: TaskSession) async {
-        await projectWorkspaceCommandController.refreshWorkspaceRecoveryStatus(for: session)
+        await repositoryWorkspaceCommandController.refreshWorkspaceRecoveryStatus(for: session)
     }
 
     func recoverSelectedWorkspace(action: String, targetWorktreeId: String? = nil) {
-        projectWorkspaceCommandController.recoverSelectedWorkspace(
+        repositoryWorkspaceCommandController.recoverSelectedWorkspace(
             action: action, targetWorktreeId: targetWorktreeId
         )
     }
 
-    func initializeProjectToolset(update: Bool = false) {
-        projectWorkspaceCommandController.initializeProjectToolset(update: update)
+    func initializeRepositoryToolset(update: Bool = false) {
+        repositoryWorkspaceCommandController.initializeRepositoryToolset(update: update)
     }
 
-    func runProjectServiceAction(_ action: String) {
-        projectWorkspaceCommandController.runProjectServiceAction(action)
+    func runRepositoryServiceAction(_ action: String) {
+        repositoryWorkspaceCommandController.runRepositoryServiceAction(action)
     }
 
-    func selectProjectServiceProfile(_ profileId: String) {
-        projectWorkspaceCommandController.selectProjectServiceProfile(profileId)
+    func selectRepositoryServiceProfile(_ profileId: String) {
+        repositoryWorkspaceCommandController.selectRepositoryServiceProfile(profileId)
     }
 
-    func mergeProjectWorktree(_ worktree: ProjectWorktreeStatus, restartService: Bool) {
-        projectWorkspaceCommandController.mergeProjectWorktree(worktree, restartService: restartService)
+    func mergeRepositoryWorktree(_ worktree: RepositoryWorktreeStatus, restartService: Bool) {
+        repositoryWorkspaceCommandController.mergeRepositoryWorktree(worktree, restartService: restartService)
     }
 
-    func restartProjectService(from worktree: ProjectWorktreeStatus) {
-        projectWorkspaceCommandController.restartProjectService(from: worktree)
+    func restartRepositoryService(from worktree: RepositoryWorktreeStatus) {
+        repositoryWorkspaceCommandController.restartRepositoryService(from: worktree)
     }
 
-    func commitProjectWorktreeChanges(_ worktree: ProjectWorktreeStatus) {
-        projectWorkspaceCommandController.commitProjectWorktreeChanges(worktree)
+    func commitRepositoryWorktreeChanges(_ worktree: RepositoryWorktreeStatus) {
+        repositoryWorkspaceCommandController.commitRepositoryWorktreeChanges(worktree)
     }
 
     func confirmProtectedWorktreeCommit(
         commitMessage: String, decision: String, neverRemindPrivateFiles: Bool
     ) {
-        projectWorkspaceCommandController.confirmProtectedWorktreeCommit(
+        repositoryWorkspaceCommandController.confirmProtectedWorktreeCommit(
             commitMessage: commitMessage, decision: decision,
             neverRemindPrivateFiles: neverRemindPrivateFiles
         )
     }
 
     func cancelProtectedWorktreeCommit() {
-        projectWorkspaceCommandController.cancelProtectedWorktreeCommit()
+        repositoryWorkspaceCommandController.cancelProtectedWorktreeCommit()
     }
 
     func generateWorktreeCommitMessage() async -> String? {
-        await projectWorkspaceCommandController.generateWorktreeCommitMessage()
+        await repositoryWorkspaceCommandController.generateWorktreeCommitMessage()
     }
 
-    func operateProjectWorktree(
-        _ worktree: ProjectWorktreeStatus, mergeIntoMain: Bool, synchronizeWithMain: Bool,
+    func operateRepositoryWorktree(
+        _ worktree: RepositoryWorktreeStatus, mergeIntoMain: Bool, synchronizeWithMain: Bool,
         deleteWorktree: Bool, deleteSessions: Bool, restartService: Bool,
         forceDeleteUnmerged: Bool = false
     ) {
-        projectWorkspaceCommandController.operateProjectWorktree(
+        repositoryWorkspaceCommandController.operateRepositoryWorktree(
             worktree, mergeIntoMain: mergeIntoMain, synchronizeWithMain: synchronizeWithMain,
             deleteWorktree: deleteWorktree, deleteSessions: deleteSessions,
             restartService: restartService, forceDeleteUnmerged: forceDeleteUnmerged
         )
     }
 
-    func synchronizeProjectWorktree(_ worktree: ProjectWorktreeStatus) {
-        projectWorkspaceCommandController.synchronizeProjectWorktree(worktree)
+    func synchronizeRepositoryWorktree(_ worktree: RepositoryWorktreeStatus) {
+        repositoryWorkspaceCommandController.synchronizeRepositoryWorktree(worktree)
     }
 
-    func completeProjectWorktree(_ worktree: ProjectWorktreeStatus, restartService: Bool = true) {
-        projectWorkspaceCommandController.completeProjectWorktree(worktree, restartService: restartService)
+    func completeRepositoryWorktree(_ worktree: RepositoryWorktreeStatus, restartService: Bool = true) {
+        repositoryWorkspaceCommandController.completeRepositoryWorktree(worktree, restartService: restartService)
     }
 
-    func cleanupMergedProjectWorktrees(_ worktrees: [ProjectWorktreeStatus]) {
-        projectWorkspaceCommandController.cleanupMergedProjectWorktrees(worktrees)
+    func cleanupMergedRepositoryWorktrees(_ worktrees: [RepositoryWorktreeStatus]) {
+        repositoryWorkspaceCommandController.cleanupMergedRepositoryWorktrees(worktrees)
     }
 }

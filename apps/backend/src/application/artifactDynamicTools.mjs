@@ -7,7 +7,7 @@ function tool(name, description, properties = {}, required = [], executionEffect
   });
 }
 
-const artifactId = { type: "string", pattern: "^artifact:", description: "Stable Artifact identity; management follows Work, Task, or Session ownership." };
+const artifactId = { type: "string", pattern: "^artifact:", description: "Stable Artifact identity; management follows Project, Task, or Session ownership." };
 const version = { type: "integer", minimum: 1 };
 const contentHash = { type: "string", pattern: "^[a-f0-9]{64}$", description: "Exact SHA-256 pinned by the active Artifact Reference." };
 
@@ -29,7 +29,7 @@ export const artifactDynamicTools = Object.freeze([
   }, ["artifact_id", "version", "content_hash"], "read"),
   tool("corptie_artifact_search", "Search bounded Artifact metadata across only Artifacts authorized for the authenticated Session. Private bodies remain available only through fixed get pages.", {
     query: { type: "string", minLength: 1 }, limit: { type: "integer", minimum: 1, maximum: 50 },
-    scope: { type: "string", enum: ["work", "task", "session"] },
+    scope: { type: "string", enum: ["project", "task", "session"] },
     kinds: { type: "array", items: { type: "string" } },
     category_prefix: { type: "string" },
     tags: { type: "array", items: { type: "string" } }
@@ -52,14 +52,14 @@ export const artifactDynamicTools = Object.freeze([
     artifact_id: artifactId, version, content_hash: contentHash,
     path: { type: "string", minLength: 1, pattern: "^artifacts/.+", description: "Must start with artifacts/, e.g. artifacts/report.pdf, within project .corptie/artifacts/. No absolute paths or parent traversal." }
   }, ["artifact_id", "version", "content_hash", "path"]),
-  tool("corptie_artifact_create", "Create requested files or final file deliverables. Ordinary code and verification can deliver zero files. Use patch or publish for revisions. Runtime-bound ownership: assistantChat defaults to its own Session, Worker to its Task, Work Chat to its Work. Workers may also create Work-scoped Artifacts. Other owners' Artifacts are read-only; creation uses a Session-scoped idempotency key. To deliver an image to the user, include ![description](artifact:ID?version=VERSION&hash=CONTENT_HASH) in the final reply using the returned immutable version/hash. Tool image inspection alone is not image delivery; preserve PNG/JPEG bytes rather than wrapping screenshots in SVG.", {
+  tool("corptie_artifact_create", "Create requested files or final file deliverables. Ordinary code and verification can deliver zero files. Use patch or publish for revisions. Runtime-bound ownership: assistantChat defaults to its own Session, Worker to its Task, Project Chat to its Project. Workers may also create Project-scoped Artifacts. Other owners' Artifacts are read-only; creation uses a Session-scoped idempotency key. To deliver an image to the user, include ![description](artifact:ID?version=VERSION&hash=CONTENT_HASH) in the final reply using the returned immutable version/hash. Tool image inspection alone is not image delivery; preserve PNG/JPEG bytes rather than wrapping screenshots in SVG.", {
     title: { type: "string", minLength: 1 }, summary: { type: "string" }, content: { type: "string" },
     content_encoding: { type: "string", enum: ["utf-8", "base64"], description: "Use base64 for original raster image bytes, bounded to 16 MiB decoded; default utf-8 preserves document creation." },
-    visibility: { type: "string", enum: ["work_private", "task_private", "session_private", "repository_tracked"] },
+    visibility: { type: "string", enum: ["project_private", "task_private", "session_private", "repository_tracked"] },
     bound_task_id: { type: "string" }, bound_session_id: { type: "string" },
     repository_locator: { type: "string" }, confirmed_repository_tracked: { type: "boolean" },
     attachments, mime_type: { type: "string" }, approval_status: { type: "string", enum: ["draft", "approved"] },
-    scope: { type: "string", enum: ["work", "task", "session"] },
+    scope: { type: "string", enum: ["project", "task", "session"] },
     kind: { type: "string" }, category_path: { type: "string" },
     tags: { type: "array", items: { type: "string" } },
     aliases: { type: "array", items: { type: "string" } },
@@ -71,7 +71,7 @@ export const artifactDynamicTools = Object.freeze([
   }, ["title"]),
   tool("corptie_artifact_transfer", "Change ownership of a manageable Artifact within writable scopes. Requires management of both source and destination; read-only access cannot claim ownership. Preserves versions and references, and audits the transfer.", {
     artifact_id: artifactId, expected_resource_version: { type: "integer", minimum: 1 },
-    scope: { type: "string", enum: ["work", "task", "session"] },
+    scope: { type: "string", enum: ["project", "task", "session"] },
     task_id: { type: "string" }, session_id: { type: "string" },
     idempotency_key: { type: "string", minLength: 1, maxLength: 200 }
   }, ["artifact_id", "expected_resource_version", "scope", "idempotency_key"]),
@@ -81,7 +81,7 @@ export const artifactDynamicTools = Object.freeze([
     tags: { type: "array", items: { type: "string" } }, aliases: { type: "array", items: { type: "string" } },
     keywords: { type: "array", items: { type: "string" } }
   }, ["artifact_id"]),
-  tool("corptie_artifact_publish_version", "Publish a new immutable version. For the current Task's private Artifact, expected_resource_version, expected_pinned_version, expected_pinned_hash, and idempotency_key are required and the active fixed Reference is atomically repinned. Work-public Artifacts use their normal shared management policy.", {
+  tool("corptie_artifact_publish_version", "Publish a new immutable version. For the current Task's private Artifact, expected_resource_version, expected_pinned_version, expected_pinned_hash, and idempotency_key are required and the active fixed Reference is atomically repinned. Project-public Artifacts use their normal shared management policy.", {
     artifact_id: artifactId, content: { type: "string" }, summary: { type: "string" },
     attachments, mime_type: { type: "string" }, approval_status: { type: "string", enum: ["draft", "approved"] },
     reference_id: { type: "string", pattern: "^artifact_reference:" },
@@ -118,7 +118,7 @@ export async function callArtifactDynamicTool(service, input = {}, options = {})
     sessionId: input.metadata?.sessionId,
     logicalSessionId: input.metadata?.logicalSessionId,
     turnExecutionId: input.turnExecutionId ?? input.turnId ?? input.metadata?.turnExecutionId,
-    workId: input.metadata?.workId,
+    projectId: input.metadata?.projectId,
     taskId: input.metadata?.taskId,
     providerBindingId: input.metadata?.providerBindingId
   };
@@ -190,7 +190,7 @@ export function authorizeArtifactDynamicTool({ tool, metadata } = {}) {
   if (["corptie_artifact_promote_to_repository", "corptie_artifact_materialize", "corptie_artifact_transfer", "corptie_artifact_patch", "corptie_artifact_list", "corptie_artifact_get", "corptie_artifact_search", "corptie_artifact_create",
     "corptie_artifact_update_metadata", "corptie_artifact_publish_version", "corptie_artifact_reference",
     "corptie_artifact_revoke_reference", "corptie_artifact_delete", "corptie_artifact_restore"].includes(tool)) return true;
-  return metadata.sessionKind === "workChat";
+  return metadata.sessionKind === "projectChat";
 }
 
 function artifactCreateContent(args) {

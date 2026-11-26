@@ -604,7 +604,7 @@ private struct MainWindowBackgroundTaskOverlay: View {
     var body: some View {
         Group {
             if !backendClient.isOnline,
-               entityClient.worksLoadError != nil,
+               entityClient.projectsLoadError != nil,
                !backgroundTasks.records.contains(where: {
                    $0.id == BackgroundTaskCenter.backendConnectionTaskID
                        && $0.state != .succeeded
@@ -789,9 +789,9 @@ struct WorktreeNavigationTarget: Equatable {
 
     static func preferredRepositoryId(
         sessionRepositoryId: String?,
-        loadedProjectRepositoryId: String?
+        loadedRepositoryId: String?
     ) -> String? {
-        normalizedIdentifier(sessionRepositoryId) ?? normalizedIdentifier(loadedProjectRepositoryId)
+        normalizedIdentifier(sessionRepositoryId) ?? normalizedIdentifier(loadedRepositoryId)
     }
 
     func matchingWorktree(in worktrees: [ManagedWorktree]) -> ManagedWorktree? {

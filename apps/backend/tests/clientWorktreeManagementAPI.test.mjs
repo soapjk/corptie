@@ -21,7 +21,7 @@ test("paired rollback and Git recovery share the desktop services and require ex
 
 test("paired commit authority is server supplied, never upgraded by a request body",async()=>{
   let authority;
-  const api=new ClientWorktreeManagementAPI({projects:{runWorkspaceAction:async(_repo,_tree,_action,_input,context)=>{authority=context;return {};}}});
+  const api=new ClientWorktreeManagementAPI({repositoryApplicationService:{runWorkspaceAction:async(_repo,_tree,_action,_input,context)=>{authority=context;return {};}}});
   await api.workspaceAction("repo","tree","commit",{authority:{kind:"local_user"}});
   assert.deepEqual(authority,{kind:"paired_device"});
 });
@@ -36,17 +36,17 @@ test("paired local repair rejects override bodies and never returns host paths",
   assert.equal(JSON.stringify(await api.localState("repo", "tree", {})).includes("/private"), false);
   assert.deepEqual(calls.map(item => item[2]), [{ repair: false }, { repair: true }]);
   for (const body of [[], { path: "/untrusted" }, { root: "/untrusted" }, false]) {
-    await assert.rejects(api.localState("repo", "tree", body), { code: "INVALID_WORK_COMMAND" });
+    await assert.rejects(api.localState("repo", "tree", body), { code: "INVALID_PROJECT_COMMAND" });
   }
   assert.equal(calls.length, 2);
 });
 
-test("paired Worktree facade uses project services and a closed action allowlist", async () => {
+test("paired Worktree facade uses repository services and a closed action allowlist", async () => {
   const calls = [];
   const api = new ClientWorktreeManagementAPI({
     worktrees: {
       repositories: async () => [{ id: "repo:one" }],
-      repository: async (id, options) => ({ repository: { id }, options }),
+      repository: async (id, options) => ({ repository: { id }, inventory: { repositoryId: id, worktrees: [] }, latestJob: null, options }),
       worktreeGitHubPushStatus: async (repositoryId, worktreeId) => ({ repositoryId, worktreeId }),
       get: async id => ({ id }),
       preflight: async (repositoryId, input) => ({ id: "job:one", repositoryId, input }),
@@ -59,18 +59,20 @@ test("paired Worktree facade uses project services and a closed action allowlist
       resolveCommitPolicy: async (id, input) => ({ id, phase: "resolved", input }),
       resolveCommitPolicyResidue: async (id, input) => ({ id, phase: "residue-resolved", input })
     },
-    projects: {
-      readDevelopmentService: async projectId => ({ projectId }),
-      runWorkspaceAction: async (projectId, workspaceId, action, input) => {
-        calls.push({ projectId, workspaceId, action, input }); return { result: { ok: true } };
+    repositoryApplicationService: {
+      readDevelopmentService: async repositoryId => ({ repositoryId }),
+      runWorkspaceAction: async (repositoryId, workspaceId, action, input) => {
+        calls.push({ repositoryId, workspaceId, action, input }); return { result: { ok: true } };
       },
-      runDevelopmentServiceAction: async (projectId, action, input) => ({ projectId, action, input })
+      runDevelopmentServiceAction: async (repositoryId, action, input) => ({ repositoryId, action, input })
     }
   });
 
   assert.deepEqual(await api.repositories(), { repositories: [{ id: "repo:one" }] });
   assert.equal((await api.job("job:one")).job.id, "job:one");
-  assert.equal((await api.repository("repo:one", { forceFresh: true })).options.forceFresh, true);
+  assert.deepEqual(await api.repository("repo:one", { forceFresh: true }), {
+    repository: { id: "repo:one" }, inventory: { repositoryId: "repo:one", worktrees: [] }, latestJob: null, options: { forceFresh: true }
+  });
   assert.equal((await api.createPlan("repo:one", { operationType: "merge" })).job.id, "job:one");
   assert.equal((await api.createCandidate("repo:one", {})).candidate.id, "candidate:one");
   assert.equal((await api.startCandidate("repo:one", { idempotencyKey: "start:one" })).job.id, "job:started");
@@ -79,7 +81,7 @@ test("paired Worktree facade uses project services and a closed action allowlist
   assert.equal((await api.jobAction("job:one", "commit-policy-decisions", { decisions: [] })).job.phase, "resolved");
   assert.equal((await api.jobAction("job:one", "commit-policy-residue", { decisions: [] })).job.phase, "residue-resolved");
   assert.equal((await api.workspaceAction("repo:one", "tree:one", "synchronize", {})).result.ok, true);
-  assert.deepEqual(calls, [{ projectId: "repo:one", workspaceId: "tree:one", action: "synchronize", input: {} }]);
+  assert.deepEqual(calls, [{ repositoryId: "repo:one", workspaceId: "tree:one", action: "synchronize", input: {} }]);
   await assert.rejects(api.workspaceAction("repo:one", "tree:one", "arbitrary", {}), { code: "ROUTE_NOT_AVAILABLE" });
   await assert.rejects(api.developmentServiceAction("repo:one", "arbitrary", {}), { code: "ROUTE_NOT_AVAILABLE" });
   await assert.rejects(api.jobAction("job:one", "arbitrary", {}), { code: "ROUTE_NOT_AVAILABLE" });

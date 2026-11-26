@@ -1,4 +1,4 @@
-import {isWorkspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { withWorktreeOperationLock } from "../runtime/worktreeOperationLock.mjs";
@@ -25,11 +25,11 @@ export function createMarkdownArtifactDecision({store,gitWorkspaces,artifactServ
     const binding=await resolveOwner(input);
     const file=await gitWorkspaces.readIntegrationMarkdownFile({path:input.item.path,relativePath:input.relativePath,expectedContentHash:input.expectedContentHash});
     const identity=createHash("sha256").update([input.jobId,input.blockerId,input.relativePath,input.expectedContentHash,allowTracking?"track":"artifact"].join("\0")).digest("hex");
-    const context={kind:"local_user",actorId:"user:local-macos",workId:binding.workId};
+    const context={kind:"local_user",actorId:"user:local-macos",projectId:binding.projectId};
     const artifact=await artifactService.create(context,{
       artifactId:`artifact:worktree-markdown:${identity}`,title:basename(input.relativePath),
       summary:`Captured from Worktree Markdown decision for ${input.relativePath}.`,content:file.content,mimeType:"text/markdown",
-      visibility:binding.taskId?"task_private":"work_private",scope:binding.taskId?"task":"work",
+      visibility:binding.taskId?"task_private":"project_private",scope:binding.taskId?"task":"project",
       ...(binding.taskId?{boundTaskId:binding.taskId}:{}),kind:"document",categoryPath:"worktree-markdown",tags:["worktree","markdown"],sourceEventId:input.decisionId
     });
     if(allowTracking) {
@@ -57,7 +57,7 @@ export class MarkdownCommitPolicyService {
   }
   async owners(repositoryId) { return this.store.readMarkdownCommitOwners(repositoryId); }
   async inspect(context) {
-    return this.gitWorkspaces.inspectWorktreeCommitPolicy({path:context.workspace.path,repositoryId:context.project.id,
+    return this.gitWorkspaces.inspectWorktreeCommitPolicy({path:context.workspace.path,repositoryId:context.repository.id,
       verifyPromotion:fixed=>this.artifactService.verifyRepositoryPromotion(fixed)});
   }
   blocker(review) {
@@ -70,9 +70,9 @@ export class MarkdownCommitPolicyService {
   async inspectCommitPolicy(context) {
     for(const [id,review] of this.reviews) if(review.expiresAt<this.now() && !this.inFlight.has(id)) this.reviews.delete(id);
     if(this.reviews.size>=100) throw fail("COMMIT_REVIEW_CAPACITY","Too many pending commit reviews. Close or expire previous reviews.");
-    const inspection=await this.inspect(context),owners=await this.owners(context.project.id);
+    const inspection=await this.inspect(context),owners=await this.owners(context.repository.id);
     if(inspection.violations.length) throw Object.assign(fail("INTEGRATION_STAGED_TREE_REJECTED","The commit contains paths that cannot be authorized through Markdown decisions."),{violations:inspection.violations});
-    const review={id:`commit_review:${randomUUID()}`,version:1,repositoryId:context.project.id,worktreeId:context.workspace.worktreeId,
+    const review={id:`commit_review:${randomUUID()}`,version:1,repositoryId:context.repository.id,worktreeId:context.workspace.worktreeId,
       branchName:context.workspace.branchName??null,path:inspection.repositoryRoot,inspection,
       authority:context.authority?.kind??"local_user",owners,files:inspection.files.map(file=>({...file,
         supportedActions:owners.length && (context.authority?.kind??"local_user")==="local_user" ? file.supportedActions : ["ignore","delete"]})),
@@ -80,8 +80,8 @@ export class MarkdownCommitPolicyService {
     this.reviews.set(review.id,review);
     return this.preparation(review);
   }
-  async assertWritable({project,workspace}) {
-    return this.store.assertMarkdownCommitWritable({project:{id:project.id},workspace:{worktreeId:workspace.worktreeId}});
+  async assertWritable({repository,workspace}) {
+    return this.store.assertMarkdownCommitWritable({repository:{id:repository.id},workspace:{worktreeId:workspace.worktreeId}});
   }
   async assertReviewFresh(review,context) {
     const current=await this.inspect(context);
@@ -105,29 +105,29 @@ export class MarkdownCommitPolicyService {
     if(action==="delete") return this.gitWorkspaces.deleteIntegrationMarkdownFile(common);
     if(review.authority!=="local_user") throw fail("COMMIT_POLICY_AUTHORITY_REQUIRED","Artifact decisions require direct local-user authorization.");
     const owners=await this.owners(review.repositoryId);
-    const ownerId=input.artifactWorkId ?? (owners.length===1?owners[0].workId:null);
-    if(!owners.some(owner=>owner.workId===ownerId)) throw fail("COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS","Choose an available Work to own the Artifact.");
-    return this.artifactDecision({...common,owner:{workId:ownerId,taskId:null}},{removeSource:action==="artifact",allowTracking:action==="track"});
+    const ownerId=input.artifactProjectId ?? (owners.length===1?owners[0].projectId:null);
+    if(!owners.some(owner=>owner.projectId===ownerId)) throw fail("COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS","Choose an available Project to own the Artifact.");
+    return this.artifactDecision({...common,owner:{projectId:ownerId,taskId:null}},{removeSource:action==="artifact",allowTracking:action==="track"});
   }
   async commit(context,input,prepareProtection) {
     if(typeof input.commitMessage!=="string" || !input.commitMessage.trim()) throw fail("COMMIT_MESSAGE_REQUIRED","Enter a commit message.");
     let review=input.reviewId?this.reviews.get(input.reviewId):null;
     if(input.reviewId && (!review || review.invalid || review.expiresAt<this.now())) throw fail("COMMIT_REVIEW_EXPIRED","This commit review expired. Review again; no action will be replayed automatically.");
     if(!review) {const prepared=await this.inspectCommitPolicy(context);review=this.reviews.get(prepared.reviewId);}
-    if(review.repositoryId!==context.project.id || review.worktreeId!==context.workspace.worktreeId
+    if(review.repositoryId!==context.repository.id || review.worktreeId!==context.workspace.worktreeId
       || review.authority!==(context.authority?.kind??"local_user")) throw fail("COMMIT_REVIEW_SCOPE_MISMATCH","The commit review belongs to a different workspace or authority.");
-    const requestKey=JSON.stringify([input.commitMessage,input.decisions??[],input.artifactWorkId??null,input.privateFilesDecision??null,input.neverRemindPrivateFiles===true]);
+    const requestKey=JSON.stringify([input.commitMessage,input.decisions??[],input.artifactProjectId??null,input.privateFilesDecision??null,input.neverRemindPrivateFiles===true]);
     if((review.requestKey && review.requestKey!==requestKey) || (review.inFlightKey && review.inFlightKey!==requestKey)) throw fail("COMMIT_REQUEST_CHANGED","A commit attempt already used this review. Review again to change its decisions.");
     if(review.result) return review.result;
     if(this.inFlight.has(review.id)) return this.inFlight.get(review.id);
-    if(this.gitWorkspaces.directCommitRepositories.has(context.project.id)) throw fail("REPOSITORY_BUSY","Another commit is already running.");
+    if(this.gitWorkspaces.directCommitRepositories.has(context.repository.id)) throw fail("REPOSITORY_BUSY","Another commit is already running.");
     review.inFlightKey=requestKey;
     const promise=withWorktreeOperationLock(review.path, () => this.execute(context,review,input,prepareProtection)).finally(()=>{
       this.inFlight.delete(review.id);
       delete review.inFlightKey;
-      this.gitWorkspaces.releaseDirectCommit(context.project.id, review.result ? review.worktreeId : null);
+      this.gitWorkspaces.releaseDirectCommit(context.repository.id, review.result ? review.worktreeId : null);
     });
-    this.inFlight.set(review.id,promise);this.gitWorkspaces.directCommitRepositories.add(context.project.id);
+    this.inFlight.set(review.id,promise);this.gitWorkspaces.directCommitRepositories.add(context.repository.id);
     return promise;
   }
   async execute(context,review,input,prepareProtection) {
@@ -141,8 +141,8 @@ export class MarkdownCommitPolicyService {
         const decisions=validateDecisions(review.files,input.decisions);
         // Validate ownership for the entire batch before any destructive step.
         if(review.files.some(file=>!file.appliedAction && ["artifact","track"].includes(decisions.get(file.path)))) {
-          const owners=await this.owners(review.repositoryId),id=input.artifactWorkId??(owners.length===1?owners[0].workId:null);
-          if(!owners.some(owner=>owner.workId===id)) throw fail("COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS","Choose an available Work to own the Artifact.");
+          const owners=await this.owners(review.repositoryId),id=input.artifactProjectId??(owners.length===1?owners[0].projectId:null);
+          if(!owners.some(owner=>owner.projectId===id)) throw fail("COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS","Choose an available Project to own the Artifact.");
         }
         review.requestKey=review.inFlightKey;
         for(const file of review.files.filter(file=>!file.appliedAction)) {
@@ -164,8 +164,8 @@ export class MarkdownCommitPolicyService {
       const dirty=await this.gitWorkspaces.gitOutput(review.path,["status","--porcelain=v1"]);
       if(!dirty.trim()) review.result={committed:false,noChanges:true,policyResults:review.files};
       else {
-        const result=await this.gitWorkspaces.commitWorktreeChangesForProject({repositoryId:review.repositoryId,
-          workingDirectory:context.project.mainPath,sourceWorktreeId:review.worktreeId,commitMessage:input.commitMessage,
+        const result=await this.gitWorkspaces.commitWorktreeChangesForRepository({repositoryId:review.repositoryId,
+          workingDirectory:context.repository.mainPath,sourceWorktreeId:review.worktreeId,commitMessage:input.commitMessage,
           beforeStage:()=>this.assertReviewFresh(review,context),beforeCommit:async()=>{
             const current=await this.inspect(context);
             if(current.contentState!==review.inspection.contentState) throw fail("COMMIT_REVIEW_CHANGED","Files changed during staging. Review again.");

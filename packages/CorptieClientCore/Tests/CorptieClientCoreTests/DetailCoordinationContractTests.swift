@@ -20,7 +20,7 @@ struct DetailCoordinationContractTests {
         var cards = try #require(fields["cards"] as? [[String: Any]])
         cards.insert(["id": "session-information", "kind": "sessionInfo", "version": 1,
             "revision": "1", "loadState": "ready", "actions": [],
-            "data": ["sessionId": "logical:current", "workName": "Work"]], at: 0)
+            "data": ["sessionId": "logical:current", "workName": "Project"]], at: 0)
         fields["order"] = cards.map { $0["id"]! }
         let store = ClientDetailBusinessStore()
         for loadState in ["ready", "error"] {

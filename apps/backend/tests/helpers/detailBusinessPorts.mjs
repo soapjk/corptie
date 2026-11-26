@@ -3,8 +3,8 @@ import { focusTasks, memoryHits, memoryPage, recentRecalls } from "../../src/sto
 
 export function fixtureDetailBusinessReadPorts({ store, ...options }) {
   const scope = input => ({
-    session: { id: input.sessionId, sessionKind: input.taskId ? "worker" : "workChat" },
-    task: input.taskId ? { id: input.taskId } : null, work: input.workId ? { id: input.workId } : null
+    session: { id: input.sessionId, sessionKind: input.taskId ? "worker" : "projectChat" },
+    task: input.taskId ? { id: input.taskId } : null, project: input.projectId ? { id: input.projectId } : null
   });
   return createDetailBusinessReadPorts({ ...options, databaseStore: {
     readDetailFocusTasks: input => focusTasks(store, scope(input)),

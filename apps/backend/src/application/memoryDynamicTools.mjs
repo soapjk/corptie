@@ -15,8 +15,8 @@ function tool(name, description, properties = {}, required = []) {
 
 const scope = {
   type: "string",
-  enum: ["global", "agent", "work", "task"],
-  description: "Memory scope. Global applies to the local user across all Works and Tasks. Owner identity is derived from the authenticated current Session. When omitted for remember, the narrowest bound scope is used: Task, then Work, then Agent."
+  enum: ["global", "agent", "project", "task"],
+  description: "Memory scope. Global applies to the local user across all Projects and Tasks. Owner identity is derived from the authenticated current Session. When omitted for remember, the narrowest bound scope is used: Task, then Project, then Agent."
 };
 const classification = {
   primary_topic: { type: "string", enum: ["personal", "life", "fitness_health", "work_project",
@@ -24,14 +24,14 @@ const classification = {
   secondary_topics: { type: "array", maxItems: 2, items: { type: "string" } },
   keywords: { type: "array", maxItems: 8, items: { type: "string" } },
   applies_to: { type: "array", maxItems: 4, items: { type: "string",
-    enum: ["all", "development", "fitness", "personal", "work", "finance", "creative"] } },
+    enum: ["all", "development", "fitness", "personal", "project", "finance", "creative"] } },
   delivery_mode: { type: "string", enum: ["on_demand", "applicable_preference"] }
 };
 
 export const memoryDynamicTools = Object.freeze([
   tool(
     "corptie_memory_search",
-    "Search active, non-revoked memories visible to the current Session's Agent, Work, and Task. Provide a concrete intent; an empty intent returns no ordinary memories.",
+    "Search active, non-revoked memories visible to the current Session's Agent, Project, and Task. Provide a concrete intent; an empty intent returns no ordinary memories.",
     {
       intent: {
         type: "string",

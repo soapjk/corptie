@@ -21,7 +21,7 @@ final class ActivityStatusTextTests: XCTestCase {
         XCTAssertTrue(root.sublayers?[0] === layers[0])
         XCTAssertTrue(root.sublayers?[1] === layers[1])
         XCTAssertEqual(layers[1].animationKeys()?.count, 1)
-        XCTAssertEqual(root.speed, 0, "Detached views must pause compositor work")
+        XCTAssertEqual(root.speed, 0, "Detached views must pause compositor project")
         view.configure(text: "Running command", isActive: true, fontSize: 9, reduceMotion: true)
         XCTAssertTrue(layers[1].isHidden)
         XCTAssertNil(layers[1].animationKeys())

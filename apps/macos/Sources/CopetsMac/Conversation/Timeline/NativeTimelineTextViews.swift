@@ -163,7 +163,7 @@ final class NativeCollaborationRouteSummaryView: NSView {
         self.presentation = presentation
         setAccessibilityElement(true)
         setAccessibilityLabel(
-            "\(presentation.routeLabel)。\(presentation.sourceLabel)：\(presentation.sourceSession)，\(presentation.sourceWork)。\(presentation.targetLabel)：\(presentation.targetName)，\(presentation.targetWork)"
+            "\(presentation.routeLabel)。\(presentation.sourceLabel)：\(presentation.sourceSession)，\(presentation.sourceProject)。\(presentation.targetLabel)：\(presentation.targetName)，\(presentation.targetProject)"
         )
         needsDisplay = true
     }
@@ -201,14 +201,14 @@ final class NativeCollaborationRouteSummaryView: NSView {
             sourceRect,
             caption: presentation.sourceLabel,
             primary: presentation.sourceSession,
-            secondary: presentation.sourceWork,
+            secondary: presentation.sourceProject,
             accent: .systemBlue
         )
         drawPanel(
             targetRect,
             caption: presentation.targetLabel,
             primary: presentation.targetName,
-            secondary: presentation.targetWork,
+            secondary: presentation.targetProject,
             accent: accent
         )
 

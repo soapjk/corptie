@@ -81,7 +81,7 @@ export function forkSession(store, sessionId, atSeq, { newSessionId } = {}) {
     sessionKind: sourceSession?.sessionKind,
     provider: sourceSession?.provider,
     status: "running",
-    workId: sourceSession?.workId,
+    projectId: sourceSession?.projectId,
     taskId: sourceSession?.taskId
   });
 

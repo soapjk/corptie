@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
-import { ensureProjectLocalState } from "../runtime/projectLocalStateDirectory.mjs";
+import { ensureRepositoryLocalState } from "../runtime/repositoryLocalStateDirectory.mjs";
 import { gitScalarOutput } from "../utils/gitScalarOutput.mjs";
 import { measureStartup } from "../utils/startupTiming.mjs";
 
@@ -54,7 +54,7 @@ export class WorktreeStartupPreparer {
     } : await measureStartup(timing, "worktree.ensure-workspace", span => this.ensureWorkspace({ task, session: null,
       ...(span ? { startupTiming: span } : {}), ...(baseContext ? { baseContext } : {}) }));
     if (workspace.workspaceMode === "unborn-main") {
-      throw coded("START_SOURCE_IDENTITY_UNAVAILABLE", "Unborn Repository has no commit/tree for a dedicated Work Session.", false);
+      throw coded("START_SOURCE_IDENTITY_UNAVAILABLE", "Unborn Repository has no commit/tree for a dedicated Project Session.", false);
     }
     let inventory = (await this.store.getGitWorktree(workspace.worktreeId));
     if (!inventory) throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Prepared Worktree was not registered.", true);
@@ -123,7 +123,7 @@ export class WorktreeStartupPreparer {
     }
     const branch = inventory.branchName ?? workspace.branchName ?? null;
     if (!detached && !branch) throw coded("START_WORKTREE_INVENTORY_MISMATCH", "Branch Worktree has no branch identity.", true);
-    if (!workspace.localState) await measureStartup(startupTiming, "worktree.verify.local-state", () => ensureProjectLocalState(canonicalWorktreePath, { scope: "worktreeLocal" }));
+    if (!workspace.localState) await measureStartup(startupTiming, "worktree.verify.local-state", () => ensureRepositoryLocalState(canonicalWorktreePath, { scope: "worktreeLocal" }));
     return {
       repositoryId,
       worktreeId: inventory.worktreeId,

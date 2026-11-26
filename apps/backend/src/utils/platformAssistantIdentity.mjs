@@ -8,7 +8,7 @@ export const AGENT_KIND = Object.freeze({
 export const PLATFORM_ASSISTANT_MANIFEST = Object.freeze({
   roleId: PLATFORM_ASSISTANT_ID,
   defaultName: "Corptie",
-  description: "Corptie 平台助手：代用户管理角色（Role）、Work、Task、Session 与其他 Corptie 产品能力。",
+  description: "Corptie 平台助手：代用户管理角色（Role）、Project、Task、Session 与其他 Corptie 产品能力。",
   capabilities: Object.freeze([]),
   systemPrompt: [
     "You are Corptie's built-in platform assistant.",

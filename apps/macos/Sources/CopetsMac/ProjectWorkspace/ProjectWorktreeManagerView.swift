@@ -5,38 +5,38 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct ProjectWorktreeManagerView: View {
+struct RepositoryWorktreeManagerView: View {
     @EnvironmentObject private var backendClient: BackendClient
     @ObservedObject private var supplementaryData = BackendClient.shared.supplementaryDataController
     @ObservedObject private var commandState = BackendClient.shared.sessionCommandController
-    @ObservedObject private var workspaceCommands = BackendClient.shared.projectWorkspaceCommandController
+    @ObservedObject private var workspaceCommands = BackendClient.shared.repositoryWorkspaceCommandController
     @ObservedObject private var gitHubPushState = BackendClient.shared.gitHubPushController
     @StateObject private var newSessionPanel = NewSessionPanelController()
-    @State private var pendingOperation: ProjectWorktreeStatus?
-    @State private var pendingSynchronization: ProjectWorktreeStatus?
-    @State private var pendingCommit: ProjectWorktreeStatus?
+    @State private var pendingOperation: RepositoryWorktreeStatus?
+    @State private var pendingSynchronization: RepositoryWorktreeStatus?
+    @State private var pendingCommit: RepositoryWorktreeStatus?
     @State private var pendingDeletionWarning: PendingWorktreeDeletion?
     @State private var pendingDeletionConfirmation: PendingWorktreeDeletion?
-    @State private var pendingMergedCleanup: [ProjectWorktreeStatus] = []
+    @State private var pendingMergedCleanup: [RepositoryWorktreeStatus] = []
     @State private var showingIntegrationConfirmation = false
-    @State private var pendingConflictRun: ProjectIntegrationRun?
+    @State private var pendingConflictRun: RepositoryIntegrationRun?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(L10n("Project Worktrees"))
+                    Text(L10n("Repository Worktrees"))
                         .font(.system(size: 18, weight: .bold))
                     if let status {
-                        Text(L10nFormat("%d worktrees are not merged into main", status.project.pendingWorktreeCount))
+                        Text(L10nFormat("%d worktrees are not merged into main", status.repository.pendingWorktreeCount))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(CorptiePalette.secondaryText)
                     }
                 }
                 Spacer()
                 if let status {
-                    if let integrationStatus = supplementaryData.selectedProjectIntegrationStatus {
-                        let integrationEntryState = ProjectWorktreeIntegrationEntryState(
+                    if let integrationStatus = supplementaryData.selectedRepositoryIntegrationStatus {
+                        let integrationEntryState = RepositoryWorktreeIntegrationEntryState(
                             eligibleCount: integrationStatus.eligibleWorktrees.count,
                             conflictCount: integrationStatus.latestRun?.counts.conflicts ?? 0,
                             isRunning: backendClient.isIntegratingCompletedWorktrees
@@ -62,8 +62,8 @@ struct ProjectWorktreeManagerView: View {
                         .disabled(integrationEntryState == .running)
                         .help(integrationEntryHelp(integrationEntryState))
                     }
-                    let eligible = ProjectWorktreeCleanupPolicy.eligibleWorktrees(
-                        from: status.project.worktrees
+                    let eligible = RepositoryWorktreeCleanupPolicy.eligibleWorktrees(
+                        from: status.repository.worktrees
                     )
                     Button {
                         pendingMergedCleanup = eligible
@@ -74,14 +74,14 @@ struct ProjectWorktreeManagerView: View {
                         )
                     }
                     .controlSize(.small)
-                    .disabled(eligible.isEmpty || backendClient.isCleaningMergedProjectWorktrees)
+                    .disabled(eligible.isEmpty || backendClient.isCleaningMergedRepositoryWorktrees)
                     .help(eligible.isEmpty
                         ? L10n("No merged Worktrees without associated sessions")
                         : L10n("Remove all merged Worktrees that have no associated sessions"))
                 }
             }
 
-            if let error = backendClient.projectWorktreeActionError {
+            if let error = backendClient.repositoryWorktreeActionError {
                 HStack(alignment: .top, spacing: 8) {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 11, weight: .medium))
@@ -89,7 +89,7 @@ struct ProjectWorktreeManagerView: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button {
-                        backendClient.dismissProjectWorktreeActionError()
+                        backendClient.dismissRepositoryWorktreeActionError()
                     } label: {
                         Image(systemName: "xmark")
                     }
@@ -101,7 +101,7 @@ struct ProjectWorktreeManagerView: View {
             }
 
             if let status {
-                if let integrationStatus = supplementaryData.selectedProjectIntegrationStatus,
+                if let integrationStatus = supplementaryData.selectedRepositoryIntegrationStatus,
                    let run = integrationStatus.latestRun {
                     integrationResultCard(run, status: integrationStatus)
                 }
@@ -109,13 +109,13 @@ struct ProjectWorktreeManagerView: View {
                 Divider()
                 ScrollView {
                     LazyVStack(spacing: 10) {
-                        ForEach(status.project.worktrees) { worktree in
+                        ForEach(status.repository.worktrees) { worktree in
                             worktreeRow(worktree)
                         }
                     }
                     .padding(.vertical, 2)
                 }
-            } else if let loadError = supplementaryData.projectWorktreeLoadError {
+            } else if let loadError = supplementaryData.repositoryWorktreeLoadError {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 24, weight: .semibold))
@@ -126,7 +126,7 @@ struct ProjectWorktreeManagerView: View {
                         .multilineTextAlignment(.center)
                         .textSelection(.enabled)
                     Button(L10n("Retry")) {
-                        Task { await backendClient.refreshSelectedProjectWorktrees() }
+                        Task { await backendClient.refreshSelectedRepositoryWorktrees() }
                     }
                 }
                 .padding(24)
@@ -134,7 +134,7 @@ struct ProjectWorktreeManagerView: View {
             } else {
                 VStack(spacing: 10) {
                     ProgressView()
-                    Text(L10n("Loading project worktrees"))
+                    Text(L10n("Loading repository worktrees"))
                         .foregroundStyle(CorptiePalette.secondaryText)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -143,11 +143,11 @@ struct ProjectWorktreeManagerView: View {
         .padding(20)
         .frame(minWidth: 600, idealWidth: 680, minHeight: 400, idealHeight: 500)
         .task {
-            await backendClient.refreshSelectedProjectWorktrees()
+            await backendClient.refreshSelectedRepositoryWorktrees()
         }
         .sheet(item: $pendingOperation) { worktree in
             if let status {
-                ProjectWorktreeOperationView(
+                RepositoryWorktreeOperationView(
                     worktree: worktree,
                     status: status,
                     onExecute: { merge, synchronize, deleteWorktree, deleteSessions, restart in
@@ -164,7 +164,7 @@ struct ProjectWorktreeManagerView: View {
                                 pendingDeletionWarning = deletion
                             }
                         } else {
-                            backendClient.operateProjectWorktree(
+                            backendClient.operateRepositoryWorktree(
                                 worktree,
                                 mergeIntoMain: merge,
                                 synchronizeWithMain: synchronize,
@@ -216,7 +216,7 @@ struct ProjectWorktreeManagerView: View {
             Button(L10n("Remove Worktrees"), role: .destructive) {
                 let targets = pendingMergedCleanup
                 pendingMergedCleanup = []
-                backendClient.cleanupMergedProjectWorktrees(targets)
+                backendClient.cleanupMergedRepositoryWorktrees(targets)
             }
             Button(L10n("Cancel"), role: .cancel) {
                 pendingMergedCleanup = []
@@ -258,7 +258,7 @@ struct ProjectWorktreeManagerView: View {
             ForceDeleteWorktreeConfirmationView(
                 deletion: deletion,
                 onConfirm: {
-                    backendClient.operateProjectWorktree(
+                    backendClient.operateRepositoryWorktree(
                         deletion.worktree,
                         mergeIntoMain: false,
                         synchronizeWithMain: false,
@@ -273,8 +273,8 @@ struct ProjectWorktreeManagerView: View {
             )
         }
         .sheet(item: $pendingConflictRun) { run in
-            if let integrationStatus = supplementaryData.selectedProjectIntegrationStatus {
-                ProjectIntegrationConflictCorptieTaskConfirmationView(
+            if let integrationStatus = supplementaryData.selectedRepositoryIntegrationStatus {
+                RepositoryIntegrationConflictCorptieTaskConfirmationView(
                     run: run,
                     status: integrationStatus,
                     isCreating: backendClient.isCreatingIntegrationConflictCorptieTask,
@@ -303,7 +303,7 @@ struct ProjectWorktreeManagerView: View {
                 showingIntegrationConfirmation = false
             }
         } message: {
-            if let integrationStatus = supplementaryData.selectedProjectIntegrationStatus {
+            if let integrationStatus = supplementaryData.selectedRepositoryIntegrationStatus {
                 Text(L10nFormat(
                     "Corptie will merge these completed Worktrees into main one at a time. Conflicts will be recorded and the remaining Worktrees will continue. No remote push is performed.\n\n%@",
                     integrationStatus.eligibleWorktrees.map {
@@ -321,7 +321,7 @@ struct ProjectWorktreeManagerView: View {
             presenting: pendingSynchronization
         ) { worktree in
             Button(L10n("Synchronize with main")) {
-                backendClient.synchronizeProjectWorktree(worktree)
+                backendClient.synchronizeRepositoryWorktree(worktree)
                 pendingSynchronization = nil
             }
             Button(L10n("Cancel"), role: .cancel) {
@@ -346,7 +346,7 @@ struct ProjectWorktreeManagerView: View {
             presenting: pendingCommit
         ) { worktree in
             Button(L10n("Commit changes")) {
-                backendClient.commitProjectWorktreeChanges(worktree)
+                backendClient.commitRepositoryWorktreeChanges(worktree)
                 pendingCommit = nil
             }
             Button(L10n("Cancel"), role: .cancel) {
@@ -360,14 +360,14 @@ struct ProjectWorktreeManagerView: View {
         }
     }
 
-    private var status: ProjectWorktreeStatusResponse? {
-        supplementaryData.selectedProjectWorktreeStatus
+    private var status: RepositoryWorktreeStatusResponse? {
+        supplementaryData.selectedRepositoryWorktreeStatus
     }
 
     @ViewBuilder
     private func integrationResultCard(
-        _ run: ProjectIntegrationRun,
-        status: ProjectIntegrationStatusResponse
+        _ run: RepositoryIntegrationRun,
+        status: RepositoryIntegrationStatusResponse
     ) -> some View {
         let conflicts = run.items.filter { $0.status == "conflict" }
         let failures = run.items.filter { $0.status == "failed" }
@@ -443,7 +443,7 @@ struct ProjectWorktreeManagerView: View {
                             || (run.conflictCorptieTaskId == nil && status.eligibleAgents.isEmpty)
                     )
                     .help(status.eligibleAgents.isEmpty && run.conflictCorptieTaskId == nil
-                        ? L10n("Add an IC Role to this Work before creating the resolution CorptieTask")
+                        ? L10n("Add an IC Role to this Project before creating the resolution CorptieTask")
                         : L10n("Create and immediately start a CorptieTask to resolve these merge conflicts"))
                 }
             }
@@ -481,28 +481,28 @@ struct ProjectWorktreeManagerView: View {
         )
     }
 
-    private func handleIntegrationEntry(_ state: ProjectWorktreeIntegrationEntryState) {
+    private func handleIntegrationEntry(_ state: RepositoryWorktreeIntegrationEntryState) {
         switch state {
         case .ready:
-            backendClient.dismissProjectWorktreeActionError()
+            backendClient.dismissRepositoryWorktreeActionError()
             showingIntegrationConfirmation = true
         case .noEligibleWorktrees:
-            backendClient.recordProjectWorktreeActionError(L10n(
+            backendClient.recordRepositoryWorktreeActionError(L10n(
                 "No completed Worktrees are eligible for integration. Complete the CorptieTask, stop its active Session, and commit its local changes before trying again."
             ))
         case .unresolvedConflicts:
-            backendClient.recordProjectWorktreeActionError(L10n(
+            backendClient.recordRepositoryWorktreeActionError(L10n(
                 "Resolve the current Integration Run conflicts before starting another one"
             ))
         case .running:
-            backendClient.recordProjectWorktreeActionError(L10n("Worktree integration is already running."))
+            backendClient.recordRepositoryWorktreeActionError(L10n("Worktree integration is already running."))
         }
     }
 
-    private func integrationEntryHelp(_ state: ProjectWorktreeIntegrationEntryState) -> String {
+    private func integrationEntryHelp(_ state: RepositoryWorktreeIntegrationEntryState) -> String {
         switch state {
         case .ready:
-            L10n("Serially merge every completed Worktree in this Work into main")
+            L10n("Serially merge every completed Worktree in this Project into main")
         case .noEligibleWorktrees:
             L10n("Click to see why no Worktrees can be integrated")
         case .unresolvedConflicts:
@@ -522,7 +522,7 @@ struct ProjectWorktreeManagerView: View {
     }
 
     @ViewBuilder
-    private func serviceCard(_ status: ProjectWorktreeStatusResponse) -> some View {
+    private func serviceCard(_ status: RepositoryWorktreeStatusResponse) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label(L10n("Development Service"), systemImage: "server.rack")
@@ -550,7 +550,7 @@ struct ProjectWorktreeManagerView: View {
                             .foregroundStyle(CorptiePalette.secondaryText)
                         Picker("", selection: Binding(
                             get: { status.toolset.selectedProfile },
-                            set: { backendClient.selectProjectServiceProfile($0) }
+                            set: { backendClient.selectRepositoryServiceProfile($0) }
                         )) {
                             ForEach(status.toolset.profiles) { profile in
                                 Text(profile.label).tag(profile.id)
@@ -569,14 +569,14 @@ struct ProjectWorktreeManagerView: View {
 
                 HStack(spacing: 8) {
                     if status.service.running == true {
-                        Button(L10n("Rebuild and Restart")) { backendClient.runProjectServiceAction("restart") }
-                        Button(L10n("Stop")) { backendClient.runProjectServiceAction("stop") }
+                        Button(L10n("Rebuild and Restart")) { backendClient.runRepositoryServiceAction("restart") }
+                        Button(L10n("Stop")) { backendClient.runRepositoryServiceAction("stop") }
                     } else {
-                        Button(L10n("Build and Start")) { backendClient.runProjectServiceAction("start") }
+                        Button(L10n("Build and Start")) { backendClient.runRepositoryServiceAction("start") }
                     }
                     Spacer()
                     Button(L10n("Update Corptie Scripts Tools Set")) {
-                        backendClient.initializeProjectToolset(update: true)
+                        backendClient.initializeRepositoryToolset(update: true)
                     }
                 }
                 .controlSize(.small)
@@ -584,7 +584,7 @@ struct ProjectWorktreeManagerView: View {
             } else if status.toolset.requiresUpdate {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(L10n("This project uses an older Corptie toolset."))
+                        Text(L10n("This repository uses an older Corptie toolset."))
                             .font(.system(size: 11, weight: .semibold))
                         Text(L10n("Update it before rebuilding or claiming that the running service is current."))
                             .font(.system(size: 10.5))
@@ -592,9 +592,9 @@ struct ProjectWorktreeManagerView: View {
                     }
                     Spacer()
                     Button(L10n("Update Corptie Scripts Tools Set")) {
-                        backendClient.initializeProjectToolset(update: true)
+                        backendClient.initializeRepositoryToolset(update: true)
                     }
-                    .disabled(supplementaryData.isLoadingProjectWorktrees)
+                    .disabled(supplementaryData.isLoadingRepositoryWorktrees)
                 }
             } else {
                 HStack {
@@ -603,9 +603,9 @@ struct ProjectWorktreeManagerView: View {
                         .foregroundStyle(CorptiePalette.secondaryText)
                     Spacer()
                     Button(L10n("Initialize Toolset")) {
-                        backendClient.initializeProjectToolset()
+                        backendClient.initializeRepositoryToolset()
                     }
-                    .disabled(supplementaryData.isLoadingProjectWorktrees)
+                    .disabled(supplementaryData.isLoadingRepositoryWorktrees)
                 }
             }
         }
@@ -618,7 +618,7 @@ struct ProjectWorktreeManagerView: View {
     }
 
     @ViewBuilder
-    private func worktreeRow(_ worktree: ProjectWorktreeStatus) -> some View {
+    private func worktreeRow(_ worktree: RepositoryWorktreeStatus) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: worktree.isMain ? "house.fill" : "arrow.triangle.branch")
@@ -630,7 +630,7 @@ struct ProjectWorktreeManagerView: View {
                     .layoutPriority(1)
                 Spacer()
                 if !worktree.isMain {
-                    if backendClient.projectWorktreeActionIds.contains(worktree.worktreeId) {
+                    if backendClient.repositoryWorktreeActionIds.contains(worktree.worktreeId) {
                         ProgressView().controlSize(.small)
                     } else {
                         Button(L10n("Actions…")) {
@@ -671,7 +671,7 @@ struct ProjectWorktreeManagerView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .background(CorptiePalette.amber.opacity(0.12), in: Capsule())
-                    .disabled(backendClient.projectWorktreeActionIds.contains(worktree.worktreeId))
+                    .disabled(backendClient.repositoryWorktreeActionIds.contains(worktree.worktreeId))
                     .help(L10n("Synchronize this Worktree with main"))
                 }
                 if worktree.dirty == true {
@@ -685,7 +685,7 @@ struct ProjectWorktreeManagerView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .background(CorptiePalette.amber.opacity(0.12), in: Capsule())
-                    .disabled(backendClient.projectWorktreeActionIds.contains(worktree.worktreeId))
+                    .disabled(backendClient.repositoryWorktreeActionIds.contains(worktree.worktreeId))
                     .help(L10n("Generate a commit message with the associated session and commit these changes"))
                 }
                 if worktree.isMain,
@@ -708,7 +708,7 @@ struct ProjectWorktreeManagerView: View {
     }
 
     @ViewBuilder
-    private func mainPushBadge(_ worktree: ProjectWorktreeStatus, push: GitHubPushStatus) -> some View {
+    private func mainPushBadge(_ worktree: RepositoryWorktreeStatus, push: GitHubPushStatus) -> some View {
         let label = push.unpushedCommitCount > 0
             ? L10nFormat("%d commit(s) pending push", push.unpushedCommitCount)
             : L10n("Pending GitHub push")
@@ -738,14 +738,14 @@ struct ProjectWorktreeManagerView: View {
     private var selectedSessionWorktreeId: String? {
         guard let session = backendClient.selectedSession,
               let status else { return nil }
-        if let associated = status.project.worktrees.first(where: { worktree in
+        if let associated = status.repository.worktrees.first(where: { worktree in
             worktree.sessions.contains(where: { $0.sessionId == session.id })
         }) {
             return associated.worktreeId
         }
         guard let path = session.external?.workspace?.path else { return nil }
         let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
-        return status.project.worktrees.first(where: {
+        return status.repository.worktrees.first(where: {
             URL(fileURLWithPath: $0.path).standardizedFileURL.path == normalized
         })?.worktreeId
     }
@@ -760,7 +760,7 @@ struct ProjectWorktreeManagerView: View {
     }
 
     @ViewBuilder
-    private func worktreeStateBadge(_ worktree: ProjectWorktreeStatus) -> some View {
+    private func worktreeStateBadge(_ worktree: RepositoryWorktreeStatus) -> some View {
         if worktree.isMain && worktree.dirty != true {
             worktreeStatusBadge(worktreeStateLabel(worktree), color: worktreeStateColor(worktree))
         } else {
@@ -779,7 +779,7 @@ struct ProjectWorktreeManagerView: View {
     }
 
     @ViewBuilder
-    private func worktreeSyncBadge(_ worktree: ProjectWorktreeStatus) -> some View {
+    private func worktreeSyncBadge(_ worktree: RepositoryWorktreeStatus) -> some View {
         if worktree.synchronizedWithMain == false {
             Button {
                 pendingSynchronization = worktree
@@ -787,7 +787,7 @@ struct ProjectWorktreeManagerView: View {
                 worktreeStatusBadge(worktreeSyncLabel(worktree), color: worktreeSyncColor(worktree))
             }
             .buttonStyle(.plain)
-            .disabled(backendClient.projectWorktreeActionIds.contains(worktree.worktreeId))
+            .disabled(backendClient.repositoryWorktreeActionIds.contains(worktree.worktreeId))
             .help(L10n("Synchronize this Worktree with main"))
         } else {
             worktreeStatusBadge(worktreeSyncLabel(worktree), color: worktreeSyncColor(worktree))
@@ -795,7 +795,7 @@ struct ProjectWorktreeManagerView: View {
     }
 
     @ViewBuilder
-    private func worktreeSessionsBadge(_ worktree: ProjectWorktreeStatus) -> some View {
+    private func worktreeSessionsBadge(_ worktree: RepositoryWorktreeStatus) -> some View {
         if worktree.sessions.isEmpty {
             Button {
                 newSessionPanel.show(backendClient: backendClient, workspacePath: worktree.path)
@@ -829,14 +829,14 @@ struct ProjectWorktreeManagerView: View {
         }
     }
 
-    private func openSession(_ association: ProjectWorktreeSession) {
+    private func openSession(_ association: RepositoryWorktreeSession) {
         guard let sessionId = association.sessionId,
               let session = backendClient.sessions.first(where: { $0.id == sessionId }) else { return }
         backendClient.select(session: session, focusComposer: true)
-        ProjectWorktreeWindowManager.shared.close()
+        RepositoryWorktreeWindowManager.shared.close()
     }
 
-    private func serviceLabel(_ service: ProjectServiceStatus) -> String {
+    private func serviceLabel(_ service: RepositoryServiceStatus) -> String {
         switch service.freshness {
         case "current": L10n("Running main latest")
         case "stale": L10n("Restart required")
@@ -856,10 +856,10 @@ struct ProjectWorktreeManagerView: View {
     }
 
     private var isServiceActionRunning: Bool {
-        backendClient.projectWorktreeActionIds.contains { $0.hasPrefix("service:") }
+        backendClient.repositoryWorktreeActionIds.contains { $0.hasPrefix("service:") }
     }
 
-    private func serviceColor(_ service: ProjectServiceStatus) -> Color {
+    private func serviceColor(_ service: RepositoryServiceStatus) -> Color {
         switch service.freshness {
         case "current": CorptiePalette.connected
         case "stale", "configurationMismatch", "unverifiedBuild", "toolsetUpdateRequired", "unhealthy": CorptiePalette.amber
@@ -867,7 +867,7 @@ struct ProjectWorktreeManagerView: View {
         }
     }
 
-    private func serviceIdentityDetail(_ service: ProjectServiceStatus) -> String? {
+    private func serviceIdentityDetail(_ service: RepositoryServiceStatus) -> String? {
         guard let revision = service.runningRevision, !revision.isEmpty else {
             return service.verificationDetail
         }
@@ -889,7 +889,7 @@ struct ProjectWorktreeManagerView: View {
         return base
     }
 
-    private func worktreeStateLabel(_ worktree: ProjectWorktreeStatus) -> String {
+    private func worktreeStateLabel(_ worktree: RepositoryWorktreeStatus) -> String {
         switch worktree.state {
         case "main": L10n("Main")
         case "mainDirty": L10n("Main has changes")
@@ -901,7 +901,7 @@ struct ProjectWorktreeManagerView: View {
         }
     }
 
-    private func worktreeStateColor(_ worktree: ProjectWorktreeStatus) -> Color {
+    private func worktreeStateColor(_ worktree: RepositoryWorktreeStatus) -> Color {
         switch worktree.state {
         case "main", "synced": CorptiePalette.connected
         case "working", "readyToMerge": CorptiePalette.amber
@@ -910,7 +910,7 @@ struct ProjectWorktreeManagerView: View {
         }
     }
 
-    private func worktreeSyncLabel(_ worktree: ProjectWorktreeStatus) -> String {
+    private func worktreeSyncLabel(_ worktree: RepositoryWorktreeStatus) -> String {
         switch worktree.synchronizedWithMain {
         case true: L10n("In sync with main")
         case false: L10n("Not in sync with main")
@@ -918,7 +918,7 @@ struct ProjectWorktreeManagerView: View {
         }
     }
 
-    private func worktreeSyncColor(_ worktree: ProjectWorktreeStatus) -> Color {
+    private func worktreeSyncColor(_ worktree: RepositoryWorktreeStatus) -> Color {
         switch worktree.synchronizedWithMain {
         case true: CorptiePalette.connected
         case false: CorptiePalette.amber

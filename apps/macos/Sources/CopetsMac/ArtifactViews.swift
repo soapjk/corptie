@@ -5,10 +5,10 @@ import CorptieConversation
 
 struct ArtifactSectionView: View {
     @ObservedObject private var client = ArtifactAPIClient.shared
-    let workId: String
+    let projectId: String
     let taskId: String?
 
-    @State private var selection: WorkArtifact?
+    @State private var selection: ProjectArtifact?
     @State private var showCreate = false
     @State private var importReceipt: ArtifactImportReceipt?
     @State private var isImporting = false
@@ -16,7 +16,7 @@ struct ArtifactSectionView: View {
 
     private var loadState: ArtifactCollectionLoadState {
         if let taskId { return client.taskLoadStates[taskId] ?? .idle }
-        return client.workLoadStates[workId] ?? .idle
+        return client.projectLoadStates[projectId] ?? .idle
     }
 
     private var canExpand: Bool {
@@ -26,7 +26,7 @@ struct ArtifactSectionView: View {
         case .loading(let previous), .failed(_, let previous): count = previous?.count ?? 0
         case .loaded(let artifacts): count = artifacts.count
         }
-        return count > 2 || client.hasMore(workId: workId, taskId: taskId)
+        return count > 2 || client.hasMore(projectId: projectId, taskId: taskId)
     }
 
     var body: some View {
@@ -55,9 +55,9 @@ struct ArtifactSectionView: View {
 
             artifactLoadContent
 
-            if showsAllReferences && client.hasMore(workId: workId, taskId: taskId) {
+            if showsAllReferences && client.hasMore(projectId: projectId, taskId: taskId) {
                 Button(L10n("Load more Artifacts")) {
-                    Task { await client.loadMore(workId: workId, taskId: taskId) }
+                    Task { await client.loadMore(projectId: projectId, taskId: taskId) }
                 }
                 .buttonStyle(.borderless)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -68,21 +68,21 @@ struct ArtifactSectionView: View {
                     .font(.system(size: 9)).foregroundStyle(.green)
             }
         }
-        .task(id: taskId ?? workId) { showsAllReferences = false; await refresh() }
-        .task(id: "\(taskId ?? workId):\(showsAllReferences)") {
+        .task(id: taskId ?? projectId) { showsAllReferences = false; await refresh() }
+        .task(id: "\(taskId ?? projectId):\(showsAllReferences)") {
             guard showsAllReferences, let taskId else { return }
-            await client.loadRemainingTaskReferences(workId: workId, taskId: taskId)
+            await client.loadRemainingTaskReferences(projectId: projectId, taskId: taskId)
         }
         .onDisappear { if let taskId { client.cancelRefresh(taskId: taskId) } }
         .sheet(item: $selection) { artifact in
             ArtifactDetailContainer(
                 artifactId: artifact.artifactId,
-                workId: workId,
+                projectId: projectId,
                 taskId: taskId
             ) { Task { await refresh() } }
         }
         .sheet(isPresented: $showCreate) {
-            ArtifactCreateView(workId: workId, taskId: taskId) {
+            ArtifactCreateView(projectId: projectId, taskId: taskId) {
                 showCreate = false
                 Task { await refresh() }
             }
@@ -112,7 +112,7 @@ struct ArtifactSectionView: View {
                     .font(.system(size: 9)).foregroundStyle(.red).textSelection(.enabled)
                 Button(L10n("Retry")) { Task { await refresh() } }
                     .buttonStyle(.borderless)
-                    .accessibilityHint(L10n("Retry loading Artifacts for this Work Item."))
+                    .accessibilityHint(L10n("Retry loading Artifacts"))
                 if let previous {
                     Text(L10n("Displayed Artifact data may be stale."))
                         .font(.system(size: 9)).foregroundStyle(.secondary)
@@ -131,13 +131,13 @@ struct ArtifactSectionView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func artifactRows(_ artifacts: [WorkArtifact]) -> some View {
+    private func artifactRows(_ artifacts: [ProjectArtifact]) -> some View {
         LazyVStack(spacing: 6) {
             ForEach(showsAllReferences ? artifacts : Array(artifacts.prefix(2))) { artifact in
                 Button {
                     let version = ArtifactVersionSelectionPolicy.preferredVersion(for: artifact, taskId: taskId)
                     let hash = artifact.versions.first { $0.version == version }?.contentHash
-                    AppTabRouter.shared.openResource(.init(id: artifact.artifactId, version: version, hash: hash, workId: artifact.workId))
+                    AppTabRouter.shared.openResource(.init(id: artifact.artifactId, version: version, hash: hash, projectId: artifact.projectId))
                 } label: {
                     ConversationArtifactRow(title: artifact.title, summary: artifact.summary,
                         visibility: artifact.visibility.rawValue,
@@ -154,7 +154,7 @@ struct ArtifactSectionView: View {
 
     private func refresh() async {
         if let taskId { await client.refresh(taskId: taskId) }
-        else { await client.refresh(workId: workId) }
+        else { await client.refresh(projectId: projectId) }
     }
 
     private func importDocument() {
@@ -166,9 +166,9 @@ struct ArtifactSectionView: View {
         isImporting = true
         Task {
             let imported = await client.importFile(
-                workId: workId,
+                projectId: projectId,
                 fileURL: url,
-                visibility: taskId == nil ? .workPrivate : .taskPrivate,
+                visibility: taskId == nil ? .projectPrivate : .taskPrivate,
                 boundTaskId: taskId
             )
             importReceipt = imported?.receipt
@@ -182,7 +182,7 @@ struct ArtifactSectionView: View {
 }
 
 enum ArtifactVersionSelectionPolicy {
-    static func preferredVersion(for artifact: WorkArtifact, taskId: String?) -> Int {
+    static func preferredVersion(for artifact: ProjectArtifact, taskId: String?) -> Int {
         let pinned = taskId.flatMap { taskId in
             artifact.references.first { $0.taskId == taskId && $0.revokedAt == nil }?.pinnedVersion
         }
@@ -194,14 +194,14 @@ enum ArtifactVersionSelectionPolicy {
 struct ArtifactDetailContainer: View {
     @ObservedObject private var client = ArtifactAPIClient.shared
     let artifactId: String
-    let workId: String
+    let projectId: String
     let taskId: String?
     let onChanged: () -> Void
 
     var body: some View {
         if let artifact = client.artifact(
             artifactId: artifactId,
-            workId: workId,
+            projectId: projectId,
             taskId: taskId
         ) {
             ArtifactDetailView(artifact: artifact, taskId: taskId, onChanged: onChanged)
@@ -220,7 +220,7 @@ struct ArtifactDetailContainer: View {
 private struct ArtifactCreateView: View {
     @ObservedObject private var client = ArtifactAPIClient.shared
     @Environment(\.dismiss) private var dismiss
-    let workId: String
+    let projectId: String
     let taskId: String?
     let onCreated: () -> Void
 
@@ -267,8 +267,8 @@ private struct ArtifactCreateView: View {
         isSaving = true
         Task {
             let artifact = await client.create(
-                workId: workId, title: title, summary: summary, content: content,
-                visibility: taskId == nil ? .workPrivate : .taskPrivate,
+                projectId: projectId, title: title, summary: summary, content: content,
+                visibility: taskId == nil ? .projectPrivate : .taskPrivate,
                 boundTaskId: taskId
             )
             if let artifact, let taskId {
@@ -283,7 +283,7 @@ private struct ArtifactCreateView: View {
 private struct ArtifactDetailView: View {
     @ObservedObject private var client = ArtifactAPIClient.shared
     @Environment(\.dismiss) private var dismiss
-    let artifact: WorkArtifact
+    let artifact: ProjectArtifact
     let taskId: String?
     let onChanged: () -> Void
 
@@ -299,7 +299,7 @@ private struct ArtifactDetailView: View {
     @State private var openError: String?
     @State private var readTurnExecutionId = UUID().uuidString
 
-    init(artifact: WorkArtifact, taskId: String?, onChanged: @escaping () -> Void) {
+    init(artifact: ProjectArtifact, taskId: String?, onChanged: @escaping () -> Void) {
         self.artifact = artifact
         self.taskId = taskId
         self.onChanged = onChanged
@@ -558,13 +558,13 @@ struct ArtifactContentPreview: NSViewRepresentable {
 private struct ArtifactPublishView: View {
     @ObservedObject private var client = ArtifactAPIClient.shared
     @Environment(\.dismiss) private var dismiss
-    let artifact: WorkArtifact
+    let artifact: ProjectArtifact
     let taskId: String?
     let onPublished: () -> Void
     @State private var summary: String
     @State private var content = ""
 
-    init(artifact: WorkArtifact, taskId: String?, onPublished: @escaping () -> Void) {
+    init(artifact: ProjectArtifact, taskId: String?, onPublished: @escaping () -> Void) {
         self.artifact = artifact
         self.taskId = taskId
         self.onPublished = onPublished

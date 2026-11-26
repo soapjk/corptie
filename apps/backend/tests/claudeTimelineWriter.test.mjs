@@ -46,7 +46,7 @@ test("tool results settle the correlated row once and remove the pending associa
 
 test("late task progress cannot reopen a terminal task", () => {
   const { writer, session, events } = fixture();
-  writer.upsertTaskProgressItem(session, { description: "work" }, "task", false);
+  writer.upsertTaskProgressItem(session, { description: "project" }, "task", false);
   writer.upsertTaskProgressItem(session, { status: "completed", summary: "done" }, "task", true);
   const count = events.length;
   writer.upsertTaskProgressItem(session, { description: "late progress" }, "task", false);

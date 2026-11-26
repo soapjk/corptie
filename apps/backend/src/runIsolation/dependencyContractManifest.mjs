@@ -47,7 +47,7 @@ export function projectToolsetValidationReceiptPointer(receipt, sourceFingerprin
   if (Date.parse(receipt.finishedAt) < Date.parse(receipt.startedAt) || (receipt.expiresAt !== null && Date.parse(receipt.expiresAt) <= now.getTime())) {
     throw contractError("RUN_TOOLSET_SCHEMA_INVALID", "ToolsetValidationReceipt is expired or has invalid timestamps.");
   }
-  for (const field of ["logicalSessionId", "workId", "taskId", "repositoryId", "worktreeId"]) {
+  for (const field of ["logicalSessionId", "projectId", "taskId", "repositoryId", "worktreeId"]) {
     if (Object.hasOwn(authority, field) && authority[field] !== receipt.identity[field]) throw contractError("RUN_TOOLSET_SCHEMA_INVALID", `${field} differs from the authenticated Run identity.`);
   }
   const projected = { receiptId: receipt.receiptId, receiptHash: receipt.receiptHash, resourceVersion: receipt.resourceVersion, toolsetVersion: receipt.toolsetVersion, validationPlanIdentity: receipt.validationPlanIdentity, sourceFingerprint: receipt.snapshotRef?.sourceFingerprint };
@@ -77,16 +77,17 @@ export function verifyRepositorySourceSnapshotReceipt(receipt, reference, author
   validateRepositorySourceSnapshotReceipt(receipt);
   assertFixedReceiptRef(receipt.artifactRef, manifest.repositorySourceSnapshot, "SOURCE_SNAPSHOT_SCHEMA_INVALID");
   for (const field of ["receiptId", "receiptHash", "schemaVersion", "resourceVersion", "sourceFingerprint"]) if (reference[field] !== receipt[field]) throw contractError("SOURCE_SNAPSHOT_HASH_MISMATCH", `${field} differs from the resolved RepositorySourceSnapshotReceipt.`);
-  for (const field of ["workId", "taskId", "logicalSessionId", "repositoryId", "worktreeId"]) if (Object.hasOwn(authority, field) && authority[field] !== receipt[field]) throw contractError("SOURCE_SNAPSHOT_IDENTITY_MISMATCH", `${field} differs from the authenticated Run identity.`);
+  for (const field of ["projectId", "taskId", "logicalSessionId", "repositoryId", "worktreeId"]) if (Object.hasOwn(authority, field) && authority[field] !== receipt[field]) throw contractError("SOURCE_SNAPSHOT_IDENTITY_MISMATCH", `${field} differs from the authenticated Run identity.`);
   return receipt;
 }
 
 export function validateStartupBindingReceipt(receipt, reference, authority) {
-  const required = ["startupOperationId","workId","taskId","logicalSessionId","repositoryId","worktreeId","canonicalWorktreePath","headIdentity","providerBindingId","bindingGeneration","sourceCommitOid","sourceTreeOid","baseRef","repositoryInventoryVersion","workspaceResourceVersion","resourceVersion","providerContextHash","toolContractHash","instructionSourcesHash","phaseTimestamps","compensation","error","receiptHash","schemaVersion","status"];
-  if (!receipt || Object.keys(receipt).some((key) => !required.includes(key)) || required.some((key) => !Object.hasOwn(receipt, key))) throw contractError("STARTUP_BINDING_IDENTITY_MISMATCH", "StartupBindingReceipt field set differs from the fixed contract projection.");
+  const required = ["startupOperationId","projectId","taskId","logicalSessionId","repositoryId","worktreeId","canonicalWorktreePath","headIdentity","providerBindingId","bindingGeneration","sourceCommitOid","sourceTreeOid","baseRef","repositoryInventoryVersion","workspaceResourceVersion","resourceVersion","providerContextHash","toolContractHash","instructionSourcesHash","phaseTimestamps","compensation","error","receiptHash","schemaVersion","status"];
+  const identity = receipt;
+  if (!identity || Object.keys(identity).some((key) => !required.includes(key)) || required.some((key) => !Object.hasOwn(identity, key))) throw contractError("STARTUP_BINDING_IDENTITY_MISMATCH", "StartupBindingReceipt field set differs from the fixed contract projection.");
   if (receipt.schemaVersion !== 2 || receipt.status !== "ready" || receipt.error !== null) throw contractError("STARTUP_BINDING_NOT_READY", "StartupBindingReceipt must be schemaVersion 2 ready.");
   if (receipt.startupOperationId !== reference.startupOperationId || receipt.receiptHash !== reference.receiptHash || receipt.resourceVersion !== reference.resourceVersion || receiptHash(receipt) !== receipt.receiptHash) throw contractError("DEPENDENCY_CONTRACT_HASH_MISMATCH", "StartupBindingReceipt reference or canonical hash mismatches.");
-  for (const field of ["workId","taskId","logicalSessionId","repositoryId","worktreeId","providerBindingId","bindingGeneration"]) if (Object.hasOwn(authority, field) && authority[field] !== receipt[field]) throw contractError("STARTUP_BINDING_STALE", `${field} is stale against authoritative binding.`);
+  for (const field of ["projectId","taskId","logicalSessionId","repositoryId","worktreeId","providerBindingId","bindingGeneration"]) if (Object.hasOwn(authority, field) && authority[field] !== receipt[field]) throw contractError("STARTUP_BINDING_STALE", `${field} is stale against authoritative binding.`);
   return receipt;
 }
 

@@ -15,10 +15,10 @@ test("the default workspace is stable and independent of the backend process dir
 test("an absolute configured default workspace is honored", () => {
   assert.equal(
     defaultWorkspacePath({
-      environment: { CORPTIE_DEFAULT_WORKSPACE: "/Volumes/Work/projects" },
+      environment: { CORPTIE_DEFAULT_WORKSPACE: "/Volumes/Project/projects" },
       home: "/Users/example"
     }),
-    "/Volumes/Work/projects"
+    "/Volumes/Project/projects"
   );
 });
 

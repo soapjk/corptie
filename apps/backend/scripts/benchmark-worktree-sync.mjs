@@ -47,13 +47,13 @@ try {
     store.upsertGitWorkspaceSnapshot(snapshot);
     let scans = 0;
     const manager = new GitWorkspaceManager({ store, observePerformance: event => {
-      if (event.operation === "integrationInspectionForProject") scans++;
+      if (event.operation === "integrationInspectionForRepository") scans++;
     } });
     const { worktreeIntegrationJobService: jobs } = createWorktreeIntegrationServices({
       store, gitWorkspaces: manager, gitHubPushes: {},
       gitCommitProtection: { inspect: async () => ({ protectedPaths: [], requiresDecision: false }) },
-      projectApplicationService: { requireProject: async () => ({ id: snapshot.repository.id, mainPath: main }) },
-      workService: {}, emitEvent: () => {}, presentTaskForClient: task => task
+      repositoryApplicationService: { requireRepository: async () => ({ id: snapshot.repository.id, mainPath: main }) },
+      projectService: {}, emitEvent: () => {}, presentTaskForClient: task => task
     });
     const sourceWorktreeIds = snapshot.worktrees.filter(item => !item.isMain).map(item => item.worktreeId);
     const targetWorktreeId = snapshot.worktrees.find(item => item.isMain).worktreeId;

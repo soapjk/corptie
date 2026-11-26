@@ -1,3 +1,4 @@
+import { projectIdentitySchema } from "../contracts/projectReceiptIdentity.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -27,6 +28,7 @@ export const toolsetValidationReceiptSchema = JSON.parse(readFileSync(
   fileURLToPath(new URL("../contracts/toolset-validation-receipt-v3.schema.json", import.meta.url)), "utf8"
 ));
 export const searchSnapshotReceiptSchema = loadSchema("SearchSnapshotReceipt.schema.json");
+toolsetValidationReceiptSchema.properties.identity = projectIdentitySchema(toolsetValidationReceiptSchema.properties.identity, { namespaced: true });
 const ajv = new Ajv2020({ allErrors: true, strict: false });
 addFormats(ajv);
 ajv.addSchema(searchSnapshotReceiptSchema);

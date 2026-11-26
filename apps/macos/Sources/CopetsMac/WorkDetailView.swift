@@ -2,12 +2,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 import CorptieClientCore
 
-// Work 详情/编辑页。Workspace 是创建后不可换绑的唯一资源。
+// Project 详情/编辑页。Workspace 是创建后不可换绑的唯一资源。
 
-struct WorkDetailView: View {
+struct ProjectDetailView: View {
     @ObservedObject private var client = EntityAPIClient.shared
     @Environment(\.dismiss) private var dismiss
-    let work: Work
+    let project: Project
 
     @State private var name: String
     @State private var detail: String
@@ -17,38 +17,38 @@ struct WorkDetailView: View {
     @State private var contributorRoleIds = Set<String>()
     @State private var showDeleteConfirm = false
     @State private var assistRoleId: String?
-    @State private var localState: ClientWorkLocalState?
+    @State private var localState: ClientProjectLocalState?
     @State private var localStateUnavailable = false
 
-    init(work: Work) {
-        self.work = work
-        _name = State(initialValue: work.name)
-        _detail = State(initialValue: work.description)
-        _tagsText = State(initialValue: work.tags.joined(separator: ", "))
-        _workspaceId = State(initialValue: work.workspaceId)
-        _contributorRoleIds = State(initialValue: Set(work.contributorRoleIds))
+    init(project: Project) {
+        self.project = project
+        _name = State(initialValue: project.name)
+        _detail = State(initialValue: project.description)
+        _tagsText = State(initialValue: project.tags.joined(separator: ", "))
+        _workspaceId = State(initialValue: project.workspaceId)
+        _contributorRoleIds = State(initialValue: Set(project.contributorRoleIds))
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(L10n("编辑 Work"))
+                    Text(L10n("编辑项目"))
                         .font(.title3.bold())
 
                     HStack(spacing: 12) {
-                        workAvatar
+                        projectAvatar
                         Button(L10n("选择头像")) { chooseAvatar() }
                         if currentAvatarPath != nil {
                             Button(L10n("清除头像")) {
-                                Task { await client.clearWorkAvatar(workId: work.id) }
+                                Task { await client.clearProjectAvatar(projectId: project.id) }
                             }
                         }
                     }
 
                     field(L10n("名称 *")) {
                         VStack(alignment: .leading, spacing: 4) {
-                            TextField(L10n("目标名称"), text: $name)
+                            TextField(L10n("项目名称"), text: $name)
                             EntityNameValidationMessage(value: name)
                         }
                     }
@@ -61,11 +61,11 @@ struct WorkDetailView: View {
                             .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
                             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
                     } trailing: {
-                        AgentAssistButton(fieldLabel: "描述", text: $detail, selectedRoleId: $assistRoleId, context: "目标名称：\(name)")
+                        AgentAssistButton(fieldLabel: "描述", text: $detail, selectedRoleId: $assistRoleId, context: "项目名称：\(name)")
                     }
                     Divider()
 
-                    WorkResourcesEditor(
+                    ProjectResourcesEditor(
                         workspaceId: $workspaceId,
                         contributorRoleIds: $contributorRoleIds,
                         workspaceEditable: false
@@ -76,10 +76,10 @@ struct WorkDetailView: View {
                             .font(.caption).foregroundStyle(.secondary)
                         Spacer()
                         Button(L10n("修复本地目录")) {
-                            let id = work.id
-                            if BackgroundTaskCenter.shared.start(id: "work-local-state:\(id)", title: L10n("修复本地目录"), operation: {
+                            let id = project.id
+                            if BackgroundTaskCenter.shared.start(id: "project-local-state:\(id)", title: L10n("修复本地目录"), operation: {
                                 do {
-                                    _ = try await client.workLocalState(workId: id, repair: true)
+                                    _ = try await client.projectLocalState(projectId: id, repair: true)
                                     OperationNotificationManager.shared.complete(.init(category: .environment,
                                         outcome: .succeeded, name: L10n("修复本地目录")))
                                     return .success(L10n("本地目录已就绪"))
@@ -91,11 +91,11 @@ struct WorkDetailView: View {
                             }) { dismiss() }
                         }
                         .disabled(localState?.isReady == true || (localState == nil && !localStateUnavailable))
-                        .accessibilityIdentifier("work.local-state.repair")
+                        .accessibilityIdentifier("project.local-state.repair")
                     }
 
-                    DisclosureGroup(L10n("Work Memories")) {
-                        MemoryManagementView(scope: .owner(type: "work", id: work.id))
+                    DisclosureGroup(L10n("Project Memories")) {
+                        MemoryManagementView(scope: .owner(type: "project", id: project.id))
                             .frame(height: 300)
                             .padding(.top, 8)
                     }
@@ -103,7 +103,7 @@ struct WorkDetailView: View {
                     Divider()
 
                     Button(L10n("在资源管理中查看")) {
-                        AppTabRouter.shared.openResource(.init(id: "", workId: work.id))
+                        AppTabRouter.shared.openResource(.init(id: "", projectId: project.id))
                         dismiss()
                     }
 
@@ -139,19 +139,19 @@ struct WorkDetailView: View {
             .padding(16)
         }
         .frame(width: 620, height: 680)
-        .task(id: work.id) {
-            do { localState = try await client.workLocalState(workId: work.id) }
+        .task(id: project.id) {
+            do { localState = try await client.projectLocalState(projectId: project.id) }
             catch is CancellationError { return }
             catch { localStateUnavailable = true }
         }
-        .alert(L10n("删除 Work"), isPresented: $showDeleteConfirm) {
+        .alert(L10n("删除项目"), isPresented: $showDeleteConfirm) {
             Button(L10n("删除"), role: .destructive) {
-                Task { await client.deleteWork(workId: work.id) }
+                Task { await client.deleteProject(projectId: project.id) }
                 dismiss()
             }
             Button(L10n("取消"), role: .cancel) {}
         } message: {
-            Text(L10nFormat("Delete “%@”? All of its CorptieTasks will be deleted. This action cannot be undone.", work.name))
+            Text(L10nFormat("Delete “%@”? All of its CorptieTasks will be deleted. This action cannot be undone.", project.name))
         }
     }
 
@@ -164,30 +164,30 @@ struct WorkDetailView: View {
             .filter { !$0.isEmpty }
 
         Task {
-            let updatedWork = await client.updateWork(
-                workId: work.id,
-                name: name == work.name ? nil : name,
+            let updatedProject = await client.updateProject(
+                projectId: project.id,
+                name: name == project.name ? nil : name,
                 description: detail,
                 tags: tags,
                 contributorRoleIds: Array(contributorRoleIds)
             )
-            if updatedWork != nil {
+            if updatedProject != nil {
                 dismiss()
             }
         }
     }
 
     private var canSaveName: Bool {
-        name == work.name || EntityNamePolicy.isValid(name)
+        name == project.name || EntityNamePolicy.isValid(name)
     }
 
     private var currentAvatarPath: String? {
-        client.works.first(where: { $0.id == work.id })?.avatarPath ?? work.avatarPath
+        client.projects.first(where: { $0.id == project.id })?.avatarPath ?? project.avatarPath
     }
 
-    private var workAvatar: some View {
+    private var projectAvatar: some View {
         ObjectiveAvatarView(
-            objectiveID: work.id,
+            objectiveID: project.id,
             name: name,
             avatarPath: currentAvatarPath,
             size: 52
@@ -201,7 +201,7 @@ struct WorkDetailView: View {
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = AvatarImageSupport.allowedContentTypes
         if panel.runModal() == .OK, let url = panel.url {
-            Task { await client.setWorkAvatar(workId: work.id, sourcePath: url.path) }
+            Task { await client.setProjectAvatar(projectId: project.id, sourcePath: url.path) }
         }
     }
 

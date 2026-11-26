@@ -18,7 +18,7 @@ struct ConsoleAttentionPolicyTests {
         #expect(ConsoleAttentionPolicy.retainedDecision(current: "not_required", historical: "required", retained: nil, sameScope: true) == .notRequired)
         #expect(ConsoleAttentionPolicy.retainedDecision(current: nil, historical: "required", retained: nil, sameScope: false) == .unknown)
     }
-    @Test func idleWithoutWorkIsHidden() {
+    @Test func idleWithoutProjectIsHidden() {
         #expect(!ConsoleAttentionPolicy.shouldShow(.init()))
     }
     @Test func taskAwaitingItsFirstInstructionIsVisible() {

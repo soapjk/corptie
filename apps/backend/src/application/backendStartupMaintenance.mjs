@@ -60,7 +60,7 @@ export async function reconcileStartupQueue(location, registerQueuedWork, onComm
 export function scheduleBackendStartupMaintenance({
   taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
   readMovedWorktrees, worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
-  reconcileWorkChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
+  reconcileProjectChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
   tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
   skillRegistryService, legacySessionHistoryRepairService, childTaskDeliveryService, taskCoordinationService
 }) {
@@ -75,7 +75,7 @@ export function scheduleBackendStartupMaintenance({
     if (taskCoordinationService) trackStartupMaintenance(taskCoordinationService.recover());
     trackStartupMaintenance(runProviderStartupMaintenance(readMovedWorktrees));
     trackStartupMaintenance(reconcileEntityTasksAtStartup());
-    trackStartupMaintenance(reconcileWorkChatsAtStartup());
+    trackStartupMaintenance(reconcileProjectChatsAtStartup());
     scheduledSessionTaskService.start();
     runtimeActivity.startQueueTimer();
     tickAgentWorkQueue().catch((error) => emitEvent("AgentWorkQueueError", { error: error.message }));

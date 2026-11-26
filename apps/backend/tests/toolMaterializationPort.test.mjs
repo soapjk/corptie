@@ -40,7 +40,7 @@ async function fixture(options = {}) {
     logicalSessionId: "logical:one", providerBindingId: "binding:one",
     providerId: "fake", providerSessionId: "thread:one", routingVersion: 1,
     state: "active", isCurrent: true, tombstoned: false,
-    sessionId: "session:one", sessionKind: "workChat", workId: "work:one",
+    sessionId: "session:one", sessionKind: "projectChat", projectId: "work:one",
     taskId: null, currentTaskSessionId: null, authorizationRevision: 1
   };
   let applyCount = 0;
@@ -268,7 +268,7 @@ test("Claude startup reaches the strict domain gate after an authenticated MCP o
     resolveSessionReference: async () => ({
       sessionId: "session:one", logicalSessionId: "logical:one", bindingId: "binding:one",
       providerId: "claude-sdk", providerSessionId: "thread:one",
-      metadata: { session: { agentId: "agent:one", sessionKind: "workChat" } }
+      metadata: { session: { agentId: "agent:one", sessionKind: "projectChat" } }
     })
   });
   try {

@@ -13,22 +13,22 @@ import { pairedDeviceActor } from "./clientDeviceAuthority.mjs";
 import { TaskCreationSettingsService } from "./taskCreationSettingsService.mjs";
 
 export function startClientDeviceGateway({
-  store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, environmentName, developmentPreview, worktreeIntegrationJobService, projectApplicationService, emitEvent,
+  store, storeSettings = store, messageStore, verificationBudgetService, executionChecklistService, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService, emitEvent,
   readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference, sessionContextReferenceService,
   artifactService, scheduledSessionTaskService, turnObservability, agentProviderRegistry,
-  switchSessionProvider, workService, workInitializationService, inspectTaskWorktree, reclaimTaskWorktree, readSessionWorktree, setWorktreeAutoFollow,
+  switchSessionProvider, projectService, projectInitializationService, inspectTaskWorktree, reclaimTaskWorktree, readSessionWorktree, setWorktreeAutoFollow,
   sendUnifiedSessionMessage, admitReliableMessage, interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, respondUnifiedSessionApproval,
   respondUnifiedSessionUserInput, resolveSessionChannelRequest,
-  publishStateChangesIfNeeded, workDiscussionService,
-  sessionApplicationService, workSessionStartApplicationService, chatResourceService, launchAgentSession,
+  publishStateChangesIfNeeded, projectDiscussionService,
+  sessionApplicationService, projectSessionStartApplicationService, chatResourceService, launchAgentSession,
   decorateSessionForClient, readSessionUsage, setTaskArchivedForEntityRoutes,
-  restartTaskForEntityRoutes, taskDeletionService, clearWorkAvatarFile,
+  restartTaskForEntityRoutes, taskDeletionService, clearProjectAvatarFile,
   createTaskAndSession, getClientDeviceGateway, onReady,
   sessionPreparations = null, detailActionService = null, detailWritesAllowed = false, sessionAbilityPreferences = null
 }) {
   const startDeviceAccess = process.env.CORPTIE_REMOTE_ACCESS === "1" ? startConfiguredDeviceGateway : createDeviceSetup;
   void startDeviceAccess({ directory: join(store.dataRoot, "client-devices"), preview: developmentPreview,
-    verificationBudgetService, executionChecklistService,userDecisionNotices: () => workService.childTaskDiscardService?.pendingNotices() ?? [],
+    verificationBudgetService, executionChecklistService,userDecisionNotices: () => projectService.childTaskDiscardService?.pendingNotices() ?? [],
     resourceWritesAllowed: !developmentPreview,
     automationNotifications: (_identity, cursor) => messageStore.pollAutomationNotifications(environmentName, cursor),
     detailActionService, detailWritesAllowed: detailWritesAllowed === true && !developmentPreview,
@@ -41,7 +41,7 @@ export function startClientDeviceGateway({
     resolveSession: async id => (await messageStore.getLogicalSession(id))?.legacySessionId ?? null }),
     worktreeAPI: new ClientWorktreeManagementAPI({
       worktrees: worktreeIntegrationJobService,
-      projects: projectApplicationService,
+      repositoryApplicationService,
       emit: emitEvent
     }),
     sessionAPIFactory: () => new ClientSessionAPI({ store: messageStore, messageStore,
@@ -53,7 +53,7 @@ export function startClientDeviceGateway({
       deleteUserMessage,
       userMessageNavigation: input => getTimelineReadPool().readUserMessageNavigation(input),
       quickMessages: sessionId => getTimelineReadPool().readQuickMessages({ sessionId }),
-      inspector: new ClientInspectorAPI({ store, databaseStore: messageStore, recoverCoordinationShadow: (...args) => workService.recoverCoordinationShadow?.(...args), controlCoordinationRequest: (...args) => workService.controlCoordinationRequest?.(...args), resolveSession: requireAsyncSessionReference,
+      inspector: new ClientInspectorAPI({ store, databaseStore: messageStore, recoverCoordinationShadow: (...args) => projectService.recoverCoordinationShadow?.(...args), controlCoordinationRequest: (...args) => projectService.controlCoordinationRequest?.(...args), resolveSession: requireAsyncSessionReference,
         abilities: sessionAbilityPreferences,
         onAbilitiesChanged: (scope, receipt) => emitEvent("SessionAbilitiesChanged", { sessionId: scope.sessionId, receipt }, { sessionId: scope.sessionId }),
         references: sessionContextReferenceService, artifacts: artifactService,
@@ -61,7 +61,7 @@ export function startClientDeviceGateway({
         providers: () => agentProviderRegistry.descriptors().map(descriptor => ({ id: descriptor.id, name: descriptor.displayName,
           available: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME,
             AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND].every(capability => agentProviderRegistry.supports(descriptor.id, capability)) })),
-        switchProvider: switchSessionProvider, updateTask: (id, fields) => workService.updateTask(id, fields),
+        switchProvider: switchSessionProvider, updateTask: (id, fields) => projectService.updateTask(id, fields),
         inspectTaskWorktree, reclaimTaskWorktree, readSessionWorktree, setWorktreeAutoFollow,
         importFile: inspectorFileImporter({ store, references: sessionContextReferenceService, artifacts: artifactService }) }),
       send: sendUnifiedSessionMessage, admitReliableMessage, stop: interruptUnifiedSession,
@@ -83,18 +83,18 @@ export function startClientDeviceGateway({
               .every(capability => agentProviderRegistry.supports(descriptor.id, capability)) })) }),
         create: input => launchAgentSession(input)
       },
-      workDiscussion: {
+      projectDiscussion: {
         options: () => ({ defaultProviderId: storeSettings.settings().newSessionDefaults?.taskCreation?.providerId ?? agentProviderRegistry.defaultProviderId,
           providers: agentProviderRegistry.descriptors().map(descriptor => ({ id: descriptor.id, name: descriptor.displayName,
             available: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]
               .every(capability => agentProviderRegistry.supports(descriptor.id, capability)) })) }),
-        open: input => workDiscussionService.open(input)
+        open: input => projectDiscussionService.open(input)
       },
       taskCreation: {
         startup: async (sourceSessionId, taskId, startupOperationId = null) => {
           const input = { sourceSessionId: (await requireAsyncSessionReference(sourceSessionId)).logicalSessionId, taskId, startupOperationId };
-          return startupOperationId == null ? workSessionStartApplicationService.taskStartup(input)
-            : workSessionStartApplicationService.retryTaskStartup(input);
+          return startupOperationId == null ? projectSessionStartApplicationService.taskStartup(input)
+            : projectSessionStartApplicationService.retryTaskStartup(input);
         },
         options: async (_id, selectedProviderId) => {
           const required = [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.WORKSPACE_BIND,
@@ -110,7 +110,7 @@ export function startClientDeviceGateway({
             configuredDefaultProviderId: defaults.taskCreation?.providerId ?? null };
           const selected = providers.find(provider => provider.id === selectedProviderId);
           if (!selected?.available) {
-            throw Object.assign(new Error("Provider does not support Work Sessions"), { code: "PROVIDER_CAPABILITY_UNAVAILABLE", status: 409 });
+            throw Object.assign(new Error("Provider does not support Project Sessions"), { code: "PROVIDER_CAPABILITY_UNAVAILABLE", status: 409 });
           }
           const catalog = selected.supportsModels ? await sessionApplicationService.listModels(selected.id) : {};
           const saved = defaults.taskCreation?.providerId === selected.id ? defaults.taskCreation : {};
@@ -128,13 +128,13 @@ export function startClientDeviceGateway({
           if (!providerId || [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.WORKSPACE_BIND,
             AGENT_PROVIDER_CAPABILITIES.SESSION_RESUME, AGENT_PROVIDER_CAPABILITIES.CONVERSATION_SEND]
             .some(capability => !agentProviderRegistry.supports(providerId, capability))) {
-            throw Object.assign(new Error("Provider does not support Work Sessions"), { code: "PROVIDER_CAPABILITY_UNAVAILABLE", status: 409 });
+            throw Object.assign(new Error("Provider does not support Project Sessions"), { code: "PROVIDER_CAPABILITY_UNAVAILABLE", status: 409 });
           }
         },
         create: async (id, { taskInput, providerId, model, reasoningLevel, operationID }) => {
           const sourceSessionId = (await requireAsyncSessionReference(id)).logicalSessionId;
-          return createTaskAndSession({ workService, settings: () => storeSettings.settings(),
-            startWorkSession: input => workSessionStartApplicationService.start(input),
+          return createTaskAndSession({ projectService, settings: () => storeSettings.settings(),
+            startProjectSession: input => projectSessionStartApplicationService.start(input),
             taskInput, sourceSessionId, providerId, model, reasoningLevel, idempotencyKey: operationID,
             creationOrigin: { originType: "session", creatorSessionId: sourceSessionId, operationId: operationID } });
         }
@@ -184,23 +184,23 @@ export function startClientDeviceGateway({
         readSessionUsage(sessionId, undefined, { requireFreshAccount }),
       // Same services the desktop entity routes call; the device layer adds permission, DTO and receipt boundaries.
       entityCommands: {
-        childDelivery: { service:()=>workService.childTaskDeliveryService, completion:()=>workService.taskCompletionService },
-        createWork: input => workInitializationService.createForClient(input),
-        inspectWorkLocalState: workId => workInitializationService.localState(workId),
-        repairWorkLocalState: workId => workInitializationService.localState(workId, { repair: true }),
-        updateTask: (taskId, patch) => workService.updateTask(taskId, patch),
+        childDelivery: { service:()=>projectService.childTaskDeliveryService, completion:()=>projectService.taskCompletionService },
+        createProject: input => projectInitializationService.createForClient(input),
+        inspectProjectLocalState: projectId => projectInitializationService.localState(projectId),
+        repairProjectLocalState: projectId => projectInitializationService.localState(projectId, { repair: true }),
+        updateTask: (taskId, patch) => projectService.updateTask(taskId, patch),
         setTaskArchived: async (taskId, archived) => {
           const task = await setTaskArchivedForEntityRoutes(taskId, archived);
-          workService.emit("TaskChanged", task, archived ? "archived" : "unarchived");
+          projectService.emit("TaskChanged", task, archived ? "archived" : "unarchived");
           return task;
         },
         restartTask: (taskId, context) => restartTaskForEntityRoutes(taskId, context),
         inspectTaskDeletion: (taskId, actor) => taskDeletionService.inspect(taskId, actor),
         deleteTask: (taskId, input, actor) => taskDeletionService.request(taskId, input, actor),
-        updateWork: (workId, patch) => workService.updateWork(workId, patch),
-        deleteWork: async workId => {
-          await clearWorkAvatarFile(workId, { environmentName });
-          return workService.deleteWork(workId);
+        updateProject: (projectId, patch) => projectService.updateProject(projectId, patch),
+        deleteProject: async projectId => {
+          await clearProjectAvatarFile(projectId, { environmentName });
+          return projectService.deleteProject(projectId);
         }
       },
       readSession: id => messageStore.getSessionReferenceData(id) }) })

@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TaskWorkspaceService } from "../src/application/taskWorkspaceService.mjs";
@@ -6,7 +6,7 @@ import { TaskWorkspaceService } from "../src/application/taskWorkspaceService.mj
 function createService(overrides = {}) {
   const calls = [];
   const service = new TaskWorkspaceService({
-    store: workWorkspaceTestStore({
+    store: projectWorkspaceTestStore({
       getTaskWorkspaceContext() {
         return overrides.workspaceContext === null
           ? { workspace: null, repository: null }
@@ -20,11 +20,11 @@ function createService(overrides = {}) {
         return overrides.route ?? null;
       }
     }),
-    requireProject: async (repositoryId) => {
+    requireRepository: async (repositoryId) => {
       calls.push(["project", repositoryId]);
       return { id: repositoryId, mainPath: "/repo" };
     },
-    inspectProject: async (...args) => {
+    inspectRepository: async (...args) => {
       calls.push(["inspect", ...args]);
       return overrides.inspection ?? { worktrees: [] };
     },
@@ -188,9 +188,9 @@ test("missing Workspace remains an explicit 409 business error before Git access
 
 test("stale and inaccessible Workspace bindings report distinct actionable errors", async () => {
   const stale = createService();
-  stale.service.requireProject = async () => {
+  stale.service.requireRepository = async () => {
     const error = new Error("missing");
-    error.code = "PROJECT_NOT_FOUND";
+    error.code = "REPOSITORY_NOT_FOUND";
     throw error;
   };
   await assert.rejects(

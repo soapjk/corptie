@@ -15,17 +15,17 @@ export function handleSessionToolHttpRequest({
     logError(stage, error);
     sendJson(response, errorStatus(error, 403), { error: error.message, code: error.code ?? fallback });
   };
-  if (request.method === "POST" && ["/internal/session/tool", "/internal/work-chat/tool"].includes(url.pathname)) {
-    const workChat = url.pathname === "/internal/work-chat/tool";
+  if (request.method === "POST" && ["/internal/session/tool", "/internal/project-chat/tool"].includes(url.pathname)) {
+    const projectChat = url.pathname === "/internal/project-chat/tool";
     readJson(request).then(async (input) => {
       const authentication = credentials();
-      if (workChat) Object.assign(authentication.evidence, { sessionKind: "workChat", workId: input.workId });
+      if (projectChat) Object.assign(authentication.evidence, { sessionKind: "projectChat", projectId: input.projectId });
       const result = await toolHostService.execute({
         ...authentication, tool: input.tool, arguments: input.arguments ?? {}
       });
       sendJson(response, 200, result);
-    }).catch(error => failure(workChat ? "work-chat-tool-http.execute" : "session-tool-http.execute",
-      workChat ? "WORK_CHAT_TOOL_FAILED" : "SESSION_TOOL_FAILED", error));
+    }).catch(error => failure(projectChat ? "project-chat-tool-http.execute" : "session-tool-http.execute",
+      projectChat ? "PROJECT_CHAT_TOOL_FAILED" : "SESSION_TOOL_FAILED", error));
     return true;
   }
   if (request.method === "GET" && [

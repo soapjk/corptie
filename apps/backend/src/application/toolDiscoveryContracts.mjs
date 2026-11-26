@@ -4,7 +4,7 @@ const DOMAIN_PROFILES = Object.freeze({
     "corptie_integration_list"
   ),
   artifacts: profile(
-    ["artifact", "artifacts", "artifact management", "work artifact", "产物", "工件", "文档"],
+    ["artifact", "artifacts", "artifact management", "project artifact", "产物", "工件", "文档"],
     "corptie_artifact_search"
   ),
   mailbox: profile(["mailbox", "inbox", "信箱", "收件箱", "外来消息", "领取消息"], "corptie_mailbox_list"),
@@ -17,7 +17,7 @@ const DOMAIN_PROFILES = Object.freeze({
     "corptie_collaboration_channel_open"
   ),
   "task-acceptance": profile(
-    ["task acceptance", "acceptance", "bound task", "task definition", "work item acceptance", "验收", "任务验收", "绑定任务", "任务定义", "工作项验收"],
+    ["task acceptance", "acceptance", "bound task", "task definition", "project item acceptance", "验收", "任务验收", "绑定任务", "任务定义", "工作项验收"],
     "corptie_task_get_bound"
   ),
   "project-code": profile(
@@ -51,12 +51,12 @@ const DOMAIN_PROFILES = Object.freeze({
     ["platform", "platform administration", "Corptie administration", "role", "roles", "role management", "agent management", "角色", "角色管理", "平台", "平台管理"],
     "corptie_platform_capabilities"
   ),
-  "work-chat": profile(
-    ["work chat", "work context", "work agents", "工作对话", "工作上下文", "工作成员"],
-    "corptie_work_context"
+  "project-chat": profile(
+    ["project chat", "project context", "project agents", "work chat", "项目对话", "项目上下文", "项目成员"],
+    "corptie_project_context"
   ),
   "context-read": profile(
-    ["context read", "cross work reference", "reference work", "read session", "跨 Work 参考", "跨会话参考", "读取资料", "参考资料"],
+    ["context read", "cross project reference", "reference project", "read session", "跨项目参考", "跨会话参考", "读取资料", "参考资料"],
     "corptie_context_search"
   )
 });
@@ -292,7 +292,7 @@ function exampleString(name, schema) {
   if (schema?.pattern?.includes("artifact") || name === "artifact_id") return "artifact:example";
   if (name?.endsWith("task_id") || name === "taskId" || name === "targetTaskId") return "task:example";
   if (name?.includes("session_id") || name === "logicalSessionId") return "session:example";
-  if (name === "workId") return "work:example";
+  if (name === "projectId") return "project:example";
   if (name === "memory_id") return "memory:example";
   if (name === "automation_id") return "automation:example";
   if (name === "run_at" || name === "expires_at") return "2099-01-01T00:00:00.000Z";

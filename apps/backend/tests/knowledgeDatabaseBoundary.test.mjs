@@ -25,10 +25,10 @@ async function fixture({ memories = [], bindWorker = false } = {}) {
   try {
     await seed.initialize({ initializeRuntimeIndexes: false });
     const agent = seed.createAgent({ id: "agent:knowledge", name: "Knowledge", role: "independentContributor" });
-    for (const id of ["work:one", "work:two"]) seed.createWork({ id, name: id.replace(":", "_"), contributorAgentIds: [agent.agentId] });
-    seed.createTask({ id: "task:one", workId: "work:one", title: "One", mainAgentId: agent.agentId });
+    for (const id of ["work:one", "work:two"]) seed.createProject({ id, name: id.replace(":", "_"), contributorAgentIds: [agent.agentId] });
+    seed.createTask({ id: "task:one", projectId: "work:one", title: "One", mainAgentId: agent.agentId });
     seed.upsertSession({ id: "session:knowledge", title: "Knowledge", provider: "test-provider", sessionKind: "worker",
-      status: "idle", agentId: agent.agentId, workId: "work:one", taskId: "task:one" });
+      status: "idle", agentId: agent.agentId, projectId: "work:one", taskId: "task:one" });
     seed.bindSessionToTask("session:knowledge", "task:one", "work:one");
     if (bindWorker) new CollaborationCore(seed).bindSession({ agentId: agent.agentId, sessionId: "session:knowledge" });
     for (const memory of memories) seed.createMemory(memory);
@@ -47,14 +47,14 @@ async function fixture({ memories = [], bindWorker = false } = {}) {
       try {
         await writer.initialize({resolveDataPath:false, performMigrations:false, initializeRuntimeIndexes:false});
         writer.createSession({id:"session:replacement", title:"Replacement", sessionKind:"worker", provider:"test-provider",
-          agentId:agent.agentId, workId:"work:one", taskId:"task:one", deferTaskProjection:true});
+          agentId:agent.agentId, projectId:"work:one", taskId:"task:one", deferTaskProjection:true});
         writer.bindSessionToTask("session:replacement", "task:one", "work:one");
         assert.equal(writer.getTask("task:one").current_session_id, "session:replacement");
       } finally { await writer.close({checkpoint:false}); }
     }
     return { directory, store, artifacts, contentRoot, replaceWorker,
-      local: { kind: "local_user", actorId: "user:test", workId: "work:one" },
-      worker: { actorId: agent.agentId, sessionId: "session:knowledge", workId: "work:one", taskId: "task:one" },
+      local: { kind: "local_user", actorId: "user:test", projectId: "work:one" },
+      worker: { actorId: agent.agentId, sessionId: "session:knowledge", projectId: "work:one", taskId: "task:one" },
       close: async () => { await artifacts.close(); await store.close(); await rm(directory, { recursive: true, force: true }); } };
   } catch (error) { await artifacts?.close(); await store?.close(); await seed.close().catch(() => {}); await rm(directory, { recursive: true, force: true }); throw error; }
 }
@@ -73,8 +73,8 @@ test("memory tools keep host callbacks outside the database Worker", async () =>
     const service = new AsyncMemoryOperationService({ store: f.store, hubService: new AsyncHubService({ store: f.store }) });
     const call = (tool, args) => service.execute({ tool, actorId: f.worker.actorId, metadata: f.worker,
       arguments: args, context: { revalidate() {} } });
-    const { memory } = await call("corptie_memory_remember", { scope: "work", content: "Worker regression", kind: "fact" });
-    assert.equal(memory.ownerId, f.worker.workId);
+    const { memory } = await call("corptie_memory_remember", { scope: "project", content: "Worker regression", kind: "fact" });
+    assert.equal(memory.ownerId, f.worker.projectId);
     const read = await call("corptie_memory_get", { memory_id: memory.id });
     assert.equal(read.memory.content, "Worker regression");
     const search = await call("corptie_memory_search", { intent: "Worker regression" });
@@ -162,8 +162,8 @@ test("turn recall completes if task metadata changes while memories are ranked",
         return [];
       }
     } });
-    const { sessionId, workId, taskId } = f.worker;
-    const result = await recall.turn("Find relevant context", { sessionId, workId, taskId }, { explicit: true });
+    const { sessionId, projectId, taskId } = f.worker;
+    const result = await recall.turn("Find relevant context", { sessionId, projectId, taskId }, { explicit: true });
     assert.deepEqual(result.memories, []);
     assert.equal(result.phase, "turn");
   } finally { await f.close(); }
@@ -188,7 +188,7 @@ const taskMemory = { id: "memory:task", ownerType: "task", ownerId: "task:one",
   sourceSessionId: "session:knowledge", kind: "fact", content: recallMessage };
 
 function recallWhileRanking(f, change) {
-  const { sessionId, workId, taskId, actorId } = f.worker;
+  const { sessionId, projectId, taskId, actorId } = f.worker;
   const hub = new AsyncHubService({ store: f.store });
   const recall = new AsyncMemoryRecallService({ store: f.store, hubService: {
     async rankMemory(...args) {
@@ -197,7 +197,7 @@ function recallWhileRanking(f, change) {
       return ranked;
     }
   } });
-  return recall.turn(recallMessage, { sessionId, workId, taskId, agentId: actorId });
+  return recall.turn(recallMessage, { sessionId, projectId, taskId, agentId: actorId });
 }
 
 test("turn recall commits its selected Task memory when a background summary claims the same Task", { timeout: 30000 }, async () => {
@@ -220,23 +220,23 @@ test("turn recall commits its selected Task memory when a background summary cla
   } finally { await f.close(); }
 });
 
-test("turn recall keeps Work memory and drops old Task memory when the Session moves to another Task during ranking", { timeout: 30000 }, async () => {
-  const workMemory = { id: "memory:work", ownerType: "work", ownerId: "work:one", kind: "fact", content: recallMessage };
-  const f = await fixture({ memories: [taskMemory, workMemory] });
-  const { sessionId, workId, actorId } = f.worker;
+test("turn recall keeps Project memory and drops old Task memory when the Session moves to another Task during ranking", { timeout: 30000 }, async () => {
+  const projectMemory = { id: "memory:project", ownerType: "project", ownerId: "work:one", kind: "fact", content: recallMessage };
+  const f = await fixture({ memories: [taskMemory, projectMemory] });
+  const { sessionId, projectId, actorId } = f.worker;
   try {
-    await f.store.createTask({ id: "task:two", workId, title: "Two", mainAgentId: actorId });
+    await f.store.createTask({ id: "task:two", projectId, title: "Two", mainAgentId: actorId });
     await f.replaceWorker();
     const result = await recallWhileRanking(f, async ranked => {
-      assert.deepEqual(ranked.map(entry => entry.memory.id), [taskMemory.id, workMemory.id]);
-      const session = await f.store.bindSessionToTask(sessionId, "task:two", workId);
+      assert.deepEqual(ranked.map(entry => entry.memory.id), [taskMemory.id, projectMemory.id]);
+      const session = await f.store.bindSessionToTask(sessionId, "task:two", projectId);
       assert.equal(session.taskId, "task:two");
     });
-    assert.deepEqual(result.memories.map(memory => memory.id), [workMemory.id]);
+    assert.deepEqual(result.memories.map(memory => memory.id), [projectMemory.id]);
     const [audit] = await f.store.readMemoryRecallAuditPage({ sessionId });
     assert.equal(audit.id, result.id);
-    assert.deepEqual(audit.candidateIds, [workMemory.id]);
-    assert.deepEqual(audit.selectedIds, [workMemory.id]);
+    assert.deepEqual(audit.candidateIds, [projectMemory.id]);
+    assert.deepEqual(audit.selectedIds, [projectMemory.id]);
   } finally { await f.close(); }
 });
 
@@ -296,7 +296,7 @@ test("a newer topic request fences a late model response and close drains the ho
   const store = {
     query() {},
     readMemoryTopicSnapshot: async () => ({ session, scopeProof: "scope:stable", profile,
-      profileHash: String(version), idle: true, work: null, taskTitle: "" }),
+      profileHash: String(version), idle: true, project: null, taskTitle: "" }),
     command: async (method, [{ args: [input] }]) => {
       if (method === "reserveMemoryTopicRequest") { reservation = input.requestId; return true; }
       assert.equal(method, "commitMemoryTopicProfile");

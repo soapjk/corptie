@@ -27,12 +27,12 @@ export async function routeBackendHttpRequest(request, response, ports) {
     publishStateChangesIfNeeded, handleSessionInteractionHttpRequest, userMessageCommandSource, chatResourceService, requireSessionReference, readSessionMessageReceipt,
     interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, withdrawUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput, handleSessionConfigurationHttpRequest, normalizeCodexSandbox,
     normalizeCodexApprovalPolicy, handleChoiceParserTestHttpRequest, parseChoiceStageWithConfiguredParser, handleProviderSetupHttpRequest, firstRunSetup,
-    handleProjectWorkspaceHttpRequest, projectApplicationService, projectWorktreeIntegrationService, worktreeIntegrationJobService, handleSessionCollectionHttpRequest,
+    handleRepositoryWorkspaceHttpRequest, repositoryApplicationService, repositoryWorktreeIntegrationService, worktreeIntegrationJobService, handleSessionCollectionHttpRequest,
     sessions, listGatewaySessionPage, requestedProviderId, sessionForkService, sessionTitleErrorPayload,
     handleSessionOrganizationHttpRequest, normalizeSessionId, archiveStoredSession, sessionRuntimeReleaseService, upsertManagedCodexSession,
     handleSessionRecoveryHttpRequest, sessionRecoveryCoordinator,     handleSessionGitHttpRequest, prepareGitHubPush, generateGitHubPushCommitMessage,
-    confirmGitHubPush, projectWorktreeStatus, setWorktreeAutoFollow, mergeProjectWorktree, prepareProjectWorktreeCommit, generateProjectWorktreeCommitMessage,
-    commitProjectWorktree, completeProjectWorktree, operateProjectWorktree, restartProjectWorktree, readUnresolvedGitEffects, resolveGitEffect, handleSessionToolsetHttpRequest,
+    confirmGitHubPush, repositoryWorktreeStatus, setWorktreeAutoFollow, mergeRepositoryWorktree, prepareRepositoryWorktreeCommit, generateRepositoryWorktreeCommitMessage,
+    commitRepositoryWorktree, completeRepositoryWorktree, operateRepositoryWorktree, restartRepositoryWorktree, readUnresolvedGitEffects, resolveGitEffect, handleSessionToolsetHttpRequest,
     projectToolsetStatus, projectWorkingDirectoryForSession, projectToolsetAuthenticatedSession, projectToolsetInitializer, projectToolsets,
     projectToolsetRunIsolationOptions, handleSessionMutationHttpRequest, sessionDeletionPlan, reserveSessionTitle, deleteSessionWithOptionalMerge,
     mergeSessionWorktreeBeforeDeletion, gitWorkspaces, handleSessionExecutionHttpRequest, sessionBindingReadinessProbe, handleSessionWorkspaceHttpRequest,
@@ -258,9 +258,9 @@ export async function routeBackendHttpRequest(request, response, ports) {
     request, response, url, agentProviderRegistry, firstRunSetup, readJson, sendJson, errorStatus, store: ports.storeSettings ?? store
   })) return;
 
-  if (handleProjectWorkspaceHttpRequest({
-    request, response, url, projectApplicationService,
-    projectWorktreeIntegrationService, worktreeIntegrationJobService,
+  if (handleRepositoryWorkspaceHttpRequest({
+    request, response, url, repositoryApplicationService,
+    repositoryWorktreeIntegrationService, worktreeIntegrationJobService,
     readJson, sendJson, emitEvent, errorStatus, unifiedErrorStatus
   })) return;
 
@@ -286,10 +286,10 @@ export async function routeBackendHttpRequest(request, response, ports) {
   })) return;
 
   if (handleSessionGitHttpRequest({
-    request, response, url, prepareGitHubPush, generateGitHubPushCommitMessage,
-    confirmGitHubPush, projectWorktreeStatus, setWorktreeAutoFollow, mergeProjectWorktree, prepareProjectWorktreeCommit,
-    generateProjectWorktreeCommitMessage, commitProjectWorktree, completeProjectWorktree,
-    operateProjectWorktree, restartProjectWorktree, readUnresolvedGitEffects, resolveGitEffect,
+    request, response, url, requireSessionReference, prepareGitHubPush, generateGitHubPushCommitMessage,
+    confirmGitHubPush, repositoryWorktreeStatus, setWorktreeAutoFollow, mergeRepositoryWorktree, prepareRepositoryWorktreeCommit,
+    generateRepositoryWorktreeCommitMessage, commitRepositoryWorktree, completeRepositoryWorktree,
+    operateRepositoryWorktree, restartRepositoryWorktree, readUnresolvedGitEffects, resolveGitEffect,
     readJson, sendJson, errorStatus
   })) return;
   if (handleSessionToolsetHttpRequest({

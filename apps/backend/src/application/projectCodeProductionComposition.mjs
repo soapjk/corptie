@@ -31,7 +31,7 @@ export function createProjectCodeProductionComposition({
           localSemantic: true,
           networkAccess: false,
           languages: [
-            "swift", "work-c", "work-cpp", "javascript", "typescript", "python", "rust",
+            "swift", "project-c", "project-cpp", "javascript", "typescript", "python", "rust",
             "go", "java", "kotlin", "c", "cpp", "json", "markdown", "text"
           ]
         }

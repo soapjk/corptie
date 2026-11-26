@@ -3,7 +3,7 @@ export const ARTIFACT_DOMAIN_ID = "artifacts";
 export class ArtifactDomainRequirements {
   static forSessionRole({ sessionKind, roleCapabilities = [], taskContract = null } = {}) {
     const canManage = roleCapabilities.includes("artifact:manage")
-      || roleCapabilities.includes("work:manage_artifacts");
+      || (roleCapabilities.includes("project:manage_artifacts") || roleCapabilities.includes("work:manage_artifacts"));
     if (sessionKind === "worker") {
       return Object.freeze({
         requiredBeforeFirstTurn: Object.freeze([Object.freeze({
@@ -16,13 +16,13 @@ export class ArtifactDomainRequirements {
         onDemandDomains: Object.freeze([])
       });
     }
-    if (sessionKind === "workChat" && canManage) {
+    if (sessionKind === "projectChat" && canManage) {
       return Object.freeze({
         requiredBeforeFirstTurn: Object.freeze([]),
         onDemandDomains: Object.freeze([Object.freeze({
           domainId: ARTIFACT_DOMAIN_ID,
           minimumDomainVersion: 2,
-          reason: "Work Artifact management requested through Tool Host search/load"
+          reason: "Project Artifact management requested through Tool Host search/load"
         })])
       });
     }

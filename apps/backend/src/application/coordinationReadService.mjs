@@ -16,7 +16,7 @@ export class CoordinationReadService extends AsyncCoordinationPort {
         tool:input.tool==='read_resource'?'corptie_context_read':'corptie_context_search',
         arguments:input.tool==='read_resource'?{target_type:input.targetType??'task',target_id:input.targetId??prepared.root.id,
           ...(input.section?{section:input.section}:{}),...(input.messageId?{item_id:input.messageId}:{}),...(input.query?{query:input.query}:{}),...(input.cursor?{cursor:input.cursor}:{}),limit:Math.min(input.limit??6,10)}
-          :{target_work_id:input.targetId??prepared.root.workId,...(input.query?{query:input.query}:{}),...(input.cursor?{cursor:input.cursor}:{}),limit:Math.min(input.limit??6,10)}});
+          :{target_project_id:input.targetId??prepared.root.projectId,...(input.query?{query:input.query}:{}),...(input.cursor?{cursor:input.cursor}:{}),limit:Math.min(input.limit??6,10)}});
     }
     signal?.throwIfAborted();
     await this.validateExternalRead(reference,rootTaskId,prepared.authority);

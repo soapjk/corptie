@@ -37,7 +37,7 @@ struct DataRootSettingsTests {
             "history":[{"phase":"preflight","at":"2026-08-28T00:00:00.000Z"}],
             "receipt":{
               "databaseIntegrity":"ok",
-              "keyRecordCounts":{"works":2,"tasks":3,"sessions":4,"artifact_versions":5},
+              "keyRecordCounts":{"projects":2,"tasks":3,"sessions":4,"artifact_versions":5},
               "artifactCount":5,
               "artifactBytes":128,
               "verifiedFileCount":9,
@@ -111,7 +111,7 @@ struct DataRootSettingsTests {
           "oldDataRootRetained":true,
           "error":{
             "code":"DATA_ROOT_MIGRATION_BUSY",
-            "message":"Data Root migration is blocked by active persistent work.",
+            "message":"Data Root migration is blocked by active persistent project.",
             "details":{"blockers":[
               {"kind":"active_session_turns","count":2},
               {"kind":"scheduled_tasks","count":1}

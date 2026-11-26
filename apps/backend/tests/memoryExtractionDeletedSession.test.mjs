@@ -16,12 +16,12 @@ async function fixture() {
   try {
     await seed.initialize({ initializeRuntimeIndexes: false });
     const agent = seed.createAgent({ id: "agent:knowledge", name: "Knowledge", role: "independentContributor" });
-    seed.createWork({ id: "work:one", name: "One", contributorAgentIds: [agent.agentId] });
-    seed.createTask({ id: "task:one", workId: "work:one", title: "One", mainAgentId: agent.agentId });
+    seed.createProject({ id: "work:one", name: "One", contributorAgentIds: [agent.agentId] });
+    seed.createTask({ id: "task:one", projectId: "work:one", title: "One", mainAgentId: agent.agentId });
     seed.createSession({ id: "session:live", title: "Live", provider: "test-provider", status: "idle",
-      sessionKind: "worker", agentId: agent.agentId, workId: "work:one", taskId: "task:one" });
+      sessionKind: "worker", agentId: agent.agentId, projectId: "work:one", taskId: "task:one" });
     seed.createSession({ id: "session:gone", title: "Gone", provider: "test-provider", status: "idle",
-      sessionKind: "worker", agentId: agent.agentId, workId: "work:one", taskId: "task:one" });
+      sessionKind: "worker", agentId: agent.agentId, projectId: "work:one", taskId: "task:one" });
     seed.enqueueMemoryExtraction("session:gone", "message_committed", "1970-01-01T00:00:00.000Z");
     seed.deleteSession("session:gone");
   } finally { await seed.close(); }

@@ -84,15 +84,15 @@ test("a newly created Provider Session persists provider-neutral entity ownershi
   try {
     await store.initialize();
     const agent = store.createAgent({ id: "agent:worker", name: "Worker" });
-    const work = store.createWork({
+    const project = store.createProject({
       id: "work:one",
-      name: "Work",
+      name: "Project",
       contributorAgentIds: [agent.agentId]
     });
     const task = store.createTask({
       id: "task:one",
-      workId: work.id,
-      title: "Work-Item",
+      projectId: project.id,
+      title: "Project-Item",
       mainAgentId: agent.agentId
     });
     persistProviderSessionProjection(store, {
@@ -104,14 +104,14 @@ test("a newly created Provider Session persists provider-neutral entity ownershi
       providerId: "codex-app-server",
       agentId: agent.agentId,
       sessionKind: "worker",
-      workId: work.id,
+      projectId: project.id,
       taskId: task.id
     });
 
     const stored = store.getSession("codex:created");
     assert.equal(stored.agentId, agent.agentId);
     assert.equal(stored.sessionKind, "worker");
-    assert.equal(stored.workId, work.id);
+    assert.equal(stored.projectId, project.id);
     assert.equal(stored.taskId, task.id);
     persistSessionModelSelection(store, {
       reference: { sessionId: stored.id }, modelId: "recovery-model", providerSession: {}
@@ -159,14 +159,14 @@ test("Session visibility is a pure local projection with no per-row Binding look
   });
   const sessions = [
     { id: "assistant", sessionKind: "assistantChat" },
-    { id: "work", sessionKind: "workChat" },
+    { id: "project", sessionKind: "projectChat" },
     { id: "worker", sessionKind: "worker" },
     { id: "provider-transport", sessionKind: "legacy" }
   ];
 
   assert.deepEqual(
     visibleStoredSessionProjections(forbiddenStore, sessions).map((session) => session.id),
-    ["assistant", "work", "worker"]
+    ["assistant", "project", "worker"]
   );
 });
 

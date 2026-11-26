@@ -21,17 +21,17 @@ export class ClientReadAPI {
   async realtimeSnapshot() { return this.store.readClientInventorySnapshot(); }
 
   /**
-   * Resolves the managed avatar file of an active Work for streaming by the gateway.
-   * Only files beneath `<avatarsRoot>/works/` qualify; anything else is reported as absent so a
+   * Resolves the managed avatar file of an active Project for streaming by the gateway.
+   * Current and historical managed project avatar directories qualify; anything else is reported as absent so a
    * stale or hand-edited `avatar_path` can never turn the device API into a file reader.
    */
-  async workAvatar(workId) {
-    if (typeof workId !== "string" || !workId || workId.length > 512) throw deviceError("INVALID_WORK_ID", 400);
-    const work = await this.store.getWork(workId);
-    if (!work || work.status !== "active") throw deviceError("WORK_NOT_FOUND", 404);
-    const path = typeof work.avatarPath === "string" ? resolve(work.avatarPath) : "";
-    const managedRoot = resolve(this.avatarsRoot, "works") + sep;
-    if (!path.startsWith(managedRoot)) throw deviceError("AVATAR_NOT_FOUND", 404);
+  async projectAvatar(projectId) {
+    if (typeof projectId !== "string" || !projectId || projectId.length > 512) throw deviceError("INVALID_PROJECT_ID", 400);
+    const project = await this.store.getProject(projectId);
+    if (!project || project.status !== "active") throw deviceError("PROJECT_NOT_FOUND", 404);
+    const path = typeof project.avatarPath === "string" ? resolve(project.avatarPath) : "";
+    const managedRoots = ["projects", "works"].map(kind => resolve(this.avatarsRoot, kind) + sep);
+    if (!managedRoots.some(root => path.startsWith(root))) throw deviceError("AVATAR_NOT_FOUND", 404);
     const contentType = AVATAR_CONTENT_TYPES[extname(path).toLowerCase()];
     if (!contentType) throw deviceError("AVATAR_NOT_FOUND", 404);
     let info;

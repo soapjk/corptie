@@ -16,18 +16,18 @@ async function fixture() {
   });
   await store.initialize();
   const agent = store.createAgent({ id: "agent:worker", name: "Worker", role: "independentContributor" });
-  const work = store.createWork({
+  const project = store.createProject({
     id: "work:one",
-    name: "Work",
+    name: "Project",
     contributorAgentIds: [agent.agentId]
   });
   const task = store.createTask({
     id: "task:one",
-    workId: work.id,
-    title: "Work",
+    projectId: project.id,
+    title: "Project",
     mainAgentId: agent.agentId
   });
-  return { directory, store, agent, work, task };
+  return { directory, store, agent, project, task };
 }
 
 async function cleanup(f) {
@@ -40,7 +40,7 @@ test("Provider projection persists the complete Worker association and preserves
   try {
     const providerSession = {
       id: "provider:worker",
-      title: "Work",
+      title: "Project",
       status: "running",
       external: { provider: "codex-app-server", cwd: f.directory }
     };
@@ -48,7 +48,7 @@ test("Provider projection persists the complete Worker association and preserves
       providerId: "codex-app-server",
       agentId: f.agent.agentId,
       sessionKind: "worker",
-      workId: f.work.id,
+      projectId: f.project.id,
       taskId: f.task.id
     });
     persistProviderSessionProjection(f.store, { ...providerSession, status: "complete" }, {
@@ -57,7 +57,7 @@ test("Provider projection persists the complete Worker association and preserves
       sessionKind: "worker"
     });
     const stored = f.store.getSession(providerSession.id);
-    assert.equal(stored.workId, f.work.id);
+    assert.equal(stored.projectId, f.project.id);
     assert.equal(stored.taskId, f.task.id);
     assert.equal(stored.status, "complete");
     assert.deepEqual(f.store.sessionAssociationIssues(), []);
@@ -66,7 +66,7 @@ test("Provider projection persists the complete Worker association and preserves
   }
 });
 
-test("business validation and SQLite guards reject orphaned or cross-Work Worker Sessions", async () => {
+test("business validation and SQLite guards reject orphaned or cross-Project Worker Sessions", async () => {
   const f = await fixture();
   try {
     assert.throws(() => f.store.upsertSession({
@@ -78,7 +78,7 @@ test("business validation and SQLite guards reject orphaned or cross-Work Worker
       sessionKind: "worker"
     }), { code: "WORKER_SESSION_ASSOCIATION_REQUIRED" });
 
-    const other = f.store.createWork({
+    const other = f.store.createProject({
       id: "work:other", name: "Other", contributorAgentIds: [f.agent.agentId]
     });
     assert.throws(() => f.store.upsertSession({
@@ -88,9 +88,9 @@ test("business validation and SQLite guards reject orphaned or cross-Work Worker
       provider: "codex-app-server",
       status: "running",
       sessionKind: "worker",
-      workId: other.id,
+      projectId: other.id,
       taskId: f.task.id
-    }), { code: "SESSION_TASK_WORK_MISMATCH" });
+    }), { code: "SESSION_TASK_PROJECT_MISMATCH" });
 
     assert.throws(() => f.store.db.run(
       `INSERT INTO sessions (id,title,agent,provider,status,progress,summary,accent,created_at,updated_at,raw_json,session_kind)

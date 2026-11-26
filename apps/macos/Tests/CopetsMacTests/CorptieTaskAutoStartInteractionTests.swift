@@ -3,7 +3,7 @@ import Testing
 
 struct CorptieTaskAutoStartInteractionTests {
     @Test
-    func creationCreatesACompanionWorkSessionWithoutSendingAStartRequest() throws {
+    func creationCreatesACompanionProjectSessionWithoutSendingAStartRequest() throws {
         let viewSource = try source(named: "CorptieTaskCreateView.swift")
         let clientSource = try source(named: "EntityAPIClient.swift")
 

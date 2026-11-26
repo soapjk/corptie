@@ -15,7 +15,7 @@ export class ProjectToolsetService {
   }
 
   async initialize(workingDirectory, options = {}) {
-    const context = await this.authorities.resolveProjectContext({ workingDirectory, authenticatedSession: options.authenticatedSession });
+    const context = await this.authorities.resolveRepositoryContext({ workingDirectory, authenticatedSession: options.authenticatedSession });
     const stored = await this.declarations.read(workingDirectory);
     const projectFacts = await detectSafeProjectFacts(workingDirectory);
     const declaration = options.declaration ?? stored.declaration ?? null;
@@ -51,7 +51,7 @@ export class ProjectToolsetAuthorityResolver {
     this.toolsetReceipts = required(options.toolsetValidationReceiptStore, "toolsetValidationReceiptStore");
   }
 
-  async resolveProjectContext({ workingDirectory, authenticatedSession }) {
+  async resolveRepositoryContext({ workingDirectory, authenticatedSession }) {
     const authority = await this.#authority(authenticatedSession, workingDirectory);
     const startupReceipt = await this.startupReceipts.getCurrent(authority);
     const startupBindingRef = validateStartupBindingRef({ artifactId: STARTUP_CONTRACT.artifactId, artifactVersion: 1, artifactContentHash: STARTUP_CONTRACT.contentHash, startupOperationId: startupReceipt?.startupOperationId, startupReceiptHash: startupReceipt?.receiptHash });
@@ -70,7 +70,7 @@ export class ProjectToolsetAuthorityResolver {
   }
 
   async resolveRunIsolationAuthorities({ workingDirectory, authenticatedSession, toolsetReceiptId = null }) {
-    const context = await this.resolveProjectContext({ workingDirectory, authenticatedSession });
+    const context = await this.resolveRepositoryContext({ workingDirectory, authenticatedSession });
     let pointer = null;
     if (toolsetReceiptId !== null) {
       const receipt = await this.toolsetReceipts.getReceipt(toolsetReceiptId);
@@ -84,9 +84,9 @@ export class ProjectToolsetAuthorityResolver {
   async #authority(authenticatedSession, workingDirectory) {
     if (!authenticatedSession || typeof authenticatedSession.logicalSessionId !== "string" || typeof authenticatedSession.taskId !== "string") fail("TOOLSET_PERMISSION_DENIED", "An authenticated Session is required.");
     const authority = await this.sessions.resolve({ authenticatedSession, workingDirectory });
-    for (const key of ["logicalSessionId", "workId", "taskId", "repositoryId", "worktreeId"]) if (typeof authority?.[key] !== "string" || !authority[key]) fail("TOOLSET_PERMISSION_DENIED", "Session authority is incomplete.");
+    for (const key of ["logicalSessionId", "projectId", "taskId", "repositoryId", "worktreeId"]) if (typeof authority?.[key] !== "string" || !authority[key]) fail("TOOLSET_PERMISSION_DENIED", "Session authority is incomplete.");
     if (authority.logicalSessionId !== authenticatedSession.logicalSessionId || authority.taskId !== authenticatedSession.taskId) fail("TOOLSET_PERMISSION_DENIED", "Session authority changed while resolving Toolset context.");
-    return Object.freeze({ logicalSessionId: authority.logicalSessionId, workId: authority.workId, taskId: authority.taskId, repositoryId: authority.repositoryId, worktreeId: authority.worktreeId });
+    return Object.freeze({ logicalSessionId: authority.logicalSessionId, projectId: authority.projectId, taskId: authority.taskId, repositoryId: authority.repositoryId, worktreeId: authority.worktreeId });
   }
 }
 
@@ -126,5 +126,5 @@ async function existsText(path) { try { await readFile(path, "utf8"); return tru
 function required(value, name) { if (!value) throw new TypeError(`ProjectToolsetService requires ${name}.`); return value; }
 function snapshotReference(receipt) { return { receiptId: receipt?.receiptId, receiptHash: receipt?.receiptHash, sourceFingerprint: receipt?.sourceFingerprint, schemaVersion: receipt?.schemaVersion, resourceVersion: receipt?.resourceVersion, artifactRef: receipt?.artifactRef }; }
 function runIsolationStartupReference(receipt) { if (!Number.isInteger(receipt?.resourceVersion) || receipt.resourceVersion < 1) fail("STARTUP_BINDING_INVALID", "Startup resourceVersion is invalid."); return Object.freeze({ startupOperationId: receipt.startupOperationId, receiptHash: receipt.receiptHash, schemaVersion: 2, resourceVersion: receipt.resourceVersion, artifactRef: { artifactId: STARTUP_CONTRACT.artifactId, version: 1, contentHash: STARTUP_CONTRACT.contentHash, relation: "implementation_spec", receiptType: "StartupBindingReceipt", schemaVersion: 2 } }); }
-function assertAuthorityIdentity(value, authority, code) { for (const key of ["logicalSessionId", "workId", "taskId", "repositoryId", "worktreeId"]) if (value?.[key] !== authority[key]) fail(code, `${key} does not match authenticated authority.`); }
+function assertAuthorityIdentity(value, authority, code) { for (const key of ["logicalSessionId", "projectId", "taskId", "repositoryId", "worktreeId"]) if (value?.[key] !== authority[key]) fail(code, `${key} does not match authenticated authority.`); }
 function fail(code, message) { throw contractError(code, message); }

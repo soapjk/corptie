@@ -1,4 +1,4 @@
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { authorizeWorktreeAutoFollow, changeWorktreeAutoFollow } from "../src/store/worktreeAutoFollowDomain.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -268,7 +268,7 @@ for (const conflict of [false, true]) {
       const f = fixture(); f.source.path = source; f.main.path = main; f.logical.activeBinding.boundCwd = source;
       f.service.readHead = path => git(path, "rev-parse", "HEAD");
       const original = f.jobService.confirm;
-      const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore({}) });
+      const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore({}) });
       f.jobService.confirm = async (id, input) => {
         const job = await original(id, input);
         try {

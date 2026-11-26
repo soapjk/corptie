@@ -58,7 +58,7 @@ struct SessionRestartInteractionTests {
         let header = source[headerStart.lowerBound...]
 
         #expect(header.contains("let session: TaskSession?"))
-        #expect(header.contains("Self.displayTitle(session: session, workName: workName)"))
+        #expect(header.contains("Self.displayTitle(session: session, projectName: projectName)"))
         #expect(header.contains("return session.title"))
         #expect(!header.contains("backendClient.selectedSession?.title"))
         #expect(try contents(of: "Conversation/SessionConversationContent.swift")
@@ -110,13 +110,13 @@ struct SessionRestartInteractionTests {
         #expect(!row.contains("gitHeadState.stampText"))
         #expect(!row.contains("GitBranchStamp(headState: gitHeadState)"))
         #expect(!row.contains("Label(L10n(\"Context handoff\")"))
-        #expect(row.contains("ProjectServiceStatusDot(status: status.service)"))
+        #expect(row.contains("RepositoryServiceStatusDot(status: status.service)"))
         // The amber worktree count is gone from the metadata line. Worktree
         // management stays in the ellipsis menu, gated by hasWorktreeTarget.
         #expect(!row.contains("headerActionButton(.manageWorktrees)"))
-        #expect(!row.contains("ProjectWorktreeStatusChip"))
+        #expect(!row.contains("RepositoryWorktreeStatusChip"))
         #expect(!source.contains("shouldSuggestWorktreeManagement"))
-        #expect(source.contains("session?.external?.workspace?.repositoryId != nil || displayedProjectStatus != nil"))
+        #expect(source.contains("session?.external?.workspace?.repositoryId != nil || displayedRepositoryStatus != nil"))
         #expect(!source.contains("session.detail.worktree"))
         #expect(!row.contains(".padding(.top, 8)"))
         #expect(row.contains(".accessibilityIdentifier(\"session.detail.detach\")"))

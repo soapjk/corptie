@@ -110,7 +110,7 @@ export class ProviderSessionLifecycle {
       ?? managed.external?.cwd;
     const threadOptions = await adapter.threadOptions(reference, context);
     // Permission/tool preparation and filesystem checks may await external
-    // work. Re-read the route before addressing a Provider thread.
+    // project. Re-read the route before addressing a Provider thread.
     const current = await this.store.readSessionExecutionContext(this.#contextInput(reference));
     this.#assertUnchangedRoute(reference, snapshot, current);
     const resumeStartedAt = Date.now();

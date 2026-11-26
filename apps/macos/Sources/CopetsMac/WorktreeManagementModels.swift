@@ -18,8 +18,22 @@ struct ManagedRepositoryListEnvelope: Decodable, Sendable {
 
 struct ManagedRepositoryDetail: Decodable, Sendable {
     let repository: ManagedRepository
-    var project: ManagedGitProject
+    var inventory: ManagedGitRepository
     let latestJob: WorktreeIntegrationJob?
+
+    private enum CodingKeys: String, CodingKey {
+        case repository, inventory, latestJob
+    }
+
+}
+
+extension ManagedRepositoryDetail {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        repository = try values.decode(ManagedRepository.self, forKey: .repository)
+        inventory = try values.decode(ManagedGitRepository.self, forKey: .inventory)
+        latestJob = try values.decodeIfPresent(WorktreeIntegrationJob.self, forKey: .latestJob)
+    }
 }
 
 struct ManagedWorktreeGitHubPushEnvelope: Decodable, Sendable {
@@ -28,10 +42,24 @@ struct ManagedWorktreeGitHubPushEnvelope: Decodable, Sendable {
     let gitHubPush: GitHubPushStatus?
 }
 
-struct ProjectDevelopmentServiceStatus: Decodable, Equatable, Sendable {
-    let projectId: String
-    let toolset: ProjectToolsetStatus
-    let service: ProjectServiceStatus
+struct RepositoryDevelopmentServiceStatus: Decodable, Equatable, Sendable {
+    let repositoryId: String
+    let toolset: RepositoryToolsetStatus
+    let service: RepositoryServiceStatus
+
+    private enum CodingKeys: String, CodingKey {
+        case repositoryId, toolset, service
+    }
+
+}
+
+extension RepositoryDevelopmentServiceStatus {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        repositoryId = try values.decode(String.self, forKey: .repositoryId)
+        toolset = try values.decode(RepositoryToolsetStatus.self, forKey: .toolset)
+        service = try values.decode(RepositoryServiceStatus.self, forKey: .service)
+    }
 }
 
 enum WorktreeListLoadState: Equatable {
@@ -58,7 +86,7 @@ struct WorktreeLoadMetrics: Equatable, Sendable {
     let cacheHit: Bool
 }
 
-struct ManagedGitProject: Decodable, Sendable {
+struct ManagedGitRepository: Decodable, Sendable {
     var taskHierarchyCapabilities: TaskHierarchyCapabilities? = nil
     let repositoryId: String
     let inventoryVersion: String
@@ -559,9 +587,22 @@ struct WorktreeCommitPolicyBlocker: Identifiable, Decodable, Equatable, Sendable
 }
 
 struct WorktreeCommitArtifactOwner: Identifiable, Decodable, Equatable, Sendable {
-    let workId: String
+    let projectId: String
     let title: String
-    var id: String { workId }
+    var id: String { projectId }
+
+    private enum CodingKeys: String, CodingKey {
+        case projectId, title
+    }
+
+}
+
+extension WorktreeCommitArtifactOwner {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        projectId = try values.decode(String.self, forKey: .projectId)
+        title = try values.decode(String.self, forKey: .title)
+    }
 }
 
 struct WorktreeCommitPolicyFile: Identifiable, Decodable, Equatable, Sendable {

@@ -42,7 +42,7 @@ export function createSessionRecoveryComposition({
           sessionId: attempt.sessionId,
           logicalSessionId: attempt.logicalSessionId,
           sessionKind: storedSession?.sessionKind ?? "legacy",
-          workId: attempt.workId,
+          projectId: attempt.projectId,
           taskId: attempt.taskId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
@@ -112,7 +112,7 @@ export function createSessionRecoveryComposition({
           sessionId: attempt.sessionId,
           logicalSessionId: attempt.logicalSessionId,
           sessionKind: storedSession?.sessionKind ?? "legacy",
-          workId: attempt.workId,
+          projectId: attempt.projectId,
           taskId: attempt.taskId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
@@ -159,7 +159,7 @@ export function createSessionRecoveryComposition({
           sessionId: attempt.sessionId,
           logicalSessionId: attempt.logicalSessionId,
           sessionKind: storedSession?.sessionKind ?? "legacy",
-          workId: attempt.workId,
+          projectId: attempt.projectId,
           taskId: attempt.taskId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         });
@@ -252,7 +252,7 @@ export function createSessionRecoveryComposition({
           sessionId: attempt.sessionId,
           logicalSessionId: attempt.logicalSessionId,
           sessionKind: storedSession?.sessionKind ?? "legacy",
-          workId: attempt.workId,
+          projectId: attempt.projectId,
           taskId: attempt.taskId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };
@@ -298,7 +298,7 @@ export function createSessionRecoveryComposition({
           sessionId: attempt.sessionId,
           logicalSessionId: attempt.logicalSessionId,
           sessionKind: storedSession?.sessionKind ?? "legacy",
-          workId: attempt.workId,
+          projectId: attempt.projectId,
           taskId: attempt.taskId,
           desiredToolDomains: desiredToolDomainIds(attempt.toolCatalog)
         };

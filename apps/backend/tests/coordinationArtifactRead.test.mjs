@@ -14,12 +14,12 @@ async function fixture(t, provider = "codex-app-server") {
   await store.initialize({ resolveDataPath: false });
   t.after(async () => { await store.close(); await rm(dir, { recursive: true, force: true }); });
   const agent = store.createAgent({ name: "Reader", provider });
-  const work = store.createWork({ name: "Documents", contributorAgentIds: [agent.agentId] });
-  const task = store.createTask({ workId: work.id, title: "Parent", mainAgentId: agent.agentId });
+  const project = store.createProject({ name: "Documents", contributorAgentIds: [agent.agentId] });
+  const task = store.createTask({ projectId: project.id, title: "Parent", mainAgentId: agent.agentId });
   const core = new CollaborationCore(store);
   function open(name) {
     const sessionId = `session:${name}`;
-    store.createSession({ id: sessionId, agentId: agent.agentId, provider, title: name, sessionKind: "worker", workId: work.id, taskId: task.id });
+    store.createSession({ id: sessionId, agentId: agent.agentId, provider, title: name, sessionKind: "worker", projectId: project.id, taskId: task.id });
     store.createLogicalSessionRoute({ logicalSessionId: `logical:${name}`, legacySessionId: sessionId,
       providerId: provider, providerThreadId: name, providerSessionId: name, boundCwd: dir, sessionName: name });
     core.bindSession({ sessionId, agentId: agent.agentId });
@@ -31,11 +31,11 @@ async function fixture(t, provider = "codex-app-server") {
   await artifacts.initialize({ performMaintenance: false });
   const read = new CoordinationReadService({ store, artifacts });
   const context = { sessionId: main.sessionId, logicalSessionId: main.logicalSessionId, providerBindingId: main.bindingId };
-  const create = content => artifacts.create(context, { title: "Technical design", scope: "work", content, idempotencyKey: `create:${Math.random()}` });
+  const create = content => artifacts.create(context, { title: "Technical design", scope: "project", content, idempotencyKey: `create:${Math.random()}` });
   const body = (targetId, reference = main, options = {}) => read.execute(reference, task.id,
     { tool: "read_resource", targetType: "artifact", targetId, section: "body", cursor: options.cursor },
     { turnExecutionId: "turn:document", ...options });
-  return { store, artifacts, read, main, task, work, open, context, create, body };
+  return { store, artifacts, read, main, task, project, open, context, create, body };
 }
 
 test("program reads a 77 KB UTF-8 document in pinned pages, even if a new version appears", async t => {
@@ -43,7 +43,7 @@ test("program reads a 77 KB UTF-8 document in pinned pages, even if a new versio
   const get = f.artifacts.get.bind(f.artifacts); let calls = 0;
   f.artifacts.get = async (...args) => {
     const page = await get(...args);
-    if (++calls === 1) await f.artifacts.publishVersion({ kind: "local_user", workId: f.work.id }, artifact.artifactId, { content: "new version" });
+    if (++calls === 1) await f.artifacts.publishVersion({ kind: "local_user", projectId: f.project.id }, artifact.artifactId, { content: "new version" });
     return page;
   };
   const result = await f.body(artifact.artifactId);
@@ -69,7 +69,7 @@ for (const provider of ["codex-app-server", "claude-sdk", "openclacky"]) {
   test(`main and authorized request/summary shadows read with their own identity (${provider})`, async t => {
     const f = await fixture(t, provider), artifact = await f.create("shared evidence");
     const request = f.open("request"), summary = f.open("summary");
-    f.store.bindSessionToTask(f.main.sessionId, f.task.id, f.work.id);
+    f.store.bindSessionToTask(f.main.sessionId, f.task.id, f.project.id);
     const now = new Date().toISOString();
     f.store.db.run(`INSERT INTO coordination_requests(request_id,main_session_id,parent_task_id,message_id,shadow_session_id,status,created_at,updated_at)
       VALUES ('request:test',?,?, 'message:input',?,'running',?,?)`, [f.main.logicalSessionId, f.task.id, request.logicalSessionId, now, now]);
@@ -104,7 +104,7 @@ test("large document respects the existing read budget and resumes from an audit
 
 test("revocation, stale binding, unsupported binary and cancellation produce real read errors", async t => {
   const f = await fixture(t), artifact = await f.create("protected");
-  const binary = await f.artifacts.create(f.context, { title: "binary", content: "bytes", mimeType: "application/octet-stream", scope: "work", idempotencyKey: "binary" });
+  const binary = await f.artifacts.create(f.context, { title: "binary", content: "bytes", mimeType: "application/octet-stream", scope: "project", idempotencyKey: "binary" });
   await assert.rejects(f.body(binary.artifactId), { code: "ARTIFACT_TEXT_ENCODING_INVALID" });
   assert.throws(() => f.body(artifact.artifactId, { ...f.main, bindingId: "stale" }), { code: "COORDINATION_READ_SCOPE_INVALID" });
   const controller = new AbortController(); controller.abort();

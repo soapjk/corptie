@@ -134,10 +134,10 @@ export class HubService {
 
   // 记忆检索（12）：作用域聚合 → embedding 召回（回退关键词）→ confidence 加权排序。
   async retrieveMemory(intent, scope = {}, options = {}) {
-    const { workId, taskId, agentId } = scope;
+    const { projectId, taskId, agentId } = scope;
     const memories = [];
     if (taskId) memories.push(...this.store.listMemoriesByOwner("task", taskId));
-    if (workId) memories.push(...this.store.listMemoriesByOwner("work", workId));
+    if (projectId) memories.push(...this.store.listMemoriesByOwner("project", projectId));
     memories.push(...this.store.listMemoriesByOwner("global", "user:local"));
     if (agentId) memories.push(...this.store.listMemoriesByOwner("agent", agentId));
 
@@ -161,7 +161,7 @@ export class HubService {
   }
 
   async rankMemory(intent, memories, options = {}) {
-    const scopePriority = { task: 4, work: 3, global: 2, agent: 1 };
+    const scopePriority = { task: 4, project: 3, global: 2, agent: 1 };
     const scored = await this.scoreMemories(intent, memories, options);
     return scored.sort((left, right) => right.score - left.score
       || (scopePriority[right.memory.owner_type] ?? 0) - (scopePriority[left.memory.owner_type] ?? 0)
@@ -243,7 +243,7 @@ export class HubService {
 
   // 工具/技能发现 + 去抖缓存
   search(intent, scope = {}, _options = {}) {
-    const { workId, taskId, sessionId, agentId } = scope;
+    const { projectId, taskId, sessionId, agentId } = scope;
     // Version the cache namespace so historical Role-scoped Registry entries
     // cannot survive the move to dedicated Session-authorized Skill discovery.
     const intentHash = `memory-discovery-v2:${this.hashIntent(intent)}`;
@@ -252,7 +252,7 @@ export class HubService {
       return { ...JSON.parse(cached.result_json || "{}"), cached: true };
     }
     const result = this.discover(intent, scope);
-    this.store.cacheHubIntent({ sessionId, taskId, workId, agentId, intentHash, result });
+    this.store.cacheHubIntent({ sessionId, taskId, projectId, agentId, intentHash, result });
     return { ...result, cached: false };
   }
 

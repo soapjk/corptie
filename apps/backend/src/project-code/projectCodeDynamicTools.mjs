@@ -73,7 +73,7 @@ export function createProjectCodeHostNamespace(options = {}) {
     authorize: ({ metadata }) => metadata?.sessionKind === "worker"
       && Boolean(metadata?.logicalSessionId)
       && Boolean(metadata?.taskId)
-      && Boolean(metadata?.workId),
+      && Boolean(metadata?.projectId),
     execute: (input) => callProjectCodeDynamicTool(options.getService(), input)
   });
 }

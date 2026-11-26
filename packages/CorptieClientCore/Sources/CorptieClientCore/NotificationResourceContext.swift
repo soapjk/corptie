@@ -12,9 +12,9 @@ public struct NotificationResourceContext: Equatable, Sendable {
 
     public var isEmpty: Bool { workName == nil && taskTitle == nil }
 
-    public func displayLine(workLabel: String = "Work", taskLabel: String = "Task") -> String? {
+    public func displayLine(projectLabel: String = "项目", taskLabel: String = "Task") -> String? {
         let parts = [
-            workName.map { "\(workLabel)：\($0)" },
+            workName.map { "\(projectLabel)：\($0)" },
             taskTitle.map { "\(taskLabel)：\($0)" }
         ].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")

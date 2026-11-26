@@ -3,7 +3,7 @@ import test from "node:test";
 import { createSessionToolContextResolver } from "../src/application/sessionToolScope.mjs";
 
 function fixture(providerId = "claude-sdk") {
-  const session = { id: "session", agentId: "agent", sessionKind: "worker", workId: "work", taskId: "task" };
+  const session = { id: "session", agentId: "agent", sessionKind: "worker", projectId: "project", taskId: "task" };
   const activeBinding = { bindingId: "binding", providerId, providerSessionId: "native", providerThreadId: "thread", state: "active" };
   const logical = { logicalSessionId: "logical", legacySessionId: session.id, activeThreadId: "thread", activeBinding };
   const binding = { providerBindingId: "binding", providerId, providerSessionId: "native", state: "active",

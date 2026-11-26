@@ -21,14 +21,14 @@ async function fixture(options = {}) {
   const core = new CollaborationCore(store);
   const agent = store.createAgent({ name: "Memory Agent", provider: "codex-app-server" });
   const other = store.createAgent({ name: "Other Agent", provider: "claude-sdk" });
-  store.createWork({
+  store.createProject({
     id: "work:bound",
     name: "Bound_Work",
     contributorAgentIds: [agent.agentId]
   });
   store.createTask({
     id: "task:bound",
-    workId: "work:bound",
+    projectId: "work:bound",
     title: "Bound_Task",
     mainAgentId: agent.agentId
   });
@@ -39,7 +39,7 @@ async function fixture(options = {}) {
     status: "running",
     sessionKind: "worker",
     agentId: agent.agentId,
-    workId: "work:bound",
+    projectId: "work:bound",
     taskId: "task:bound"
   });
   store.bindSessionToTask("session:current", "task:bound", "work:bound");
@@ -84,7 +84,7 @@ test("manual remember defaults to the most-specific current Task and preserves p
 
     const nextSessionRecall = await f.hubService.retrieveMemory("summarize changes", {
       agentId: f.agent.agentId,
-      workId: "work:bound",
+      projectId: "work:bound",
       taskId: "task:bound"
     }, { touch: false });
     assert.equal(nextSessionRecall[0].id, remembered.memory.id);
@@ -93,13 +93,13 @@ test("manual remember defaults to the most-specific current Task and preserves p
       hubService: f.hubService
     }).buildAgentContext(f.agent.agentId, {
       intent: "summarize changes",
-      scope: { workId: "work:bound", taskId: "task:bound" }
+      scope: { projectId: "work:bound", taskId: "task:bound" }
     });
     assert.match(startupContext.instructions, /Always summarize changes concisely/);
     const bootstrapIdentity = await new AgentContextService({
       store: f.store, hubService: f.hubService
     }).buildAgentContext(f.agent.agentId, {
-      scope: { sessionId: "session:current", workId: "work:bound", taskId: "task:bound" },
+      scope: { sessionId: "session:current", projectId: "work:bound", taskId: "task:bound" },
       includeMemories: false
     });
     assert.deepEqual(bootstrapIdentity.memories, []);
@@ -113,10 +113,10 @@ test("manual remember defaults to the most-specific current Task and preserves p
 test("review confirms a candidate for startup recall and rejects stale or unwanted candidates", async () => {
   const f = await fixture();
   try {
-    const candidate = f.store.createMemory({ ownerType: "work", ownerId: "work:bound", kind: "fact",
+    const candidate = f.store.createMemory({ ownerType: "project", ownerId: "work:bound", kind: "fact",
       content: "Original candidate", sourceType: "extracted", sourceSessionId: "session:current",
       promotionStatus: "candidate", trustLevel: "untrusted" });
-    const scope = { workId: "work:bound", agentId: f.agent.agentId, sessionId: "session:current" };
+    const scope = { projectId: "work:bound", agentId: f.agent.agentId, sessionId: "session:current" };
     const recall = new MemoryRecallService({ store: f.store, hubService: new HubService({ store: f.store }) });
     assert.equal((await recall.startup(scope)).memories.length, 0);
     const confirmed = reviewExtractedMemory(f.store, candidate.id, {
@@ -137,7 +137,7 @@ test("review confirms a candidate for startup recall and rejects stale or unwant
     assert.throws(() => reviewExtractedMemory(f.store, candidate.id, {
       action: "confirm", expectedVersion: 1, actorId: "user:test"
     }), { code: "MEMORY_REVIEW_CONFLICT" });
-    const unwanted = f.store.createMemory({ ownerType: "work", ownerId: "work:bound", kind: "fact",
+    const unwanted = f.store.createMemory({ ownerType: "project", ownerId: "work:bound", kind: "fact",
       content: "Unwanted", sourceType: "extracted", sourceSessionId: "session:current",
       promotionStatus: "candidate", trustLevel: "untrusted" });
     assert.equal(reviewExtractedMemory(f.store, unwanted.id, {
@@ -150,15 +150,15 @@ test("review confirms a candidate for startup recall and rejects stale or unwant
   }
 });
 
-test("remember derives Work/Task owners and rejects every unbound scope", async () => {
+test("remember derives Project/Task owners and rejects every unbound scope", async () => {
   const f = await fixture();
   try {
-    const work = await call(f.service, f.agent.agentId, "corptie_memory_remember", {
+    const project = await call(f.service, f.agent.agentId, "corptie_memory_remember", {
       content: "Bound work decision",
       kind: "fact",
-      scope: "work"
+      scope: "project"
     });
-    assert.equal(work.memory.ownerId, "work:bound");
+    assert.equal(project.memory.ownerId, "work:bound");
     const task = await call(f.service, f.agent.agentId, "corptie_memory_remember", {
       content: "Bound work item lesson",
       kind: "lesson",
@@ -179,7 +179,7 @@ test("remember derives Work/Task owners and rejects every unbound scope", async 
       () => f.service.execute({
         actorId: f.other.agentId,
         tool: "corptie_memory_remember",
-        arguments: { content: "escape", kind: "fact", scope: "work" },
+        arguments: { content: "escape", kind: "fact", scope: "project" },
         metadata: { sessionId: "session:assistant" }
       }),
       { code: "MEMORY_SCOPE_FORBIDDEN" }
@@ -202,15 +202,15 @@ test("remember derives Work/Task owners and rejects every unbound scope", async 
   }
 });
 
-test("five Work Chat Sessions sharing one Agent route independently and deduplicate retries per Session", async () => {
+test("five Project Chat Sessions sharing one Agent route independently and deduplicate retries per Session", async () => {
   const f = await fixture();
   try {
     const sessions = [];
     for (let index = 1; index <= 5; index += 1) {
-      const workId = `work:batch-${index}`;
+      const projectId = `work:batch-${index}`;
       const sessionId = `session:batch-${index}`;
-      f.store.createWork({
-        id: workId,
+      f.store.createProject({
+        id: projectId,
         name: `Batch_Work_${index}`,
         contributorAgentIds: [f.agent.agentId]
       });
@@ -219,45 +219,45 @@ test("five Work Chat Sessions sharing one Agent route independently and deduplic
         title: `Batch Session ${index}`,
         provider: "codex-app-server",
         status: "running",
-        sessionKind: "workChat",
+        sessionKind: "projectChat",
         agentId: f.agent.agentId,
-        workId
+        projectId
       });
       f.core.bindSession({ agentId: f.agent.agentId, sessionId });
-      sessions.push({ workId, sessionId });
+      sessions.push({ projectId, sessionId });
     }
     assert.equal(f.store.getAgent(f.agent.agentId).currentSessionId, "session:batch-5");
 
-    const firstPass = await Promise.all(sessions.map(({ workId, sessionId }) => f.service.execute({
+    const firstPass = await Promise.all(sessions.map(({ projectId, sessionId }) => f.service.execute({
       actorId: f.agent.agentId,
       tool: "corptie_memory_remember",
       arguments: {
         content: "Identical durable instruction",
         kind: "procedure",
-        scope: "work",
+        scope: "project",
         idempotency_key: "same-instruction"
       },
-      metadata: { sessionId, workId }
+      metadata: { sessionId, projectId }
     })));
-    assert.deepEqual(firstPass.map((result) => result.memory.ownerId), sessions.map((item) => item.workId));
+    assert.deepEqual(firstPass.map((result) => result.memory.ownerId), sessions.map((item) => item.projectId));
     assert.ok(firstPass.every((result) => result.idempotentReplay === false));
 
-    const retries = await Promise.all(sessions.map(({ workId, sessionId }) => f.service.execute({
+    const retries = await Promise.all(sessions.map(({ projectId, sessionId }) => f.service.execute({
       actorId: f.agent.agentId,
       tool: "corptie_memory_remember",
       arguments: {
         content: "Identical durable instruction",
         kind: "procedure",
-        scope: "work",
+        scope: "project",
         idempotency_key: "same-instruction"
       },
-      metadata: { sessionId, workId }
+      metadata: { sessionId, projectId }
     })));
     assert.deepEqual(retries.map((result) => result.memory.id), firstPass.map((result) => result.memory.id));
     assert.ok(retries.every((result) => result.idempotentReplay === true));
 
-    for (const { workId, sessionId } of sessions) {
-      const memories = f.store.listMemoriesByOwner("work", workId);
+    for (const { projectId, sessionId } of sessions) {
+      const memories = f.store.listMemoriesByOwner("project", projectId);
       assert.equal(memories.length, 1);
       assert.equal(memories[0].source_session_id, sessionId);
       const rememberEvents = f.store.listSessionEvents(sessionId)
@@ -271,53 +271,53 @@ test("five Work Chat Sessions sharing one Agent route independently and deduplic
   }
 });
 
-test("remember rejects cross-Work claims and idempotency conflicts with content-free diagnostics", async () => {
+test("remember rejects cross-Project claims and idempotency conflicts with content-free diagnostics", async () => {
   const diagnostics = [];
   const f = await fixture({ onDiagnostic: (entry) => diagnostics.push(entry) });
   try {
     const created = await call(f.service, f.agent.agentId, "corptie_memory_remember", {
       content: "Sensitive durable正文",
       kind: "fact",
-      scope: "work",
+      scope: "project",
       idempotency_key: "stable-request"
-    }, { workId: "work:bound" });
+    }, { projectId: "work:bound" });
 
     await assert.rejects(
       () => call(f.service, f.agent.agentId, "corptie_memory_remember", {
         content: "Different sensitive正文",
         kind: "fact",
-        scope: "work",
+        scope: "project",
         idempotency_key: "stable-request"
-      }, { workId: "work:bound" }),
+      }, { projectId: "work:bound" }),
       (error) => error.code === "MEMORY_IDEMPOTENCY_CONFLICT"
         && error.stage === "idempotency_resolution"
         && error.message.includes("sessionId=session:current")
-        && error.message.includes("workId=work:bound")
+        && error.message.includes("projectId=work:bound")
     );
     await assert.rejects(
       () => call(f.service, f.agent.agentId, "corptie_memory_remember", {
         content: "Sensitive cross-work正文",
         kind: "fact",
-        scope: "work"
-      }, { workId: "work:other" }),
+        scope: "project"
+      }, { projectId: "work:other" }),
       (error) => error.code === "MEMORY_SESSION_SCOPE_REQUIRED"
         && error.stage === "context_resolution"
         && error.message.includes("sessionId=session:current")
-        && error.message.includes("workId=work:bound")
+        && error.message.includes("projectId=work:bound")
     );
 
-    assert.equal(f.store.listMemoriesByOwner("work", "work:bound").length, 1);
+    assert.equal(f.store.listMemoriesByOwner("project", "work:bound").length, 1);
     assert.equal(f.store.getMemory(created.memory.id).source_session_id, "session:current");
-    assert.deepEqual(diagnostics.map(({ sessionId, targetWorkId, failureStage, errorCode }) => ({
-      sessionId, targetWorkId, failureStage, errorCode
+    assert.deepEqual(diagnostics.map(({ sessionId, targetProjectId, failureStage, errorCode }) => ({
+      sessionId, targetProjectId, failureStage, errorCode
     })), [{
       sessionId: "session:current",
-      targetWorkId: "work:bound",
+      targetProjectId: "work:bound",
       failureStage: "idempotency_resolution",
       errorCode: "MEMORY_IDEMPOTENCY_CONFLICT"
     }, {
       sessionId: "session:current",
-      targetWorkId: "work:bound",
+      targetProjectId: "work:bound",
       failureStage: "context_resolution",
       errorCode: "MEMORY_SESSION_SCOPE_REQUIRED"
     }]);
@@ -428,7 +428,7 @@ test("automatic extraction and manual memory use distinct source_type with exact
       confidence: 0.8, conflict: false, primaryTopic: "work_project"
     }] }).extractFromSession("session:current", {
       agentId: f.agent.agentId,
-      workId: "work:bound",
+      projectId: "work:bound",
       taskId: "task:bound"
     });
     assert.equal(extracted[0].source_type, "extracted");

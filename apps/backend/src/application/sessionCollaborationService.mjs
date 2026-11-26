@@ -10,10 +10,10 @@ const fault=(code,message,statusCode=409)=>Object.assign(new Error(message),{cod
 // inspection and the Provider-neutral startup port execute on this thread.
 export class SessionCollaborationService extends AsyncCoordinationPort {
   constructor(options={}){
-    super(options);this.workSessionStartApplicationService=options.workSessionStartApplicationService;
+    super(options);this.projectSessionStartApplicationService=options.projectSessionStartApplicationService;
     this.artifactService=options.artifactService;this.taskCreations=new Map();
     this.revalidate=options.revalidate??(async()=>{});
-    if(typeof this.workSessionStartApplicationService?.start!=="function")throw new TypeError("Session collaboration requires WorkSessionStartApplicationService.");
+    if(typeof this.projectSessionStartApplicationService?.start!=="function")throw new TypeError("Session collaboration requires ProjectSessionStartApplicationService.");
   }
   async createTaskAndSession(metadata,actorId,input={},options={}) {
     const key=JSON.stringify([metadata?.sessionId,input.idempotencyKey]);
@@ -36,8 +36,8 @@ export class SessionCollaborationService extends AsyncCoordinationPort {
       if(!prepared.existingSessionId){
         await this.revalidate(metadata,actorId);
         started=options.retryStartupOperationId
-          ?await this.workSessionStartApplicationService.resumeTaskStartup({taskId:prepared.taskId,sourceSessionId:prepared.sourceSessionId,retryStartupOperationId:options.retryStartupOperationId})
-          :await this.workSessionStartApplicationService.start(prepared.startupCommand);
+          ?await this.projectSessionStartApplicationService.resumeTaskStartup({taskId:prepared.taskId,sourceSessionId:prepared.sourceSessionId,retryStartupOperationId:options.retryStartupOperationId})
+          :await this.projectSessionStartApplicationService.start(prepared.startupCommand);
         if(started?.status!=="ready")throw Object.assign(fault(started?.error?.code??"START_NOT_READY",started?.error?.message??"Task creation did not produce a ready Session binding."),{
           creationPending:started?.status==="pending",retryable:started?.status==="pending"||started?.error?.retryable===true,taskId:prepared.taskId,startupOperationId:started?.startupOperationId,stage:started?.error?.stage});
       }
@@ -75,7 +75,7 @@ export class SessionCollaborationService extends AsyncCoordinationPort {
   }
   async startTask(metadata,actorId,input={}) {
     const command=await this.prepareTaskStart(metadata,actorId,input);await this.revalidate(metadata,actorId);
-    const started=await this.workSessionStartApplicationService.start(command);
+    const started=await this.projectSessionStartApplicationService.start(command);
     return this.completeTaskStart(metadata,actorId,input,started);
   }
   async requestChildDiscard(metadata,actorId,input={}) {
@@ -87,7 +87,7 @@ export class SessionCollaborationService extends AsyncCoordinationPort {
   async prepareTarget(operation,args) {
     const prepared=await this.store.command(operation,args);
     if(!prepared.startupCommand)return prepared;
-    const result=await this.workSessionStartApplicationService.start(prepared.startupCommand);
+    const result=await this.projectSessionStartApplicationService.start(prepared.startupCommand);
     if(result?.status!=="ready")throw Object.assign(fault(result?.error?.code??"CREATED_SESSION_NOT_ACTIVE",result?.error?.message??"The target Session is not ready."),{startup:result});
     const committed=await this.store.command(operation,args);
     if(committed.startupCommand)throw fault("CREATED_SESSION_NOT_ACTIVE","The prepared Session binding changed before routing was committed.");

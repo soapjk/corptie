@@ -17,7 +17,7 @@ final class ComposerRegionIsolationTests: XCTestCase {
         let presentation = ComposerMentionPresentation()
         let search = presentation.search
         await search.search(.init(query: "", catalogRevision: 1, draftRevision: 1,
-            selectedMentions: [], active: true), sessionID: "current", sessions: sessions, works: [], draft: "@")
+            selectedMentions: [], active: true), sessionID: "current", sessions: sessions, projects: [], draft: "@")
         XCTAssertEqual(search.matches.count, 10_000)
         let select = ComposerMentionSelectionAction(controller: .init(draft: .init(text: "@")),
             presentation: presentation, renderInputs: nil,
@@ -39,7 +39,7 @@ final class ComposerRegionIsolationTests: XCTestCase {
         let subscription = LegacyComposerInvalidation.commandUpdates(commands).sink { _ in updates += 1 }
         defer { subscription.cancel() }
         XCTAssertEqual(updates, 0)
-        commands.projectWorktreeActionError = "Unrelated Git action"
+        commands.repositoryWorktreeActionError = "Unrelated Git action"
         commands.isSwitchingModel = true
         commands.scheduledTaskError = "Unrelated schedule action"
         XCTAssertEqual(updates, 0)

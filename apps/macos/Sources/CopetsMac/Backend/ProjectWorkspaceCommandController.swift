@@ -1,7 +1,7 @@
 import Foundation
 import CorptieClientCore
 
-struct ProjectWorktreeIntegrationLaunchGate: Equatable {
+struct RepositoryWorktreeIntegrationLaunchGate: Equatable {
     private(set) var isRunning = false
 
     mutating func begin() -> Bool {
@@ -15,7 +15,7 @@ struct ProjectWorktreeIntegrationLaunchGate: Equatable {
 
 /// Worktree and project-service commands share one in-flight and confirmation lifecycle.
 @MainActor
-final class ProjectWorkspaceCommandController: ObservableObject {
+final class RepositoryWorkspaceCommandController: ObservableObject {
     @Published private(set) var worktreeCommitReviewPrompt: WorktreeCommitReviewPrompt?
     struct GitEffectReview: Identifiable {
         let id: String   // sessionID + worktreeID
@@ -27,17 +27,17 @@ final class ProjectWorkspaceCommandController: ObservableObject {
     @Published private(set) var gitEffectReviewBusy = false
     @Published private(set) var gitEffectReviewError: String?
     private var pendingProtectedWorktreeAction: (
-        worktree: ProjectWorktreeStatus, action: String, body: [String: Any]
+        worktree: RepositoryWorktreeStatus, action: String, body: [String: Any]
     )?
-    private var completedWorktreeIntegrationGate = ProjectWorktreeIntegrationLaunchGate()
+    private var completedWorktreeIntegrationGate = RepositoryWorktreeIntegrationLaunchGate()
 
     private let baseURL: URL
-    private let workspaceActionAPI: ProjectWorkspaceActionAPI
-    private let workspaceStatusController: ProjectWorkspaceStatusController
+    private let workspaceActionAPI: RepositoryWorkspaceActionAPI
+    private let workspaceStatusController: RepositoryWorkspaceStatusController
     private let supplementary: SessionSupplementaryDataController
     private let commands: SessionCommandController
     private let currentSession: () -> TaskSession?
-    private let projectID: (TaskSession) -> String?
+    private let repositoryID: (TaskSession) -> String?
     private let onCreatedSession: (TaskSession) -> Void
     private let closeDetail: () -> Void
     private let currentError: () -> String?
@@ -45,29 +45,29 @@ final class ProjectWorkspaceCommandController: ObservableObject {
     private let errorMessage: (Data) -> String?
 
     private var selectedSession: TaskSession? { currentSession() }
-    private var selectedProjectIntegrationStatus: ProjectIntegrationStatusResponse? {
-        get { supplementary.selectedProjectIntegrationStatus }
-        set { supplementary.selectedProjectIntegrationStatus = newValue }
+    private var selectedRepositoryIntegrationStatus: RepositoryIntegrationStatusResponse? {
+        get { supplementary.selectedRepositoryIntegrationStatus }
+        set { supplementary.selectedRepositoryIntegrationStatus = newValue }
     }
     private var workspaceRecoveryStatus: WorkspaceRecoveryStatus? {
         get { supplementary.workspaceRecoveryStatus }
         set { supplementary.workspaceRecoveryStatus = newValue }
     }
-    private var isLoadingProjectWorktrees: Bool {
-        get { supplementary.isLoadingProjectWorktrees }
-        set { supplementary.isLoadingProjectWorktrees = newValue }
+    private var isLoadingRepositoryWorktrees: Bool {
+        get { supplementary.isLoadingRepositoryWorktrees }
+        set { supplementary.isLoadingRepositoryWorktrees = newValue }
     }
-    private var projectWorktreeActionError: String? {
-        get { commands.projectWorktreeActionError }
-        set { commands.projectWorktreeActionError = newValue }
+    private var repositoryWorktreeActionError: String? {
+        get { commands.repositoryWorktreeActionError }
+        set { commands.repositoryWorktreeActionError = newValue }
     }
-    private var projectWorktreeActionIds: Set<String> {
-        get { commands.projectWorktreeActionIds }
-        set { commands.projectWorktreeActionIds = newValue }
+    private var repositoryWorktreeActionIds: Set<String> {
+        get { commands.repositoryWorktreeActionIds }
+        set { commands.repositoryWorktreeActionIds = newValue }
     }
-    private var isCleaningMergedProjectWorktrees: Bool {
-        get { commands.isCleaningMergedProjectWorktrees }
-        set { commands.isCleaningMergedProjectWorktrees = newValue }
+    private var isCleaningMergedRepositoryWorktrees: Bool {
+        get { commands.isCleaningMergedRepositoryWorktrees }
+        set { commands.isCleaningMergedRepositoryWorktrees = newValue }
     }
     private var isIntegratingCompletedWorktrees: Bool {
         get { commands.isIntegratingCompletedWorktrees }
@@ -94,10 +94,10 @@ final class ProjectWorkspaceCommandController: ObservableObject {
         set { reportError(newValue) }
     }
 
-    init(baseURL: URL, workspaceActionAPI: ProjectWorkspaceActionAPI,
-         workspaceStatusController: ProjectWorkspaceStatusController,
+    init(baseURL: URL, workspaceActionAPI: RepositoryWorkspaceActionAPI,
+         workspaceStatusController: RepositoryWorkspaceStatusController,
          supplementary: SessionSupplementaryDataController, commands: SessionCommandController,
-         currentSession: @escaping () -> TaskSession?, projectID: @escaping (TaskSession) -> String?,
+         currentSession: @escaping () -> TaskSession?, repositoryID: @escaping (TaskSession) -> String?,
          onCreatedSession: @escaping (TaskSession) -> Void, closeDetail: @escaping () -> Void,
          currentError: @escaping () -> String?, reportError: @escaping (String?) -> Void,
          errorMessage: @escaping (Data) -> String?) {
@@ -107,7 +107,7 @@ final class ProjectWorkspaceCommandController: ObservableObject {
         self.supplementary = supplementary
         self.commands = commands
         self.currentSession = currentSession
-        self.projectID = projectID
+        self.repositoryID = repositoryID
         self.onCreatedSession = onCreatedSession
         self.closeDetail = closeDetail
         self.currentError = currentError
@@ -115,9 +115,9 @@ final class ProjectWorkspaceCommandController: ObservableObject {
         self.errorMessage = errorMessage
     }
 
-    private func projectId(for session: TaskSession) -> String? { projectID(session) }
-    private func loadProjectWorktreeStatus(for session: TaskSession) async {
-        await workspaceStatusController.loadProjectWorktreeStatus(for: session)
+    private func repositoryId(for session: TaskSession) -> String? { repositoryID(session) }
+    private func loadRepositoryWorktreeStatus(for session: TaskSession) async {
+        await workspaceStatusController.loadRepositoryWorktreeStatus(for: session)
     }
     private func loadWorkspaceStatus(for session: TaskSession) async {
         await workspaceStatusController.loadWorkspaceStatus(for: session)
@@ -129,38 +129,38 @@ final class ProjectWorkspaceCommandController: ObservableObject {
         worktreeCommitReviewPrompt = nil
         pendingProtectedWorktreeAction = nil
     }
-    func dismissProjectWorktreeActionError() { projectWorktreeActionError = nil }
-    func recordProjectWorktreeActionError(_ message: String) {
-        projectWorktreeActionError = message
+    func dismissRepositoryWorktreeActionError() { repositoryWorktreeActionError = nil }
+    func recordRepositoryWorktreeActionError(_ message: String) {
+        repositoryWorktreeActionError = message
         lastError = message
     }
-    private func beginProjectWorktreeAction() {
-        projectWorktreeActionError = nil
+    private func beginRepositoryWorktreeAction() {
+        repositoryWorktreeActionError = nil
         lastError = nil
     }
 
     func integrateCompletedWorktrees() {
         guard completedWorktreeIntegrationGate.begin() else {
-            recordProjectWorktreeActionError(L10n("Worktree integration is already running."))
+            recordRepositoryWorktreeActionError(L10n("Worktree integration is already running."))
             return
         }
         guard let session = selectedSession else {
             completedWorktreeIntegrationGate.finish()
-            recordProjectWorktreeActionError(L10n("Select a Session before starting Worktree integration."))
+            recordRepositoryWorktreeActionError(L10n("Select a Session before starting Worktree integration."))
             return
         }
-        guard let projectId = projectId(for: session) else {
+        guard let repositoryId = repositoryId(for: session) else {
             completedWorktreeIntegrationGate.finish()
-            recordProjectWorktreeActionError(L10n("The selected Session is not attached to a repository workspace."))
+            recordRepositoryWorktreeActionError(L10n("The selected Session is not attached to a repository workspace."))
             return
         }
-        guard let workId = session.workId?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !workId.isEmpty else {
+        guard let projectId = session.projectId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !projectId.isEmpty else {
             completedWorktreeIntegrationGate.finish()
-            recordProjectWorktreeActionError(L10n("The selected Session is not attached to an Work."))
+            recordRepositoryWorktreeActionError(L10n("The selected Session is not attached to a Project."))
             return
         }
-        beginProjectWorktreeAction()
+        beginRepositoryWorktreeAction()
         isIntegratingCompletedWorktrees = true
         Task {
             defer {
@@ -169,7 +169,7 @@ final class ProjectWorkspaceCommandController: ObservableObject {
             }
             do {
                 var request = URLRequest(url: baseURL.appending(
-                    path: "projects/\(projectId)/works/\(workId)/integrations"
+                    path: "repositories/\(repositoryId)/projects/\(projectId)/integrations"
                 ))
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -181,15 +181,15 @@ final class ProjectWorkspaceCommandController: ObservableObject {
                         errorMessage(data) ?? L10n("Could not integrate completed Worktrees.")
                     )
                 }
-                selectedProjectIntegrationStatus = try JSONDecoder().decode(
-                    ProjectIntegrationStatusResponse.self,
+                selectedRepositoryIntegrationStatus = try JSONDecoder().decode(
+                    RepositoryIntegrationStatusResponse.self,
                     from: data
                 )
-                let counts = selectedProjectIntegrationStatus?.latestRun?.counts
+                let counts = selectedRepositoryIntegrationStatus?.latestRun?.counts
                 OperationNotificationManager.shared.complete(.init(category: .worktree,
                     outcome: (counts?.conflicts ?? 0) > 0 ? .attention : ((counts?.failed ?? 0) > 0 ? .partial : .succeeded),
                     name: "Worktree integration", summary: L10nFormat("Integrated %d; conflicts %d; failed %d", counts?.integrated ?? 0, counts?.conflicts ?? 0, counts?.failed ?? 0),
-                    repositoryID: projectId))
+                    repositoryID: repositoryId))
                 sendStatusMessage = L10nFormat(
                     "Integrated %d Worktrees; %d have conflicts; %d failed",
                     counts?.integrated ?? 0,
@@ -197,31 +197,31 @@ final class ProjectWorkspaceCommandController: ObservableObject {
                     counts?.failed ?? 0
                 )
                 if let failed = counts?.failed, failed > 0 {
-                    recordProjectWorktreeActionError(L10nFormat(
+                    recordRepositoryWorktreeActionError(L10nFormat(
                         "Integration finished with %d failed Worktrees. Review the failure details below.",
                         failed
                     ))
                 }
-                await loadProjectWorktreeStatus(for: session)
+                await loadRepositoryWorktreeStatus(for: session)
             } catch {
-                OperationNotificationManager.shared.complete(.init(category: .worktree, outcome: OperationNotificationOutcome.errorOutcome(error), name: "Worktree integration", repositoryID: projectId))
-                recordProjectWorktreeActionError(error.localizedDescription)
+                OperationNotificationManager.shared.complete(.init(category: .worktree, outcome: OperationNotificationOutcome.errorOutcome(error), name: "Worktree integration", repositoryID: repositoryId))
+                recordRepositoryWorktreeActionError(error.localizedDescription)
             }
         }
     }
 
     func createIntegrationConflictCorptieTask(runId: String, roleId: String, title: String? = nil) {
         guard let session = selectedSession,
-              let projectId = projectId(for: session),
-              let workId = session.workId,
+              let repositoryId = repositoryId(for: session),
+              let projectId = session.projectId,
               !isCreatingIntegrationConflictCorptieTask else { return }
         Task {
-            beginProjectWorktreeAction()
+            beginRepositoryWorktreeAction()
             isCreatingIntegrationConflictCorptieTask = true
             defer { isCreatingIntegrationConflictCorptieTask = false }
             do {
                 var request = URLRequest(url: baseURL.appending(
-                    path: "projects/\(projectId)/works/\(workId)/integrations/\(runId)/conflict-task"
+                    path: "repositories/\(repositoryId)/projects/\(projectId)/integrations/\(runId)/conflict-task"
                 ))
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -238,20 +238,20 @@ final class ProjectWorkspaceCommandController: ObservableObject {
                     )
                 }
                 let result = try JSONDecoder().decode(
-                    ProjectIntegrationConflictCorptieTaskResponse.self,
+                    RepositoryIntegrationConflictCorptieTaskResponse.self,
                     from: data
                 )
-                if var current = selectedProjectIntegrationStatus {
-                    current = ProjectIntegrationStatusResponse(
-                        projectId: current.projectId,
-                        work: current.work,
+                if var current = selectedRepositoryIntegrationStatus {
+                    current = RepositoryIntegrationStatusResponse(
+                        repositoryId: current.repositoryId,
+                        project: current.project,
                         mainHeadOid: current.mainHeadOid,
                         eligibleWorktrees: current.eligibleWorktrees,
                         excludedWorktrees: current.excludedWorktrees,
                         eligibleAgents: current.eligibleAgents,
                         latestRun: result.run
                     )
-                    selectedProjectIntegrationStatus = current
+                    selectedRepositoryIntegrationStatus = current
                 }
                 if let createdSession = result.session {
                     onCreatedSession(createdSession)
@@ -260,7 +260,7 @@ final class ProjectWorkspaceCommandController: ObservableObject {
                     ? L10n("Opened the existing conflict-resolution CorptieTask")
                     : L10n("Created and started the conflict-resolution CorptieTask")
             } catch {
-                recordProjectWorktreeActionError(error.localizedDescription)
+                recordRepositoryWorktreeActionError(error.localizedDescription)
             }
         }
     }
@@ -291,94 +291,94 @@ final class ProjectWorkspaceCommandController: ObservableObject {
         }
     }
 
-    func initializeProjectToolset(update: Bool = false) {
+    func initializeRepositoryToolset(update: Bool = false) {
         guard let session = selectedSession,
-              let projectId = projectId(for: session) else { return }
+              let repositoryId = repositoryId(for: session) else { return }
         let action = update ? "update" : "initialize"
         Task {
-            beginProjectWorktreeAction()
-            isLoadingProjectWorktrees = true
-            defer { isLoadingProjectWorktrees = false }
+            beginRepositoryWorktreeAction()
+            isLoadingRepositoryWorktrees = true
+            defer { isLoadingRepositoryWorktrees = false }
             do {
                 try await workspaceActionAPI.serviceAction(
-                    projectID: projectId, action: action,
-                    fallback: L10n("Could not initialize project tools.")
+                    repositoryID: repositoryId, action: action,
+                    fallback: L10n("Could not initialize repository tools.")
                 )
                 sendStatusMessage = update
-                    ? L10n("Project tools update started")
-                    : L10n("Project tools initialization started")
+                    ? L10n("Repository tools update started")
+                    : L10n("Repository tools initialization started")
                 try? await Task.sleep(for: .seconds(1))
-                await loadProjectWorktreeStatus(for: session)
+                await loadRepositoryWorktreeStatus(for: session)
             } catch {
-                recordProjectWorktreeActionError(error.localizedDescription)
+                recordRepositoryWorktreeActionError(error.localizedDescription)
             }
         }
     }
 
-    func runProjectServiceAction(_ action: String) {
+    func runRepositoryServiceAction(_ action: String) {
         guard let session = selectedSession,
-              let projectId = projectId(for: session) else { return }
+              let repositoryId = repositoryId(for: session) else { return }
         let actionId = "service:\(action)"
         Task {
-            beginProjectWorktreeAction()
-            projectWorktreeActionIds.insert(actionId)
-            defer { projectWorktreeActionIds.remove(actionId) }
+            beginRepositoryWorktreeAction()
+            repositoryWorktreeActionIds.insert(actionId)
+            defer { repositoryWorktreeActionIds.remove(actionId) }
             do {
                 try await workspaceActionAPI.serviceAction(
-                    projectID: projectId, action: action,
-                    fallback: L10n("Project service action failed.")
+                    repositoryID: repositoryId, action: action,
+                    fallback: L10n("Repository service action failed.")
                 )
-                OperationNotificationManager.shared.complete(.init(category: .developmentService, outcome: .succeeded, name: "Development service operation", repositoryID: projectId))
-                await loadProjectWorktreeStatus(for: session)
+                OperationNotificationManager.shared.complete(.init(category: .developmentService, outcome: .succeeded, name: "Development service operation", repositoryID: repositoryId))
+                await loadRepositoryWorktreeStatus(for: session)
             } catch {
-                OperationNotificationManager.shared.complete(.init(category: .developmentService, outcome: OperationNotificationOutcome.errorOutcome(error), name: "Development service operation", repositoryID: projectId))
-                recordProjectWorktreeActionError(error.localizedDescription)
+                OperationNotificationManager.shared.complete(.init(category: .developmentService, outcome: OperationNotificationOutcome.errorOutcome(error), name: "Development service operation", repositoryID: repositoryId))
+                recordRepositoryWorktreeActionError(error.localizedDescription)
             }
         }
     }
 
-    func selectProjectServiceProfile(_ profileId: String) {
+    func selectRepositoryServiceProfile(_ profileId: String) {
         guard let session = selectedSession,
-              let projectId = projectId(for: session) else { return }
+              let repositoryId = repositoryId(for: session) else { return }
         let actionId = "service:profile"
         Task {
-            beginProjectWorktreeAction()
-            projectWorktreeActionIds.insert(actionId)
-            defer { projectWorktreeActionIds.remove(actionId) }
+            beginRepositoryWorktreeAction()
+            repositoryWorktreeActionIds.insert(actionId)
+            defer { repositoryWorktreeActionIds.remove(actionId) }
             do {
                 try await workspaceActionAPI.serviceAction(
-                    projectID: projectId, action: "profile", body: ["profileId": profileId],
+                    repositoryID: repositoryId, action: "profile", body: ["profileId": profileId],
                     fallback: L10n("Could not update the service profile.")
                 )
-                await loadProjectWorktreeStatus(for: session)
+                await loadRepositoryWorktreeStatus(for: session)
             } catch {
-                recordProjectWorktreeActionError(error.localizedDescription)
+                recordRepositoryWorktreeActionError(error.localizedDescription)
             }
         }
     }
 
-    func mergeProjectWorktree(_ worktree: ProjectWorktreeStatus, restartService: Bool) {
-        performProtectedProjectWorktreeAction(
+    func mergeRepositoryWorktree(_ worktree: RepositoryWorktreeStatus, restartService: Bool) {
+        performProtectedRepositoryWorktreeAction(
             worktree,
             action: "merge",
             body: ["restartService": restartService]
         )
     }
 
-    func restartProjectService(from worktree: ProjectWorktreeStatus) {
-        performProjectWorktreeAction(
+    func restartRepositoryService(from worktree: RepositoryWorktreeStatus) {
+        performRepositoryWorktreeAction(
             worktree,
             action: "restart",
             body: [:]
         )
     }
 
-    func commitProjectWorktreeChanges(_ worktree: ProjectWorktreeStatus) {
-        performProtectedProjectWorktreeAction(worktree, action: "commit", body: [:])
+    func commitRepositoryWorktreeChanges(_ worktree: RepositoryWorktreeStatus) {
+        performProtectedRepositoryWorktreeAction(worktree, action: "commit", body: [:])
     }
 
-    private func performProtectedProjectWorktreeAction(
-        _ worktree: ProjectWorktreeStatus,
+    private func performProtectedRepositoryWorktreeAction(
+        _ worktree: RepositoryWorktreeStatus,
         action: String,
         body: [String: Any]
     ) {
@@ -387,17 +387,17 @@ final class ProjectWorkspaceCommandController: ObservableObject {
             || action == "complete"
             || (action == "operate" && body["mergeIntoMain"] as? Bool == true)
         guard worktree.dirty == true, actionMayCommit else {
-            performProjectWorktreeAction(worktree, action: action, body: body)
+            performRepositoryWorktreeAction(worktree, action: action, body: body)
             return
         }
         guard let session = selectedSession else { return }
         Task {
-            beginProjectWorktreeAction()
-            projectWorktreeActionIds.insert(worktree.worktreeId)
-            defer { projectWorktreeActionIds.remove(worktree.worktreeId) }
+            beginRepositoryWorktreeAction()
+            repositoryWorktreeActionIds.insert(worktree.worktreeId)
+            defer { repositoryWorktreeActionIds.remove(worktree.worktreeId) }
             do {
                 var request = URLRequest(url: baseURL.appending(
-                    path: "sessions/\(session.id)/project-worktrees/\(worktree.worktreeId)/commit-prepare"
+                    path: "sessions/\(session.id)/repository-worktrees/\(worktree.worktreeId)/commit-prepare"
                 ))
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -415,7 +415,7 @@ final class ProjectWorkspaceCommandController: ObservableObject {
                     operation: Self.commitReviewOperation(for: action)
                 )
             } catch {
-                recordProjectWorktreeActionError(error.localizedDescription)
+                recordRepositoryWorktreeActionError(error.localizedDescription)
             }
         }
     }
@@ -433,7 +433,7 @@ final class ProjectWorkspaceCommandController: ObservableObject {
         body["commitMessage"] = commitMessage
         body["privateFilesDecision"] = decision
         body["neverRemindPrivateFiles"] = neverRemindPrivateFiles
-        performProjectWorktreeAction(
+        performRepositoryWorktreeAction(
             pending.worktree,
             action: pending.action,
             body: body
@@ -450,11 +450,11 @@ final class ProjectWorkspaceCommandController: ObservableObject {
               let prompt = worktreeCommitReviewPrompt,
               !isGeneratingWorktreeCommitMessage else { return nil }
         isGeneratingWorktreeCommitMessage = true
-        beginProjectWorktreeAction()
+        beginRepositoryWorktreeAction()
         defer { isGeneratingWorktreeCommitMessage = false }
         do {
             var request = URLRequest(url: baseURL.appending(
-                path: "sessions/\(session.id)/project-worktrees/\(prompt.worktree.worktreeId)/commit-message"
+                path: "sessions/\(session.id)/repository-worktrees/\(prompt.worktree.worktreeId)/commit-message"
             ))
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -470,7 +470,7 @@ final class ProjectWorkspaceCommandController: ObservableObject {
             guard worktreeCommitReviewPrompt?.id == prompt.id else { return nil }
             return result.commitMessage
         } catch {
-            recordProjectWorktreeActionError(error.localizedDescription)
+            recordRepositoryWorktreeActionError(error.localizedDescription)
             return nil
         }
     }
@@ -484,8 +484,8 @@ final class ProjectWorkspaceCommandController: ObservableObject {
         }
     }
 
-    func operateProjectWorktree(
-        _ worktree: ProjectWorktreeStatus,
+    func operateRepositoryWorktree(
+        _ worktree: RepositoryWorktreeStatus,
         mergeIntoMain: Bool,
         synchronizeWithMain: Bool,
         deleteWorktree: Bool,
@@ -504,16 +504,16 @@ final class ProjectWorkspaceCommandController: ObservableObject {
             body["forceDeleteUnmerged"] = true
             body["acknowledgeIrrecoverable"] = true
         }
-        performProtectedProjectWorktreeAction(
+        performProtectedRepositoryWorktreeAction(
             worktree,
             action: "operate",
             body: body
         )
     }
 
-    func synchronizeProjectWorktree(_ worktree: ProjectWorktreeStatus) {
+    func synchronizeRepositoryWorktree(_ worktree: RepositoryWorktreeStatus) {
         let needsMerge = worktree.dirty == true || worktree.mergedIntoMain != true
-        operateProjectWorktree(
+        operateRepositoryWorktree(
             worktree,
             mergeIntoMain: needsMerge,
             synchronizeWithMain: true,
@@ -523,8 +523,8 @@ final class ProjectWorkspaceCommandController: ObservableObject {
         )
     }
 
-    func completeProjectWorktree(_ worktree: ProjectWorktreeStatus, restartService: Bool = true) {
-        performProtectedProjectWorktreeAction(
+    func completeRepositoryWorktree(_ worktree: RepositoryWorktreeStatus, restartService: Bool = true) {
+        performProtectedRepositoryWorktreeAction(
             worktree,
             action: "complete",
             body: [
@@ -535,19 +535,19 @@ final class ProjectWorkspaceCommandController: ObservableObject {
         )
     }
 
-    func cleanupMergedProjectWorktrees(_ worktrees: [ProjectWorktreeStatus]) {
+    func cleanupMergedRepositoryWorktrees(_ worktrees: [RepositoryWorktreeStatus]) {
         guard !worktrees.isEmpty,
               let session = selectedSession,
-              let projectId = projectId(for: session),
-              !isCleaningMergedProjectWorktrees else { return }
+              let repositoryId = repositoryId(for: session),
+              !isCleaningMergedRepositoryWorktrees else { return }
         let worktreeIds = Set(worktrees.map(\.worktreeId))
         Task {
-            beginProjectWorktreeAction()
-            isCleaningMergedProjectWorktrees = true
-            projectWorktreeActionIds.formUnion(worktreeIds)
+            beginRepositoryWorktreeAction()
+            isCleaningMergedRepositoryWorktrees = true
+            repositoryWorktreeActionIds.formUnion(worktreeIds)
             defer {
-                projectWorktreeActionIds.subtract(worktreeIds)
-                isCleaningMergedProjectWorktrees = false
+                repositoryWorktreeActionIds.subtract(worktreeIds)
+                isCleaningMergedRepositoryWorktrees = false
             }
 
             var removedCount = 0
@@ -555,7 +555,7 @@ final class ProjectWorkspaceCommandController: ObservableObject {
             for worktree in worktrees {
                 do {
                     try await workspaceActionAPI.deleteMergedWorktree(
-                        projectID: projectId, worktreeID: worktree.worktreeId
+                        repositoryID: repositoryId, worktreeID: worktree.worktreeId
                     )
                     removedCount += 1
                 } catch {
@@ -566,11 +566,11 @@ final class ProjectWorkspaceCommandController: ObservableObject {
 
             OperationNotificationManager.shared.complete(.init(category: .worktree,
                 outcome: failures.isEmpty ? .succeeded : (removedCount == 0 ? .failed : .partial), name: "Worktree cleanup",
-                summary: L10nFormat("Removed %d; skipped %d; failed %d", removedCount, 0, failures.count), repositoryID: projectId))
+                summary: L10nFormat("Removed %d; skipped %d; failed %d", removedCount, 0, failures.count), repositoryID: repositoryId))
             if failures.isEmpty {
                 sendStatusMessage = L10nFormat("Removed %d merged Worktrees", removedCount)
             } else {
-                recordProjectWorktreeActionError(L10nFormat(
+                recordRepositoryWorktreeActionError(L10nFormat(
                     "Removed %d Worktrees; %d could not be removed:\n%@",
                     removedCount,
                     failures.count,
@@ -578,29 +578,29 @@ final class ProjectWorkspaceCommandController: ObservableObject {
                 ))
             }
             if selectedSession?.id == session.id {
-                await loadProjectWorktreeStatus(for: session)
+                await loadRepositoryWorktreeStatus(for: session)
             }
         }
     }
 
-    private func performProjectWorktreeAction(
-        _ worktree: ProjectWorktreeStatus,
+    private func performRepositoryWorktreeAction(
+        _ worktree: RepositoryWorktreeStatus,
         action: String,
         body: [String: Any]
     ) {
         guard let session = selectedSession else { return }
         Task {
-            beginProjectWorktreeAction()
-            projectWorktreeActionIds.insert(worktree.worktreeId)
-            defer { projectWorktreeActionIds.remove(worktree.worktreeId) }
+            beginRepositoryWorktreeAction()
+            repositoryWorktreeActionIds.insert(worktree.worktreeId)
+            defer { repositoryWorktreeActionIds.remove(worktree.worktreeId) }
             do {
                 let result = try await workspaceActionAPI.worktreeAction(
-                    sessionID: session.id, projectID: projectId(for: session),
+                    sessionID: session.id, repositoryID: repositoryId(for: session),
                     worktreeID: worktree.worktreeId, action: action, body: body
                 )
                 if action != "commit" {
                     OperationNotificationManager.shared.complete(.init(category: action == "restart" ? .developmentService : .worktree,
-                        outcome: .succeeded, name: "Worktree operation", repositoryID: projectId(for: session), worktreeID: worktree.worktreeId))
+                        outcome: .succeeded, name: "Worktree operation", repositoryID: repositoryId(for: session), worktreeID: worktree.worktreeId))
                 }
                 if action == "commit" {
                     sendStatusMessage = L10n("Worktree changes committed")
@@ -609,12 +609,12 @@ final class ProjectWorkspaceCommandController: ObservableObject {
                     closeDetail()
                 }
                 if selectedSession?.id == session.id {
-                    await loadProjectWorktreeStatus(for: session)
+                    await loadRepositoryWorktreeStatus(for: session)
                 }
             } catch {
                 if action != "commit" {
                     OperationNotificationManager.shared.complete(.init(category: action == "restart" ? .developmentService : .worktree,
-                        outcome: OperationNotificationOutcome.errorOutcome(error), name: "Worktree operation", repositoryID: projectId(for: session), worktreeID: worktree.worktreeId))
+                        outcome: OperationNotificationOutcome.errorOutcome(error), name: "Worktree operation", repositoryID: repositoryId(for: session), worktreeID: worktree.worktreeId))
                 }
                 if isGitEffectFence(error) {
                     // A Git write fence is actionable: show evidence and let the
@@ -623,7 +623,7 @@ final class ProjectWorkspaceCommandController: ObservableObject {
                     presentGitEffectReview(sessionID: session.id, worktreeID: worktree.worktreeId)
                     return
                 }
-                recordProjectWorktreeActionError(error.localizedDescription)
+                recordRepositoryWorktreeActionError(error.localizedDescription)
             }
         }
     }
@@ -664,7 +664,7 @@ final class ProjectWorkspaceCommandController: ObservableObject {
                 reason: L10n("在提交对话框人工核对后确认"))
             unresolvedGitEffects = remaining
             if remaining.isEmpty { closeGitEffectReview() }
-            if let session = selectedSession { await loadProjectWorktreeStatus(for: session) }
+            if let session = selectedSession { await loadRepositoryWorktreeStatus(for: session) }
         } catch {
             gitEffectReviewError = error.localizedDescription
         }

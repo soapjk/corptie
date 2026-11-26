@@ -72,11 +72,11 @@ async function workerFixture(t, { rejectProjection = false, fault = false, stand
   t.after(async () => { await store?.close(); await seed.close().catch(() => {}); await rm(directory, { recursive: true, force: true }); });
   await seed.initialize();
   seed.createAgent({ id: 'agent:title', name: 'Title', role: 'independentContributor' });
-  seed.createWork({ id: 'work:title', name: 'Title', contributorAgentIds: ['agent:title'] });
-  seed.createTask({ id: 't', workId: 'work:title', title: '新任务_abc123', mainAgentId: 'agent:title' });
+  seed.createProject({ id: 'work:title', name: 'Title', contributorAgentIds: ['agent:title'] });
+  seed.createTask({ id: 't', projectId: 'work:title', title: '新任务_abc123', mainAgentId: 'agent:title' });
   seed.createSession({ id: 's', title: standalone ? '新对话_abc123' : '新任务_abc123',
     provider: 'provider:test', agentId: 'agent:title', sessionKind: standalone ? 'assistantChat' : 'worker',
-    ...(standalone ? {} : { workId: 'work:title', taskId: 't' }) });
+    ...(standalone ? {} : { projectId: 'work:title', taskId: 't' }) });
   const route = seed.createLogicalSessionRoute({ logicalSessionId: 'logical:title', legacySessionId: 's',
     providerId: 'provider:test', providerThreadId: 'native:title', providerSessionId: 'native:title',
     boundCwd: directory, sessionName: standalone ? '新对话_abc123' : '新任务_abc123' });
@@ -111,7 +111,7 @@ test('the real writer commits derived Task, Session and route titles together', 
 test('Task version drift rejects an old title even when its temporary name is unchanged', { timeout: 40000 }, async t => {
   const f = await workerFixture(t);
   const before = await f.store.readInitialMessageTitleSnapshot(envelope);
-  await f.store.workTaskUpdateTask('t', { autoTitleEnabled: true });
+  await f.store.projectTaskUpdateTask('t', { autoTitleEnabled: true });
   const changed = await f.store.getTask('t');
   assert.notEqual(changed.resource_version, before.expected.task.resourceVersion);
   assert.deepEqual(await f.store.commitInitialMessageTitle(before.expected, '过期标题'), { applied: false, reason: 'context_changed' });

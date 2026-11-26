@@ -7,12 +7,12 @@ import { TaskExecutionOrchestrator } from "./taskExecutionOrchestrator.mjs";
 export function createTaskExecutionComposition({
   store, inspectTaskWorktree, removeTaskDeletionWorktree,
   sessionApplicationService, artifactService, emitEvent,
-  workService, sessionRuntimeReleaseService, sessionWorktrees,
+  projectService, sessionRuntimeReleaseService, sessionWorktrees,
   ensureTaskWorkspace, cancelTaskStartup, cancelTaskIntegration, cleanupTaskExecutionSpaces
 }) {
   const taskDeletionService = new TaskDeletionService({
     store,
-    backgroundWork: createTaskDeletionBackgroundWork({ store }),
+    backgroundProject: createTaskDeletionBackgroundWork({ store }),
     cancelStartup: cancelTaskStartup,
     cleanupExecutionSpaces: cleanupTaskExecutionSpaces,
     cancelIntegration: cancelTaskIntegration,
@@ -38,12 +38,12 @@ export function createTaskExecutionComposition({
     handleArtifacts: async ({ task, artifacts, disposition, actor, operationId }) => {
       if (actor?.type === "parent_session" && (disposition === "retain" || !artifacts.length)) return { disposition, preserved: true };
       if (actor?.type === "parent_session") return artifactService.disposeBoundArtifactsForTaskDeletion(
-        { kind: "parent_task_deletion", operationId, actorId: actor.id, workId: task.work_id }, task.id, disposition);
-      const delivery=actor?.type==="child_delivery" ? await workService.childTaskDeliveryService.assertAuthority(actor.id) : null;
+        { kind: "parent_task_deletion", operationId, actorId: actor.id, projectId: task.project_id }, task.id, disposition);
+      const delivery=actor?.type==="child_delivery" ? await projectService.childTaskDeliveryService.assertAuthority(actor.id) : null;
       return artifactService.disposeBoundArtifactsForTaskDeletion({
-        kind:isSessionDelivery(delivery?.actor) ? "child_delivery" : "local_user",actorId:delivery?.actor.id ?? actor?.id,workId:task.work_id,
+        kind:isSessionDelivery(delivery?.actor) ? "child_delivery" : "local_user",actorId:delivery?.actor.id ?? actor?.id,projectId:task.project_id,
         ...(delivery ? {childDeliveryOperationId:delivery.operationId,
-          revalidateUser:()=>workService.childTaskDeliveryService.assertAuthority(delivery.operationId)} : {})
+          revalidateUser:()=>projectService.childTaskDeliveryService.assertAuthority(delivery.operationId)} : {})
       },task.id,disposition);
     },
     authorize: async ({actor,task})=>(await store.readTaskDeletionAuthorization(actor,task.id)),
@@ -51,10 +51,10 @@ export function createTaskExecutionComposition({
   });
 
   const childTaskDiscardService = new ChildTaskDiscardConfirmationService({ store, deletion: taskDeletionService, emitEvent });
-  workService.childTaskDiscardService = childTaskDiscardService;
+  projectService.childTaskDiscardService = childTaskDiscardService;
 
   async function restartTaskForEntityRoutes(taskId, context) {
-    const task = await workService.getTask(taskId);
+    const task = await projectService.getTask(taskId);
     if (!task.current_session_id) {
       const error = new Error(`Task ${taskId} has no active Session to restart.`);
       error.code = "TASK_SESSION_NOT_FOUND";

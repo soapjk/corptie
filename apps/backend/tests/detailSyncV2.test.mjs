@@ -25,8 +25,8 @@ test("shared snapshot and commit converge; data-only update has no UI or unrelat
   const after = applyDetailV2(before, commit);
   assert.equal(after.stateHash, fixture.resultStateHash);
   assert.deepEqual(commit.templates, {}); assert.equal(commit.manifestChange, null);
-  assert.deepEqual(commit.instanceChanges[0].fields.set, { workName: "更新后的 Work" });
-  assert.doesNotMatch(JSON.stringify(commit), /rootNodeId|semanticKind|fallback|Sample Work/);
+  assert.deepEqual(commit.instanceChanges[0].fields.set, { projectName: "更新后的项目" });
+  assert.doesNotMatch(JSON.stringify(commit), /rootNodeId|semanticKind|fallback|Sample Project/);
   assert.strictEqual(applyDetailV2(after, commit), after);
   assert.deepEqual(before, fixture.snapshot);
 });
@@ -34,7 +34,7 @@ test("bad hashes, gaps, identity changes, duplicate mutations fail without alter
   for (const mutate of [c => c.baseRevision++, c => c.resultStateHash = c.baseStateHash,
     c => c.generation = "other", c => c.sessionId = "other", c => c.protocolVersion = 1,
     c => c.instanceChanges.push(clone(c.instanceChanges[0])),
-    c => c.instanceChanges[0].fields.remove.push("workName"),
+    c => c.instanceChanges[0].fields.remove.push("projectName"),
     c => c.instanceChanges[0].fields.remove.push("missing")]) {
     const before = clone(fixture.snapshot), bad = clone(fixture.commit); mutate(bad);
     assert.throws(() => applyDetailV2(before, bad)); assert.deepEqual(before, fixture.snapshot);
@@ -44,7 +44,7 @@ test("template and data change are one atomic commit", () => {
   const before = fixture.snapshot;
   const after = updated(before, document => {
     document.cards[0].title.fallback = "New title"; document.cards[0].templateRevision++;
-    document.cards[0].data.workName = "New data";
+    document.cards[0].data.projectName = "New data";
   });
   const commit = diffDetailV2(before, after);
   assert.equal(Object.keys(commit.templates).length, 1); assert.ok(commit.manifestChange);
@@ -65,7 +65,7 @@ test("added and removed instances follow manifest membership; stale templates ar
 test("null means data, remove means deletion; dangerous object keys do not mutate prototypes", () => {
   const before = fixture.snapshot;
   const after = updated(before, document => {
-    document.cards[0].data = JSON.parse('{"sessionId":"logical:sample","workName":null,"__proto__":"literal"}');
+    document.cards[0].data = JSON.parse('{"sessionId":"logical:sample","projectName":null,"__proto__":"literal"}');
   });
   equalState(applyDetailV2(before, diffDetailV2(before, after)), after);
   assert.equal({}.literal, undefined);
@@ -79,21 +79,21 @@ test("aggregate state size and safe revisions remain bounded", () => {
 test("resume coalesces missing commits and verifies client's applied cursor", () => {
   const journal = new DetailV2Journal(), before = fixture.snapshot;
   journal.publish(before);
-  const second = updated(before, document => document.cards[0].data.workName = "second"); journal.publish(second);
-  const third = updated(second, document => document.cards[0].data.workName = "third"); journal.publish(third);
+  const second = updated(before, document => document.cards[0].data.projectName = "second"); journal.publish(second);
+  const third = updated(second, document => document.cards[0].data.projectName = "third"); journal.publish(third);
   const cursor = { documentId: before.documentId, generation: before.generation, revision: before.revision, stateHash: before.stateHash };
   const result = journal.resume(cursor);
   assert.equal(result.kind, "commit"); equalState(applyDetailV2(before, result.value), third);
   assert.equal(journal.resume({ ...cursor, stateHash: "bad" }).kind, "snapshot");
   assert.equal(journal.resume({ ...cursor, revision: third.revision, stateHash: third.stateHash }).kind, "ready");
-  third.instances["session-info"].fields.workName = "outside mutation";
-  assert.equal(journal.resume().value.instances["session-info"].fields.workName, "third");
+  third.instances["session-info"].fields.projectName = "outside mutation";
+  assert.equal(journal.resume().value.instances["session-info"].fields.projectName, "third");
 });
 test("journal expires and bounds entries and bytes; generation reset needs snapshot", () => {
   let now = 0;
   const journal = new DetailV2Journal({ now: () => now, limits: { ...DETAIL_V2_LIMITS, journalEntries: 2, journalMs: 10 } });
   journal.publish(fixture.snapshot);
-  const second = updated(fixture.snapshot, document => document.cards[0].data.workName = "second"); now = 11; journal.publish(second);
+  const second = updated(fixture.snapshot, document => document.cards[0].data.projectName = "second"); now = 11; journal.publish(second);
   assert.equal(journal.entries.length, 1);
   assert.equal(journal.resume({ ...fixture.snapshot }).kind, "snapshot");
   const reset = clone(second); reset.generation = "new-generation"; reset.revision = 1; journal.publish(reset);
