@@ -20,6 +20,7 @@ struct UnifiedCreationSubmission {
     let serviceTier: String
     let supportsPermissions: Bool
     let supportsServiceTier: Bool
+    var initialTitle: String { workID == nil ? "新对话" : "新任务_\(requestID.prefix(6))" }
 }
 
 enum UnifiedCreationStage: String {
@@ -103,6 +104,8 @@ extension UnifiedCreationDraft {
                 stage = .sending
                 try await service.send(submission, session: session, images: importedImages)
                 stage = .completed
+                onDelivery?(session)
+                onDelivery = nil
                 for image in localDraftImages { try? await ComposerDraftImageStore.shared.remove(image) }
                 localDraftImages = []
             } catch {
@@ -143,7 +146,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
             if taskCreationAttempted { try await recoverTaskIfSafe(input) }
             taskCreationAttempted = true
             var fields: [String: Any] = ["id": "task:\(input.requestID)", "workId": workID,
-                "title": "新任务_\(input.requestID.prefix(6))", "mainAgentId": input.roleID,
+                "title": input.initialTitle, "mainAgentId": input.roleID,
                 "providerId": input.providerID, "idempotencyKey": "task:\(input.requestID)"]
             if !input.modelID.isEmpty { fields["model"] = input.modelID }
             if let parent = input.parentTaskID { fields["parentTaskId"] = parent }
@@ -157,7 +160,7 @@ final class UnifiedCreationService: UnifiedCreationServing {
             return result.session
         }
         data = try await post("desktop/chats/create", fields: ["requestId": input.requestID,
-            "title": "新对话", "agentId": input.roleID, "providerId": input.providerID, "model": input.modelID])
+            "title": input.initialTitle, "agentId": input.roleID, "providerId": input.providerID, "model": input.modelID])
         let result = try JSONDecoder().decode(CreatedChat.self, from: data)
         guard result.receipt.status == "completed", let session = result.session else {
             throw BackendError.message(L10n("创建结果未确认，重试将查询原操作，不会重新创建。"))

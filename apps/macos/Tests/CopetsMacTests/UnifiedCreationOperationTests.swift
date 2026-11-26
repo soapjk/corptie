@@ -21,6 +21,7 @@ final class UnifiedCreationOperationTests: XCTestCase {
             let intent = input(work: work)
             draft.start(intent, service: service)
             XCTAssertTrue(draft.submissionStarted)
+            XCTAssertEqual(draft.submission?.initialTitle, work == nil ? "新对话" : "新任务_stable")
             XCTAssertTrue(draft.busy)
             XCTAssertNil(draft.createdSession, "Pending presentation must not manufacture a Session")
             XCTAssertEqual(service.calls, [], "Click must publish before any service call")
@@ -88,9 +89,13 @@ final class UnifiedCreationOperationTests: XCTestCase {
         draft.isPresented = true
         draft.start(input(), service: service)
         draft.isPresented = false
+        var delivered: [String] = []
+        draft.onDelivery = { delivered.append($0.id) }
         draft.followupEditor.draft.updateFromEditor("Next question")
         await draft.operationTask?.value
         XCTAssertEqual(draft.stage, .completed)
+        XCTAssertEqual(delivered, ["session:created"])
+        XCTAssertNil(draft.onDelivery)
         XCTAssertNil(draft.claimVisibleCompletion())
         XCTAssertEqual(draft.followupEditor.draft.text, "Next question")
         draft.isPresented = true
@@ -303,7 +308,7 @@ private struct CreationClickHarness: View {
     var body: some View {
         Group {
             if draft.submissionStarted {
-                UnifiedCreationProgressView(draft: draft, retry: send, open: {}) {
+                CreationConversationTimeline(draft: draft, retry: send) {
                     ComposerInputTextView(controller: draft.followupEditor, placeholder: "Next message",
                         font: .systemFont(ofSize: 13), onSubmit: { _ in }).frame(height: 60)
                 }

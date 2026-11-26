@@ -36,6 +36,7 @@ final class UnifiedCreationDraft: ObservableObject {
     var submission: UnifiedCreationSubmission?
     var isPresented = false
     var completionClaimed = false
+    var onDelivery: ((TaskSession) -> Void)?
     @Published var stage: UnifiedCreationStage = .idle
     let followupEditor = ComposerEditorController(draft: ComposerDraftBuffer())
     let editor = ComposerEditorController(draft: ComposerDraftBuffer())
@@ -143,17 +144,30 @@ struct UnifiedConversationCreateView: View {
     var body: some View {
         Group {
             if submissionStarted {
-                UnifiedCreationProgressView(draft: draftState, retry: submit, open: completeVisibleCreation) {
-                    ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
-                        creationToolbar.disabled(true)
-                    } content: {
-                        ComposerInputTextView(controller: draftState.followupEditor,
-                            placeholder: L10n("准备期间可继续起草，完成后发送"),
-                            font: WorkbenchTypography.nativeFont(for: .composerInput),
-                            onSubmit: { _ in })
-                            .frame(height: 60).padding(.horizontal, 10)
+                AdaptiveConversationColumns(isVisible: .constant(false)) {
+                    CreationConversationTimeline(draft: draftState, retry: submit) {
+                        ConversationComposerChrome(verticalPadding: 10, contentSpacing: 8, headerAtBottom: true) {
+                            creationToolbar.disabled(true)
+                        } content: {
+                            ComposerInputTextView(controller: draftState.followupEditor,
+                                placeholder: L10n("输入一些文字"),
+                                font: WorkbenchTypography.nativeFont(for: .composerInput),
+                                onSubmit: { _ in })
+                                .frame(height: 60).padding(.horizontal, 10)
+                        }
                     }
+                    .modifier(ConversationColumnSurface(.transcript))
+                } detail: { EmptyView() } header: {
+                    SessionConversationHeaderSurface(session: createdSession, backendClient: backend,
+                        projectStatus: nil, showsHistoricalThread: false, hasPendingScheduledWake: false,
+                        providers: catalog.agentProviders, creation: draftState.submission)
+                        .disabled(true)
                 }
+                .padding(.horizontal, MainWindowPageLayoutMetrics.outerPadding)
+                .padding(.bottom, MainWindowPageLayoutMetrics.outerPadding)
+                .padding(.top, 2)
+                .ignoresSafeArea(.container, edges: .top)
+                .modifier(ConversationSkinHost())
             } else if editingWork {
                 VStack(spacing: 0) {
                     HStack { Button { editingWork = false } label: { Label(L10n("返回"), systemImage: "chevron.left") }; Spacer() }.padding()
@@ -166,9 +180,9 @@ struct UnifiedConversationCreateView: View {
             }
         }
         .frame(maxWidth: submissionStarted ? .infinity : 760)
-        .padding(submissionStarted ? 16 : 28)
+        .padding(submissionStarted ? 0 : 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .onAppear { draftState.isPresented = true }
+        .onAppear { draftState.isPresented = true; completeVisibleCreation() }
         .onDisappear {
             draftState.isPresented = false
             draftState.followupEditor.suspendPresentation()
