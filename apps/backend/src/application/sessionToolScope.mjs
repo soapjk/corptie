@@ -29,7 +29,7 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
     const binding = resolveToolHostBinding(logical.logicalSessionId, logical.activeBinding?.bindingId);
     if (!session || !binding || binding.state !== "active" || !binding.isCurrent
       || binding.tombstoned || session.deletedAt || session.archived || logical.archived) scopeRequired();
-    if (evidence.sessionKind && (session.sessionKind !== evidence.sessionKind || session.workId !== evidence.workId)) {
+    if (evidence.sessionKind && (session.sessionKind !== evidence.sessionKind || session.projectId !== evidence.projectId)) {
       scopeRequired();
     }
     if (session.sessionKind === "worker" && !binding.taskSessionAuthorization) {
@@ -44,7 +44,7 @@ export function createSessionToolContextResolver({ store, resolveToolHostBinding
     const metadata = Object.freeze({
       purpose: "session", roleId, sessionKind: session.sessionKind ?? "legacy", turnId,
       sessionId: session.id, logicalSessionId: logical.logicalSessionId,
-      workId: session.workId ?? null, taskId: session.taskId ?? null,
+      projectId: session.projectId ?? null, taskId: session.taskId ?? null,
       providerBindingId: binding.providerBindingId, providerId: binding.providerId,
       providerSessionId: binding.providerSessionId
     });

@@ -41,7 +41,7 @@ test("invalid acceptance objects are rejected without changing the canonical Tas
   assert.equal(parseAcceptanceAssessment({}), null);
   const presented = presentTaskAcceptance({
     id: "task:canonical",
-    work_id: "work:1",
+    project_id: "work:1",
     title: "Canonical Task",
     description: "Description",
     acceptance_criteria: "Acceptance",
@@ -60,7 +60,7 @@ test("invalid acceptance objects are rejected without changing the canonical Tas
   });
   assert.deepEqual(presented, {
     id: "task:canonical",
-    workId: "work:1",
+    projectId: "work:1",
     parentTaskId: null,
     title: "Canonical Task",
 
@@ -88,7 +88,7 @@ test("invalid acceptance objects are rejected without changing the canonical Tas
     updatedAt: "2026-09-01T01:00:00.000Z"
   });
   assert.equal(Object.hasOwn(presented, "status"), false);
-  assert.equal(Object.hasOwn(presented, "work_id"), false);
+  assert.equal(Object.hasOwn(presented, "project_id"), false);
 });
 
 test("worker prompt leaves Task description and acceptance criteria in trusted context only", () => {
@@ -245,12 +245,12 @@ test("provider-neutral completion tool carries exact direct-user Session evidenc
   assert.ok(definition);
   assert.equal(definition.inputSchema.additionalProperties, false);
   assert.deepEqual(new Set(definition.inputSchema.required), new Set([
-    "targetTaskId", "workId", "logicalSessionId", "userMessageEventId",
+    "targetTaskId", "projectId", "logicalSessionId", "userMessageEventId",
     "userMessageSequence", "turnId", "requestId", "idempotencyKey"
   ]));
   const calls = [];
   const argumentsValue = {
-    targetTaskId: "task:one", workId: "work:one",
+    targetTaskId: "task:one", projectId: "work:one",
     logicalSessionId: "session:logical", userMessageEventId: "user-message:one",
     userMessageSequence: 7, turnId: "turn:one", requestId: "request:one",
     idempotencyKey: "completion:one"

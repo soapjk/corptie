@@ -1,7 +1,7 @@
 // Host-selected, bundled renderer. This is not a remote HTML/plugin loader.
 export const DETAIL_WEB_RENDERER = Object.freeze({ rendererId: "detail.sections.v1", rendererVersion: 1,
   assetHash: "sha256:c858c8f7d8993429a2090d11662bf41ea5259888105da8d1ce254614edf8563f", bridgeVersion: 1 });
-export const DETAIL_WEB_CARD_IDS = Object.freeze(["task-information", "work-overview"]);
+export const DETAIL_WEB_CARD_IDS = Object.freeze(["task-information", "project-overview"]);
 export function parseDetailWebCards(value) {
   if (value == null || value === "") return [];
   const ids = typeof value === "string" ? value.split(",").map(v => v.trim()).sort() : value;

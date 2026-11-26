@@ -6,8 +6,8 @@ import { deviceError } from "./clientDeviceAuthority.mjs";
  */
 export class ClientResourceAPI {
   constructor({ store, artifacts, writesAllowed = true }) { Object.assign(this, { store, artifacts, writesAllowed }); }
-  context(row, identity) { return { kind: "local_user", actorId: `resource-user:${identity.deviceId}`, workId: row.workId ?? null, revalidateUser: identity.revalidate }; }
-  works(params) { return this.store.readClientResourceWorks([...params]); }
+  context(row, identity) { return { kind: "local_user", actorId: `resource-user:${identity.deviceId}`, projectId: row.projectId ?? null, revalidateUser: identity.revalidate }; }
+  projects(params) { return this.store.readClientResourceProjects([...params]); }
   list(params) { return this.store.readClientResourceList([...params], this.writesAllowed); }
   detail(identity, id, requestedVersion = null) {
     return this.store.readClientResourceDetail(id, requestedVersion, this.writesAllowed);
@@ -25,14 +25,14 @@ export class ClientResourceAPI {
       content = Buffer.from(input.dataBase64, "base64");
       if (content.toString("base64") !== input.dataBase64) throw deviceError("RESOURCE_INPUT_INVALID", 400);
     }
-    if (typeof input.workId !== "string" || !(await this.store.getWork(input.workId)) || typeof input.title !== "string" || !input.title.trim()
+    if (typeof input.projectId !== "string" || !(await this.store.getProject(input.projectId)) || typeof input.title !== "string" || !input.title.trim()
       || input.title.length > 512 || !(typeof content === "string" || Buffer.isBuffer(content)) || Buffer.byteLength(content) > 131072
       || !/^[A-Za-z0-9_-]{8,128}$/.test(input.requestId ?? "")) throw deviceError("RESOURCE_INPUT_INVALID", 400);
     const mimeType = input.mimeType ?? "text/markdown";
     if (typeof mimeType !== "string" || mimeType.length > 128 || !/^[a-zA-Z0-9.+_-]+\/[a-zA-Z0-9.+_-]+$/.test(mimeType)) throw deviceError("RESOURCE_INPUT_INVALID", 400);
     const id = `artifact:user:${createHash("sha256").update(`${identity.deviceId}:${input.requestId}`).digest("hex")}`;
-    await this.artifacts.create(this.context({ workId: input.workId }, identity), { artifactId: id,
-      title: input.title, summary: input.summary, content, mimeType, approvalStatus: "draft", visibility: "work_private" });
+    await this.artifacts.create(this.context({ projectId: input.projectId }, identity), { artifactId: id,
+      title: input.title, summary: input.summary, content, mimeType, approvalStatus: "draft", visibility: "project_private" });
     return this.detail(identity, id);
   }
   async read(identity, id, params) {
@@ -66,7 +66,7 @@ export class ClientResourceAPI {
     } else if (input.action === "reference") {
       const task = input.taskId ? await this.store.getTask(input.taskId) : null;
       const session = input.sessionId ? await this.store.getSession(input.sessionId) : null;
-      if (Boolean(task) === Boolean(session) || (task?.work_id ?? session?.workId ?? null) !== row.workId) throw deviceError("REFERENCE_TARGET_INVALID", 400);
+      if (Boolean(task) === Boolean(session) || (task?.project_id ?? session?.projectId ?? null) !== row.projectId) throw deviceError("REFERENCE_TARGET_INVALID", 400);
       const version = await this.store.getArtifactVersion(id, input.version);
       if (!version) throw deviceError("RESOURCE_VERSION_NOT_FOUND", 404);
       await this.artifacts.createReference(context, id, { taskId: task?.id, sessionId: session?.id,

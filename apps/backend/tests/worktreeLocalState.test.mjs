@@ -31,7 +31,7 @@ test("explicit Worktree diagnosis is read-only; repair affects only the selected
   assert.equal((await api.localState(repository.id, identity.worktreeId, {})).state, "ready");
   assert.equal(await readFile(join(feature, ".corptie/.gitignore"), "utf8"), "*\n");
   await assert.rejects(lstat(join(source.directory, ".corptie")), { code: "ENOENT" });
-  await assert.rejects(api.localState(repository.id, identity.worktreeId, { path: source.directory }), { code: "INVALID_WORK_COMMAND" });
+  await assert.rejects(api.localState(repository.id, identity.worktreeId, { path: source.directory }), { code: "INVALID_PROJECT_COMMAND" });
   await assert.rejects(api.localState("missing", identity.worktreeId), { code: "REPOSITORY_NOT_FOUND" });
   inventory.worktrees[0].worktreeId = "foreign";
   await assert.rejects(api.localState(repository.id, "foreign", {}), { code: "WORKTREE_IDENTITY_CHANGED" });

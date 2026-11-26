@@ -1,6 +1,6 @@
 export function createSessionProviderAttachments({
   store, collaborationCore, ensureCollaborationAgentForSession,
-  sessionToolMetadata, toolHostService, workChatContextService
+  sessionToolMetadata, toolHostService, projectChatContextService
 }) {
   async function claudeRuntimeOptionsForSession(providerSessionId) {
     let agent = await collaborationCore.getAgentForSession(providerSessionId);
@@ -87,14 +87,14 @@ export function createSessionProviderAttachments({
     };
   }
 
-  async function workChatInstructions(metadata) {
-    return metadata?.sessionKind === "workChat" && metadata?.workId
-      ? (await workChatContextService.build(metadata.workId,metadata.sessionId?{id:metadata.sessionId}:null)).prompt
+  async function projectChatInstructions(metadata) {
+    return metadata?.sessionKind === "projectChat" && metadata?.projectId
+      ? (await projectChatContextService.build(metadata.projectId,metadata.sessionId?{id:metadata.sessionId}:null)).prompt
       : "";
   }
 
-  async function withWorkChatCodexContext(options, metadata) {
-    const context = await workChatInstructions(metadata);
+  async function withProjectChatCodexContext(options, metadata) {
+    const context = await projectChatInstructions(metadata);
     if (!context) return options;
     return {
       ...options,
@@ -102,8 +102,8 @@ export function createSessionProviderAttachments({
     };
   }
 
-  async function withWorkChatClaudeContext(options, metadata) {
-    const context = await workChatInstructions(metadata);
+  async function withProjectChatClaudeContext(options, metadata) {
+    const context = await projectChatInstructions(metadata);
     if (!context) return options;
     const systemPrompt = options?.systemPrompt ?? { type: "preset", preset: "claude_code", append: "" };
     return {
@@ -117,6 +117,6 @@ export function createSessionProviderAttachments({
 
   return Object.freeze({
     claudeRuntimeOptionsForSession, collaborationThreadOptionsForSession,
-    withPersistedCodexToolConfirmation, withWorkChatCodexContext, withWorkChatClaudeContext
+    withPersistedCodexToolConfirmation, withProjectChatCodexContext, withProjectChatClaudeContext
   });
 }

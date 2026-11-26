@@ -47,7 +47,7 @@ test("a newer completion clears an older future forecast", () => {
 
 test("parses Nitter RSS items and decodes entities", () => {
   const items = parseRssItems(`<?xml version="1.0"?><rss><channel><item>
-    <title><![CDATA[Codex &amp; ChatGPT Work limits will reset in the next hour]]></title>
+    <title><![CDATA[Codex &amp; ChatGPT Project limits will reset in the next hour]]></title>
     <link>https://nitter.net/thsottiaux/status/123#m</link>
     <guid>https://nitter.net/thsottiaux/status/123#m</guid>
     <pubDate>Tue, 11 Aug 2026 01:00:00 GMT</pubDate>

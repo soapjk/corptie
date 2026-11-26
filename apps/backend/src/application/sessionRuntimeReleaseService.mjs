@@ -1,4 +1,4 @@
-import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 const DEFAULT_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 30_000;
 

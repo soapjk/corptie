@@ -6,7 +6,7 @@ export const taskHierarchyCapabilities = Object.freeze({
   version:1, maxDepth:null, createChild:true, worktreeOperations:true, integrationAcceptance:true
 });
 
-export function readTaskHierarchyPage(store, workId, query) {
+export function readTaskHierarchyPage(store, projectId, query) {
   const allowed = new Set(["parentTaskId","limit","cursor","includeCompleted","includeArchived","q"]);
   for (const key of query.keys()) if (!allowed.has(key) || query.getAll(key).length !== 1) {
     throw taskHierarchyError("INVALID_QUERY", "Invalid hierarchy query", 400);
@@ -18,7 +18,7 @@ export function readTaskHierarchyPage(store, workId, query) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100 || (query.get("cursor")?.length ?? 0) > 2048) throw taskHierarchyError("INVALID_QUERY", "Invalid page bounds", 400);
   const parent = query.get("parentTaskId") ?? "root";
   if (parent !== "root" && !/^task:[^\s]+$/u.test(parent)) throw taskHierarchyError("INVALID_QUERY", "Invalid parent", 400);
-  const page = store.listTaskHierarchyPage({workId,parentTaskId:parent === "root" ? null : parent,
+  const page = store.listTaskHierarchyPage({projectId,parentTaskId:parent === "root" ? null : parent,
     query:query.get("q") ?? "",limit,cursor:query.get("cursor"),
     includeCompleted:query.get("includeCompleted") !== "false",includeArchived:query.get("includeArchived") === "true"});
   const summaries = store.hierarchySummaries([...page.items,...page.ancestors].map(t=>t.id));

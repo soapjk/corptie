@@ -1,4 +1,4 @@
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -9,8 +9,8 @@ import test from "node:test";
 import { promisify } from "node:util";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { builtinRoleAvatarId } from "../src/domain/builtinRoleAvatar.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
-import { WorkDiscussionApplicationService } from "../src/application/workDiscussionApplicationService.mjs";
+import { ProjectApplicationService, ProjectNotFoundError } from "../src/application/projectApplicationService.mjs";
+import { ProjectDiscussionApplicationService } from "../src/application/projectDiscussionApplicationService.mjs";
 import { HubService } from "../src/application/hubService.mjs";
 import { CollaborationRouter } from "../src/application/collaborationRouter.mjs";
 import { MemoryExtractor } from "../src/application/memoryExtractor.mjs";
@@ -20,7 +20,7 @@ import { AssistantService } from "../src/application/assistantService.mjs";
 import { handleEntityHttpRequest } from "../src/application/entityHttpApi.mjs";
 import { SkillRegistryService } from "../src/application/skillRegistryService.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
-import { WorkInitializationService } from "../src/application/workInitializationService.mjs";
+import { ProjectInitializationService } from "../src/application/projectInitializationService.mjs";
 import { createGitWorkspaceSnapshot } from "../src/utils/gitWorktreeInventory.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -53,7 +53,38 @@ function mockRequest(method, pathname, search = "", body = {}, headers = {}) {
   };
 }
 
-function workSessionStartRequest(task, assigneeAgentId, providerId, suffix, title = undefined) {
+test("shared historical detail paths resolve exact entities and prefer a Project on collision", async () => {
+  const ids = [];
+  async function get(path, projectExists) {
+    const id = "repository:historical";
+    const request = mockRequest("GET", path);
+    const response = mockResponse();
+    const result = new Promise(resolve => {
+      response.end = data => resolve({ status: response.statusCode, body: JSON.parse(data) });
+    });
+    const handled = handleEntityHttpRequest({ request, response,
+      url: new URL("/projects/repository%3Ahistorical", request.url),
+      projectService: { getProject: async value => {
+        assert.equal(value, id);
+        if (projectExists) return { id };
+        throw new ProjectNotFoundError(id);
+      } },
+      repositoryApplicationService: { readRepository: async value => {
+        ids.push(value);
+        return { repository: { id: value } };
+      } }
+    });
+    assert.equal(handled, true);
+    return result;
+  }
+  const path = "/projects/repository%3Ahistorical";
+  assert.deepEqual(await get(path, true), { status: 200, body: { id: "repository:historical" } });
+  assert.deepEqual(await get(path, false), { status: 200, body: { project: { id: "repository:historical" } } });
+  assert.equal((await get("/works/repository%3Ahistorical", false)).status, 404);
+  assert.deepEqual(ids, ["repository:historical"]);
+});
+
+function projectSessionStartRequest(task, assigneeAgentId, providerId, suffix, title = undefined) {
   const sourceSessionId = `session:http-source:${suffix}`;
   return {
     pathname: `/tasks/${encodeURIComponent(task.id)}/start`,
@@ -80,7 +111,7 @@ async function createServices() {
   await store.initialize();
   const entityEvents = [];
   const onEntityChanged = (type, payload) => entityEvents.push({ type, payload });
-  const workService = new WorkApplicationService({ store, onEntityChanged });
+  const projectService = new ProjectApplicationService({ store, onEntityChanged });
   const taskCompletionService = new TaskCompletionService({ store, onCompleted: (entity) => {
     onEntityChanged("TaskChanged", { action: "user-intent-completion", entity });
   } });
@@ -90,34 +121,34 @@ async function createServices() {
     directory,
     entityEvents,
     onEntityChanged,
-    workService,
+    projectService,
     taskCompletionService,
     hubService,
     memoryRecallService: new MemoryRecallService({ store, hubService }),
     memoryLifecycleService: new MemoryLifecycleService({ store }),
     router: new CollaborationRouter({ store }),
     memoryExtractor: new MemoryExtractor({ store }),
-    assistantService: new AssistantService({ store, workService, onEntityChanged }),
-    skillRegistryService: new SkillRegistryService({ store: workWorkspaceTestStore(store), skillsDirs: {}, cacheRoot: join(directory, "skill-cache") })
+    assistantService: new AssistantService({ store, projectService, onEntityChanged }),
+    skillRegistryService: new SkillRegistryService({ store: projectWorkspaceTestStore(store), skillsDirs: {}, cacheRoot: join(directory, "skill-cache") })
   };
 }
 
 async function callApi({ method, pathname, search = "", body, headers, ...services }) {
   let requestBody = body;
-  if (method === "POST" && pathname === "/works"
+  if (method === "POST" && pathname === "/projects"
     && !Object.hasOwn(body ?? {}, "contributorAgentIds")) {
     let contributor = services.store.listAgents().find((agent) => agent.status === "available");
     contributor ??= services.store.createAgent({
-      name: "Work Test Contributor",
+      name: "Project Test Contributor",
       role: "independentContributor"
     });
     requestBody = { ...(body ?? {}), contributorAgentIds: [contributor.agentId] };
   }
   const requestHeaders = { ...(headers ?? {}) };
   if (method === "POST" && pathname === "/tasks") {
-    const work = services.store.getWork(requestBody.workId);
-    const mainAgentId = requestBody.mainAgentId ?? work?.contributorAgentIds?.[0]
-      ?? work?.contributor_agent_ids?.[0];
+    const project = services.store.getProject(requestBody.projectId);
+    const mainAgentId = requestBody.mainAgentId ?? project?.contributorAgentIds?.[0]
+      ?? project?.contributor_agent_ids?.[0];
     const sourceSessionId = requestBody.sourceSessionId ?? `session:test-task-create:${randomUUID()}`;
     requestBody = {
       ...requestBody,
@@ -135,10 +166,10 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
   const request = mockRequest(method, pathname, search, requestBody, requestHeaders);
   const response = mockResponse();
   const url = new URL(request.url);
-  const startWorkSession = services.startWorkSession ?? (services.launchSession
+  const startProjectSession = services.startProjectSession ?? (services.launchSession
     ? async (input) => {
-        const task = services.workService.store.getTask(input.taskId);
-        const agent = services.workService.store.getAgent(input.assigneeAgentId);
+        const task = services.projectService.store.getTask(input.taskId);
+        const agent = services.projectService.store.getAgent(input.assigneeAgentId);
         const session = await services.launchSession({
           task,
           agent,
@@ -146,10 +177,10 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
           title: input.title,
           observePerformance: () => {}
         });
-        const bound = services.workService.store.bindSessionToTask(
-          session.id, task.id, task.work_id
+        const bound = services.projectService.store.bindSessionToTask(
+          session.id, task.id, task.project_id
         );
-        services.workService.store.updateTask(task.id, {
+        services.projectService.store.updateTask(task.id, {
           lifecycleState: "in_progress", mainAgentId: agent.agentId, executionStatus: "running"
         });
         return {
@@ -158,10 +189,10 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
         };
       }
     : async (input) => {
-        const task = services.workService.store.getTask(input.taskId);
-        const agent = services.workService.store.getAgent(input.assigneeAgentId);
+        const task = services.projectService.store.getTask(input.taskId);
+        const agent = services.projectService.store.getAgent(input.assigneeAgentId);
         const sessionId = `session:auto:${task.id}`;
-        services.workService.store.upsertSession({
+        services.projectService.store.upsertSession({
           id: sessionId,
           title: task.title,
           agent: agent.name,
@@ -169,34 +200,34 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
           provider: input.providerId,
           status: "running",
           sessionKind: "worker",
-          workId: task.work_id,
+          projectId: task.project_id,
           taskId: task.id
         });
-        const bound = services.workService.store.bindSessionToTask(sessionId, task.id, task.work_id);
-        services.workService.store.updateTask(task.id, {
+        const bound = services.projectService.store.bindSessionToTask(sessionId, task.id, task.project_id);
+        services.projectService.store.updateTask(task.id, {
           lifecycleState: "in_progress",
           mainAgentId: agent.agentId,
           executionStatus: "running"
         });
         return { status: "ready", session: bound, receipt: { status: "ready" } };
       });
-  const ensureWorkChatSession = services.ensureWorkChatSession ?? (async work => {
-    const existing = services.store.getWorkChatSession(work.id);
+  const ensureProjectChatSession = services.ensureProjectChatSession ?? (async project => {
+    const existing = services.store.getProjectChatSession(project.id);
     if (existing) return existing;
-    const agent = services.store.getAgent(work.contributorAgentIds[0]);
-    const sessionId = `work-chat:${work.id}`;
-    services.store.createSession({ id: sessionId, title: `${work.name}_Chat`, agentId: agent.agentId,
-      sessionKind: "workChat", workId: work.id });
-    return services.store.bindSessionToWork(sessionId, work.id);
+    const agent = services.store.getAgent(project.contributorAgentIds[0]);
+    const sessionId = `project-chat:${project.id}`;
+    services.store.createSession({ id: sessionId, title: `${project.name}_Chat`, agentId: agent.agentId,
+      sessionKind: "projectChat", projectId: project.id });
+    return services.store.bindSessionToProject(sessionId, project.id);
   });
-  const initializer = new WorkInitializationService({
-    store: services.store, workService: services.workService, resolveProviderId: () => "test-provider",
-    discussionService: { open: async ({ workId }) => {
-      const session = await ensureWorkChatSession(services.workService.getWork(workId));
+  const initializer = new ProjectInitializationService({
+    store: services.store, projectService: services.projectService, resolveProviderId: () => "test-provider",
+    discussionService: { open: async ({ projectId }) => {
+      const session = await ensureProjectChatSession(services.projectService.getProject(projectId));
       if (!services.store.getLogicalSessionByLegacySessionId(session.id)) {
         services.store.createLogicalSessionRoute({ logicalSessionId: `logical:${session.id}`, legacySessionId: session.id,
           providerThreadId: session.id, providerSessionId: session.id, providerId: "test-provider",
-          boundCwd: services.store.resolveWorkspaceRoot(services.workService.getWork(workId).workspaceId), sessionName: session.title });
+          boundCwd: services.store.resolveWorkspaceRoot(services.projectService.getProject(projectId).workspaceId), sessionName: session.title });
       }
       return { session };
     } },
@@ -206,8 +237,8 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
     request,
     response,
     url,
-    workService: services.workService,
-    createWork: Object.hasOwn(services, "createWork") ? services.createWork : (input, options) => initializer.createForClient(input, options),
+    projectService: services.projectService,
+    createProject: Object.hasOwn(services, "createProject") ? services.createProject : (input, options) => initializer.createForClient(input, options),
     hubService: services.hubService,
     router: services.router,
     memoryExtractor: services.memoryExtractor,
@@ -218,13 +249,13 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
     backgroundAgentService: services.backgroundAgentService,
     createSession: services.createSession,
     launchSession: services.launchSession,
-    startWorkSession,
+    startProjectSession,
     defaultSessionProviderId: "test-provider",
     getTaskStartup: services.getTaskStartup,
     getSessionStartupBinding: services.getSessionStartupBinding,
     launchAgentSession: services.launchAgentSession,
-    workDiscussionService: services.workDiscussionService,
-    ensureWorkChatSession,
+    projectDiscussionService: services.projectDiscussionService,
+    ensureProjectChatSession,
     inspectTaskWorktree: services.inspectTaskWorktree,
     reclaimTaskWorktree: services.reclaimTaskWorktree,
     inspectTaskDeletion: services.inspectTaskDeletion,
@@ -238,8 +269,8 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
     observeTaskPerformance: services.observeTaskPerformance,
     observeFormAssistPerformance: services.observeFormAssistPerformance,
     registerGitRepository: services.registerGitRepository,
-    saveWorkAvatarFile: services.saveWorkAvatarFile,
-    clearWorkAvatarFile: services.clearWorkAvatarFile,
+    saveProjectAvatarFile: services.saveProjectAvatarFile,
+    clearProjectAvatarFile: services.clearProjectAvatarFile,
     auditLog: services.auditLog,
     onEntityChanged: services.onEntityChanged
   });
@@ -382,7 +413,7 @@ test("Task deletion endpoints expose preflight and execute only through the safe
       pathname: "/tasks/task%3Aone/actions/delete",
       body: {
         mode: "force", acknowledgeDataLoss: true,
-        deleteWorktree: true, artifactDisposition: "work"
+        deleteWorktree: true, artifactDisposition: "project"
       },
       deleteTaskSafely: async (taskId, input, actor) => {
         calls.push(["delete", taskId, input, actor]);
@@ -407,7 +438,7 @@ test("Task deletion endpoints expose preflight and execute only through the safe
       ["inspect", "task:one", { type: "user", id: "user:local-macos" }],
       ["delete", "task:one", {
         mode: "force", acknowledgeDataLoss: true,
-        deleteWorktree: true, artifactDisposition: "work"
+        deleteWorktree: true, artifactDisposition: "project"
       }, { type: "user", id: "user:local-macos" }]
     ]);
   } finally {
@@ -511,9 +542,9 @@ test("Task restore endpoint delegates the atomic execution recovery flow", async
   const services = await createServices();
   try {
     const agent = services.store.createAgent({ name: "Recovery agent", role: "independentContributor" });
-    const task = services.workService.createTask({
-      workId: services.workService.createWork({
-        name: "Recovery_work",
+    const task = services.projectService.createTask({
+      projectId: services.projectService.createProject({
+        name: "Recovery_project",
 
         contributorAgentIds: [agent.agentId]
       }).id,
@@ -771,7 +802,7 @@ test("POST /assist/form-draft generates every field without creating an entity",
   }
 });
 
-test("POST /assist/form-draft shares one structured contract across Agent and Work forms without targetDate", async () => {
+test("POST /assist/form-draft shares one structured contract across Agent and Project forms without targetDate", async () => {
   const services = await createServices();
   try {
     const calls = [];
@@ -818,11 +849,11 @@ test("POST /assist/form-draft shares one structured contract across Agent and Wo
       backgroundAgentService,
       ...services
     });
-    const workResult = await callApi({
+    const projectResult = await callApi({
       method: "POST",
       pathname: "/assist/form-draft",
       body: {
-        formType: "work",
+        formType: "project",
         prompt: "统一创建页",
         currentValues: {
           name: "",
@@ -837,16 +868,16 @@ test("POST /assist/form-draft shares one structured contract across Agent and Wo
 
     assert.equal(agentResult.statusCode, 200);
     assert.equal(Object.hasOwn(agentResult.body.fields, "role"), false);
-    assert.equal(workResult.statusCode, 200);
-    assert.equal(Object.hasOwn(workResult.body.fields, "targetDate"), false);
-    assert.equal(workResult.body.fields.profile, "software");
+    assert.equal(projectResult.statusCode, 200);
+    assert.equal(Object.hasOwn(projectResult.body.fields, "targetDate"), false);
+    assert.equal(projectResult.body.fields.profile, "software");
     assert.equal(calls[0].agentId, "agent:test-drafter");
     assert.equal(calls[0].purpose, calls[1].purpose);
     assert.match(calls[0].developerInstructions, /Never start with a digit/);
     assert.match(calls[0].developerInstructions, /hyphens.*underscores/);
     assert.match(calls[1].prompt, /cannot start with a digit/);
     assert.equal(services.store.listAgents().length, 1);
-    assert.equal(services.store.listWorks().length, 0);
+    assert.equal(services.store.listProjects().length, 0);
   } finally {
     await services.store.close();
     await rm(services.directory, { recursive: true, force: true });
@@ -992,7 +1023,7 @@ test("POST /assist/form-draft rejects unknown input and malformed Agent fields",
   }
 });
 
-test("POST /assist/form-draft rejects generated Work, Task, and Agent names with spaces or punctuation", async () => {
+test("POST /assist/form-draft rejects generated Project, Task, and Agent names with spaces or punctuation", async () => {
   const services = await createServices();
   try {
     const cases = [
@@ -1004,7 +1035,7 @@ test("POST /assist/form-draft rejects generated Work, Task, and Agent names with
         }
       },
       {
-        formType: "work",
+        formType: "project",
         fields: {
           name: "1Console-UI", description: "持续改进控制台", profile: "software", tags: "macos"
         }
@@ -1060,62 +1091,62 @@ test("POST /sessions delegates Provider-only creation when no Task binding is re
   }
 });
 
-test("POST /works rejects metadata-only fallback when complete creation is unavailable", async () => {
+test("POST /projects rejects metadata-only fallback when complete creation is unavailable", async () => {
   const services = await createServices();
   try {
-    const response = await callApi({ method: "POST", pathname: "/works", body: { name: "Work" }, ...services, createWork: null });
+    const response = await callApi({ method: "POST", pathname: "/projects", body: { name: "Project" }, ...services, createProject: null });
     assert.equal(response.statusCode, 503);
     assert.equal(response.body.code, "CAPABILITY_UNAVAILABLE");
-    assert.equal(services.store.listWorks().length, 0);
+    assert.equal(services.store.listProjects().length, 0);
     assert.equal(services.store.listWorkspaces().length, 0);
   } finally { await services.store.close(); await rm(services.directory, { recursive: true, force: true }); }
 });
 
-test("POST /works rejects a Workspace without an actual directory", async () => {
+test("POST /projects rejects a Workspace without an actual directory", async () => {
   const services = await createServices();
   try {
     const workspace = services.store.createWorkspace();
-    const response = await callApi({ method: "POST", pathname: "/works", body: { name: "Work", workspaceId: workspace.workspaceId }, ...services });
+    const response = await callApi({ method: "POST", pathname: "/projects", body: { name: "Project", workspaceId: workspace.workspaceId }, ...services });
     assert.equal(response.statusCode, 409);
-    assert.equal(response.body.code, "WORK_DIRECTORY_REQUIRED");
-    assert.equal(services.store.listWorks().length, 0);
+    assert.equal(response.body.code, "PROJECT_DIRECTORY_REQUIRED");
+    assert.equal(services.store.listProjects().length, 0);
     assert.equal(services.store.listWorkspaces().length, 1);
   } finally { await services.store.close(); await rm(services.directory, { recursive: true, force: true }); }
 });
 
-test("POST /works → 创建，GET /works → 列表", async () => {
+test("POST /projects → 创建，GET /projects → 列表", async () => {
   const services = await createServices();
   try {
-    const created = await callApi({ method: "POST", pathname: "/works", body: { name: "重构Corptie" }, ...services });
+    const created = await callApi({ method: "POST", pathname: "/projects", body: { name: "重构Corptie" }, ...services });
     assert.equal(created.statusCode, 201);
     assert.ok(created.body.id);
     assert.ok((await stat(created.body.directory)).isDirectory());
-    assert.ok(created.body.workChat.logicalSessionId);
-    const chat = services.store.getWorkChatSession(created.body.id);
+    assert.ok(created.body.projectChat.logicalSessionId);
+    const chat = services.store.getProjectChatSession(created.body.id);
     assert.ok(chat);
     assert.equal(chat.title, "重构Corptie · 讨论");
 
-    const listed = await callApi({ method: "GET", pathname: "/works", ...services });
+    const listed = await callApi({ method: "GET", pathname: "/projects", ...services });
     assert.equal(listed.statusCode, 200);
-    assert.equal(listed.body.works.length, 1);
+    assert.equal(listed.body.projects.length, 1);
   } finally {
     await services.store.close();
     await rm(services.directory, { recursive: true, force: true });
   }
 });
 
-test("POST /works requires a Contributor Agent before creating Work or Work Chat", async () => {
+test("POST /projects requires a Contributor Agent before creating Project or Project Chat", async () => {
   const services = await createServices();
   try {
     const rejected = await callApi({
       method: "POST",
-      pathname: "/works",
+      pathname: "/projects",
       body: { name: "没有Agent的目标", contributorAgentIds: [] },
       ...services
     });
     assert.equal(rejected.statusCode, 400);
-    assert.equal(rejected.body.code, "WORK_CONTRIBUTOR_REQUIRED");
-    assert.equal(services.store.listWorks().length, 0);
+    assert.equal(rejected.body.code, "PROJECT_CONTRIBUTOR_REQUIRED");
+    assert.equal(services.store.listProjects().length, 0);
     assert.equal(services.store.listSessions().length, 0);
   } finally {
     await services.store.close();
@@ -1123,27 +1154,27 @@ test("POST /works requires a Contributor Agent before creating Work or Work Chat
   }
 });
 
-test("Work create and edit persist a managed avatar", async () => {
+test("Project create and edit persist a managed avatar", async () => {
   const services = await createServices();
   try {
     const contributor = services.store.createAgent({ name: "Avatar Owner", role: "independentContributor" });
-    const source = join(services.directory, "work-avatar.png");
+    const source = join(services.directory, "project-avatar.png");
     const managed = join(services.directory, "managed-work-avatar.png");
     await writeFile(source, "avatar-bytes");
     const created = await callApi({
       method: "POST",
-      pathname: "/works",
+      pathname: "/projects",
       body: {
         id: "work:avatar-test",
         name: "头像目标",
         avatarPath: source,
         contributorAgentIds: [contributor.agentId]
       },
-      saveWorkAvatarFile: async () => {
+      saveProjectAvatarFile: async () => {
         await copyFile(source, managed);
         return managed;
       },
-      clearWorkAvatarFile: async () => rm(managed, { force: true }),
+      clearProjectAvatarFile: async () => rm(managed, { force: true }),
       ...services
     });
     assert.equal(created.statusCode, 201);
@@ -1152,9 +1183,9 @@ test("Work create and edit persist a managed avatar", async () => {
 
     const cleared = await callApi({
       method: "PATCH",
-      pathname: `/works/${created.body.id}`,
+      pathname: `/projects/${created.body.id}`,
       body: { avatarPath: null },
-      clearWorkAvatarFile: async () => rm(managed, { force: true }),
+      clearProjectAvatarFile: async () => rm(managed, { force: true }),
       ...services
     });
     assert.equal(cleared.statusCode, 200);
@@ -1169,20 +1200,20 @@ test("Work create and edit persist a managed avatar", async () => {
 test("POST 创建接口按客户端 ID 幂等，冲突重放返回 409 而非数据库异常", async () => {
   const services = await createServices();
   try {
-    const workBody = { id: "work:http-idempotent", name: "幂等目标" };
-    const firstWork = await callApi({ method: "POST", pathname: "/works", body: workBody, ...services });
-    const retriedWork = await callApi({ method: "POST", pathname: "/works", body: workBody, ...services });
-    assert.equal(firstWork.statusCode, 201);
-    assert.equal(retriedWork.statusCode, 201);
-    assert.equal(services.store.listWorks().length, 1);
-    assert.equal(services.store.listSessionsByWork(workBody.id).filter(
-      (session) => session.sessionKind === "workChat"
+    const projectBody = { id: "work:http-idempotent", name: "幂等目标" };
+    const firstProject = await callApi({ method: "POST", pathname: "/projects", body: projectBody, ...services });
+    const retriedProject = await callApi({ method: "POST", pathname: "/projects", body: projectBody, ...services });
+    assert.equal(firstProject.statusCode, 201);
+    assert.equal(retriedProject.statusCode, 201);
+    assert.equal(services.store.listProjects().length, 1);
+    assert.equal(services.store.listSessionsByProject(projectBody.id).filter(
+      (session) => session.sessionKind === "projectChat"
     ).length, 1);
 
     const conflict = await callApi({
       method: "POST",
-      pathname: "/works",
-      body: { ...workBody, name: "冲突目标" },
+      pathname: "/projects",
+      body: { ...projectBody, name: "冲突目标" },
       ...services
     });
     assert.equal(conflict.statusCode, 409);
@@ -1191,7 +1222,7 @@ test("POST 创建接口按客户端 ID 幂等，冲突重放返回 409 而非数
 
     const taskBody = {
       id: "task:http-idempotent",
-      workId: workBody.id,
+      projectId: projectBody.id,
       title: "幂等工作项"
     };
     const firstTask = await callApi({ method: "POST", pathname: "/tasks", body: taskBody, ...services });
@@ -1206,12 +1237,12 @@ test("POST 创建接口按客户端 ID 幂等，冲突重放返回 409 而非数
   }
 });
 
-test("Work/Task HTTP validation returns structured errors without SQLite details", async () => {
+test("Project/Task HTTP validation returns structured errors without SQLite details", async () => {
   const services = await createServices();
   try {
     const unknown = await callApi({
       method: "POST",
-      pathname: "/works",
+      pathname: "/projects",
       body: { name: "Invalid", workspacePath: "/tmp/repo" },
       ...services
     });
@@ -1223,7 +1254,7 @@ test("Work/Task HTTP validation returns structured errors without SQLite details
 
     const wrongType = await callApi({
       method: "POST",
-      pathname: "/works",
+      pathname: "/projects",
       body: { name: "Invalid", description: { invalid: true } },
       ...services
     });
@@ -1232,28 +1263,28 @@ test("Work/Task HTTP validation returns structured errors without SQLite details
     assert.equal(wrongType.body.field, "description");
     assert.equal(wrongType.body.expected, "string");
     assert.doesNotMatch(wrongType.body.error, /SQLite|bind|constraint/i);
-    assert.equal(services.store.listWorks().length, 0);
+    assert.equal(services.store.listProjects().length, 0);
 
     const contributor = services.store.createAgent({ name: "Valid contributor", role: "independentContributor" });
-    const work = await callApi({
-      method: "POST", pathname: "/works",
+    const project = await callApi({
+      method: "POST", pathname: "/projects",
       body: { name: "Valid", contributorAgentIds: [contributor.agentId] }, ...services
     });
     const invalidPatch = await callApi({
       method: "PATCH",
-      pathname: `/works/${work.body.id}`,
+      pathname: `/projects/${project.body.id}`,
       body: { agentId: "agent:missing" },
       ...services
     });
     assert.equal(invalidPatch.statusCode, 400);
     assert.equal(invalidPatch.body.code, "UNKNOWN_PATCH_FIELD");
     assert.equal(invalidPatch.body.field, "agentId");
-    assert.equal(services.store.getWork(work.body.id).name, "Valid");
+    assert.equal(services.store.getProject(project.body.id).name, "Valid");
 
     const task = await callApi({
       method: "POST",
       pathname: "/tasks",
-      body: { workId: work.body.id, title: "Validitem" },
+      body: { projectId: project.body.id, title: "Validitem" },
       ...services
     });
     const invalidTaskPatch = await callApi({
@@ -1289,7 +1320,7 @@ test("Work/Task HTTP validation returns structured errors without SQLite details
   }
 });
 
-test("Work, Task, and Agent HTTP writes reject names containing spaces or punctuation", async () => {
+test("Project, Task, and Agent HTTP writes reject names containing spaces or punctuation", async () => {
   const services = await createServices();
   try {
     const invalidAgent = await callApi({
@@ -1298,21 +1329,21 @@ test("Work, Task, and Agent HTTP writes reject names containing spaces or punctu
     assert.equal(invalidAgent.statusCode, 400);
     assert.equal(invalidAgent.body.code, "INVALID_ENTITY_NAME");
 
-    const invalidWork = await callApi({
-      method: "POST", pathname: "/works", body: { name: "1Work-One" }, ...services
+    const invalidProject = await callApi({
+      method: "POST", pathname: "/projects", body: { name: "1Work-One" }, ...services
     });
-    assert.equal(invalidWork.statusCode, 400);
-    assert.equal(invalidWork.body.code, "INVALID_ENTITY_NAME");
+    assert.equal(invalidProject.statusCode, 400);
+    assert.equal(invalidProject.body.code, "INVALID_ENTITY_NAME");
 
     const contributor = services.store.createAgent({ name: "Contributor" });
-    const work = services.workService.createWork({
-      name: "ValidWork",
+    const project = services.projectService.createProject({
+      name: "ValidProject",
       contributorAgentIds: [contributor.agentId]
     });
     const invalidTask = await callApi({
       method: "POST",
       pathname: "/tasks",
-      body: { workId: work.id, title: "Task。One", mainAgentId: contributor.agentId },
+      body: { projectId: project.id, title: "Task。One", mainAgentId: contributor.agentId },
       ...services
     });
     assert.equal(invalidTask.statusCode, 400);
@@ -1334,75 +1365,75 @@ test("Work, Task, and Agent HTTP writes reject names containing spaces or punctu
   }
 });
 
-test("POST /works/:id/sessions creates at most one Work Chat and rejects invalid configurations", async () => {
+test("POST /projects/:id/sessions creates at most one Project Chat and rejects invalid configurations", async () => {
   const services = await createServices();
   try {
     const planner = services.store.createAgent({ name: "Planner", role: "independentContributor" });
     const builder = services.store.createAgent({ name: "Builder", role: "independentContributor" });
     const outsider = services.store.createAgent({ name: "Outsider", role: "independentContributor" });
-    const work = services.workService.createWork({
+    const project = services.projectService.createProject({
       name: "Work_Chat",
       contributorAgentIds: [planner.agentId, builder.agentId]
     });
     const calls = [];
-    const launchWorkChatSession = async (input) => {
+    const launchProjectChatSession = async (input) => {
       calls.push(input);
       return {
-        id: `work-chat:${calls.length}`, title: "Planning", agent: input.agent.name, agentId: input.agent.agentId,
-        sessionKind: "workChat", workId: work.id, taskId: null,
+        id: `project-chat:${calls.length}`, title: "Planning", agent: input.agent.name, agentId: input.agent.agentId,
+        sessionKind: "projectChat", projectId: project.id, taskId: null,
         status: "running", progress: 0.5, summary: "Starting", updatedAt: new Date().toISOString(), accent: "cyan"
       };
     };
-    services.workDiscussionService = new WorkDiscussionApplicationService({ workService: services.workService, launch: launchWorkChatSession });
+    services.projectDiscussionService = new ProjectDiscussionApplicationService({ projectService: services.projectService, launch: launchProjectChatSession });
     const created = await callApi({
       method: "POST",
-      pathname: `/works/${work.id}/sessions`,
+      pathname: `/projects/${project.id}/sessions`,
       body: { agentId: planner.agentId, providerId: "codex-app-server", title: "Planning" },
-      launchWorkChatSession,
+      launchProjectChatSession,
       ...services
     });
     assert.equal(created.statusCode, 201);
-    assert.equal(created.body.session.sessionKind, "workChat");
-    assert.equal(created.body.session.workId, work.id);
+    assert.equal(created.body.session.sessionKind, "projectChat");
+    assert.equal(created.body.session.projectId, project.id);
     assert.equal(created.body.session.taskId, null);
 
     services.store.upsertSession(created.body.session);
-    services.store.bindSessionToWork(created.body.session.id, work.id);
+    services.store.bindSessionToProject(created.body.session.id, project.id);
     const reused = await callApi({
       method: "POST",
-      pathname: `/works/${work.id}/sessions`,
+      pathname: `/projects/${project.id}/sessions`,
       body: { agentId: builder.agentId, providerId: "codex-app-server", title: "Duplicate" },
-      launchWorkChatSession,
+      launchProjectChatSession,
       ...services
     });
     assert.equal(reused.statusCode, 200);
     assert.equal(reused.body.session.id, created.body.session.id);
     assert.equal(reused.body.created, false);
     assert.deepEqual(calls.map((call) => call.agent.agentId), [planner.agentId]);
-    assert.equal(calls[0].work.id, work.id);
+    assert.equal(calls[0].project.id, project.id);
 
     const rejected = await callApi({
       method: "POST",
-      pathname: `/works/${work.id}/sessions`,
+      pathname: `/projects/${project.id}/sessions`,
       body: { agentId: outsider.agentId },
-      launchWorkChatSession,
+      launchProjectChatSession,
       ...services
     });
     assert.equal(rejected.statusCode, 403);
-    assert.equal(rejected.body.code, "AGENT_OUTSIDE_WORK");
+    assert.equal(rejected.body.code, "AGENT_OUTSIDE_PROJECT");
     assert.equal(calls.length, 1);
 
     const invalidProvider = await callApi({
       method: "POST",
-      pathname: `/works/${work.id}/sessions`,
+      pathname: `/projects/${project.id}/sessions`,
       body: { agentId: planner.agentId },
-      launchWorkChatSession,
+      launchProjectChatSession,
       ...services
     });
     assert.equal(invalidProvider.statusCode, 400);
     assert.equal(invalidProvider.body.code, "INVALID_INPUT");
-    assert.equal(services.store.listSessionsByWork(work.id).filter(
-      (session) => session.sessionKind === "workChat"
+    assert.equal(services.store.listSessionsByProject(project.id).filter(
+      (session) => session.sessionKind === "projectChat"
     ).length, 1);
   } finally {
     await services.store.close();
@@ -1413,20 +1444,20 @@ test("POST /works/:id/sessions creates at most one Work Chat and rejects invalid
 test("entity mutations publish provider-neutral refresh events", async () => {
   const services = await createServices();
   try {
-    const work = await callApi({
-      method: "POST", pathname: "/works", body: { name: "事件目标" }, ...services
+    const project = await callApi({
+      method: "POST", pathname: "/projects", body: { name: "事件目标" }, ...services
     });
     await callApi({
       method: "POST",
       pathname: "/tasks",
-      body: { workId: work.body.id, title: "事件任务" },
+      body: { projectId: project.body.id, title: "事件任务" },
       ...services
     });
     await callApi({ method: "POST", pathname: "/agents", body: { name: "事件Agent" }, ...services });
 
     assert.deepEqual(
       services.entityEvents.map((event) => event.type),
-      ["WorkChanged", "TaskChanged", "AgentChanged"]
+      ["ProjectChanged", "TaskChanged", "AgentChanged"]
     );
   } finally {
     await services.store.close();
@@ -1518,7 +1549,7 @@ test("Skill deletion HTTP failure returns audit operation and never reports succ
   }
 });
 
-test("Work uniquely owns one Workspace and normalized contributors", async () => {
+test("Project uniquely owns one Workspace and normalized contributors", async () => {
   const services = await createServices();
   try {
     const repositoryRoot = join(services.directory, "repository");
@@ -1531,7 +1562,7 @@ test("Work uniquely owns one Workspace and normalized contributors", async () =>
     const agentId = agent.body.agent.agentId;
 
     const a = await callApi({
-      method: "POST", pathname: "/works",
+      method: "POST", pathname: "/projects",
       body: {
         name: "目标A",
         workspaceId: services.store.getGitRepository(repositoryId).workspaceId,
@@ -1544,10 +1575,10 @@ test("Work uniquely owns one Workspace and normalized contributors", async () =>
     assert.equal(a.body.workspaceId, services.store.getGitRepository(repositoryId).workspaceId);
     assert.deepEqual(a.body.contributorAgentIds, [agentId]);
     assert.equal(a.body.primaryAgentId, agentId);
-    assert.equal(services.store.listWorkContributors(a.body.id).length, 1);
+    assert.equal(services.store.listProjectContributors(a.body.id).length, 1);
 
     const duplicate = await callApi({
-      method: "POST", pathname: "/works",
+      method: "POST", pathname: "/projects",
       body: {
         name: "目标B",
         workspaceId: a.body.workspaceId,
@@ -1571,13 +1602,13 @@ test("Work uniquely owns one Workspace and normalized contributors", async () =>
 test("POST /tasks 挂 work + 依赖环 409", async () => {
   const services = await createServices();
   try {
-    const work = await callApi({ method: "POST", pathname: "/works", body: { name: "目标" }, ...services });
-    const workId = work.body.id;
+    const project = await callApi({ method: "POST", pathname: "/projects", body: { name: "目标" }, ...services });
+    const projectId = project.body.id;
 
     const itemA = await callApi({
       method: "POST",
       pathname: "/tasks",
-      body: { workId, title: "A" },
+      body: { projectId, title: "A" },
       ...services
     });
     assert.equal(itemA.statusCode, 201);
@@ -1592,7 +1623,7 @@ test("POST /tasks 挂 work + 依赖环 409", async () => {
     const itemB = await callApi({
       method: "POST",
       pathname: "/tasks",
-      body: { workId, title: "B" },
+      body: { projectId, title: "B" },
       ...services
     });
 
@@ -1624,17 +1655,17 @@ test("Task revision HTTP atomically snapshots the previous problem definition", 
   const services = await createServices();
   try {
     const contributor = services.store.createAgent({ name: "Evolving agent", role: "independentContributor" });
-    const work = services.workService.createWork({
-      name: "Evolving_work", contributorAgentIds: [contributor.agentId]
+    const project = services.projectService.createProject({
+      name: "Evolving_project", contributorAgentIds: [contributor.agentId]
     });
-    const task = services.workService.createTask({
-      workId: work.id,
+    const task = services.projectService.createTask({
+      projectId: project.id,
       title: "First_problem"});
     services.store.createSession({
       id: "session:task-revision-http",
       title: "Task worker",
       sessionKind: "worker",
-      workId: work.id,
+      projectId: project.id,
       taskId: task.id
     });
 
@@ -1690,13 +1721,13 @@ test("binding a valid Workspace is persisted and immediately visible to Task sta
     const agent = services.store.createAgent({
       name: "Immediate starter", role: "independentContributor", status: "available"
     });
-    const work = services.workService.createWork({
+    const project = services.projectService.createProject({
       name: "Immediate_binding",
       workspaceId: services.store.getGitRepository(repositoryId).workspaceId,
       contributorAgentIds: [agent.agentId]
     });
-    const item = services.workService.createTask({
-      workId: work.id,
+    const item = services.projectService.createTask({
+      projectId: project.id,
       title: "Bind_then_start",
       mainAgentId: agent.agentId
     });
@@ -1713,8 +1744,8 @@ test("binding a valid Workspace is persisted and immediately visible to Task sta
     let observedRepositoryId = null;
     const started = await callApi({
       method: "POST",
-      ...workSessionStartRequest(services.store.getTask(item.id), agent.agentId, "codex-app-server", "immediate"),
-      startWorkSession: async (input) => {
+      ...projectSessionStartRequest(services.store.getTask(item.id), agent.agentId, "codex-app-server", "immediate"),
+      startProjectSession: async (input) => {
         assert.equal(input.assigneeAgentId, agent.agentId);
         assert.equal(Object.hasOwn(input, "agentId"), false);
         observedRepositoryId = services.store.getTaskWorkspaceContext(input.taskId).repository.id;
@@ -1737,14 +1768,14 @@ test("binding a valid Workspace is persisted and immediately visible to Task sta
 test("Task completion requires a passing evidence-backed acceptance assessment", async () => {
   const services = await createServices();
   try {
-    const work = await callApi({
-      method: "POST", pathname: "/works", body: { name: "验收目标" }, ...services
+    const project = await callApi({
+      method: "POST", pathname: "/projects", body: { name: "验收目标" }, ...services
     });
     const created = await callApi({
       method: "POST",
       pathname: "/tasks",
       body: {
-        workId: work.body.id,
+        projectId: project.body.id,
         title: "验收任务"},
       ...services
     });
@@ -1755,7 +1786,7 @@ test("Task completion requires a passing evidence-backed acceptance assessment",
       provider: "codex-app-server",
       status: "complete"
     });
-    services.workService.bindSession("acceptance-session", created.body.id);
+    services.projectService.bindSession("acceptance-session", created.body.id);
 
     await callApi({
       method: "PATCH",
@@ -1860,7 +1891,7 @@ test("Task completion requires a passing evidence-backed acceptance assessment",
     assert.equal(reassessed.body.completionSuggestion.recommended, true);
 
     const completed = await completeThroughMacOSIntent(
-      services, services.workService.getTask(created.body.id), "passing-assessment"
+      services, services.projectService.getTask(created.body.id), "passing-assessment"
     );
     assert.equal(completed.statusCode, 200);
     assert.equal(completed.body.task.lifecycleState, "done");
@@ -1874,14 +1905,14 @@ test("Task completion requires a passing evidence-backed acceptance assessment",
 test("explicit user confirmation completes an in-progress Task without automatic proof", async () => {
   const services = await createServices();
   try {
-    const work = await callApi({
-      method: "POST", pathname: "/works", body: { name: "人工裁决目标" }, ...services
+    const project = await callApi({
+      method: "POST", pathname: "/projects", body: { name: "人工裁决目标" }, ...services
     });
     const created = await callApi({
       method: "POST",
       pathname: "/tasks",
       body: {
-        workId: work.body.id,
+        projectId: project.body.id,
         title: "人工确认任务"},
       ...services
     });
@@ -1903,7 +1934,7 @@ test("explicit user confirmation completes an in-progress Task without automatic
     assert.equal(services.store.listTaskCompletionOperations(created.body.id).length, 0);
 
     const completed = await completeThroughMacOSIntent(
-      services, services.workService.getTask(created.body.id), "without-assessment"
+      services, services.projectService.getTask(created.body.id), "without-assessment"
     );
     assert.equal(completed.statusCode, 200);
     assert.equal(completed.body.task.lifecycleState, "done");
@@ -1930,14 +1961,14 @@ test("explicit user confirmation completes an in-progress Task without automatic
 test("explicit user confirmation completes an in-progress Task after automated acceptance fails", async () => {
   const services = await createServices();
   try {
-    const work = await callApi({
-      method: "POST", pathname: "/works", body: { name: "未通过后人工裁决目标" }, ...services
+    const project = await callApi({
+      method: "POST", pathname: "/projects", body: { name: "未通过后人工裁决目标" }, ...services
     });
     const created = await callApi({
       method: "POST",
       pathname: "/tasks",
       body: {
-        workId: work.body.id,
+        projectId: project.body.id,
         title: "未通过后人工确认任务"},
       ...services
     });
@@ -1948,7 +1979,7 @@ test("explicit user confirmation completes an in-progress Task after automated a
       provider: "codex-app-server",
       status: "complete"
     });
-    services.workService.bindSession("failed-acceptance-session", created.body.id);
+    services.projectService.bindSession("failed-acceptance-session", created.body.id);
     await callApi({
       method: "PATCH",
       pathname: `/tasks/${created.body.id}`,
@@ -1974,7 +2005,7 @@ test("explicit user confirmation completes an in-progress Task after automated a
     assert.equal(assessed.body.completionSuggestion, null);
 
     const completed = await completeThroughMacOSIntent(
-      services, services.workService.getTask(created.body.id), "failed-assessment"
+      services, services.projectService.getTask(created.body.id), "failed-assessment"
     );
     assert.equal(completed.statusCode, 200);
     assert.equal(completed.body.task.lifecycleState, "done");
@@ -1988,14 +2019,14 @@ test("explicit user confirmation completes an in-progress Task after automated a
 test("multiple Sessions can contribute evidence without any Session lifecycle proving acceptance", async () => {
   const services = await createServices();
   try {
-    const work = await callApi({
-      method: "POST", pathname: "/works", body: { name: "联合验收目标" }, ...services
+    const project = await callApi({
+      method: "POST", pathname: "/projects", body: { name: "联合验收目标" }, ...services
     });
     const created = await callApi({
       method: "POST",
       pathname: "/tasks",
       body: {
-        workId: work.body.id,
+        projectId: project.body.id,
         title: "联合验收任务"},
       ...services
     });
@@ -2008,7 +2039,7 @@ test("multiple Sessions can contribute evidence without any Session lifecycle pr
         provider: "codex-app-server",
         status
       });
-      services.workService.bindSession(id, created.body.id);
+      services.projectService.bindSession(id, created.body.id);
     }
 
     const beforeAssessment = await callApi({
@@ -2155,11 +2186,11 @@ test("POST /memories/extract 从 Session 提炼记忆（主路径）", async () 
   const services = await createServices();
   try {
     const agent = services.store.createAgent({ id: "a1", name: "Memory agent", role: "independentContributor" });
-    services.store.createWork({ id: "o1", name: "Work", contributorAgentIds: [agent.agentId] });
-    services.store.createTask({ id: "wi1", workId: "o1", title: "Task" });
+    services.store.createProject({ id: "o1", name: "Project", contributorAgentIds: [agent.agentId] });
+    services.store.createTask({ id: "wi1", projectId: "o1", title: "Task" });
     services.store.createSession({
       id: "s1", title: "t", provider: "codex-app-server", status: "complete",
-      workId: "o1", taskId: "wi1", agentId: "a1"
+      projectId: "o1", taskId: "wi1", agentId: "a1"
     });
     services.store.appendSessionEvent({ eventId: "e1", sessionId: "s1", type: "tool_call", payload: { text: "git commit 流程" } });
     services.store.upsertTimelineItemProjection("s1", { id: "input", type: "userMessage", text: "以后提交前先运行测试" });
@@ -2174,7 +2205,7 @@ test("POST /memories/extract 从 Session 提炼记忆（主路径）", async () 
     const extract = await callApi({
       method: "POST",
       pathname: "/memories/extract",
-      body: { sessionId: "s1", workId: "o1", taskId: "wi1", agentId: "a1" },
+      body: { sessionId: "s1", projectId: "o1", taskId: "wi1", agentId: "a1" },
       ...services
     });
     assert.equal(extract.statusCode, 201);
@@ -2226,11 +2257,11 @@ test("Task memory HTTP lifecycle validates start, source binding, unknown fields
   const services = await createServices();
   try {
     const agent = services.store.createAgent({ id: "agent:http", name: "HTTP memory agent", role: "independentContributor" });
-    services.store.createWork({
+    services.store.createProject({
       id: "work:memory-http", name: "Memory_HTTP", contributorAgentIds: [agent.agentId]
     });
     for (const id of ["task:http-one", "task:http-two"]) {
-      services.store.createTask({ id, workId: "work:memory-http", title: id.replace(":", "_") });
+      services.store.createTask({ id, projectId: "work:memory-http", title: id.replace(":", "_") });
     }
 
     const unscoped = await callApi({ method: "GET", pathname: "/memories", ...services });
@@ -2247,11 +2278,11 @@ test("Task memory HTTP lifecycle validates start, source binding, unknown fields
 
     services.store.createSession({
       id: "session:http-one", title: "one", provider: "codex-app-server", status: "running",
-      workId: "work:memory-http", taskId: "task:http-one", agentId: "agent:http"
+      projectId: "work:memory-http", taskId: "task:http-one", agentId: "agent:http"
     });
     services.store.createSession({
       id: "session:http-two", title: "two", provider: "codex-app-server", status: "running",
-      workId: "work:memory-http", taskId: "task:http-two", agentId: "agent:http"
+      projectId: "work:memory-http", taskId: "task:http-two", agentId: "agent:http"
     });
 
     const created = await callApi({
@@ -2550,7 +2581,7 @@ test("内置 Corptie Assistant 只能改名称和头像，不能删除或改功�
   }
 });
 
-test("POST /assistant/chat directs Work creation to the contributor-aware form", async () => {
+test("POST /assistant/chat directs Project creation to the contributor-aware form", async () => {
   const services = await createServices();
   try {
     const chat = await callApi({
@@ -2562,7 +2593,7 @@ test("POST /assistant/chat directs Work creation to the contributor-aware form",
     assert.equal(chat.statusCode, 200, JSON.stringify(chat.body));
     assert.equal(chat.body.messages.length, 2);
     assert.match(chat.body.messages[1].content, /Contributor Agent/);
-    assert.equal(services.store.listWorks().length, 0);
+    assert.equal(services.store.listProjects().length, 0);
 
     // 缺 content → 400
     const bad = await callApi({ method: "POST", pathname: "/assistant/chat", body: {}, ...services });
@@ -2751,13 +2782,13 @@ test("POST /agents gives every Agent an isolated default workspace", async () =>
 test("legacy Session creation rejects Task startup fields while any Agent can create a chat Session", async () => {
   const services = await createServices();
   try {
-    const work = await callApi({
-      method: "POST", pathname: "/works", body: { name: "目标" }, ...services
+    const project = await callApi({
+      method: "POST", pathname: "/projects", body: { name: "目标" }, ...services
     });
     const task = await callApi({
       method: "POST",
       pathname: "/tasks",
-      body: { workId: work.body.id, title: "任务" },
+      body: { projectId: project.body.id, title: "任务" },
       ...services
     });
     const assistantAsWorker = await callApi({
@@ -2801,7 +2832,7 @@ test("Task creation atomically persists the selected Agent and launches its Sess
       role: "independentContributor",
       status: "available"
     });
-    const work = services.workService.createWork({
+    const project = services.projectService.createProject({
       name: "Explicit_execution_mode",
       contributorAgentIds: [agent.agentId]
     });
@@ -2820,7 +2851,7 @@ test("Task creation atomically persists the selected Agent and launches its Sess
         provider: "test-provider",
         status: "running",
         sessionKind: "worker",
-        workId: task.work_id,
+        projectId: task.project_id,
         taskId: task.id
       });
       return services.store.getSession(`session:explicit:${launchCount}`);
@@ -2830,7 +2861,7 @@ test("Task creation atomically persists the selected Agent and launches its Sess
       method: "POST",
       pathname: "/tasks",
       body: {
-        workId: work.id,
+        projectId: project.id,
         title: "Createonce",
         mainAgentId: agent.agentId
       },
@@ -2846,7 +2877,7 @@ test("Task creation atomically persists the selected Agent and launches its Sess
     assert.equal(running.main_agent_id, agent.agentId);
     assert.equal(running.execution_status, "running");
     assert.equal(running.current_session_id, created.body.session.id);
-    assert.equal(services.store.listTasksByWork(work.id).length, 1);
+    assert.equal(services.store.listTasksByProject(project.id).length, 1);
     assert.deepEqual(performance.map((measurement) => measurement.operation), ["task.create"]);
     assert.equal(performance[0].outcome, "succeeded");
     assert.equal(performance[0].taskId, created.body.id);
@@ -2861,13 +2892,13 @@ test("execution failure is explicit and retrying the existing Task does not crea
   try {
     const performance = [];
     const agent = services.store.createAgent({ name: "Retry contributor" });
-    const work = services.workService.createWork({
+    const project = services.projectService.createProject({
       name: "Retry_without_duplicate",
       contributorAgentIds: [agent.agentId]
     });
     const taskBody = {
       id: "task:retry-create-and-start",
-      workId: work.id,
+      projectId: project.id,
       title: "Stableidentity",
       mainAgentId: agent.agentId
     };
@@ -2888,7 +2919,7 @@ test("execution failure is explicit and retrying the existing Task does not crea
     assert.equal(failed.statusCode, 502);
     assert.equal(failed.body.code, "PROVIDER_LAUNCH_FAILED");
     assert.match(failed.body.error, /Provider launch failed clearly/);
-    assert.equal(services.store.listTasksByWork(work.id).length, 0);
+    assert.equal(services.store.listTasksByProject(project.id).length, 0);
     assert.equal(services.store.getTask(taskBody.id).creation_state, "failed");
     assert.equal(services.store.getTask(taskBody.id).execution_status, "idle");
     assert.equal(performance[0].outcome, "failed");
@@ -2906,7 +2937,7 @@ test("execution failure is explicit and retrying the existing Task does not crea
           provider: "test-provider",
           status: "running",
           sessionKind: "worker",
-          workId: task.work_id,
+          projectId: task.project_id,
           taskId: task.id
         });
         return services.store.getSession("session:retry");
@@ -2915,7 +2946,7 @@ test("execution failure is explicit and retrying the existing Task does not crea
     });
 
     assert.equal(retried.statusCode, 200);
-    assert.equal(services.store.listTasksByWork(work.id).length, 1);
+    assert.equal(services.store.listTasksByProject(project.id).length, 1);
     assert.equal(services.store.getTask(taskBody.id).current_session_id, "session:retry");
   } finally {
     await services.store.close();
@@ -2929,21 +2960,21 @@ test("Session 创建响应返回可直接增量写入客户端的完整分类与
     const contributor = await callApi({
       method: "POST", pathname: "/agents", body: { name: "贡献者" }, ...services
     });
-    const work = await callApi({
-      method: "POST", pathname: "/works",
+    const project = await callApi({
+      method: "POST", pathname: "/projects",
       body: { name: "目标", contributorAgentIds: [contributor.body.agent.agentId] },
       ...services
     });
     const task = await callApi({
       method: "POST",
       pathname: "/tasks",
-      body: { workId: work.body.id, title: "任务" },
+      body: { projectId: project.body.id, title: "任务" },
       ...services
     });
     const worker = await callApi({
       ...services,
       method: "POST",
-      ...workSessionStartRequest(
+      ...projectSessionStartRequest(
         services.store.getTask(task.body.id), contributor.body.agent.agentId,
         "codex-app-server", "projection", "自定义 Worker"
       ),
@@ -2957,7 +2988,7 @@ test("Session 创建响应返回可直接增量写入客户端的完整分类与
           provider: "codex-app-server",
           status: "running",
           sessionKind: "worker",
-          workId: launchedTask.work_id,
+          projectId: launchedTask.project_id,
           taskId: launchedTask.id
         });
         return services.store.getSession("worker-session");

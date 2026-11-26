@@ -4,7 +4,7 @@ import { AGENT_PROVIDER_CAPABILITIES, AgentProviderNotFoundError, AgentProviderC
 import { measureStartup } from "../utils/startupTiming.mjs";
 import { SingleFlight } from "../utils/singleFlight.mjs";
 import { SessionContextDelivery } from "../application/sessionContextDelivery.mjs";
-import { validateEntityName } from "../domain/workTaskValidation.mjs";
+import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 import { SESSION_COMMAND_CATALOG, validateSessionCommand, sessionCommandAvailability,
   sessionCommandPermissions, sessionCommandError } from "../commands/sessionCommandCatalog.mjs";
 
@@ -286,7 +286,7 @@ export class SessionApplicationService {
       sessionId: reference.sessionId,
       logicalSessionId: reference.logicalSessionId ?? null,
       sessionKind: storedSession?.sessionKind ?? context.sessionKind ?? "legacy",
-      workId: normalizedText(storedSession?.workId) ?? normalizedText(context.workId),
+      projectId: normalizedText(storedSession?.projectId) ?? normalizedText(context.projectId),
       taskId: normalizedText(storedSession?.taskId) ?? normalizedText(context.taskId),
       ...(reference.bindingId ? { providerBindingId: reference.bindingId } : {})
     });
@@ -302,7 +302,7 @@ export class SessionApplicationService {
       reference.providerSessionId,
       reference.routingVersion ?? "unversioned",
       normalizedText(readinessContext.actorId) ?? "actorless",
-      normalizedText(readinessContext.workId) ?? "workless",
+      normalizedText(readinessContext.projectId) ?? "workless",
       normalizedText(readinessContext.taskId) ?? "taskless",
       readinessContext.activeTurn === true ? "active-turn" : "idle-turn",
       readinessContext.sessionKind,
@@ -404,7 +404,7 @@ export class SessionApplicationService {
       actorId,
       purpose: "session",
       sessionKind: storedSession?.sessionKind ?? context.sessionKind ?? "legacy",
-      workId: storedSession?.workId ?? context.workId ?? null,
+      projectId: storedSession?.projectId ?? context.projectId ?? null,
       taskId: storedSession?.taskId ?? context.taskId ?? null,
       sessionId: reference.sessionId,
       logicalSessionId: reference.logicalSessionId ?? null,
@@ -846,7 +846,7 @@ export class SessionApplicationService {
           purpose: "conversation-tool-advisory", activeTurn: true,
           actorId: session.agentId, sessionId: current.sessionId,
           logicalSessionId: current.logicalSessionId, providerBindingId: current.bindingId,
-          sessionKind: session.sessionKind, workId: session.workId, taskId: session.taskId
+          sessionKind: session.sessionKind, projectId: session.projectId, taskId: session.taskId
         });
         await this.#ensureDomains(context, context.desiredToolDomains);
       } catch (error) {
@@ -1140,7 +1140,7 @@ function assertSameBinding(expected, current) {
 function assertSameToolScope(expected, current) {
   const expectedSession = expected.metadata?.session ?? null;
   const currentSession = current.metadata?.session ?? null;
-  const fields = ["agentId", "workId", "taskId", "sessionKind"];
+  const fields = ["agentId", "projectId", "taskId", "sessionKind"];
   if (fields.every((field) => (
     normalizedText(currentSession?.[field]) === normalizedText(expectedSession?.[field])
   ))) return;

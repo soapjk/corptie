@@ -26,15 +26,15 @@ export function messageArtifactPins(text, presentationText, metadata) {
   return pins;
 }
 
-// A link records an already readable version in the source Work. It cannot
+// A link records an already readable version in the source Project. It cannot
 // grant access, invent a version or change an Artifact's visibility.
-export function storeArtifactPins(db, kind, sourceId, sourcePart, workId, pins) {
+export function storeArtifactPins(db, kind, sourceId, sourcePart, projectId, pins) {
   for (const pin of pins) {
     db.run(`INSERT OR IGNORE INTO artifact_consumer_pins(kind,source_id,source_part,artifact_id,version,content_hash)
       SELECT ?,?,?,a.artifact_id,v.version,v.content_hash FROM artifacts a JOIN artifact_versions v
       ON v.artifact_id=a.artifact_id AND v.version=COALESCE(?,a.approved_version,a.current_version)
-      WHERE a.artifact_id=? AND a.work_id IS ? AND a.status!='revoked' AND (? IS NULL OR v.content_hash=?)`,
-    [kind, sourceId, sourcePart, pin.version ?? null, pin.artifactId, workId, pin.contentHash ?? null, pin.contentHash ?? null]);
+      WHERE a.artifact_id=? AND a.project_id IS ? AND a.status!='revoked' AND (? IS NULL OR v.content_hash=?)`,
+    [kind, sourceId, sourcePart, pin.version ?? null, pin.artifactId, projectId, pin.contentHash ?? null, pin.contentHash ?? null]);
   }
 }
 
@@ -52,7 +52,7 @@ export function resolveMessagePins(parsed, previous) {
   return [...results.values()];
 }
 
-export function replaceMessagePins(store, sessionId, id, workId, parsed) {
+export function replaceMessagePins(store, sessionId, id, projectId, parsed) {
   const previous = indexedMessagePins(store, sessionId, id);
   const next = resolveMessagePins(parsed, previous);
   const key = pin => JSON.stringify([pin.artifactId,pin.version,pin.contentHash]);
@@ -60,26 +60,26 @@ export function replaceMessagePins(store, sessionId, id, workId, parsed) {
   for (const pin of previous) if (!wanted.has(key(pin))) store.db.run(
     "DELETE FROM artifact_consumer_pins WHERE kind='message' AND source_id=? AND source_part=? AND artifact_id=? AND version=?",
     [sessionId, id, pin.artifactId, pin.version]);
-  storeArtifactPins(store.db, "message", sessionId, id, workId, next.filter(pin => !existing.has(key(pin))));
+  storeArtifactPins(store.db, "message", sessionId, id, projectId, next.filter(pin => !existing.has(key(pin))));
 }
 
-export function indexDocumentPins(store, id, version, workId, mime, buffer, attachments) {
+export function indexDocumentPins(store, id, version, projectId, mime, buffer, attachments) {
   if (attachments != null) {
     if (!Array.isArray(attachments)) throw new TypeError("attachments must be a list of immutable Artifact versions");
     for (const pin of attachments) {
       const valid = typeof pin?.artifactId === "string" && Number.isSafeInteger(pin.version) && /^[a-f0-9]{64}$/.test(pin.contentHash)
         && store.selectOne(`SELECT 1 FROM artifacts a JOIN artifact_versions v USING(artifact_id) WHERE a.artifact_id=?
-          AND a.work_id IS ? AND a.status!='revoked' AND v.version=? AND v.content_hash=?`, [pin.artifactId, workId, pin.version, pin.contentHash]);
-      if (!valid) throw Object.assign(new Error("附件缺少本 Work 可读取的固定版本。"), { code: "ARTIFACT_ATTACHMENT_INVALID", statusCode: 400 });
+          AND a.project_id IS ? AND a.status!='revoked' AND v.version=? AND v.content_hash=?`, [pin.artifactId, projectId, pin.version, pin.contentHash]);
+      if (!valid) throw Object.assign(new Error("附件缺少本项目可读取的固定版本。"), { code: "ARTIFACT_ATTACHMENT_INVALID", statusCode: 400 });
     }
-    storeArtifactPins(store.db, "document", id, String(version), workId, attachments);
+    storeArtifactPins(store.db, "document", id, String(version), projectId, attachments);
   }
   if (buffer.documentPins) {
-    storeArtifactPins(store.db, "document", id, String(version), workId, buffer.documentPins);
+    storeArtifactPins(store.db, "document", id, String(version), projectId, buffer.documentPins);
     return;
   }
   if (!/^(text\/|application\/(markdown|x-markdown))/i.test(mime) || !buffer.includes("artifact:")) return;
-  storeArtifactPins(store.db, "document", id, String(version), workId, linkedArtifactVersions(buffer.toString("utf8")));
+  storeArtifactPins(store.db, "document", id, String(version), projectId, linkedArtifactVersions(buffer.toString("utf8")));
 }
 
 // Walk incoming document references. UNION terminates cycles. An active

@@ -629,7 +629,7 @@ export class ToolHostMaterializationCoordinator {
       throw toolError("SESSION_BINDING_TOMBSTONED", "The Session binding is no longer active.", 410);
     }
     if (binding.sessionKind === "worker") {
-      if (!binding.sessionId || !binding.workId || !binding.taskId) {
+      if (!binding.sessionId || !binding.projectId || !binding.taskId) {
         throw toolError("ACTOR_NOT_BOUND", "Worker Session binding is incomplete.", 403);
       }
       const authorizedByStartup = binding.taskSessionAuthorization === "startup"
@@ -723,7 +723,7 @@ export function authorizationScopeFingerprint(binding) {
     logicalSessionId: binding.logicalSessionId,
     sessionId: binding.sessionId ?? null,
     sessionKind: binding.sessionKind,
-    workId: binding.workId ?? null,
+    projectId: binding.projectId ?? null,
     taskId: binding.taskId ?? null,
     currentTaskSessionId: binding.currentTaskSessionId ?? null,
     taskSessionAuthorization: binding.taskSessionAuthorization ?? null,
@@ -747,7 +747,7 @@ function canonicalToolDomainId(domainId) {
   // Product taxonomy renamed WorkItem to Task. Persisted Tool materialization
   // receipts from before that cutover remain valid intent, but must resolve to
   // the canonical catalog domain before lookup and replacement planning.
-  return domainId === "work-item-acceptance" ? "task-acceptance" : domainId;
+  return domainId === "work-item-acceptance" ? "task-acceptance" : domainId === "work-chat" ? "project-chat" : domainId;
 }
 
 function materializedDomains(catalog, context, snapshot, desiredDomainIds, surface) {
@@ -838,7 +838,7 @@ function catalogContext(binding) {
       logicalSessionId: binding.logicalSessionId,
       sessionId: binding.sessionId ?? null,
       sessionKind: binding.sessionKind,
-      workId: binding.workId ?? null,
+      projectId: binding.projectId ?? null,
       taskId: binding.taskId ?? null,
       providerBindingId: binding.providerBindingId
     }

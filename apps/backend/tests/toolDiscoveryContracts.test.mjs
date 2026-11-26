@@ -10,7 +10,7 @@ import { collaborationDynamicTools } from "../src/collaboration/collaborationDyn
 import { projectCodeDynamicTools } from "../src/project-code/projectCodeDynamicTools.mjs";
 import { workspaceDynamicTools } from "../src/runtime/workspaceDynamicTools.mjs";
 import { platformDynamicTools } from "../src/application/platformDynamicTools.mjs";
-import { workChatDynamicTools } from "../src/application/workChatDynamicTools.mjs";
+import { projectChatDynamicTools } from "../src/application/projectChatDynamicTools.mjs";
 import { buildCapabilityMap, parseDiscoveryIntent, rankDiscoveryCandidates } from "../src/application/toolDiscoveryContracts.mjs";
 
 test("discovery intent distinguishes negated scheduling and bounds capability text", () => {
@@ -51,7 +51,7 @@ const domains = {
   skills: skillDynamicTools,
   "scheduled-tasks": scheduledSessionTaskDynamicTools,
   platform: platformDynamicTools,
-  "work-chat": workChatDynamicTools
+  "project-chat": projectChatDynamicTools
 };
 
 function catalogFixture() {
@@ -74,7 +74,7 @@ test("batch Task creation intent recommends the real batch contract", () => {
 
 test("all required deferred domains expose one recommended tool and self-contained machine contracts", async () => {
   const catalog = catalogFixture();
-  const context = { actorId: "agent:test", metadata: { sessionKind: "worker", workId: "work:test", sessionId: "session:test" } };
+  const context = { actorId: "agent:test", metadata: { sessionKind: "worker", projectId: "work:test", sessionId: "session:test" } };
   for (const [domainId, definitions] of Object.entries(domains)) {
     const contract = catalog.domainContract(context, domainId, {
       surface: "restricted_gateway",
@@ -130,8 +130,8 @@ test("Automation discovery contract explains long-process wakeup without foregro
 
 test("discovery contracts distinguish read-only context from mutating operations", () => {
   const catalog = catalogFixture();
-  assert.equal(catalog.domainContract({}, "work-chat").tools
-    .find((tool) => tool.canonicalName === "corptie_work_context").sideEffect, false);
+  assert.equal(catalog.domainContract({}, "project-chat").tools
+    .find((tool) => tool.canonicalName === "corptie_project_context").sideEffect, false);
   assert.equal(catalog.domainContract({}, "workspace").tools
     .find((tool) => tool.canonicalName === "corptie_create_worktree").sideEffect, true);
   assert.equal(catalog.domainContract({}, "task-acceptance").recommendedTool, "corptie_task_get_bound");

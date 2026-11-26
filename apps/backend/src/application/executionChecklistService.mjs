@@ -81,7 +81,7 @@ export class ExecutionChecklistService {
     const parent = this.store.getTask(parentTaskId);
     const invalid = (assignment.dispatchId && (!dispatch || dispatch.parent_task_id !== parentTaskId))
       || (assignment.taskId && dispatch?.target_task_id && assignment.taskId !== dispatch.target_task_id)
-      || (taskId && (!task || task.parent_task_id !== parentTaskId || task.work_id !== parent?.work_id));
+      || (taskId && (!task || task.parent_task_id !== parentTaskId || task.project_id !== parent?.project_id));
     if (invalid) {
       if (strict) fail("CHECKLIST_ASSIGNMENT_SCOPE_INVALID", 403);
       return { ...assignment, title: "关联任务不可用", status: "unavailable" };

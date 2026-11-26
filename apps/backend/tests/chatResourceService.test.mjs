@@ -144,7 +144,7 @@ test("imports a task image into its logical Session resource directory", async (
   const reference = {
     sessionId: "provider:one",
     logicalSessionId: "logical:one",
-    metadata: { session: { taskId: "task:one", workId: "work:one" } }
+    metadata: { session: { taskId: "task:one", projectId: "work:one" } }
   };
 
   const imported = await service.importImage(reference, { sourcePath: source });
@@ -165,11 +165,11 @@ test("clipboard imports omit the temporary source path", async () => {
   const reference = {
     sessionId: "provider:one",
     logicalSessionId: "logical:one",
-    metadata: { session: { workId: "work:one" } }
+    metadata: { session: { projectId: "work:one" } }
   };
   const imported = await service.importImage(reference, { sourcePath: source, preserveOriginal: false });
   assert.equal(imported.originalPath, null);
-  assert.match(imported.managedPath, /^chat-resources\/works\/work_one\/logical_one\/images\//);
+  assert.match(imported.managedPath, /^chat-resources\/projects\/work_one\/logical_one\/images\//);
 });
 
 test("missing Provider image placeholders remain owned by their Session", async () => {
@@ -179,10 +179,10 @@ test("missing Provider image placeholders remain owned by their Session", async 
   const reference = {
     sessionId: "provider:one",
     logicalSessionId: "logical:one",
-    metadata: { session: { workId: "work:one" } }
+    metadata: { session: { projectId: "work:one" } }
   };
   const managedPath = service.missingImagePath(reference, "provider:item");
-  assert.equal(managedPath, "chat-resources/works/work_one/logical_one/images/provider_item.missing");
+  assert.equal(managedPath, "chat-resources/projects/work_one/logical_one/images/provider_item.missing");
   assert.equal(await service.exists(reference, managedPath), false);
 });
 
@@ -205,7 +205,7 @@ test("delivered image loads coalesce and queue instead of failing a normal multi
   let active = 0, maximum = 0, calls = 0;
   const releases = [];
   const service = new ChatResourceService({
-    store: { readDeliveredImageAuthority: async (_reference,id) => ({kind:'artifact',session:{id:'s',workId:'w'},sessionId:'s',artifactId:`artifact:${id}`,version:null,contentHash:null,messageCreatedAt:'2026-11-13T00:00:00Z',fingerprint:`authority:${id}`}) },
+    store: { readDeliveredImageAuthority: async (_reference,id) => ({kind:'artifact',session:{id:'s',projectId:'w'},sessionId:'s',artifactId:`artifact:${id}`,version:null,contentHash:null,messageCreatedAt:'2026-11-13T00:00:00Z',fingerprint:`authority:${id}`}) },
     artifacts: { readMessageImage: async () => {
       calls++; maximum = Math.max(maximum, ++active);
       await new Promise(resolve => releases.push(resolve)); active--;
@@ -227,7 +227,7 @@ test('deleted child cleanup uses the real database scope and retains resources f
  const {messageResourceTestStore}=await import('./helpers/messageResourceTestStore.mjs');
  const f=await messageResourceTestStore(t);
  const agent=f.seed.createAgent({name:'Contributor',role:'independentContributor'});
- const work=f.seed.createWork({name:'Cleanup',contributorAgentIds:[agent.agentId]}),parent=f.seed.createTask({workId:work.id,title:'Parent',mainAgentId:agent.agentId}),child=f.seed.createTask({workId:work.id,title:'Child',parentTaskId:parent.id,mainAgentId:agent.agentId});
+ const project=f.seed.createProject({name:'Cleanup',contributorAgentIds:[agent.agentId]}),parent=f.seed.createTask({projectId:project.id,title:'Parent',mainAgentId:agent.agentId}),child=f.seed.createTask({projectId:project.id,title:'Child',parentTaskId:parent.id,mainAgentId:agent.agentId});
  const service=new ChatResourceService({store:f.store,environmentRoot:f.directory});await service.initialize();
  const reference={sessionId:'cleanup',metadata:{session:{taskId:child.id}}};
  const image=await service.importImageData(reference,PNG,'image.png');

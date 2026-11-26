@@ -7,12 +7,12 @@ import { measureStartup } from "../utils/startupTiming.mjs";
 export class TaskWorkspaceService {
   constructor(options = {}) {
     this.store = options.store;
-    this.requireProject = options.requireProject;
-    this.inspectProject = options.inspectProject;
+    this.requireRepository = options.requireRepository;
+    this.inspectRepository = options.inspectRepository;
     this.ensureWorktree = options.ensureWorktree;
     this.restoreMissingWorktree = options.restoreMissingWorktree;
     this.accessWorkspace = options.accessWorkspace ?? ((path) => access(path, constants.R_OK | constants.W_OK));
-    for (const method of ["requireProject", "inspectProject", "ensureWorktree", "restoreMissingWorktree"]) {
+    for (const method of ["requireRepository", "inspectRepository", "ensureWorktree", "restoreMissingWorktree"]) {
       if (typeof this[method] !== "function") {
         throw new TypeError(`TaskWorkspaceService requires ${method}().`);
       }
@@ -33,9 +33,9 @@ export class TaskWorkspaceService {
 
     let project;
     try {
-      project = await measureStartup(startupTiming, "workspace.require-project", () => this.requireProject(repositoryId));
+      project = await measureStartup(startupTiming, "workspace.require-project", () => this.requireRepository(repositoryId));
     } catch (error) {
-      if (error?.code !== "PROJECT_NOT_FOUND") throw error;
+      if (error?.code !== "REPOSITORY_NOT_FOUND") throw error;
       throw workspaceBindingInvalidError(repositoryId);
     }
     try {
@@ -61,7 +61,7 @@ export class TaskWorkspaceService {
     }
 
     const route = (await this.store.getLogicalSessionByLegacySessionId(session.id));
-    const inspection = await this.inspectProject(project.mainPath, repositoryId, {
+    const inspection = await this.inspectRepository(project.mainPath, repositoryId, {
       inspectionLevel: "session", activeWorkspaceId: route?.activeWorkspaceId
     });
     const previous = route?.activeWorkspaceId
@@ -111,7 +111,7 @@ export class TaskWorkspaceService {
 }
 
 function workspaceRequiredError() {
-  const error = new Error("Task 所属 Work 的文件空间不存在，无法执行。");
+  const error = new Error("Task 所属项目的文件空间不存在，无法执行。");
   error.code = "WORKSPACE_REQUIRED";
   error.statusCode = 409;
   return error;

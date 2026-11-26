@@ -16,10 +16,10 @@ async function fixture() {
     configPath: join(directory, "config.json") });
   await store.initialize();
   store.createAgent({ id: "agent:a", name: "A", role: "independentContributor" });
-  store.createWork({ id: "work:a", name: "A", contributorAgentIds: ["agent:a"] });
-  store.createTask({ id: "task:a", workId: "work:a", title: "A" });
+  store.createProject({ id: "work:a", name: "A", contributorAgentIds: ["agent:a"] });
+  store.createTask({ id: "task:a", projectId: "work:a", title: "A" });
   store.createSession({ id: "session:a", title: "A", provider: "test-provider", status: "running",
-    sessionKind: "worker", agentId: "agent:a", workId: "work:a", taskId: "task:a" });
+    sessionKind: "worker", agentId: "agent:a", projectId: "work:a", taskId: "task:a" });
   return { store, directory, close: async () => {
     await store.close(); await rm(directory, { recursive: true, force: true });
   } };
@@ -109,12 +109,12 @@ test("one user message can yield separate atomic memories with the same evidence
   } finally { await f.close(); }
 });
 
-test("explicit scope is independent of kind and Global is available without a Work", () => {
+test("explicit scope is independent of kind and Global is available without a Project", () => {
   assert.deepEqual(ownerForKind("procedure", { taskId: "task:a" }, "task"),
     { ownerType: "task", ownerId: "task:a" });
   assert.deepEqual(ownerForKind("fact", {}, "global"),
     { ownerType: "global", ownerId: "user:local" });
-  assert.equal(ownerForKind("preference", {}, "work"), null);
+  assert.equal(ownerForKind("preference", {}, "project"), null);
 });
 
 test("model output must be bounded JSON", () => {
@@ -442,18 +442,18 @@ test("deleted Sessions cannot enqueue and their old jobs are skipped", async () 
   } finally { await f.close(); }
 });
 
-test("auto-activated Global Memory is recalled in a different Work Session", async () => {
+test("auto-activated Global Memory is recalled in a different Project Session", async () => {
   const f = await fixture();
   try {
     userEvent(f.store, "user", "I prefer short answers across all projects.");
     await new MemoryExtractor({ store: f.store, classifyMany: async (events) => [proposal(events[0])] })
       .extractFromSession("session:a");
-    f.store.createWork({ id: "work:b", name: "B", contributorAgentIds: ["agent:a"] });
+    f.store.createProject({ id: "work:b", name: "B", contributorAgentIds: ["agent:a"] });
     f.store.createSession({ id: "session:b", title: "B", provider: "test-provider", status: "running",
-      sessionKind: "workChat", workId: "work:b", agentId: "agent:a" });
+      sessionKind: "projectChat", projectId: "work:b", agentId: "agent:a" });
     const recall = await new MemoryRecallService({ store: f.store,
       hubService: new HubService({ store: f.store }) }).startup({
-      sessionId: "session:b", workId: "work:b", agentId: "agent:a"
+      sessionId: "session:b", projectId: "work:b", agentId: "agent:a"
     }, { intent: "I prefer short answers" });
     assert.equal(recall.memories.length, 1);
     assert.equal(recall.memories[0].owner_type, "global");
@@ -488,24 +488,24 @@ test("source badges and exact pages follow active scope, edits, expiry and commi
     const source = userEvent(s, "same", "I use Chinese in this project.");
     const base = { kind: "preference", ownerType: "global", ownerId: "user:local", content: "Use Chinese." };
     const global = s.createMemory(base);
-    const work = s.createMemory({ ...base, ownerType: "work", ownerId: "work:a", expiresAt: "2099-10-01T00:00:00.000Z" });
-    const unrelated = s.createMemory({ ...base, ownerType: "work", ownerId: "work:b" });
+    const project = s.createMemory({ ...base, ownerType: "project", ownerId: "work:a", expiresAt: "2099-10-01T00:00:00.000Z" });
+    const unrelated = s.createMemory({ ...base, ownerType: "project", ownerId: "work:b" });
     const sourceOf = memory => ({ sessionId: "session:a", itemId: "same", eventSequence: source.sequence, memoryId: memory.id });
     const notifications = [];
     s.setMemorySourcesChangedListener(rows => notifications.push(...rows));
     assert.throws(() => s.runInTransaction(() => { s.linkMemorySource(sourceOf(global)); throw Error("rollback"); }));
     assert.equal(notifications.length, 0);
-    s.runInTransaction(() => { for (const m of [global, work, unrelated]) s.linkMemorySource(sourceOf(m)); });
+    s.runInTransaction(() => { for (const m of [global, project, unrelated]) s.linkMemorySource(sourceOf(m)); });
     assert.equal(s.linkMemorySource(sourceOf(global)), false);
     const markers = () => s.listActiveMemoryMarkers("session:a", ["same","absent"]);
-    assert.deepEqual(markers().markers.map(m => [m.itemId,m.count,m.nextExpiry]), [["same",2,work.expires_at]]);
+    assert.deepEqual(markers().markers.map(m => [m.itemId,m.count,m.nextExpiry]), [["same",2,project.expires_at]]);
     assert.deepEqual(markers().missingItemIds, ["absent"]);
     const query = { sourceSessionId: "session:a", sourceItemId: "same", limit: 1 };
     const page = s.listMemoryPage(query);
     assert.equal(page.hasMore, true);
-    assert.deepEqual(new Set([page.items[0].id, s.listMemoryPage({ ...query,cursor:page.nextCursor }).items[0].id]), new Set([global.id,work.id]));
+    assert.deepEqual(new Set([page.items[0].id, s.listMemoryPage({ ...query,cursor:page.nextCursor }).items[0].id]), new Set([global.id,project.id]));
     s.updateMemory(global.id, { revokedAt: new Date().toISOString() });
-    s.updateMemory(work.id, { expiresAt: "2000-01-01T00:00:00Z" });
+    s.updateMemory(project.id, { expiresAt: "2000-01-01T00:00:00Z" });
     assert.deepEqual(markers().markers, []);
     s.updateMemory(global.id, { revokedAt: null });
     assert.equal(markers().markers[0].count, 1);

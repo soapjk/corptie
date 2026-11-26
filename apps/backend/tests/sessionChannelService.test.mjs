@@ -1,4 +1,4 @@
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { sessionToolTestAuthority } from "./helpers/sessionToolTestAuthority.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -8,7 +8,7 @@ import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { SessionChannelService } from "../src/collaboration/sessionChannelService.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { SessionCollaborationService } from "../src/application/sessionCollaborationService.mjs";
 import { createCollaborationHttpRoutes } from "../src/application/collaborationHttpComposition.mjs";
 import { callCollaborationDynamicTool } from "../src/collaboration/collaborationDynamicTools.mjs";
@@ -24,7 +24,7 @@ async function fixture() {
   const core = new CollaborationCore(store);
   core.registerAgent({ agentId: "agent:a", name: "Agent A" });
   core.registerAgent({ agentId: "agent:b", name: "Agent B" });
-  const work = store.createWork({
+  const project = store.createProject({
     id: "work:channel", name: "Channel", contributorAgentIds: ["agent:a", "agent:b"]
   });
   for (const endpoint of [
@@ -32,11 +32,11 @@ async function fixture() {
     { provider: "provider:b", logical: "session:b", agent: "agent:b", item: "task:b" }
   ]) {
     store.createTask({
-      id: endpoint.item, workId: work.id, title: endpoint.item.replaceAll(":","_"), mainAgentId: endpoint.agent
+      id: endpoint.item, projectId: project.id, title: endpoint.item.replaceAll(":","_"), mainAgentId: endpoint.agent
     }, { originType: "direct_user" });
     store.createSession({
       id: endpoint.provider, title: endpoint.provider, agentId: endpoint.agent,
-      sessionKind: "worker", workId: work.id, taskId: endpoint.item, cwd: directory
+      sessionKind: "worker", projectId: project.id, taskId: endpoint.item, cwd: directory
     });
     store.createLogicalSessionRoute({
       logicalSessionId: endpoint.logical,
@@ -62,10 +62,10 @@ async function fixture() {
 async function childFixture(t) {
   const f = await fixture();
   t.after(async () => { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); });
-  f.store.createTask({ id: "task:child", workId: "work:channel", title: "Child", parentTaskId: "task:a" }, {},
+  f.store.createTask({ id: "task:child", projectId: "work:channel", title: "Child", parentTaskId: "task:a" }, {},
     { expectedParentResourceVersion: f.store.getTask("task:a").resource_version });
   f.store.createSession({ id: "provider:child", title: "Child", agentId: "agent:b", sessionKind: "worker",
-    workId: "work:channel", taskId: "task:child", cwd: f.directory });
+    projectId: "work:channel", taskId: "task:child", cwd: f.directory });
   f.store.createLogicalSessionRoute({ logicalSessionId: "session:child", legacySessionId: "provider:child",
     providerThreadId: "provider:child", providerSessionId: "provider:child", providerId: "another-provider",
     boundCwd: f.directory, sessionName: "Child" });
@@ -208,13 +208,13 @@ test("parent-child policy is revalidated inside confirmation and never revives a
   assert.equal(f.store.selectOne("SELECT COUNT(*) AS n FROM session_collaboration_channels").n, 1);
 });
 
-test("unrelated, sibling, stale and cross-Work endpoints do not inherit parent-child authorization", async t => {
+test("unrelated, sibling, stale and cross-Project endpoints do not inherit parent-child authorization", async t => {
   const f = await childFixture(t);
   assert.equal(f.service.requestChannel({ ...f.input, recipientSessionId: "session:b", idempotencyKey: "unrelated" }).status, "pending");
-  f.store.createTask({ id: "task:sibling", workId: "work:channel", title: "Sibling", parentTaskId: "task:a" }, {},
+  f.store.createTask({ id: "task:sibling", projectId: "work:channel", title: "Sibling", parentTaskId: "task:a" }, {},
     { expectedParentResourceVersion: f.store.getTask("task:a").resource_version });
   f.store.createSession({ id: "provider:sibling", title: "Sibling", agentId: "agent:b", sessionKind: "worker",
-    workId: "work:channel", taskId: "task:sibling", cwd: f.directory });
+    projectId: "work:channel", taskId: "task:sibling", cwd: f.directory });
   f.store.createLogicalSessionRoute({ logicalSessionId: "session:sibling", legacySessionId: "provider:sibling",
     providerThreadId: "provider:sibling", providerSessionId: "provider:sibling", providerId: "another-provider",
     boundCwd: f.directory, sessionName: "Sibling" });
@@ -237,14 +237,14 @@ test("unrelated, sibling, stale and cross-Work endpoints do not inherit parent-c
   f.store.db.run("UPDATE tasks SET current_session_id=NULL WHERE id='task:a'");
   assert.equal(f.service.requestChannel(f.input).status, "pending");
   f.store.db.run("UPDATE tasks SET current_session_id='provider:a' WHERE id='task:a'");
-  f.store.createWork({ id: "work:other", name: "Other", contributorAgentIds: ["agent:b"] });
-  f.store.createTask({ id: "task:other", workId: "work:other", title: "Other", mainAgentId: "agent:b" });
+  f.store.createProject({ id: "work:other", name: "Other", contributorAgentIds: ["agent:b"] });
+  f.store.createTask({ id: "task:other", projectId: "work:other", title: "Other", mainAgentId: "agent:b" });
   f.store.createSession({ id: "provider:other", title: "Other", agentId: "agent:b", sessionKind: "worker",
-    workId: "work:other", taskId: "task:other", cwd: f.directory });
+    projectId: "work:other", taskId: "task:other", cwd: f.directory });
   f.store.createLogicalSessionRoute({ logicalSessionId: "session:other", legacySessionId: "provider:other",
     providerThreadId: "provider:other", providerSessionId: "provider:other", providerId: "another-provider",
     boundCwd: f.directory, sessionName: "Other" });
-  assert.equal(f.service.requestChannel({ ...f.input, recipientSessionId: "session:other", idempotencyKey: "cross-work" }).status, "pending");
+  assert.equal(f.service.requestChannel({ ...f.input, recipientSessionId: "session:other", idempotencyKey: "cross-project" }).status, "pending");
   f.store.db.run("UPDATE logical_sessions SET archived=1 WHERE logical_session_id='session:child'");
   assert.throws(() => f.service.requestChannel({ ...f.input, idempotencyKey: "archived" }), { code: "SESSION_UNAVAILABLE" });
 });
@@ -256,9 +256,9 @@ test("automatic HTTP and dynamic tool flow resolves an old card without asking f
   const pending = f.service.requestChannel(f.input);
   if (policy === "parent_child_policy") f.store.db.run("UPDATE tasks SET current_session_id='provider:child' WHERE id='task:child'");
   else await f.store.updateSettings({ collaboration: { requireFirstMessageConfirmation: false } });
-  const scoped = new SessionCollaborationService({ store: workWorkspaceTestStore(f.store), workService: new WorkApplicationService({ store: workWorkspaceTestStore(f.store) }),
+  const scoped = new SessionCollaborationService({ store: projectWorkspaceTestStore(f.store), projectService: new ProjectApplicationService({ store: projectWorkspaceTestStore(f.store) }),
     collaborationCore: f.service.collaborationCore, defaultProviderId: "test-provider",
-    workSessionStartApplicationService: { start: async () => assert.fail("must not create a Task") } });
+    projectSessionStartApplicationService: { start: async () => assert.fail("must not create a Task") } });
   let scheduled = 0;
   const route = createCollaborationHttpRoutes({ collaborationCore: f.service.collaborationCore,
     sessionCollaborationV2Enabled: true, sessionCollaborationService: scoped, sessionChannelService: f.service,
@@ -298,9 +298,9 @@ test("automatic HTTP and dynamic tool flow resolves an old card without asking f
 test("current parent to direct child auto-authorizes one durable channel; siblings, stale bindings and revocation do not",async()=>{
   const f=await fixture();
   try {
-    f.store.createTask({id:"task:child",workId:"work:channel",title:"Child",parentTaskId:"task:a"},{},
+    f.store.createTask({id:"task:child",projectId:"work:channel",title:"Child",parentTaskId:"task:a"},{},
       {expectedParentResourceVersion:f.store.getTask("task:a").resource_version});
-    f.store.createSession({id:"provider:child",title:"Child",agentId:"agent:b",sessionKind:"worker",workId:"work:channel",taskId:"task:child",cwd:f.directory});
+    f.store.createSession({id:"provider:child",title:"Child",agentId:"agent:b",sessionKind:"worker",projectId:"work:channel",taskId:"task:child",cwd:f.directory});
     f.store.createLogicalSessionRoute({logicalSessionId:"session:child",legacySessionId:"provider:child",providerThreadId:"provider:child",
       providerSessionId:"provider:child",providerId:"another-provider",boundCwd:f.directory,sessionName:"Child"});
     f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?",["provider:a","task:a"]);
@@ -447,7 +447,7 @@ test("Task creation origin is immutable provenance and does not create hierarchy
   try {
     const item = value.store.createTask({
       id: "task:independent",
-      workId: "work:channel",
+      projectId: "work:channel",
       title: "Independent"
     }, {
       originType: "session",
@@ -473,20 +473,20 @@ test("Task creation origin is immutable provenance and does not create hierarchy
 test("one authorization can provision the missing Task and Session before activating the Channel", async () => {
   const value = await fixture();
   try {
-    const workService = new WorkApplicationService({ store: workWorkspaceTestStore(value.store) });
+    const projectService = new ProjectApplicationService({ store: projectWorkspaceTestStore(value.store) });
     const launches = [];
     const provisioning = new SessionCollaborationService({
-      store: workWorkspaceTestStore(value.store),
-      workService,
+      store: projectWorkspaceTestStore(value.store),
+      projectService,
       collaborationCore: value.service.collaborationCore,
       defaultProviderId: "test-provider",
-      workSessionStartApplicationService: { start: async (command) => {
+      projectSessionStartApplicationService: { start: async (command) => {
         const task = value.store.getTask(command.taskId);
         const agent = value.store.getAgent(command.assigneeAgentId);
         launches.push({ taskId: task.id, agentId: agent.agentId });
         value.store.createSession({
           id: "provider:created", title: "Created peer", agentId: agent.agentId,
-          sessionKind: "worker", workId: task.work_id, taskId: task.id,
+          sessionKind: "worker", projectId: task.project_id, taskId: task.id,
           cwd: value.directory
         });
         value.store.createLogicalSessionRoute({
@@ -495,13 +495,13 @@ test("one authorization can provision the missing Task and Session before activa
           providerId: "test-provider", boundCwd: value.directory, sessionName: "Created peer"
         });
         value.service.collaborationCore.bindSession({ agentId: agent.agentId, sessionId: "provider:created" });
-        value.store.bindSessionToTask("provider:created", task.id, task.work_id);
+        value.store.bindSessionToTask("provider:created", task.id, task.project_id);
         return { status: "ready", session: value.store.getSession("provider:created") };
       } }
     });
     const pending = value.service.requestChannel({
       requestingSessionId: "session:a",
-      targetWorkId: "work:channel",
+      targetProjectId: "work:channel",
       sessionAgentId: "agent:b",
       title: "Long-lived_peer",
       body: "Please join this Channel.",
@@ -559,21 +559,21 @@ async function mailboxFixture(options = {}) {
 test("mailbox folds five pending messages into one immutable batch and cancels legacy queued followers", async () => {
   const f = await mailboxFixture();
   try {
-    const headWork = f.enqueue();
+    const headProject = f.enqueue();
     const followers = Array.from({ length: 4 }, (_, i) => f.send(`part ${i + 2}`).delivery);
     followers.forEach(delivery => f.enqueue(delivery));
-    assert.equal(f.mailbox.waitMs(f.head.deliveryId, headWork.taskId), 2000);
+    assert.equal(f.mailbox.waitMs(f.head.deliveryId, headProject.taskId), 2000);
     f.advance(6000);
-    assert.equal(f.mailbox.waitMs(f.head.deliveryId, headWork.taskId), 0);
-    f.store.claimAgentTask(headWork.taskId);
-    const batch = f.mailbox.prepareBatch(f.head.deliveryId, headWork.taskId);
+    assert.equal(f.mailbox.waitMs(f.head.deliveryId, headProject.taskId), 0);
+    f.store.claimAgentTask(headProject.taskId);
+    const batch = f.mailbox.prepareBatch(f.head.deliveryId, headProject.taskId);
     assert.equal(f.mailbox.getItems(batch.batch_id).length, 5);
     assert.equal(f.store.listQueuedAgentTasksForSession("provider:b").length, 0);
     assert.equal(f.store.getAgentTask(`delivery:${followers[0].deliveryId}`).source.batchedInto, batch.batch_id);
-    assert.equal(f.store.getAgentTaskForDelivery(followers[0].deliveryId).taskId, headWork.taskId);
+    assert.equal(f.store.getAgentTaskForDelivery(followers[0].deliveryId).taskId, headProject.taskId);
     f.send("late arrival");
     assert.equal(f.mailbox.getItems(batch.batch_id).length, 5);
-    assert.equal(f.mailbox.prepareBatch(f.head.deliveryId, headWork.taskId).batch_id, batch.batch_id);
+    assert.equal(f.mailbox.prepareBatch(f.head.deliveryId, headProject.taskId).batch_id, batch.batch_id);
     f.mailbox.mark(batch.batch_id, "accepted", { turnId: "turn:batch" });
     for (const delivery of [f.head, ...followers]) {
       const receipt = f.service.getDelivery(delivery.deliveryId);
@@ -597,12 +597,12 @@ test("shared queue creates one wake operation for a burst and ignores silent not
     assert.equal(f.store.listQueuedAgentTasksForSession("provider:b").length, 1);
     assert.equal(wakes, 1);
     assert.equal(f.mailbox.shouldWake(silent.delivery.deliveryId), true);
-    const work = f.store.listQueuedAgentTasksForSession("provider:b")[0];
-    f.store.claimAgentTask(work.taskId);
-    const batch = f.mailbox.prepareBatch(f.head.deliveryId, work.taskId);
+    const project = f.store.listQueuedAgentTasksForSession("provider:b")[0];
+    f.store.claimAgentTask(project.taskId);
+    const batch = f.mailbox.prepareBatch(f.head.deliveryId, project.taskId);
     assert.equal(f.mailbox.getItems(batch.batch_id).length, 4);
     f.mailbox.mark(batch.batch_id, "accepted", { turnId: "turn:one" });
-    f.store.updateAgentTask(work.taskId, { status: "completed" });
+    f.store.updateAgentTask(project.taskId, { status: "completed" });
     f.send("receipt only", { deliveryIntent: "acknowledgement" });
     queue.synchronizeChannelDeliveryQueue();
     assert.equal(f.store.listQueuedAgentTasksForSession("provider:b").length, 0);
@@ -634,26 +634,26 @@ test("latest history and cursor pages preserve insertion order even at identical
 test("batch boundaries honor user queue barriers, byte budgets and recipient binding changes", async () => {
   const f = await mailboxFixture({ maxBytes: 5000 });
   try {
-    const work = f.enqueue();
+    const project = f.enqueue();
     f.service.clock = () => "2026-08-31T12:00:02.000Z";
     f.store.enqueueAgentTask({ taskId: "user:barrier", agentId: "agent:b", sessionId: "provider:b",
       kind: "user", priority: 0, text: "user", createdAt: "2026-08-31T12:00:01.000Z" });
     f.send("after user");
-    const batch = f.mailbox.prepareBatch(f.head.deliveryId, work.taskId);
+    const batch = f.mailbox.prepareBatch(f.head.deliveryId, project.taskId);
     assert.equal(f.mailbox.getItems(batch.batch_id).length, 1);
     f.mailbox.mark(batch.batch_id, "accepted", { turnId: "turn:first" });
     f.store.updateAgentTask("user:barrier", { status: "completed" });
     const second = f.mailbox.listWakeDeliveries(100, 3)[0];
-    const secondWork = f.enqueue(second);
+    const secondProject = f.enqueue(second);
     f.send("large ".repeat(2000));
-    const secondBatch = f.mailbox.prepareBatch(second.deliveryId, secondWork.taskId);
+    const secondBatch = f.mailbox.prepareBatch(second.deliveryId, secondProject.taskId);
     assert.equal(f.mailbox.getItems(secondBatch.batch_id).length, 1);
   } finally { await f.close(); }
   const g = await mailboxFixture();
   try {
-    const work = g.enqueue();
+    const project = g.enqueue();
     g.send("new binding", { resourceContext: { recipient: { routingVersion: 999 } } });
-    const batch = g.mailbox.prepareBatch(g.head.deliveryId, work.taskId);
+    const batch = g.mailbox.prepareBatch(g.head.deliveryId, project.taskId);
     assert.equal(g.mailbox.getItems(batch.batch_id).length, 1);
   } finally { await g.close(); }
 });
@@ -663,9 +663,9 @@ test("Provider-neutral batch dispatch shares one turn, retains provenance and bl
   try {
     const { createSessionChannelDeliveryOperation } = await import("../src/application/sessionChannelDeliveryOperation.mjs");
     const second = f.send("补充：采用新接口");
-    const work = f.enqueue(); f.store.claimAgentTask(work.taskId);
+    const project = f.enqueue(); f.store.claimAgentTask(project.taskId);
     let calls = 0;
-    const operation = createSessionChannelDeliveryOperation({ store: workWorkspaceTestStore(f.store), sessionChannelService: f.service,
+    const operation = createSessionChannelDeliveryOperation({ store: projectWorkspaceTestStore(f.store), sessionChannelService: f.service,
       channelMailbox: f.mailbox, now: f.service.clock, resumeSession: async () => {},
       sendMessage: async (sessionId, text, source) => {
         calls++;
@@ -685,9 +685,9 @@ test("Provider-neutral batch dispatch shares one turn, retains provenance and bl
   const g = await mailboxFixture();
   try {
     const { createSessionChannelDeliveryOperation } = await import("../src/application/sessionChannelDeliveryOperation.mjs");
-    const work = g.enqueue(); g.store.claimAgentTask(work.taskId);
+    const project = g.enqueue(); g.store.claimAgentTask(project.taskId);
     let calls = 0;
-    const operation = createSessionChannelDeliveryOperation({ store: workWorkspaceTestStore(g.store), sessionChannelService: g.service,
+    const operation = createSessionChannelDeliveryOperation({ store: projectWorkspaceTestStore(g.store), sessionChannelService: g.service,
       channelMailbox: g.mailbox, now: g.service.clock, resumeSession: async () => {},
       sendMessage: async () => { calls++; throw new Error("connection lost after submission"); } });
     assert.equal((await operation.dispatchSessionChannelDelivery(g.head.deliveryId)).status, "delivering");
@@ -701,12 +701,12 @@ test("Provider-neutral batch dispatch shares one turn, retains provenance and bl
 test("restart recovery never resends a batch without a Provider receipt", async () => {
   const f = await mailboxFixture();
   try {
-    const work = f.enqueue(); f.store.claimAgentTask(work.taskId);
-    const batch = f.mailbox.prepareBatch(f.head.deliveryId, work.taskId);
+    const project = f.enqueue(); f.store.claimAgentTask(project.taskId);
+    const batch = f.mailbox.prepareBatch(f.head.deliveryId, project.taskId);
     f.mailbox.mark(batch.batch_id, "dispatching");
     f.mailbox.recoverInterruptedBatches();
     assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId).status, "unknown");
-    assert.equal(f.store.getAgentTask(work.taskId).status, "failed");
+    assert.equal(f.store.getAgentTask(project.taskId).status, "failed");
     assert.equal(f.mailbox.listWakeDeliveries(100, 3).length, 0);
   } finally { await f.close(); }
 });
@@ -714,19 +714,19 @@ test("restart recovery never resends a batch without a Provider receipt", async 
 test("quiet window has a durable maximum wait and a busy recipient does not freeze membership", async () => {
   const f = await mailboxFixture();
   try {
-    const work = f.enqueue();
+    const project = f.enqueue();
     for (let second = 1; second <= 4; second++) {
       f.advance(1000);
       f.service.clock = () => new Date(Date.parse("2026-08-31T12:00:00Z") + second * 1000).toISOString();
       f.send(`update ${second}`);
     }
-    assert.equal(f.mailbox.waitMs(f.head.deliveryId, work.taskId), 1000);
+    assert.equal(f.mailbox.waitMs(f.head.deliveryId, project.taskId), 1000);
     f.advance(1000);
-    assert.equal(f.mailbox.waitMs(f.head.deliveryId, work.taskId), 0);
+    assert.equal(f.mailbox.waitMs(f.head.deliveryId, project.taskId), 0);
     const { createSessionChannelDeliveryOperation } = await import("../src/application/sessionChannelDeliveryOperation.mjs");
     f.store.upsertSessionTurn({ sessionId: "provider:b", bindingId: f.store.getLogicalSession("session:b").activeBinding.bindingId,
       routingVersion: 1, turnId: "active:turn", executionStatus: "running" });
-    const operation = createSessionChannelDeliveryOperation({ store: workWorkspaceTestStore(f.store), sessionChannelService: f.service,
+    const operation = createSessionChannelDeliveryOperation({ store: projectWorkspaceTestStore(f.store), sessionChannelService: f.service,
       channelMailbox: f.mailbox, now: f.service.clock, sendMessage: async () => { throw new Error("must not send"); } });
     assert.equal((await operation.dispatchSessionChannelDelivery(f.head.deliveryId)).status, "queued");
     assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId), null);
@@ -736,10 +736,10 @@ test("quiet window has a durable maximum wait and a busy recipient does not free
 test("revocation is rechecked for a frozen batch and restart reconciles an accepted turn receipt", async () => {
   const f = await mailboxFixture();
   try {
-    const work = f.enqueue(); f.store.claimAgentTask(work.taskId);
-    const batch = f.mailbox.prepareBatch(f.head.deliveryId, work.taskId);
+    const project = f.enqueue(); f.store.claimAgentTask(project.taskId);
+    const batch = f.mailbox.prepareBatch(f.head.deliveryId, project.taskId);
     f.mailbox.mark(batch.batch_id, "dispatching");
-    f.store.updateAgentTask(work.taskId, { targetTurnId: "turn:accepted" });
+    f.store.updateAgentTask(project.taskId, { targetTurnId: "turn:accepted" });
     f.mailbox.recoverInterruptedBatches();
     assert.equal(f.service.getDelivery(f.head.deliveryId).targetTurnId, "turn:accepted");
     assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId).status, "accepted");
@@ -751,17 +751,17 @@ test("revocation is rechecked for a frozen batch and restart reconciles an accep
 test("a late Provider receipt reconciles an uncertain batch without submitting again", async () => {
   const f = await mailboxFixture();
   try {
-    const work = f.enqueue(); f.store.claimAgentTask(work.taskId);
-    const batch = f.mailbox.prepareBatch(f.head.deliveryId, work.taskId);
+    const project = f.enqueue(); f.store.claimAgentTask(project.taskId);
+    const batch = f.mailbox.prepareBatch(f.head.deliveryId, project.taskId);
     f.mailbox.mark(batch.batch_id, "unknown", { error: "lost receipt" });
-    f.store.updateAgentTask(work.taskId, { status: "failed", lastError: "lost receipt" });
+    f.store.updateAgentTask(project.taskId, { status: "failed", lastError: "lost receipt" });
     f.mailbox.reconcileUncertainBatches();
     assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId).status, "unknown");
     f.store.getMessageDelivery = () => ({ providerTurnId: "late:turn", sessionId: "provider:b", bindingId: "binding" });
     f.store.getSessionTurn = () => ({ status: "completed" });
     f.mailbox.reconcileUncertainBatches();
     assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId).status, "accepted");
-    assert.equal(f.store.getAgentTask(work.taskId).status, "completed");
+    assert.equal(f.store.getAgentTask(project.taskId).status, "completed");
     assert.equal(f.service.getDelivery(f.head.deliveryId).targetTurnId, "late:turn");
     assert.equal(f.service.listMessagePage(f.channelId, "session:a").pendingCount, 0);
   } finally { await f.close(); }
@@ -770,13 +770,13 @@ test("a late Provider receipt reconciles an uncertain batch without submitting a
 test("restart requeues a prepared batch that was never submitted, with frozen membership", async () => {
   const f = await mailboxFixture();
   try {
-    const work = f.enqueue(); f.store.claimAgentTask(work.taskId);
-    const batch = f.mailbox.prepareBatch(f.head.deliveryId, work.taskId);
+    const project = f.enqueue(); f.store.claimAgentTask(project.taskId);
+    const batch = f.mailbox.prepareBatch(f.head.deliveryId, project.taskId);
     f.send("next batch");
     f.mailbox.recoverInterruptedBatches();
-    assert.equal(f.store.getAgentTask(work.taskId).status, "queued");
+    assert.equal(f.store.getAgentTask(project.taskId).status, "queued");
     assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId).status, "prepared");
-    assert.equal(f.mailbox.prepareBatch(f.head.deliveryId, work.taskId).batch_id, batch.batch_id);
+    assert.equal(f.mailbox.prepareBatch(f.head.deliveryId, project.taskId).batch_id, batch.batch_id);
     assert.equal(f.mailbox.getItems(batch.batch_id).length, 1);
   } finally { await f.close(); }
 });
@@ -787,7 +787,7 @@ test("a large Channel backlog cannot hide another mailbox or monopolize its reci
     for (let i = 0; i < 505; i++) f.send(`backlog ${i}`);
     const core = f.service.collaborationCore;
     f.store.createSession({ id: "provider:c", title: "Session_c", agentId: "agent:a", sessionKind: "worker",
-      workId: "work:channel", taskId: "task:a", cwd: f.directory });
+      projectId: "work:channel", taskId: "task:a", cwd: f.directory });
     f.store.createLogicalSessionRoute({ logicalSessionId: "session:c", legacySessionId: "provider:c",
       providerThreadId: "provider:c", providerSessionId: "provider:c", providerId: "another-provider",
       boundCwd: f.directory, sessionName: "Session_c" });
@@ -796,12 +796,12 @@ test("a large Channel backlog cannot hide another mailbox or monopolize its reci
       body: "other mailbox", idempotencyKey: "other:mailbox" });
     const confirmed = f.service.confirmRequest(request.requestId, { recipientSessionId: "session:b" }, { type: "direct_user" });
     assert.equal(f.mailbox.listWakeDeliveries(2, 3).length, 2);
-    const work = f.enqueue();
+    const project = f.enqueue();
     f.advance(6000);
-    f.store.claimAgentTask(work.taskId);
-    const batch = f.mailbox.prepareBatch(f.head.deliveryId, work.taskId);
+    f.store.claimAgentTask(project.taskId);
+    const batch = f.mailbox.prepareBatch(f.head.deliveryId, project.taskId);
     f.mailbox.mark(batch.batch_id, "accepted", { turnId: "first:batch" });
-    f.store.updateAgentTask(work.taskId, { status: "completed" });
+    f.store.updateAgentTask(project.taskId, { status: "completed" });
     const { createCoordinationDeliveryDomain } = await import("../src/store/coordinationDeliveryDomain.mjs");
     const queue = createCoordinationDeliveryDomain(f.store, { core: f.service.collaborationCore, channels: f.service,
       channelMailbox: f.mailbox, effect(kind) {  }, emitEvent() {} });
@@ -856,10 +856,10 @@ test("unified inbox indexes originals, separates read from delivery and protects
 test("paused mailbox allows one explicitly selected later message without claiming earlier mail", async () => {
   const f = await unifiedMailboxFixture();
   try {
-    const work = f.enqueue();
+    const project = f.enqueue();
     const later = f.send("later request");
     f.unified.setPaused("session:b", true);
-    assert.equal(f.unified.canDispatchOperation(work), false);
+    assert.equal(f.unified.canDispatchOperation(project), false);
     f.activeTurn();
     assert.throws(() => f.unified.adopt("session:b", [f.mailboxId]), { code: "MAILBOX_PAUSED" });
     f.unified.mutate("session:b", `mailbox:${later.message.messageId}`, "process");
@@ -879,10 +879,10 @@ test("adoption is atomic, idempotent within the active turn and never creates an
   const f = await unifiedMailboxFixture();
   try {
     assert.throws(() => f.unified.adopt("session:b", [f.mailboxId]), { code: "MAILBOX_ACTIVE_TURN_REQUIRED" });
-    const work = f.enqueue(); f.activeTurn();
+    const project = f.enqueue(); f.activeTurn();
     const result = f.unified.adopt("session:b", [f.mailboxId]);
     assert.equal(result.turnId, "active:turn"); assert.match(result.messages[0].trustedContent, /来源 Session：session:a/);
-    assert.equal(f.store.getAgentTask(work.taskId).status, "cancelled");
+    assert.equal(f.store.getAgentTask(project.taskId).status, "cancelled");
     assert.equal(f.service.getDelivery(f.head.deliveryId).targetTurnId, "active:turn");
     assert.equal(f.mailbox.listWakeDeliveries(100, 3).length, 0);
     assert.equal(f.unified.adopt("session:b", [f.mailboxId]).turnId, "active:turn");
@@ -901,7 +901,7 @@ test("mailbox tools revalidate exact Session actor and active Provider binding",
     const resolve = sessionToolTestAuthority(f.store);
     const input = { actorId: "agent:b", evidence: { kind: "session-binding", sessionId: "provider:b", providerBindingId: binding },
       tool: "corptie_mailbox_list", arguments: {} };
-    const service = { store: workWorkspaceTestStore(f.store) };
+    const service = { store: projectWorkspaceTestStore(f.store) };
     assert.equal((await callSessionMailboxTool(service, resolve(input))).pendingCount, 1);
     assert.equal(resolve({ ...input, actorId: "agent:a" }).metadata.roleId, "agent:b");
     assert.throws(() => resolve({ ...input, evidence: { ...input.evidence, providerBindingId: "stale" } }), { code: "SESSION_TOOL_SCOPE_REQUIRED" });
@@ -1003,14 +1003,14 @@ test("mailbox summaries keep Emoji valid and show uncertain external dispatch wi
 test('cancelling a prior run does not disable new mailbox instructions; pause and archive still apply',async()=>{
  const f=await unifiedMailboxFixture();
  try{
-  const work=f.enqueue();f.store.db.run("UPDATE sessions SET status='cancelled' WHERE id='provider:b'");
-  assert.equal(f.unified.dispatchDecision(work).allowed,true);
+  const project=f.enqueue();f.store.db.run("UPDATE sessions SET status='cancelled' WHERE id='provider:b'");
+  assert.equal(f.unified.dispatchDecision(project).allowed,true);
   f.unified.setPaused('session:b',true);
-  assert.equal(f.unified.dispatchDecision(work).code,'MAILBOX_PAUSED');
-  f.unified.mutate('session:b',f.mailboxId,'process');assert.equal(f.unified.dispatchDecision(work).allowed,true);
+  assert.equal(f.unified.dispatchDecision(project).code,'MAILBOX_PAUSED');
+  f.unified.mutate('session:b',f.mailboxId,'process');assert.equal(f.unified.dispatchDecision(project).allowed,true);
   f.store.db.run("UPDATE sessions SET archived=1 WHERE id='provider:b'");
-  assert.equal(f.unified.dispatchDecision(work).code,'RECIPIENT_SESSION_ARCHIVED');
-  const missing={...work,source:{...work.source,mailboxMessageId:'mailbox:missing'}};
+  assert.equal(f.unified.dispatchDecision(project).code,'RECIPIENT_SESSION_ARCHIVED');
+  const missing={...project,source:{...project.source,mailboxMessageId:'mailbox:missing'}};
   assert.equal(f.unified.dispatchDecision(missing).code,'MAILBOX_MESSAGE_NOT_FOUND');
  }finally{await f.close();}
 });
@@ -1031,13 +1031,13 @@ test('restart registers paused mailbox work so it can report reasons, and pages 
 test("one idle mailbox batch accepts multiple authorized senders and preserves every source", async () => {
   const f = await mailboxFixture();
   try {
-    f.store.createSession({ id:"provider:c",title:"Session_c",agentId:"agent:a",sessionKind:"worker",workId:"work:channel",taskId:"task:a",cwd:f.directory });
+    f.store.createSession({ id:"provider:c",title:"Session_c",agentId:"agent:a",sessionKind:"worker",projectId:"work:channel",taskId:"task:a",cwd:f.directory });
     f.store.createLogicalSessionRoute({logicalSessionId:"session:c",legacySessionId:"provider:c",providerThreadId:"provider:c",providerSessionId:"provider:c",providerId:"another-provider",boundCwd:f.directory,sessionName:"Session_c"});
     f.service.collaborationCore.bindSession({agentId:"agent:a",sessionId:"provider:c"});
     const request=f.service.requestChannel({requestingSessionId:"session:c",recipientSessionId:"session:b",body:"second independent result",idempotencyKey:"multi-source"});
     f.service.confirmRequest(request.requestId,{recipientSessionId:"session:b"},{type:"direct_user"});
-    const work=f.enqueue();f.advance(6000);f.store.claimAgentTask(work.taskId);
-    const batch=f.mailbox.prepareBatch(f.head.deliveryId,work.taskId),items=f.mailbox.getItems(batch.batch_id);
+    const project=f.enqueue();f.advance(6000);f.store.claimAgentTask(project.taskId);
+    const batch=f.mailbox.prepareBatch(f.head.deliveryId,project.taskId),items=f.mailbox.getItems(batch.batch_id);
     assert.equal(items.length,2);
     assert.deepEqual(new Set(items.map(item=>item.message.senderSessionId)),new Set(["session:a","session:c"]));
     assert.equal(new Set(items.map(item=>item.channel.channelId)).size,2);
@@ -1052,7 +1052,7 @@ test("Channel question and pending dispatch report share one adopted turn",async
   const {SessionMailboxService}=await import('../src/application/sessionMailboxService.mjs');
   const unified=new SessionMailboxService({store:f.store,channelService:f.service});f.mailbox.sessionMailbox=unified;
   const report=unified.receiveEvent({recipientSessionId:'session:b',sourceType:'background',sourceId:'dispatch:test',body:'child delivered result',intent:'response_required',idempotencyKey:'mixed:test',authorization:{ownerLogicalSessionId:'session:b',sourceId:'dispatch:test',purpose:'parent_report'}});
-  const work=f.enqueue();const batch=f.mailbox.prepareBatch(f.head.deliveryId,work.taskId);
+  const project=f.enqueue();const batch=f.mailbox.prepareBatch(f.head.deliveryId,project.taskId);
   const text=f.mailbox.prepareMixedReports(batch,'Channel question');
   assert.match(text,/child delivered result/);
   assert.equal(f.mailbox.mixedReports(batch).length,1);
@@ -1069,7 +1069,7 @@ test("mixed reports return to their queue only before submission, while uncertai
   const inbox=new SessionMailboxService({store:f.store,channelService:f.service});f.mailbox.sessionMailbox=inbox;
   const report=inbox.receiveEvent({recipientSessionId:'session:b',sourceType:'background',sourceId:'dispatch:recovery',body:'result',intent:'response_required',idempotencyKey:'recovery',authorization:{ownerLogicalSessionId:'session:b',sourceId:'dispatch:recovery',purpose:'parent_report'}});
   const reportOp=inbox.raw('session:b',report.messageId).operation_id;
-  const work=f.enqueue(),batch=f.mailbox.prepareBatch(f.head.deliveryId,work.taskId);
+  const project=f.enqueue(),batch=f.mailbox.prepareBatch(f.head.deliveryId,project.taskId);
   f.mailbox.prepareMixedReports(batch,'question');
   f.mailbox.mark(batch.batch_id,'unknown',{error:'no receipt'});
   assert.equal(f.store.getAgentTask(reportOp).status,'cancelled');
@@ -1156,9 +1156,9 @@ test("restart closes only a channel batch with a recorded pre-Provider rejection
   const f = await mailboxFixture();
   try {
     const { enqueueCoordinationEffect, coordinationEffectHandlers } = await import("../src/store/coordinationEffects.mjs");
-    const work = f.enqueue();
-    f.store.claimAgentTask(work.taskId);
-    const batch = f.mailbox.prepareBatch(f.head.deliveryId, work.taskId);
+    const project = f.enqueue();
+    f.store.claimAgentTask(project.taskId);
+    const batch = f.mailbox.prepareBatch(f.head.deliveryId, project.taskId);
     f.mailbox.mark(batch.batch_id, "unknown");
     const route = f.service.resolveDeliveryRoute(f.head.deliveryId);
     const effect = enqueueCoordinationEffect(f.store, "channel.delivery",
@@ -1167,16 +1167,16 @@ test("restart closes only a channel batch with a recorded pre-Provider rejection
     coordinationEffectHandlers.settleCoordinationEffect(f.store, effect.effectId,
       { claimId: claim.claimId, outcome: "unknown", errorCode: "TRANSPORT_CLOSED" });
     f.mailbox.recoverInterruptedBatches();
-    assert.equal(f.store.getAgentTask(work.taskId).status, "running");
+    assert.equal(f.store.getAgentTask(project.taskId).status, "running");
     f.store.db.run("UPDATE event_outbox SET last_error='MESSAGE_DELIVERY_NOT_FOUND' WHERE outbox_id=?", [effect.effectId]);
     f.mailbox.recoverInterruptedBatches();
     f.mailbox.recoverInterruptedBatches();
-    assert.equal(f.store.getRunningAgentTaskForSession(work.sessionId), null);
-    assert.equal(f.store.getAgentTask(work.taskId).executionEvidence.restartRecovery.state, "not_sent");
+    assert.equal(f.store.getRunningAgentTaskForSession(project.sessionId), null);
+    assert.equal(f.store.getAgentTask(project.taskId).executionEvidence.restartRecovery.state, "not_sent");
     assert.equal(f.mailbox.getBatchForDelivery(f.head.deliveryId).status, "failed");
     assert.equal(f.service.getDelivery(f.head.deliveryId).status, "failed");
     assert.equal(f.mailbox.listWakeDeliveries(100, 3).length, 0);
-    const next = f.store.enqueueAgentTask({ taskId:"next", agentId:work.agentId, sessionId:work.sessionId,
+    const next = f.store.enqueueAgentTask({ taskId:"next", agentId:project.agentId, sessionId:project.sessionId,
       kind:"user", priority:0, text:"next", source:{type:"remote-client"} });
     assert.equal(f.store.claimAgentTask(next.taskId).status, "running");
   } finally { await f.close(); }

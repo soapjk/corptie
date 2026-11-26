@@ -4,7 +4,7 @@ import { lstat, realpath, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { ensureProjectLocalState, verifyProjectLocalState, writeProjectLocalFile } from "../runtime/projectLocalStateDirectory.mjs";
+import { ensureRepositoryLocalState, verifyRepositoryLocalState, writeProjectLocalFile } from "../runtime/repositoryLocalStateDirectory.mjs";
 
 const require = createRequire(import.meta.url);
 function failure(code, message) { return Object.assign(new Error(message), { code, status: 409 }); }
@@ -83,8 +83,8 @@ export async function materializeArtifactBytes({ cwd, relativePath, content }) {
   const root = realpathSync(result.stdout.trim());
   let localState;
   try {
-    localState = await ensureProjectLocalState(root, { scope: "worktreeLocal" });
-    await verifyProjectLocalState(localState);
+    localState = await ensureRepositoryLocalState(root, { scope: "worktreeLocal" });
+    await verifyRepositoryLocalState(localState);
   } catch (error) {
     if (error.code === "LOCAL_STATE_TRACKED") throw failure("ARTIFACT_CORPTIE_TRACKED", error.message);
     if (["LOCAL_STATE_IGNORE_CONFLICT", "LOCAL_STATE_NOT_IGNORED"].includes(error.code)) throw failure("ARTIFACT_NOT_IGNORED", error.message);
@@ -92,6 +92,6 @@ export async function materializeArtifactBytes({ cwd, relativePath, content }) {
   }
   const target = `.corptie/${relativePath}`;
   writeProjectLocalFile(localState, relativePath, content);
-  await verifyProjectLocalState(localState);
+  await verifyRepositoryLocalState(localState);
   return { path: join(root, target), repositoryPath: root, gitIgnored: true, gitTracked: false };
 }

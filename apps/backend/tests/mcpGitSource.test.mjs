@@ -1,4 +1,4 @@
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
@@ -28,7 +28,7 @@ test("Git MCP package is pinned to the discovered revision before installation",
     git(["-C", source, "-c", "user.name=Corptie Test", "-c", "user.email=test@example.invalid",
       "commit", "-m", "first"]);
     await store.initialize();
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(root, "managed") });
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store, packageRoot: join(root, "managed") });
     const first = await service.discoverPackage({ sourceType: "git", source });
     assert.match(first.sourceRevision, /^[a-f0-9]{40}$/);
     assert.deepEqual(first.candidates.map((candidate) => candidate.serverName), ["ping"]);

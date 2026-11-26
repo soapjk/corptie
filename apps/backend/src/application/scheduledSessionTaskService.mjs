@@ -75,7 +75,7 @@ export class ScheduledSessionTaskService {
       taskId: resolvedInput.taskId ?? `scheduled_task:${randomUUID()}`,
       sourceType: actor.type,
       sourceId: actor.id,
-      workId: scope.workId ?? null,
+      projectId: scope.projectId ?? null,
       environment: this.environment,
       createdAt: now.toISOString()
     });

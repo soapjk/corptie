@@ -73,9 +73,9 @@ export class BenchmarkControlPlane {
   getDecision(logicalSessionId, decisionId) { return this.controlStore.getGateDecision(this.scope(logicalSessionId), decisionId); }
 
   scope(logicalSessionId) {
-    const binding = this.store.assertLogicalWorkSessionBinding(logicalSessionId);
-    if (!binding.workId || !binding.taskId) throw benchmarkError("BENCHMARK_WORK_SESSION_REQUIRED", "Benchmark writes require a bound Worker Session.", "authorization", { statusCode: 403 });
-    return { logicalSessionId: binding.logicalSessionId, workId: binding.workId, taskId: binding.taskId };
+    const binding = this.store.assertLogicalProjectSessionBinding(logicalSessionId);
+    if (!binding.projectId || !binding.taskId) throw benchmarkError("BENCHMARK_PROJECT_SESSION_REQUIRED", "Benchmark writes require a bound Worker Session.", "authorization", { statusCode: 403 });
+    return { logicalSessionId: binding.logicalSessionId, projectId: binding.projectId, taskId: binding.taskId };
   }
 }
 

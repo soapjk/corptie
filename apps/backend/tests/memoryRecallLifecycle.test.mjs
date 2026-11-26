@@ -17,7 +17,7 @@ import { AgentContextService } from "../src/application/agentContextService.mjs"
 import { createCollaborationProviderOptions } from "../src/adapters/collaborationProviderOptions.mjs";
 import { AsyncHubService } from "../src/application/asyncHubService.mjs";
 import { AsyncMemoryRecallService } from "../src/application/asyncMemoryRecallService.mjs";
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-memory-recall-"));
@@ -26,18 +26,18 @@ async function fixture() {
   const store = new CorptieStore({ dbPath, configPath });
   await store.initialize();
   const agent = store.createAgent({ id: "agent:recall", name: "Recall" });
-  store.createWork({ id: "work:recall", name: "Recall", contributorAgentIds: [agent.agentId] });
-  store.createTask({ id: "task:recall", workId: "work:recall", title: "Recall" });
+  store.createProject({ id: "work:recall", name: "Recall", contributorAgentIds: [agent.agentId] });
+  store.createTask({ id: "task:recall", projectId: "work:recall", title: "Recall" });
   store.createSession({
     id: "session:recall", title: "Recall", provider: "codex-app-server", status: "running",
     sessionKind: "worker", agentId: agent.agentId,
-    workId: "work:recall", taskId: "task:recall"
+    projectId: "work:recall", taskId: "task:recall"
   });
   return {
     directory, dbPath, configPath, store,
     scope: {
       sessionId: "session:recall", agentId: agent.agentId,
-      workId: "work:recall", taskId: "task:recall"
+      projectId: "work:recall", taskId: "task:recall"
     }
   };
 }
@@ -56,7 +56,7 @@ test("startup needs an intent and ranks relevant trusted memories by scope", asy
   const f = await fixture();
   try {
     memory(f.store, { ownerType: "agent", ownerId: "agent:recall", content: "same agent" });
-    memory(f.store, { ownerType: "work", ownerId: "work:recall", content: "same work" });
+    memory(f.store, { ownerType: "project", ownerId: "work:recall", content: "same project" });
     memory(f.store, {
       ownerType: "task", ownerId: "task:recall", taskId: "task:recall",
       sourceSessionId: "session:recall", content: "same work item"
@@ -71,7 +71,7 @@ test("startup needs an intent and ranks relevant trusted memories by scope", asy
       clock: () => "2026-08-23T00:00:00.000Z"
     }).startup(f.scope, { intent: "same" });
     assert.equal(recall.memories.length, 3);
-    assert.deepEqual(recall.memories.slice(0, 3).map((item) => item.owner_type), ["task", "work", "agent"]);
+    assert.deepEqual(recall.memories.slice(0, 3).map((item) => item.owner_type), ["task", "project", "agent"]);
     assert.ok(recall.memories.every((item) => item.trust_level === "trusted"));
     assert.equal(recall.mode, "bounded_trusted");
     const presented = presentMemoryRecallAudit(f.store, recall);
@@ -156,10 +156,10 @@ test("development discussion excludes a personal fact until the conversation tur
     const service = new MemoryRecallService({ store: f.store, hubService: new HubService({ store: f.store }) });
     const profile = { topics: ["programming"], contexts: ["development"] };
     assert.deepEqual(service.applicablePreferences(f.scope, profile).selectedIds, [rule.id]);
-    const exception = memory(f.store, { ownerType: "work", ownerId: f.scope.workId, kind: "preference",
+    const exception = memory(f.store, { ownerType: "project", ownerId: f.scope.projectId, kind: "preference",
       content: "本项目分模块测试。", appliesTo: ["development"], deliveryMode: "applicable_preference" });
     assert.deepEqual(service.applicablePreferences(f.scope, profile).selectedIds, [rule.id, exception.id]);
-    assert.deepEqual(service.applicablePreferences({ ...f.scope, workId: null, taskId: null }, profile).selectedIds, [rule.id]);
+    assert.deepEqual(service.applicablePreferences({ ...f.scope, projectId: null, taskId: null }, profile).selectedIds, [rule.id]);
     const sdk = await service.startup(f.scope, { intent: "讨论 MarketCow SDK", profile });
     assert.ok(!sdk.selectedIds.includes(cat.id));
     const pet = await service.turn("我养的公猫怎么样", f.scope,
@@ -294,16 +294,16 @@ test("grounded preferences activate while injected recall stays excluded", async
   }
 });
 
-function createRecallWorkChat(f, sessionId, workId) {
+function createRecallProjectChat(f, sessionId, projectId) {
   f.store.createSession({ id: sessionId, title: sessionId, provider: "test-provider",
-    status: "running", sessionKind: "workChat", workId, agentId: f.scope.agentId });
+    status: "running", sessionKind: "projectChat", projectId, agentId: f.scope.agentId });
   f.store.createLogicalSessionRoute({ logicalSessionId: `logical:${sessionId}`, legacySessionId: sessionId,
     providerId: "test-provider", providerThreadId: sessionId, providerSessionId: sessionId,
     sessionName: sessionId, boundCwd: f.directory });
 }
 
 function recallDispatchPorts(seed) {
-  const store = workWorkspaceTestStore(seed);
+  const store = projectWorkspaceTestStore(seed);
   const hubService = new AsyncHubService({ store });
   const recallService = new AsyncMemoryRecallService({ store, hubService });
   const sessionBindingRepository = {
@@ -325,7 +325,7 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
     const sessionId = "session:memory-target";
     f.store.createSession({ id: sourceSessionId, title: "Memory Source", provider: "test-provider",
       status: "running", sessionKind: "assistantChat", agentId: f.scope.agentId });
-    createRecallWorkChat(f, sessionId, f.scope.workId);
+    createRecallProjectChat(f, sessionId, f.scope.projectId);
     f.store.upsertTimelineItemProjection(sourceSessionId, { id: "item:preference", type: "userMessage", text: "以后提交代码前先运行本地测试" });
     f.store.appendSessionEvent({ eventId: "preference:source", producer: "user", source: { type: "desktop" }, sessionId: sourceSessionId,
       type: "SessionUserMessageCreated", payload: { message: { id: "item:preference",
@@ -343,7 +343,7 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
       environmentName: "development"
     });
     const bootstrap = await staticOptions.collaborationProviderRuntimeOptionsWithAgentContext(
-      f.scope.agentId, { sessionId, workId: f.scope.workId }
+      f.scope.agentId, { sessionId, projectId: f.scope.projectId }
     );
     assert.doesNotMatch(bootstrap.developerInstructions, /以后提交代码前先运行本地测试/);
     assert.deepEqual(f.store.listMemoryRecallAudit({ sessionId }), []);
@@ -383,13 +383,13 @@ test("automatically applied Memory reaches a Provider turn and its Session Detai
   }
 });
 
-test("user-saved Global preferences reach existing Sessions across Works on unrelated Turns", async () => {
+test("user-saved Global preferences reach existing Sessions across Projects on unrelated Turns", async () => {
   const f = await fixture();
   try {
-    createRecallWorkChat(f, "session:existing-a", f.scope.workId);
+    createRecallProjectChat(f, "session:existing-a", f.scope.projectId);
     const { store, recallService, sessionBindingRepository } = recallDispatchPorts(f.store);
     const earlierStartup = await recallService.startup({
-      sessionId: "session:existing-a", workId: f.scope.workId, agentId: f.scope.agentId
+      sessionId: "session:existing-a", projectId: f.scope.projectId, agentId: f.scope.agentId
     });
     await recallService.markInjection(earlierStartup, "not_selected");
     const preference = memory(f.store, { ownerType: "global", ownerId: "user:local",
@@ -398,10 +398,10 @@ test("user-saved Global preferences reach existing Sessions across Works on unre
       primaryTopic: "programming", appliesTo: ["development"], deliveryMode: "applicable_preference" });
     const irrelevant = memory(f.store, { ownerType: "global", ownerId: "user:local",
       kind: "fact", content: "An unrelated project fact." });
-    f.store.createWork({ id: "work:other", name: "Other", contributorAgentIds: [f.scope.agentId] });
+    f.store.createProject({ id: "work:other", name: "Other", contributorAgentIds: [f.scope.agentId] });
     const sessions = [
-      { id: "session:existing-a", workId: f.scope.workId },
-      { id: "session:existing-b", workId: "work:other" }
+      { id: "session:existing-a", projectId: f.scope.projectId },
+      { id: "session:existing-b", projectId: "work:other" }
     ];
     const delivered = [];
     const registry = new AgentProviderRegistry([new CallbackAgentProvider({
@@ -412,7 +412,7 @@ test("user-saved Global preferences reach existing Sessions across Works on unre
       return { turnId: "turn:memory", delivery: "accepted" };
     } })]);
     for (const session of sessions) {
-      if (session.id !== "session:existing-a") createRecallWorkChat(f, session.id, session.workId);
+      if (session.id !== "session:existing-a") createRecallProjectChat(f, session.id, session.projectId);
       const service = createSessionApplicationComposition({ store,
         agentProviderRegistry: registry, sessionBindingRepository,
         assertForkDispatchAllowed: () => {}, assertSessionRecoveryMessageBoundary: () => {},
@@ -495,16 +495,16 @@ test("one provider-neutral Memory tool contract exposes search/get/update/revoke
   assert.ok(!names.some((name) => /codex|claude|openclacky/i.test(name)));
 });
 
-test("applicable preferences honor Work and Task scope and delivery context", async () => {
+test("applicable preferences honor Project and Task scope and delivery context", async () => {
   const f = await fixture();
   try {
     const base = { kind:"preference", content:"Batch tests", appliesTo:["development"], deliveryMode:"applicable_preference" };
     f.store.createMemory({...base, ownerType:"global", ownerId:"user:local"});
-    f.store.createMemory({...base, ownerType:"work", ownerId:f.scope.workId});
+    f.store.createMemory({...base, ownerType:"project", ownerId:f.scope.projectId});
     f.store.createMemory({...base, ownerType:"task", ownerId:f.scope.taskId, sourceSessionId:f.scope.sessionId});
     const service = new MemoryRecallService({store:f.store,hubService:new HubService({store:f.store})});
     const contexts = {contexts:["development"]};
-    assert.deepEqual(service.applicablePreferences(f.scope, contexts).memories.map(m=>m.owner_type), ["global","work","task"]);
+    assert.deepEqual(service.applicablePreferences(f.scope, contexts).memories.map(m=>m.owner_type), ["global","project","task"]);
     assert.deepEqual(service.applicablePreferences({}, contexts).memories.map(m=>m.owner_type), ["global"]);
     assert.equal(service.applicablePreferences(f.scope,{contexts:["fitness"]}),null);
   } finally { await f.store.close(); await rm(f.directory,{recursive:true,force:true}); }

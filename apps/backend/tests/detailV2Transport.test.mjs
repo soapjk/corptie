@@ -21,9 +21,9 @@ class Response extends EventEmitter {
   destroy() { if (!this.destroyed) { this.destroyed = true; this.emit("close"); } }
 }
 function setup() {
-  const session = { id: "legacy", sessionKind: "assistantChat", summary: "Summary", workId: "work" };
+  const session = { id: "legacy", sessionKind: "assistantChat", summary: "Summary", projectId: "project" };
   const store = { getSession: id => id === "legacy" ? session : null, getLogicalSession: () => null,
-    getLogicalSessionByLegacySessionId: () => null, getWork: () => ({ name: "Work" }) };
+    getLogicalSessionByLegacySessionId: () => null, getProject: () => ({ name: "Project" }) };
   const service = new DetailDocumentService(store); service.v2Events.coalesceMs = 1;
   return { session, store, service };
 }
@@ -190,7 +190,7 @@ test("paired GET and five-argument sync reject authority or canonical Session ch
 });
 test("loopback HTTP delivers bounded gzip snapshots and immediate uncompressed sync frames", async t => {
   const { store, session } = setup(); const service = detailServiceFor(store); session.summary = "摘要 中文 😀 ".repeat(1200);
-  const work = { name: "Work" }; store.getWork = () => work;
+  const project = { name: "Project" }; store.getProject = () => project;
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, "http://localhost");
     const sendJson = (res, status, value) => { res.writeHead(status); res.end(JSON.stringify(value)); };
@@ -212,7 +212,7 @@ test("loopback HTTP delivers bounded gzip snapshots and immediate uncompressed s
     assert.equal(compressed.headers["content-encoding"], "gzip");
     assert.deepEqual(JSON.parse(gunzipSync(compressed.body)), JSON.parse(plain.body));
     const snapshot = JSON.parse(plain.body); validateDetailV2(snapshot);
-    work.name = "Updated Work"; service.invalidate();
+    project.name = "Updated Project"; service.invalidate();
     const next = service.v2Snapshot("legacy");
     const cursor = { documentId: snapshot.documentId, generation: snapshot.generation, revision: snapshot.revision, stateHash: snapshot.stateHash };
     const input = { ...requestBody, resume: cursor, cachedTemplateHashes: Object.keys(snapshot.templates) };

@@ -85,8 +85,8 @@ export function selectChildArtifacts(store, task, sessionIds, { preview = false 
     for (const id of outputs.keys()) {
       if (owned.has(id)) continue;
       const existing = store.getArtifact(id);
-      if (!existing || existing.workId !== task.work_id || existing.status !== "active") {
-        throw failure("CHILD_ARTIFACT_VERSION_UNAVAILABLE", `成果链接 ${id} 无法在本 Work 读取，请在最终回复中补齐有效的固定链接。`);
+      if (!existing || existing.projectId !== task.project_id || existing.status !== "active") {
+        throw failure("CHILD_ARTIFACT_VERSION_UNAVAILABLE", `成果链接 ${id} 无法在本项目读取，请在最终回复中补齐有效的固定链接。`);
       }
       candidates.push({ ...existing, referenceOnly: true });
     }

@@ -685,7 +685,7 @@ export class FeishuGatewayManager {
       ...session,
       ...(await this.describeSession(session) ?? {})
     })));
-    return presented.filter((session) => !isCompletedWorkSession(session));
+    return presented.filter((session) => !isCompletedProjectSession(session));
   }
 
   async sendSessionListCard(botId, chatId, page = 0, notice = null) {
@@ -1127,7 +1127,7 @@ function pairingHash(code) {
   return createHash("sha256").update(`corptie-feishu:${code}`).digest("hex");
 }
 
-function isCompletedWorkSession(session) {
+function isCompletedProjectSession(session) {
   const isWorker = session?.sessionKind === "worker" || Boolean(optionalText(session?.taskId));
   return isWorker && completedTaskStatuses.has(optionalText(session?.taskStatus).toLowerCase());
 }

@@ -1,4 +1,4 @@
-const resourceType = { type: "string", enum: ["work", "task", "session", "agent", "artifact"] };
+const resourceType = { type: "string", enum: ["project", "task", "session", "agent", "artifact"] };
 const id = { type: "string", minLength: 1, maxLength: 200 };
 const cursor = { type: "string", minLength: 1, maxLength: 4096 };
 const limit = { type: "integer", minimum: 1, maximum: 10 };
@@ -7,11 +7,11 @@ export const contextReadDynamicTools = Object.freeze([
   Object.freeze({
     executionEffect: "read",
     type: "function", name: "corptie_context_search", deferLoading: false,
-    description: "Search bounded, read-only Work/Task/Session/Artifact reference material in an exact target Work. The caller's Session binding never changes.",
+    description: "Search bounded, read-only Project/Task/Session/Artifact reference material in an exact target Project. The caller's Session binding never changes.",
     inputSchema: {
-      type: "object", additionalProperties: false, required: ["target_work_id"],
+      type: "object", additionalProperties: false, required: ["target_project_id"],
       properties: {
-        target_work_id: id, query: { type: "string", maxLength: 200 },
+        target_project_id: id, query: { type: "string", maxLength: 200 },
         resource_types: { type: "array", uniqueItems: true, maxItems: 3,
           items: { type: "string", enum: ["task", "session", "artifact"] } },
         cursor, limit

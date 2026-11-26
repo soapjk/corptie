@@ -11,9 +11,9 @@ function fixture() {
     skills: () => [{ skillId: "skill:1", name: "One", source: "https://token@private", cachePath: "/private", description: "summary" }],
     automations: () => [{ taskId: "auto:1", name: "Wake", status: "active", logicalSessionId: "logical:1",
       sessionId: "session:1", message: { text: "private message" }, actions: [{ command: "private command" }] }],
-    repositories: () => [{ id: "repo:1", name: "Project", availability: "available", worktreeCount: 1, path: "/private" }]
-  }, repository: async id => ({ repository: { id, name: "Project", availability: "available", worktreeCount: 1 },
-    project: { worktrees: [{ worktreeId: "tree:1", isMain: true, branchName: "main", availability: "available",
+    repositories: () => [{ id: "repo:1", name: "Repository", availability: "available", worktreeCount: 1, path: "/private" }]
+  }, repository: async id => ({ repository: { id, name: "Repository", availability: "available", worktreeCount: 1 },
+    inventory: { worktrees: [{ worktreeId: "tree:1", isMain: true, branchName: "main", availability: "available",
       state: "clean", pendingIntegration: false, path: "/private", changedFiles: ["secret"] }] },
     latestJob: { id: "job:1", status: "completed", details: { token: "private" } } }) });
   return { api, rows };
@@ -69,7 +69,7 @@ test("Git reads are single-flight with bounded parallel inspections", async () =
   const finish = [];
   const api = new ClientControlReadAPI({ lists: {}, repository: id => {
     calls += 1;
-    return new Promise(resolve => finish.push(() => resolve({ repository: { id, name: id }, project: { worktrees: [] } })));
+    return new Promise(resolve => finish.push(() => resolve({ repository: { id, name: id }, inventory: { worktrees: [] } })));
   } });
   const reads = [api.repository("one"), api.repository("one"), api.repository("two"), api.repository("three"), api.repository("four")];
   assert.equal(calls, 4);

@@ -1,6 +1,6 @@
 import { sessionWorkspacePath } from "../utils/workspacePaths.mjs";
 import { defaultSessionTitleForWorkspace } from "../utils/sessionTitles.mjs";
-import { validateEntityName } from "../domain/workTaskValidation.mjs";
+import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 
 export function createSessionCreationOperation({

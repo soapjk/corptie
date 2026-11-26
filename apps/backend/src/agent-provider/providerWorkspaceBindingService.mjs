@@ -51,7 +51,7 @@ export function persistedProviderWorkspaceProof(store, input) {
   const expectedCwd = absolute(input?.workingDirectory);
   const actualCwd = active?.boundCwd ? absolute(active.boundCwd) : null;
   const startupBinding = store.selectOne(
-    "SELECT * FROM work_session_startup_bindings WHERE provider_binding_id=?",
+    "SELECT * FROM project_session_startup_bindings WHERE provider_binding_id=?",
     [providerBindingId]
   );
   if (!logical || !active || actualCwd !== expectedCwd

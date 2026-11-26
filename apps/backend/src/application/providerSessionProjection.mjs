@@ -8,7 +8,7 @@ export function persistProviderSessionProjection(store, session, {
   providerId,
   agentId = null,
   sessionKind = null,
-  workId = null,
+  projectId = null,
   taskId = null
 } = {}) {
   if (!store?.db || !session?.id) return null;
@@ -18,7 +18,7 @@ export function persistProviderSessionProjection(store, session, {
   }
   const resolvedSessionKind = inferSessionKind({
     sessionKind: suppliedSessionKind,
-    workId: workId ?? session.workId,
+    projectId: projectId ?? session.projectId,
     taskId: taskId ?? session.taskId
   });
   if (!isProductSessionKind(resolvedSessionKind)) {
@@ -34,7 +34,7 @@ export function persistProviderSessionProjection(store, session, {
     command: session.external?.source ?? providerId ?? null,
     agentId: agentId ?? session.agentId ?? null,
     sessionKind: resolvedSessionKind,
-    workId: workId ?? session.workId ?? null,
+    projectId: projectId ?? session.projectId ?? null,
     taskId: taskId ?? session.taskId ?? null
   });
   return store.getSession(session.id);

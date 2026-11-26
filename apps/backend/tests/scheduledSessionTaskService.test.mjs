@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -42,7 +42,7 @@ async function fixture(options = {}) {
   let authorizationActive = true;
   const queued = [];
   const service = new ScheduledSessionTaskService({
-    store: workWorkspaceTestStore(store),
+    store: projectWorkspaceTestStore(store),
     environment: options.environment ?? "development",
     now: () => new Date(current),
     missedGraceMs: options.missedGraceMs ?? 2_000,
@@ -54,7 +54,7 @@ async function fixture(options = {}) {
         error.code = "AUTHORIZATION_REVOKED";
         throw error;
       }
-      return { workId: null };
+      return { projectId: null };
     },
     resolveRoute: createScheduledSessionRouteResolver({ store, collaborationCore: core }),
     enqueue: options.enqueue ?? ((work) => {
@@ -548,7 +548,7 @@ test("concurrent dispatch after a lease expires commits one delivery and records
   f.service.resolveRoute = route;
   f.service.enqueue = enqueue;
   const second = new ScheduledSessionTaskService({
-    store: workWorkspaceTestStore(f.store),
+    store: projectWorkspaceTestStore(f.store),
     environment: "development",
     now: f.service.now,
     leaseOwner: "scheduler:concurrent-second",
@@ -616,10 +616,10 @@ test("identical message actions deduplicate within one run while later interval 
     assert.ok(firstCycle);
     f.advance(10_000);
     await f.service.tick();
-    const intervalWork = f.store.listAgentTasksForSession("session:stable")
+    const intervalProject = f.store.listAgentTasksForSession("session:stable")
       .filter((item) => item.source.scheduledTaskId === interval.taskId);
-    assert.equal(intervalWork.length, 2);
-    assert.notEqual(intervalWork[0].source.deliveryId, intervalWork[1].source.deliveryId);
+    assert.equal(intervalProject.length, 2);
+    assert.notEqual(intervalProject[0].source.deliveryId, intervalProject[1].source.deliveryId);
     assert.equal(f.store.getScheduledSessionTask(interval.taskId).nextRunAt, "2026-08-22T12:00:21.000Z");
   } finally {
     await cleanup(f);
@@ -756,7 +756,7 @@ test("condition tasks poll scripts until exit zero, then wake exactly once with 
     await reopened.initialize();
     f.store = reopened;
     f.service = new ScheduledSessionTaskService({
-      store: workWorkspaceTestStore(reopened),
+      store: projectWorkspaceTestStore(reopened),
       environment: "development",
       now,
       leaseOwner: "scheduler:condition-restart",
@@ -931,7 +931,7 @@ test("deleted logical Session keeps its schedule audit and records a diagnostic 
 test("Development and Production task claims and reads remain isolated even in one test database", async () => {
   const f = await fixture();
   const production = new ScheduledSessionTaskService({
-    store: workWorkspaceTestStore(f.store),
+    store: projectWorkspaceTestStore(f.store),
     environment: "production",
     now: f.service.now,
     authorize: () => ({}),

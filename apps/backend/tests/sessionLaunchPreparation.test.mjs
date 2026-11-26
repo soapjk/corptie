@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {CorptieStore} from '../src/store/corptieStore.mjs';
 import {AsyncCorptieStore} from '../src/store/asyncCorptieStore.mjs';
-import {startPreparedWorkSession} from '../src/application/sessionLaunchPreparation.mjs';
+import {startPreparedProjectSession} from '../src/application/sessionLaunchPreparation.mjs';
 import {createSessionLaunchPreparationDomain} from '../src/store/sessionLaunchPreparationDomain.mjs';
 
 async function fixture(t,{lostAck=false}={}){
@@ -21,14 +21,14 @@ async function fixture(t,{lostAck=false}={}){
   seed.db.run(`INSERT INTO git_worktrees(worktree_id,repository_id,path,canonical_path,git_dir,is_main,availability,head_oid,branch_ref,branch_name,detached,inventory_version,observed_at,raw_json)
     VALUES(?,?,?,?,?,0,'available',?,'refs/heads/task','task',0,'inventory:one',?,'{}')`,
     ['worktree:prepared','repository:one',directory,directory,join(directory,'.git/worktrees/prepared'),'a'.repeat(40),now]);
-  const work=seed.createWork({id:'work:one',name:'Integration',workspaceId:'workspace:one',contributorAgentIds:[agent.agentId]});
-  const task=seed.createTask({id:'task:one',workId:work.id,title:'Prepared_task',mainAgentId:agent.agentId});
-  seed.createSession({id:'source:chat',sessionKind:'workChat',workId:work.id,agentId:agent.agentId,cwd:directory});
+  const project=seed.createProject({id:'work:one',name:'Integration',workspaceId:'workspace:one',contributorAgentIds:[agent.agentId]});
+  const task=seed.createTask({id:'task:one',projectId:project.id,title:'Prepared_task',mainAgentId:agent.agentId});
+  seed.createSession({id:'source:chat',sessionKind:'projectChat',projectId:project.id,agentId:agent.agentId,cwd:directory});
   seed.createLogicalSessionRoute({logicalSessionId:'session:source',legacySessionId:'source:chat',providerThreadId:'thread:source',
     providerSessionId:'source:chat',providerId:'provider:test',boundCwd:directory});
   const store=new AsyncCorptieStore({...paths,readConcurrency:1,startupTimeoutMs:10000,...(lostAck?{
     createWorker: testWorkerAt(new URL('./fixtures/messageDomainDelayedAcknowledgementWorker.mjs',import.meta.url)),writeTimeoutMs:150,
-    config:{messageDomainTestFault:{method:'claimPreparedWorkSessionLaunch',delayMs:800}}
+    config:{messageDomainTestFault:{method:'claimPreparedProjectSessionLaunch',delayMs:800}}
   }:{})});await store.initialize();
   t.after(async()=>{await store.close();await seed.close();await rm(directory,{recursive:true,force:true});});
   const input={taskId:task.id,assigneeAgentId:agent.agentId,providerId:'provider:test',title:'Prepared_task',
@@ -42,7 +42,7 @@ test('prepared Worktree claims reject main-thread database execution',()=>{
 
 test('prepared launch commits its exact Task and Worktree claim before invoking startup',async t=>{
   const f=await fixture(t),starts=[];
-  const result=await startPreparedWorkSession(f.input,{store:f.store,workSessionStartApplicationService:{start:async command=>{
+  const result=await startPreparedProjectSession(f.input,{store:f.store,projectSessionStartApplicationService:{start:async command=>{
     starts.push(command);assert.equal(f.seed.getGitWorktree('worktree:prepared').dedicated,true);
     assert.match(f.seed.getGitWorktree('worktree:prepared').createdByStartupOperationId,/^startup:/);
     return {status:'ready',session:{id:'session:prepared'}};
@@ -55,39 +55,39 @@ test('prepared launch commits its exact Task and Worktree claim before invoking 
 test('competing prepared claims arbitrate in one writer transaction and retain the first owner',async t=>{
   const f=await fixture(t);
   const claims=await Promise.allSettled([
-    f.store.command('claimPreparedWorkSessionLaunch',[f.input]),
-    f.store.command('claimPreparedWorkSessionLaunch',[{...f.input,idempotencyKey:'prepared-other'}])
+    f.store.command('claimPreparedProjectSessionLaunch',[f.input]),
+    f.store.command('claimPreparedProjectSessionLaunch',[{...f.input,idempotencyKey:'prepared-other'}])
   ]);
   assert.equal(claims.filter(row=>row.status==='fulfilled').length,1);
   assert.equal(claims.find(row=>row.status==='rejected').reason.code,'START_WORKTREE_COLLISION');
   const owner=f.seed.getGitWorktree('worktree:prepared').createdByStartupOperationId;
-  await assert.rejects(f.store.command('claimPreparedWorkSessionLaunch',[{...f.input,workspace:{...f.input.workspace,path:join(f.directory,'different')}}]),{code:'START_WORKTREE_INVENTORY_MISMATCH'});
+  await assert.rejects(f.store.command('claimPreparedProjectSessionLaunch',[{...f.input,workspace:{...f.input.workspace,path:join(f.directory,'different')}}]),{code:'START_WORKTREE_INVENTORY_MISMATCH'});
   assert.equal(f.seed.getGitWorktree('worktree:prepared').createdByStartupOperationId,owner);
   f.seed.db.run('UPDATE tasks SET archived=1 WHERE id=?',[f.task.id]);
-  await assert.rejects(f.store.command('claimPreparedWorkSessionLaunch',[f.input]),{code:'START_TASK_STATE_CHANGED'});
+  await assert.rejects(f.store.command('claimPreparedProjectSessionLaunch',[f.input]),{code:'START_TASK_STATE_CHANGED'});
 });
 
 test('an unknown prepared claim reply never starts or retries the external Session',async t=>{
   const f=await fixture(t,{lostAck:true});let starts=0;
-  await assert.rejects(startPreparedWorkSession(f.input,{store:f.store,workSessionStartApplicationService:{start:async()=>{starts++;return {session:{id:'unexpected'}};}}}),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});
+  await assert.rejects(startPreparedProjectSession(f.input,{store:f.store,projectSessionStartApplicationService:{start:async()=>{starts++;return {session:{id:'unexpected'}};}}}),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});
   assert.equal(starts,0);
   assert.match(f.seed.getGitWorktree('worktree:prepared').createdByStartupOperationId,/^startup:/);
 });
 
-test('a Worker cannot claim a sibling conflict workspace; the Work Chat can recover the original claim', async t => {
+test('a Worker cannot claim a sibling conflict workspace; the Project Chat can recover the original claim', async t => {
   const { seed, store, input, task, directory } = await fixture(t);
-  const source = seed.createTask({id:'task:original',workId:task.work_id,title:'Original',mainAgentId:input.assigneeAgentId});
-  seed.createSession({id:'source:worker',sessionKind:'worker',taskId:source.id,workId:task.work_id,
+  const source = seed.createTask({id:'task:original',projectId:task.project_id,title:'Original',mainAgentId:input.assigneeAgentId});
+  seed.createSession({id:'source:worker',sessionKind:'worker',taskId:source.id,projectId:task.project_id,
     agentId:input.assigneeAgentId,cwd:directory});
   seed.createLogicalSessionRoute({logicalSessionId:'logical:worker',legacySessionId:'source:worker',providerThreadId:'thread:worker',
     providerSessionId:'source:worker',providerId:'provider:test',boundCwd:directory});
-  await assert.rejects(store.command('claimPreparedWorkSessionLaunch',[{...input,sourceSessionId:'logical:worker'}]),{code:'TASK_OUTSIDE_WORK'});
+  await assert.rejects(store.command('claimPreparedProjectSessionLaunch',[{...input,sourceSessionId:'logical:worker'}]),{code:'TASK_OUTSIDE_PROJECT'});
   assert.equal(seed.getGitWorktree(input.workspace.worktreeId).createdByStartupOperationId,null);
-  seed.setTaskCreationState(task.id,'failed','TASK_OUTSIDE_WORK');
+  seed.setTaskCreationState(task.id,'failed','TASK_OUTSIDE_PROJECT');
   assert.equal(await store.canResumeUnstartedIntegrationTask(task.id),true);
-  const sourceSessionId = await store.readIntegrationWorkChatAuthority(task.work_id);
+  const sourceSessionId = await store.readIntegrationProjectChatAuthority(task.project_id);
   assert.equal(sourceSessionId,'session:source');
-  const claim = () => store.command('claimPreparedWorkSessionLaunch',[{...input,sourceSessionId}]);
+  const claim = () => store.command('claimPreparedProjectSessionLaunch',[{...input,sourceSessionId}]);
   assert.deepEqual(await claim(),await claim());
   seed.setTaskCreationState(task.id,'failed','PROVIDER_RPC_TIMEOUT');
   assert.equal(await store.canResumeUnstartedIntegrationTask(task.id),false);

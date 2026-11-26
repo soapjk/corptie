@@ -20,7 +20,7 @@ function fixture() {
         return { task, snapshot: { id: 'snapshot' } };
       }
     },
-    workService: {
+    projectService: {
       recordAcceptanceAssessment: async (id, input) => { calls.push(['acceptance', id, input]); return task; }
     },
     taskCompletionService: {

@@ -7,10 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { WorktreeStartupPreparer } from "../src/application/worktreeStartupPreparer.mjs";
-import { WorkSessionStartupCoordinator } from "../src/application/workSessionStartupCoordinator.mjs";
-import { WorkSessionStartApplicationService } from "../src/application/workSessionStartApplicationService.mjs";
+import { ProjectSessionStartupCoordinator } from "../src/application/projectSessionStartupCoordinator.mjs";
+import { ProjectSessionStartApplicationService } from "../src/application/projectSessionStartApplicationService.mjs";
 import { createSessionCollaborationComposition } from "../src/application/sessionCollaborationComposition.mjs";
 import { TaskCoordinationService } from "../src/application/taskCoordinationService.mjs";
 import { SessionMailboxService } from "../src/application/sessionMailboxService.mjs";
@@ -42,16 +42,16 @@ async function fixture(t, providerId = "codex-app-server") {
   const snapshot = await createGitWorkspaceSnapshot(main);
   store.upsertGitWorkspaceSnapshot(snapshot);
   const repositoryId = snapshot.repository.id;
-  const core = new CollaborationCore(store), workService = new WorkApplicationService({ store });
+  const core = new CollaborationCore(store), projectService = new ProjectApplicationService({ store });
   const role = store.createAgent({ name: "Worker", role: "independentContributor" });
-  const work = workService.createWork({ name: "Recovery", contributorAgentIds: [role.agentId],
+  const project = projectService.createProject({ name: "Recovery", contributorAgentIds: [role.agentId],
     workspaceId: store.getGitRepository(repositoryId).workspaceId });
-  const parent = store.createTask({ workId: work.id, title: "Parent", mainAgentId: role.agentId });
+  const parent = store.createTask({ projectId: project.id, title: "Parent", mainAgentId: role.agentId });
   let sessions = 0;
   const open = (name, taskId, cwd = main) => {
     const id = `provider:${name}`;
-    store.createSession({ id, title: name, agentId: role.agentId, provider: providerId, workId: work.id,
-      taskId, sessionKind: taskId ? "worker" : "workChat", cwd, deferTaskProjection: true });
+    store.createSession({ id, title: name, agentId: role.agentId, provider: providerId, projectId: project.id,
+      taskId, sessionKind: taskId ? "worker" : "projectChat", cwd, deferTaskProjection: true });
     store.createLogicalSessionRoute({ logicalSessionId: `logical:${name}`, legacySessionId: id,
       providerThreadId: name, providerSessionId: id, providerId, boundCwd: cwd, sessionName: name });
     core.bindSession({ agentId: role.agentId, sessionId: id });
@@ -60,13 +60,13 @@ async function fixture(t, providerId = "codex-app-server") {
   open("source", null);
   const manager = new GitWorkspaceManager({ store, transitions: {}, taskWorktreesRoot: join(directory, "trees") });
   const preparer = new WorktreeStartupPreparer({ store,
-    ensureWorkspace: ({ task }) => manager.ensureTaskWorktreeForProject({ taskId: task.id, repositoryId, workingDirectory: main }) });
-  const startup = new WorkSessionStartupCoordinator({ store,
+    ensureWorkspace: ({ task }) => manager.ensureTaskWorktreeForRepository({ taskId: task.id, repositoryId, workingDirectory: main }) });
+  const startup = new ProjectSessionStartupCoordinator({ store,
     authorizeStart: command => application.authorize(command),
     prepareWorktree: input => preparer.prepare(input),
     inspectWorktree: input => preparer.inspect(input),
     onChanged: (type, payload) => dispatch?.onRuntimeEvent(type, payload),
-    providerWorkSessionPort: {
+    providerProjectSessionPort: {
       createSession: async ({ taskId, workspace }) => open(`worker${++sessions}`, taskId, workspace.canonicalWorktreePath),
       bindWorkspace: async binding => ({ providerBindingId: binding.providerBindingId,
         bindingGeneration: binding.bindingGeneration, providerResourceId: `resource:${binding.providerBindingId}`,
@@ -81,7 +81,7 @@ async function fixture(t, providerId = "codex-app-server") {
       compensateSession: async () => {}
     }
   });
-  application = new WorkSessionStartApplicationService({ store, coordinator: startup, providerRegistry: { supports: () => true } });
+  application = new ProjectSessionStartApplicationService({ store, coordinator: startup, providerRegistry: { supports: () => true } });
   const parentStart = await application.start({ taskId: parent.id, assigneeAgentId: role.agentId,
     expectedTaskVersion: parent.resource_version, providerId, sourceSessionId: "logical:source",
     idempotencyKey: "parent", dispatchInitialTurn: false });
@@ -90,8 +90,8 @@ async function fixture(t, providerId = "codex-app-server") {
   const metadata = { sessionId: parentStart.session.id, providerBindingId: parentLogical.activeBinding.bindingId };
   const parentTree = store.getGitWorktree(store.getTaskDeliveryBinding(parent.id).worktree_id);
   store.db.run("DELETE FROM task_delivery_worktrees WHERE task_id=?", [parent.id]);
-  const collaboration = createSessionCollaborationComposition({ store, workService, collaborationCore: core,
-    defaultProviderId: providerId, getWorkSessionStartApplicationService: () => application });
+  const collaboration = createSessionCollaborationComposition({ store, projectService, collaborationCore: core,
+    defaultProviderId: providerId, getProjectSessionStartApplicationService: () => application });
   const mailbox = new SessionMailboxService({ store, resolveActor: () => role.agentId,
     validateExternal: (row, auth) => dispatch.validateMailbox(row, auth) });
   const restoreDispatch = () => {
@@ -104,7 +104,7 @@ async function fixture(t, providerId = "codex-app-server") {
     creation: { title: "Child", roleId: role.agentId } };
   const accept = () => dispatch.acceptDispatch(metadata, { items: [item] });
   const retry = id => dispatch.retryDispatch(metadata, id);
-  return { store, work, parent, parentTree, role, main, manager, preparer, startup, application, metadata,
+  return { store, project, parent, parentTree, role, main, manager, preparer, startup, application, metadata,
     collaboration, mailbox, repositoryId, accept, retry, restoreDispatch, dispatch };
 }
 
@@ -113,11 +113,11 @@ test("legacy parent adoption is shared by concurrent child creations without sca
   await writeFile(join(f.parentTree.path, "uncommitted.txt"), "leave parent untouched");
   const parentHead = await git(f.parentTree.path, "rev-parse", "HEAD");
   const revision = f.store.getTask(f.parent.id).hierarchy_revision;
-  const children = ["First", "Second"].map(title => f.store.createTask({ workId: f.work.id, title,
+  const children = ["First", "Second"].map(title => f.store.createTask({ projectId: f.project.id, title,
     parentTaskId: f.parent.id, mainAgentId: f.role.agentId }));
   const beforeBindRevision = f.store.getTask(f.parent.id).hierarchy_revision;
   f.manager.createSnapshot = () => assert.fail("Child startup must not scan repository inventory");
-  const results = await Promise.all(children.map(child => f.manager.ensureTaskWorktreeForProject({ taskId: child.id })));
+  const results = await Promise.all(children.map(child => f.manager.ensureTaskWorktreeForRepository({ taskId: child.id })));
   assert.equal(f.store.getTaskDeliveryBinding(f.parent.id).worktree_id, f.parentTree.worktreeId);
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM task_delivery_worktrees WHERE task_id=?", [f.parent.id]).n, 1);
   assert.equal(f.store.getTask(f.parent.id).hierarchy_revision, beforeBindRevision + 1);
@@ -133,7 +133,7 @@ test("legacy parent adoption is shared by concurrent child creations without sca
 for (const invalid of ["missing_proof", "ambiguous_proof", "unavailable_inventory"]) {
   test(`legacy adoption rejects ${invalid} before saving a binding or allocating a directory`, async t => {
     const f = await fixture(t);
-    const child = f.store.createTask({ workId: f.work.id, title: "Child", parentTaskId: f.parent.id });
+    const child = f.store.createTask({ projectId: f.project.id, title: "Child", parentTaskId: f.parent.id });
     const selectAll = f.store.selectAll.bind(f.store);
     f.store.selectAll = (sql, values) => {
       const rows = selectAll(sql, values);
@@ -142,7 +142,7 @@ for (const invalid of ["missing_proof", "ambiguous_proof", "unavailable_inventor
     };
     if (invalid === "unavailable_inventory") f.store.db.run("UPDATE git_worktrees SET availability='missing' WHERE worktree_id=?", [f.parentTree.worktreeId]);
     f.manager.runGit = () => assert.fail("Unavailable parent must not allocate a child directory");
-    await assert.rejects(f.manager.ensureTaskWorktreeForProject({ taskId: child.id }), error => {
+    await assert.rejects(f.manager.ensureTaskWorktreeForRepository({ taskId: child.id }), error => {
       assert.equal(error.code, "PARENT_WORKTREE_REQUIRED");
       assert.doesNotMatch(error.message, /Cannot read properties/);
       return true;
@@ -176,7 +176,7 @@ for (const providerId of ["codex-app-server", "claude-sdk", "openclacky"]) {
     assert.equal(row.status, "queued", row.error_message);
     assert.equal(row.target_task_id, child.id);
     assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM tasks WHERE parent_task_id=?", [f.parent.id]).n, 1);
-    const attempts = f.store.selectAll("SELECT * FROM work_session_startup_operations WHERE task_id=? ORDER BY rowid", [child.id]);
+    const attempts = f.store.selectAll("SELECT * FROM project_session_startup_operations WHERE task_id=? ORDER BY rowid", [child.id]);
     assert.equal(attempts.length, 2);
     assert.equal(attempts[1].idempotency_key, `retry:${old.startupOperationId}`);
     assert.equal(attempts[1].state, "ready");
@@ -226,7 +226,7 @@ test("a failed successor is not silently retried by replay or recovery", async t
   await f.dispatch.runDispatch(id);
   f.retry(id); await f.dispatch.runDispatch(id);
   const child = f.store.selectOne("SELECT id FROM tasks WHERE parent_task_id=?", [f.parent.id]);
-  const count = () => f.store.selectOne("SELECT COUNT(*) n FROM work_session_startup_operations WHERE task_id=?", [child.id]).n;
+  const count = () => f.store.selectOne("SELECT COUNT(*) n FROM project_session_startup_operations WHERE task_id=?", [child.id]).n;
   assert.equal(count(), 2);
   assert.equal(f.dispatch.get(id).status, "failed");
   // Simulate a crash before the failed successor was projected to the dispatch.

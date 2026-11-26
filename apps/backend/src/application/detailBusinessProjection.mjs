@@ -17,12 +17,12 @@ function card(id, title, semanticKind, nodes, data) {
 export const DEFAULT_DETAIL_MODULES = Object.freeze(["session", "summary"]);
 export const DETAIL_BUSINESS_MODULES = Object.freeze({
   session: {
-    dependencies: ["session", "sessionMetadata", "work"],
+    dependencies: ["session", "sessionMetadata", "project"],
     select: scope => ({ sessionId: scope.logicalSessionId,
-      ...(scope.work ? { workName: bounded(scope.work.name) } : {}) }),
+      ...(scope.project ? { projectName: bounded(scope.project.name) } : {}) }),
     project: data => [card("session-info", text("detail.sessionInfo", "会话信息"), "information",
-      [column(["session", ...("workName" in data ? ["work"] : [])]), field("session", "sessionId"),
-        ...("workName" in data ? [field("work", "workName")] : [])], data)]
+      [column(["session", ...("projectName" in data ? ["project"] : [])]), field("session", "sessionId"),
+        ...("projectName" in data ? [field("project", "projectName")] : [])], data)]
   },
   summary: {
     dependencies: ["session", "sessionMetadata"],
@@ -39,10 +39,10 @@ export const DETAIL_BUSINESS_MODULES = Object.freeze({
       column(["title"]), field("title", "title")
     ], data)] : []
   },
-  work: {
-    dependencies: ["session", "sessionMetadata", "work"],
-    select: scope => ({ description: scope.session.sessionKind === "workChat" ? bounded(scope.work?.description) : "" }),
-    project: data => data.description.trim() ? [card("work-overview", text("detail.workOverview", "Work 概述"), "information",
+  project: {
+    dependencies: ["session", "sessionMetadata", "project"],
+    select: scope => ({ description: scope.session.sessionKind === "projectChat" ? bounded(scope.project?.description) : "" }),
+    project: data => data.description.trim() ? [card("project-overview", text("detail.projectOverview", "项目概述"), "information",
       [column(["description"]), field("description", "description", "markdown")], data)] : []
   }
 });

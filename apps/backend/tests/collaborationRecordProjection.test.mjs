@@ -6,9 +6,9 @@ function store() {
   return {
     getLogicalSession: (id) => id === "logical" ? { logicalSessionId: id, legacySessionId: "provider-session", sessionName: "Current title" } : null,
     getLogicalSessionByLegacySessionId: () => null,
-    getSession: (id) => id === "provider-session" ? { id, title: "Provider title", workId: "work", taskId: "task" } : null,
-    listWorks: () => [{ id: "work", contributorAgentIds: ["agent"] }],
-    getWork: () => null,
+    getSession: (id) => id === "provider-session" ? { id, title: "Provider title", projectId: "project", taskId: "task" } : null,
+    listProjects: () => [{ id: "project", contributorAgentIds: ["agent"] }],
+    getProject: () => null,
     getTask: () => null
   };
 }
@@ -19,5 +19,5 @@ test("Agent projection keeps selected logical Session separate from provider ide
   assert.equal(value.providerSessionId, "provider-session");
   assert.equal(value.sessionName, "Current title");
   assert.equal(value.currentTaskId, "task");
-  assert.deepEqual(value.workIds, ["work"]);
+  assert.deepEqual(value.projectIds, ["project"]);
 });

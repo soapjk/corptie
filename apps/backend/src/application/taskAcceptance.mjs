@@ -177,7 +177,7 @@ export function presentTaskAcceptance(task, options = {}) {
   const completed = task.lifecycle_state === "done";
   return {
     id: task.id,
-    workId: task.work_id,
+    projectId: task.project_id,
     parentTaskId: task.parent_task_id ?? null,
     ...(options.hierarchy ? { hierarchy: options.hierarchy } : {}),
     title: task.title,

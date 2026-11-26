@@ -12,13 +12,13 @@ import { createProjectCodeFixture, startupReceiptFor } from "./helpers/projectCo
 import { fixture as createRunFixture } from "./runIsolationTestHelpers.mjs";
 
 const externalRoot = "/Volumes/T9/.corptie/test-tmp";
-const workId = "work:11111111-1111-4111-8111-111111111111";
+const projectId = "work:11111111-1111-4111-8111-111111111111";
 
 test("production initialize/update composes authoritative Startup, Snapshot, Toolset and real Run v6/Cleanup v4", async (t) => {
   await mkdir(externalRoot, { recursive: true });
   const source = await createProjectCodeFixture({ parent: externalRoot, files: swiftPackageFiles() });
   t.after(() => rm(source.directory, { recursive: true, force: true }));
-  const sessionContext = { workId, taskId: "task:test", logicalSessionId: "logical:test" };
+  const sessionContext = { projectId, taskId: "task:test", logicalSessionId: "logical:test" };
   const startupReceipt = startupReceiptFor({
     identity: source.identity, commitOid: source.commitOid, treeOid: source.treeOid,
     sessionContext, binding: source.binding
@@ -91,7 +91,7 @@ test("production authority fails closed for stale source and active receipt hash
   await mkdir(externalRoot, { recursive: true });
   const source = await createProjectCodeFixture({ parent: externalRoot, files: swiftPackageFiles() });
   t.after(() => rm(source.directory, { recursive: true, force: true }));
-  const sessionContext = { workId, taskId: "task:test", logicalSessionId: "logical:test" };
+  const sessionContext = { projectId, taskId: "task:test", logicalSessionId: "logical:test" };
   const startupReceipt = startupReceiptFor({ identity: source.identity, commitOid: source.commitOid, treeOid: source.treeOid, sessionContext, binding: source.binding });
   const store = productionStore({ source, sessionContext, startupReceipt });
   const startupReceipts = new ProjectCodeStartupReceiptRepository({ store });
@@ -135,19 +135,19 @@ function productionStore({ source, sessionContext, startupReceipt }) {
   };
   return {
     selectOne(sql, parameters) {
-      if (/work_session_startup_receipts/.test(sql)) {
+      if (/project_session_startup_receipts/.test(sql)) {
         if (parameters.length === 1 && parameters[0] === sessionContext.logicalSessionId) return { receipt_json: canonicalJson(startupReceipt) };
         if (parameters[0] === startupReceipt.startupOperationId && parameters[1] === startupReceipt.receiptHash) return { receipt_json: canonicalJson(startupReceipt) };
       }
       return null;
     },
-    assertLogicalWorkSessionBinding(logicalSessionId) {
+    assertLogicalProjectSessionBinding(logicalSessionId) {
       assert.equal(logicalSessionId, sessionContext.logicalSessionId);
       return { ...sessionContext, sessionId: "session:test", agentId: "agent:test" };
     },
     getLogicalSession: () => logical,
-    getSession: () => ({ id: "session:test", sessionKind: "worker", taskId: sessionContext.taskId, workId: sessionContext.workId }),
-    getTask: () => ({ id: sessionContext.taskId, work_id: sessionContext.workId }),
+    getSession: () => ({ id: "session:test", sessionKind: "worker", taskId: sessionContext.taskId, projectId: sessionContext.projectId }),
+    getTask: () => ({ id: sessionContext.taskId, project_id: sessionContext.projectId }),
     putProjectCodeReceipt(record) { receipts.set(record.receiptId, structuredClone(record)); return record; },
     getProjectCodeReceiptById(receiptId) {
       const value = receipts.get(receiptId); return value ? { ...structuredClone(value), logicalSessionId: value.logicalSessionId } : null;

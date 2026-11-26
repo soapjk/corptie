@@ -1,4 +1,4 @@
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { AsyncCollaborationCore } from "../src/application/asyncCoordinationServices.mjs";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import test from "node:test";
 
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { SessionCollaborationService } from "../src/application/sessionCollaborationService.mjs";
 import { CollaborationCore } from "../src/collaboration/collaborationCore.mjs";
 import { callCollaborationDynamicTool, collaborationDynamicTools } from "../src/collaboration/collaborationDynamicTools.mjs";
@@ -19,7 +19,7 @@ import { SessionChannelService } from "../src/collaboration/sessionChannelServic
 import { CollaborationHttpClient } from "../src/mcp/collaborationHttpClient.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
-for (const sessionKind of ["assistantChat", "workChat", "worker"]) {
+for (const sessionKind of ["assistantChat", "projectChat", "worker"]) {
 test(`${sessionKind}: catalog-to-HTTP Channel routing confirms, reuses, and rejects invalid targets`, async () => {
   const value = await fixture(sessionKind);
   try {
@@ -97,7 +97,7 @@ test("bundled Skill and runtime instruction use exact-alias-first routing", asyn
   assert.match(skill, /do not pre-discover Sessions or Agents/);
   assert.match(skill, /Only after `RECIPIENT_SESSION_NOT_FOUND` or `RECIPIENT_SESSION_ALIAS_AMBIGUOUS`/);
   assert.match(skill, /requires the direct user's explicit confirmation/);
-  assert.match(skill, /target Work and Agent resources/);
+  assert.match(skill, /target Project and Agent resources/);
   assert.match(runtimeInstructions, /corptie_collaboration_channel_open.*recipient_session_name without pre-discovering/s);
 });
 
@@ -142,34 +142,34 @@ async function fixture(sessionKind = "worker") {
   await store.initialize();
   let aliasLookups = 0;
   const core = new CollaborationCore(store);
-  const port = workWorkspaceTestStore(store);
-  const works = new WorkApplicationService({ store: port });
+  const port = projectWorkspaceTestStore(store);
+  const projects = new ProjectApplicationService({ store: port });
   const source = store.createAgent({ id: "agent:source", name: "Source", role: "independentContributor" });
   const target = store.createAgent({ id: "agent:target", name: "Target", role: "independentContributor" });
-  const sourceWork = await works.createWork({
+  const sourceProject = await projects.createProject({
     id: "work:source", name: "Source", contributorAgentIds: [source.agentId]
   });
-  const targetWork = await works.createWork({
+  const targetProject = await projects.createProject({
     id: "work:target", name: "Target", contributorAgentIds: [target.agentId]
   });
   bind(store, core, directory, {
     logicalSessionId: "logical:source", providerSessionId: "provider:source",
     sessionName: "source-session", agentId: source.agentId, sessionKind,
-    workId: sessionKind === "assistantChat" ? null : sourceWork.id,
+    projectId: sessionKind === "assistantChat" ? null : sourceProject.id,
     taskId: sessionKind === "worker" ? "task:source" : null
   });
   bind(store, core, directory, {
     logicalSessionId: "logical:automation", providerSessionId: "provider:automation",
-    sessionName: "automation工具维护", agentId: target.agentId, workId: targetWork.id, taskId: "task:automation"
+    sessionName: "automation工具维护", agentId: target.agentId, projectId: targetProject.id, taskId: "task:automation"
   });
   bind(store, core, directory, {
     logicalSessionId: "logical:ambiguous", providerSessionId: "provider:ambiguous",
-    sessionName: "another-session", agentId: target.agentId, workId: targetWork.id, taskId: "task:ambiguous"
+    sessionName: "another-session", agentId: target.agentId, projectId: targetProject.id, taskId: "task:ambiguous"
   });
 
   const collaboration = new SessionCollaborationService({
-    store: port, workService: works, collaborationCore: core, defaultProviderId: "test-provider",
-    workSessionStartApplicationService: { start: async () => { throw new Error("unexpected start"); } }
+    store: port, projectService: projects, collaborationCore: core, defaultProviderId: "test-provider",
+    projectSessionStartApplicationService: { start: async () => { throw new Error("unexpected start"); } }
   });
   const channels = new SessionChannelService({ store, collaborationCore: core });
   const httpCore = new AsyncCollaborationCore({ store: { command: (...args) => port.command(...args), query: (name, args) => {
@@ -188,7 +188,7 @@ async function fixture(sessionKind = "worker") {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   let calls = 0;
   const metadata = { sessionId: "provider:source", sessionKind,
-    workId: sessionKind === "assistantChat" ? null : sourceWork.id,
+    projectId: sessionKind === "assistantChat" ? null : sourceProject.id,
     taskId: sessionKind === "worker" ? "task:source" : null };
   const client = new CollaborationHttpClient({
     baseUrl: `http://127.0.0.1:${server.address().port}`,
@@ -211,11 +211,11 @@ async function fixture(sessionKind = "worker") {
 
 function bind(store, core, directory, input) {
   if (input.taskId) store.createTask({
-    id: input.taskId, workId: input.workId, title: input.sessionName, mainAgentId: input.agentId
+    id: input.taskId, projectId: input.projectId, title: input.sessionName, mainAgentId: input.agentId
   }, { originType: "direct_user" });
   store.createSession({
     id: input.providerSessionId, title: input.sessionName, agentId: input.agentId,
-    sessionKind: input.sessionKind ?? "worker", workId: input.workId, taskId: input.taskId, cwd: directory
+    sessionKind: input.sessionKind ?? "worker", projectId: input.projectId, taskId: input.taskId, cwd: directory
   });
   store.createLogicalSessionRoute({
     logicalSessionId: input.logicalSessionId, legacySessionId: input.providerSessionId,

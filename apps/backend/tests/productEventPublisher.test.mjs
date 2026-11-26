@@ -43,7 +43,7 @@ function fixture() {
     notifySessionEventListeners: event => calls.push(["listener", event]),
     publishDshSessionEvent: event => calls.push(["dsh", event]),
     handleScheduledWorkEvent: () => calls.push(["scheduled"]),
-    reconcileCompletedCollaborationWork: () => calls.push(["collaboration"]),
+    reconcileCompletedCollaborationProject: () => calls.push(["collaboration"]),
     reconcileConflictResolutionSession: id => calls.push(["conflict", id]),
     logger: { warn: message => calls.push(["warning", message]), error: message => calls.push(["error", message]) },
     defer: operation => deferred.push(operation)
@@ -93,7 +93,7 @@ test("subscriber asynchronous rejection cannot suppress other subscribers or def
   const f = fixture();
   f.sseClients.add({ write: () => { throw new Error("disconnected"); } });
   f.options.handleScheduledWorkEvent = async () => { throw new Error("scheduled failure"); };
-  f.options.reconcileCompletedCollaborationWork = async () => { throw new Error("collaboration failure"); };
+  f.options.reconcileCompletedCollaborationProject = async () => { throw new Error("collaboration failure"); };
   await createProductEventPublisher(f.options).emitEvent("AgentWorkCompleted", { task: { kind: "collaboration", taskId: "task:1" } });
   assert.equal(f.calls.filter(([kind]) => kind === "warning").length, 1);
   assert.equal(f.calls.filter(([kind]) => kind === "error").length, 2);

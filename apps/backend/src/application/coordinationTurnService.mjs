@@ -113,7 +113,7 @@ export class CoordinationTurnService extends AsyncCoordinationPort {
     const reads=saved?.readResults?structuredClone(saved.readResults):[];
     let pendingQueries=saved?.pendingQueries?structuredClone(saved.pendingQueries):[],usefulReads=0,processedQueries=0;
     const readCache=new Map(),queryKey=query=>JSON.stringify(Object.fromEntries(Object.entries(query).filter(([key,value])=>value!=null&&!(['offset','limit'].includes(key)&&value===(key==='offset'?0:6))).sort(([a],[b])=>a.localeCompare(b))));
-    const checkpoint=(phase='reading')=>({version:1,rootTurnId,rootBindingId:saved?.rootBindingId??reference.bindingId,segment:saved?.segment??0,taskId:task.id,workId:task.work_id,logicalSessionId:reference.logicalSessionId,originalSource,message:saved?.message??(typeof message==='string'?message:message.text),readResults:reads,pendingQueries,successfulReads,phase});
+    const checkpoint=(phase='reading')=>({version:1,rootTurnId,rootBindingId:saved?.rootBindingId??reference.bindingId,segment:saved?.segment??0,taskId:task.id,projectId:task.project_id,logicalSessionId:reference.logicalSessionId,originalSource,message:saved?.message??(typeof message==='string'?message:message.text),readResults:reads,pendingQueries,successfulReads,phase});
     const saveCheckpoint=phase=>this.store.command('coordinationTurnCheckpoint',[execution,checkpoint(phase)]);
     const progress=async(stage,label)=>{if(!controller.signal.aborted&&!controller.policyChanged)await this.store.command('coordinationTurnProgress',[execution,{stage,label,round:planningRound}]);};
     let deadline=this.now()+this.timing.totalMs;

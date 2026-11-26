@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {clientStateForTest} from "./helpers/clientProjectionFixture.mjs";
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import {
   assertManualSessionArchiveAllowed,
   resolveSessionArchiveState
@@ -25,7 +25,7 @@ test("the shared archive policy varies by Session kind", () => {
     { archived: true, reason: "taskCompleted" }
   );
   assert.deepEqual(
-    resolveSessionArchiveState({ sessionKind: "workChat", archived: false }),
+    resolveSessionArchiveState({ sessionKind: "projectChat", archived: false }),
     { archived: false, reason: null }
   );
 });
@@ -35,7 +35,7 @@ test("only Assistant Sessions allow manual archive operations", () => {
     id: "assistant:one",
     sessionKind: "assistantChat"
   }));
-  for (const sessionKind of ["worker", "workChat", "legacy"]) {
+  for (const sessionKind of ["worker", "projectChat", "legacy"]) {
     assert.throws(
       () => assertManualSessionArchiveAllowed({ id: `${sessionKind}:one`, sessionKind }),
       (error) => error.code === "SESSION_MANUAL_ARCHIVE_UNSUPPORTED" && error.statusCode === 409
@@ -52,10 +52,10 @@ test("Worker archive membership follows Task completion and publishes live State
   try {
     await store.initialize();
     const agent = store.createAgent({ name: "Archive", role: "independentContributor" });
-    store.createWork({ id: "work:one", name: "Work", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "work:one", name: "Project", contributorAgentIds: [agent.agentId] });
     store.createTask({
       id: "task:one",
-      workId: "work:one",
+      projectId: "work:one",
       title: "Work_item",
       lifecycleState: "in_progress"
     });
@@ -66,7 +66,7 @@ test("Worker archive membership follows Task completion and publishes live State
       provider: "codex-app-server",
       status: "complete",
       sessionKind: "worker",
-      workId: "work:one",
+      projectId: "work:one",
       taskId: "task:one"
     });
     store.upsertSession({
@@ -138,7 +138,7 @@ test("Worker archive membership follows Task completion and publishes live State
     store.hasPendingScheduledWakeForTask = originalPendingWake;
     assert.equal(store.getTask("task:one").archived, 0);
     revision = (await sync.snapshot()).revision;
-    const completionService = new TaskCompletionService({ store:workWorkspaceTestStore(store) });
+    const completionService = new TaskCompletionService({ store:projectWorkspaceTestStore(store) });
     const receipt = await completionService.issueMacOSIntent("task:one", {
       requestId: "archive-completion-intent", interactionId: "archive-completion-click",
       uiSurface: "task_completion_confirmation", displayedTaskId: "task:one",

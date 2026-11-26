@@ -20,7 +20,7 @@ test("project-code is not forced before its benchmark recommendation gate passes
 
 test("non-Worker Sessions never receive repository-scoped project-code authority", () => {
   assert.deepEqual(requiredToolDomainsForSession({
-    sessionKind: "workChat",
+    sessionKind: "projectChat",
     roleCapabilities: ["artifact:manage"]
   }, { projectCodeRecommendationEnabled: true }), []);
   assert.deepEqual(requiredToolDomainsForSession({

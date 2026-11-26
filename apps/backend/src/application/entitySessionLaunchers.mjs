@@ -7,15 +7,15 @@ import { isPlatformAssistant } from "../utils/platformAssistantIdentity.mjs";
 
 // Application launch workflows; Provider selection stays in the shared registry.
 export function createEntitySessionLaunchers({
-  store, workService, collaborationCore, workChatContextService, workDiscussionService,
+  store, projectService, collaborationCore, projectChatContextService, projectDiscussionService,
   agentProviderRegistry, environmentName, resolveSessionProviderId, createSessionThroughApplication
 }) {
-  async function createProviderWorkSession({
+  async function createProviderProjectSession({
     assigneeAgentId,
     assigneeName,
     taskId,
     taskTitle,
-    workId,
+    projectId,
     providerId: requestedProviderId,
     title,
     model,
@@ -46,7 +46,7 @@ export function createEntitySessionLaunchers({
       error.code = "START_EXECUTION_SPACE_BINDING_REQUIRED";
       throw error;
     }
-    const task = await workService.getTask(taskId);
+    const task = await projectService.getTask(taskId);
     const prompt = typeof requestedPrompt === "string" && requestedPrompt.trim()
       ? requestedPrompt.trim()
       : taskExecutionPrompt(task);
@@ -71,7 +71,7 @@ export function createEntitySessionLaunchers({
       {
         source: "entity",
         actorId: assigneeAgentId,
-        workId,
+        projectId,
         taskId,
         sessionKind: "worker",
         deferToolHostFinalization,
@@ -83,10 +83,10 @@ export function createEntitySessionLaunchers({
     return session;
   }
 
-  // 实体层自由对话入口：任意 Agent 均可创建，不绑定具体 Work 或 Task。
+  // 实体层自由对话入口：任意 Agent 均可创建，不绑定具体项目或 Task。
   // 与 startup coordinator 的低层 Session 构造端口复用 createSessionThroughApplication。
   // cwd 不再由客户端提供，而是取自该 Agent 独占的 work_dir；Task Worker 仍走权威
-  // Work Session startup coordinator，并使用 Task ExecutionSpace。
+  // Project Session startup coordinator，并使用 Task ExecutionSpace。
   async function launchAgentSession({ agent, providerId: requestedProviderId, title, prompt, model, autoUniqueTitle = false }) {
     const providerId = resolveSessionProviderId(requestedProviderId);
     if (!providerId) {
@@ -117,10 +117,10 @@ export function createEntitySessionLaunchers({
     return await store.getSession(session.id) ?? session;
   }
 
-  async function launchWorkChatSession({ agent, work, providerId: requestedProviderId, title, prompt: requestedPrompt }) {
-    if (!work.contributorAgentIds.includes(agent.agentId)) {
-      const error = new Error("只有挂载在当前 Work 下的 Agent 才能创建 Work Chat Session。");
-      error.code = "AGENT_OUTSIDE_WORK";
+  async function launchProjectChatSession({ agent, project, providerId: requestedProviderId, title, prompt: requestedPrompt }) {
+    if (!project.contributorAgentIds.includes(agent.agentId)) {
+      const error = new Error("只有挂载在当前项目下的 Agent 才能创建项目 Chat Session。");
+      error.code = "AGENT_OUTSIDE_PROJECT";
       throw error;
     }
     const providerId = resolveSessionProviderId(requestedProviderId);
@@ -129,50 +129,50 @@ export function createEntitySessionLaunchers({
       error.code = "PROVIDER_UNSUPPORTED";
       throw error;
     }
-    const workspacePath = await store.resolveWorkspaceRoot(work.workspaceId);
+    const workspacePath = await store.resolveWorkspaceRoot(project.workspaceId);
     const workspacePaths = workspacePath ? [workspacePath] : [];
     const cwd = workspacePath ?? await ensureAgentWorkDir(agent, { environmentName });
     const openingPrompt = typeof requestedPrompt === "string" ? requestedPrompt.trim() : "";
     const prompt = openingPrompt
       ? (agentProviderRegistry.supports(providerId, AGENT_PROVIDER_CAPABILITIES.TOOL_HOST_ATTACH)
           ? openingPrompt
-          : `${(await workChatContextService.build(work.id)).prompt}\n\nUser opening message:\n${openingPrompt}`)
+          : `${(await projectChatContextService.build(project.id)).prompt}\n\nUser opening message:\n${openingPrompt}`)
       : undefined;
     const session = await createSessionThroughApplication(
       providerId,
       {
         cwd,
         title,
-        defaultTitle: `${work.name}_Chat`,
+        defaultTitle: `${project.name}_Chat`,
         prompt,
         agent: agent.name,
-        sessionKind: "workChat",
+        sessionKind: "projectChat",
         runtimeWorkspaceRoots: workspacePaths.length > 0 ? workspacePaths : [cwd]
       },
-      { source: "work", actorId: agent.agentId, workId: work.id, sessionKind: "workChat" }
+      { source: "project", actorId: agent.agentId, projectId: project.id, sessionKind: "projectChat" }
     );
     await collaborationCore.bindSession({ agentId: agent.agentId, sessionId: session.id });
-    return store.bindSessionToWork(session.id, work.id);
+    return store.bindSessionToProject(session.id, project.id);
   }
 
-  async function ensureWorkChatSession(work) {
-    return workDiscussionService.ensure(work.id, agentProviderRegistry.defaultProviderId);
+  async function ensureProjectChatSession(project) {
+    return projectDiscussionService.ensure(project.id, agentProviderRegistry.defaultProviderId);
   }
 
-  async function reconcileWorkChatsAtStartup() {
-    for (const work of await workService.listWorks()) {
-      if (await store.getWorkChatSession(work.id)) continue;
+  async function reconcileProjectChatsAtStartup() {
+    for (const project of await projectService.listProjects()) {
+      if (await store.getProjectChatSession(project.id)) continue;
       try {
-        const session = await ensureWorkChatSession(work);
-        console.log(`[work-chat] backfilled work=${work.id} session=${session.id}`);
+        const session = await ensureProjectChatSession(project);
+        console.log(`[project-chat] backfilled project=${project.id} session=${session.id}`);
       } catch (error) {
-        console.warn(`[work-chat] backfill skipped work=${work.id} code=${error.code ?? "WORK_CHAT_CREATE_FAILED"} error=${error.message}`);
+        console.warn(`[project-chat] backfill skipped project=${project.id} code=${error.code ?? "PROJECT_CHAT_CREATE_FAILED"} error=${error.message}`);
       }
     }
   }
 
   return {
-    createProviderWorkSession, launchAgentSession, launchWorkChatSession,
-    ensureWorkChatSession, reconcileWorkChatsAtStartup
+    createProviderProjectSession, launchAgentSession, launchProjectChatSession,
+    ensureProjectChatSession, reconcileProjectChatsAtStartup
   };
 }

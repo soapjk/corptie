@@ -8,7 +8,7 @@ export const PROVIDER_PROBE_PROMPT = "Reply with exactly CORPTIE_OK. Do not use 
 export const replyIsValid = (text) => typeof text === "string" && text.trim().length > 0;
 
 // These adapters use the selected CLI in a fresh empty directory. They never
-// create a product Session or attach the user's Work, messages or tools.
+// create a product Session or attach the user's Project, messages or tools.
 export const createCodexReplyProbe = (options = {}) => createProbe({
   args: () => ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", PROVIDER_PROBE_PROMPT],
   validate: (events) => events.some((event) => event.type === "turn.completed")

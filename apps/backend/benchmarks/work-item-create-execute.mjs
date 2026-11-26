@@ -31,12 +31,12 @@ const manager = new GitWorkspaceManager({
   store,
   transitions: { switchWorkspace: async () => { throw new Error("Benchmark must not switch Workspaces."); } }
 });
-const project = { id: initial.repository.id, mainPath: repositoryPath };
+const repository = { id: initial.repository.id, mainPath: repositoryPath };
 const service = new WorkItemWorkspaceService({
   store,
-  requireProject: async () => project,
-  inspectProject: (path, repositoryId) => manager.projectStatusForPath(path, repositoryId),
-  ensureWorktree: (input) => manager.ensureWorkItemWorktreeForProject(input),
+  requireRepository: async () => repository,
+  inspectRepository: (path, repositoryId) => manager.repositoryStatusForPath(path, repositoryId),
+  ensureWorktree: (input) => manager.ensureWorkItemWorktreeForRepository(input),
   restoreMissingWorktree: (input) => manager.restoreMissingWorktree(input)
 });
 const workItem = { id: workItemId, main_workspace_id: initial.repository.id };
@@ -44,8 +44,8 @@ const workItem = { id: workItemId, main_workspace_id: initial.repository.id };
 const samples = [];
 for (let iteration = 0; iteration < repetitions; iteration += 1) {
   let startedAt = performance.now();
-  await manager.projectStatusForPath(repositoryPath, initial.repository.id);
-  await manager.ensureWorkItemWorktreeForProject({
+  await manager.repositoryStatusForPath(repositoryPath, initial.repository.id);
+  await manager.ensureWorkItemWorktreeForRepository({
     repositoryId: initial.repository.id,
     workingDirectory: repositoryPath,
     workItemId

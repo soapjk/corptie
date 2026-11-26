@@ -37,13 +37,13 @@ const profiles = {
   },
   StartupBindingReceipt: {
     stage: "startup", producer: "startup-binding", schemaVersion: 2,
-    fields: ["schemaVersion", "status", "startupOperationId", "workId", "taskId", "logicalSessionId", "repositoryId", "worktreeId", "canonicalWorktreePath", "headIdentity", "providerBindingId", "bindingGeneration", "sourceCommitOid", "sourceTreeOid", "baseRef", "repositoryInventoryVersion", "workspaceResourceVersion", "resourceVersion", "providerContextHash", "toolContractHash", "instructionSourcesHash", "phaseTimestamps", "compensation", "error", "receiptHash"],
-    required: ["workId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId", "startupOperationId", "receiptHash"], forbidden: ["catalogVersion", "toolsetVersion", "sourceFingerprint", "runId", "observationId"]
+    fields: ["schemaVersion", "status", "startupOperationId", "projectId", "taskId", "logicalSessionId", "repositoryId", "worktreeId", "canonicalWorktreePath", "headIdentity", "providerBindingId", "bindingGeneration", "sourceCommitOid", "sourceTreeOid", "baseRef", "repositoryInventoryVersion", "workspaceResourceVersion", "resourceVersion", "providerContextHash", "toolContractHash", "instructionSourcesHash", "phaseTimestamps", "compensation", "error", "receiptHash"],
+    required: ["projectId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId", "startupOperationId", "receiptHash"], forbidden: ["catalogVersion", "toolsetVersion", "sourceFingerprint", "runId", "observationId"]
   },
   RepositorySourceSnapshotReceipt: {
     stage: "snapshot", producer: "repository-source-snapshot", schemaVersion: 1,
-    fields: ["receiptId", "schemaVersion", "resourceVersion", "artifactRef", "startupBindingRef", "workId", "taskId", "logicalSessionId", "repositoryId", "worktreeId", "sourceCommitOid", "sourceTreeOid", "dirtyOverlayRef", "ignoreConfigRevisionRef", "scopeRootHash", "sourceFingerprint", "createdAt", "receiptHash"],
-    required: ["workId", "taskId", "logicalSessionId", "repositoryId", "worktreeId", "receiptId", "sourceFingerprint", "receiptHash"], forbidden: ["catalogVersion", "toolsetVersion", "runId", "observationId", "queryHash", "indexVersion", "resultSummary"]
+    fields: ["receiptId", "schemaVersion", "resourceVersion", "artifactRef", "startupBindingRef", "projectId", "taskId", "logicalSessionId", "repositoryId", "worktreeId", "sourceCommitOid", "sourceTreeOid", "dirtyOverlayRef", "ignoreConfigRevisionRef", "scopeRootHash", "sourceFingerprint", "createdAt", "receiptHash"],
+    required: ["projectId", "taskId", "logicalSessionId", "repositoryId", "worktreeId", "receiptId", "sourceFingerprint", "receiptHash"], forbidden: ["catalogVersion", "toolsetVersion", "runId", "observationId", "queryHash", "indexVersion", "resultSummary"]
   },
   ToolsetValidationReceipt: {
     stage: "toolset", producer: "project-toolset", schemaVersion: 3,
@@ -53,7 +53,7 @@ const profiles = {
   RunReceipt: {
     stage: "run", producer: "run-isolation", schemaVersion: 6,
     fields: ["schemaVersion", "receiptId", "receiptHash", "runId", "mode", "logicalSessionId", "taskId", "repositoryId", "worktreeId", "sourceFingerprint", "startupBindingReceiptRef", "repositorySourceSnapshotReceiptRef", "toolsetValidationReceiptPointer", "state", "outcome", "runContextHash", "dataRootBindingId", "processLeaseRefs", "portLeaseRefs", "dataLeaseRef", "credentialLeaseRefs", "fencingToken", "resourceVersion", "eventRefs", "metricsRef", "readyAt", "startedAt", "stoppedAt", "completedAt", "error"],
-    required: ["logicalSessionId", "taskId", "runId", "receiptId", "receiptHash", "sourceFingerprint", "startupBindingReceiptRef", "repositorySourceSnapshotReceiptRef"], forbidden: ["workId", "catalogVersion", "observationId"]
+    required: ["logicalSessionId", "taskId", "runId", "receiptId", "receiptHash", "sourceFingerprint", "startupBindingReceiptRef", "repositorySourceSnapshotReceiptRef"], forbidden: ["projectId", "catalogVersion", "observationId"]
   },
   CleanupReceipt: {
     stage: "cleanup", producer: "run-isolation", schemaVersion: 4,
@@ -157,14 +157,14 @@ export function receiptIdentitySubset(type, value) {
   switch (type) {
     case "ToolHostAppliedReceipt": return pick(value, ["providerBindingId", "appliedCatalogVersion", "receiptId"]);
     case "ArtifactPinnedRead": return pick(value, ["artifactId", "version", "contentHash", "readReceiptId"]);
-    case "StartupBindingReceipt": return pick(value, ["workId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId", "startupOperationId", "receiptHash"]);
-    case "RepositorySourceSnapshotReceipt": return pick(value, ["workId", "taskId", "logicalSessionId", "repositoryId", "worktreeId", "receiptId", "sourceFingerprint", "receiptHash"]);
-    case "ToolsetValidationReceipt": return { ...pick(value.identity, ["logicalSessionId", "workId", "taskId", "repositoryId", "worktreeId"]), snapshotReceiptId: value.snapshotRef?.receiptId, sourceFingerprint: value.snapshotRef?.sourceFingerprint, ...pick(value, ["toolsetVersion", "validationPlanIdentity", "receiptId", "receiptHash"]) };
+    case "StartupBindingReceipt": return pick(value, ["projectId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId", "startupOperationId", "receiptHash"]);
+    case "RepositorySourceSnapshotReceipt": return pick(value, ["projectId", "taskId", "logicalSessionId", "repositoryId", "worktreeId", "receiptId", "sourceFingerprint", "receiptHash"]);
+    case "ToolsetValidationReceipt": return { ...pick(value.identity, ["logicalSessionId", "projectId", "taskId", "repositoryId", "worktreeId"]), snapshotReceiptId: value.snapshotRef?.receiptId, sourceFingerprint: value.snapshotRef?.sourceFingerprint, ...pick(value, ["toolsetVersion", "validationPlanIdentity", "receiptId", "receiptHash"]) };
     case "RunReceipt": return pick(value, ["logicalSessionId", "taskId", "repositoryId", "worktreeId", "runId", "receiptId", "receiptHash", "sourceFingerprint"]);
     case "CleanupReceipt": return pick(value, ["runId", "logicalSessionId", "taskId", "repositoryId", "worktreeId", "sourceFingerprint", "receiptId", "receiptHash", "outcome"]);
     case "SearchReceipt": return { ...pick(value, ["receiptId", "receiptHash", "sourceFingerprint", "runId", "queryHash", "scopeHash", "indexVersion", "outcome"]), snapshotReceiptId: value.snapshotReceiptRef?.receiptId, toolsetReceiptId: value.toolsetValidationReceiptRef?.receiptId };
-    case "Observation": return { observationId: value.observationId, ...pick(value.identity, ["workId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId"]), runId: value.runId };
-    case "ObservationExport": return { ...pick(value.identity, ["workId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId"]), ...pick(value.versions, ["catalogVersion", "toolsetVersion", "sourceFingerprint"]), summaryHash: value.summaryHash };
+    case "Observation": return { observationId: value.observationId, ...pick(value.identity, ["projectId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId"]), runId: value.runId };
+    case "ObservationExport": return { ...pick(value.identity, ["projectId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId"]), ...pick(value.versions, ["catalogVersion", "toolsetVersion", "sourceFingerprint"]), summaryHash: value.summaryHash };
     default: throw benchmarkError("BENCHMARK_RECEIPT_SCHEMA_INVALID", "Unknown receipt type.", "envelope");
   }
 }
@@ -177,12 +177,12 @@ function validateSemantics(type, value, options) {
   }
   if (type === "ToolsetValidationReceipt" && value.expiresAt && Date.parse(value.expiresAt) <= (options.now ?? Date.now())) throw benchmarkError("BENCHMARK_RECEIPT_STALE", "Toolset receipt is stale.", "toolset");
   if (type === "ToolsetValidationReceipt") {
-    closedNested(value.identity, ["logicalSessionId", "workId", "taskId", "repositoryId", "worktreeId", "startupBindingRef"], "Toolset identity");
+    closedNested(value.identity, ["logicalSessionId", "projectId", "taskId", "repositoryId", "worktreeId", "startupBindingRef"], "Toolset identity");
     closedNested(value.snapshotRef, ["receiptId", "receiptHash", "sourceFingerprint", "schemaVersion", "resourceVersion", "artifactRef"], "Toolset snapshotRef");
   }
   if (type === "RunReceipt" && value.toolsetValidationReceiptPointer != null) closedNested(value.toolsetValidationReceiptPointer, ["receiptId", "receiptHash", "resourceVersion", "toolsetVersion", "validationPlanIdentity", "sourceFingerprint"], "Run Toolset pointer");
   if (type === "Observation") {
-    closedNested(value.identity, ["workId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId", "turnId"], "Observation identity");
+    closedNested(value.identity, ["projectId", "taskId", "logicalSessionId", "providerBindingId", "bindingGeneration", "repositoryId", "worktreeId", "turnId"], "Observation identity");
     closedNested(value.versions, ["catalogVersion", "desiredMaterializationVersion", "appliedMaterializationVersion", "toolsetVersion", "sourceFingerprint", "providerCapabilityRevision"], "Observation versions");
   }
   if (type === "ObservationExport") {

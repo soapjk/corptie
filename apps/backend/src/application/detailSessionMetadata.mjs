@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 
 export const detailSessionMetadata = session => createHash("sha256").update(JSON.stringify(session ? {
-  taskId: session.taskId, workId: session.workId, kind: session.sessionKind, archived: session.archived,
+  taskId: session.taskId, projectId: session.projectId, kind: session.sessionKind, archived: session.archived,
   agentId: session.agentId, cwd: session.cwd, provider: session.external?.provider,
   model: session.external?.currentModel, reasoning: session.external?.currentReasoningLevel,
   externalCwd: session.external?.cwd, connectionStatus: session.external?.connectionStatus,

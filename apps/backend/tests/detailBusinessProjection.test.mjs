@@ -9,15 +9,15 @@ import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
 function setup(kind = "worker") {
-  const session = { id: "legacy", sessionKind: kind, taskId: kind === "worker" ? "task" : null, workId: "work" };
-  const task = { id: "task", work_id: "work", title: "Task", description: "Description", acceptance_criteria: "Acceptance",
+  const session = { id: "legacy", sessionKind: kind, taskId: kind === "worker" ? "task" : null, projectId: "project" };
+  const task = { id: "task", project_id: "project", title: "Task", description: "Description", acceptance_criteria: "Acceptance",
     verification_criteria: "Verification", rawMetadata: "SECRET" };
-  const work = { id: "work", name: "Work", description: "Overview", credentials: "SECRET" };
+  const project = { id: "project", name: "Project", description: "Overview", credentials: "SECRET" };
   const store = { getSession: id => id === "legacy" ? session : null,
     getLogicalSession: () => null, getLogicalSessionByLegacySessionId: () => ({ logicalSessionId: "logical:sample" }),
-    getTask: () => task, getWork: () => work };
-  const service = new DetailDocumentService(store, { modules: ["session", "summary", "task", "work"] });
-  return { session, task, work, store, service };
+    getTask: () => task, getProject: () => project };
+  const service = new DetailDocumentService(store, { modules: ["session", "summary", "task", "project"] });
+  return { session, task, project, store, service };
 }
 
 test("Task definitions use existing components, omit retired definition fields and redact store metadata", () => {
@@ -37,9 +37,9 @@ test("module rollout stays opt-in so native Task editors do not disappear or dup
 });
 
 test("business selection follows explicit Session kind across all Provider names", () => {
-  const { service, session } = setup("workChat");
+  const { service, session } = setup("projectChat");
   const before = service.snapshot("legacy");
-  assert.deepEqual(before.order, ["session-info", "work-overview"]);
+  assert.deepEqual(before.order, ["session-info", "project-overview"]);
   for (const provider of ["codex", "claudeCode", "future-provider"]) {
     session.external = { provider, credentials: "SECRET" };
     assert.strictEqual(service.snapshot("legacy"), before);
@@ -61,18 +61,18 @@ test("Task updates replace only Task data; unrelated token events reuse module/c
   assert.equal(next.cards[1].templateRevision, before.cards[1].templateRevision);
 });
 
-test("optional Work bindings advance template revisions and do not regress on later data changes", () => {
-  const { service, session, work } = setup("workChat"), before = service.snapshot("legacy");
-  work.description = "";
+test("optional Project bindings advance template revisions and do not regress on later data changes", () => {
+  const { service, session, project } = setup("projectChat"), before = service.snapshot("legacy");
+  project.description = "";
   const removed = service.snapshot("legacy");
-  assert.deepEqual(detailPatch(before, removed).removeCardIds, ["work-overview"]);
-  session.workId = null;
-  const noWork = service.snapshot("legacy");
-  assert.equal(noWork.cards[0].templateRevision, 2);
-  session.workId = "work";
+  assert.deepEqual(detailPatch(before, removed).removeCardIds, ["project-overview"]);
+  session.projectId = null;
+  const noProject = service.snapshot("legacy");
+  assert.equal(noProject.cards[0].templateRevision, 2);
+  session.projectId = "project";
   const restored = service.snapshot("legacy");
   assert.equal(restored.cards[0].templateRevision, 3);
-  work.name = "Renamed";
+  project.name = "Renamed";
   assert.equal(service.snapshot("legacy").cards[0].templateRevision, 3);
 });
 
@@ -87,8 +87,8 @@ test("module input comparison is bounded and retains trees when non-display fact
 });
 
 test("scoped dependency hints only project affected modules; explicit refresh reads current facts", () => {
-  const { service, task, work } = setup(), before = service.snapshot("legacy");
-  task.title = "Updated"; work.name = "Not invalidated yet";
+  const { service, task, project } = setup(), before = service.snapshot("legacy");
+  task.title = "Updated"; project.name = "Not invalidated yet";
   service.invalidate({ resourceType: "task", taskId: "different-task" });
   assert.strictEqual(service.snapshot("legacy", { invalidatedOnly: true }), before);
   service.invalidate({ resourceType: "task", taskId: "task" });
@@ -96,7 +96,7 @@ test("scoped dependency hints only project affected modules; explicit refresh re
   assert.equal(delivered.cards[1].data.title, "Updated");
   assert.strictEqual(delivered.cards[0], before.cards[0]);
   const refreshed = service.snapshot("legacy");
-  assert.equal(refreshed.cards[0].data.workName, "Not invalidated yet");
+  assert.equal(refreshed.cards[0].data.projectName, "Not invalidated yet");
 });
 
 test("module caches isolate server/account/principal/catalog and clear only the revoked scope", () => {

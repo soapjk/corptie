@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createProjectWorktreeStatusReader } from "../src/application/projectWorktreeStatusReader.mjs";
+import { createRepositoryWorktreeStatusReader } from "../src/application/repositoryWorktreeStatusReader.mjs";
 import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
 import { rejectDevelopmentPreviewWrite } from "../src/application/backendHttpGuards.mjs";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
@@ -14,12 +14,12 @@ function fixture() {
   const main = { ...tree, worktreeId: "main", isMain: true, branchName: "develop" };
   let reads = 0;
   const latest = { value: null };
-  const service = createProjectWorktreeStatusReader({ store: { getLogicalSession: () => logical,
+  const service = createRepositoryWorktreeStatusReader({ store: { getLogicalSession: () => logical,
     getLogicalSessionByLegacySessionId: () => logical, getSession: () => session,
     hasBusyWorktreeSession: () => false },
     requireSessionReference: () => ({ sessionId: "session", logicalSessionId: "logical", metadata: { session } }),
     readLatestJob: () => latest.value,
-    gitWorkspaces: { projectStatus: async id => { assert.equal(id, "logical"); reads++; return { mainWorktreeId: "main", worktrees: [tree, main] }; } } });
+    gitWorkspaces: { repositoryStatus: async id => { assert.equal(id, "logical"); reads++; return { mainWorktreeId: "main", worktrees: [tree, main] }; } } });
   return { service, logical, session, tree, main, latest, reads: () => reads };
 }
 
@@ -41,6 +41,19 @@ test("Detail uses the persisted active Worktree and configured local main branch
   assert.equal((await f.service.worktreeDetail("session")).job, null);
   f.latest.value.status = "running";
   assert.equal((await f.service.worktreeDetail("session")).job.id, "old");
+});
+
+test("Session detail preserves independent Project and repository bindings across protocol versions", async () => {
+  const { session, logical, service } = fixture();
+  logical.repositoryId = "work:git-repository";
+  session.workId = "repository:historical-project";
+  const legacy = await service.worktreeDetail("session");
+  assert.equal(legacy.projectId, session.workId);
+  assert.equal(legacy.repositoryId, logical.repositoryId);
+  session.projectId = "work:migrated-project";
+  assert.equal((await service.worktreeDetail("session")).projectId, session.projectId);
+  session.projectId = null;
+  assert.equal((await service.worktreeDetail("session")).projectId, null);
 });
 
 test("unbound Sessions never guess a tree from a provider cwd", async () => {
@@ -70,7 +83,7 @@ test("bounded Detail enrichment reads local Git markers and retains changed/conf
   t.after(() => rm(directory, { recursive: true, force: true }));
   await mkdir(join(directory, "rebase-merge"));
   const manager = new GitWorkspaceManager({ store: {} });
-  manager.projectStatus = async () => ({ worktrees: [
+  manager.repositoryStatus = async () => ({ worktrees: [
     { path: "/tree", gitDirCanonicalPath: directory, availability: "available", statusSummary: "UU conflict.swift\n?? new.swift" },
     { path: "/main", availability: "available", statusSummary: "" }
   ] });

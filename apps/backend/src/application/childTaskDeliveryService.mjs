@@ -97,7 +97,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
           ...(item.referenceOnly ? { referenceOnly: true } : {}) } : {}) });
     }
     await this.validateCapture(capture);
-    return { version:policyVersion,taskId,parentTaskId:parent.id,workId:task.work_id,title:task.title,taskRevision:task.revision,
+    return { version:policyVersion,taskId,parentTaskId:parent.id,projectId:task.project_id,title:task.title,taskRevision:task.revision,
       git,artifacts,sessionIds };
   }
   async checkFailedStartupResources({startups,claims,intents}) {
@@ -122,7 +122,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     return this.readArtifacts(task, { preview });
   }
   async readArtifacts(task,options) {
-    const expected={workId:task.work_id,parentTaskId:task.parent_task_id,resourceVersion:task.resource_version};
+    const expected={projectId:task.project_id,parentTaskId:task.parent_task_id,resourceVersion:task.resource_version};
     const selected=await this.readChildArtifacts({taskId:task.id,...options,expected});
     await this.validateArtifactRead(task.id,expected);return selected;
   }

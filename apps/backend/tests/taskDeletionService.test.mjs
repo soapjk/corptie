@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TaskDeletionService } from "../src/application/taskDeletionService.mjs";
@@ -59,7 +59,7 @@ function fixture(options = {}) {
     readDeletionChildTasks: () => [],
     readDeletionWorktreeTasks: () => [],
     selectOne: (sql) => sql.includes("FROM tasks WHERE parent_task_id") ? (options.hasChildren ? { found: 1 } : null)
-      : sql.includes("work_session_startup_operations") && options.activeStart ? { operation_id: "start:one" } : null,
+      : sql.includes("project_session_startup_operations") && options.activeStart ? { operation_id: "start:one" } : null,
     listTaskDeletionBlockingAssociations: () => options.associations ?? { artifacts: [] },
     getActiveWorktreeIntegrationJobForConflictTask: () => options.integrationJob ?? null,
     markTaskDeletion: (...args) => calls.push(["mark", ...args]),
@@ -76,7 +76,7 @@ function fixture(options = {}) {
   };
   const inspection = options.inspection ?? { status: "none", worktree: null, blocker: null };
   const service = new TaskDeletionService({
-    store:workWorkspaceTestStore(store),
+    store:projectWorkspaceTestStore(store),
     authorize: async (input) => options.authorize ? options.authorize(input) : true,
     inspectWorktree: async () => inspection,
     removeWorktree: async (input) => {
@@ -237,7 +237,7 @@ test("Session deletion failure stops before Worktree cleanup and remains retryab
 test("missing and unauthorized Tasks return explicit errors before inspection or mutation", async () => {
   // Simulate a missing record with the same Store contract used in production.
   const missingService = new TaskDeletionService({
-    store: workWorkspaceTestStore({
+    store: projectWorkspaceTestStore({
       getTask: () => null,
       listSessionsByTask: () => [],
       listTaskDeletionBlockingAssociations: () => ({ artifacts: [] }),
@@ -277,9 +277,9 @@ test("bound Artifacts are exposed in the plan and use the selected deletion disp
   const plan = await service.inspect("task:one");
   assert.equal(plan.status, "safe");
   assert.deepEqual(plan.artifacts.map((artifact) => artifact.artifactId), ["artifact:one"]);
-  await service.delete("task:one", { mode: "safe", artifactDisposition: "work" });
+  await service.delete("task:one", { mode: "safe", artifactDisposition: "project" });
   assert.deepEqual(calls.map(([name]) => name), ["mark", "remove", "removed", "artifacts", "finalize"]);
-  assert.deepEqual(calls.find(([name]) => name === "artifacts"), ["artifacts", "work"]);
+  assert.deepEqual(calls.find(([name]) => name === "artifacts"), ["artifacts", "project"]);
 });
 
 test("retaining a Worktree bypasses Worktree-only risks and cleanup", async () => {
@@ -344,9 +344,9 @@ test("failed deletion retains the dispatch fence", () => {
 });
 
 test("detached background work blocks even when the Session turn is complete", async () => {
-  const f = fixture({ inspection: { status: "available", worktree: { path: "/work", worktreeId: "tree", mergedIntoMain: true } } });
+  const f = fixture({ inspection: { status: "available", worktree: { path: "/project", worktreeId: "tree", mergedIntoMain: true } } });
   let stopped = false;
-  f.service.backgroundWork = {
+  f.service.backgroundProject = {
     inspect: async () => ({ processes: stopped ? [] : [{ pid: 123 }], canStop: true }),
     stop: async () => { stopped = true; }, cancelWakeups: () => {}
   };

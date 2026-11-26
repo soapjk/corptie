@@ -1,11 +1,11 @@
 import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import {asyncMap,asyncSome} from "../utils/asyncCollections.mjs";
 import {withWorktreeOperationLock} from "../runtime/worktreeOperationLock.mjs";
-import {isWorkspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { snapshotBaseForWorktree } from "../runtime/workspaceSnapshotIntegration.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
-import { ensureProjectLocalState, inspectProjectLocalState, rollbackProjectLocalState, verifyProjectLocalState } from "../runtime/projectLocalStateDirectory.mjs";
+import { ensureRepositoryLocalState, inspectRepositoryLocalState, rollbackRepositoryLocalState, verifyRepositoryLocalState } from "../runtime/repositoryLocalStateDirectory.mjs";
 import { deliveryMergeTarget, TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 import { WorktreeIntegrationGraph } from "./worktreeIntegrationGraph.mjs";
 import { unresolvedMergeTarget } from "./worktreeExecutionBarrier.mjs";
@@ -33,7 +33,7 @@ export class WorktreeIntegrationJobError extends Error {
   }
 }
 
-// Repository-wide Git integration is a project capability. It deliberately has
+// Repository-wide Git integration is a repository capability. It deliberately has
 // no Agent Provider dependency: Sessions and Tasks are presentation links.
 export class WorktreeIntegrationJobService {
   constructor(options = {}) {
@@ -140,22 +140,22 @@ export class WorktreeIntegrationJobService {
   async repository(repositoryId, options = {}) {
     const repository = (await this.#requireRepository(repositoryId));
     const inspection = await this.inspectRepositorySummary(repository.id, options);
-    const project = this.store.getTaskDeliveryBinding
+    const inventory = this.store.getTaskDeliveryBinding
       ? await this.hierarchy.decorateInspection({...(await this.#associate(inspection)),repositoryId}) : (await this.#associate(inspection));
     return {
       repository: (await this.repositories()).find((entry) => entry.id === repository.id),
       // GitHub inspection executes many Git commands per Worktree. Keep the
       // management inventory fast and load push state only for the Worktree
       // the user actually selects.
-      project: {
-        ...project,
-        worktrees: project.worktrees.map((worktree) => ({ ...worktree, gitHubPush: null }))
+      inventory: {
+        ...inventory,
+        worktrees: inventory.worktrees.map((worktree) => ({ ...worktree, gitHubPush: null }))
       },
       latestJob: (await (async () => {
         const latest = (await this.store.getLatestWorktreeIntegrationJob(repository.id));
         if (latest?.phase === "conflict" && latest.status === "paused") {
           const targetId = unresolvedMergeTarget(latest);
-          const target = project.worktrees.find(tree => tree.worktreeId === targetId);
+          const target = inventory.worktrees.find(tree => tree.worktreeId === targetId);
           if (target && target.dirty === false && !target.operationState) return this.get(latest.id);
         }
         return latest ? presentJob(await this.#reconcileConflictResolution(latest)) : null;
@@ -175,22 +175,22 @@ export class WorktreeIntegrationJobService {
       throw new WorktreeIntegrationJobError("WORKTREE_IDENTITY_CHANGED", "Worktree binding changed. Refresh before retrying.", 409);
     }
     const scope = tree.isMain ? "projectShared" : "worktreeLocal";
-    if (!repair) return inspectProjectLocalState(identity.canonicalPath, { scope });
+    if (!repair) return inspectRepositoryLocalState(identity.canonicalPath, { scope });
     let prepared;
     try {
-      prepared = await ensureProjectLocalState(identity.canonicalPath, { scope });
+      prepared = await ensureRepositoryLocalState(identity.canonicalPath, { scope });
       const current = await inspectGitWorkspace(identity.canonicalPath);
       (await this.#requireRepository(repositoryId));
       if (current.repositoryId !== repository.id || current.worktreeId !== worktreeId) {
         throw new WorktreeIntegrationJobError("WORKTREE_IDENTITY_CHANGED", "Worktree identity changed during repair.", 409);
       }
-      return await verifyProjectLocalState(prepared);
+      return await verifyRepositoryLocalState(prepared);
     } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
       let recovery = error.localStateRecovery;
       if (prepared) {
         try {
-          if (rollbackProjectLocalState(prepared).retained) recovery = { code: "LOCAL_STATE_ADOPTED" };
+          if (rollbackRepositoryLocalState(prepared).retained) recovery = { code: "LOCAL_STATE_ADOPTED" };
         } catch (cleanup) {
       if(isWorkspaceOutcomeUnknown(cleanup))throw cleanup; recovery = { code: cleanup.code }; }
       }

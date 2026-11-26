@@ -16,7 +16,7 @@ export function isMailboxTimelineInput(item, selectOne) {
   if (data.collaborationDirection === "outbound") {
     if (!selectOne) return false;
     const sender = data.collaborationSourceTaskId, recipient = data.collaborationTargetTaskId;
-    return Boolean(sender && recipient && selectOne(`SELECT 1 FROM tasks a JOIN tasks b ON a.work_id=b.work_id
+    return Boolean(sender && recipient && selectOne(`SELECT 1 FROM tasks a JOIN tasks b ON a.project_id=b.project_id
       WHERE a.id=? AND b.id=? AND (a.parent_task_id=b.id OR b.parent_task_id=a.id)`, [sender, recipient]));
   }
   if (data.mailboxMessageId || data.messageOrigin === "scheduled_task"

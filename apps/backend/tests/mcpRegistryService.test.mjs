@@ -1,4 +1,4 @@
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -321,7 +321,7 @@ async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-mcp-registry-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
   await store.initialize();
-  const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
+  const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store });
   service.verify = async (input) => ({ name: input.name, url: input.url, transport: input.transport,
     toolCount: 1, toolNames: ["lookup"] });
   return { directory, store, service };
@@ -776,7 +776,7 @@ test("direct MCP configuration update verifies before CAS switch and preserves t
 test("standalone MCP URL validation rejects credentials and non-loopback HTTP", async () => {
   const { directory, store } = await fixture();
   try {
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store });
     await assert.rejects(() => service.verify({ name: "Bad", transport: "http", url: "http://example.test/mcp" }),
       { code: "MCP_URL_INVALID" });
     await assert.rejects(() => service.verify({ name: "Bad", transport: "http", url: "https://token@example.test/mcp" }),
@@ -907,7 +907,7 @@ test("real loopback MCP Server verifies, installs and calls through the existing
   }
   const { directory, store } = await fixture();
   try {
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store });
     const agent = store.createAgent({ name: "Loopback", provider: "codex-app-server" });
     const address = listener.address();
     const config = { name: "Local fixture", transport: "http", url: `http://127.0.0.1:${address.port}/mcp` };
@@ -941,7 +941,7 @@ test("real loopback MCP Server verifies, installs and calls through the existing
 test("pure stdio MCP without SKILL.md installs and runs with an isolated environment", async () => {
   const { directory, store } = await fixture();
   try {
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store });
     const agent = store.createAgent({ name: "Local MCP", provider: "claude-sdk" });
     const config = { name: "Local tool", transport: "stdio", command: process.execPath,
       args: [fileURLToPath(new URL("./fixtures/standaloneMcpServer.mjs", import.meta.url))],
@@ -969,7 +969,7 @@ test("pure stdio MCP without SKILL.md installs and runs with an isolated environ
 test("MCP installation rejects a Server exposing more than 256 tools", async () => {
   const { directory, store } = await fixture();
   try {
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store });
     const config = { name: "Too many tools", transport: "stdio", command: process.execPath,
       args: [fileURLToPath(new URL("./fixtures/standaloneMcpServer.mjs", import.meta.url)), "many-tools"],
       cwd: fileURLToPath(new URL("..", import.meta.url)) };
@@ -996,7 +996,7 @@ test("pure MCP package installs a selected stdio Server into managed storage and
     await writeFile(join(source, ".mcp.json"), JSON.stringify({ mcpServers: {
       ping: { command: "node", args: ["${PLUGIN_ROOT}/server.mjs"] }
     } }));
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed") });
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed") });
     const discovery = await service.discoverPackage({ sourceType: "local", source });
     assert.deepEqual(discovery.candidates.map((candidate) => candidate.serverName), ["ping"]);
     assert.match(discovery.contentHash, /^[a-f0-9]{64}$/);
@@ -1051,7 +1051,7 @@ test("pure MCP package receives Keychain-backed environment credentials after so
       secured: { command: "node", args: ["${PLUGIN_ROOT}/server.mjs"],
         env: { MCP_TEST_SECRET: "${MCP_TEST_SECRET}" } }
     } }));
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"),
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"),
       secretStore: {
         put(account, value) { secrets.set(account, structuredClone(value)); },
         get(account) { return secrets.get(account) ?? null; },
@@ -1097,7 +1097,7 @@ test("remote MCP package binds supplied Header credentials without persisting th
       remote: { type: "http", url: "https://example.test/mcp",
         headers: { Authorization: "Bearer ${TOKEN}" } }
     } }));
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"),
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"),
       secretStore: {
         put(account, value) { secrets.set(account, value); },
         get(account) { return secrets.get(account) ?? null; },
@@ -1159,7 +1159,7 @@ test("package update keeps Server identity, assignment, and a versioned rollback
       remote: { type: "http", url: `https://example.test/${version}` }
     } });
     await writeFile(join(source, ".mcp.json"), descriptor("v1"));
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed") });
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed") });
     service.verify = async (config) => ({ name: config.name, url: config.url,
       transport: config.transport, toolCount: 1, toolNames: ["lookup"] });
     const firstDiscovery = await service.discoverPackage({ sourceType: "local", source });
@@ -1213,7 +1213,7 @@ test("package history retains only five versions and removes unreferenced manage
   const source = join(directory, "bounded-source");
   try {
     await mkdir(source);
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed") });
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed") });
     service.verify = async (config) => ({ name: config.name, url: config.url,
       transport: config.transport, toolCount: 1, toolNames: ["lookup"] });
     let current;
@@ -1261,7 +1261,7 @@ test("failed credential cleanup stays queued and succeeds after service recreati
   };
   try {
     await mkdir(source);
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"), secretStore });
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"), secretStore });
     service.verify = async (config) => ({ name: config.name, url: config.url,
       transport: config.transport, toolCount: 1, toolNames: ["lookup"] });
     const descriptor = (version) => JSON.stringify({ mcpServers: {
@@ -1283,7 +1283,7 @@ test("failed credential cleanup stays queued and succeeds after service recreati
     assert.equal(secrets.size, 2);
     assert.equal(store.selectOne("SELECT COUNT(*) AS count FROM mcp_cleanup_queue").count, 1);
     failDelete = false;
-    const restarted = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"), secretStore });
+    const restarted = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store, packageRoot: join(directory, "managed"), secretStore });
     assert.equal(await restarted.drainCleanup(), 0);
     assert.equal(secrets.size, 1);
     assert.equal([...secrets.values()][0].headers.Authorization, "Bearer rotated");
@@ -1319,7 +1319,7 @@ test("stdio schema migration preserves an existing remote MCP and Agent assignme
       ('mcp:legacy', 'Legacy', 'https://example.test/mcp', 'http', 1, 1, 'now', 'now', 'now')`);
     store.db.run("INSERT INTO agent_mcp_assignments VALUES (?, 'mcp:legacy', 'now')", [agent.agentId]);
     store.ensureSkillTables();
-    const service = new McpRegistryService({ store: workWorkspaceTestStore(store), dataLocation: store });
+    const service = new McpRegistryService({ store: projectWorkspaceTestStore(store), dataLocation: store });
     assert.equal((await service.get("mcp:legacy")).name, "Legacy");
     assert.deepEqual(await service.listForAgent(agent.agentId), ["mcp:legacy"]);
     assert.deepEqual(store.selectAll("PRAGMA foreign_key_check"), []);

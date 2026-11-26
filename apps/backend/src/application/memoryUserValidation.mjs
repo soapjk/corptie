@@ -15,7 +15,7 @@ export function validateMemoryInput(input = {}, store) {
       throw apiError("INVALID_INPUT", `Field "${field}" is required.`, 400);
     }
   }
-  if (!["global", "agent", "work", "task"].includes(input.ownerType)) {
+  if (!["global", "agent", "project", "task"].includes(input.ownerType)) {
     throw apiError("INVALID_MEMORY_SCOPE", `Unsupported memory ownerType: ${input.ownerType}`, 400);
   }
   if (!["skill", "procedure", "dev_experience", "fact", "lesson", "preference", "feedback", "episodic"].includes(input.kind)) {
@@ -53,14 +53,14 @@ export function validateMemoryOwnerReference(store, ownerType, ownerId) {
   }
   const record = ownerType === "agent"
     ? store.getAgent(normalizedOwnerId)
-    : ownerType === "work"
-      ? store.getWork(normalizedOwnerId)
+    : ownerType === "project"
+      ? store.getProject(normalizedOwnerId)
       : ownerType === "task"
         ? store.getTask(normalizedOwnerId)
         : null;
   if (!record) {
     const code = ownerType === "agent" ? "AGENT_NOT_FOUND"
-      : ownerType === "work" ? "WORK_NOT_FOUND"
+      : ownerType === "project" ? "PROJECT_NOT_FOUND"
         : ownerType === "task" ? "TASK_NOT_FOUND" : "INVALID_MEMORY_SCOPE";
     throw apiError(code, `${ownerType} owner not found: ${normalizedOwnerId}`, code.endsWith("NOT_FOUND") ? 404 : 400);
   }
@@ -69,18 +69,18 @@ export function validateMemoryOwnerReference(store, ownerType, ownerId) {
 export function validateMemoryRecallScope(store, scope) {
   if (!scope.agentId) throw apiError("INVALID_INPUT", "agentId is required.", 400);
   validateMemoryOwnerReference(store, "agent", scope.agentId);
-  if (scope.workId) validateMemoryOwnerReference(store, "work", scope.workId);
+  if (scope.projectId) validateMemoryOwnerReference(store, "project", scope.projectId);
   if (scope.taskId) {
     validateMemoryOwnerReference(store, "task", scope.taskId);
     const task = store.getTask(scope.taskId);
-    if (!scope.workId || task.work_id !== scope.workId) {
-      throw apiError("MEMORY_SCOPE_MISMATCH", "Task does not belong to the requested Work.", 400);
+    if (!scope.projectId || task.project_id !== scope.projectId) {
+      throw apiError("MEMORY_SCOPE_MISMATCH", "Task does not belong to the requested Project.", 400);
     }
   }
   if (scope.sessionId) {
     const session = store.getSession(scope.sessionId);
     if (!session) throw apiError("SESSION_NOT_FOUND", `Session not found: ${scope.sessionId}`, 404);
-    if (session.agentId !== scope.agentId || (scope.workId && session.workId !== scope.workId)
+    if (session.agentId !== scope.agentId || (scope.projectId && session.projectId !== scope.projectId)
       || (scope.taskId && session.taskId !== scope.taskId)) {
       throw apiError("MEMORY_SCOPE_MISMATCH", "Session does not match the requested Memory scope.", 400);
     }

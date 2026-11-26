@@ -1,10 +1,10 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { presentTaskAcceptance } from "../src/application/taskAcceptance.mjs";
 import { TaskCompletionService } from "../src/application/taskCompletionService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -15,18 +15,18 @@ async function fixture() {
   const configPath = join(directory, "config.json");
   const store = new CorptieStore({ dbPath, configPath });
   await store.initialize();
-  const entities = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
+  const entities = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });
   const agent = store.createAgent({
     id: "agent:completion-fixture", name: "Completion Fixture", role: "independentContributor"
   });
-  const work = (await entities.createWork({
+  const project = (await entities.createProject({
     id: "work:completion", name: "Completion", contributorAgentIds: [agent.agentId]
   }));
   const task = (await entities.createTask({
-    id: "task:completion", workId: work.id,
+    id: "task:completion", projectId: project.id,
     title: "Ship_completion_authorization", lifecycleState: "in_progress"
   }));
-  return { directory, dbPath, configPath, store, entities, work, task };
+  return { directory, dbPath, configPath, store, entities, project, task };
 }
 
 function uiIntentInput(task, suffix = "one") {
@@ -43,7 +43,7 @@ function uiIntentInput(task, suffix = "one") {
 test("macOS direct intent is target-bound, one-time, audited, and idempotently retryable", async () => {
   const f = await fixture();
   try {
-    const service = new TaskCompletionService({ store: workWorkspaceTestStore(f.store) });
+    const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
     const receipt = await service.issueMacOSIntent(
       f.task.id, uiIntentInput(f.task), { type: "user", id: "user:local-macos" }
     );
@@ -81,7 +81,7 @@ test("ordinary PATCH semantics and direct Store updates cannot complete", async 
       (error) => error.code === "TASK_COMPLETION_INTENT_REQUIRED"
     );
     await assert.rejects(
-      () => new TaskCompletionService({ store: workWorkspaceTestStore(f.store) }).completeFromMacOS(f.task.id, {
+      () => new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) }).completeFromMacOS(f.task.id, {
         requestId: "missing-token-request", idempotencyKey: "missing-token-idempotency"
       }),
       (error) => error.code === "COMPLETION_INTENT_REQUIRED"
@@ -104,9 +104,9 @@ test("stale UI snapshots, cross-target receipts, expiration, and nonce replay fa
   const f = await fixture();
   try {
     const other = (await f.entities.createTask({
-      id: "task:other", workId: f.work.id, title: "Other_target", lifecycleState: "in_progress"
+      id: "task:other", projectId: f.project.id, title: "Other_target", lifecycleState: "in_progress"
     }));
-    const service = new TaskCompletionService({ store: workWorkspaceTestStore(f.store) });
+    const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
     await service.issueMacOSIntent(f.task.id, { ...uiIntentInput(f.task, "renamed"), displayedTaskTitle: "Old title" },
       { type: "user", id: "user:local-macos" });
     await assert.rejects(
@@ -125,12 +125,12 @@ test("stale UI snapshots, cross-target receipts, expiration, and nonce replay fa
       (error) => error.code === "COMPLETION_INTENT_TARGET_MISMATCH"
     );
     const expiring = new TaskCompletionService({
-      store: workWorkspaceTestStore(f.store), uiTtlMs: 1, now: () => new Date("2026-08-29T00:00:00.000Z")
+      store: projectWorkspaceTestStore(f.store), uiTtlMs: 1, now: () => new Date("2026-08-29T00:00:00.000Z")
     });
     const expired = await expiring.issueMacOSIntent(
       f.task.id, uiIntentInput(f.task, "expired"), { type: "user", id: "user:local-macos" }
     );
-    const later = new TaskCompletionService({ store: workWorkspaceTestStore(f.store), now: () => new Date("2026-08-29T00:00:01.000Z") });
+    const later = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store), now: () => new Date("2026-08-29T00:00:01.000Z") });
     await assert.rejects(
       () => later.completeFromMacOS(f.task.id, {
         intentToken: expired.intentToken, requestId: "intent-request:expired", idempotencyKey: "expired"
@@ -153,13 +153,13 @@ test("UI receipt survives restart and concurrent distinct operations produce at 
   const f = await fixture();
   let store = f.store;
   try {
-    const receipt = await new TaskCompletionService({ store:workWorkspaceTestStore(store) }).issueMacOSIntent(
+    const receipt = await new TaskCompletionService({ store:projectWorkspaceTestStore(store) }).issueMacOSIntent(
       f.task.id, uiIntentInput(f.task, "restart"), { type: "user", id: "user:local-macos" }
     );
     await store.close();
     store = new CorptieStore({ dbPath: f.dbPath, configPath: f.configPath });
     await store.initialize();
-    const service = new TaskCompletionService({ store:workWorkspaceTestStore(store) });
+    const service = new TaskCompletionService({ store:projectWorkspaceTestStore(store) });
     const attempts = await Promise.all(["race:a", "race:b"].map(async (idempotencyKey) => {
       try {
         return (await service.completeFromMacOS(f.task.id, {
@@ -180,7 +180,7 @@ test("UI receipt survives restart and concurrent distinct operations produce at 
 test("completion transaction rolls back receipt consumption and status when audit persistence fails", async () => {
   const f = await fixture();
   try {
-    const service = new TaskCompletionService({ store: workWorkspaceTestStore(f.store) });
+    const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
     const receipt = await service.issueMacOSIntent(
       f.task.id, uiIntentInput(f.task, "rollback"), { type: "user", id: "user:local-macos" }
     );
@@ -211,7 +211,7 @@ test("completion transaction rolls back receipt consumption and status when audi
 test("completion audit is queryable and completion metadata is omitted without authorization", async () => {
   const f = await fixture();
   try {
-    const service = new TaskCompletionService({ store: workWorkspaceTestStore(f.store) });
+    const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
     const receipt = await service.issueMacOSIntent(
       f.task.id, uiIntentInput(f.task, "query"), { type: "user", id: "user:local-macos" }
     );
@@ -224,13 +224,13 @@ test("completion audit is queryable and completion metadata is omitted without a
     assert.equal((await service.getAuditOperation(result.operation.operationId)).taskId, f.task.id);
 
     const legacy = (await f.entities.createTask({
-      id: "task:legacy", workId: f.work.id, title: "Historical_completion", lifecycleState: "in_progress"
+      id: "task:legacy", projectId: f.project.id, title: "Historical_completion", lifecycleState: "in_progress"
     }));
     f.store.db.run(
       `INSERT INTO task_completion_authorizations
-       (operation_id, task_id, work_id, source_type, nonce, validated_at)
+       (operation_id, task_id, project_id, source_type, nonce, validated_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      ["legacy-fixture", legacy.id, f.work.id, "direct_macos_ui_action", "fixture", new Date().toISOString()]
+      ["legacy-fixture", legacy.id, f.project.id, "direct_macos_ui_action", "fixture", new Date().toISOString()]
     );
     f.store.db.run(
       "UPDATE tasks SET lifecycle_state='done', completion_operation_id='legacy-fixture', completion_source_type='direct_macos_ui_action' WHERE id=?",
@@ -255,7 +255,7 @@ async function sessionFixture(source = { type: "desktop" }, text = "请将 Task 
   f.store.upsertSession({
     id: "provider-session:completion", title: "Worker", agent: "Completion Agent",
     agentId: "agent:completion", provider: "provider:test", status: "running", sessionKind: "worker",
-    workId: f.work.id, taskId: f.task.id
+    projectId: f.project.id, taskId: f.task.id
   });
   const logical = f.store.createLogicalSessionRoute({
     logicalSessionId: "session:logical-completion", legacySessionId: "provider-session:completion",
@@ -277,7 +277,7 @@ async function sessionFixture(source = { type: "desktop" }, text = "请将 Task 
 function sessionCompletionInput(f, overrides = {}) {
   return {
     targetTaskId: f.task.id,
-    workId: f.work.id,
+    projectId: f.project.id,
     logicalSessionId: f.logical.logicalSessionId,
     userMessageEventId: f.event.eventId,
     userMessageSequence: f.event.sequence,
@@ -291,7 +291,7 @@ function sessionCompletionInput(f, overrides = {}) {
 test("provider-neutral Session completion accepts only the authoritative direct user event and current turn", async () => {
   const f = await sessionFixture();
   try {
-    const service = new TaskCompletionService({ store: workWorkspaceTestStore(f.store) });
+    const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
     const result = await service.completeFromSession(sessionCompletionInput(f), {
       sessionId: "provider-session:completion", logicalSessionId: "session:logical-completion"
     });
@@ -312,7 +312,7 @@ for (const [label, source, expected, category] of [
   test(`${label} messages cannot authorize completion`, async () => {
     const f = await sessionFixture(source);
     try {
-      const service = new TaskCompletionService({ store: workWorkspaceTestStore(f.store) });
+      const service = new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) });
       await assert.rejects(
         () => service.completeFromSession(sessionCompletionInput(f), {
           sessionId: "provider-session:completion", logicalSessionId: "session:logical-completion"
@@ -330,7 +330,7 @@ for (const [label, source, expected, category] of [
   });
 }
 
-test("assistant judgment, wrong turn, missing intent, ambiguous target, Provider id, and cross Work all reject", async () => {
+test("assistant judgment, wrong turn, missing intent, ambiguous target, Provider id, and cross Project all reject", async () => {
   const cases = [
     { text: "I think the task is done", overrides: {}, code: "USER_MESSAGE_COMPLETION_INTENT_MISSING" },
     { text: "请不要将 Task task:completion 标记完成", overrides: {}, code: "USER_MESSAGE_COMPLETION_INTENT_MISSING" },
@@ -338,7 +338,7 @@ test("assistant judgment, wrong turn, missing intent, ambiguous target, Provider
     { text: "请完成另一个 Task", overrides: {}, code: "USER_MESSAGE_TARGET_AMBIGUOUS" },
     { overrides: { turnId: "turn:wrong" }, code: "USER_MESSAGE_TURN_MISMATCH" },
     { overrides: { logicalSessionId: "provider-session:completion" }, code: "LOGICAL_SESSION_MISMATCH" },
-    { overrides: { workId: "work:other" }, code: "TASK_WORK_MISMATCH" }
+    { overrides: { projectId: "work:other" }, code: "TASK_PROJECT_MISMATCH" }
   ];
   for (const [index, item] of cases.entries()) {
     const f = await sessionFixture({ type: "desktop" }, item.text);
@@ -348,7 +348,7 @@ test("assistant judgment, wrong turn, missing intent, ambiguous target, Provider
         ...item.overrides
       });
       await assert.rejects(
-        () => new TaskCompletionService({ store: workWorkspaceTestStore(f.store) }).completeFromSession(input, {
+        () => new TaskCompletionService({ store: projectWorkspaceTestStore(f.store) }).completeFromSession(input, {
           sessionId: "provider-session:completion", logicalSessionId: "session:logical-completion"
         }),
         (error) => error.code === item.code

@@ -1,6 +1,6 @@
 // 助手对话服务（03 §16.4 / 07 agent.assistant.chat）：自然语言 → 元操作工具调用。
 //
-// 助手复用 owner_type 管理接口（work.*/task.*/memory.* 等）作为 assistant_tools，
+// 助手复用 owner_type 管理接口（project.*/task.*/memory.* 等）作为 assistant_tools，
 // 把「用户自然语言指令」翻译为这些调用。
 //
 // 意图识别可注入 LLM（intentResolver，function-calling 风格）：
@@ -19,14 +19,14 @@ const ASSISTANT_TOOLS_PROMPT = [
   "You are Corptie's assistant. The user gives a natural-language instruction about managing the Corptie platform.",
   "Decide which tool to call and return ONLY JSON.",
   "Tools:",
-  'work.create: { "name": string } — create an work/goal',
-  'task.create: { "title": string, "workId": string? } — create a work item/task',
+  'project.create: { "name": string } — create a project',
+  'task.create: { "title": string, "projectId": string? } — create a work item/task',
   'agent.create: { "name": string, "provider": string? } — create an agent',
   'agent.list: {} — list agents',
   'agent.delete: { "name": string } — delete an agent by name',
   'memory.list: {} — list memories',
   'unknown: {} — none of the above',
-  'Return format: { "tool": "work.create", "args": { "name": "..." } }',
+  'Return format: { "tool": "project.create", "args": { "name": "..." } }',
   'If unclear or unrelated, return { "tool": "unknown", "args": {} }.'
 ].join("\n");
 
@@ -73,9 +73,9 @@ function openAiCompatibleChatCompletionsURL(baseURL) {
 }
 
 export class AssistantService {
-  constructor({ store, workService, intentResolver = null, onEntityChanged = null }) {
+  constructor({ store, projectService, intentResolver = null, onEntityChanged = null }) {
     this.store = store;
-    this.workService = workService;
+    this.projectService = projectService;
     this.intentResolver = intentResolver;
     this.onEntityChanged = onEntityChanged;
   }
@@ -104,8 +104,8 @@ export class AssistantService {
     const text = String(content ?? "").trim();
     if (!text) return { tool: "none", args: {} };
 
-    if (/建|创建|新建/.test(text) && /目标|work/i.test(text)) {
-      return { tool: "work.create", args: { name: this.extractName(text) } };
+    if (/建|创建|新建/.test(text) && /项目|目标|project/i.test(text)) {
+      return { tool: "project.create", args: { name: this.extractName(text) } };
     }
     if (/建|创建|新建/.test(text) && /工作项|任务|task|work.?item/i.test(text)) {
       return { tool: "task.create", args: { title: this.extractName(text) } };
@@ -130,7 +130,7 @@ export class AssistantService {
     if (quoted) return quoted;
     const cleaned = String(text ?? "")
       .replace(/^(请|帮我|麻烦|麻烦帮我|请帮我)?\s*/, "")
-      .replace(/^(建|创建|新建|删除|移除)\s*(一个|个|一下)?\s*(目标|工作项|任务|work|task|agent|智能体|助手)?\s*/i, "")
+      .replace(/^(建|创建|新建|删除|移除)\s*(一个|个|一下)?\s*(项目|目标|工作项|任务|project|task|agent|智能体|助手)?\s*/i, "")
       .replace(/[。.!！？?]+$/, "")
       .trim();
     return cleaned || "未命名";
@@ -139,18 +139,18 @@ export class AssistantService {
   async execute(intent, content) {
     const args = intent.args ?? {};
     switch (intent.tool) {
-      case "work.create": {
+      case "project.create": {
         return [
           { role: "user", content },
           {
             role: "assistant",
-            content: "创建 Work 必须先选择至少一个 Contributor Agent。请使用“新建 Work”表单完成创建。"
+            content: "创建项目必须先选择至少一个 Contributor Agent。请使用“新建项目”表单完成创建。"
           }
         ];
       }
       case "task.create": {
-        if (!(await this.workService.listWorks()).length) return [{ role: "user", content },
-          { role: "assistant", content: "请先新建 Work 并选择 Contributor Agent，然后通过新建 Task 表单创建 Task 与会话。" }];
+        if (!(await this.projectService.listProjects()).length) return [{ role: "user", content },
+          { role: "assistant", content: "请先新建项目并选择 Contributor Agent，然后通过新建 Task 表单创建 Task 与会话。" }];
         return [{ role: "user", content }, { role: "assistant", content: "请使用“新建 Task”表单创建。Task 和会话必须一起完成创建。" }];
       }
       case "agent.create": {
@@ -223,7 +223,7 @@ export class AssistantService {
           {
             role: "assistant",
             content:
-              "我可以帮你：建目标、建工作项、查记忆。试试说「建目标 重构 Corptie」或「建工作项 拆巨文件」。",
+              "我可以帮你：建项目、建任务、查记忆。试试说「建项目 重构 Corptie」或「建任务 拆巨文件」。",
             data: null
           }
         ];

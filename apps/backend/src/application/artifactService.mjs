@@ -1,3 +1,4 @@
+import { PROJECT_BACKUP_FORMAT, readArtifactBackupManifest } from "./artifactBackupManifest.mjs";
 import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import { isDatabaseArtifactContent } from "./artifactContentDescriptor.mjs";
 import { ChildArtifactCleanup } from "./childArtifactCleanup.mjs";
@@ -22,7 +23,7 @@ import {
 } from "./artifactStorageLayout.mjs";
 
 export const ARTIFACT_VISIBILITIES = Object.freeze([
-  "work_private", "task_private", "session_private", "repository_tracked"
+  "project_private", "task_private", "session_private", "repository_tracked"
 ]);
 export const ARTIFACT_RELATIONS = Object.freeze([
   "implementation_spec", "security_requirement", "test_plan", "research_evidence",
@@ -31,7 +32,7 @@ export const ARTIFACT_RELATIONS = Object.freeze([
 const VISIBILITIES = new Set(ARTIFACT_VISIBILITIES);
 const RELATIONS = new Set(ARTIFACT_RELATIONS);
 const VERSION_POLICIES = new Set(["fixed", "latest_approved"]);
-const ARTIFACT_SCOPES = new Set(["work", "task", "session"]);
+const ARTIFACT_SCOPES = new Set(["project", "task", "session"]);
 const MAX_READ_BYTES = ARTIFACT_READ_DEFAULT_LIMITS.maxPageBytes;
 const ARTIFACT_SEARCH_INDEX_STATE_KEY = "artifact-search-index:v1";
 const ARTIFACT_USAGE_RECONCILIATION_STATE_KEY = "artifact-turn-read-usage:v1";
@@ -143,7 +144,7 @@ export class ArtifactService {
       const operation = input.revalidateUser();
       if (operation?.operationId !== input.childDeliveryOperationId || !isSessionDelivery(operation.actor)) throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "Delivery authority changed.", 403);
       return { kind: "child_delivery", actorId: operation.actor.id, sessionId: operation.actor.id,
-        workId: operation.workId, taskId: operation.parentTaskId, childTaskId: operation.taskId,
+        projectId: operation.projectId, taskId: operation.parentTaskId, childTaskId: operation.taskId,
         artifactIds: operation.snapshot.artifacts.map(item => item.artifactId),
         readOnlyOutputIds: operation.snapshot.artifacts.filter(item => item.referenceOnly && item.disposition === "deliver").map(item => item.artifactId),
         childDeliveryOperationId: operation.operationId, revalidateUser: input.revalidateUser };
@@ -151,23 +152,23 @@ export class ArtifactService {
     if (input.kind === "parent_task_deletion") return this.#parentDeletionContext(input);
     if (input.kind === "platform_admin") {
       const binding = resolvePlatformAdminSession(this.store, input);
-      const workId = requiredText(input.workId, "workId");
-      if (!this.store.getWork(workId)) {
-        throw artifactError("ARTIFACT_WORK_NOT_FOUND", "Work not found.", 404);
+      const projectId = requiredText(input.projectId, "projectId");
+      if (!this.store.getProject(projectId)) {
+        throw artifactError("ARTIFACT_PROJECT_NOT_FOUND", "Project not found.", 404);
       }
       return {
         kind: "platform_admin",
         actorId: binding.actorSessionId,
-        workId,
+        projectId,
         sessionId: binding.actorSessionId,
         taskId: null
       };
     }
     if (input.kind === "local_user") {
       input.revalidateUser?.();
-      const workId = input.workId == null ? null : requiredText(input.workId, "workId");
-      if (workId && !this.store.getWork(workId)) throw artifactError("ARTIFACT_WORK_NOT_FOUND", "Work not found.", 404);
-      return { kind: "local_user", actorId: input.actorId ?? "local-user", workId, sessionId: null, taskId: null, revalidateUser: input.revalidateUser,
+      const projectId = input.projectId == null ? null : requiredText(input.projectId, "projectId");
+      if (projectId && !this.store.getProject(projectId)) throw artifactError("ARTIFACT_PROJECT_NOT_FOUND", "Project not found.", 404);
+      return { kind: "local_user", actorId: input.actorId ?? "local-user", projectId, sessionId: null, taskId: null, revalidateUser: input.revalidateUser,
         childDeliveryOperationId:input.childDeliveryOperationId };
     }
     const resolved = this.sessionAuthorizationResolver.resolve({
@@ -181,16 +182,16 @@ export class ArtifactService {
     });
     const actorId = resolved.agentId;
     const sessionId = resolved.productSessionId;
-    const workId = resolved.workId;
+    const projectId = resolved.projectId;
     const taskId = resolved.taskId;
-    if (input.workId && input.workId !== workId) {
-      throw artifactError("ARTIFACT_WORK_FORBIDDEN", "Claimed Work does not match the Session binding.", 403);
+    if (input.projectId && input.projectId !== projectId) {
+      throw artifactError("ARTIFACT_PROJECT_FORBIDDEN", "Claimed Project does not match the Session binding.", 403);
     }
     if (input.taskId && input.taskId !== taskId) {
       throw artifactError("ARTIFACT_TASK_FORBIDDEN", "Claimed Task does not match the Session binding.", 403);
     }
     return {
-      kind: resolved.sessionKind, actorId, workId, sessionId, productSessionId: sessionId, taskId,
+      kind: resolved.sessionKind, actorId, projectId, sessionId, productSessionId: sessionId, taskId,
       logicalSessionId: resolved.logicalSessionId,
       providerBindingId: resolved.providerBindingId,
       authorizationRevision: resolved.authorizationRevision
@@ -205,8 +206,8 @@ export class ArtifactService {
       limit: options.limit ?? null,
       offset: options.offset ?? 0
     };
-    const artifacts = options.currentWorkOnly === true
-      ? this.store.listArtifactsByWork(context.workId, listOptions)
+    const artifacts = options.currentProjectOnly === true
+      ? this.store.listArtifactsByProject(context.projectId, listOptions)
       : this.store.listArtifacts(listOptions);
     return artifacts.filter((artifact) => artifact.status === "revoked"
       ? options.includeRevoked === true && this.#canManageArtifact(context, artifact)
@@ -220,8 +221,8 @@ export class ArtifactService {
     if (context.kind === "parent_task_deletion" && context.taskId !== taskId) throw artifactError("TASK_DELETE_FORBIDDEN", "删除作业不拥有此 Task。", 403);
     const task = this.store.getTask(taskId);
     if (!task) throw artifactError("ARTIFACT_TASK_NOT_FOUND", "Task not found.", 404);
-    if (task.work_id !== context.workId) {
-      throw artifactError("ARTIFACT_TASK_FORBIDDEN", "Task belongs to another Work.", 403);
+    if (task.project_id !== context.projectId) {
+      throw artifactError("ARTIFACT_TASK_FORBIDDEN", "Task belongs to another Project.", 403);
     }
     const artifacts = this.store.listArtifactsReferencedByTask(taskId, {
       includeRevokedReferences: options.includeRevokedReferences === true,
@@ -245,7 +246,7 @@ export class ArtifactService {
         && artifact.boundTaskId === taskId
         && scopedReferences.some((reference) => reference.versionPolicy === "fixed" && !reference.revokedAt)
         && (context.kind !== "worker" || context.taskId === taskId);
-      const canPublishShared = artifact.status === "active" && artifact.scope === "work"
+      const canPublishShared = artifact.status === "active" && artifact.scope === "project"
         && manageable;
       results.push({
         ...artifact,
@@ -279,7 +280,7 @@ export class ArtifactService {
       if (!version || !safeHashEqual(version.contentHash, requestedHash)) {
         throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "Requested content hash does not match the immutable Artifact version.", 409);
       }
-      referenceId = this.#ensureWorkScopeReadReference(context, readable, version).referenceId;
+      referenceId = this.#ensureProjectScopeReadReference(context, readable, version).referenceId;
     }
     const authorized = this.referenceAuthorizer.authorize(context, {
       artifactId, version: requestedVersion, contentHash: requestedHash,
@@ -333,7 +334,7 @@ export class ArtifactService {
       if (!version || !safeHashEqual(version.contentHash, requestedHash)) {
         throw artifactError("ARTIFACT_VERSION_HASH_MISMATCH", "Requested content hash does not match the immutable Artifact version.", 409);
       }
-      referenceId = this.#ensureWorkScopeReadReference(context, readable, version).referenceId;
+      referenceId = this.#ensureProjectScopeReadReference(context, readable, version).referenceId;
     }
     const authorized = this.referenceAuthorizer.authorize(context, {
       artifactId, version: requestedVersion, contentHash: requestedHash,
@@ -663,24 +664,24 @@ export class ArtifactService {
       input = { ...input, scope: "session", visibility: "session_private", boundSessionId: context.sessionId };
     }
     const requestedScope = input.scope
-      ?? (input.visibility ? artifactScope(input.visibility) : (context.kind === "worker" ? "task" : "work"));
-    if (context.kind === "worker" && requestedScope !== "work") return yield* this.createWorkerDatabaseSteps(context, input);
+      ?? (input.visibility ? artifactScope(input.visibility) : (context.kind === "worker" ? "task" : "project"));
+    if (context.kind === "worker" && requestedScope !== "project") return yield* this.createWorkerDatabaseSteps(context, input);
     if (context.kind === "worker") this.#assertActiveWorkerBinding(context);
     else if (context.kind !== "assistantChat") this.#assertManager(context);
     const visibility = enumValue(
-      input.visibility ?? (requestedScope === "work" ? "work_private" : "task_private"),
+      input.visibility ?? (requestedScope === "project" ? "project_private" : "task_private"),
       VISIBILITIES,
       "ARTIFACT_VISIBILITY_INVALID"
     );
     const scope = artifactScope(visibility, input.scope);
-    if (context.kind === "worker" && scope !== "work") {
-      throw artifactError("ARTIFACT_WORKER_SCOPE_FORBIDDEN", "Worker may create only Work-public or current-Task Artifacts.", 403);
+    if (context.kind === "worker" && scope !== "project") {
+      throw artifactError("ARTIFACT_WORKER_SCOPE_FORBIDDEN", "Worker may create only Project-public or current-Task Artifacts.", 403);
     }
-    const binding = this.#validateBinding(context.workId, visibility, input);
-    if (!context.workId && visibility !== "session_private") throw artifactError("ARTIFACT_SCOPE_INVALID", "Work ownership is required for non-Session resources.", 400);
-    this.#assertCanManageArtifact(context, { workId: context.workId, scope, ...binding });
-    if (scope === "work" && (binding.boundTaskId || binding.boundSessionId)) {
-      throw artifactError("ARTIFACT_SCOPE_INVALID", "Work-scoped Artifacts cannot be privately bound to a Task or Session.", 400);
+    const binding = this.#validateBinding(context.projectId, visibility, input);
+    if (!context.projectId && visibility !== "session_private") throw artifactError("ARTIFACT_SCOPE_INVALID", "Project ownership is required for non-Session resources.", 400);
+    this.#assertCanManageArtifact(context, { projectId: context.projectId, scope, ...binding });
+    if (scope === "project" && (binding.boundTaskId || binding.boundSessionId)) {
+      throw artifactError("ARTIFACT_SCOPE_INVALID", "Project-scoped Artifacts cannot be privately bound to a Task or Session.", 400);
     }
     const taxonomy = normalizeArtifactTaxonomy(input);
     const workerIdempotencyKey = ["worker", "assistantChat"].includes(context.kind) ? requiredText(input.idempotencyKey, "idempotencyKey") : null;
@@ -698,7 +699,7 @@ export class ArtifactService {
         existingArtifact.artifactId,
         existingArtifact.currentVersion
       );
-      if (existingArtifact.workId !== context.workId
+      if (existingArtifact.projectId !== context.projectId
         || existingArtifact.title !== requiredText(input.title, "title")
         || existingArtifact.summary !== (optionalText(input.summary) ?? "")
         || existingArtifact.scope !== scope
@@ -708,7 +709,7 @@ export class ArtifactService {
         || !sameStringSet(existingArtifact.aliases, taxonomy.aliases)
         || !sameStringSet(existingArtifact.keywords, taxonomy.keywords)
         || !existingVersion || !safeHashEqual(existingVersion.contentHash, expectedHash)) {
-        throw artifactError("ARTIFACT_IDEMPOTENCY_CONFLICT", "idempotencyKey is already associated with different Work Artifact input.", 409);
+        throw artifactError("ARTIFACT_IDEMPOTENCY_CONFLICT", "idempotencyKey is already associated with different Project Artifact input.", 409);
       }
       return { ...this.present(existingArtifact), idempotentReplay: true };
     }
@@ -721,7 +722,7 @@ export class ArtifactService {
         const locator = requiredText(input.repositoryLocator, "repositoryLocator");
         const locatorHash = createHash("sha256").update(locator).digest("hex");
         this.store.createArtifactMetadata({
-          artifactId, workId: context.workId, title: requiredText(input.title, "title"),
+          artifactId, projectId: context.projectId, title: requiredText(input.title, "title"),
           summary: optionalText(input.summary) ?? "", visibility, scope, ...taxonomy, ...binding,
           repositoryLocator: locator,
           sourceSessionId: context.sessionId, sourceEventId: optionalText(input.sourceEventId),
@@ -743,15 +744,15 @@ export class ArtifactService {
     }
     const buffer = contentBuffer(input.content);
     const prepared = yield { kind: "content", args: [artifactId, 1, buffer, input.title, input.mimeType ?? "text/markdown", {
-      artifactId, workId: context.workId, scope, title: input.title, ...binding
+      artifactId, projectId: context.projectId, scope, title: input.title, ...binding
     }] };
     try {
       this.store.runInTransaction(() => {
         const currentContext=this.context(contextInput);
-        this.#validateBinding(currentContext.workId,visibility,input);
-        this.#assertCanManageArtifact(currentContext,{workId:currentContext.workId,scope,...binding});
+        this.#validateBinding(currentContext.projectId,visibility,input);
+        this.#assertCanManageArtifact(currentContext,{projectId:currentContext.projectId,scope,...binding});
         this.store.createArtifactMetadata({
-          artifactId, workId: context.workId, title: requiredText(input.title, "title"),
+          artifactId, projectId: context.projectId, title: requiredText(input.title, "title"),
           summary: optionalText(input.summary) ?? "", visibility, scope, ...taxonomy, ...binding,
           sourceSessionId: context.sessionId, sourceEventId: optionalText(input.sourceEventId),
           actorId, createdAt
@@ -772,7 +773,7 @@ export class ArtifactService {
           this.store.getLogicalSession(binding.boundSessionId)?.legacySessionId ?? binding.boundSessionId)?.taskId);
         if (sourceTask && this.store.getTask(sourceTask)?.parent_task_id) this.store.db.run(
           "INSERT INTO child_artifact_lifecycle(artifact_id,origin_task_id,source_class) VALUES(?,?,'original')", [artifactId, sourceTask]);
-        indexDocumentPins(this.store, artifactId, 1, context.workId, input.mimeType ?? "text/markdown", buffer, input.attachments);
+        indexDocumentPins(this.store, artifactId, 1, context.projectId, input.mimeType ?? "text/markdown", buffer, input.attachments);
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
       const created = this.store.getArtifact(artifactId);
@@ -786,7 +787,7 @@ export class ArtifactService {
 
   #defaultCreateReference(contextInput, artifactId, input) {
     const context = this.context(contextInput);
-    if (input.associateWithSource === false || !context.sessionId || !["worker", "workChat", "assistantChat"].includes(context.kind)) return;
+    if (input.associateWithSource === false || !context.sessionId || !["worker", "projectChat", "assistantChat"].includes(context.kind)) return;
     this.createReference(contextInput, artifactId, {
       ...(context.taskId ? { taskId: context.taskId } : { sessionId: context.sessionId }),
       version: 1, relation: input.relation ?? "implementation_spec", required: false, versionPolicy: "fixed"
@@ -796,7 +797,7 @@ export class ArtifactService {
   async #createWorkerArtifact(...args) { return this.#runDatabaseSteps(this.createWorkerDatabaseSteps(...args)); }
 
   *createWorkerDatabaseSteps(context, input) {
-    this.#assertCanManageArtifact(context, { workId: context.workId, scope:"task", boundTaskId: context.taskId });
+    this.#assertCanManageArtifact(context, { projectId: context.projectId, scope:"task", boundTaskId: context.taskId });
     const idempotencyKey = requiredText(input.idempotencyKey, "idempotencyKey");
     if (idempotencyKey.length > 200) {
       throw artifactError("ARTIFACT_IDEMPOTENCY_KEY_INVALID", "idempotencyKey must not exceed 200 characters.", 400);
@@ -812,9 +813,9 @@ export class ArtifactService {
     }
 
     // Revalidate the authoritative binding immediately before the write. The
-    // caller's Work/Task metadata is never used to choose these values.
+    // caller's Project/Task metadata is never used to choose these values.
     const task = this.store.getTask(context.taskId);
-    if (!task || task.work_id !== context.workId
+    if (!task || task.project_id !== context.projectId
       || task.current_session_id !== context.sessionId
       || task.deletion_status === "deleting") {
       throw artifactError("ARTIFACT_TASK_FORBIDDEN", "Worker Session no longer has an active authoritative Task binding.", 403);
@@ -849,21 +850,21 @@ export class ArtifactService {
     const workerActorId = context.sessionId;
     const workerAuditContext = { ...context, actorId: workerActorId };
     const prepared = yield { kind: "content", args: [artifactId, 1, buffer, title, mimeType, {
-      artifactId, workId: context.workId, scope: "task", boundTaskId: context.taskId, title
+      artifactId, projectId: context.projectId, scope: "task", boundTaskId: context.taskId, title
     }] };
     try {
       this.store.runInTransaction(() => {
         // The Task can be completed/unbound while content is prepared. Check
         // once more under the same write transaction as every persisted record.
         const currentTask = this.store.getTask(context.taskId);
-        if (!currentTask || currentTask.work_id !== context.workId
+        if (!currentTask || currentTask.project_id !== context.projectId
           || currentTask.current_session_id !== context.sessionId
           || currentTask.deletion_status === "deleting") {
           throw artifactError("ARTIFACT_TASK_FORBIDDEN", "Worker Session no longer has an active authoritative Task binding.", 403);
         }
-        this.#assertCanManageArtifact(context,{workId:context.workId,scope:"task",boundTaskId:context.taskId});
+        this.#assertCanManageArtifact(context,{projectId:context.projectId,scope:"task",boundTaskId:context.taskId});
         this.store.createArtifactMetadata({
-          artifactId, workId: context.workId, title, summary,
+          artifactId, projectId: context.projectId, title, summary,
           visibility: "task_private", scope: "task", ...taxonomy,
           boundTaskId: context.taskId,
           boundSessionId: null, sourceSessionId: context.sessionId,
@@ -879,14 +880,14 @@ export class ArtifactService {
           currentVersion: 1, approvedVersion: approvalStatus === "approved" ? 1 : null, updatedAt: createdAt
         });
         this.store.createArtifactReference({
-          referenceId, artifactId, workId: context.workId,
+          referenceId, artifactId, projectId: context.projectId,
           taskId: context.taskId, sessionId: null, relation, required,
           versionPolicy, pinnedVersion: 1, pinnedHash: prepared.hash,
           actorId: workerActorId, authorizedAt: createdAt
         });
         if (currentTask.parent_task_id) this.store.db.run(
           "INSERT INTO child_artifact_lifecycle(artifact_id,origin_task_id) VALUES(?,?)", [artifactId, context.taskId]);
-        indexDocumentPins(this.store, artifactId, 1, context.workId, mimeType, buffer, input.attachments);
+        indexDocumentPins(this.store, artifactId, 1, context.projectId, mimeType, buffer, input.attachments);
         this.#audit(workerAuditContext, artifactId, "artifact.created", {
           visibility: "task_private", contentHash: prepared.hash, source: "worker"
         }, null, 1);
@@ -899,7 +900,7 @@ export class ArtifactService {
           pinnedVersion: 1, pinnedHash: prepared.hash
         }, null, 1);
         this.store.createArtifactWorkerCreateOperation({
-          sessionId: context.sessionId, workId: context.workId,
+          sessionId: context.sessionId, projectId: context.projectId,
           taskId: context.taskId, idempotencyKey, requestFingerprint,
           artifactId, referenceId, createdAt
         });
@@ -924,17 +925,17 @@ export class ArtifactService {
         409
       );
     }
-    if (operation.work_id !== context.workId || operation.task_id !== context.taskId) {
+    if (operation.project_id !== context.projectId || operation.task_id !== context.taskId) {
       throw artifactError("ARTIFACT_IDEMPOTENCY_SCOPE_INVALID", "Stored Worker Artifact operation does not match the current authoritative binding.", 409);
     }
     const artifact = this.store.getArtifact(operation.artifact_id);
     const reference = this.store.getArtifactReference(operation.reference_id);
     if (!artifact || !reference
-      || artifact.workId !== context.workId
+      || artifact.projectId !== context.projectId
       || artifact.visibility !== "task_private"
       || artifact.boundTaskId !== context.taskId
       || reference.artifactId !== artifact.artifactId
-      || reference.workId !== context.workId
+      || reference.projectId !== context.projectId
       || reference.taskId !== context.taskId
       || reference.sessionId != null
       || reference.revokedAt != null) {
@@ -955,7 +956,7 @@ export class ArtifactService {
 
   patchPlanDatabase(contextInput, artifactId, input = {}) {
     const context = this.context(contextInput);
-    const artifact = this.#sameWorkArtifact(context, artifactId);
+    const artifact = this.#sameProjectArtifact(context, artifactId);
     this.#assertCanManageArtifact(context, artifact);
     const key = requiredText(input.idempotencyKey, "idempotencyKey");
     if (key.length > 200) throw artifactError("ARTIFACT_INVALID_INPUT", "idempotencyKey is too long.", 400);
@@ -1007,7 +1008,7 @@ export class ArtifactService {
 
   async patch(contextInput, artifactId, input = {}) {
     const context = this.context(contextInput);
-    const artifact = this.#sameWorkArtifact(context, artifactId);
+    const artifact = this.#sameProjectArtifact(context, artifactId);
     this.#assertCanManageArtifact(context, artifact);
     const key = requiredText(input.idempotencyKey, "idempotencyKey");
     if (key.length > 200) throw artifactError("ARTIFACT_INVALID_INPUT", "idempotencyKey is too long.", 400);
@@ -1084,7 +1085,7 @@ export class ArtifactService {
 
   *publishVersionDatabaseSteps(contextInput, artifactId, input = {}, onPublished = null) {
     const context = this.context(contextInput);
-    const artifact = this.#sameWorkArtifact(context, artifactId);
+    const artifact = this.#sameProjectArtifact(context, artifactId);
     if (context.kind === "worker" && artifact.scope === "task") {
       return yield* this.publishAndRepinDatabaseSteps(contextInput, artifactId, input, onPublished);
     }
@@ -1099,7 +1100,7 @@ export class ArtifactService {
     try {
       let affected = [];
       this.store.runInTransaction(() => {
-        const current = this.#sameWorkArtifact(this.context(contextInput), artifactId);
+        const current = this.#sameProjectArtifact(this.context(contextInput), artifactId);
         this.#assertCanManageArtifact(this.context(contextInput), current);
         if (current.currentVersion !== artifact.currentVersion
           || current.resourceVersion !== artifact.resourceVersion
@@ -1123,7 +1124,7 @@ export class ArtifactService {
         this.#audit(context, artifact.artifactId, "artifact.version_published", {
           contentHash: prepared.hash, approvalStatus, affectedReferences: affected
         }, artifact.currentVersion, versionNumber);
-        indexDocumentPins(this.store, artifact.artifactId, versionNumber, context.workId, input.mimeType ?? "text/markdown", buffer, input.attachments);
+        indexDocumentPins(this.store, artifact.artifactId, versionNumber, context.projectId, input.mimeType ?? "text/markdown", buffer, input.attachments);
         onPublished?.(versionNumber, prepared.hash);
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
@@ -1141,7 +1142,7 @@ export class ArtifactService {
 
   *publishAndRepinDatabaseSteps(contextInput, artifactId, input = {}, onPublished = null) {
     const context = this.context(contextInput);
-    const artifact = this.#sameWorkArtifact(context, artifactId);
+    const artifact = this.#sameProjectArtifact(context, artifactId);
     const taskId = context.kind === "worker"
       ? context.taskId
       : requiredText(input.taskId, "taskId");
@@ -1250,12 +1251,12 @@ export class ArtifactService {
           toVersion: versionNumber, toHash: prepared.hash
         }, expectedPinnedVersion, versionNumber);
         this.store.createArtifactWorkerPublishOperation({
-          actorScopeId, workId: context.workId, taskId,
+          actorScopeId, projectId: context.projectId, taskId,
           idempotencyKey, requestFingerprint, artifactId: artifact.artifactId,
           referenceId: reference.referenceId, version: versionNumber,
           contentHash: prepared.hash, operationStatus: "completed", createdAt
         });
-        indexDocumentPins(this.store, artifact.artifactId, versionNumber, context.workId, mimeType, buffer, input.attachments);
+        indexDocumentPins(this.store, artifact.artifactId, versionNumber, context.projectId, mimeType, buffer, input.attachments);
         onPublished?.(versionNumber, prepared.hash);
       });
       this.store.updateArtifactContentOperation(prepared.operationId, "completed");
@@ -1272,7 +1273,7 @@ export class ArtifactService {
 
   #publishAndRepinReplay(context, operation, requestFingerprint) {
     if (operation.request_fingerprint !== requestFingerprint
-      || operation.work_id !== context.workId) {
+      || operation.project_id !== context.projectId) {
       throw artifactError("ARTIFACT_IDEMPOTENCY_CONFLICT", "idempotencyKey is associated with different publish input.", 409);
     }
     const artifact = this.store.getArtifact(operation.artifact_id);
@@ -1318,12 +1319,12 @@ export class ArtifactService {
     if (context.kind === "child_delivery" && (taskId !== context.taskId || sessionId)) throw artifactError("ARTIFACT_REFERENCE_TARGET_FORBIDDEN", "Delivery references belong to the parent Task.", 403);
     if (!["worker", "assistantChat", "child_delivery"].includes(context.kind)) this.#assertManager(context);
     const task = taskId ? this.store.getTask(taskId) : null;
-    if (taskId && (!task || task.work_id !== context.workId)) {
-      throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Artifact references cannot cross Work boundaries.", 403);
+    if (taskId && (!task || task.project_id !== context.projectId)) {
+      throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Artifact references cannot cross Project boundaries.", 403);
     }
     const session = sessionId ? this.store.getSession(sessionId) : null;
-    if (sessionId && (!session || (session.workId ?? session.work_id ?? null) !== (context.workId ?? null))) {
-      throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Artifact references cannot target another Work's Session.", 403);
+    if (sessionId && (!session || (session.projectId ?? session.project_id ?? null) !== (context.projectId ?? null))) {
+      throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Artifact references cannot target another Project's Session.", 403);
     }
     const relation = enumValue(input.relation, RELATIONS, "ARTIFACT_RELATION_INVALID");
     const versionPolicy = enumValue(input.versionPolicy ?? "fixed", VERSION_POLICIES, "ARTIFACT_VERSION_POLICY_INVALID");
@@ -1341,7 +1342,7 @@ export class ArtifactService {
     const reference = this.store.runInTransaction(() => {
       const created = this.store.createArtifactReference({
         referenceId: `artifact_reference:${this.idFactory()}`, artifactId: artifact.artifactId,
-        workId: context.workId, taskId, sessionId, relation,
+        projectId: context.projectId, taskId, sessionId, relation,
         required: input.required === true, versionPolicy, pinnedVersion,
         pinnedHash, actorId: context.actorId, authorizedAt
       });
@@ -1353,7 +1354,7 @@ export class ArtifactService {
 
   prepareTaskCreationReference(contextInput, artifactId, input = {}) {
     const context = this.context(contextInput);
-    const artifact = this.#sameWorkArtifact(context, artifactId);
+    const artifact = this.#sameProjectArtifact(context, artifactId);
     if (!this.#canAuthorizeReference(context, artifact)) {
       throw artifactError("ARTIFACT_READ_FORBIDDEN", "Artifact is not authorized for this Session to reference.", 403);
     }
@@ -1373,7 +1374,7 @@ export class ArtifactService {
     const selected = this.#selectedVersion(context, artifact, input.version);
     if (!selected) throw artifactError("ARTIFACT_VERSION_NOT_FOUND", "Artifact version not found.", 404);
     return Object.freeze({
-      context, authorizationInput: contextInput, artifactId: artifact.artifactId, workId: context.workId,
+      context, authorizationInput: contextInput, artifactId: artifact.artifactId, projectId: context.projectId,
       relation, required: input.required === true, versionPolicy,
       pinnedVersion: selected.version, pinnedHash: selected.contentHash
     });
@@ -1384,24 +1385,24 @@ export class ArtifactService {
       const current = this.prepareTaskCreationReference(prepared.authorizationInput, prepared.artifactId, {
         relation: prepared.relation, required: prepared.required, versionPolicy: prepared.versionPolicy, version: prepared.pinnedVersion
       });
-      if (current.workId !== prepared.workId || current.pinnedHash !== prepared.pinnedHash) {
+      if (current.projectId !== prepared.projectId || current.pinnedHash !== prepared.pinnedHash) {
         throw artifactError("ARTIFACT_REFERENCE_CHANGED", "Artifact authorization changed while preparing the Task.", 409);
       }
       prepared = current;
     }
     const task = this.store.getTask(requiredText(taskId, "taskId"));
     if (!task) throw artifactError("ARTIFACT_TASK_NOT_FOUND", "Task not found.", 404);
-    if (task.work_id !== prepared?.workId) {
+    if (task.project_id !== prepared?.projectId) {
       throw artifactError(
-        "ARTIFACT_CROSS_WORK_FORBIDDEN",
-        "Artifact references cannot cross Work boundaries.",
+        "ARTIFACT_CROSS_PROJECT_FORBIDDEN",
+        "Artifact references cannot cross Project boundaries.",
         403
       );
     }
     if (task.deletion_status === "deleting") {
       throw artifactError("TASK_DELETION_IN_PROGRESS", "Cannot reference an Artifact while the Task is being deleted.", 409);
     }
-    const artifact = this.#sameWorkArtifact(prepared.context, prepared.artifactId);
+    const artifact = this.#sameProjectArtifact(prepared.context, prepared.artifactId);
     const version = this.store.getArtifactVersion(artifact.artifactId, prepared.pinnedVersion);
     if (!version || version.contentHash !== prepared.pinnedHash) {
       throw artifactError("ARTIFACT_VERSION_NOT_FOUND", "The selected Artifact version is no longer available.", 409);
@@ -1410,7 +1411,7 @@ export class ArtifactService {
     const reference = this.store.createArtifactReference({
       referenceId: `artifact_reference:${this.idFactory()}`,
       artifactId: artifact.artifactId,
-      workId: prepared.workId,
+      projectId: prepared.projectId,
       taskId: task.id,
       sessionId: null,
       relation: prepared.relation,
@@ -1436,7 +1437,7 @@ export class ArtifactService {
   revokeReference(contextInput, referenceId, reason) {
     const context = this.context(contextInput);
     const reference = this.store.getArtifactReference(requiredText(referenceId, "referenceId"));
-    if (!reference || reference.workId !== context.workId) throw artifactError("ARTIFACT_REFERENCE_NOT_FOUND", "Artifact reference not found.", 404);
+    if (!reference || reference.projectId !== context.projectId) throw artifactError("ARTIFACT_REFERENCE_NOT_FOUND", "Artifact reference not found.", 404);
     this.#assertCanManageReference(context, reference);
     if (reference.revokedAt) return reference;
     const revoked = this.store.updateArtifactReference(reference.referenceId, {
@@ -1451,7 +1452,7 @@ export class ArtifactService {
     const updated = this.store.runInTransaction(() => {
       const context = this.context(contextInput);
       if (context.kind !== "local_user") throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "需要用户操作。", 403);
-      const row = this.#sameWorkArtifact(context, id);
+      const row = this.#sameProjectArtifact(context, id);
       const stored = Number.isSafeInteger(version) && this.store.getArtifactVersion(id, version);
       if (!stored || stored.contentHash !== hash || row.status === "revoked") {
         throw artifactError("RESOURCE_VERSION_NOT_FOUND", "找不到对应的固定版本。", 404);
@@ -1460,7 +1461,7 @@ export class ArtifactService {
       const already = Boolean(this.store.selectOne("SELECT 1 FROM artifact_consumer_pins WHERE kind='keep' AND artifact_id=? AND version=?", key));
       if (already === kept) return false;
       if (row.resourceVersion !== expectedRevision) throw artifactError("RESOURCE_REVISION_CONFLICT", "资源已更新。", 409);
-      if (kept) storeArtifactPins(this.store.db, "keep", "user", "", row.workId, [{ artifactId: id, version, contentHash: hash }]);
+      if (kept) storeArtifactPins(this.store.db, "keep", "user", "", row.projectId, [{ artifactId: id, version, contentHash: hash }]);
       else this.store.db.run("DELETE FROM artifact_consumer_pins WHERE kind='keep' AND artifact_id=? AND version=?", key);
       this.store.updateArtifact(id, { updatedAt: this.clock() });
       return true;
@@ -1469,7 +1470,7 @@ export class ArtifactService {
   }
 
   commitChildDeliveryDatabase(operation, pin, context) {
-    const current = this.#sameWorkArtifact(this.context(context), pin.artifactId);
+    const current = this.#sameProjectArtifact(this.context(context), pin.artifactId);
     if (!pin.referenceOnly && (current.scope !== "task" || current.boundTaskId !== operation.parentTaskId)) throw artifactError("ARTIFACT_RESOURCE_VERSION_CONFLICT", "Delivery ownership is not committed.", 409);
     const selected = pin.deliveryVersions ?? [{ version: pin.currentVersion, contentHash: pin.versions?.find(value => value.version === pin.currentVersion)?.contentHash }];
     const references = this.store.listArtifactReferences({ artifactId: pin.artifactId });
@@ -1481,7 +1482,7 @@ export class ArtifactService {
         this.createReference(context, pin.artifactId, { taskId: operation.parentTaskId, relation: "handoff", versionPolicy: "fixed", version });
       }
       if (pin.disposition === "deliver") storeArtifactPins(this.store.db, "delivery", operation.parentTaskId,
-        operation.taskId, operation.workId, [{ artifactId: pin.artifactId, version, contentHash: stored.contentHash }]);
+        operation.taskId, operation.projectId, [{ artifactId: pin.artifactId, version, contentHash: stored.contentHash }]);
     }
     return { artifactId: pin.artifactId, resourceVersion: current.resourceVersion };
   }
@@ -1490,7 +1491,7 @@ export class ArtifactService {
     revalidate();
     if(!operation.snapshot.artifacts.some(item=>item.artifactId===pin.artifactId)
       || operation.snapshot.parentTaskId!==operation.parentTaskId) throw artifactError("ARTIFACT_WRITE_FORBIDDEN","Artifact is outside the accepted delivery.",403);
-    const context={kind:isSessionDelivery(operation.actor) ? "child_delivery" : "local_user",actorId:operation.actor.id,workId:operation.workId,
+    const context={kind:isSessionDelivery(operation.actor) ? "child_delivery" : "local_user",actorId:operation.actor.id,projectId:operation.projectId,
       revalidateUser:revalidate,childDeliveryOperationId:operation.operationId};
     const selected = pin.deliveryVersions ?? [{ version: pin.currentVersion,
       contentHash: pin.versions?.find(version => version.version === pin.currentVersion)?.contentHash }];
@@ -1507,7 +1508,7 @@ export class ArtifactService {
       }
     }
     revalidate();
-    const receipt = pin.referenceOnly ? this.#sameWorkArtifact(this.context(context), pin.artifactId)
+    const receipt = pin.referenceOnly ? this.#sameProjectArtifact(this.context(context), pin.artifactId)
       : await this.transferOwnership(context,pin.artifactId,{scope:"task",taskId:operation.parentTaskId,
           expectedResourceVersion:pin.resourceVersion,idempotencyKey:`child-delivery:${operation.operationId}:${pin.artifactId}`});
     this.store.runInTransaction(() => {
@@ -1521,7 +1522,7 @@ export class ArtifactService {
           this.createReference(context,pin.artifactId,{taskId:operation.parentTaskId,relation:"handoff",versionPolicy:"fixed",version});
         }
         if (pin.disposition === "deliver") storeArtifactPins(this.store.db, "delivery", operation.parentTaskId,
-          operation.taskId, operation.workId, [{ artifactId: pin.artifactId, version, contentHash: stored.contentHash }]);
+          operation.taskId, operation.projectId, [{ artifactId: pin.artifactId, version, contentHash: stored.contentHash }]);
       }
     });
     return {artifactId:pin.artifactId,resourceVersion:receipt.resourceVersion};
@@ -1534,7 +1535,7 @@ export class ArtifactService {
     const sessionId = context.sessionId ?? `local-actor:${context.actorId}`;
     const key = requiredText(input.idempotencyKey, "idempotencyKey");
     const requestHash = sha256(Buffer.from(JSON.stringify({ artifactId, ...input })));
-    const artifact = this.#sameWorkArtifact(context, artifactId);
+    const artifact = this.#sameProjectArtifact(context, artifactId);
     const prior = this.store.selectOne("SELECT * FROM artifact_ownership_operations WHERE session_id=? AND idempotency_key=?", [sessionId, key]);
     if (prior) {
       if (prior.request_hash !== requestHash) throw artifactError("ARTIFACT_IDEMPOTENCY_CONFLICT", "Ownership operation key changed.", 409);
@@ -1545,10 +1546,10 @@ export class ArtifactService {
     if (artifact.resourceVersion !== input.expectedResourceVersion) throw artifactError("ARTIFACT_RESOURCE_VERSION_CONFLICT", "Artifact ownership revision changed.", 409);
     const scope = enumValue(input.scope, ARTIFACT_SCOPES, "ARTIFACT_SCOPE_INVALID");
     const next = { ...artifact, scope, boundTaskId: null, boundSessionId: null,
-      visibility: scope === "work" ? "work_private" : scope === "task" ? "task_private" : "session_private" };
+      visibility: scope === "project" ? "project_private" : scope === "task" ? "task_private" : "session_private" };
     if (scope === "task") next.boundTaskId = requiredText(input.taskId ?? context.taskId, "taskId");
     if (scope === "session") next.boundSessionId = requiredText(input.sessionId ?? context.sessionId, "sessionId");
-    this.#validateBinding(context.workId, next.visibility, next);
+    this.#validateBinding(context.projectId, next.visibility, next);
     // Transfer is a write to both ownership scopes, not a way for a read-only
     // caller to claim an Artifact or inject it into someone else's namespace.
     this.#assertCanManageArtifact(context, next);
@@ -1565,10 +1566,10 @@ export class ArtifactService {
       yield { kind: "commit" };
       this.store.runInTransaction(() => {
         const currentContext = this.context(contextInput);
-        const current = this.#sameWorkArtifact(currentContext, artifactId);
+        const current = this.#sameProjectArtifact(currentContext, artifactId);
         this.#assertCanManageArtifact(currentContext, current);
         if (current.resourceVersion !== input.expectedResourceVersion) throw artifactError("ARTIFACT_RESOURCE_VERSION_CONFLICT", "Artifact changed before ownership commit.", 409);
-        this.#validateBinding(currentContext.workId, next.visibility, next);
+        this.#validateBinding(currentContext.projectId, next.visibility, next);
         this.#assertCanManageArtifact(currentContext, next);
         for (const { version, prepared } of moved) {
           this.store.relocateArtifactVersion(artifactId, version.version, version.storageKey, prepared.storageKey);
@@ -1584,7 +1585,7 @@ export class ArtifactService {
           idempotencyKey: key, from: { scope: artifact.scope, taskId: artifact.boundTaskId, sessionId: artifact.boundSessionId },
           to: { scope, taskId: next.boundTaskId, sessionId: next.boundSessionId }
         });
-        receipt = { artifactId, scope, workId: updated.workId, taskId: updated.boundTaskId,
+        receipt = { artifactId, scope, projectId: updated.projectId, taskId: updated.boundTaskId,
           sessionId: updated.boundSessionId, resourceVersion: updated.resourceVersion,
           auditAction: "artifact.ownership_changed", idempotencyKey: key, idempotentReplay: false };
         this.store.db.run("INSERT INTO artifact_ownership_operations VALUES (?, ?, ?, ?)", [sessionId, key, requestHash, JSON.stringify(receipt)]);
@@ -1601,7 +1602,7 @@ export class ArtifactService {
 
   updateMetadataDatabase(contextInput, artifactId, patch = {}) {
     const context = this.context(contextInput);
-    const artifact = this.#sameWorkArtifact(context, artifactId);
+    const artifact = this.#sameProjectArtifact(context, artifactId);
     this.#assertCanManageArtifact(context, artifact);
     const next = {};
     if (patch.title != null) next.title = requiredText(patch.title, "title");
@@ -1617,7 +1618,7 @@ export class ArtifactService {
     next.updatedAt = this.clock();
     let updated;
     this.store.runInTransaction(() => {
-      const current = this.#sameWorkArtifact(this.context(contextInput), artifactId);
+      const current = this.#sameProjectArtifact(this.context(contextInput), artifactId);
       this.#assertCanManageArtifact(this.context(contextInput), current);
       if (current.resourceVersion !== artifact.resourceVersion) {
         throw artifactError("ARTIFACT_RESOURCE_VERSION_CONFLICT", "Artifact changed during metadata update.", 409);
@@ -1633,7 +1634,7 @@ export class ArtifactService {
 
   restoreArtifact(contextInput, artifactId) {
     const context = this.context(contextInput);
-    const artifact = this.#sameWorkArtifact(context, artifactId);
+    const artifact = this.#sameProjectArtifact(context, artifactId);
     this.#assertCanManageArtifact(context, artifact);
     const updated = this.store.updateArtifact(artifact.artifactId, { status: "active", updatedAt: this.clock() });
     this.#indexArtifact(updated);
@@ -1645,7 +1646,7 @@ export class ArtifactService {
 
   *changeVisibilityDatabaseSteps(contextInput, artifactId, visibilityValue, { confirmed = false } = {}) {
     const context = this.context(contextInput);
-    const artifact = this.#sameWorkArtifact(context, artifactId);
+    const artifact = this.#sameProjectArtifact(context, artifactId);
     this.#assertCanManageArtifact(context, artifact);
     const visibility = enumValue(visibilityValue, VISIBILITIES, "ARTIFACT_VISIBILITY_INVALID");
     if (visibility !== artifact.visibility && confirmed !== true) {
@@ -1654,7 +1655,7 @@ export class ArtifactService {
     if (visibility !== artifact.visibility && (visibility === "repository_tracked" || artifact.visibility === "repository_tracked")) {
       throw artifactError("ARTIFACT_VISIBILITY_TRANSITION_FORBIDDEN", "Repository-tracked registration cannot be converted to or from private content.", 409);
     }
-    this.#validateBinding(context.workId, visibility, artifact);
+    this.#validateBinding(context.projectId, visibility, artifact);
     if (artifactScope(visibility) !== artifact.scope) {
       yield* this.transferOwnershipDatabaseSteps(contextInput, artifactId, {
         idempotencyKey: `visibility:${artifact.resourceVersion}:${visibility}`,
@@ -1673,7 +1674,7 @@ export class ArtifactService {
 
   supersede(contextInput, artifactId) {
     const context = this.context(contextInput);
-    const artifact = this.#sameWorkArtifact(context, artifactId);
+    const artifact = this.#sameProjectArtifact(context, artifactId);
     this.#assertCanManageArtifact(context, artifact);
     const updated = this.store.updateArtifact(artifact.artifactId, { status: "superseded", updatedAt: this.clock() });
     this.#indexArtifact(updated);
@@ -1683,7 +1684,7 @@ export class ArtifactService {
 
   revokeArtifact(contextInput, artifactId, reason) {
     const context = this.context(contextInput);
-    const artifact = this.#sameWorkArtifact(context, artifactId);
+    const artifact = this.#sameProjectArtifact(context, artifactId);
     this.#assertCanManageArtifact(context, artifact);
     const updated = this.store.updateArtifact(artifact.artifactId, { status: "revoked", updatedAt: this.clock() });
     this.#indexArtifact(updated);
@@ -1705,10 +1706,10 @@ export class ArtifactService {
       if (operation?.state !== "running" || task?.deletion_status !== "deleting"
         || operation.input.actor?.type !== "parent_session" || operation.input.actor.id !== logical?.logicalSessionId
         || logical?.activeBinding?.state !== "active" || logical.archived || session?.archived || session?.deletedAt
-        || ancestor?.parent_task_id !== session?.taskId || task.work_id !== session?.workId) {
+        || ancestor?.parent_task_id !== session?.taskId || task.project_id !== session?.projectId) {
         throw artifactError("TASK_DELETE_FORBIDDEN", "Artifact 删除必须绑定当前父会话的删除作业。", 403);
       }
-      return { kind: "parent_task_deletion", actorId: logical.logicalSessionId, sessionId: session.id, taskId: task.id, workId: task.work_id,
+      return { kind: "parent_task_deletion", actorId: logical.logicalSessionId, sessionId: session.id, taskId: task.id, projectId: task.project_id,
         operationId: operation.operationId, artifactIds: operation.input.target?.artifactIds ?? [] };
   }
 
@@ -1717,10 +1718,10 @@ export class ArtifactService {
     const taskId = requiredText(taskIdValue, "taskId");
     if (context.kind === "parent_task_deletion" && context.taskId !== taskId) throw artifactError("TASK_DELETE_FORBIDDEN", "删除作业不拥有此 Task。", 403);
     const task = this.store.getTask(taskId);
-    if (!task || task.work_id !== context.workId) {
+    if (!task || task.project_id !== context.projectId) {
       throw artifactError("ARTIFACT_TASK_NOT_FOUND", "Task not found for Artifact disposal.", 404);
     }
-    if (!["delete", "work", "retain"].includes(disposition)) {
+    if (!["delete", "project", "retain"].includes(disposition)) {
       throw artifactError("TASK_ARTIFACT_DISPOSITION_INVALID", `Unsupported Artifact disposition: ${disposition}`, 400);
     }
     const artifacts = this.store.listTaskDeletionBlockingAssociations(taskId).artifacts
@@ -1731,7 +1732,7 @@ export class ArtifactService {
 
   commitTaskDisposalDatabase(contextInput, taskId, disposition) {
     const plan = this.taskDisposalPlanDatabase(contextInput, taskId, disposition), context = this.context(contextInput);
-    if (disposition === "work") throw new TypeError("Ownership relocation requires its file phases.");
+    if (disposition === "project") throw new TypeError("Ownership relocation requires its file phases.");
     if (disposition === "delete") for (const artifact of plan.artifacts) {
       const updated = this.store.updateArtifact(artifact.artifactId, { status: "revoked", boundTaskId: null, boundSessionId: null, updatedAt: this.clock() });
       this.#indexArtifact(updated); this.#audit(context, artifact.artifactId, "artifact.revoked", { reason: "task_deleted", taskId });
@@ -1744,10 +1745,10 @@ export class ArtifactService {
     const taskId = requiredText(taskIdValue, "taskId");
     if (context.kind === "parent_task_deletion" && context.taskId !== taskId) throw artifactError("TASK_DELETE_FORBIDDEN", "删除作业不拥有此 Task。", 403);
     const task = this.store.getTask(taskId);
-    if (!task || task.work_id !== context.workId) {
+    if (!task || task.project_id !== context.projectId) {
       throw artifactError("ARTIFACT_TASK_NOT_FOUND", "Task not found for Artifact disposal.", 404);
     }
-    if (!["delete", "work", "retain"].includes(disposition)) {
+    if (!["delete", "project", "retain"].includes(disposition)) {
       throw artifactError("TASK_ARTIFACT_DISPOSITION_INVALID", `Unsupported Artifact disposition: ${disposition}`, 400);
     }
     const artifacts = this.store.listTaskDeletionBlockingAssociations(taskId).artifacts
@@ -1761,18 +1762,18 @@ export class ArtifactService {
       const patch = disposition === "delete"
         ? { status: "revoked", boundTaskId: null, boundSessionId: null, updatedAt: this.clock() }
         : {
-            visibility: "work_private", scope: "work",
+            visibility: "project_private", scope: "project",
             boundTaskId: null, boundSessionId: null, updatedAt: this.clock()
           };
-      if (disposition === "work") await this.transferOwnership(contextInput, artifact.artifactId, {
-        scope: "work", expectedResourceVersion: artifact.resourceVersion,
+      if (disposition === "project") await this.transferOwnership(contextInput, artifact.artifactId, {
+        scope: "project", expectedResourceVersion: artifact.resourceVersion,
         idempotencyKey: `task-deletion:${taskId}:${artifact.artifactId}:${artifact.resourceVersion}`
       });
-      const next = disposition === "work" ? this.store.getArtifact(artifact.artifactId)
+      const next = disposition === "project" ? this.store.getArtifact(artifact.artifactId)
         : this.store.updateArtifact(artifact.artifactId, patch);
       this.#indexArtifact(next);
       this.#audit(context, artifact.artifactId,
-        disposition === "delete" ? "artifact.revoked" : "artifact.moved_to_work",
+        disposition === "delete" ? "artifact.revoked" : "artifact.moved_to_project",
         { reason: "task_deleted", taskId });
       updated.push(artifact.artifactId);
     }
@@ -1782,7 +1783,7 @@ export class ArtifactService {
   acknowledgePendingReference(contextInput, referenceId) {
     const context = this.context(contextInput);
     const reference = this.store.getArtifactReference(requiredText(referenceId, "referenceId"));
-    if (!reference || reference.workId !== context.workId) throw artifactError("ARTIFACT_REFERENCE_NOT_FOUND", "Artifact reference not found.", 404);
+    if (!reference || reference.projectId !== context.projectId) throw artifactError("ARTIFACT_REFERENCE_NOT_FOUND", "Artifact reference not found.", 404);
     this.#assertCanManageReference(context, reference);
     if (!reference.pendingVersion) return reference;
     const updated = this.store.updateArtifactReference(reference.referenceId, {
@@ -1803,7 +1804,7 @@ export class ArtifactService {
       ...artifact,
       versions: this.store.listArtifactVersions(artifact.artifactId),
       references: this.store.listArtifactReferences({ artifactId: artifact.artifactId, includeRevoked: true }),
-      audit: this.store.listArtifactAudit(artifact.workId, artifact.artifactId).slice(0, 100)
+      audit: this.store.listArtifactAudit(artifact.projectId, artifact.artifactId).slice(0, 100)
     };
   }
 
@@ -1876,7 +1877,7 @@ export class ArtifactService {
       const artifact = this.store.getArtifact(artifactId);
       const currentSession = this.store.getSession(sessionId);
       if (!artifact || artifact.status === "revoked" || !currentSession || currentSession.deletedAt
-          || (artifact.workId ? artifact.workId !== currentSession.workId
+          || (artifact.projectId ? artifact.projectId !== currentSession.projectId
             : ![currentSession.id, currentSession.logicalSessionId].filter(Boolean).includes(artifact.boundSessionId))) {
         throw artifactError("MESSAGE_IMAGE_UNAVAILABLE", "Message image is unavailable.", 404);
       }
@@ -1907,7 +1908,7 @@ export class ArtifactService {
       const artifact = this.store.getArtifact(artifactId);
       const currentSession = this.store.getSession(sessionId);
       if (!artifact || artifact.status === "revoked" || !currentSession || currentSession.deletedAt
-          || (artifact.workId ? artifact.workId !== currentSession.workId
+          || (artifact.projectId ? artifact.projectId !== currentSession.projectId
             : ![currentSession.id, currentSession.logicalSessionId].filter(Boolean).includes(artifact.boundSessionId))) {
         throw artifactError("MESSAGE_IMAGE_UNAVAILABLE", "Message image is unavailable.", 404);
       }
@@ -2303,11 +2304,11 @@ export class ArtifactService {
 
   restoreEntryAuthorityDatabase(contextInput, input, entry) {
     const { context } = this.backupScopeDatabase(contextInput, input), artifact = entry?.artifact;
-    if (!artifact || artifact.workId !== context.workId || !Array.isArray(entry.versions) || entry.versions.length > 256) throw artifactError("ARTIFACT_BACKUP_FORMAT_INVALID", "Invalid backup entry.", 400);
+    if (!artifact || artifact.projectId !== context.projectId || !Array.isArray(entry.versions) || entry.versions.length > 256) throw artifactError("ARTIFACT_BACKUP_FORMAT_INVALID", "Invalid backup entry.", 400);
     enumValue(artifact.visibility, VISIBILITIES, "ARTIFACT_VISIBILITY_INVALID");
-    artifactScope(artifact.visibility, artifact.scope); this.#validateBinding(context.workId, artifact.visibility, artifact);
+    artifactScope(artifact.visibility, artifact.scope); this.#validateBinding(context.projectId, artifact.visibility, artifact);
     const current = this.store.getArtifact(artifact.artifactId);
-    if (current && current.workId !== context.workId) throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Artifact belongs to another Work.", 403);
+    if (current && current.projectId !== context.projectId) throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Artifact belongs to another Project.", 403);
     for (const version of entry.versions) {
       if (!Number.isSafeInteger(version.version) || version.version < 1 || !/^[a-f0-9]{64}$/.test(version.contentHash)
         || !Number.isSafeInteger(version.byteLength) || version.byteLength < 0) throw artifactError("ARTIFACT_BACKUP_FORMAT_INVALID", "Invalid immutable backup version.", 400);
@@ -2316,7 +2317,7 @@ export class ArtifactService {
     }
     for (const reference of entry.references ?? []) {
       const target = reference.taskId ? this.store.getTask(reference.taskId) : this.store.getSession(reference.sessionId);
-      if (target && (target.workId ?? target.work_id ?? null) !== context.workId) throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Reference belongs to another Work.", 403);
+      if (target && (target.projectId ?? target.project_id ?? null) !== context.projectId) throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Reference belongs to another Project.", 403);
     }
     return { context, current };
   }
@@ -2324,21 +2325,21 @@ export class ArtifactService {
   recordBackupDatabase(contextInput, input, action, details) {
     const { context } = this.backupScopeDatabase(contextInput, input);
     if (!["artifact.backup_created", "artifact.backup_restored"].includes(action)) throw new TypeError("Invalid backup action.");
-    this.store.appendArtifactAudit({ auditId: `artifact_audit:${this.idFactory()}`, artifactId: null, workId: context.workId,
+    this.store.appendArtifactAudit({ auditId: `artifact_audit:${this.idFactory()}`, artifactId: null, projectId: context.projectId,
       action, actorId: context.actorId, sessionId: context.sessionId, details, createdAt: this.clock() });
     return true;
   }
 
-  async backupWork(contextInput, input = {}) {
+  async backupProject(contextInput, input = {}) {
     const context = this.context(contextInput);
     this.#assertManager(context);
     if (input.confirmed !== true) throw artifactError("ARTIFACT_CONFIRMATION_REQUIRED", "Backup requires explicit confirmation.", 409);
     const destination = resolve(requiredText(input.destinationPath, "destinationPath"));
     await this.#assertExportOutsideProject(context, destination);
     await mkdir(destination, { recursive: false, mode: 0o700 });
-    const artifacts = this.store.listArtifactsByWork(context.workId, { includeRevoked: true });
+    const artifacts = this.store.listArtifactsByProject(context.projectId, { includeRevoked: true });
     const manifest = {
-      format: "corptie-work-artifact-backup-v1", workId: context.workId,
+      format: PROJECT_BACKUP_FORMAT, projectId: context.projectId,
       environment: this.store.settings().environment, createdAt: this.clock(), artifacts: [],
       storageDirectories: artifactStorageDirectorySnapshots(this.store, artifacts)
     };
@@ -2368,7 +2369,7 @@ export class ArtifactService {
       }
       await writeFile(join(destination, "manifest.json"), JSON.stringify(manifest, null, 2), { mode: 0o600, flag: "wx" });
       this.store.appendArtifactAudit({
-        auditId: `artifact_audit:${this.idFactory()}`, artifactId: null, workId: context.workId,
+        auditId: `artifact_audit:${this.idFactory()}`, artifactId: null, projectId: context.projectId,
         action: "artifact.backup_created", actorId: context.actorId, sessionId: context.sessionId,
         details: { destinationPath: destination, artifactCount: artifacts.length }, createdAt: this.clock()
       });
@@ -2378,20 +2379,20 @@ export class ArtifactService {
     }
   }
 
-  async restoreWork(contextInput, input = {}) {
+  async restoreProject(contextInput, input = {}) {
     const context = this.context(contextInput);
     this.#assertManager(context);
     if (input.confirmed !== true) throw artifactError("ARTIFACT_CONFIRMATION_REQUIRED", "Restore requires explicit confirmation.", 409);
     const source = resolve(requiredText(input.sourcePath, "sourcePath"));
-    const manifest = JSON.parse(await readFile(join(source, "manifest.json"), "utf8"));
-    if (manifest?.format !== "corptie-work-artifact-backup-v1") throw artifactError("ARTIFACT_BACKUP_FORMAT_INVALID", "Unsupported Artifact backup format.", 400);
-    if (manifest.workId !== context.workId) throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Backup belongs to another Work; restore will not widen access.", 403);
+    const manifest = readArtifactBackupManifest(await readFile(join(source, "manifest.json"), "utf8"));
+    if (manifest?.format !== PROJECT_BACKUP_FORMAT) throw artifactError("ARTIFACT_BACKUP_FORMAT_INVALID", "Unsupported Artifact backup format.", 400);
+    if (manifest.projectId !== context.projectId) throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Backup belongs to another Project; restore will not widen access.", 403);
     const verified = [];
     for (const entry of manifest.artifacts ?? []) {
-      if (entry.artifact?.workId !== context.workId) throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Backup contains a cross-Work Artifact.", 403);
+      if (entry.artifact?.projectId !== context.projectId) throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Backup contains a cross-Project Artifact.", 403);
       const existing = this.store.getArtifact(entry.artifact.artifactId);
-      if (existing && existing.workId !== context.workId) throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Stable Artifact ID already belongs to another Work.", 403);
-      this.#validateBinding(context.workId, entry.artifact.visibility, entry.artifact);
+      if (existing && existing.projectId !== context.projectId) throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Stable Artifact ID already belongs to another Project.", 403);
+      this.#validateBinding(context.projectId, entry.artifact.visibility, entry.artifact);
       for (const version of entry.versions ?? []) {
         if (!version.backupPath) continue;
         const path = resolve(source, version.backupPath);
@@ -2408,10 +2409,10 @@ export class ArtifactService {
     for (const entry of manifest.artifacts ?? []) {
       const artifact = entry.artifact;
       let current = this.store.getArtifact(artifact.artifactId);
-      if (current && current.workId !== context.workId) throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Stable Artifact ID already belongs to another Work.", 403);
+      if (current && current.projectId !== context.projectId) throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Stable Artifact ID already belongs to another Project.", 403);
       if (!current) {
         this.store.createArtifactMetadata({
-          artifactId: artifact.artifactId, workId: context.workId, title: artifact.title,
+          artifactId: artifact.artifactId, projectId: context.projectId, title: artifact.title,
           summary: artifact.summary, visibility: artifact.visibility, scope: artifact.scope,
           kind: artifact.kind, categoryPath: artifact.categoryPath, tags: artifact.tags,
           aliases: artifact.aliases, keywords: artifact.keywords, boundTaskId: artifact.boundTaskId,
@@ -2466,7 +2467,7 @@ export class ArtifactService {
         if (reference.taskId && !this.store.getTask(reference.taskId)) continue;
         if (reference.sessionId && !this.store.getSession(reference.sessionId)) continue;
         const created = this.store.createArtifactReference({
-          referenceId: reference.referenceId, artifactId: artifact.artifactId, workId: context.workId,
+          referenceId: reference.referenceId, artifactId: artifact.artifactId, projectId: context.projectId,
           taskId: reference.taskId, sessionId: reference.sessionId, relation: reference.relation,
           required: reference.required, versionPolicy: reference.versionPolicy,
           pinnedVersion: reference.pinnedVersion, pinnedHash: reference.pinnedHash,
@@ -2479,7 +2480,7 @@ export class ArtifactService {
       }
     }
     this.store.appendArtifactAudit({
-      auditId: `artifact_audit:${this.idFactory()}`, artifactId: null, workId: context.workId,
+      auditId: `artifact_audit:${this.idFactory()}`, artifactId: null, projectId: context.projectId,
       action: "artifact.backup_restored", actorId: context.actorId, sessionId: context.sessionId,
       details: { sourcePath: source, restoredArtifacts }, createdAt: this.clock()
     });
@@ -2586,7 +2587,7 @@ export class ArtifactService {
           detected.push({ action: "orphan_content_detected", storageKey: child, contentHash, byteLength: buffer.length });
         }
       };
-      for (const key of ["works", "sessions"]) await walk(key);
+      for (const key of ["projects", "sessions"]) await walk(key);
     }
     return detected;
   }
@@ -2658,7 +2659,7 @@ export class ArtifactService {
 
   *relocateRetiredDatabaseSteps(id, child) {
     const artifact = this.store.getArtifact(id);
-    const location = { ...artifact, scope: "work", boundTaskId: null, boundSessionId: null };
+    const location = { ...artifact, scope: "project", boundTaskId: null, boundSessionId: null };
     const copies = [];
     try {
       for (const version of this.store.listArtifactVersions(id)) {
@@ -2726,15 +2727,15 @@ export class ArtifactService {
   }
 
   #assertManager(context) {
-    if (!['workChat', 'local_user', 'platform_admin'].includes(context.kind)) {
-      throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "Worker Sessions cannot manage Work Artifacts.", 403);
+    if (!['projectChat', 'local_user', 'platform_admin'].includes(context.kind)) {
+      throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "Worker Sessions cannot manage Project Artifacts.", 403);
     }
   }
 
   #assertActiveWorkerBinding(context) {
     if (context.kind !== "worker") return;
     const task = this.store.getTask(context.taskId);
-    if (!task || task.work_id !== context.workId
+    if (!task || task.project_id !== context.projectId
       || task.current_session_id !== context.sessionId
       || task.deletion_status === "deleting") {
       throw artifactError("ARTIFACT_TASK_FORBIDDEN", "Worker Session no longer has an active authoritative Task binding.", 403);
@@ -2747,33 +2748,33 @@ export class ArtifactService {
         (SELECT 1 FROM sessions s WHERE s.task_id=child_task_id AND s.id=?)) LIMIT 1`,[artifact.boundTaskId ?? null,artifact.boundSessionId ?? null]);
     if(closing && context.kind!=="parent_task_deletion" && context.childDeliveryOperationId!==closing.operation_id) throw artifactError("CHILD_DELIVERY_IN_PROGRESS","子任务正在交付，暂不允许修改其 Artifact。",409);
     if (this.#canManageArtifact(context, artifact)) return;
-    if (context.kind !== "worker") throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "Session cannot manage Work Artifacts.", 403);
+    if (context.kind !== "worker") throw artifactError("ARTIFACT_WRITE_FORBIDDEN", "Session cannot manage Project Artifacts.", 403);
     throw artifactError(
       "ARTIFACT_READ_ONLY",
-      "Artifacts owned by another Task are read-only for this Work Session.",
+      "Artifacts owned by another Task are read-only for this Project Session.",
       403
     );
   }
 
   #canManageArtifact(context, artifact) {
-    if (context.kind === "child_delivery") return artifact.workId === context.workId && context.artifactIds.includes(artifact.artifactId)
+    if (context.kind === "child_delivery") return artifact.projectId === context.projectId && context.artifactIds.includes(artifact.artifactId)
       && (artifact.scope === "task" && [context.childTaskId, context.taskId].includes(artifact.boundTaskId)
         || artifact.scope === "session" && this.store.getSession(artifact.boundSessionId)?.taskId === context.childTaskId);
     if (context.kind === "assistantChat") return artifact.scope === "session" && artifact.boundSessionId === context.sessionId;
-    if (artifact.workId !== context.workId) return false;
+    if (artifact.projectId !== context.projectId) return false;
     if (context.kind === "parent_task_deletion") return context.artifactIds.includes(artifact.artifactId);
     if (["local_user", "platform_admin"].includes(context.kind)) return true;
-    if (context.kind === "workChat") return artifact.scope === "work";
+    if (context.kind === "projectChat") return artifact.scope === "project";
     if (context.kind !== "worker") return false;
     this.#assertActiveWorkerBinding(context);
-    return artifact.scope === "work"
+    return artifact.scope === "project"
       || (artifact.scope === "task" && artifact.boundTaskId === context.taskId);
   }
 
   #assertCanManageReference(context, reference) {
     if (context.kind === "child_delivery" && context.artifactIds.includes(reference.artifactId) && reference.taskId === context.taskId) return;
     if (["local_user", "platform_admin"].includes(context.kind)) return;
-    if (context.kind === "workChat" && reference.workId === context.workId) return;
+    if (context.kind === "projectChat" && reference.projectId === context.projectId) return;
     if (context.kind === "assistantChat" && reference.sessionId === context.sessionId) return;
     if (context.kind === "worker"
       && ((reference.taskId && reference.taskId === context.taskId)
@@ -2781,10 +2782,10 @@ export class ArtifactService {
     throw artifactError("ARTIFACT_REFERENCE_READ_ONLY", "Another Task's Artifact Reference is read-only.", 403);
   }
 
-  #sameWorkArtifact(context, artifactIdValue) {
+  #sameProjectArtifact(context, artifactIdValue) {
     const artifact = this.store.getArtifact(requiredText(artifactIdValue, "artifactId"));
     if (!artifact) throw artifactError("ARTIFACT_NOT_FOUND", "Artifact not found.", 404);
-    if (artifact.workId !== context.workId) throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Artifact belongs to another Work.", 403);
+    if (artifact.projectId !== context.projectId) throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Artifact belongs to another Project.", 403);
     return artifact;
   }
 
@@ -2799,16 +2800,16 @@ export class ArtifactService {
 
   #canRead(context, artifact, relatedTaskIds = null) {
     if (context.kind === "child_delivery") return this.#canManageArtifact(context, artifact) ||
-      (artifact.workId === context.workId && artifact.status === "active" && context.readOnlyOutputIds.includes(artifact.artifactId));
+      (artifact.projectId === context.projectId && artifact.status === "active" && context.readOnlyOutputIds.includes(artifact.artifactId));
     return artifact.status !== "revoked"
-      && ["assistantChat", "workChat", "worker", "local_user", "platform_admin"].includes(context.kind);
+      && ["assistantChat", "projectChat", "worker", "local_user", "platform_admin"].includes(context.kind);
   }
 
   #canAuthorizeReference(context, artifact) {
     if (context.kind === "child_delivery") return this.#canManageArtifact(context, artifact) ||
-      (artifact.workId === context.workId && artifact.status === "active" && context.readOnlyOutputIds.includes(artifact.artifactId));
+      (artifact.projectId === context.projectId && artifact.status === "active" && context.readOnlyOutputIds.includes(artifact.artifactId));
     if (artifact.status === "revoked") return false;
-    if (["workChat", "local_user", "platform_admin"].includes(context.kind)) return true;
+    if (["projectChat", "local_user", "platform_admin"].includes(context.kind)) return true;
     if (context.kind !== "worker") return false;
     return this.#canRead(context, artifact);
   }
@@ -2825,7 +2826,7 @@ export class ArtifactService {
     if (firstTaskId === secondTaskId) return true;
     const first = this.store.getTask(firstTaskId);
     const second = this.store.getTask(secondTaskId);
-    if (!first || !second || first.work_id !== second.work_id) return false;
+    if (!first || !second || first.project_id !== second.project_id) return false;
     return this.store.listTaskDependencies(firstTaskId)
       .some((edge) => edge.target_task_id === secondTaskId)
       || this.store.listTaskDependents(firstTaskId)
@@ -2857,7 +2858,7 @@ export class ArtifactService {
     return this.store.getArtifactVersion(artifact.artifactId, version);
   }
 
-  #ensureWorkScopeReadReference(context, artifact, version) {
+  #ensureProjectScopeReadReference(context, artifact, version) {
     if (!this.#canRead(context, artifact)) {
       throw artifactError("ARTIFACT_READ_FORBIDDEN", "Artifact is not readable by this Session.", 403);
     }
@@ -2871,7 +2872,7 @@ export class ArtifactService {
     const input = {
       referenceId,
       artifactId: artifact.artifactId,
-      workId: artifact.workId,
+      projectId: artifact.projectId,
       taskId: null,
       sessionId: null,
       relation: "research_evidence",
@@ -2907,7 +2908,7 @@ export class ArtifactService {
     if (!artifact) return;
     this.store.enqueueArtifactSearchDocument({
       artifactId: artifact.artifactId,
-      workId: artifact.workId,
+      projectId: artifact.projectId,
       title: artifact.title,
       summary: artifact.summary,
       kind: artifact.kind,
@@ -2919,14 +2920,14 @@ export class ArtifactService {
     });
   }
 
-  #validateBinding(workId, visibility, input) {
+  #validateBinding(projectId, visibility, input) {
     const boundTaskId = optionalText(input.boundTaskId);
     const boundSessionId = optionalText(input.boundSessionId);
     if (visibility === "task_private" && !boundTaskId) throw artifactError("ARTIFACT_TASK_REQUIRED", "task_private requires boundTaskId.", 400);
     if (visibility === "session_private" && !boundSessionId) throw artifactError("ARTIFACT_SESSION_REQUIRED", "session_private requires boundSessionId.", 400);
     if (boundTaskId) {
       const task = this.store.getTask(boundTaskId);
-      if (!task || task.work_id !== workId) throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Bound Task must belong to the current Work.", 403);
+      if (!task || task.project_id !== projectId) throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Bound Task must belong to the current Project.", 403);
       if (task.deletion_status === "deleting") {
         throw artifactError(
           "TASK_DELETION_IN_PROGRESS",
@@ -2937,7 +2938,7 @@ export class ArtifactService {
     }
     if (boundSessionId) {
       const session = this.store.getSession(boundSessionId);
-      if (!session || (session.workId ?? session.work_id ?? null) !== workId) throw artifactError("ARTIFACT_CROSS_WORK_FORBIDDEN", "Bound Session must belong to the current Work.", 403);
+      if (!session || (session.projectId ?? session.project_id ?? null) !== projectId) throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Bound Session must belong to the current Project.", 403);
     }
     return { boundTaskId, boundSessionId };
   }
@@ -3078,7 +3079,7 @@ export class ArtifactService {
       logicalSessionId,
       providerBindingId: contextInput.providerBindingId ?? `${context.kind}:local`,
       authorizationRevision: sha256(Buffer.from([
-        context.kind, context.actorId, context.workId, context.sessionId ?? ""
+        context.kind, context.actorId, context.projectId, context.sessionId ?? ""
       ].join("\0")))
     };
   }
@@ -3104,7 +3105,7 @@ export class ArtifactService {
 
   #audit(context, artifactId, action, details, fromVersion = null, toVersion = null) {
     this.store.appendArtifactAudit({
-      auditId: `artifact_audit:${this.idFactory()}`, artifactId, workId: context.workId,
+      auditId: `artifact_audit:${this.idFactory()}`, artifactId, projectId: context.projectId,
       action, actorId: context.actorId, sessionId: context.sessionId, taskId: context.taskId,
       fromVersion, toVersion, details, createdAt: this.clock()
     });
@@ -3228,7 +3229,7 @@ function contentBuffer(value) {
 function optionalText(value) { const text = typeof value === "string" ? value.trim() : ""; return text || null; }
 function artifactScope(visibility, explicitScope = null) {
   const derived = visibility === "task_private" ? "task"
-    : visibility === "session_private" ? "session" : "work";
+    : visibility === "session_private" ? "session" : "project";
   if (explicitScope != null && explicitScope !== derived) {
     throw artifactError("ARTIFACT_SCOPE_INVALID", "Artifact scope and visibility describe different ownership boundaries.", 400);
   }

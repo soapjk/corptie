@@ -1,5 +1,5 @@
 import {drainCoordinationTestEffects,committedProductEvents} from "./helpers/coordinationEffectsTest.mjs";
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Ajv from 'ajv';
 import {CorptieStore} from '../src/store/corptieStore.mjs';
-import {WorkApplicationService} from '../src/application/workApplicationService.mjs';
+import {ProjectApplicationService} from '../src/application/projectApplicationService.mjs';
 import {AsyncSessionMailboxService as SessionMailboxService} from '../src/application/asyncCoordinationServices.mjs';
 import {AsyncExecutionChecklistService as ExecutionChecklistService} from '../src/application/asyncCoordinationServices.mjs';
 import {ExecutionChecklistContinuationService} from '../src/application/executionChecklistContinuationService.mjs';
@@ -25,11 +25,11 @@ async function fixture(t,provider='codex-app-server'){
   await store.initialize({resolveDataPath:false,initializeRuntimeIndexes:false});
   store.testDefaultProviderId=provider;
   t.after(async()=>{await tick();await store.close();await rm(directory,{recursive:true,force:true});});
-  const namedStore=workWorkspaceTestStore(store);
-  const agent=store.createAgent({name:'Worker'}),work=await new WorkApplicationService({store:namedStore}).createWork({name:'Plans',contributorAgentIds:[agent.agentId]});
-  const task=store.createTask({workId:work.id,title:'Plan',mainAgentId:agent.agentId});
+  const namedStore=projectWorkspaceTestStore(store);
+  const agent=store.createAgent({name:'Worker'}),project=await new ProjectApplicationService({store:namedStore}).createProject({name:'Plans',contributorAgentIds:[agent.agentId]});
+  const task=store.createTask({projectId:project.id,title:'Plan',mainAgentId:agent.agentId});
   const sessionId='provider:plan',logicalId='logical:plan';
-  store.createSession({id:sessionId,agentId:agent.agentId,title:'Plan',provider,workId:work.id,taskId:task.id,sessionKind:'worker'});
+  store.createSession({id:sessionId,agentId:agent.agentId,title:'Plan',provider,projectId:project.id,taskId:task.id,sessionKind:'worker'});
   store.createLogicalSessionRoute({logicalSessionId:logicalId,legacySessionId:sessionId,providerId:provider,providerThreadId:'plan',providerSessionId:sessionId,boundCwd:'/tmp',sessionName:'Plan'});
   store.db.run('UPDATE tasks SET current_session_id=? WHERE id=?',[sessionId,task.id]);
   const route=store.getLogicalSession(logicalId),events=[],mailbox=new SessionMailboxService({store:namedStore});
@@ -44,7 +44,7 @@ async function fixture(t,provider='codex-app-server'){
     'checklist.recover':input=>continuation.recover(input.after??''),
     'queue.wake':async()=>{}
   });
-  return {store,namedStore,agent,work,task,sessionId,logicalId,route,get events(){return committedProductEvents(store);},mailbox,checklists,repository,continuation,create,change,flush};
+  return {store,namedStore,agent,project,task,sessionId,logicalId,route,get events(){return committedProductEvents(store);},mailbox,checklists,repository,continuation,create,change,flush};
 }
 
 for(const provider of ['codex-app-server','claude-sdk','openclacky'])test(`${provider}: hidden unfinished plans enqueue once and never replay after recovery`,async t=>{
@@ -112,7 +112,7 @@ test('independent inputs keep separate plans and late updates cannot steal the c
 test('verification waits until every implementation step is complete and cannot inherit old assignment revision',async t=>{
   const f=await fixture(t),plan=(await f.create([{text:'Implement'},{text:'Verify',phase:'verification'}]));
   decisionService(f);
-  const child=f.store.createTask({workId:f.work.id,title:'Child',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+  const child=f.store.createTask({projectId:f.project.id,title:'Child',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
   (await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,taskId:child.id}));
   (await f.change(plan,{action:'edit',itemId:plan.steps[0].stepId,text:'Changed implementation'}));
   let current=(await f.checklists.read(f.task.id,{planId:plan.planId}));
@@ -192,7 +192,7 @@ function decisionService(f){
   // Seed a historical, fully bound delegation. Authorization and recipient
   // selection still run in the real database Worker for every command.
   if(!f.store.getLogicalSession('shadow')){
-    f.store.createSession({id:'provider:shadow',agentId:f.agent.agentId,title:'Shadow',provider:f.store.getSession(f.sessionId).provider,workId:f.work.id,taskId:f.task.id,sessionKind:'worker'});
+    f.store.createSession({id:'provider:shadow',agentId:f.agent.agentId,title:'Shadow',provider:f.store.getSession(f.sessionId).provider,projectId:f.project.id,taskId:f.task.id,sessionKind:'worker'});
     f.store.createLogicalSessionRoute({logicalSessionId:'shadow',legacySessionId:'provider:shadow',providerId:f.store.getSession(f.sessionId).provider,providerThreadId:'shadow',providerSessionId:'provider:shadow',boundCwd:'/tmp',sessionName:'Shadow'});
     f.store.db.run('UPDATE tasks SET current_session_id=? WHERE id=?',[f.sessionId,f.task.id]);
     const now=new Date().toISOString();
@@ -231,7 +231,7 @@ test('stale answers and untrusted senders cannot resolve or replace a changed de
 test('one plan card replaces updates across children and carries an honest overall state',async t=>{
   const f=await fixture(t),plan=(await f.create([{text:'Backend'},{text:'Client'},{text:'Validate',phase:'verification'}]));
   for(const step of plan.steps.slice(0,2)){
-    const child=f.store.createTask({workId:f.work.id,title:step.text,mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+    const child=f.store.createTask({projectId:f.project.id,title:step.text,mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
     (await f.change(plan,{action:'assign',itemId:step.stepId,taskId:child.id}));
   }
   const progress=new CoordinationProgressService({store:f.namedStore});progress.checklists=f.checklists;
@@ -244,11 +244,11 @@ test('one plan card replaces updates across children and carries an honest overa
 
 test('delivery receipts reach the parent plan before destructive reclamation removes temporary evidence',async t=>{
   const f=await fixture(t),plan=(await f.create());
-  const child=f.store.createTask({workId:f.work.id,title:'Delivered_child',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+  const child=f.store.createTask({projectId:f.project.id,title:'Delivered_child',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
   (await f.change(plan,{action:'assign',itemId:plan.steps[0].stepId,taskId:child.id}));
   const now=new Date(Date.now()+1000).toISOString();
-  f.store.db.run(`INSERT INTO child_task_delivery_operations(operation_id,child_task_id,parent_task_id,work_id,approval_operation_id,snapshot_json,actor_json,state,created_at,updated_at)
-    VALUES(?,?,?,?,?,'{}','{}','completed',?,?)`,['delivered',child.id,f.task.id,f.work.id,'approval:delivery',now,now]);
+  f.store.db.run(`INSERT INTO child_task_delivery_operations(operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,state,created_at,updated_at)
+    VALUES(?,?,?,?,?,'{}','{}','completed',?,?)`,['delivered',child.id,f.task.id,f.project.id,'approval:delivery',now,now]);
   (await f.continuation.recordDeliveredChild(child.id));
   f.store.db.run('DELETE FROM child_task_delivery_operations WHERE child_task_id=?',[child.id]);
   const stored=(await f.checklists.read(f.task.id,{planId:plan.planId}));

@@ -57,10 +57,10 @@ test("real SQLite read worker isolates Tasks, merges their Sessions across Provi
   try {
     await store.initialize();
     const agent = store.createAgent({ id: "agent:quick", name: "Quick messages" });
-    store.createWork({ id: "w", name: "Work", contributorAgentIds: [agent.agentId] });
-    for (const id of ["a", "b"]) store.createTask({ id, workId: "w", title: id });
+    store.createProject({ id: "w", name: "Project", contributorAgentIds: [agent.agentId] });
+    for (const id of ["a", "b"]) store.createTask({ id, projectId: "w", title: id });
     for (const [id, provider, taskId] of [["a1", "codex-app-server", "a"], ["a2", "claude-code", "a"], ["b1", "openclacky", "b"]]) {
-      store.upsertSession({ id, title: id, agent: "Agent", provider, status: "complete", taskId, workId: "w" });
+      store.upsertSession({ id, title: id, agent: "Agent", provider, status: "complete", taskId, projectId: "w" });
     }
     let sequence = 0;
     function message(sessionId, text, extra = {}) {

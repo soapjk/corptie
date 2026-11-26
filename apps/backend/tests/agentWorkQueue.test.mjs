@@ -406,10 +406,10 @@ test("restart reconciliation does not resend user work that reached a Provider t
     await reopened.initialize();
     reopened.reconcileInterruptedSessionExecutionAtStartup("2026-07-18T06:00:00.000Z");
 
-    const recoveredWork = reopened.getAgentTask("install-browser");
+    const recoveredProject = reopened.getAgentTask("install-browser");
     const staleSession = reopened.getSession("codex:thread-b");
-    assert.equal(recoveredWork.status, "running");
-    assert.equal(recoveredWork.executionEvidence.restartRecovery.state, "awaiting_provider_receipt");
+    assert.equal(recoveredProject.status, "running");
+    assert.equal(recoveredProject.executionEvidence.restartRecovery.state, "awaiting_provider_receipt");
     assert.equal(sessionHasActiveRun(staleSession), true);
     assert.equal(staleSession.status, "running");
 
@@ -418,7 +418,7 @@ test("restart reconciliation does not resend user work that reached a Provider t
       "complete"
     );
     assert.equal(sessionHasActiveRun(reconciledSession), false);
-    assert.equal(reopened.claimAgentTask(recoveredWork.taskId), null);
+    assert.equal(reopened.claimAgentTask(recoveredProject.taskId), null);
   } finally {
     if (store.saveTimer) clearTimeout(store.saveTimer);
     if (reopened?.saveTimer) clearTimeout(reopened.saveTimer);

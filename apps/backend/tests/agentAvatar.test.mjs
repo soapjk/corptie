@@ -4,20 +4,20 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import test from "node:test";
 
-import { saveAgentAvatar, saveWorkAvatar } from "../src/runtime/agentAvatar.mjs";
+import { saveAgentAvatar, saveProjectAvatar } from "../src/runtime/agentAvatar.mjs";
 
-test("Work avatars preserve the SVG extension", async () => {
+test("Project avatars preserve the SVG extension", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-work-avatar-svg-"));
   const source = join(directory, "avatar.svg");
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24"/></svg>';
   await writeFile(source, svg);
 
   try {
-    const managed = await saveWorkAvatar("work:svg", source, {
+    const managed = await saveProjectAvatar("work:svg", source, {
       corptieHome: join(directory, "corptie"),
       environmentName: "development"
     });
-    assert.equal(managed.endsWith("/works/work:svg/avatar.svg"), true);
+    assert.equal(managed.endsWith("/projects/work:svg/avatar.svg"), true);
     assert.equal(await readFile(managed, "utf8"), svg);
   } finally {
     await rm(directory, { recursive: true, force: true });

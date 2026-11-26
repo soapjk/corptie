@@ -299,8 +299,8 @@ export class ChatResourceService {
     if (session.taskId) {
       return `chat-resources/tasks/${safeSegment(session.taskId, "task")}/${logicalSessionId}/images`;
     }
-    if (session.workId) {
-      return `chat-resources/works/${safeSegment(session.workId, "work")}/${logicalSessionId}/images`;
+    if (session.projectId) {
+      return `chat-resources/projects/${safeSegment(session.projectId, "project")}/${logicalSessionId}/images`;
     }
     return `chat-resources/sessions/${logicalSessionId}/images`;
   }

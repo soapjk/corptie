@@ -8,7 +8,7 @@ import { inspectorFileImporter } from "../src/application/clientInspectorFiles.m
 test("iPad imports use an isolated managed path and preserve binary MIME", async () => {
   const root = await mkdtemp(join(tmpdir(), "corptie-inspector-file-"));
   const input = { fileName: "../../private.pdf", dataBase64: Buffer.from("%PDF-test").toString("base64") };
-  const scope = { sessionId: "logical:s", workId: "w", context: { kind: "local_user", workId: "w" } };
+  const scope = { sessionId: "logical:s", projectId: "w", context: { kind: "local_user", projectId: "w" } };
   let imported;
   const importer = inspectorFileImporter({ store: { dataRoot: root }, references: {
     create: async (_, fields) => { imported = fields; return { referenceId: "ref" }; }

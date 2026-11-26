@@ -7,15 +7,15 @@ import { DetailDocumentService, projectDetailDocument, detailPatch, handleDeskto
 
 const fixture = JSON.parse(await readFile(new URL("../../../packages/CorptieClientCore/Tests/CorptieClientCoreTests/Fixtures/detail-v1.json", import.meta.url)));
 function setup() {
-  const session = { id: "legacy", sessionKind: "assistantChat", summary: "Summary", workId: "work", external: { credentials: "secret", cwd: "/private" } };
+  const session = { id: "legacy", sessionKind: "assistantChat", summary: "Summary", projectId: "project", external: { credentials: "secret", cwd: "/private" } };
   const store = { getSession: id => id === "legacy" ? session : null,
     getLogicalSession: id => id === "logical:sample" ? { logicalSessionId: id, legacySessionId: "legacy" } : null,
     getLogicalSessionByLegacySessionId: () => ({ logicalSessionId: "logical:sample" }),
-    getWork: () => ({ name: "Sample Work", secret: "private" }) };
+    getProject: () => ({ name: "Sample Project", secret: "private" }) };
   return { session, store, service: new DetailDocumentService(store) };
 }
 test("server and Swift consume the same native-v1 fixture", () => {
-  const projected = projectDetailDocument({ session: {}, logicalSessionId: fixture.sessionId, work: { name: "Sample Work" } });
+  const projected = projectDetailDocument({ session: {}, logicalSessionId: fixture.sessionId, project: { name: "Sample Project" } });
   const card = { ...projected.cards[0], dataRevision: "fixture-data" };
   assert.deepEqual(card, fixture.cards[0]);
 });
@@ -44,7 +44,7 @@ test("clearing summary emits explicit card removal", () => {
 });
 test("resource ownership never overrides explicit Session kind", () => {
   const { service, session } = setup();
-  session.sessionKind = "workChat";
+  session.sessionKind = "projectChat";
   assert.deepEqual(service.snapshot("legacy").order, ["session-info"]);
   session.sessionKind = "worker";
   assert.deepEqual(service.snapshot("legacy").order, ["session-info"]);
@@ -99,7 +99,7 @@ test("resource invalidations refresh every Detail stream without breaking Sessio
       assert.equal(response.frames.length, 2);
       assert.match(response.frames[1], /Ready/);
     }
-    assert.doesNotThrow(() => service.invalidate({ resourceType: "work", workId: "work" }));
+    assert.doesNotThrow(() => service.invalidate({ resourceType: "project", projectId: "project" }));
     assert.doesNotThrow(() => service.invalidate());
   } finally { for (const response of responses) response.destroy(); }
 });

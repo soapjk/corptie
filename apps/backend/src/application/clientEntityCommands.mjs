@@ -1,16 +1,16 @@
 import { createHash } from "node:crypto";
 import { deviceError, pairedDeviceActor } from "./clientDeviceAuthority.mjs";
-import { validateEntityName } from "../domain/workTaskValidation.mjs";
+import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 import { clientCommandPrincipalKey } from "./clientCommandPrincipal.mjs";
 
 /**
- * Device-side Work / Task management (the macOS outline context menus).
+ * Device-side Project / Task management (the macOS outline context menus).
  * Every write is a receipt-backed idempotent command that calls the same host
  * services the desktop routes use; nothing here mutates the store directly.
  */
 export const TASK_PRIORITIES = Object.freeze(["low", "medium", "high", "urgent"]);
 export const TASK_COMMANDS = Object.freeze(["update", "archive", "restart", "delete"]);
-export const WORK_COMMANDS = Object.freeze(["update", "delete", "repair-local-state"]);
+export const PROJECT_COMMANDS = Object.freeze(["update", "delete", "repair-local-state"]);
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,128}$/;
 const TEXT_LIMIT = 16_000;
 
@@ -23,10 +23,10 @@ async function requireTask(api, taskId) {
   if (!task) throw deviceError("TASK_NOT_FOUND", 404);
   return task;
 }
-async function requireWork(api, workId) {
-  const work = await api.store.getWork(entityId(workId, "INVALID_WORK_ID"));
-  if (!work) throw deviceError("WORK_NOT_FOUND", 404);
-  return work;
+async function requireProject(api, projectId) {
+  const project = await api.store.getProject(entityId(projectId, "INVALID_PROJECT_ID"));
+  if (!project) throw deviceError("PROJECT_NOT_FOUND", 404);
+  return project;
 }
 function requireSupport(api) {
   if (!api.entityCommands) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
@@ -35,8 +35,8 @@ function requireSupport(api) {
 function action(available, reason = null) {
   return { available: available === true, reason: available === true ? null : reason };
 }
-async function contributors(api, work) {
-  return (await Promise.all((work?.contributorAgentIds ?? []).map(id => api.store.getAgent(id)))).filter(Boolean)
+async function contributors(api, project) {
+  return (await Promise.all((project?.contributorAgentIds ?? []).map(id => api.store.getAgent(id)))).filter(Boolean)
     .map(agent => ({ id: agent.agentId, name: agent.name }));
 }
 function text(value, code, { limit = TEXT_LIMIT, required = false } = {}) {
@@ -54,7 +54,7 @@ function knownFields(input, allowed, code) {
       || typeof input.requestId !== "string" || !REQUEST_ID.test(input.requestId)) throw deviceError(code, 400);
 }
 /** Host service errors with a stable 4xx code are definite rejections; everything else is an unknown outcome. */
-const REJECTION_ERROR_NAMES = new Set(["EntityValidationError", "WorkNotFoundError", "TaskNotFoundError", "TaskAcceptanceError"]);
+const REJECTION_ERROR_NAMES = new Set(["EntityValidationError", "ProjectNotFoundError", "TaskNotFoundError", "TaskAcceptanceError"]);
 function rejection(error) {
   const code = typeof error?.code === "string" && /^[A-Z][A-Z0-9_]{2,63}$/.test(error.code) ? error.code : null;
   if (!code) return null;
@@ -65,7 +65,7 @@ function rejection(error) {
 }
 
 function projectTask(task) {
-  return { id: task.id, workId: task.work_id, title: task.title,
+  return { id: task.id, projectId: task.project_id, title: task.title,
 
     priority: task.priority, lifecycleState: task.lifecycle_state, archived: Boolean(task.archived),
     autoTitleEnabled: task.auto_title_enabled !== 0,
@@ -100,8 +100,8 @@ export async function taskActions(api, task) {
 export async function clientTaskManagement(api, identity, taskId) {
   requireSupport(api);
   const task = await requireTask(api, taskId);
-  const work = await api.store.getWork(task.work_id);
-  return { schemaVersion: 1, task: projectTask(task), agents: await contributors(api, work),
+  const project = await api.store.getProject(task.project_id);
+  return { schemaVersion: 1, task: projectTask(task), agents: await contributors(api, project),
     priorities: [...TASK_PRIORITIES], actions: await taskActions(api, task) };
 }
 
@@ -134,45 +134,46 @@ export async function clientTaskDeletionPlan(api, identity, taskId) {
     risks: (plan?.risks ?? []).map(risk), blockers: (plan?.blockers ?? []).map(risk) };
 }
 
-export async function clientWorkManagement(api, identity, workId) {
+export async function clientProjectManagement(api, identity, projectId) {
   const commands = requireSupport(api);
-  const work = await requireWork(api, workId);
-  const deleting = (await api.store.listTasksByWork(work.id)).some(task => task.deletion_status === "deleting");
-  return { schemaVersion: 1, work: { id: work.id, name: work.name, description: work.description ?? "", status: work.status },
-    actions: { edit: action(true), delete: action(!deleting, "WORK_TASK_DELETING"),
-      ...(typeof commands.repairWorkLocalState === "function" ? { repairLocalState: action(true) } : {}) } };
+  const project = await requireProject(api, projectId);
+  const deleting = (await api.store.listTasksByProject(project.id)).some(task => task.deletion_status === "deleting");
+  return { schemaVersion: 1, project: { id: project.id, name: project.name, description: project.description ?? "", status: project.status },
+    actions: { edit: action(true), delete: action(!deleting, "PROJECT_TASK_DELETING"),
+      ...(typeof commands.repairProjectLocalState === "function" ? { repairLocalState: action(true) } : {}) } };
 }
 
-export async function clientWorkLocalState(api, identity, workId) {
+export async function clientProjectLocalState(api, identity, projectId) {
   const commands = requireSupport(api);
-  const work = await requireWork(api, workId);
-  if (typeof commands.inspectWorkLocalState !== "function") throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-  const result = await commands.inspectWorkLocalState(work.id);
+  const project = await requireProject(api, projectId);
+  if (typeof commands.inspectProjectLocalState !== "function") throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+  const result = await commands.inspectProjectLocalState(project.id);
   return { schemaVersion: 1, state: result.state, scope: result.scope, gitStatus: result.gitStatus ?? null, code: result.code ?? null };
 }
 
-export async function clientWorkCreationOptions(api) {
+export async function clientProjectCreationOptions(api) {
   const commands = requireSupport(api);
-  if (!commands.createWork) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+  if (!commands.createProject) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   return { schemaVersion: 1, agents: (await api.store.listAgents()).map(agent => ({ id: agent.agentId, name: agent.name })) };
 }
 
-export async function createClientWork(api, identity, input, revalidateIdentity) {
+export async function createClientProject(api, identity, input, revalidateIdentity) {
   const commands = requireSupport(api);
-  if (!commands.createWork) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-  const code = "INVALID_WORK_COMMAND";
+  if (!commands.createProject) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+  const code = "INVALID_PROJECT_COMMAND";
   knownFields(input, ["requestId", "name", "description", "contributorAgentIds"], code);
-  const fields = { name: name(input.name, "name", "Work", code).trim(),
+  const fields = { name: name(input.name, "name", "Project", code).trim(),
     description: text(input.description ?? "", code) };
   if (!Array.isArray(input.contributorAgentIds) || !input.contributorAgentIds.length
       || input.contributorAgentIds.length > 100) throw deviceError(code, 400);
   fields.contributorAgentIds = [...new Set(input.contributorAgentIds.map(id => entityId(id, code)))].sort();
   for (const id of fields.contributorAgentIds) if (!(await api.store.getAgent(id))) throw deviceError("AGENT_NOT_FOUND", 404);
+  // The journal fingerprint must match retries from earlier paired clients.
   return execute(api, identity, revalidateIdentity, { kind: "work_create", entityId: "works",
-    requestId: input.requestId, fields, uncertainCode: "WORK_CREATE_OUTCOME_UNCERTAIN",
+    requestId: input.requestId, fields, uncertainCode: "PROJECT_CREATE_OUTCOME_UNCERTAIN",
     run: async fingerprint => {
-      const work = await commands.createWork({ ...fields, id: `work:device:${fingerprint}` });
-      return { workId: work.id, name: work.name };
+      const project = await commands.createProject({ ...fields, id: `project:device:${fingerprint}` });
+      return { projectId: project.id, name: project.name };
     } });
 }
 
@@ -211,29 +212,29 @@ export async function clientTaskCommand(api, identity, taskId, command, input, r
     } });
 }
 
-export async function clientWorkCommand(api, identity, workId, command, input, revalidateIdentity) {
-  if (!WORK_COMMANDS.includes(command)) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
+export async function clientProjectCommand(api, identity, projectId, command, input, revalidateIdentity) {
+  if (!PROJECT_COMMANDS.includes(command)) throw deviceError("ROUTE_NOT_AVAILABLE", 404);
   const commands = requireSupport(api);
-  const work = await requireWork(api, workId);
-  const fields = validateWorkCommand(command, input);
+  const project = await requireProject(api, projectId);
+  const fields = validateProjectCommand(command, input);
   return execute(api, identity, revalidateIdentity, { kind: `work_${command}`,
-    entityId: work.id, requestId: input.requestId, fields, uncertainCode: `WORK_${command.toUpperCase().replaceAll("-", "_")}_OUTCOME_UNCERTAIN`,
+    entityId: project.id, requestId: input.requestId, fields, uncertainCode: `PROJECT_${command.toUpperCase().replaceAll("-", "_")}_OUTCOME_UNCERTAIN`,
     run: async () => {
-      const current = await requireWork(api, work.id);
+      const current = await requireProject(api, project.id);
       if (command === "repair-local-state") {
-        if (typeof commands.repairWorkLocalState !== "function") throw deviceError("CAPABILITY_UNSUPPORTED", 409);
-        const localState = await commands.repairWorkLocalState(current.id);
-        return { workId: current.id, state: localState.state };
+        if (typeof commands.repairProjectLocalState !== "function") throw deviceError("CAPABILITY_UNSUPPORTED", 409);
+        const localState = await commands.repairProjectLocalState(current.id);
+        return { projectId: current.id, state: localState.state };
       }
       if (command === "update") {
-        const updated = await commands.updateWork(current.id, fields);
-        return { workId: current.id, name: updated?.name ?? fields.name ?? current.name };
+        const updated = await commands.updateProject(current.id, fields);
+        return { projectId: current.id, name: updated?.name ?? fields.name ?? current.name };
       }
-      if ((await api.store.listTasksByWork(current.id)).some(task => task.deletion_status === "deleting")) {
-        throw Object.assign(new Error("WORK_TASK_DELETING"), { code: "WORK_TASK_DELETING", status: 409 });
+      if ((await api.store.listTasksByProject(current.id)).some(task => task.deletion_status === "deleting")) {
+        throw Object.assign(new Error("PROJECT_TASK_DELETING"), { code: "PROJECT_TASK_DELETING", status: 409 });
       }
-      await commands.deleteWork(current.id);
-      return { workId: current.id };
+      await commands.deleteProject(current.id);
+      return { projectId: current.id };
     } });
 }
 
@@ -258,8 +259,8 @@ async function validateTaskCommand(api, task, command, input) {
       }
       if ("mainAgentId" in input) {
         entityId(input.mainAgentId, code);
-        const work = await api.store.getWork(task.work_id);
-        if (!(work?.contributorAgentIds ?? []).includes(input.mainAgentId)) throw deviceError("AGENT_OUTSIDE_WORK", 403);
+        const project = await api.store.getProject(task.project_id);
+        if (!(project?.contributorAgentIds ?? []).includes(input.mainAgentId)) throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
         if (!(await api.store.getAgent(input.mainAgentId))) throw deviceError("AGENT_NOT_FOUND", 404);
         fields.mainAgentId = input.mainAgentId;
       }
@@ -278,7 +279,7 @@ async function validateTaskCommand(api, task, command, input) {
       const fields = { mode: input.mode ?? "safe", deleteWorktree: input.deleteWorktree ?? true,
         artifactDisposition: input.artifactDisposition ?? "delete" };
       if (!["safe", "force"].includes(fields.mode) || typeof fields.deleteWorktree !== "boolean"
-          || !["delete", "work", "retain"].includes(fields.artifactDisposition)) throw deviceError(code, 400);
+          || !["delete", "project", "retain"].includes(fields.artifactDisposition)) throw deviceError(code, 400);
       for (const key of ["stopRunning", "cancelStartup", "deleteAssociatedTasks", "cancelIntegration"]) {
         if (key in input) {
           if (typeof input[key] !== "boolean") throw deviceError(code, 400);
@@ -295,15 +296,15 @@ async function validateTaskCommand(api, task, command, input) {
   }
 }
 
-function validateWorkCommand(command, input) {
-  const code = "INVALID_WORK_COMMAND";
+function validateProjectCommand(command, input) {
+  const code = "INVALID_PROJECT_COMMAND";
   if (command === "delete" || command === "repair-local-state") {
     knownFields(input, ["requestId"], code);
     return {};
   }
   knownFields(input, ["requestId", "name", "description"], code);
   const fields = {};
-  if ("name" in input) fields.name = name(input.name, "name", "Work", code);
+  if ("name" in input) fields.name = name(input.name, "name", "Project", code);
   if ("description" in input) fields.description = text(input.description, code);
   if (Object.keys(fields).length === 0) throw deviceError(code, 400);
   return fields;

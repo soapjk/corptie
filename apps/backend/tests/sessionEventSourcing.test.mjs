@@ -421,7 +421,7 @@ test("deleting a Session retains an inert tombstone and audit events without all
   const { store, directory } = await createStore();
   try {
     const agent = store.createAgent({ id: "agent:deleted-session", name: "Deleted Session" });
-    store.createWork({
+    store.createProject({
       id: "work:shared", name: "Shared", contributorAgentIds: [agent.agentId]
     });
     store.upsertSession({
@@ -430,8 +430,8 @@ test("deleting a Session retains an inert tombstone and audit events without all
       agent: "Agent",
       provider: "provider-neutral-fixture",
       status: "complete",
-      workId: "work:shared",
-      sessionKind: "workChat"
+      projectId: "work:shared",
+      sessionKind: "projectChat"
     });
     store.appendSessionEvent({
       eventId: "retained-audit-event",
@@ -475,10 +475,10 @@ test("deleting a Session retains an inert tombstone and audit events without all
       agent: "Agent",
       provider: "another-provider",
       status: "complete",
-      workId: "work:shared",
-      sessionKind: "workChat"
+      projectId: "work:shared",
+      sessionKind: "projectChat"
     });
-    assert.equal(store.getWorkChatSession("work:shared").id, "session:replacement");
+    assert.equal(store.getProjectChatSession("work:shared").id, "session:replacement");
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -496,13 +496,13 @@ test("deleting a Worker Session clears its active Task pointer but retains audit
       status: "complete"
     });
     const agent = store.createAgent({ id: "agent:worker-event", name: "Worker Event", role: "independentContributor" });
-    store.createWork({
-      id: "work:worker", name: "Work", contributorAgentIds: [agent.agentId]
+    store.createProject({
+      id: "work:worker", name: "Project", contributorAgentIds: [agent.agentId]
     });
     store.createTask({
       id: "task:worker",
-      workId: "work:worker",
-      title: "Work item"
+      projectId: "work:worker",
+      title: "Project item"
     });
     store.bindSessionToTask("session:worker", "task:worker", "work:worker");
     assert.equal(store.getTask("task:worker").current_session_id, "session:worker");
@@ -511,10 +511,10 @@ test("deleting a Worker Session clears its active Task pointer but retains audit
 
     assert.equal(store.getTask("task:worker").current_session_id, null);
     const tombstone = store.selectOne(
-      "SELECT work_id, task_id FROM sessions WHERE id = ?",
+      "SELECT project_id, task_id FROM sessions WHERE id = ?",
       ["session:worker"]
     );
-    assert.equal(tombstone.work_id, "work:worker");
+    assert.equal(tombstone.project_id, "work:worker");
     assert.equal(tombstone.task_id, "task:worker");
     assert.deepEqual(store.sessionAssociationIssues(), []);
   } finally {

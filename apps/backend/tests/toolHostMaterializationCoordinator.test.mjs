@@ -40,7 +40,7 @@ async function fixture(overrides = {}) {
   const binding = {
     logicalSessionId: "logical:worker", providerBindingId: "binding:worker",
     providerId: "fake", routingVersion: 1, state: "active", isCurrent: true,
-    sessionId: "session:worker", sessionKind: "worker", workId: "work:one",
+    sessionId: "session:worker", sessionKind: "worker", projectId: "work:one",
     taskId: "task:one", currentTaskSessionId: "session:worker",
     agentId: "agent:shared", authorizationRevision: 1
   };
@@ -705,7 +705,7 @@ test("Task creation discovery survives wrong hints and mixed Chinese/English wit
     value.catalog.register({ id: "collaboration", tools: collaborationDynamicTools, execute: () => { throw new Error("discovery must not execute"); } });
     value.catalog.register({ id: "scheduled-tasks", tools: scheduledSessionTaskDynamicTools, execute: () => null });
     for (const [intent, domainHint] of [
-      ["Create a new Task in current Work with description and attach existing research design Artifact references", "tasks"],
+      ["Create a new Task in current Project with description and attach existing research design Artifact references", "tasks"],
       ["corptie_collaboration_tasks_create", "collaboration-tasks"],
       ["corptie_collaboration_tasks_create", "totally-wrong"],
       ["新建工作任务 创建Task 非定时任务", "task-management"],

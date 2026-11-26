@@ -117,7 +117,7 @@ test("device history preserves typed timeline presentation without leaking provi
           collaborationDirection: "inbound", collaborationSenderName: "Peer",
           collaborationInitiatorSessionId: "session:source", collaborationInitiatorSessionTitle: "Source",
           collaborationRecipientSessionId: "session:target", collaborationRecipientSessionTitle: "Target",
-          collaborationSourceWorkName: "Work A", collaborationTargetWorkName: "Work B",
+          collaborationSourceProjectName: "Project A", collaborationTargetProjectName: "Project B",
           collaborationMessageKind: "message",
           collaborationRoutingVersion: 4, rawEventEnvelope: "private" },
       ] }) });
@@ -132,7 +132,7 @@ test("device history preserves typed timeline presentation without leaking provi
     assert.equal(items[3].presentationRole, "collaboration");
     assert.equal(items[3].collaborationDirection, "inbound");
     assert.equal(items[3].collaborationInitiatorSessionTitle, "Source");
-    assert.equal(items[3].collaborationTargetWorkName, "Work B");
+    assert.equal(items[3].collaborationTargetProjectName, "Project B");
     assert.equal(items[3].collaborationRoutingVersion, 4);
     for (const key of ["rawMetadataJSON", "rawEventEnvelope", "providerCredentials"]) {
       assert.equal(Object.hasOwn(items[0], key), false);
@@ -592,8 +592,8 @@ test("image-only messages and mentions use shared send and deduplicate attachmen
     }
     const noImages = new ClientSessionAPI({ store: f.store, ...callbacks });
     await assert.rejects(noImages.command(identity, "session:test", "send", input), { code: "CAPABILITY_UNSUPPORTED" });
-    const mention = { targetType: "work", targetId: "work:test", displayName: "Work" };
-    await api.command(identity, "session:test", "send", { requestId: "mention_request", text: "@Work hello", mentions: [mention] });
+    const mention = { targetType: "project", targetId: "work:test", displayName: "Project" };
+    await api.command(identity, "session:test", "send", { requestId: "mention_request", text: "@Project hello", mentions: [mention] });
     assert.deepEqual(sends[1][1].mentions, [mention]);
     await assert.rejects(api.command(identity, "session:test", "send", {
       requestId: "invalid_mention", text: "hello", mentions: [{ ...mention, targetType: "agent" }]

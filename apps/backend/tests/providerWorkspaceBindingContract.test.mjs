@@ -7,11 +7,11 @@ import {
   ProviderWorkspaceBindingService,
   persistedProviderWorkspaceProof
 } from "../src/agent-provider/providerWorkspaceBindingService.mjs";
-import { startupContextHash } from "../src/application/workSessionStartupCoordinator.mjs";
+import { startupContextHash } from "../src/application/projectSessionStartupCoordinator.mjs";
 import { createCodexAppServerProvider } from "../src/agent-provider/providers/codexAppServerProvider.mjs";
 import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
 import { createOpenClackyProvider } from "../src/agent-provider/providers/openClackyProvider.mjs";
-import { ProviderWorkSessionPort } from "../src/agent-provider/providerWorkSessionPort.mjs";
+import { ProviderProjectSessionPort } from "../src/agent-provider/providerProjectSessionPort.mjs";
 
 const binding = Object.freeze({
   logicalSessionId: "session:one",
@@ -57,7 +57,7 @@ test("Codex, Claude, and OpenClacky advertise and implement one workspace.bind c
   }
 });
 
-test("Codex, Claude, and OpenClacky traverse the same ProviderWorkSessionPort contract", async () => {
+test("Codex, Claude, and OpenClacky traverse the same ProviderProjectSessionPort contract", async () => {
   const providers = [
     createCodexAppServerProvider({ ...operations("codex:resource"), createSession() {} }, {
       capabilities: [AGENT_PROVIDER_CAPABILITIES.SESSION_CREATE, AGENT_PROVIDER_CAPABILITIES.WORKSPACE_BIND]
@@ -67,7 +67,7 @@ test("Codex, Claude, and OpenClacky traverse the same ProviderWorkSessionPort co
   ];
   const registry = new AgentProviderRegistry(providers);
   const lifecycle = [];
-  const port = new ProviderWorkSessionPort({
+  const port = new ProviderProjectSessionPort({
     workspaceBinding: new ProviderWorkspaceBindingService({ registry }),
     createSession: async (context) => { lifecycle.push(`create:${context.providerId}`); return context; },
     activateSession: async (context) => { lifecycle.push(`activate:${context.providerId}`); },

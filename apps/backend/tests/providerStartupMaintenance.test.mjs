@@ -6,7 +6,7 @@ function fixture(overrides = {}) {
   const events = [];
   const record = (name, result) => () => { events.push(name); return result; };
   const runner = createProviderStartupMaintenance({
-    workSessionStartupCoordinator: { recoverInterruptedStarts: record("interrupted", 0) },
+    projectSessionStartupCoordinator: { recoverInterruptedStarts: record("interrupted", 0) },
     projectToolsetInitializer: { recoverAll: record("toolset", []) },
     environmentName: "test",
     codexRuntime: { initialize: record("codex-initialize") },

@@ -1,4 +1,4 @@
-import {isWorkspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash } from "node:crypto";
 import { resolveTaskCreationDefaults } from "../utils/newSessionDefaults.mjs";
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
@@ -6,7 +6,7 @@ import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs
 const creations = new WeakMap();
 
 export async function createTaskAndSession(input) {
-  const store = input.workService?.store;
+  const store = input.projectService?.store;
   if (!store) return createTaskAndSessionOnce(input);
   let active = creations.get(store);
   if (!active) { active = new Map(); creations.set(store, active); }
@@ -25,8 +25,8 @@ export async function createTaskAndSession(input) {
 }
 
 async function createTaskAndSessionOnce({
-  workService,
-  startWorkSession,
+  projectService,
+  startProjectSession,
   taskInput,
   creationOrigin,
   sourceSessionId,
@@ -40,7 +40,7 @@ async function createTaskAndSessionOnce({
   persistTask = null,
   settings = () => ({})
 }) {
-  if (!workService || typeof startWorkSession !== "function" || typeof workService.store?.markTaskCreationPending !== "function") {
+  if (!projectService || typeof startProjectSession !== "function" || typeof projectService.store?.markTaskCreationPending !== "function") {
     throw coded("CAPABILITY_UNAVAILABLE", "Task creation and Session startup are unavailable.", 503);
   }
   const source = required(sourceSessionId, "sourceSessionId");
@@ -53,22 +53,22 @@ async function createTaskAndSessionOnce({
     id: taskInput?.id ?? stableTaskId(source, operationKey)
   };
   let persisted;
-  if (normalizedTaskInput.parentTaskId && !(await workService.store.getTask(normalizedTaskInput.id))) {
-    await new TaskWorktreeHierarchyService({ store: workService.store }).validateCreate(normalizedTaskInput)
+  if (normalizedTaskInput.parentTaskId && !(await projectService.store.getTask(normalizedTaskInput.id))) {
+    await new TaskWorktreeHierarchyService({ store: projectService.store }).validateCreate(normalizedTaskInput)
       .catch(error => { error.taskCreationRejectedBeforePersistence = true; throw error; });
   }
   if (persistTask) {
     await revalidate();
     persisted = await persistTask();
   } else {
-    const existing = await workService.store.getTask(normalizedTaskInput.id);
+    const existing = await projectService.store.getTask(normalizedTaskInput.id);
     if (existing) {
       assertTaskCreationReplay(existing, normalizedTaskInput);
       persisted = { task: existing, idempotentReplay: true };
     } else {
       await revalidate();
       persisted = {
-        task: await workService.createTask(normalizedTaskInput, { creationOrigin, creationPending: true }),
+        task: await projectService.createTask(normalizedTaskInput, { creationOrigin, creationPending: true }),
         idempotentReplay: false
       };
     }
@@ -77,8 +77,8 @@ async function createTaskAndSessionOnce({
   try {
     // Creation emits synchronous domain events. Use their committed projection,
     // not the pre-event object, while refusing changes to the creation intent.
-    const task = await workService.store.getTask(persisted.task?.id) ?? persisted.task;
-    if (task.work_id !== persisted.task.work_id || task.parent_task_id !== persisted.task.parent_task_id
+    const task = await projectService.store.getTask(persisted.task?.id) ?? persisted.task;
+    if (task.project_id !== persisted.task.project_id || task.parent_task_id !== persisted.task.parent_task_id
         || task.main_agent_id !== persisted.task.main_agent_id) {
       throw coded("ENTITY_CREATION_CONFLICT", "Task startup target changed during creation.", 409);
     }
@@ -89,15 +89,15 @@ async function createTaskAndSessionOnce({
 
     const existingSessionId = task.current_session_id ?? task.currentSessionId;
     if (existingSessionId) {
-      const existingSession = await workService.store.getSession(existingSessionId);
+      const existingSession = await projectService.store.getSession(existingSessionId);
       if (existingSession) {
         await revalidate();
-        const pair = await workService.store.readTaskCreationPair(taskId, existingSession.id);
+        const pair = await projectService.store.readTaskCreationPair(taskId, existingSession.id);
         const proof = verifyExistingSession ? await verifyExistingSession(pair.task, pair.session) : null;
         await revalidate();
-        await publish(workService, taskId, pair.session.id);
+        await publish(projectService, taskId, pair.session.id);
         return {
-          task: await workService.getTask(taskId),
+          task: await projectService.getTask(taskId),
           session: pair.session,
           start: proof,
           idempotentReplay: true
@@ -106,9 +106,9 @@ async function createTaskAndSessionOnce({
     }
 
     await revalidate();
-    const pending = await workService.store.markTaskCreationPending(taskId, { workId: task.work_id,
+    const pending = await projectService.store.markTaskCreationPending(taskId, { projectId: task.project_id,
       parentTaskId: task.parent_task_id ?? null, agentId });
-    const started = await startWorkSession({
+    const started = await startProjectSession({
       taskId,
       assigneeAgentId: agentId,
       expectedTaskVersion: Number(pending.resource_version ?? pending.resourceVersion ?? 1),
@@ -138,12 +138,12 @@ async function createTaskAndSessionOnce({
     if (!started?.session) {
       throw coded("START_SESSION_UNRESOLVED", "Task creation did not return its companion Session.", 500);
     }
-    const pair = await workService.store.readTaskCreationPair(taskId, started.session.id);
+    const pair = await projectService.store.readTaskCreationPair(taskId, started.session.id);
     const proof = verifyExistingSession ? await verifyExistingSession(pair.task, pair.session) : null;
     await revalidate();
-    await publish(workService, taskId, pair.session.id);
+    await publish(projectService, taskId, pair.session.id);
     return {
-      task: await workService.getTask(taskId),
+      task: await projectService.getTask(taskId),
       session: pair.session,
       start: started.receipt ?? proof ?? null,
       idempotentReplay: persisted.idempotentReplay === true || started.idempotentReplay === true
@@ -156,16 +156,16 @@ async function createTaskAndSessionOnce({
       error.creationRecovery={...error.creationRecovery,taskId,status:'outcome_unknown',retryable:false};
       throw error;
     }
-    const recovery=await workService.store.recordTaskCreationFailure(taskId,{pending:error.creationPending===true,code:error.code??'TASK_CREATION_FAILED'});
-    if(recovery.task&&recovery.status!=='binding_ready')workService.emit?.('TaskChanged',recovery.task,error.creationPending?'creation-pending':'creation-failed');
+    const recovery=await projectService.store.recordTaskCreationFailure(taskId,{pending:error.creationPending===true,code:error.code??'TASK_CREATION_FAILED'});
+    if(recovery.task&&recovery.status!=='binding_ready')projectService.emit?.('TaskChanged',recovery.task,error.creationPending?'creation-pending':'creation-failed');
     error.creationRecovery={...error.creationRecovery,taskId,status:recovery.status,retryable:error.retryable===true};
     throw error;
   }
 }
 
-async function publish(workService,taskId,sessionId){
- const result=await workService.store.commitTaskCreationReady(taskId,sessionId);
- if(result.changed)workService.emit?.('TaskChanged',result.task,'creation-ready');
+async function publish(projectService,taskId,sessionId){
+ const result=await projectService.store.commitTaskCreationReady(taskId,sessionId);
+ if(result.changed)projectService.emit?.('TaskChanged',result.task,'creation-ready');
 }
 
 function stableTaskId(sourceSessionId, idempotencyKey) {
@@ -188,7 +188,7 @@ function assertTaskCreationReplay(existing, input) {
     throw coded("ENTITY_CREATION_CONFLICT", "Task creation parent differs from the original request.", 409);
   }
   const comparisons = [
-    ["workId", existing.work_id, input.workId],
+    ["projectId", existing.project_id, input.projectId],
     ["title", existing.title, input.title],
     ["priority", existing.priority, input.priority],
     ["mainAgentId", existing.main_agent_id, input.mainAgentId]

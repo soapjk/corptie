@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClientInspectorAPI } from "../src/application/clientInspectorAPI.mjs";
 import { AsyncSessionContextReferenceService } from "../src/application/asyncSessionContextReferenceService.mjs";
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { createDetailBusinessActionPorts } from "../src/application/detailBusinessActionPorts.mjs";
 import { createDetailActionRegistry } from "../src/application/detailActionService.mjs";
 
@@ -15,12 +15,12 @@ async function fixture(t) {
   const store = new CorptieStore({ dbPath: join(dir, "db.sqlite"), configPath: join(dir, "config.json") }); await store.initialize();
   t.after(async () => { await store.close(); await rm(dir, { recursive: true, force: true }); });
   store.createAgent({ id: "agent:test", name: "Test" });
-  store.createWork({ id: "work:test", name: "Test", contributorAgentIds: ["agent:test"] });
-  store.createSession({ id: "session", workId: "work:test", title: "Test" });
-  const row = store.createMemory({ ownerType: "work", ownerId: "work:test", kind: "fact", content: "Before",
+  store.createProject({ id: "work:test", name: "Test", contributorAgentIds: ["agent:test"] });
+  store.createSession({ id: "session", projectId: "work:test", title: "Test" });
+  const row = store.createMemory({ ownerType: "project", ownerId: "work:test", kind: "fact", content: "Before",
     sourceType: "user", trustLevel: "trusted", promotionStatus: "active" });
-  const references = new AsyncSessionContextReferenceService({ store: workWorkspaceTestStore(store) });
-  const inspector = new ClientInspectorAPI({ store, databaseStore: workWorkspaceTestStore(store), references, resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }) });
+  const references = new AsyncSessionContextReferenceService({ store: projectWorkspaceTestStore(store) });
+  const inspector = new ClientInspectorAPI({ store, databaseStore: projectWorkspaceTestStore(store), references, resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }) });
   const ports = createDetailBusinessActionPorts({ inspector }), registry = createDetailActionRegistry(ports);
   let revoked = false;
   const scope = { sessionId: "session", identity: { kind: "local_user", principalId: "owner" },
@@ -57,7 +57,7 @@ test("resource change or final synchronous credential revoke prevents actual mem
 });
 test("reference removal is owner-bound, confirmation/revision checked and uses existing delete service", async t => {
   const f = await fixture(t);
-  const row = await f.references.create("session", { targetType: "work", targetId: "work:test" });
+  const row = await f.references.create("session", { targetType: "project", targetId: "work:test" });
   const target = { resourceType: "reference", id: row.referenceId }, fields = { confirmed: true };
   const prepared = await f.prepare("reference.remove", target, fields);
   assert.equal((await f.references.list("session")).length, 1);
@@ -86,7 +86,7 @@ test("reference add uses existing async normalization and rechecks owner revisio
     const prepared = await f.prepare("reference.add", target, fields);
     const pending = prepared.port.execute(f.scope, target, fields, { resource: prepared.resource }); await started;
     if (mode === "revoke") f.revoke();
-    if (mode === "changed") await f.references.create("session", { targetType: "work", targetId: "work:test" });
+    if (mode === "changed") await f.references.create("session", { targetType: "project", targetId: "work:test" });
     if (mode === "retired") f.scope.readGuard = () => { throw Object.assign(new Error("retired"), { code: "DETAIL_READ_INVALIDATED" }); };
     release();
     if (mode === "success") { await pending; assert.equal((await f.references.list("session")).length, 1); }

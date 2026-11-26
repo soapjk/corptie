@@ -25,11 +25,11 @@ export function inspectorFileImporter({ store, references, artifacts }) {
         const reference = await references.create(scope.sessionId, { targetType: "localFile", locator: path, displayName: name });
         retain = true; return { referenceId: reference.referenceId };
       }
-      if (!scope.workId) throw deviceError("WORK_REQUIRED", 409);
+      if (!scope.projectId) throw deviceError("PROJECT_REQUIRED", 409);
       const result = await artifacts.importLocalFile(scope.context, { path, title: input.title || name,
         mimeType: ({ ".md": "text/markdown", ".txt": "text/plain", ".json": "application/json", ".csv": "text/csv",
           ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg" })[extname(name).toLowerCase()] ?? "application/octet-stream",
-        visibility: scope.task ? "task_private" : "work_private", boundTaskId: scope.task?.id });
+        visibility: scope.task ? "task_private" : "project_private", boundTaskId: scope.task?.id });
       // importLocalFile returns the same Artifact descriptor plus an import receipt.
       const artifact = result.artifact ?? result;
       if (scope.task) {

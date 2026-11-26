@@ -14,8 +14,8 @@ import {
 } from "../src/utils/sessionTitles.mjs";
 
 test("the default session title appends the agent suffix to the workspace folder", () => {
-  assert.equal(defaultSessionTitleForWorkspace("/Volumes/T9/projects/corptie"), "corptie_agent");
-  assert.equal(defaultSessionTitleForWorkspace("/Volumes/T9/projects/corptie/"), "corptie_agent");
+  assert.equal(defaultSessionTitleForWorkspace("/Volumes/T9/repositories/corptie"), "corptie_agent");
+  assert.equal(defaultSessionTitleForWorkspace("/Volumes/T9/repositories/corptie/"), "corptie_agent");
 });
 
 test("Agent session defaults use underscore suffixes and skip every occupied number", () => {

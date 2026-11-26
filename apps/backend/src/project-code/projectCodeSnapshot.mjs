@@ -1,3 +1,4 @@
+import { projectReceiptIdentity } from "../contracts/projectReceiptIdentity.mjs";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, open, readFile, readlink, realpath } from "node:fs/promises";
@@ -26,7 +27,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 const startupFields = new Set([
-  "schemaVersion", "status", "startupOperationId", "workId", "taskId", "logicalSessionId",
+  "schemaVersion", "status", "startupOperationId", "projectId", "taskId", "logicalSessionId",
   "repositoryId", "worktreeId", "canonicalWorktreePath", "headIdentity", "providerBindingId",
   "bindingGeneration", "sourceCommitOid", "sourceTreeOid", "baseRef", "repositoryInventoryVersion",
   "workspaceResourceVersion", "resourceVersion", "providerContextHash", "toolContractHash",
@@ -97,7 +98,7 @@ export class RepositorySourceSnapshotBuilder {
       resourceVersion: 1,
       artifactRef: snapshotArtifactRef(),
       startupBindingRef: startupBindingRef(input.startupReceipt),
-      workId: input.startupReceipt.workId,
+      projectId: projectReceiptIdentity(input.startupReceipt).projectId,
       taskId: input.startupReceipt.taskId,
       logicalSessionId: input.startupReceipt.logicalSessionId,
       repositoryId: input.startupReceipt.repositoryId,
@@ -142,7 +143,7 @@ export class RepositorySourceSnapshotBuilder {
   async pointReadHistorical(input) {
     await validateProjectCodeReceipt(input.receipt,"RepositorySourceSnapshotReceipt");
     verifyReceiptHash(input.receipt,"SOURCE_SNAPSHOT_HASH_MISMATCH");
-    for(const field of ["workId","taskId","logicalSessionId"]) if(input.receipt[field]!==input.sessionContext[field])
+    for(const field of ["projectId","taskId","logicalSessionId"]) if(projectReceiptIdentity(input.receipt)[field]!==input.sessionContext[field])
       throw contractError("STARTUP_BINDING_MISMATCH","Historical Snapshot belongs to another Session.",403);
     const verified=await this.startupConsumer.verify(input.startupReceipt,input.binding,input.sessionContext,{signal:input.signal});
     if(input.receipt.worktreeId!==input.startupReceipt.worktreeId || input.receipt.repositoryId!==input.startupReceipt.repositoryId)
@@ -405,7 +406,7 @@ function declarationFor(path, declarations = []) {
 
 function inferLanguage(path) {
   const extension = path.includes(".") ? path.slice(path.lastIndexOf(".") + 1).toLowerCase() : "";
-  return ({ swift: "swift", m: "work-c", mm: "work-cpp", js: "javascript", mjs: "javascript", cjs: "javascript", ts: "typescript", tsx: "typescript", jsx: "javascript", py: "python", rs: "rust", go: "go", java: "java", kt: "kotlin", c: "c", h: "c", cpp: "cpp", cc: "cpp", json: "json", md: "markdown" })[extension] ?? "text";
+  return ({ swift: "swift", m: "project-c", mm: "project-cpp", js: "javascript", mjs: "javascript", cjs: "javascript", ts: "typescript", tsx: "typescript", jsx: "javascript", py: "python", rs: "rust", go: "go", java: "java", kt: "kotlin", c: "c", h: "c", cpp: "cpp", cc: "cpp", json: "json", md: "markdown" })[extension] ?? "text";
 }
 
 function assertExactStartupShape(receipt) {
@@ -425,13 +426,14 @@ function assertExactStartupShape(receipt) {
 }
 
 function assertStartupAuthority(receipt, binding, sessionContext) {
-  assertExactStartupShape(receipt);
+  const identity = projectReceiptIdentity(receipt);
+  assertExactStartupShape(identity);
   verifyReceiptHash(receipt, "STARTUP_RECEIPT_HASH_MISMATCH");
   if (receipt.schemaVersion !== 2 || receipt.status !== "ready" || receipt.error !== null) {
     throw contractError("STARTUP_BINDING_MISMATCH", "Startup binding is not an approved ready schemaVersion 2 receipt.");
   }
-  for (const field of ["workId", "taskId", "logicalSessionId"]) {
-    if (receipt[field] !== sessionContext?.[field]) {
+  for (const field of ["projectId", "taskId", "logicalSessionId"]) {
+    if (identity[field] !== sessionContext?.[field]) {
       throw contractError("STARTUP_BINDING_MISMATCH", `Startup ${field} does not match the authenticated Session binding.`);
     }
   }

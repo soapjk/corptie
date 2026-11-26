@@ -26,12 +26,12 @@ test("anonymous thread fallback does not create context or MCP attachments", asy
   assert.deepEqual(calls, []);
 });
 
-test("Codex context is scoped to Session, Work and Task with loopback MCP configuration", async () => {
+test("Codex context is scoped to Session, Project and Task with loopback MCP configuration", async () => {
   const { options, calls } = fixture();
-  const metadata = { sessionId: "session", workId: "work", taskId: "task", providerBindingId: "binding" };
+  const metadata = { sessionId: "session", projectId: "project", taskId: "task", providerBindingId: "binding" };
   const result = await options.collaborationProviderRuntimeOptionsWithAgentContext("agent", metadata);
   assert.deepEqual(calls, [["agent", { intent: "", includeMemories: false,
-    scope: { sessionId: "session", workId: "work", taskId: "task" } }]]);
+    scope: { sessionId: "session", projectId: "project", taskId: "task" } }]]);
   assert.ok(result.developerInstructions.startsWith("Agent context\n\n"));
   assert.equal(result.config.features.multi_agent, false);
   const servers = Object.values(result.config.mcp_servers);
@@ -62,7 +62,7 @@ test("Claude preserves its attachment shape without a Provider-native plugin", a
 
 test("authorized collaboration requests retain execution authority across Providers and Session kinds", async () => {
   const { options } = fixture();
-  for (const sessionKind of ["worker", "workChat", "assistantChat"]) {
+  for (const sessionKind of ["worker", "projectChat", "assistantChat"]) {
     const metadata = { sessionId: "session", sessionKind };
     const codex = await options.collaborationProviderRuntimeOptionsWithAgentContext("agent", metadata);
     const claude = await options.claudeCollaborationRuntimeOptionsWithAgentContext("agent", metadata);
@@ -112,7 +112,7 @@ test("OpenClacky bootstrap includes the same collaboration execution authority a
     store: { settings: () => ({}) },
     collaborationAgentContextInstructions: async () => "Agent context"
   });
-  for (const sessionKind of ["worker", "workChat", "assistantChat"]) {
+  for (const sessionKind of ["worker", "projectChat", "assistantChat"]) {
     const bootstrap = await manager.resolveSessionBootstrap({
       actorId: "agent", metadata: { sessionKind }, runtimeInstructions: "Recovery replay instructions"
     });

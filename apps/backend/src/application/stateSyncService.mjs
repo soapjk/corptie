@@ -1,4 +1,4 @@
-export const STATE_COLLECTIONS = Object.freeze(['sessions','tasks','works','agents','skills','repositories','integrationRuns']);
+export const STATE_COLLECTIONS = Object.freeze(['sessions','tasks','projects','agents','skills','repositories','integrationRuns']);
 
 // Each Worker response already pairs state with its transaction's revision.
 // Host singleflight prevents concurrent subscribers rebuilding the same state;

@@ -1,3 +1,4 @@
+import { projectReceiptIdentity } from "../contracts/projectReceiptIdentity.mjs";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
@@ -705,8 +706,8 @@ function evidenceRefs(snapshot, layers) {
 }
 
 function assertReceiptIdentity(receipt, session) {
-  for (const field of ["workId", "taskId", "logicalSessionId"]) {
-    if (receipt[field] !== session?.[field]) throw contractError("SNAPSHOT_CONTRACT_MISMATCH", `Snapshot ${field} does not match the authenticated Session.`);
+  for (const field of ["projectId", "taskId", "logicalSessionId"]) {
+    if (projectReceiptIdentity(receipt)[field] !== session?.[field]) throw contractError("SNAPSHOT_CONTRACT_MISMATCH", `Snapshot ${field} does not match the authenticated Session.`);
   }
 }
 

@@ -39,7 +39,7 @@ try {
     git(["rev-parse", "HEAD^{tree}"])
   ]);
   const sessionContext = Object.freeze({
-    workId: "work:11111111-1111-1111-1111-111111111111",
+    projectId: "project:11111111-1111-1111-1111-111111111111",
     taskId: "task:benchmark",
     logicalSessionId: "logical:benchmark"
   });
@@ -179,7 +179,7 @@ function createStartupReceipt({ identity, commitOid, treeOid, sessionContext, bi
 
 function benchmarkStore({ binding, sessionContext, receipts }) {
   return {
-    assertLogicalWorkSessionBinding: () => ({ ...sessionContext, sessionId: "session:benchmark" }),
+    assertLogicalProjectSessionBinding: () => ({ ...sessionContext, sessionId: "session:benchmark" }),
     getLogicalSession: () => ({ activeBinding: { worktreeId: binding.worktreeId, boundCwd: binding.canonicalWorktreePath } }),
     getSession: () => ({ id: "session:benchmark", sessionKind: "worker" }),
     getTask: () => ({ id: sessionContext.taskId }),

@@ -9,8 +9,8 @@ try {
   if (workerData.action === "seed") {
     const core = new CollaborationCore(store);
     const agent = store.createAgent({ id: "agent:events", name: "Events", role: "independentContributor" });
-    store.createWork({ id: "work:one", name: "Events", contributorAgentIds: [agent.agentId], primaryAgentId: agent.agentId });
-    store.createTask({ id: "task:one", workId: "work:one", title: "Execution", mainAgentId: agent.agentId });
+    store.createProject({ id: "work:one", name: "Events", contributorAgentIds: [agent.agentId], primaryAgentId: agent.agentId });
+    store.createTask({ id: "task:one", projectId: "work:one", title: "Execution", mainAgentId: agent.agentId });
     store.createSession({ id: "session:one", title: "Events", provider: "test-provider", status: "running", agentId: agent.agentId });
     store.bindSessionToTask("session:one", "task:one", "work:one");
     const route = store.createLogicalSessionRoute({ logicalSessionId: "logical:one", legacySessionId: "session:one",
@@ -28,7 +28,7 @@ try {
       worktrees: [{ worktreeId: "worktree:chat", path: root, canonicalPath: root, gitDirCanonicalPath: join(root, ".git"),
         isMain: true, availability: "available", headOid: "a".repeat(40), branchRef: "refs/heads/main", branchName: "main", detached: false }] });
     store.createSession({ id: "session:chat", title: "Discussion", provider: "test-provider", status: "complete",
-      agentId: agent.agentId, sessionKind: "workChat", workId: "work:one", cwd: root });
+      agentId: agent.agentId, sessionKind: "projectChat", projectId: "work:one", cwd: root });
     const chat = store.createLogicalSessionRoute({ logicalSessionId: "logical:chat", legacySessionId: "session:chat",
       providerId: "test-provider", providerThreadId: "thread:chat", providerSessionId: "native:chat", bindingId: "binding:chat",
       repositoryId: "repository:chat", worktreeId: "worktree:chat", boundCwd: root, sessionName: "Discussion" });
@@ -71,7 +71,7 @@ try {
   } else if (workerData.action === "attachDispatch") {
     const work = store.getAgentTask("message:queue");
     store.updateAgentTask(work.taskId, {source:{...work.source, coordinationDispatchId:"dispatch:test"}});
-    const parent = store.createTask({id:"task:parent", workId:"work:one", title:"Parent", mainAgentId:"agent:events"});
+    const parent = store.createTask({id:"task:parent", projectId:"work:one", title:"Parent", mainAgentId:"agent:events"});
     store.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,
       idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,operation_id,status,created_at,updated_at)
       VALUES('dispatch:test','logical:parent',?,'agent:events','once','{}','{}',0,'task:one',?,'queued',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`,

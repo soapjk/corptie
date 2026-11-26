@@ -22,12 +22,12 @@ export function collaborationMcpEnvironment({
     CORPTIE_SESSION_ID: metadata?.sessionId ?? "",
     CORPTIE_PROVIDER_BINDING_ID: metadata?.providerBindingId ?? "",
     CORPTIE_SESSION_KIND: metadata?.sessionKind ?? "",
-    CORPTIE_WORK_ID: metadata?.workId ?? "",
+    CORPTIE_PROJECT_ID: metadata?.projectId ?? "",
     CORPTIE_TASK_ID: metadata?.taskId ?? "",
-    ...(metadata?.sessionKind === "workChat" && metadata?.workId
+    ...(metadata?.sessionKind === "projectChat" && metadata?.projectId
       ? {
-          CORPTIE_WORK_CHAT_ID: metadata.workId,
-          CORPTIE_WORK_CHAT_SESSION_ID: metadata.sessionId ?? ""
+          CORPTIE_PROJECT_CHAT_ID: metadata.projectId,
+          CORPTIE_PROJECT_CHAT_SESSION_ID: metadata.sessionId ?? ""
         }
       : {})
   };

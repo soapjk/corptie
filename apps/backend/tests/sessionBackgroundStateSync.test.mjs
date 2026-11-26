@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {clientStateForTest} from "./helpers/clientProjectionFixture.mjs";
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 async function fixture(sessionCount = 1) {

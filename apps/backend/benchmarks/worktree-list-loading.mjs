@@ -28,8 +28,8 @@ async function measure(kind, count) {
     });
     const startedAt = performance.now();
     const inspection = kind === "management"
-      ? await manager.managementInspectionForProject(repositoryPath)
-      : await manager.integrationInspectionForProject(repositoryPath);
+      ? await manager.managementInspectionForRepository(repositoryPath)
+      : await manager.integrationInspectionForRepository(repositoryPath);
     results.push({
       totalMs: rounded(performance.now() - startedAt),
       worktreeCount: inspection.worktrees.length,

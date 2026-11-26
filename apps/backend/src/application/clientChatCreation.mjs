@@ -1,6 +1,6 @@
 import { deviceError } from "./clientDeviceAuthority.mjs";
 import { executeClientCommand } from "./clientEntityCommands.mjs";
-import { validateEntityName } from "../domain/workTaskValidation.mjs";
+import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 
 export async function clientChatCreationOptions(api) {
   if (!api.chatCreation) throw deviceError("CAPABILITY_UNSUPPORTED", 409);

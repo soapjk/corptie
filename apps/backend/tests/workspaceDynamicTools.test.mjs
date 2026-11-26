@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { TASK_WORKSPACE_INSTRUCTIONS } from "../src/application/workSessionContext.mjs";
+import { TASK_WORKSPACE_INSTRUCTIONS } from "../src/application/projectSessionContext.mjs";
 import {
   isWorkspaceDynamicTool,
   workspaceDynamicTools

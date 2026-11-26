@@ -20,9 +20,9 @@ const id = (description) => ({ type: "string", minLength: 1, description });
 const openObject = { type: "object", additionalProperties: true };
 const nullableString = { type: ["string", "null"] };
 const stringArray = { type: "array", items: { type: "string" } };
-const artifactVisibility = { type: "string", enum: ["work_private", "task_private", "session_private", "repository_tracked"] };
+const artifactVisibility = { type: "string", enum: ["project_private", "task_private", "session_private", "repository_tracked"] };
 const artifactRelation = { type: "string", enum: ["implementation_spec", "security_requirement", "test_plan", "research_evidence", "handoff", "acceptance_evidence"] };
-const workPatch = {
+const projectPatch = {
   type: "object",
   properties: {
     name: { type: "string", minLength: 1 },
@@ -58,13 +58,13 @@ export const platformDynamicTools = Object.freeze([
     ["action"]
   ),
   tool(
-    "corptie_platform_works_manage",
-    "Manage Works. Create requires contributorAgentIds, directory strategy and idempotency_key; atomically initializes a real local Workspace and Work Chat or compensates on failure. profile defaults to general. Work Chat Role defaults to primaryAgentId or first contributor; Provider defaults to the registry default (create/delete capability required). Git defaults to detect; never assumes software requires Git. Success includes directory, workspace and workChat.logicalSessionId.",
+    "corptie_platform_projects_manage",
+    "Manage Projects. Create requires contributorAgentIds, directory strategy and idempotency_key; atomically initializes a real local Workspace and Project Chat or compensates on failure. profile defaults to general. Project Chat Role defaults to primaryAgentId or first contributor; Provider defaults to the registry default (create/delete capability required). Git defaults to detect; never assumes software requires Git. Success includes directory, workspace and projectChat.logicalSessionId.",
     {
       action: { type: "string", enum: ["list", "get", "create", "update", "delete"] },
-      work_id: id("Work id for get, update, or delete."),
+      project_id: id("Project id for get, update, or delete."),
       name: { type: "string", minLength: 1 },
-      patch: workPatch,
+      patch: projectPatch,
       directory: {
         type: "object", additionalProperties: false,
         properties: { mode: { type: "string", enum: ["create", "bind"] }, path: { type: "string", minLength: 1, description: "Absolute local directory. create: new leaf under an existing parent; bind: existing directory. Never a Task Git worktree." } },
@@ -77,8 +77,8 @@ export const platformDynamicTools = Object.freeze([
           branch: { type: "string", minLength: 1, description: "clone only." }, commit: { type: "string", minLength: 1, description: "clone only: optional detached commit." } },
         required: ["mode"]
       },
-      agent_id: id("Work Chat Role, must be a contributor. Defaults to primary or first contributor."),
-      provider_id: id("Work Chat Provider; defaults to registry default."),
+      agent_id: id("Project Chat Role, must be a contributor. Defaults to primary or first contributor."),
+      provider_id: id("Project Chat Provider; defaults to registry default."),
       idempotency_key: { type: "string", minLength: 1, maxLength: 200 }
     },
     ["action"],
@@ -95,7 +95,7 @@ export const platformDynamicTools = Object.freeze([
       },
       task_id: id("Task id."),
       target_task_id: id("Dependency target Task id."),
-      work_id: id("Owning Work id for create or list filtering."),
+      project_id: id("Owning Project id for create or list filtering."),
       title: { type: "string", minLength: 1 },
       agent_id: id("Assigned Independent Contributor for create."),
       provider_id: id("Optional Provider for the companion Worker Session."),
@@ -117,7 +117,7 @@ export const platformDynamicTools = Object.freeze([
         },
         {
           if: { properties: { action: { const: "create" } }, required: ["action"] },
-          then: { required: ["work_id", "title", "agent_id", "logical_session_id",
+          then: { required: ["project_id", "title", "agent_id", "logical_session_id",
             "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"] }
         },
         {
@@ -174,36 +174,36 @@ export const platformDynamicTools = Object.freeze([
   ),
   tool(
     "corptie_platform_artifacts_manage",
-    "Manage Artifacts in an explicitly selected Work. Every mutation is attributed to the authenticated platform Assistant Session. Document exports must stay outside all projects; local program inputs belong under .corptie/artifacts/ via fixed-version materialization. Project output/ or outputs/ copies are forbidden. Git-tracked document publication requires exact direct-user authorization and the Artifact promotion tool, not ordinary export confirmation.",
+    "Manage Artifacts in an explicitly selected Project. Every mutation is attributed to the authenticated platform Assistant Session. Document exports must stay outside all projects; local program inputs belong under .corptie/artifacts/ via fixed-version materialization. Project output/ or outputs/ copies are forbidden. Git-tracked document publication requires exact direct-user authorization and the Artifact promotion tool, not ordinary export confirmation.",
     {
       action: { type: "string", enum: ["list", "get", "search", "create", "update_metadata", "import", "publish", "reference", "revoke_reference", "acknowledge_reference", "change_visibility", "supersede", "revoke", "restore_artifact", "verify_integrity", "export", "backup", "restore"] },
-      work_id: id("Explicit target Work id."),
+      project_id: id("Explicit target Project id."),
       artifact_id: { type: "string", pattern: "^artifact:" },
       reference_id: { type: "string", minLength: 1 },
       title: { type: "string", minLength: 1 }, summary: { type: "string" }, content: { type: "string" },
       query: { type: "string", minLength: 1 }, limit: { type: "integer", minimum: 1, maximum: 65536 },
       offset: { type: "integer", minimum: 0 }, version: { type: "integer", minimum: 1 },
-      visibility: artifactVisibility, bound_task_id: id("Same-Work Task id."),
-      scope: { type: "string", enum: ["work", "task"] }, kind: { type: "string" },
+      visibility: artifactVisibility, bound_task_id: id("Same-Project Task id."),
+      scope: { type: "string", enum: ["project", "task"] }, kind: { type: "string" },
       category_path: { type: "string" }, tags: stringArray, aliases: stringArray, keywords: stringArray,
       kinds: stringArray, category_prefix: { type: "string" },
-      bound_session_id: id("Same-Work Session id."), repository_locator: { type: "string", minLength: 1 },
+      bound_session_id: id("Same-Project Session id."), repository_locator: { type: "string", minLength: 1 },
       mime_type: { type: "string", minLength: 1 }, approval_status: { type: "string", enum: ["draft", "approved"] },
-      task_id: id("Same-Work Task reference target."), session_id: id("Same-Work Session reference target."),
+      task_id: id("Same-Project Task reference target."), session_id: id("Same-Project Session reference target."),
       relation: artifactRelation, required: { type: "boolean" }, version_policy: { type: "string", enum: ["fixed", "latest_approved"] },
       reason: { type: "string", minLength: 1 }, source_path: { type: "string", minLength: 1 },
       destination_path: { type: "string", minLength: 1 }, confirmation_id: id("Server-issued confirmation record id."),
       confirmed_repository_write: { type: "boolean", description: "Legacy compatibility field; does not permit project document exports or grant Git-tracking authority. Use controlled Artifact promotion." }, confirmed_overwrite: { type: "boolean" },
       include_revoked: { type: "boolean" }, idempotency_key: { type: "string", minLength: 1, maxLength: 200 }
     },
-    ["action", "work_id"]
+    ["action", "project_id"]
   ),
   tool(
     "corptie_platform_collaboration_manage",
     "Discover exact Session actors, create a target Task with its Worker Session. create_task requires authoritative current direct-user turn evidence.",
     {
       action: { type: "string", enum: ["discover_sessions", "get_session", "create_task", "start_worker"] },
-      session_id: id("Exact logical or Provider Session id."), work_id: id("Explicit target Work id."),
+      session_id: id("Exact logical or Provider Session id."), project_id: id("Explicit target Project id."),
       agent_id: id("Role resource used to configure a Worker Session; never a message recipient."),
       task_id: id("Target Task id."), title: { type: "string", minLength: 1 },
       priority: { type: "string", enum: ["low", "medium", "high", "urgent"] },
@@ -218,7 +218,7 @@ export const platformDynamicTools = Object.freeze([
     {
       allOf: [{
         if: { properties: { action: { const: "create_task" } }, required: ["action"] },
-        then: { required: ["work_id", "title", "agent_id", "logical_session_id",
+        then: { required: ["project_id", "title", "agent_id", "logical_session_id",
           "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"] }
       }]
     }

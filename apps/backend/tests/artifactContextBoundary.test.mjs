@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 
 import { boundArtifactSummary } from "../src/application/artifactContextMetadata.mjs";
 import { ArtifactReadCoordinator } from "../src/application/artifactReadCoordinator.mjs";
-import { WorkChatContextService } from "../src/application/workChatContextService.mjs";
+import { ProjectChatContextService } from "../src/application/projectChatContextService.mjs";
 
 test("Artifact summary metadata preserves complete Unicode text without context limits", () => {
   const text = "😀中a".repeat(20000);
@@ -197,12 +197,12 @@ class MemoryReadStore {
   }
 }
 
-test("Work Chat does not enumerate Artifacts and reports omitted Tasks", async t => {
+test("Project Chat does not enumerate Artifacts and reports omitted Tasks", async t => {
   const f=await messageResourceTestStore(t);
   const agent=f.seed.createAgent({name:'Contributor',role:'independentContributor'});
-  const work=f.seed.createWork({name:'Work',contributorAgentIds:[agent.agentId]});
-  for(let i=0;i<85;i++)f.seed.createTask({workId:work.id,title:`Task_${i}`,mainAgentId:agent.agentId});
-  const context=await new WorkChatContextService({store:f.store,artifactService:{indexForSession:()=>assert.fail('no directory')}}).build(work.id);
+  const project=f.seed.createProject({name:'Project',contributorAgentIds:[agent.agentId]});
+  for(let i=0;i<85;i++)f.seed.createTask({projectId:project.id,title:`Task_${i}`,mainAgentId:agent.agentId});
+  const context=await new ProjectChatContextService({store:f.store,artifactService:{indexForSession:()=>assert.fail('no directory')}}).build(project.id);
   assert.equal(context.counts.omittedTasks,5);
   assert.equal(context.truncated,true);
   assert.doesNotMatch(context.prompt,/artifactId/);

@@ -11,7 +11,7 @@ test('Artifact locator uses primary key and FTS rowid; durable coalescing preser
   let store=new CorptieStore(options);
   try {
     await store.initialize();
-    const input={artifactId:'artifact:test',workId:'work:test',title:'Before',body:'searchable body'};
+    const input={artifactId:'artifact:test',projectId:'work:test',title:'Before',body:'searchable body'};
     store.enqueueArtifactSearchDocument(input);
     store.enqueueArtifactSearchDocument({...input,title:'After',body:undefined});
     await store.close();

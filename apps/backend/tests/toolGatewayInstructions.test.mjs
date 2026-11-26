@@ -6,7 +6,7 @@ import { skillMcpTurnContext } from "../src/application/skillMcpTurnContext.mjs"
 import { AgentContextService } from "../src/application/agentContextService.mjs";
 
 test("startup and Turn share the same Provider-neutral gateway routing contract", () => {
-  for (const kind of ["worker", "workChat", "assistantChat"]) {
+  for (const kind of ["worker", "projectChat", "assistantChat"]) {
     const prompt = collaborationRuntimeInstructions("agent:one", { sessionKind: kind });
     assert.ok(prompt.includes(TOOL_GATEWAY_INSTRUCTIONS));
     assert.match(prompt, /gateway tool discovery is allowed and is not recipient discovery/);

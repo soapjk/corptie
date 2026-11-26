@@ -10,7 +10,7 @@ import { validateDetailV2 } from "../src/application/detailSyncV2.mjs";
 const contract = JSON.parse(readFileSync(new URL("./fixtures/detail-business-legacy-module-contract.json", import.meta.url)));
 const scope = { session: { id: "session", sessionKind: "worker", agentId: "agent", external: {
   provider: "provider-0", currentModel: "model", currentReasoningLevel: "medium", cwd: "/do-not-export" } },
-  logicalSessionId: "logical:session", task: { id: "task", title: "Task" }, work: { id: "work" } };
+  logicalSessionId: "logical:session", task: { id: "task", title: "Task" }, project: { id: "project" } };
 const identity = { principalId: "principal", deviceId: "device", sessionId: scope.logicalSessionId,
   serverId: "server", accountId: "account", catalogProfile: DETAIL_COMPONENTS_CATALOG };
 const profile = { catalog: DETAIL_COMPONENTS_CATALOG, clientCapabilities: [...DETAIL_COMPONENT_CAPABILITIES] };

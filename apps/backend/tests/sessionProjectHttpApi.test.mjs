@@ -7,11 +7,13 @@ function fixture() {
   const calls = [];
   const record = (name, value = { ok: true }) => async (...args) => { calls.push([name, ...args]); return value; };
   const dependencies = Object.fromEntries([
-    "prepareGitHubPush", "generateGitHubPushCommitMessage", "confirmGitHubPush", "projectWorktreeStatus",
-    "mergeProjectWorktree", "prepareProjectWorktreeCommit", "generateProjectWorktreeCommitMessage",
-    "commitProjectWorktree", "completeProjectWorktree", "operateProjectWorktree", "restartProjectWorktree"
+    "prepareGitHubPush", "generateGitHubPushCommitMessage", "confirmGitHubPush", "repositoryWorktreeStatus",
+    "mergeRepositoryWorktree", "prepareRepositoryWorktreeCommit", "generateRepositoryWorktreeCommitMessage",
+    "commitRepositoryWorktree", "completeRepositoryWorktree", "operateRepositoryWorktree", "restartRepositoryWorktree",
+    "readUnresolvedGitEffects", "resolveGitEffect"
   ].map((name) => [name, record(name)]));
   Object.assign(dependencies, {
+    requireSessionReference: async id => { assert.equal(id, "public"); return { sessionId: "bound-session" }; },
     projectToolsetStatus: record("status", { ready: true }),
     projectWorkingDirectoryForSession: () => "/fixture",
     projectToolsetAuthenticatedSession: () => ({ sessionId: "authorized" }),
@@ -44,15 +46,16 @@ for (const [action, operation, receivesInput] of [
 }
 
 for (const [action, operation, receivesInput] of [
-  ["merge", "mergeProjectWorktree", true], ["complete", "completeProjectWorktree", true],
-  ["restart", "restartProjectWorktree", false], ["operate", "operateProjectWorktree", true],
-  ["commit", "commitProjectWorktree", true], ["commit-prepare", "prepareProjectWorktreeCommit", false],
-  ["commit-message", "generateProjectWorktreeCommitMessage", false]
+  ["merge", "mergeRepositoryWorktree", true], ["complete", "completeRepositoryWorktree", true],
+  ["restart", "restartRepositoryWorktree", false], ["operate", "operateRepositoryWorktree", true],
+  ["commit", "commitRepositoryWorktree", true], ["commit-prepare", "prepareRepositoryWorktreeCommit", false],
+  ["commit-message", "generateRepositoryWorktreeCommitMessage", false],
+  ["git-effects", "readUnresolvedGitEffects", false], ["git-effect-resolve", "resolveGitEffect", true]
 ]) {
   test(`Worktree ${action} retains argument and status contract`, async () => {
     const f = fixture();
-    assert.equal((await f.dispatch(`/sessions/public/project-worktrees/tree%2Fid/${action}`).result).status, 200);
-    assert.deepEqual(f.calls, [[operation, "public", "tree/id", ...(receivesInput ? [{ marker: true }] : [])]]);
+    assert.equal((await f.dispatch(`/sessions/public/repository-worktrees/tree%2Fid/${action}`).result).status, 200);
+    assert.deepEqual(f.calls, [[operation, "bound-session", "tree/id", ...(receivesInput ? [{ marker: true }] : [])]]);
   });
 }
 
@@ -60,7 +63,7 @@ test("toolset initialization responds before background work finishes and keeps 
   const f = fixture();
   f.dependencies.projectToolsetInitializer.schedule = (...args) => { f.calls.push(["schedule", ...args]); return new Promise(() => {}); };
   for (const action of ["initialize", "update"]) {
-    assert.deepEqual(await f.dispatch(`/sessions/public/project-toolset/${action}`, "POST", { idempotencyKey: "key" }).result,
+    assert.deepEqual(await f.dispatch(`/sessions/public/repository-toolset/${action}`, "POST", { idempotencyKey: "key" }).result,
       { status: 202, body: { scheduled: true, action } });
     assert.deepEqual(f.calls.at(-1), ["schedule", "/fixture", { force: action === "update", authenticatedSession: { sessionId: "authorized" }, idempotencyKey: "key" }]);
   }
@@ -69,7 +72,7 @@ test("toolset initialization responds before background work finishes and keeps 
 test("toolset execution keeps isolation authority and start/restart timeout", async () => {
   for (const action of ["start", "restart", "stop"]) {
     const f = fixture();
-    assert.equal((await f.dispatch(`/sessions/public/project-toolset/${action}`).result).status, 200);
+    assert.equal((await f.dispatch(`/sessions/public/repository-toolset/${action}`).result).status, 200);
     assert.deepEqual(f.calls[0], ["isolation", "public", "/fixture", action]);
     assert.deepEqual(f.calls[1], ["run", "/fixture", action, {
       runIsolation: { sourceIdentity: "source" }, sourceIdentity: "source",
@@ -79,22 +82,22 @@ test("toolset execution keeps isolation authority and start/restart timeout", as
   }
   const f = fixture();
   f.dependencies.projectToolsetRunIsolationOptions = async () => { throw new Error("isolation denied"); };
-  assert.equal((await f.dispatch("/sessions/public/project-toolset/start").result).status, 400);
+  assert.equal((await f.dispatch("/sessions/public/repository-toolset/start").result).status, 400);
   assert.deepEqual(f.calls, []);
 });
 
 test("cancel and profile require identifiers; read-only routes and fallthrough are preserved", async () => {
   const f = fixture();
   for (const action of ["cancel", "profile"]) {
-    assert.equal((await f.dispatch(`/sessions/public/project-toolset/${action}`, "POST", {}).result).status, 400);
+    assert.equal((await f.dispatch(`/sessions/public/repository-toolset/${action}`, "POST", {}).result).status, 400);
   }
   assert.deepEqual(f.calls, []);
-  await f.dispatch("/sessions/public/project-toolset/cancel", "POST", { operationId: " op " }).result;
+  await f.dispatch("/sessions/public/repository-toolset/cancel", "POST", { operationId: " op " }).result;
   assert.deepEqual(f.calls[0], ["cancel", "op"]);
-  await f.dispatch("/sessions/public/project-toolset/profile", "POST", { profileId: " profile " }).result;
+  await f.dispatch("/sessions/public/repository-toolset/profile", "POST", { profileId: " profile " }).result;
   assert.deepEqual(f.calls[1], ["profile", "/fixture", "profile"]);
-  assert.equal((await f.dispatch("/sessions/public/project-toolset", "GET").result).status, 200);
-  assert.equal((await f.dispatch("/sessions/public/project-worktrees", "GET").result).status, 200);
-  assert.equal(f.dispatch("/sessions/public/project-toolset/start", "GET").handled, false);
+  assert.equal((await f.dispatch("/sessions/public/repository-toolset", "GET").result).status, 200);
+  assert.equal((await f.dispatch("/sessions/public/repository-worktrees", "GET").result).status, 200);
+  assert.equal(f.dispatch("/sessions/public/repository-toolset/start", "GET").handled, false);
   assert.equal(f.dispatch("/other").handled, false);
 });

@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from './helpers/workWorkspaceTestStore.mjs';
+import {projectWorkspaceTestStore} from './helpers/projectWorkspaceTestStore.mjs';
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { AgentContextService } from "../src/application/agentContextService.mjs";
 import { HubService } from "../src/application/hubService.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { PlatformOperationService } from "../src/application/platformOperationService.mjs";
 import { platformDynamicTools } from "../src/application/platformDynamicTools.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
@@ -123,13 +123,13 @@ test("platform operations are denied to user Agents and use product services for
     };
     const entityEvents = [];
     const onEntityChanged = (type, payload) => entityEvents.push({ type, payload });
-    const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store), onEntityChanged });
+    const projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store), onEntityChanged });
     const sessionCalls = [];
     const taskCreateCalls = [];
     let providerReadCount = 0;
     const service = new PlatformOperationService({
       store,
-      workService,
+      projectService,
       sessionService: {
         listSessions: () => [],
         readSession: async () => { providerReadCount += 1; return null; },
@@ -140,7 +140,7 @@ test("platform operations are denied to user Agents and use product services for
       createTask: async (input) => {
         taskCreateCalls.push(input);
         return {
-          task: await workService.createTask(input.taskInput),
+          task: await projectService.createTask(input.taskInput),
           session: { id: `session:task-created:${taskCreateCalls.length}` },
           start: { status: "ready" }
         };
@@ -167,20 +167,20 @@ test("platform operations are denied to user Agents and use product services for
 
     await assert.rejects(() => service.execute({
       actorId: "assistant", sessionId: "session:assistant",
-      tool: "corptie_platform_works_manage",
+      tool: "corptie_platform_projects_manage",
       arguments: {
         action: "create", name: "平台事件目标",
         patch: { contributorAgentIds: [created.result.agentId] }
       }
-    }), { code: "WORK_INITIALIZATION_UNAVAILABLE" });
-    assert.equal(store.listWorks().length, 0, "metadata-only fallback must be forbidden");
-    const work = { result: await workService.createWork({ name: "平台事件目标", contributorAgentIds: [created.result.agentId] }) };
+    }), { code: "PROJECT_INITIALIZATION_UNAVAILABLE" });
+    assert.equal(store.listProjects().length, 0, "metadata-only fallback must be forbidden");
+    const project = { result: await projectService.createProject({ name: "平台事件目标", contributorAgentIds: [created.result.agentId] }) };
     await assert.rejects(
       service.execute({
         actorId: "assistant", sessionId: "session:assistant",
         tool: "corptie_platform_tasks_manage",
         arguments: {
-          action: "create", work_id: work.result.id, title: "擅自创建",
+          action: "create", project_id: project.result.id, title: "擅自创建",
           agent_id: created.result.agentId, idempotency_key: "platform-task:unauthorized"
         }
       }),
@@ -191,7 +191,7 @@ test("platform operations are denied to user Agents and use product services for
       actorId: "assistant", sessionId: "session:assistant",
       tool: "corptie_platform_tasks_manage",
       arguments: {
-        action: "create", work_id: work.result.id, title: "平台事件任务",
+        action: "create", project_id: project.result.id, title: "平台事件任务",
         agent_id: created.result.agentId, ...creationEvidence,
         idempotency_key: "platform-task:create"
       }
@@ -200,7 +200,7 @@ test("platform operations are denied to user Agents and use product services for
       actorId: "assistant", sessionId: "session:assistant",
       tool: "corptie_platform_collaboration_manage",
       arguments: {
-        action: "create_task", work_id: work.result.id, title: "平台协作任务",
+        action: "create_task", project_id: project.result.id, title: "平台协作任务",
         agent_id: created.result.agentId, provider_id: "provider:test",
         ...creationEvidence,
         idempotency_key: "platform-collaboration-task:create"
@@ -214,8 +214,8 @@ test("platform operations are denied to user Agents and use product services for
     await assert.rejects(
       service.execute({
         actorId: "assistant", sessionId: "session:assistant",
-        tool: "corptie_platform_works_manage",
-        arguments: { action: "update", work_id: work.result.id, patch: { workspacePath: "/tmp" } }
+        tool: "corptie_platform_projects_manage",
+        arguments: { action: "update", project_id: project.result.id, patch: { workspacePath: "/tmp" } }
       }),
       { code: "UNKNOWN_PATCH_FIELD", field: "workspacePath" }
     );
@@ -232,7 +232,7 @@ test("platform operations are denied to user Agents and use product services for
         actorId: "assistant", sessionId: "session:assistant",
         tool: "corptie_platform_tasks_manage",
         arguments: {
-          action: "create", work_id: work.result.id, title: "Bad",
+          action: "create", project_id: project.result.id, title: "Bad",
           agent_id: created.result.agentId, ...creationEvidence,
           idempotency_key: "platform-task:bad",
           patch: { acceptanceCriteria: [] }
@@ -242,7 +242,7 @@ test("platform operations are denied to user Agents and use product services for
     );
     assert.deepEqual(
       entityEvents.map((event) => event.type),
-      ["AgentChanged", "WorkChanged", "TaskChanged", "TaskChanged"]
+      ["AgentChanged", "ProjectChanged", "TaskChanged", "TaskChanged"]
     );
 
     store.upsertSession({
@@ -274,15 +274,15 @@ test("platform operations are denied to user Agents and use product services for
   }
 });
 
-test("platform Work and Task tool patch schemas reject additional properties", () => {
-  const workSchema = platformDynamicTools.find((tool) => tool.name === "corptie_platform_works_manage").inputSchema.properties.patch;
+test("platform Project and Task tool patch schemas reject additional properties", () => {
+  const projectSchema = platformDynamicTools.find((tool) => tool.name === "corptie_platform_projects_manage").inputSchema.properties.patch;
   const taskSchema = platformDynamicTools.find((tool) => tool.name === "corptie_platform_tasks_manage").inputSchema.properties.patch;
-  assert.equal(workSchema.additionalProperties, false);
-  assert.equal(Object.hasOwn(workSchema.properties, "idealState"), false);
-  assert.equal(Object.hasOwn(workSchema.properties, "acceptanceCriteria"), false);
+  assert.equal(projectSchema.additionalProperties, false);
+  assert.equal(Object.hasOwn(projectSchema.properties, "idealState"), false);
+  assert.equal(Object.hasOwn(projectSchema.properties, "acceptanceCriteria"), false);
   assert.equal(taskSchema.additionalProperties, false);
   assert.equal(Object.hasOwn(taskSchema.properties, "acceptanceCriteria"), false);
-  for (const schema of [workSchema, taskSchema]) {
+  for (const schema of [projectSchema, taskSchema]) {
     assert.equal(Object.hasOwn(schema.properties, "workspacePath"), false);
     assert.equal(Object.hasOwn(schema.properties, "main_agent_id"), false);
   }
@@ -295,7 +295,7 @@ test("platform Work and Task tool patch schemas reject additional properties", (
     })),
     [
       { action: "get", required: ["task_id"] },
-      { action: "create", required: ["work_id", "title", "agent_id", "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"] },
+      { action: "create", required: ["project_id", "title", "agent_id", "logical_session_id", "user_message_event_id", "user_message_sequence", "turn_id", "idempotency_key"] },
       { action: "update", required: ["task_id", "patch"] },
       { action: "delete", required: ["task_id"] },
       { action: "dependencies", required: ["task_id"] },

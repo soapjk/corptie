@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { HostToolCatalog, TOOL_RESTRICTED_GATEWAY } from "../src/application/hostToolCatalog.mjs";
 import { ToolHostService } from "../src/application/toolHostService.mjs";
@@ -20,16 +20,16 @@ async function fixture(t, providerId) {
   await store.initialize({ resolveDataPath: false });
   t.after(async () => { await store.close(); await rm(dir, { recursive: true, force: true }); });
   const agent = store.createAgent({ name: "ContractWorker" });
-  const work = store.createWork({ name: "Contracts", contributorAgentIds: [agent.agentId] });
-  const task = store.createTask({ workId: work.id, title: "Tool_contract", mainAgentId: agent.agentId });
+  const project = store.createProject({ name: "Contracts", contributorAgentIds: [agent.agentId] });
+  const task = store.createTask({ projectId: project.id, title: "Tool_contract", mainAgentId: agent.agentId });
   const sessionId = "session:contract";
   store.createSession({ id: sessionId, agentId: agent.agentId, title: "Contract", provider: providerId,
-    workId: work.id, taskId: task.id, sessionKind: "worker", raw: { activeTurnId: "turn:contract" } });
+    projectId: project.id, taskId: task.id, sessionKind: "worker", raw: { activeTurnId: "turn:contract" } });
   store.createLogicalSessionRoute({ logicalSessionId: "logical:contract", legacySessionId: sessionId,
     providerThreadId: "thread:contract", providerSessionId: "native:contract", providerId, boundCwd: "/tmp", sessionName: "Contract" });
   const logical = store.getLogicalSession("logical:contract");
   const bindingId = logical.activeBinding.bindingId;
-  const checklist = { store: workWorkspaceTestStore(store) };
+  const checklist = { store: projectWorkspaceTestStore(store) };
   const workspace = createWorkspaceSessionToolAuthority({ store, collaborationCore: {}, getSessionWorkspaceOperations: () => ({
     listWorkspaces: metadata => ({ logicalSessionId: metadata.logicalSessionId, taskId: metadata.taskId })
   }) });

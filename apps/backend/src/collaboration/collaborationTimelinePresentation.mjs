@@ -1,5 +1,5 @@
 import { childManagementRelation } from "../application/childManagementRoute.mjs";
-import { collaborationWorkPresentation } from "./collaborationWorkPresentation.mjs";
+import { collaborationProjectPresentation } from "./collaborationProjectPresentation.mjs";
 import { userMessageStatusForAgentWork, agentWorkExecutionBlock } from "../utils/agentWorkQueue.mjs";
 import { messageDomainHandlers } from "../store/messageDomainCommands.mjs";
 import { isMailboxOperation } from "../application/mailboxTimelinePolicy.mjs";
@@ -63,9 +63,9 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
       : null;
     const sourceSession = sourceLogical?.legacySessionId ? store.getSession(sourceLogical.legacySessionId) : null;
     const recipientSession = recipientLogical?.legacySessionId ? store.getSession(recipientLogical.legacySessionId) : null;
-    const sourceWorkId = sourceSession?.workId ?? request.sourceContext?.workId ?? null;
-    const targetWorkId = recipientSession?.workId ?? request.targetWorkId ?? null;
-    const workPresentation = collaborationWorkPresentation(store, { sourceWorkId, targetWorkId });
+    const sourceProjectId = sourceSession?.projectId ?? request.sourceContext?.projectId ?? null;
+    const targetProjectId = recipientSession?.projectId ?? request.targetProjectId ?? null;
+    const projectPresentation = collaborationProjectPresentation(store, { sourceProjectId, targetProjectId });
     const status = channelRequest.status ?? "pending";
     return {
       id: `session-channel-authorization:${channelRequest.requestId}`,
@@ -87,7 +87,7 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
       collaborationRecipientSessionId: channelRequest.requestedRecipientSessionId,
       collaborationRecipientSessionTitle: recipientLogical?.sessionName ?? recipientSession?.title ?? request.title ?? null,
       collaborationRecipientSessionKind: recipientSession?.sessionKind ?? null,
-      ...workPresentation,
+      ...projectPresentation,
       collaborationSourceTaskId: sourceSession?.taskId ?? request.sourceContext?.taskId ?? null,
       collaborationTargetTaskId: recipientSession?.taskId ?? request.taskId ?? null,
       collaborationMessageKind: request.messageKind ?? "message",
@@ -111,9 +111,9 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
     const senderAgent = senderSession?.agentId ? store.getAgent(senderSession.agentId) : null;
     const recipientAgent = recipientSession?.agentId ? store.getAgent(recipientSession.agentId) : null;
     const resources = message.resourceContext ?? {};
-    const sourceWorkId = resources.sender?.workId ?? senderSession?.workId ?? null;
-    const targetWorkId = resources.recipient?.workId ?? recipientSession?.workId ?? null;
-    const workPresentation = collaborationWorkPresentation(store, { sourceWorkId, targetWorkId });
+    const sourceProjectId = resources.sender?.projectId ?? senderSession?.projectId ?? null;
+    const targetProjectId = resources.recipient?.projectId ?? recipientSession?.projectId ?? null;
+    const projectPresentation = collaborationProjectPresentation(store, { sourceProjectId, targetProjectId });
     return {
       id: `session-channel-message:${message.messageId}:outbound`,
       turnId: `session-channel-message:${message.messageId}`,
@@ -139,7 +139,7 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
       collaborationRecipientSessionId: message.recipientSessionId,
       collaborationRecipientSessionTitle: recipientLogical?.sessionName ?? recipientSession?.title ?? null,
       collaborationRecipientSessionKind: recipientSession?.sessionKind ?? null,
-      ...workPresentation,
+      ...projectPresentation,
       collaborationSourceTaskId: resources.sender?.taskId ?? senderSession?.taskId ?? null,
       collaborationTargetTaskId: resources.recipient?.taskId ?? recipientSession?.taskId ?? null,
       collaborationMessageKind: message.messageKind ?? "message",
@@ -167,9 +167,9 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
       const senderSession = collaborationSessionPresentation(envelope.message.senderSessionId);
       const recipientSession = collaborationSessionPresentation(envelope.message.recipientSessionId);
       const resources = envelope.message.resourceContext ?? {};
-      const workPresentation = collaborationWorkPresentation(store, {
-        sourceWorkId: resources.sender?.workId ?? null,
-        targetWorkId: resources.recipient?.workId ?? null
+      const projectPresentation = collaborationProjectPresentation(store, {
+        sourceProjectId: resources.sender?.projectId ?? null,
+        targetProjectId: resources.recipient?.projectId ?? null
       });
       return {
         presentationRole: "collaboration",
@@ -185,7 +185,7 @@ export function createCollaborationTimelinePresentation({ store, sessionChannelS
         collaborationRecipientSessionId: envelope.message.recipientSessionId,
         collaborationRecipientSessionTitle: recipientSession?.title ?? null,
         collaborationRecipientSessionKind: recipientSession?.sessionKind ?? null,
-        ...workPresentation,
+        ...projectPresentation,
         collaborationSourceTaskId: resources.sender?.taskId ?? null,
         collaborationTargetTaskId: resources.recipient?.taskId ?? null,
         collaborationMessageKind: envelope.message.messageKind,

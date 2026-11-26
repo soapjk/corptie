@@ -19,7 +19,7 @@ export function createProviderRuntimeRegistryComposition({
   updateCodexProviderConfiguration, updateCodexProviderPermissions,
   readCodexProviderAccountUsage, readCodexProviderSessionUsage,
   switchCodexProviderWorkspace, codexToolHostAttachment,
-  withWorkChatCodexContext, collaborationProviderRuntimeOptionsWithAgentContext
+  withProjectChatCodexContext, collaborationProviderRuntimeOptionsWithAgentContext
 }) {
   const openClackyProvider = createOpenClackyProvider(openClackyManager, {
     attachTools: async (attachment) => openClackyToolHostAttachment(attachment),
@@ -74,7 +74,7 @@ export function createProviderRuntimeRegistryComposition({
       inspectWorkspaceBinding: (input) => readProviderWorkspaceProof(input),
       attachTools: async (attachment) => codexToolHostAttachment(
         attachment,
-        await withWorkChatCodexContext(
+        await withProjectChatCodexContext(
           await collaborationProviderRuntimeOptionsWithAgentContext(
             attachment.actorId, attachment.metadata
           ),

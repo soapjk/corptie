@@ -408,15 +408,15 @@ async function sessionCreate(payload, { sessionApplicationService, createSession
     : "";
   const candidates = requestedWorkspaceId && store
     ? (await store.listSessions({ archived: false }) ?? [])
-      .filter((session) => session.workId === requestedWorkspaceId && session.agentId)
+      .filter((session) => session.projectId === requestedWorkspaceId && session.agentId)
       .sort((left, right) => String(right.updatedAt ?? "").localeCompare(String(left.updatedAt ?? "")))
     : [];
   const inheritedSession = candidates[0] ?? null;
-  // A Work owns one stable Work Chat. DSH asks session.create when mounting an
-  // empty conversation surface, but for a Work scope that operation means
+  // A Project owns one stable Project Chat. DSH asks session.create when mounting an
+  // empty conversation surface, but for a Project scope that operation means
   // attach to the existing business Session, not create a second Provider
-  // Session and collide with the Work Chat uniqueness constraint.
-  if (inheritedSession?.sessionKind === "workChat") {
+  // Session and collide with the Project Chat uniqueness constraint.
+  if (inheritedSession?.sessionKind === "projectChat") {
     return { sessionId: inheritedSession.id };
   }
   const cwd = typeof payload?.cwd === "string"
@@ -427,7 +427,7 @@ async function sessionCreate(payload, { sessionApplicationService, createSession
     throw new Error("session.create is unavailable without the unified Session factory");
   }
   if (!actorId) {
-    const error = new Error("session.create requires an existing Agent in the selected Corptie Work");
+    const error = new Error("session.create requires an existing Agent in the selected Corptie Project");
     error.code = "AGENT_REQUIRED";
     throw error;
   }
@@ -436,7 +436,7 @@ async function sessionCreate(payload, { sessionApplicationService, createSession
     ...(inheritedSession?.sessionKind ? { sessionKind: inheritedSession.sessionKind } : {})
   }, {
     actorId,
-    workId: requestedWorkspaceId || inheritedSession?.workId || null,
+    projectId: requestedWorkspaceId || inheritedSession?.projectId || null,
     sessionKind: inheritedSession?.sessionKind ?? null
   });
   const sessionId = session?.publicSessionId ?? session?.sessionId ?? session?.id;
@@ -652,13 +652,13 @@ function unsetPath(target, path) {
 
 /**
  * workspace.list：DSH 前端 workspace 侧边栏 boot 时会拉取。
- * 映射 Corptie 的 Work → DSH WorkspaceView：
- *   workspaceId  ← work.id
- *   title        ← work.name
+ * 映射 Corptie 的项目 → DSH WorkspaceView：
+ *   workspaceId  ← project.id
+ *   title        ← project.name
  *   sessionIds   ← 该 work 下所有未归档 session 的 id
- *   path         ← Work 唯一 Workspace 的真实目录路径（仅用于 hover 展示 + 复制，零副作用）
- *   createdAt    ← work.createdAt
- *   updatedAt    ← work.updatedAt
+ *   path         ← 项目唯一 Workspace 的真实目录路径（仅用于 hover 展示 + 复制，零副作用）
+ *   createdAt    ← project.createdAt
+ *   updatedAt    ← project.updatedAt
  *
  * 「按 Assistant 分类会话」的第二组织方式暂不实现：assistant role 当前只在
  * 协作目录（collaborator_registry）里有「不可路由」语义，agents 表无 role 写入路径，
@@ -669,17 +669,17 @@ async function workspaceList(_payload, { store }) {
   let items = [];
   let archivedSessionIds = [];
   try {
-    const works = await store.listWorks() ?? [];
+    const projects = await store.listProjects() ?? [];
     const sessions = await store.listSessions({ archived: false }) ?? [];
 
-    // Work 的唯一 Workspace 提供展示路径；Task 不保存重复的 Workspace 绑定。
-    const activePathByWork = new Map();
-    for (const work of works) {
-      const resolved = await store.resolveWorkspaceRoot?.(work.workspaceId) ?? null;
-      if (resolved) activePathByWork.set(work.id, resolved);
+    // 项目的唯一 Workspace 提供展示路径；Task 不保存重复的 Workspace 绑定。
+    const activePathByProject = new Map();
+    for (const project of projects) {
+      const resolved = await store.resolveWorkspaceRoot?.(project.workspaceId) ?? null;
+      if (resolved) activePathByProject.set(project.id, resolved);
     }
 
-    items = mapWorkspaceList(works, sessions, activePathByWork);
+    items = mapWorkspaceList(projects, sessions, activePathByProject);
 
     const archived = await store.listSessions({ archived: true });
     archivedSessionIds = (archived ?? [])
@@ -693,22 +693,22 @@ async function workspaceList(_payload, { store }) {
 }
 
 /**
- * 纯函数：Work[] + Session[] + activePath 映射 → DSH WorkspaceView[]。
- * 分离出来便于单测；session 按 workId 分组（一次性遍历，避免 N+1）。
+ * 纯函数：Project[] + Session[] + activePath 映射 → DSH WorkspaceView[]。
+ * 分离出来便于单测；session 按 projectId 分组（一次性遍历，避免 N+1）。
  */
-export function mapWorkspaceList(works, sessions, activePathByWork = new Map()) {
-  const sessionsByWork = new Map();
+export function mapWorkspaceList(projects, sessions, activePathByProject = new Map()) {
+  const sessionsByProject = new Map();
   for (const s of sessions ?? []) {
-    const oid = s?.workId;
+    const oid = s?.projectId;
     if (typeof oid !== "string" || !oid) continue;
-    if (!sessionsByWork.has(oid)) sessionsByWork.set(oid, []);
-    sessionsByWork.get(oid).push(s?.id);
+    if (!sessionsByProject.has(oid)) sessionsByProject.set(oid, []);
+    sessionsByProject.get(oid).push(s?.id);
   }
-  return (works ?? []).map((obj) => ({
+  return (projects ?? []).map((obj) => ({
     workspaceId: obj.id,
     title: obj.name,
-    sessionIds: sessionsByWork.get(obj.id) ?? [],
-    path: activePathByWork.get(obj.id) ?? "",
+    sessionIds: sessionsByProject.get(obj.id) ?? [],
+    path: activePathByProject.get(obj.id) ?? "",
     createdAt: obj.createdAt ?? "",
     updatedAt: obj.updatedAt ?? "",
   }));

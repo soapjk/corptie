@@ -4,7 +4,7 @@ import { validateMemoryClassification, parseMemoryClassification } from "./memor
 const MEMORY_KINDS = new Set([
   "skill", "procedure", "dev_experience", "fact", "lesson", "preference", "feedback", "episodic"
 ]);
-const SCOPES = new Set(["global", "agent", "work", "task"]);
+const SCOPES = new Set(["global", "agent", "project", "task"]);
 
 export class MemoryOperationService {
   constructor(options = {}) {
@@ -202,7 +202,7 @@ export class MemoryOperationService {
             sessionId: context.session.id,
             idempotencyKey,
             requestFingerprint,
-            workId: context.session.workId,
+            projectId: context.session.projectId,
             memoryId: created.id
           });
         }
@@ -230,7 +230,7 @@ export class MemoryOperationService {
     const diagnostic = {
       event: "memory_remember_failed",
       sessionId: session?.id ?? requestedSessionId ?? null,
-      targetWorkId: session?.workId ?? optionalText(metadata?.workId),
+      targetProjectId: session?.projectId ?? optionalText(metadata?.projectId),
       failureStage,
       errorCode: error.code ?? "MEMORY_REMEMBER_FAILED",
       actorId: optionalText(actorValue)
@@ -327,20 +327,20 @@ export class MemoryOperationService {
     if ((hasBindingResolver && !boundAgent) || (boundAgent?.agentId ?? session.agentId) !== actorId) {
       throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "The requested Session is not bound to the authenticated Agent.");
     }
-    const claimedWorkId = optionalText(metadata?.workId);
+    const claimedProjectId = optionalText(metadata?.projectId);
     const claimedTaskId = optionalText(metadata?.taskId);
-    if (claimedWorkId && claimedWorkId !== session.workId) {
-      throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "Work scope does not match the current Session binding.");
+    if (claimedProjectId && claimedProjectId !== session.projectId) {
+      throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "Project scope does not match the current Session binding.");
     }
     if (claimedTaskId && claimedTaskId !== session.taskId) {
       throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "Task scope does not match the current Session binding.");
     }
-    const work = session.workId ? this.store.getWork(session.workId) : null;
-    if (session.workId && !work) {
-      throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "The current Session references a missing Work.");
+    const project = session.projectId ? this.store.getProject(session.projectId) : null;
+    if (session.projectId && !project) {
+      throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "The current Session references a missing Project.");
     }
     const task = session.taskId ? this.store.getTask(session.taskId) : null;
-    if (session.taskId && (!task || task.work_id !== session.workId
+    if (session.taskId && (!task || task.project_id !== session.projectId
       || task.current_session_id !== session.id)) {
       throw operationError("MEMORY_SESSION_SCOPE_REQUIRED", "The current Session references an invalid Task binding.");
     }
@@ -348,7 +348,7 @@ export class MemoryOperationService {
       ["global", { ownerType: "global", ownerId: "user:local" }],
       ["agent", { ownerType: "agent", ownerId: actorId }]
     ]);
-    if (session.workId) owners.set("work", { ownerType: "work", ownerId: session.workId });
+    if (session.projectId) owners.set("project", { ownerType: "project", ownerId: session.projectId });
     if (session.taskId) owners.set("task", { ownerType: "task", ownerId: session.taskId });
     return {
       actorId,
@@ -358,7 +358,7 @@ export class MemoryOperationService {
       scopes: {
         sessionId: session.id,
         agentId: actorId,
-        workId: session.workId ?? null,
+        projectId: session.projectId ?? null,
         taskId: session.taskId ?? null
       }
     };
@@ -406,7 +406,7 @@ export class MemoryOperationService {
 
 function mostSpecificScope(context) {
   if (context.owners.has("task")) return "task";
-  if (context.owners.has("work")) return "work";
+  if (context.owners.has("project")) return "project";
   return "agent";
 }
 
@@ -529,9 +529,9 @@ function digest(value) {
 
 function locateRememberError(error, context, metadata, failureStage) {
   const sessionId = context?.session?.id ?? optionalText(metadata?.sessionId) ?? "unknown";
-  const workId = context?.session?.workId ?? optionalText(metadata?.workId) ?? "none";
+  const projectId = context?.session?.projectId ?? optionalText(metadata?.projectId) ?? "none";
   if (!String(error.message).includes("[memory context:")) {
-    error.message = `${error.message} [memory context: sessionId=${sessionId}, workId=${workId}, stage=${failureStage}]`;
+    error.message = `${error.message} [memory context: sessionId=${sessionId}, projectId=${projectId}, stage=${failureStage}]`;
   }
   error.stage = failureStage;
   return error;

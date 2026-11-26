@@ -1,6 +1,6 @@
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import { ensureProjectLocalState, inspectProjectLocalState, readProjectLocalFile, writeProjectLocalFile } from "./projectLocalStateDirectory.mjs";
+import { ensureRepositoryLocalState, inspectRepositoryLocalState, readProjectLocalFile, writeProjectLocalFile } from "./repositoryLocalStateDirectory.mjs";
 
 // Project data lives in the main checkout's .corptie, shared by linked worktrees.
 export async function repositoryPrivateRoot(cwd, git) {
@@ -13,14 +13,14 @@ export async function repositoryPrivateRoot(cwd, git) {
 export async function readRepositoryPrivateState(root, path) {
   const exists = await lstat(join(root, ".corptie", path)).then(() => true, error => { if (error.code === "ENOENT") return false; throw error; });
   if (!exists) return null;
-  const inspected = await inspectProjectLocalState(root, { scope: "projectShared" });
+  const inspected = await inspectRepositoryLocalState(root, { scope: "projectShared" });
   if (inspected.state !== "ready") throw Object.assign(new Error(inspected.message ?? "Repository private state is unsafe."), { code: inspected.code });
-  const receipt = await ensureProjectLocalState(root, { scope: "projectShared" });
+  const receipt = await ensureRepositoryLocalState(root, { scope: "projectShared" });
   return JSON.parse((await readProjectLocalFile(receipt, path)).content.toString());
 }
 
 export async function publishRepositoryPrivateState(root, path, value) {
-  const receipt = await ensureProjectLocalState(root, { scope: "projectShared" });
+  const receipt = await ensureRepositoryLocalState(root, { scope: "projectShared" });
   try { writeProjectLocalFile(receipt, path, Buffer.from(JSON.stringify(value) + "\n")); }
   catch (error) {
     if (error.code !== "ARTIFACT_DESTINATION_EXISTS") throw error;

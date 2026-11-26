@@ -110,7 +110,7 @@ export class MemoryExtractionScheduler {
           const terminalState = ["BACKGROUND_NO_TOOLS_RUNTIME_UNVERIFIED", "BACKGROUND_AGENT_UNAVAILABLE", "BACKGROUND_EXECUTION_DISABLED"].includes(error.code)
             ? "blocked"
             : ["SESSION_NOT_FOUND", "MEMORY_SESSION_KIND_UNSUPPORTED", "INVALID_TASK_SESSION",
-              "WORK_NOT_FOUND"].includes(error.code) ? "skipped" : null;
+              "PROJECT_NOT_FOUND"].includes(error.code) ? "skipped" : null;
           const attempts = Number(job.attempts ?? 0) + 1;
           const delay = Math.min(3_600_000, this.retryBaseMs * 2 ** Math.min(attempts - 1, 6));
           await this.store.finishMemoryExtractionJob(job.session_id, {

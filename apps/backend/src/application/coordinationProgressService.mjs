@@ -43,7 +43,7 @@ export class CoordinationProgressService {
   scheduleDispatch(id){for(const row of this.store.selectAll('SELECT batch_id FROM coordination_progress_assignments WHERE dispatch_id=?',[id]))this.schedule(row.batch_id);}
   schedule(batchId){if(this.pending.has(batchId))return;this.pending.add(batchId);setImmediate(()=>{this.pending.delete(batchId);if(!this.store.db)return;try{this.refresh(batchId);}catch(error){console.warn('[coordination-progress]',error.code??error.message);}});}
   facts(batch,offset=null){
-    return this.store.selectAll(`SELECT a.*,json_extract(d.request_json,'$.action') AS request_action,cr.dispatch_id AS reclaimed_dispatch,op.status AS mailbox_work_status,
+    return this.store.selectAll(`SELECT a.*,json_extract(d.request_json,'$.action') AS request_action,cr.dispatch_id AS reclaimed_dispatch,op.status AS mailbox_project_status,
       op.updated_at AS mailbox_updated_at,op.last_error AS mailbox_error,d.status AS dispatch_state,d.target_task_id,d.error_message,d.error_code,d.operation_id,d.updated_at,d.runtime_json,
       t.title,t.current_session_id,t.lifecycle_state,t.deletion_status,s.status AS session_status,
       CASE WHEN t.deletion_status='deleted' OR delivery.state='completed' THEN (
@@ -70,8 +70,8 @@ export class CoordinationProgressService {
       WHERE a.batch_id=? AND (json_extract(d.request_json,'$.action')='request_reclamation' OR json_extract(a.state_json,'$.reclamationRequested')=1 OR COALESCE(d.target_task_id,a.task_id) IS NULL OR (t.id IS NOT NULL AND t.lifecycle_state<>'done' AND COALESCE(t.archived,0)=0) OR ((t.deletion_status='deleted' OR delivery.state='completed') AND EXISTS (SELECT 1 FROM artifact_consumer_pins p WHERE p.kind='delivery' AND p.source_part=t.id AND p.source_id=t.parent_task_id))) ORDER BY a.assignment_id LIMIT ? OFFSET ?`,[batch.batch_id,offset===null?10001:21,offset??0]).map(row=>({
       reclamationRequested:Boolean(row.reclaimed_dispatch && row.reclaimed_dispatch===row.dispatch_id)||row.request_action==='request_reclamation'||JSON.parse(row.state_json||'{}')?.reclamationRequested===true,
       reclaimed:row.deletion_status==='deleted' && !row.reclamation_phase,
-      mailboxFailed:row.mailbox_work_status==='failed',
-      mailboxWorkStatus:row.mailbox_work_status,
+      mailboxFailed:row.mailbox_project_status==='failed',
+      mailboxWorkStatus:row.mailbox_project_status,
       attentionOwner:row.delivery_id??row.dispatch_id??row.assignment_id,preparedState:row.state_json,assignmentId:row.assignment_id,taskId:row.target_task_id??row.task_id,sessionId:row.current_session_id,
       title:row.title || row.requested_title || JSON.parse(row.state_json || '{}')?.title || '准备子任务',
       ...(row.files_json && row.files_json !== '[]' ? {deliverables: JSON.parse(row.files_json)} : {}),
@@ -86,7 +86,7 @@ export class CoordinationProgressService {
       continuationState:row.error_code===MANUAL_CHILD_STOP&&manualChildHold(this.store,row.target_task_id??row.task_id)?'paused_user':null,
       inconsistent:row.dispatch_state==='running' && ['complete','completed','failed','cancelled'].includes(row.session_status),
       deliveryVerified:row.delivery_state==='completed'||(row.deletion_status==='deleted' && row.files_json!=='[]' && !!row.files_json),acceptanceVerified:row.delivery_state==='completed'&&row.lifecycle_state==='done',
-      summary:row.summary,reason:(row.mailbox_work_status==='failed' ? row.mailbox_error : null)??row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_task_id && !row.operation_id
+      summary:row.summary,reason:(row.mailbox_project_status==='failed' ? row.mailbox_error : null)??row.delivery_error??row.reclamation_error??(row.dispatch_state==='failed' && !row.target_task_id && !row.operation_id
         ? preparationFailureReason(row)
         : ['completed','queued','running'].includes(row.dispatch_state)?'':row.error_message??''),
       reportMessageId:row.report_message_id,updatedAt:[row.delivery_updated_at,row.reclamation_updated_at,row.mailbox_updated_at,row.updated_at,row.created_at].filter(Boolean).sort().at(-1)
@@ -248,7 +248,7 @@ export class CoordinationProgressService {
     if(origin?.operationId?.startsWith('coordination:dispatch:'))return;
     if(this.store.selectOne('SELECT 1 FROM coordination_progress_assignments WHERE task_id=?',[taskId]))return;
     const parent=this.store.getTask(task.parent_task_id),route=parent?.current_session_id&&this.store.getLogicalSessionByLegacySessionId(parent.current_session_id);
-    const session=route&&this.store.getSession(route.legacySessionId);if(!session||session.archived||parent.work_id!==task.work_id)return;
+    const session=route&&this.store.getSession(route.legacySessionId);if(!session||session.archived||parent.project_id!==task.project_id)return;
     const sourceTurnId=origin?.creationContextMessageId??session.external?.activeTurnId??`manual:${taskId}`;
     const batch=this.ensure({parent,logicalSessionId:route.logicalSessionId},sourceTurnId);
     this.store.db.run('INSERT OR IGNORE INTO coordination_progress_assignments(batch_id,assignment_id,task_id,created_at) VALUES(?,?,?,?)',[batch.batch_id,taskId,taskId,task.created_at]);

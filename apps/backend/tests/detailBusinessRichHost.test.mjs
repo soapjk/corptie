@@ -9,9 +9,9 @@ const identity = { principalId: "principal", accountId: "account", serverId: "se
 const profile = { catalog: DETAIL_COMPONENTS_CATALOG, clientCapabilities: [...DETAIL_COMPONENT_CAPABILITIES] };
 const options = { authenticate: () => identity, ...profile };
 const setup = () => {
-  const task = { id: "task", title: "Task", description: "Definition", work_id: "work" };
+  const task = { id: "task", title: "Task", description: "Definition", project_id: "project" };
   const service = new DetailDocumentService({ getLogicalSession: () => null,
-    getSession: id => ({ id, sessionKind: "worker", taskId: "task" }), getTask: () => task, getWork: () => null });
+    getSession: id => ({ id, sessionKind: "worker", taskId: "task" }), getTask: () => task, getProject: () => null });
   return { service, task };
 };
 const ports = read => Object.fromEntries(names.map(name => [name, { dependencies: ["task"], read: (...args) => read(name, ...args) }]));

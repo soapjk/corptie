@@ -1,12 +1,12 @@
 import {redactInlineSecrets} from "../utils/providerRawMetadata.mjs";
-import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import {asyncSome,asyncFilter} from "../utils/asyncCollections.mjs";
 import { randomUUID } from "node:crypto";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 
 const FORCEABLE_RISKS = new Set(["UNCOMMITTED_CHANGES", "UNTRACKED_FILES", "NOT_MERGED_INTO_MAIN", "NOT_DELIVERED_TO_PARENT"]);
 const WORKTREE_ONLY_BLOCKERS = new Set(["MAIN_WORKTREE", "SHARED_WITH_ACTIVE_TASK", "GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED"]);
-const ARTIFACT_DISPOSITIONS = new Set(["delete", "work", "retain"]);
+const ARTIFACT_DISPOSITIONS = new Set(["delete", "project", "retain"]);
 
 export class TaskDeletionService {
   constructor(options = {}) {
@@ -23,7 +23,7 @@ export class TaskDeletionService {
     this.cleanupExecutionSpaces = options.cleanupExecutionSpaces;
     this.prepareChildDelivery = options.prepareChildDelivery;
     this.requestUserConfirmation = options.requestUserConfirmation;
-    this.backgroundWork = options.backgroundWork;
+    this.backgroundProject = options.backgroundProject;
     this.inFlight = new Map();
     this.waitingOn = new Map();
     if (!this.store || typeof this.store.finalizeTaskDeletion !== "function"
@@ -41,7 +41,7 @@ export class TaskDeletionService {
 
   async stopChildExecution(taskId, {gitJobId} = {}) {
     await this.cancelStartup?.(taskId);
-    await this.backgroundWork?.cancelWakeups(taskId);
+    await this.backgroundProject?.cancelWakeups(taskId);
     for (const session of await this.store.listSessionsByTask(taskId)) {
       if (sessionHasActiveRun(session) || await this.store.getSessionRuntimeBlocker?.(session.id, {includeQueued:true})) {
         if (!this.stopSession) throw coded("CHILD_STOP_UNAVAILABLE", "缺少子会话停止能力。", 503);
@@ -49,10 +49,10 @@ export class TaskDeletionService {
       }
     }
     const integration = gitJobId && await this.store.getWorktreeIntegrationJob(gitJobId);
-    if (this.backgroundWork && !["running","cancellation_requested","replanning"].includes(integration?.status)) {
+    if (this.backgroundProject && !["running","cancellation_requested","replanning"].includes(integration?.status)) {
       const binding = await this.store.getTaskDeliveryBinding(taskId);
       const tree = binding && await this.store.getGitWorktree(binding.worktree_id);
-      if (tree && !tree.isMain) await this.backgroundWork.stop(taskId, tree.canonicalPath || tree.path);
+      if (tree && !tree.isMain) await this.backgroundProject.stop(taskId, tree.canonicalPath || tree.path);
     }
   }
 
@@ -303,9 +303,9 @@ export class TaskDeletionService {
     if (activeStart || sandboxStart || item.creation_state === "pending") {
       blockers.push({ code: "START_IN_PROGRESS", message: "Task 正在启动，可选择中断启动后删除。", action: "cancelStartup" });
     }
-    if (this.backgroundWork && inspection?.worktree?.path) {
+    if (this.backgroundProject && inspection?.worktree?.path) {
       try {
-        const background = await this.backgroundWork.inspect(taskId, inspection.worktree.path);
+        const background = await this.backgroundProject.inspect(taskId, inspection.worktree.path);
         if (background.processes.length) blockers.push({ processes: background.processDetails ?? [], code: background.canStop ? "TASK_BACKGROUND_WORK_RUNNING" : "TASK_BACKGROUND_IDENTITY_UNPROVEN",
           message: `后台进程 ${background.processes.map(p => p.pid).join("、")} 仍使用工作区，${background.canStop ? "可选择停止后删除。" : "无法安全核验部分进程，请查看进程详情后重试。"}`,
           ...(background.canStop ? { action: "stopRunning", canResolve: true } : { canResolve: false }) });
@@ -376,8 +376,8 @@ export class TaskDeletionService {
     this.#assertDeletionAllowed(plan, input, true);
     // Freeze scheduling before asking a Provider/startup operation to stop.
     (await this.store.markTaskDeletion(taskId, "deleting", null));
-    await this.backgroundWork?.cancelWakeups(taskId);
-    if (input.stopRunning && plan.worktree?.path) await this.backgroundWork?.stop(taskId, plan.worktree.path);
+    await this.backgroundProject?.cancelWakeups(taskId);
+    if (input.stopRunning && plan.worktree?.path) await this.backgroundProject?.stop(taskId, plan.worktree.path);
     if (input.cancelIntegration) {
       for (const blocker of plan.blockers.filter(b => b.code === "ACTIVE_WORKTREE_INTEGRATION_JOB")) {
         if (blocker.jobId && this.cancelIntegration) await this.cancelIntegration(blocker.jobId, { actor, taskId });
@@ -485,7 +485,7 @@ export class TaskDeletionService {
       if (input.deleteWorktree === false && WORKTREE_ONLY_BLOCKERS.has(blocker.code)) return false;
       if (["GIT_OPERATION_IN_PROGRESS", "UNRESOLVED_CONFLICTS", "WORKTREE_LOCKED"].includes(blocker.code)) return false;
       if (preparing && input.cancelStartup && this.cancelStartup && plan.blockers.some(b => b.code === "START_IN_PROGRESS") && ["WORKTREE_UNAVAILABLE", "NO_WORKSPACE_ROUTE"].includes(blocker.code)) return false;
-      if (preparing && blocker.code === "TASK_BACKGROUND_WORK_RUNNING" && blocker.canResolve && input.stopRunning && this.backgroundWork) return false;
+      if (preparing && blocker.code === "TASK_BACKGROUND_WORK_RUNNING" && blocker.canResolve && input.stopRunning && this.backgroundProject) return false;
       if (preparing && blocker.code === "SESSION_BUSY" && input.stopRunning && this.stopSession) return false;
       if (preparing && blocker.code === "START_IN_PROGRESS" && input.cancelStartup && this.cancelStartup) return false;
       if (preparing && blocker.code === "SHARED_WITH_ACTIVE_TASK" && input.deleteAssociatedTasks) return false;

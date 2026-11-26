@@ -182,12 +182,12 @@ export class ProjectToolsetProductionInitializer {
 }
 
 async function resolveSessionAuthority({ store, startupReceipts, authenticatedSession, workingDirectory }) {
-  if (!authenticatedSession?.logicalSessionId || !authenticatedSession?.taskId) fail("TOOLSET_PERMISSION_DENIED", "Authenticated Work Session identity is required.");
-  const ownership = await store.assertLogicalWorkSessionBinding(authenticatedSession.logicalSessionId);
+  if (!authenticatedSession?.logicalSessionId || !authenticatedSession?.taskId) fail("TOOLSET_PERMISSION_DENIED", "Authenticated Project Session identity is required.");
+  const ownership = await store.assertLogicalProjectSessionBinding(authenticatedSession.logicalSessionId);
   const logical = await store.getLogicalSession(authenticatedSession.logicalSessionId);
   const startup = await startupReceipts.requireReady(authenticatedSession.logicalSessionId);
   const binding = logical?.activeBinding;
-  if (!ownership?.workId || ownership.taskId !== authenticatedSession.taskId
+  if (!ownership?.projectId || ownership.taskId !== authenticatedSession.taskId
     || !binding || binding.state !== "active"
     || binding.worktreeId !== startup.worktreeId || resolve(binding.boundCwd) !== resolve(startup.canonicalWorktreePath)
     || resolve(workingDirectory) !== resolve(startup.canonicalWorktreePath)) {
@@ -195,13 +195,13 @@ async function resolveSessionAuthority({ store, startupReceipts, authenticatedSe
   }
   return Object.freeze({
     logicalSessionId: authenticatedSession.logicalSessionId,
-    workId: ownership.workId,
+    projectId: ownership.projectId,
     taskId: ownership.taskId,
     repositoryId: startup.repositoryId,
     worktreeId: startup.worktreeId,
     // StartupBindingReceipt owns the execution binding generation. The
     // Provider route has its own opaque binding id; comparing those two ids
-    // would conflate separate authorities and reject every real Work Session.
+    // would conflate separate authorities and reject every real Project Session.
     bindingId: startup.providerBindingId,
     bindingGeneration: startup.bindingGeneration,
     providerBindingId: binding.bindingId,
@@ -211,8 +211,8 @@ async function resolveSessionAuthority({ store, startupReceipts, authenticatedSe
 }
 
 async function authoritativeSession(store, logicalSessionId) {
-  const ownership = await store.assertLogicalWorkSessionBinding(logicalSessionId);
-  if (!ownership?.taskId) fail("TOOLSET_PERMISSION_DENIED", "Logical Session is not a Work Session.");
+  const ownership = await store.assertLogicalProjectSessionBinding(logicalSessionId);
+  if (!ownership?.taskId) fail("TOOLSET_PERMISSION_DENIED", "Logical Session is not a Project Session.");
   return Object.freeze({ logicalSessionId, taskId: ownership.taskId });
 }
 

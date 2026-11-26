@@ -18,7 +18,7 @@ const defer = () => { let resolve; const promise = new Promise(r => { resolve = 
 const setup = () => {
   const task = { id: "task", title: "Task", description: "Definition" };
   const service = new DetailDocumentService({ getLogicalSession: () => null,
-    getSession: id => ({ id, taskId: "task", sessionKind: "worker" }), getTask: () => task, getWork: () => null });
+    getSession: id => ({ id, taskId: "task", sessionKind: "worker" }), getTask: () => task, getProject: () => null });
   service.v2Events.coalesceMs = 1;
   return { service, task };
 };

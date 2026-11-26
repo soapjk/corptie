@@ -80,11 +80,11 @@ test("listPromotionCandidates 只返回满足置信度/用量阈值的能力类�
   const { store, directory } = await createStore();
   try {
     const agent = store.createAgent({ id: "a1", name: "Agent", role: "independentContributor" });
-    store.createWork({ id: "o", name: "Work", contributorAgentIds: [agent.agentId] });
-    store.createTask({ id: "w", workId: "o", title: "Task" });
+    store.createProject({ id: "o", name: "Project", contributorAgentIds: [agent.agentId] });
+    store.createTask({ id: "w", projectId: "o", title: "Task" });
     store.createSession({
       id: "s", title: "Worker", provider: "codex-app-server", status: "running",
-      workId: "o", taskId: "w", agentId: "a1"
+      projectId: "o", taskId: "w", agentId: "a1"
     });
     // 合格：agent + skill + 高置信 + 高用量
     store.createMemory({ ownerType: "agent", ownerId: "a1", kind: "skill", content: "x", confidence: 0.9, usageCount: 6 });

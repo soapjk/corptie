@@ -14,7 +14,7 @@ import { routeBackendHttpRequest } from "../src/application/backendHttpRouter.mj
 import { validateDetailV2 } from "../src/application/detailSyncV2.mjs";
 import { fixtureDetailBusinessReadPorts as createDetailBusinessReadPorts } from "./helpers/detailBusinessPorts.mjs";
 import { AsyncSessionContextReferenceService } from "../src/application/asyncSessionContextReferenceService.mjs";
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { DETAIL_COMPONENTS_CATALOG, DETAIL_COMPONENT_CAPABILITIES } from "../src/application/detailV2Catalog.mjs";
 
 async function fixture(t, { rich = false, writes = false } = {}) {
@@ -22,12 +22,12 @@ async function fixture(t, { rich = false, writes = false } = {}) {
   const store = new CorptieStore({ dbPath: join(dir, "db.sqlite"), configPath: join(dir, "config.json") }); await store.initialize();
   t.after(async () => { await store.close(); await rm(dir, { recursive: true, force: true }); });
   store.createAgent({ id: "agent:test", name: "Test" });
-  store.createWork({ id: "work:test", name: "Test", contributorAgentIds: ["agent:test"] });
-  store.createSession({ id: "session", workId: "work:test", title: "Test" });
-  const references = new AsyncSessionContextReferenceService({ store: workWorkspaceTestStore(store) });
+  store.createProject({ id: "work:test", name: "Test", contributorAgentIds: ["agent:test"] });
+  store.createSession({ id: "session", projectId: "work:test", title: "Test" });
+  const references = new AsyncSessionContextReferenceService({ store: projectWorkspaceTestStore(store) });
   const schedules = { list: () => [] };
-  const inspector = new ClientInspectorAPI({ store, databaseStore: workWorkspaceTestStore(store), references, schedules, resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }) });
-  const api = new ClientSessionAPI({ store: workWorkspaceTestStore(store), inspector }), documents = detailServiceFor(store, { richReadEnabled: rich, richWritesEnabled: writes });
+  const inspector = new ClientInspectorAPI({ store, databaseStore: projectWorkspaceTestStore(store), references, schedules, resolveSession: sessionId => ({ sessionId, logicalSessionId: sessionId }) });
+  const api = new ClientSessionAPI({ store: projectWorkspaceTestStore(store), inspector }), documents = detailServiceFor(store, { richReadEnabled: rich, richWritesEnabled: writes });
   if (rich) documents.configureBusinessPorts(createDetailBusinessReadPorts({ store, references, schedules,
     artifacts: { list: () => [], listForTask: () => [] }, providerRegistry: { descriptors: () => [], supports: () => false },
     observability: { latestSummary: () => null }, readWorktree: async () => ({ attached: false }) }));
@@ -85,7 +85,7 @@ test("desktop/paired product read handlers use shared strict action resolution a
 test("completed mutations retain durable outcome but final HTTP guard hides receipts after credential revocation", async t => {
   for (const paired of [false, true]) {
     const f = await fixture(t, { rich: true, writes: true });
-    const memory = f.store.createMemory({ ownerType: "work", ownerId: "work:test", kind: "fact", content: "Before",
+    const memory = f.store.createMemory({ ownerType: "project", ownerId: "work:test", kind: "fact", content: "Before",
       sourceType: "user", trustLevel: "trusted", promotionStatus: "active" });
     const who = paired ? { deviceId: "device", accountId: "account" } : { kind: "local_user", principalId: "local-user" };
     const prepared = await f.documents.prepareRichSnapshot("session", { authenticate: () => who,
@@ -116,7 +116,7 @@ test("strict fields reject resource/operation injection before read service", as
 test("host-enabled real memory editor publishes exact revision; both command routes preserve tags, journal and idempotency", async t => {
   for (const paired of [false, true]) {
     const f = await fixture(t, { rich: true, writes: true });
-    const memory = f.store.createMemory({ ownerType: "work", ownerId: "work:test", kind: "fact", content: "Before",
+    const memory = f.store.createMemory({ ownerType: "project", ownerId: "work:test", kind: "fact", content: "Before",
       tags: ["keep"], sourceType: "user", trustLevel: "trusted", promotionStatus: "active" });
     const who = paired ? { deviceId: "device", accountId: "account", principalId: "principal" } : { kind: "local_user", principalId: "local-user" };
     // Deliver uses the actual route identity; the projection below shares that scope.

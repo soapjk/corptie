@@ -540,7 +540,7 @@ test("new Session finalizes Tool Host with the authoritative binding before retu
     { sessionKind: "worker" },
     {
       actorId: "agent:one",
-      workId: "work:one",
+      projectId: "work:one",
       taskId: "task:one",
       sessionKind: "worker"
     }
@@ -562,7 +562,7 @@ test("new Session finalizes Tool Host with the authoritative binding before retu
   assert.deepEqual(toolHostContexts[0].desiredToolDomains, ["artifacts"]);
   assert.deepEqual(toolHostContexts[1], {
     actorId: "agent:one",
-    workId: "work:one",
+    projectId: "work:one",
     taskId: "task:one",
     sessionKind: "worker",
     desiredToolDomains: ["artifacts"],
@@ -600,7 +600,7 @@ test("existing Worker Session checks required domains after message admission", 
           id: "session:worker",
           sessionKind: "worker",
           agentId: "agent:worker",
-          workId: "work:one",
+          projectId: "work:one",
           taskId: "task:one"
         }
       }

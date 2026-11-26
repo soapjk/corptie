@@ -20,7 +20,7 @@ export class AsyncMemoryTopicService {
     if (profile.contexts.length || !text) return profile;
     const starts = /^(?:请|现在|可以|直接|帮我|开始|继续|着手|先|\s)*(?:开发|写代码|修改代码|调试|修复\s*bug)|^(?:please\s+)?(?:start coding|implement\b|debug\b|fix the bug\b)/iu.test(text);
     const resumes = /^(?:开始|继续|接着做|开工|continue|resume)[。.!！\s]*$/iu.test(text);
-    return starts || resumes && snapshot.work?.profile === "software" ? { ...profile, contexts: ["development"] } : profile;
+    return starts || resumes && snapshot.project?.profile === "software" ? { ...profile, contexts: ["development"] } : profile;
   }
   async requestUpdate(session, message, requestId = null) {
     if (this.closed || !session?.id) return;
@@ -110,7 +110,7 @@ export class AsyncMemoryTopicService {
     if (!classify) { job.resolve(profile); return; }
     let classification;
     try { classification = await this.classify({ message: job.text, previous,
-      taskTitle: snapshot.taskTitle, workName: snapshot.work?.name ?? "" }, { signal: job.controller.signal }); }
+      taskTitle: snapshot.taskTitle, projectName: snapshot.project?.name ?? "" }, { signal: job.controller.signal }); }
     catch { /* Optional enrichment cannot fail message admission. */ }
     if (!this.current(job.session.id, job.generation) || job.controller.signal.aborted) return;
     const topics = validList(classification?.topics, MEMORY_TOPICS, 3);

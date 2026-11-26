@@ -85,7 +85,7 @@ import { createAutomaticSessionRecovery } from "./application/automaticSessionRe
 import { SessionBindingReadinessProbe } from "./application/sessionBindingReadinessProbe.mjs";
 import { createSessionMessageOperation } from "./application/sessionMessageOperation.mjs";
 import { SessionStateDiagnostics } from "./application/sessionStateDiagnostics.mjs";
-import { ProjectApplicationService } from "./application/projectApplicationService.mjs";
+import { RepositoryApplicationService } from "./application/repositoryApplicationService.mjs";
 import { createWorktreeIntegrationServices } from "./application/worktreeIntegrationComposition.mjs";
 import { MarkdownCommitPolicyService } from "./application/markdownCommitPolicyService.mjs";
 import { BackgroundAgentService } from "./application/backgroundAgentService.mjs";
@@ -99,16 +99,16 @@ import {
   ProviderSessionLifecycle,
   codexLifecycleAdapter
 } from "./application/providerSessionLifecycle.mjs";
-import { createPlatformOperationComposition, createWorkInitializationComposition } from "./application/platformOperationComposition.mjs";
+import { createPlatformOperationComposition, createProjectInitializationComposition } from "./application/platformOperationComposition.mjs";
 import { createTaskWorktreeOperations } from "./application/taskWorktreeOperations.mjs";
-import { createProjectWorktreeOperations } from "./application/projectWorktreeOperations.mjs";
+import { createRepositoryWorktreeOperations } from "./application/repositoryWorktreeOperations.mjs";
 import { createSessionCollaborationComposition } from "./application/sessionCollaborationComposition.mjs";
 import { createManagedProviderSessionProjection } from "./application/managedProviderSessionProjection.mjs";
-import { createProjectWorktreeStatusReader } from "./application/projectWorktreeStatusReader.mjs";
+import { createRepositoryWorktreeStatusReader } from "./application/repositoryWorktreeStatusReader.mjs";
 import { WorktreeAutoFollowService } from "./application/worktreeAutoFollowService.mjs";
-import { WorkChatContextService } from "./application/workChatContextService.mjs";
-import { WorkDiscussionApplicationService } from "./application/workDiscussionApplicationService.mjs";
-import { WorkChatOperationService } from "./application/workChatDynamicTools.mjs";
+import { ProjectChatContextService } from "./application/projectChatContextService.mjs";
+import { ProjectDiscussionApplicationService } from "./application/projectDiscussionApplicationService.mjs";
+import { ProjectChatOperationService } from "./application/projectChatDynamicTools.mjs";
 import { createSessionWorkspaceComposition } from "./application/sessionWorkspaceComposition.mjs";
 import { createWorkspaceSessionToolAuthority } from "./application/workspaceSessionToolAuthority.mjs";
 import { createProviderTerminalLifecycle } from "./application/providerTerminalLifecycle.mjs";
@@ -119,7 +119,7 @@ import { handleSessionOrganizationHttpRequest } from "./application/sessionOrgan
 import { createSessionUsageReader } from "./application/sessionUsageReader.mjs";
 import { createTaskExecutionComposition } from "./application/taskExecutionComposition.mjs";
 import { TaskWorkspaceService } from "./application/taskWorkspaceService.mjs";
-import { createWorkSessionStartupComposition } from "./application/workSessionStartupComposition.mjs";
+import { createProjectSessionStartupComposition } from "./application/projectSessionStartupComposition.mjs";
 import { WorkspaceContinuationCoordinator } from "./application/workspaceContinuationCoordinator.mjs";
 import { AsyncArtifactService } from "./application/asyncArtifactService.mjs";
 import { ChatResourceService } from "./application/chatResourceService.mjs";
@@ -165,7 +165,7 @@ import { FeishuGatewayManager } from "./feishu/feishuGatewayManager.mjs";
 import { handleFeishuHttpRequest } from "./feishu/feishuHttpApi.mjs";
 import { createSessionChannelDeliveryOperation } from "./application/sessionChannelDeliveryOperation.mjs";
 import { createCollaborationHttpRoutes } from "./application/collaborationHttpComposition.mjs";
-import { WorkApplicationService } from "./application/workApplicationService.mjs";
+import { ProjectApplicationService } from "./application/projectApplicationService.mjs";
 import { createTaskAndSession } from "./application/taskCreationApplicationService.mjs";
 import { TaskCompletionService } from "./application/taskCompletionService.mjs";
 import { ChildTaskDeliveryService } from "./application/childTaskDeliveryService.mjs";
@@ -230,7 +230,7 @@ import { defaultWorkspacePath, sessionWorkspacePath } from "./utils/workspacePat
 import { ensureCorptieCodexRuntime, resolveCorptieRuntimePaths } from "./runtime/corptieCodexRuntime.mjs";
 import { createProviderStartupMaintenance } from "./agent-provider/bootstrap/providerStartupMaintenance.mjs";
 import { ensureAgentWorkDir, recoverableAgentWorkDir } from "./runtime/agentWorkDir.mjs";
-import { clearWorkAvatar as clearWorkAvatarFile } from "./runtime/agentAvatar.mjs";
+import { clearProjectAvatar as clearProjectAvatarFile } from "./runtime/agentAvatar.mjs";
 import { ensureCorptieClaudeRuntime, resolveCorptieClaudeRuntimePaths } from "./runtime/corptieClaudeRuntime.mjs";
 import { ensureCorptieOpenClackyRuntime, resolveCorptieOpenClackyRuntimePaths } from "./runtime/corptieOpenClackyRuntime.mjs";
 import { OpenClackyServerRuntime, resolveOpenClackyCommand, resolveOpenClackyManagedPort } from "./runtime/openClackyServerRuntime.mjs";
@@ -260,8 +260,8 @@ import { handleSessionWorkspaceHttpRequest } from "./application/sessionWorkspac
 import { createProjectCodeProductionComposition } from "./application/projectCodeProductionComposition.mjs";
 import { initializeBackendStoreReadiness } from "./application/backendStoreReadiness.mjs";
 import { activateStartupSessions } from "./application/startupSessionActivation.mjs";
-import { createProjectWorktreeGitOperations } from "./application/projectWorktreeGitOperations.mjs";
-import { createProjectGitEffectRecovery } from "./application/projectGitEffectRecovery.mjs";
+import { createRepositoryWorktreeGitOperations } from "./application/repositoryWorktreeGitOperations.mjs";
+import { createRepositoryGitEffectRecovery } from "./application/repositoryGitEffectRecovery.mjs";
 import { createSessionGitHubPushOperations } from "./application/sessionGitHubPushOperations.mjs";
 import { PROJECT_CODE_MODEL_RECOMMENDATION_ENABLED } from "./project-code/projectCodeDynamicTools.mjs";
 import { assertWorkspaceRouteUsable } from "./runtime/workspaceRouteGuard.mjs";
@@ -286,7 +286,7 @@ import { handleSessionTimelineHttpRequest } from "./application/sessionTimelineH
 import { handleSessionInteractionHttpRequest } from "./application/sessionInteractionHttpApi.mjs";
 import { handleSessionConfigurationHttpRequest } from "./application/sessionConfigurationHttpApi.mjs";
 import { handleProviderModelsHttpRequest, handleProviderSetupHttpRequest } from "./application/providerSetupHttpApi.mjs";
-import { handleProjectWorkspaceHttpRequest } from "./application/projectWorkspaceHttpApi.mjs";
+import { handleRepositoryWorkspaceHttpRequest } from "./application/repositoryWorkspaceHttpApi.mjs";
 import { handleSessionCollectionHttpRequest } from "./application/sessionCollectionHttpApi.mjs";
 import { handleSessionMutationHttpRequest } from "./application/sessionMutationHttpApi.mjs";
 import { deleteSessionWithOptionalMerge } from "./application/sessionDeletionOperation.mjs";
@@ -298,7 +298,7 @@ import { createTaskSessionProjection } from "./application/taskSessionProjection
 import { createProviderEventPublisher } from "./application/providerEventPublisher.mjs";
 import { createTimelineChangeDispatcher } from "./application/timelineChangeDispatcher.mjs";
 import { createScheduledSessionBoundary } from "./application/scheduledSessionBoundary.mjs";
-import { createProjectActionHandlers } from "./application/projectActionHandlers.mjs";
+import { createRepositoryActionHandlers } from "./application/repositoryActionHandlers.mjs";
 import { historicalDetailProjection } from "./application/sessionWorkspacePresentation.mjs";
 import { createProjectToolsetStatusReader } from "./application/projectToolsetStatusReader.mjs";
 import { createProviderSessionRouteBootstrap } from "./application/providerSessionRouteBootstrap.mjs";
@@ -306,7 +306,7 @@ import { createSessionProviderAttachments } from "./application/sessionProviderA
 import {
   prepareCodexProviderSessionInput as prepareCodexLaunchInput,
   prepareClaudeProviderSessionInput as prepareClaudeLaunchInput,
-  startPreparedWorkSession as startPreparedWorkSessionWithAuthority
+  startPreparedProjectSession as startPreparedProjectSessionWithAuthority
 } from "./application/sessionLaunchPreparation.mjs";
 import { seedDevelopmentFixtures } from "./application/developmentFixtureSeed.mjs";
 import {
@@ -406,8 +406,8 @@ let taskExecutionOrchestrator = null;
 let sessionWorkspaceOperations = null;
 let projectCodeApplicationService = null;
 let projectCodeStartupReceipts = null;
-let workSessionStartupCoordinator = null;
-let workSessionStartApplicationService = null;
+let projectSessionStartupCoordinator = null;
+let projectSessionStartApplicationService = null;
 let sessionRecoveryCoordinator = null;
 let projectToolsetProduction = null;
 let projectToolsetInitializer = null;
@@ -536,11 +536,11 @@ const managedProviderSessionProjection = createManagedProviderSessionProjection(
   workspaceRoutePreparationCache,
   reportedUnclassifiedProviderSessionIds, now, emitEvent
 });
-const workService = new WorkApplicationService({
+const projectService = new ProjectApplicationService({
   store: domainStore,
   onEntityChanged: (type, payload) => emitEvent(type, payload)
 });
-const workDiscussionService = new WorkDiscussionApplicationService({ workService, launch: (input) => launchWorkChatSession(input) });
+const projectDiscussionService = new ProjectDiscussionApplicationService({ projectService, launch: (input) => launchProjectChatSession(input) });
 let sessionRuntimeReleaseService = null;
 const taskCompletionService = new TaskCompletionService({
   store: domainStore,
@@ -558,7 +558,7 @@ const {
   captureTaskIntegrationForAgent,
   reviseTaskForSession, completeTaskForSession
 } = createSessionTaskCommands({
-  store: domainStore, workService, taskCompletionService,
+  store: domainStore, projectService, taskCompletionService,
   presentTaskForClient: (task) => presentTaskForClient(task)
 });
 const cleanupRepositoryArtifactCommitHook = path => cleanupArtifactCommitHook(path);
@@ -582,8 +582,8 @@ const dataRootMigrationCoordinator = new DataRootMigrationCoordinator({
     beforeCommit: ({ stagingLayout }) => rebaseCodexStoragePaths({ ...options, stagingLayout })
   })
 });
-const workChatContextService = new WorkChatContextService({ store: domainStore, artifactService });
-let workChatOperationService = null;
+const projectChatContextService = new ProjectChatContextService({ store: domainStore, artifactService });
+let projectChatOperationService = null;
 let sessionCollaborationService = null;
 const sessionChannelService = new AsyncSessionChannelService({ store: domainStore });
 const channelMailbox = new AsyncSessionChannelMailboxService({ store: domainStore });
@@ -655,7 +655,7 @@ const handleCommittedProviderTerminalLifecycle = createProviderTerminalLifecycle
 });
 const assistantService = new AssistantService({
   store: domainStore,
-  workService,
+  projectService,
   intentResolver: createAssistantIntentResolver(storeSettings.choiceParserSettings()),
   onEntityChanged: (type, payload) => emitEvent(type, payload)
 });
@@ -853,7 +853,7 @@ const hostToolCatalog = createHostToolCatalog({
   getToolMaterializationPort: () => toolMaterializationPort,
   getPlatformOperationService: () => platformOperationService,
   getSessionMailboxService: () => sessionMailbox,
-  getWorkChatOperationService: () => workChatOperationService,
+  getProjectChatOperationService: () => projectChatOperationService,
   contextReadService
 });
 let toolHostService = null;
@@ -1037,7 +1037,7 @@ const claudeProviderRuntime = createClaudeProviderRuntime({
   inspectWorkspaceBinding: (input) => domainStore.readProviderWorkspaceProof(input),
   attachTools: async (attachment) => claudeToolHostAttachment(
     attachment,
-    await withWorkChatClaudeContext(
+    await withProjectChatClaudeContext(
       await claudeCollaborationRuntimeOptionsWithAgentContext(attachment.actorId, attachment.metadata),
       attachment.metadata
     )
@@ -1169,7 +1169,7 @@ const agentProviderRegistry = createProviderRuntimeRegistryComposition({
   manageCodexTurnChanges, updateCodexProviderConfiguration,
   updateCodexProviderPermissions, readCodexProviderAccountUsage,
   readCodexProviderSessionUsage, switchCodexProviderWorkspace,
-  codexToolHostAttachment, withWorkChatCodexContext,
+  codexToolHostAttachment, withProjectChatCodexContext,
   collaborationProviderRuntimeOptionsWithAgentContext
 });
 // Composition root: provider-specific executable ports are confined here.
@@ -1233,9 +1233,9 @@ agentProviderRegistry.executionPolicy = {
 const firstRunSetup = new FirstRunSetupService({
   runtimeSettings: providerRuntimeSettings,
   path: () => join(dataLocation.dataRoot, "first-run-setup.json"),
-  hasWorks: () => domainStore.firstRunHasWorks(),
+  hasProjects: () => domainStore.firstRunHasProjects(),
   hasProviderUsage: providerId => domainStore.firstRunHasProviderUsage(providerId),
-  firstWorkSession: () => domainStore.firstRunWorkSession(),
+  firstProjectSession: () => domainStore.firstRunProjectSession(),
   findAssistantSession: () => domainStore.firstRunAssistantSession(),
   createAssistantSession: async providerId => launchAgentSession({
     agent: await domainStore.ensureAssistantAgent(), providerId, title: "Corptie", prompt: ""
@@ -1246,7 +1246,7 @@ const firstRunSetup = new FirstRunSetupService({
     agentProviderRegistry.defaultProviderId = providerId;
     backgroundAgentService.defaultProviderId = providerId;
     trackStartupMaintenance(taskSummaryService.onProviderChanged());
-    workChatOperationService.defaultProviderId = providerId;
+    projectChatOperationService.defaultProviderId = providerId;
     sessionCollaborationService.defaultProviderId = providerId;
   },
   providers: [
@@ -1328,21 +1328,21 @@ async function assertSetupPathChangeAllowed(providerId, path) {
   }
 }
 
-workChatOperationService = new WorkChatOperationService({
+projectChatOperationService = new ProjectChatOperationService({
   store: domainStore,
-  workService,
-  contextService: workChatContextService,
-  workSessionStartApplicationService: {
-    start: (command) => workSessionStartApplicationService.start(command)
+  projectService,
+  contextService: projectChatContextService,
+  projectSessionStartApplicationService: {
+    start: (command) => projectSessionStartApplicationService.start(command)
   },
   defaultProviderId: agentProviderRegistry.defaultProviderId
 });
 sessionCollaborationService = createSessionCollaborationComposition({
   store: domainStore,
-  workService,
+  projectService,
   artifactService,
   collaborationCore,
-  getWorkSessionStartApplicationService: () => workSessionStartApplicationService,
+  getProjectSessionStartApplicationService: () => projectSessionStartApplicationService,
   defaultProviderId: agentProviderRegistry.defaultProviderId
 });
 const { setProviderRuntimeReadiness, decorateSessionForClient } = createSessionReadinessProjection({
@@ -1411,7 +1411,7 @@ async function applyOpenClackyToolPlanAtTurnBoundary(binding, plan, request) {
     providerBindingId: binding.providerBindingId,
     sessionId: binding.sessionId,
     sessionKind: binding.sessionKind,
-    workId: binding.workId,
+    projectId: binding.projectId,
     taskId: binding.taskId
   };
   const providerAttachment = openClackyToolHostAttachment({
@@ -1468,7 +1468,7 @@ const sessionApplicationService = createSessionApplicationComposition({
   assertForkDispatchAllowed: (sessionId) => sessionForkService.assertCanDispatch(sessionId),
   assertSessionRecoveryMessageBoundary,
   recoverSession: (input) => sessionRecoveryCoordinator.recover(input),
-  requireSessionReference: requireAsyncSessionReference, workChatContextService,
+  requireSessionReference: requireAsyncSessionReference, projectChatContextService,
   resolveContextReferences: (sessionId, options) => sessionContextReferenceService.resolve(sessionId, options),
   artifactService, memoryRecallService, memoryTopicService, mcpAssignmentRevisionForAgent,
   resolveAssignedCapabilities: async (agentId, reference) => (await sessionAbilityPreferences.inspect(reference)).abilities
@@ -1480,7 +1480,7 @@ observeSessionContextEvent = (context) => sessionApplicationService.observeSessi
 const { interruptUnifiedSession, respondUnifiedSessionApproval, respondUnifiedSessionUserInput } = createSessionInteractionCommands({
   store: domainStore, requireSessionReference: requireAsyncSessionReference, sessionApplicationService, providerEventIngestion,
   handleCommittedProviderTerminalLifecycle, sendUnifiedSessionMessage, emitEvent, now,
-  mcpInteractions, childTaskDiscard: () => workService.childTaskDiscardService,coordinationDecisions:()=>coordinationDecisionService,
+  mcpInteractions, childTaskDiscard: () => projectService.childTaskDiscardService,coordinationDecisions:()=>coordinationDecisionService,
   onInterruptRequested: async (entry) => {
     if(entry.reason==='parent_user_interrupt')await domainStore.recordManualChildStop({sessionId:entry.sessionId,turnId:entry.turnId,source:entry.source});
     if(entry.reason==='user_interrupt'){
@@ -1569,16 +1569,16 @@ sessionBindingReadinessProbe = new SessionBindingReadinessProbe({
   onChanged: (sessionId) => domainStore.touchSessionProjectionDependency(sessionId)
 });
 
-const workInitializationService = createWorkInitializationComposition({
-  store: domainStore, workService, sessionApplicationService, workDiscussionService, agentProviderRegistry,
+const projectInitializationService = createProjectInitializationComposition({
+  store: domainStore, projectService, sessionApplicationService, projectDiscussionService, agentProviderRegistry,
   getDefaultProviderId: () => agentProviderRegistry.defaultProviderId
 });
 platformOperationService = createPlatformOperationComposition({
-  databaseStore: domainStore, settings: () => storeSettings.settings(), workService, sessionApplicationService, artifactService,
-  workDiscussionService, agentProviderRegistry, workInitializationService,
+  databaseStore: domainStore, settings: () => storeSettings.settings(), projectService, sessionApplicationService, artifactService,
+  projectDiscussionService, agentProviderRegistry, projectInitializationService,
   collaborationCore, platformConfirmationService, sessionRuntimeReleaseService,
   listSessions: (input) => listGatewaySessions(input),
-  startWorkSession: (command) => workSessionStartApplicationService.start(command),
+  startProjectSession: (command) => projectSessionStartApplicationService.start(command),
   launchAgentSession: (input) => launchAgentSession(input),
   getDefaultProviderId: () => agentProviderRegistry.defaultProviderId,
   emitEvent
@@ -1699,7 +1699,7 @@ const { projectToolsetStatusForPath } = createProjectToolsetStatusReader({
   runtimeSourceIdentity
 });
 let worktreeAutoFollowService;
-const projectWorktreeStatusReader = createProjectWorktreeStatusReader({
+const repositoryWorktreeStatusReader = createRepositoryWorktreeStatusReader({
   store: domainStore, requireSessionReference: requireAsyncSessionReference, ensureLogicalRouteForProviderSession,
   projectToolsetAuthenticatedSession, projectToolsetStatusForPath,
   projectToolsets, gitWorkspaces, gitHubPushes,
@@ -1710,25 +1710,25 @@ const projectWorktreeStatusReader = createProjectWorktreeStatusReader({
       ? worktreeIntegrationJobService.get(job.id) : null;
   }
 });
-const { resolveProjectContext, performProjectDevelopmentServiceAction, performProjectWorkspaceAction } = createProjectActionHandlers({
+const { resolveRepositoryContext, performRepositoryDevelopmentServiceAction, performRepositoryWorkspaceAction } = createRepositoryActionHandlers({
   store: domainStore, gitWorkspaces, projectToolsets, gitCommitProtection, gitHubPushes,
   markdownCommitPolicy: new MarkdownCommitPolicyService({store:domainStore,gitWorkspaces,artifactService}),
-  rebuildAndRestartProjectService, generateUnownedWorktreeCommitMessage,
-  resolveProjectCommitProtection: (...args) => resolveProjectCommitProtection(...args)
+  rebuildAndRestartRepositoryService, generateUnownedWorktreeCommitMessage,
+  resolveRepositoryCommitProtection: (...args) => resolveRepositoryCommitProtection(...args)
 });
-const projectApplicationService = new ProjectApplicationService({
-  resolveProject: resolveProjectContext,
-  inspectWorkspaces: (project, options = {}) => gitWorkspaces.projectStatusForPath(
-    project.mainPath,
-    project.id,
+const repositoryApplicationService = new RepositoryApplicationService({
+  resolveRepository: resolveRepositoryContext,
+  inspectWorkspaces: (repository, options = {}) => gitWorkspaces.repositoryStatusForPath(
+    repository.mainPath,
+    repository.id,
     options
   ),
   inspectWorkspacePushStatus: (_project, workspace) => gitHubPushes.status({
     workingDirectory: workspace.path
   }),
-  inspectDevelopmentService: (project) => projectToolsetStatusForPath(project.mainPath),
-  performDevelopmentServiceAction: performProjectDevelopmentServiceAction,
-  performWorkspaceAction: performProjectWorkspaceAction
+  inspectDevelopmentService: (repository) => projectToolsetStatusForPath(repository.mainPath),
+  performDevelopmentServiceAction: performRepositoryDevelopmentServiceAction,
+  performWorkspaceAction: performRepositoryWorkspaceAction
 });
 const { controlPlaneSnapshot, readControlPlaneEntity, presentTaskForClient, readControlPlaneSnapshotEnvelope, readControlPlaneChanges } = createControlPlaneProjection({
   store: domainStore, environmentName, decorateSessionForClient
@@ -1744,34 +1744,34 @@ const { sessionDeletionPlan, sessionWorkspaceRecoveryStatus } = createSessionWor
 });
 const taskWorkspaceService = new TaskWorkspaceService({
   store: domainStore,
-  requireProject: (repositoryId) => projectApplicationService.requireProject(repositoryId),
-  inspectProject: (mainPath, repositoryId, options) => gitWorkspaces.projectStatusForPath(mainPath, repositoryId, options),
-  ensureWorktree: (input) => gitWorkspaces.ensureTaskWorktreeForProject(input),
+  requireRepository: (repositoryId) => repositoryApplicationService.requireRepository(repositoryId),
+  inspectRepository: (mainPath, repositoryId, options) => gitWorkspaces.repositoryStatusForPath(mainPath, repositoryId, options),
+  ensureWorktree: (input) => gitWorkspaces.ensureTaskWorktreeForRepository(input),
   restoreMissingWorktree: (input) => gitWorkspaces.restoreMissingWorktree(input)
 });
 const { inspectTaskWorktree, removeTaskDeletionWorktree, reclaimTaskWorktree } = createTaskWorktreeOperations({
-  store: domainStore, gitWorkspaces, projectApplicationService, emitEvent
+  store: domainStore, gitWorkspaces, repositoryApplicationService, emitEvent
 });
 const {
-  commitMessageForProjectWorktree, resolveProjectCommitProtection,
-  mergeProjectWorktree, restartProjectWorktree, commitProjectWorktree,
-  prepareProjectWorktreeCommit, generateProjectWorktreeCommitMessage
-} = createProjectWorktreeGitOperations({
+  commitMessageForRepositoryWorktree, resolveRepositoryCommitProtection,
+  mergeRepositoryWorktree, restartRepositoryWorktree, commitRepositoryWorktree,
+  prepareRepositoryWorktreeCommit, generateRepositoryWorktreeCommitMessage
+} = createRepositoryWorktreeGitOperations({
   store: domainStore, gitWorkspaces, gitCommitProtection, projectToolsets,
   generateSessionCommitMessage, generateUnownedWorktreeCommitMessage,
-  rebuildAndRestartProjectService, projectWorktreeStatus
+  rebuildAndRestartRepositoryService, repositoryWorktreeStatus
 });
-const { readUnresolvedGitEffects, resolveGitEffect } = createProjectGitEffectRecovery({
+const { readUnresolvedGitEffects, resolveGitEffect } = createRepositoryGitEffectRecovery({
   store: domainStore, gitWorkspaces
 });
 const { prepareGitHubPush, generateGitHubPushCommitMessage, confirmGitHubPush } = createSessionGitHubPushOperations({
   sessionApplicationService, gitHubPushes, projectWorkingDirectoryForSession,
   generateSessionCommitMessage, emitEvent
 });
-const { completeProjectWorktree, operateProjectWorktree } = createProjectWorktreeOperations({
+const { completeRepositoryWorktree, operateRepositoryWorktree } = createRepositoryWorktreeOperations({
   store: domainStore, gitWorkspaces, projectToolsets,
-  resolveProjectCommitProtection, commitMessageForProjectWorktree,
-  rebuildAndRestartProjectService, emitEvent
+  resolveRepositoryCommitProtection, commitMessageForRepositoryWorktree,
+  rebuildAndRestartRepositoryService, emitEvent
 });
 const {
   taskDeletionService, taskExecutionOrchestrator: composedTaskExecutionOrchestrator,
@@ -1779,15 +1779,15 @@ const {
 } = createTaskExecutionComposition({
   store: domainStore, inspectTaskWorktree, removeTaskDeletionWorktree,
   sessionApplicationService, artifactService, emitEvent,
-  workService, sessionRuntimeReleaseService, sessionWorktrees,
+  projectService, sessionRuntimeReleaseService, sessionWorktrees,
   ensureTaskWorkspace,
-  cancelTaskStartup: taskId => workSessionStartApplicationService.cancelForTaskDeletion(taskId),
-  cleanupTaskExecutionSpaces: taskId => workSessionStartApplicationService.managedSandboxCoordinator?.cleanupForTaskDeletion(taskId),
+  cancelTaskStartup: taskId => projectSessionStartApplicationService.cancelForTaskDeletion(taskId),
+  cleanupTaskExecutionSpaces: taskId => projectSessionStartApplicationService.managedSandboxCoordinator?.cleanupForTaskDeletion(taskId),
   cancelTaskIntegration: async (jobId, { actor, taskId }) => {
     const job = await domainStore.getWorktreeIntegrationJob(jobId);
     if (!job) return;
     const task = await domainStore.getTask(taskId);
-    if (actor?.type === "parent_session" && job.workId && job.workId !== task?.work_id) throw Object.assign(new Error("集成作业不在当前 Work。"), { code: "TASK_DELETE_FORBIDDEN" });
+    if (actor?.type === "parent_session" && job.projectId && job.projectId !== task?.project_id) throw Object.assign(new Error("集成作业不在当前项目。"), { code: "TASK_DELETE_FORBIDDEN" });
     return worktreeIntegrationJobService.cancel(jobId);
   }
 });
@@ -1847,17 +1847,17 @@ sessionApplicationService.coordinationRequests = coordinationRequestService;
 sessionApplicationService.coordinationTurns.requests = coordinationRequestService;
 taskCoordinationService.requests = coordinationRequestService;
 taskCoordinationService.unresolvedReviewError = async mainId => await sessionApplicationService.coordinationTurns.reviewFailure(mainId);
-workService.controlCoordinationRequest = (mainId, requestId, action) => action === "cancel"
+projectService.controlCoordinationRequest = (mainId, requestId, action) => action === "cancel"
   ? coordinationRequestService.cancel(mainId, requestId) : coordinationRequestService.retry(mainId, requestId);
-workService.recoverCoordinationShadow = async mainId => {
+projectService.recoverCoordinationShadow = async mainId => {
   const result = await shadowSessionService.requestRecovery(mainId, { force: true });
   await shadowSessionService.recover(sessionMailbox, mainId);
   if (result) await sessionApplicationService.coordinationTurns.recoverPendingShadowReviews(null, mainId);
   await taskCoordinationService.scheduleReports();
   return { recovered: Boolean(result), shadow: await shadowSessionService.summary(mainId) };
 };
-workService.assertCoordinationCanEnable = task => sessionApplicationService.coordinationTurns.assertCanEnable(task);
-workService.onCoordinationChanged = async taskId => {
+projectService.assertCoordinationCanEnable = task => sessionApplicationService.coordinationTurns.assertCanEnable(task);
+projectService.onCoordinationChanged = async taskId => {
   await sessionApplicationService.coordinationTurns.policyChanged(taskId);
   await taskCoordinationService.handleModeChanged(taskId);
   const task = await domainStore.getTask(taskId);
@@ -1872,27 +1872,27 @@ toolHostService.assertExecutionAllowed = async input => {
     });
   }
 };
-({ workSessionStartupCoordinator, workSessionStartApplicationService } = createWorkSessionStartupComposition({
-  store: domainStore, readDataRoot: () => dataLocation.dataRoot, workService, agentProviderRegistry, sessionApplicationService,
+({ projectSessionStartupCoordinator, projectSessionStartApplicationService } = createProjectSessionStartupComposition({
+  store: domainStore, readDataRoot: () => dataLocation.dataRoot, projectService, agentProviderRegistry, sessionApplicationService,
   forkContextForTask: (taskId) => sessionForkService.contextForTask(taskId),
   prepareConversationForkWorkspace: (...args) => prepareConversationForkWorkspace(...args),
   ensureTaskWorkspace,
-  createProviderWorkSession: (input) => createProviderWorkSession(input),
+  createProviderProjectSession: (input) => createProviderProjectSession(input),
   requiredWorkspaceInstructionSources, knownGlobalInstructionSources,
   admitReliableSessionMessage: (...args) => sessionMessageOperation.admitReliableMessage(...args),
-  projectApplicationService, gitWorkspaces,
+  repositoryApplicationService, gitWorkspaces,
   projectCodeApplicationService, resolveSessionProviderId, emitEvent
 }));
 const { sessionForkService, prepareConversationForkWorkspace } = createSessionForkOperations({
-  store: domainStore, layout: () => dataLocation.layout, agentProviderRegistry, sessionApplicationService, workService,
-  workSessionStartApplicationService, chatResourceService, collaborationCore,
+  store: domainStore, layout: () => dataLocation.layout, agentProviderRegistry, sessionApplicationService, projectService,
+  projectSessionStartApplicationService, chatResourceService, collaborationCore,
   createSessionThroughApplication: (...args) => createSessionThroughApplication(...args),
   emitEvent, createForkWorktree,
   cleanupArtifactCommitHook: cleanupRepositoryArtifactCommitHook
 });
-const { projectWorktreeIntegrationService, worktreeIntegrationJobService } = createWorktreeIntegrationServices({
-  store: domainStore, settings: () => storeSettings.settings(), projectApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
-  workService, artifactService, agentProviderRegistry, startPreparedWorkSession,
+const { repositoryWorktreeIntegrationService, worktreeIntegrationJobService } = createWorktreeIntegrationServices({
+  store: domainStore, settings: () => storeSettings.settings(), repositoryApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
+  projectService, artifactService, agentProviderRegistry, startPreparedProjectSession,
   admitReliableSessionMessage: (...args) => sessionMessageOperation.admitReliableMessage(...args),
   reclaimConflictTask: job => taskDeletionService.requestConflictCleanup(job),
   prepareConflictSession: async sessionId => {
@@ -1914,7 +1914,7 @@ const { projectWorktreeIntegrationService, worktreeIntegrationJobService } = cre
   authorizeAutomaticFollow: job => worktreeAutoFollowService?.authorizes(job) ?? false
 });
 worktreeAutoFollowService = new WorktreeAutoFollowService({
-  store: domainStore, readDetail: id => projectWorktreeStatusReader.worktreeDetail(id), jobs: worktreeIntegrationJobService,
+  store: domainStore, readDetail: id => repositoryWorktreeStatusReader.worktreeDetail(id), jobs: worktreeIntegrationJobService,
   readHead: path => gitWorkspaces.gitOutput(path, ["rev-parse", "--verify", "HEAD"]),
   onEvent: emitEvent
 });
@@ -1929,7 +1929,7 @@ childTaskDeliveryService = new ChildTaskDeliveryService({ store: domainStore, gi
   }
 });
 taskCompletionService.childDelivery = childTaskDeliveryService;
-workService.childTaskDeliveryService = childTaskDeliveryService;
+projectService.childTaskDeliveryService = childTaskDeliveryService;
 shadowSessionService.deliverChild = taskId => childTaskDeliveryService.requestShadowDelivery(taskId);
 const childTaskReclamationService = new ChildTaskReclamationService({ store: domainStore,
   artifacts: artifactService, resources: chatResourceService,
@@ -2014,7 +2014,7 @@ async function closeCoordinationEffects() {
   const pool = childArtifactReadPool; childArtifactReadPool = null;
   await pool?.close();
 }
-workService.taskCompletionService = taskCompletionService;
+projectService.taskCompletionService = taskCompletionService;
 const syncSessionChannelDeliveriesIntoAgentWorkQueue = () => domainStore.command("synchronizeChannelDeliveryQueue", [{ limit: 100, maxAttempts: 3 }]);
 const { resolveSessionChannelRequest } = createCollaborationConfirmationCommands({
   collaborationCore, sessionChannelService, sessionCollaborationService, emitEvent,
@@ -2033,10 +2033,10 @@ const { createSessionThroughApplication } = createSessionCreationOperation({
   desiredToolDomainIds, assertDirectory, emitEvent, sendUnifiedSessionMessage
 });
 const {
-  createProviderWorkSession, launchAgentSession, launchWorkChatSession,
-  ensureWorkChatSession, reconcileWorkChatsAtStartup
+  createProviderProjectSession, launchAgentSession, launchProjectChatSession,
+  ensureProjectChatSession, reconcileProjectChatsAtStartup
 } = createEntitySessionLaunchers({
-  store: domainStore, workService, collaborationCore, workChatContextService, workDiscussionService,
+  store: domainStore, projectService, collaborationCore, projectChatContextService, projectDiscussionService,
   agentProviderRegistry, environmentName, resolveSessionProviderId, createSessionThroughApplication
 });
 const { listGatewaySessions, listGatewaySessionPage, describeGatewaySession, listGatewayWorkspaces } = createGatewayInventoryReader({
@@ -2119,7 +2119,7 @@ const providerSessionRouteBootstrap = createProviderSessionRouteBootstrap({
 });
 const sessionProviderAttachments = createSessionProviderAttachments({
   store: domainStore, collaborationCore, ensureCollaborationAgentForSession,
-  sessionToolMetadata, toolHostService, workChatContextService
+  sessionToolMetadata, toolHostService, projectChatContextService
 });
 
 
@@ -2239,12 +2239,12 @@ function requiredToolDomainsForSession(context = {}) {
   });
 }
 
-function withWorkChatCodexContext(options, metadata) {
-  return sessionProviderAttachments.withWorkChatCodexContext(options, metadata);
+function withProjectChatCodexContext(options, metadata) {
+  return sessionProviderAttachments.withProjectChatCodexContext(options, metadata);
 }
 
-function withWorkChatClaudeContext(options, metadata) {
-  return sessionProviderAttachments.withWorkChatClaudeContext(options, metadata);
+function withProjectChatClaudeContext(options, metadata) {
+  return sessionProviderAttachments.withProjectChatClaudeContext(options, metadata);
 }
 async function readStoredSessionConversation(sessionId) {
   return (await domainStore.getItems(sessionId, 500)).flatMap((item) => {
@@ -2317,9 +2317,9 @@ function resolveSessionProviderId(provider) {
   return agentProviderRegistry.resolveId(requested, { useDefault: requested === "" });
 }
 
-async function startPreparedWorkSession(input) {
-  return startPreparedWorkSessionWithAuthority(input, {
-    store: domainStore, workService, workSessionStartApplicationService
+async function startPreparedProjectSession(input) {
+  return startPreparedProjectSessionWithAuthority(input, {
+    store: domainStore, projectService, projectSessionStartApplicationService
   });
 }
 
@@ -2463,8 +2463,8 @@ function scheduleAgentWorkDrain(sessionId, latencyTrace = null, taskId = null) {
   queueMicrotask(() => {
     logSessionMessageLatency(latencyTrace, "queue_drain_dispatched");
     drainAgentWork(sessionId).catch((error) => {
-      logError("agent-work.drain", error, { sessionId, stage: "drain" });
-      console.error(`[agent-work] session=${sessionId} drain failed: ${error.message}`);
+      logError("agent-project.drain", error, { sessionId, stage: "drain" });
+      console.error(`[agent-project] session=${sessionId} drain failed: ${error.message}`);
     });
   });
 }
@@ -2482,8 +2482,8 @@ function configuredProviderResponseDelay(name, fallback) {
 
 
 function unifiedErrorStatus(error) {
-  if (["SESSION_NOT_FOUND", "PROJECT_NOT_FOUND", "WORKSPACE_NOT_FOUND", "AGENT_PROVIDER_NOT_FOUND"].includes(error.code)) return 404;
-  if (["INVALID_PROJECT_ACTION", "INVALID_READ_SEQUENCE", "UNSUPPORTED_REASONING_LEVEL"].includes(error.code)) return 400;
+  if (["SESSION_NOT_FOUND", "REPOSITORY_NOT_FOUND", "WORKSPACE_NOT_FOUND", "AGENT_PROVIDER_NOT_FOUND"].includes(error.code)) return 404;
+  if (["INVALID_REPOSITORY_ACTION", "INVALID_READ_SEQUENCE", "UNSUPPORTED_REASONING_LEVEL"].includes(error.code)) return 400;
   if (["INVALID_MESSAGE", "NO_ACTIVE_RUN", "SESSION_BUSY", "SESSION_NOT_READY", "UNSUPPORTED_COMMAND", "CAPABILITY_UNSUPPORTED"].includes(error.code)) return 409;
   if (error.code === "FEISHU_SESSION_OCCUPIED") return 409;
   return 502;
@@ -2552,20 +2552,20 @@ async function mergeSessionWorktreeBeforeDeletion(sessionId, plan) {
 }
 
 function projectWorkingDirectoryForSession(sessionId) {
-  return projectWorktreeStatusReader.projectWorkingDirectoryForSession(sessionId);
+  return repositoryWorktreeStatusReader.projectWorkingDirectoryForSession(sessionId);
 }
 
 async function projectToolsetStatus(sessionId) {
-  return projectWorktreeStatusReader.projectToolsetStatus(sessionId);
+  return repositoryWorktreeStatusReader.projectToolsetStatus(sessionId);
 }
 
 
-async function rebuildAndRestartProjectService(workingDirectory, executionRoot = undefined) {
-  return projectWorktreeStatusReader.rebuildAndRestartProjectService(workingDirectory, executionRoot);
+async function rebuildAndRestartRepositoryService(workingDirectory, executionRoot = undefined) {
+  return repositoryWorktreeStatusReader.rebuildAndRestartRepositoryService(workingDirectory, executionRoot);
 }
 
-async function projectWorktreeStatus(sessionId, options) {
-  return projectWorktreeStatusReader.projectWorktreeStatus(sessionId, options);
+async function repositoryWorktreeStatus(sessionId, options) {
+  return repositoryWorktreeStatusReader.repositoryWorktreeStatus(sessionId, options);
 }
 
 async function ensureTaskWorkspace(input) {
@@ -2615,10 +2615,11 @@ const handleCollaborationRoutes = createCollaborationHttpRoutes({
 });
 
 const handleEntityRoutes = createEntityHttpRoutes({
-  readSettings: () => storeSettings.settings(), workInitializationService,
-  workService, hubService, collaborationRouter, memoryExtractor, memoryRecallService,
-  memoryLifecycleService, assistantService, workSessionStartApplicationService,
-  agentProviderRegistry, launchAgentSession, workDiscussionService, ensureWorkChatSession,
+  repositoryApplicationService,
+  readSettings: () => storeSettings.settings(), projectInitializationService,
+  projectService, hubService, collaborationRouter, memoryExtractor, memoryRecallService,
+  memoryLifecycleService, assistantService, projectSessionStartApplicationService,
+  agentProviderRegistry, launchAgentSession, projectDiscussionService, ensureProjectChatSession,
   requestedProviderId, createSessionThroughApplication, backgroundAgentService,
   skillRegistryService, inspectTaskWorktree, reclaimTaskWorktree, taskDeletionService,
   restartTaskForEntityRoutes, setTaskArchivedForEntityRoutes, taskExecutionOrchestrator,
@@ -2729,9 +2730,9 @@ const backendHttpPorts = Object.freeze({
   get parseChoiceStageWithConfiguredParser() { return parseChoiceStageWithConfiguredParser; },
   get handleProviderSetupHttpRequest() { return handleProviderSetupHttpRequest; },
   get firstRunSetup() { return firstRunSetup; },
-  get handleProjectWorkspaceHttpRequest() { return handleProjectWorkspaceHttpRequest; },
-  get projectApplicationService() { return projectApplicationService; },
-  get projectWorktreeIntegrationService() { return projectWorktreeIntegrationService; },
+  get handleRepositoryWorkspaceHttpRequest() { return handleRepositoryWorkspaceHttpRequest; },
+  get repositoryApplicationService() { return repositoryApplicationService; },
+  get repositoryWorktreeIntegrationService() { return repositoryWorktreeIntegrationService; },
   get worktreeIntegrationJobService() { return worktreeIntegrationJobService; },
   get handleSessionCollectionHttpRequest() { return input => handleSessionCollectionHttpRequest({ ...input, store: domainStore }); },
   get sessions() { return sessions; },
@@ -2750,15 +2751,15 @@ const backendHttpPorts = Object.freeze({
   get prepareGitHubPush() { return prepareGitHubPush; },
   get generateGitHubPushCommitMessage() { return generateGitHubPushCommitMessage; },
   get confirmGitHubPush() { return confirmGitHubPush; },
-  get projectWorktreeStatus() { return projectWorktreeStatus; },
+  get repositoryWorktreeStatus() { return repositoryWorktreeStatus; },
   get setWorktreeAutoFollow() { return (id, input) => worktreeAutoFollowService.set(id, input); },
-  get mergeProjectWorktree() { return mergeProjectWorktree; },
-  get prepareProjectWorktreeCommit() { return prepareProjectWorktreeCommit; },
-  get generateProjectWorktreeCommitMessage() { return generateProjectWorktreeCommitMessage; },
-  get commitProjectWorktree() { return commitProjectWorktree; },
-  get completeProjectWorktree() { return completeProjectWorktree; },
-  get operateProjectWorktree() { return operateProjectWorktree; },
-  get restartProjectWorktree() { return restartProjectWorktree; },
+  get mergeRepositoryWorktree() { return mergeRepositoryWorktree; },
+  get prepareRepositoryWorktreeCommit() { return prepareRepositoryWorktreeCommit; },
+  get generateRepositoryWorktreeCommitMessage() { return generateRepositoryWorktreeCommitMessage; },
+  get commitRepositoryWorktree() { return commitRepositoryWorktree; },
+  get completeRepositoryWorktree() { return completeRepositoryWorktree; },
+  get operateRepositoryWorktree() { return operateRepositoryWorktree; },
+  get restartRepositoryWorktree() { return restartRepositoryWorktree; },
   get readUnresolvedGitEffects() { return readUnresolvedGitEffects; },
   get resolveGitEffect() { return resolveGitEffect; },
   get handleSessionToolsetHttpRequest() { return handleSessionToolsetHttpRequest; },
@@ -2948,7 +2949,7 @@ startupStage("codexAccounts");
 if (firstRunSetup.state.defaultProviderId) {
   agentProviderRegistry.defaultProviderId = firstRunSetup.state.defaultProviderId;
   backgroundAgentService.defaultProviderId = firstRunSetup.state.defaultProviderId;
-  workChatOperationService.defaultProviderId = firstRunSetup.state.defaultProviderId;
+  projectChatOperationService.defaultProviderId = firstRunSetup.state.defaultProviderId;
   sessionCollaborationService.defaultProviderId = firstRunSetup.state.defaultProviderId;
 }
 await seedDevelopmentFixtures({
@@ -2964,9 +2965,9 @@ detailServiceFor(domainStore, detailMigration).configureBusinessPorts(createDeta
   databaseStore: domainStore, references: sessionContextReferenceService, artifacts: artifactService,
   schedules: scheduledSessionTaskService, observability: turnObservability,
   providerRegistry: agentProviderRegistry, verificationBudgetService,
-  readWorktree: id => projectWorktreeStatusReader.worktreeDetail(id)
+  readWorktree: id => repositoryWorktreeStatusReader.worktreeDetail(id)
 }));
-detailActionService = createLocalDetailBusinessActionService({ commandAPI: new ClientSessionAPI({ store: domainStore, messageStore: domainStore }), workService, store: domainStore, databaseStore: domainStore,
+detailActionService = createLocalDetailBusinessActionService({ commandAPI: new ClientSessionAPI({ store: domainStore, messageStore: domainStore }), projectService, store: domainStore, databaseStore: domainStore,
   documentService: detailServiceFor(domainStore, detailMigration),
   resolveSession: requireAsyncSessionReference, references: sessionContextReferenceService,
   artifacts: artifactService, schedules: scheduledSessionTaskService, observability: turnObservability, verificationBudgetService });
@@ -3042,30 +3043,30 @@ function startBackendRuntime() {
   startClientDeviceGateway({
     verificationBudgetService,executionChecklistService,
     sessionAbilityPreferences,
-    workInitializationService,
+    projectInitializationService,
     detailActionService, detailWritesAllowed: detailMigration.detailWritesAllowed,
     sessionPreparations: sessionBindingReadinessProbe.preparations,
-    store: domainStore, storeSettings, messageStore: domainStore, environmentName, developmentPreview, worktreeIntegrationJobService, projectApplicationService,
+    store: domainStore, storeSettings, messageStore: domainStore, environmentName, developmentPreview, worktreeIntegrationJobService, repositoryApplicationService,
     emitEvent, readSessionTimelineWindow, getTimelineReadPool, requireAsyncSessionReference,
     sessionContextReferenceService, artifactService, scheduledSessionTaskService,
-    turnObservability, agentProviderRegistry, switchSessionProvider, workService,
+    turnObservability, agentProviderRegistry, switchSessionProvider, projectService,
     inspectTaskWorktree, reclaimTaskWorktree, sendUnifiedSessionMessage,
-    readSessionWorktree: id => projectWorktreeStatusReader.worktreeDetail(id),
+    readSessionWorktree: id => repositoryWorktreeStatusReader.worktreeDetail(id),
     setWorktreeAutoFollow: (id, input) => worktreeAutoFollowService.set(id, input),
     admitReliableMessage: sessionMessageOperation.admitReliableMessage,
     interruptUnifiedSession, cancelQueuedUserMessage, deleteUserMessage, respondUnifiedSessionApproval, respondUnifiedSessionUserInput,
     resolveSessionChannelRequest,
-    publishStateChangesIfNeeded, workDiscussionService, sessionApplicationService,
-    workSessionStartApplicationService, chatResourceService, launchAgentSession, decorateSessionForClient,
+    publishStateChangesIfNeeded, projectDiscussionService, sessionApplicationService,
+    projectSessionStartApplicationService, chatResourceService, launchAgentSession, decorateSessionForClient,
     readSessionUsage, setTaskArchivedForEntityRoutes, restartTaskForEntityRoutes,
-    taskDeletionService, clearWorkAvatarFile, createTaskAndSession,
+    taskDeletionService, clearProjectAvatarFile, createTaskAndSession,
     getClientDeviceGateway: () => clientDeviceGateway,
     onReady: gateway => { clientDeviceGateway = gateway; }
   });
   firstScreenMaintenance.run(() => scheduleBackendStartupMaintenance({
     taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
     readMovedWorktrees: () => domainStore.prepareStartupSessionInventory(), worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
-    reconcileWorkChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
+    reconcileProjectChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
     tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
     skillRegistryService, legacySessionHistoryRepairService, childTaskDeliveryService, taskCoordinationService
   }));
@@ -3081,7 +3082,7 @@ const {
 });
 const { runProviderStartupMaintenance } = createProviderStartupMaintenance({
   resumeSessionPreparationsAtStartup: () => sessionBindingReadinessProbe.preparations.resumeAtStartup(),
-  workSessionStartupCoordinator, projectToolsetInitializer,
+  projectSessionStartupCoordinator, projectToolsetInitializer,
   environmentName, bundledAgentMemoryPath, collaborationMcpServerPath,
   codexRuntime, openClackyManager, emptyCodexBindingPreflight,
   toolBootstrapBindingPreflight, setProviderRuntimeReadiness,

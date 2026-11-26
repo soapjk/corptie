@@ -121,12 +121,12 @@ test("account import failures are logged without credential request fields", asy
   } finally { console.error = original; }
 });
 
-test("completed launch reads skip provider discovery and preserve the works flag", async () => {
+test("completed launch reads skip provider discovery and preserve the projects flag", async () => {
   const f = fixture();
   f.dependencies.firstRunSetup.state = { completed: true };
-  f.dependencies.firstRunSetup.hasWorks = async () => false;
+  f.dependencies.firstRunSetup.hasProjects = async () => false;
   const result = await f.dispatch("/first-run?view=launch").result;
-  assert.deepEqual(result.body, { completed: true, hasWorks: false, providers: [] });
+  assert.deepEqual(result.body, { completed: true, hasProjects: false, providers: [] });
   assert.deepEqual(f.calls, []);
   await f.dispatch("/first-run").result;
   f.dependencies.firstRunSetup.state.completed = false;

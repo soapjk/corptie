@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { ManagedSandboxStartupCoordinator } from "../src/application/managedSandboxStartupCoordinator.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 test("managed Sandbox starts a non-Git Task in an isolated copy and persists its ExecutionSpace", async () => {
@@ -20,28 +20,28 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
     await store.initialize();
     await import("node:fs/promises").then(({ mkdir }) => mkdir(source, { recursive: true }));
     await writeFile(join(source, "brief.md"), "original");
-    const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
+    const projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });
     const agent = store.createAgent({ id: "agent:worker", name: "Worker", role: "independentContributor" });
     store.createWorkspace({ workspaceId: "workspace:plain", kind: "linkedLocal", ownership: "userManaged", rootPath: source });
-    const work = (await workService.createWork({
+    const project = (await projectService.createProject({
       id: "work:plain", name: "Plain", workspaceId: "workspace:plain",
       contributorAgentIds: [agent.agentId]
     }));
-    const task = (await workService.createTask({
-      id: "task:plain", workId: work.id, title: "Write_docs", mainAgentId: agent.agentId
+    const task = (await projectService.createTask({
+      id: "task:plain", projectId: project.id, title: "Write_docs", mainAgentId: agent.agentId
     }));
-    store.createSession({ id: "session:source", provider: "codex-app-server", title: "Work discussion",
-      sessionKind: "workChat", workId: work.id, agentId: agent.agentId, cwd: source });
+    store.createSession({ id: "session:source", provider: "codex-app-server", title: "Project discussion",
+      sessionKind: "projectChat", projectId: project.id, agentId: agent.agentId, cwd: source });
     store.createLogicalSessionRoute({ logicalSessionId: "logical:source", legacySessionId: "session:source",
       providerId: "codex-app-server", providerSessionId: "sandbox-source", providerThreadId: "sandbox-source",
-      boundCwd: source, sessionName: "Work discussion" });
+      boundCwd: source, sessionName: "Project discussion" });
     let createdCwd = null;
-    const providerWorkSessionPort = {
+    const providerProjectSessionPort = {
       async createSession(input) {
         createdCwd = input.workspace.canonicalWorktreePath;
         store.createSession({
           id: "codex:sandbox", title: "Write docs", provider: "codex-app-server",
-          agentId: agent.agentId, sessionKind: "worker", workId: work.id,
+          agentId: agent.agentId, sessionKind: "worker", projectId: project.id,
           taskId: task.id, cwd: createdCwd, external: {
             provider: "codex-app-server", threadId: "sandbox-thread", cwd: createdCwd
           }, deferTaskProjection: true
@@ -63,7 +63,7 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
       async compensateSession() {}
     };
     const coordinator = new ManagedSandboxStartupCoordinator({
-      store:workWorkspaceTestStore(store), providerWorkSessionPort, root: join(dataRoot, "execution-spaces")
+      store:projectWorkspaceTestStore(store), providerProjectSessionPort, root: join(dataRoot, "execution-spaces")
     });
     const command = {
       taskId: task.id, assigneeAgentId: agent.agentId, expectedTaskVersion: task.resource_version,
@@ -71,7 +71,7 @@ test("managed Sandbox starts a non-Git Task in an isolated copy and persists its
       sourceSessionId: "logical:source", dispatchInitialTurn: false
     };
     const authorization = {
-      providerId: "codex-app-server", workId: work.id, workspaceId: "workspace:plain",
+      providerId: "codex-app-server", projectId: project.id, workspaceId: "workspace:plain",
       workspaceRootPath: source, workspaceUpdatedAt: store.getWorkspace("workspace:plain").updatedAt,
       executionStrategy: "managedSandbox"
     };

@@ -8,7 +8,7 @@ import { createCodexAppServerProvider } from "../src/agent-provider/providers/co
 import { createClaudeAgentSdkProvider } from "../src/agent-provider/providers/claudeAgentSdkProvider.mjs";
 import { createOpenClackyProvider } from "../src/agent-provider/providers/openClackyProvider.mjs";
 import { mapCodexProviderNotification, mapClaudeProviderEvent } from "../src/application/providerEventEnvelope.mjs";
-import { mergeWorkerSessionContexts } from "../src/application/workSessionContext.mjs";
+import { mergeWorkerSessionContexts } from "../src/application/projectSessionContext.mjs";
 
 const reference = { sessionId: "s", requestedSessionId: "s", logicalSessionId: "logical:s", bindingId: "b",
   providerSessionId: "thread:s", providerId: "provider", routingVersion: 1 };

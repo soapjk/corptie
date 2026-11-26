@@ -1,3 +1,4 @@
+import { PROJECT_BACKUP_FORMAT, readArtifactBackupManifest } from "./artifactBackupManifest.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { access, link, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -375,13 +376,13 @@ export class AsyncArtifactService {
     return { artifactId: id, version: plan.version.version, path, mimeType: plan.version.mimeType,
       suggestedFilename: artifactSuggestedFilename(plan.artifact.title, plan.version.mimeType) };
   }
-  async backupWork(contextInput, input = {}) {
+  async backupProject(contextInput, input = {}) {
     const context = await artifactAuthorityDTO(contextInput), scope = await this.store.readArtifactBackupScope(context, input);
     const destination = resolve(String(input.destinationPath ?? ""));
     await assertArtifactExportOutsideProjects({ destinationPath: destination, projectRoots: scope.projectRoots });
     const { effectId } = await this.admitFileEffect("backup", context, null, input);
     await mkdir(destination, { recursive: false, mode: 0o700 });
-    const manifest = { format: "corptie-work-artifact-backup-v1", workId: scope.context.workId,
+    const manifest = { format: PROJECT_BACKUP_FORMAT, projectId: scope.context.projectId,
       environment: scope.environment, createdAt: this.clock(), artifacts: [], storageDirectories: [] };
     const directories = new Map(); let after = "";
     for (;;) {
@@ -412,14 +413,14 @@ export class AsyncArtifactService {
     await knowledgeCommand(this.store, "completeArtifactBackupEffect", [effectId]);
     return { destinationPath: destination, artifactCount: manifest.artifacts.length, format: manifest.format };
   }
-  async restoreWork(contextInput, input = {}) {
+  async restoreProject(contextInput, input = {}) {
     const context = await artifactAuthorityDTO(contextInput), scope = await this.store.readArtifactBackupScope(context, input);
     const source = resolve(String(input.sourcePath ?? ""));
     const raw = await readFile(join(source, "manifest.json"));
     if (raw.length > 16 * 1024 * 1024) throw Object.assign(new Error("Backup manifest is too large."), { code: "ARTIFACT_BACKUP_FORMAT_INVALID" });
-    const manifest = JSON.parse(raw.toString("utf8"));
-    if (manifest?.format !== "corptie-work-artifact-backup-v1" || !Array.isArray(manifest.artifacts)) throw Object.assign(new Error("Unsupported Artifact backup."), { code: "ARTIFACT_BACKUP_FORMAT_INVALID" });
-    if (manifest.workId !== scope.context.workId) throw Object.assign(new Error("Backup belongs to another Work."), { code: "ARTIFACT_CROSS_WORK_FORBIDDEN" });
+    const manifest = readArtifactBackupManifest(raw.toString("utf8"));
+    if (manifest?.format !== PROJECT_BACKUP_FORMAT || !Array.isArray(manifest.artifacts)) throw Object.assign(new Error("Unsupported Artifact backup."), { code: "ARTIFACT_BACKUP_FORMAT_INVALID" });
+    if (manifest.projectId !== scope.context.projectId) throw Object.assign(new Error("Backup belongs to another Project."), { code: "ARTIFACT_CROSS_PROJECT_FORBIDDEN" });
     let restoredArtifacts = 0, verifiedContentObjects = 0;
     for (const entry of manifest.artifacts) {
       const operationId = `artifact-restore:${this.idFactory()}`;
@@ -468,10 +469,10 @@ export class AsyncArtifactService {
   }
   async disposeBoundArtifactsForTaskDeletion(contextInput, taskId, disposition) {
     const context = await artifactAuthorityDTO(contextInput);
-    if (disposition !== "work") return knowledgeCommand(this.store, "artifactCommitTaskDisposalDatabase", [context, taskId, disposition]);
+    if (disposition !== "project") return knowledgeCommand(this.store, "artifactCommitTaskDisposalDatabase", [context, taskId, disposition]);
     const plan = await this.store.artifactTaskDisposalPlanDatabase(context, taskId, disposition);
     for (const artifact of plan.artifacts) await this.transferOwnership(contextInput, artifact.artifactId, {
-      scope: "work", expectedResourceVersion: artifact.resourceVersion,
+      scope: "project", expectedResourceVersion: artifact.resourceVersion,
       idempotencyKey: `task-deletion:${taskId}:${artifact.artifactId}:${artifact.resourceVersion}` });
     return { disposition, artifactIds: plan.artifacts.map(value => value.artifactId) };
   }
@@ -568,7 +569,7 @@ export class AsyncArtifactService {
 // submit a follow-up commit. New work is rejected before touching any file.
 for (const name of ["get", "readPinnedEvidence", "readDocument", "verifyIntegrity", "readMessageImage",
   "downloadForUser", "materialize", "exportArtifact", "promoteToRepository", "promoteExistingRepositoryFileFromUserDecision",
-  "localFile", "backupWork", "restoreWork", "patch", "importLocalFile", "migrateStorageLayout"]) {
+  "localFile", "backupProject", "restoreProject", "patch", "importLocalFile", "migrateStorageLayout"]) {
   const execute = AsyncArtifactService.prototype[name];
   Object.defineProperty(AsyncArtifactService.prototype, name, { value: function (...args) {
     if (this.closed || this.paused) return Promise.reject(unavailable(this));

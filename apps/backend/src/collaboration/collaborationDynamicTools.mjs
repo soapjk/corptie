@@ -2,7 +2,7 @@ import {
   agentIdSchema,
   COLLABORATION_RELATION_TYPES,
   sessionIdSchema,
-  workIdSchema,
+  projectIdSchema,
   taskFieldsSchema,
   taskIdSchema
 } from "../domain/taskToolSchema.mjs";
@@ -13,9 +13,9 @@ const artifactRelations = [
 ];
 const artifactReferenceSchema = {
   type: "object",
-  description: "Optional existing Artifact to authorize for the new Task. The authenticated Session must already be able to read it, and it must belong to the same Work.",
+  description: "Optional existing Artifact to authorize for the new Task. The authenticated Session must already be able to read it, and it must belong to the same Project.",
   properties: {
-    artifact_id: { type: "string", pattern: "^artifact:", description: "Existing Work Artifact identity." },
+    artifact_id: { type: "string", pattern: "^artifact:", description: "Existing Project Artifact identity." },
     relation: { type: "string", enum: artifactRelations },
     required: { type: "boolean" },
     version_policy: { type: "string", enum: ["fixed", "latest_approved"] },
@@ -53,17 +53,17 @@ function tool(name, description, properties = {}, required = [], constraints = {
 }
 
 export const collaborationDynamicTools = Object.freeze([
-  tool("corptie_collaboration_capabilities", "Read collaboration actions authorized for this exact authenticated Session. Session is the only actor and routing principal; Agent, Work, and Task are resources bound to it."),
-  tool("corptie_sessions_discover", "Discover collaboration-receiving Sessions only after a direct recipient_session_name lookup returns RECIPIENT_SESSION_NOT_FOUND or RECIPIENT_SESSION_ALIAS_AMBIGUOUS. Without peer filters, results stay in the authenticated Work; explicit agent_id/work_id filters may return minimal peer-Work routing descriptors with Workspace and Provider details redacted.", {
+  tool("corptie_collaboration_capabilities", "Read collaboration actions authorized for this exact authenticated Session. Session is the only actor and routing principal; Agent, Project, and Task are resources bound to it."),
+  tool("corptie_sessions_discover", "Discover collaboration-receiving Sessions only after a direct recipient_session_name lookup returns RECIPIENT_SESSION_NOT_FOUND or RECIPIENT_SESSION_ALIAS_AMBIGUOUS. Without peer filters, results stay in the authenticated Project; explicit agent_id/project_id filters may return minimal peer-Project routing descriptors with Workspace and Provider details redacted.", {
     agent_id: agentIdSchema,
-    work_id: workIdSchema,
+    project_id: projectIdSchema,
     task_id: taskIdSchema,
-    session_kind: { type: "string", enum: ["workChat", "worker", "assistantChat", "legacy"] }
+    session_kind: { type: "string", enum: ["projectChat", "worker", "assistantChat", "legacy"] }
   }),
-  tool("corptie_sessions_get", "Read one visible logical Session without assuming that Sessions owned by the same Agent share context. Peer-Work results expose only the minimal collaboration route.", {
+  tool("corptie_sessions_get", "Read one visible logical Session without assuming that Sessions owned by the same Agent share context. Peer-Project results expose only the minimal collaboration route.", {
     session_id: sessionIdSchema
   }, ["session_id"]),
-  tool("corptie_collaboration_tasks_list", "List Tasks visible to this Session. Work Chat sees its Work; Worker sees its bound Task and explicitly related collaboration Tasks."),
+  tool("corptie_collaboration_tasks_list", "List Tasks visible to this Session. Project Chat sees its Project; Worker sees its bound Task and explicitly related collaboration Tasks."),
   tool("corptie_collaboration_tasks_get", "Read one Task visible to this Session.", {
     task_id: taskIdSchema
   }, ["task_id"]),
@@ -85,10 +85,10 @@ export const collaborationDynamicTools = Object.freeze([
   tool("corptie_task_dispatch_retry", "Retry failed child preparation with the original dispatch identity and frozen runtime settings. Existing mailbox/Provider receipts are reconciled first; an accepted or uncertain instruction is never blindly resent.", {
     dispatch_id: { type: "string", minLength: 1 }
   }, ["dispatch_id"]),
-  tool("corptie_collaboration_tasks_create", "Create a Task and its companion Worker Session. Child creation is autonomous: the authenticated parent Session decides when and how many children to create, without explicit user creation requests, message evidence, confirmation or a total creation quota. Specify parent_task_id; no parent version is needed; Worker may target only its bound root Task, Work Chat a root in its Work. Prefer create_batch for 1-10 children per call. Independent Tasks (parent omitted/null) require authoritative current direct-user turn evidence. Never use platform administration as a fallback.", {
+  tool("corptie_collaboration_tasks_create", "Create a Task and its companion Worker Session. Child creation is autonomous: the authenticated parent Session decides when and how many children to create, without explicit user creation requests, message evidence, confirmation or a total creation quota. Specify parent_task_id; no parent version is needed; Worker may target only its bound root Task, Project Chat a root in its Project. Prefer create_batch for 1-10 children per call. Independent Tasks (parent omitted/null) require authoritative current direct-user turn evidence. Never use platform administration as a fallback.", {
     title: { type: "string", minLength: 1 },
 
-    parent_task_id: { type: ["string", "null"], minLength: 1, description: "Explicit same-Work root Task; omit/null for independent creation." },
+    parent_task_id: { type: ["string", "null"], minLength: 1, description: "Explicit same-Project root Task; omit/null for independent creation." },
     expected_parent_resource_version: { type: "integer", minimum: 1, description: "Deprecated optional compatibility field; ignored for creation." },
     priority: taskFieldsSchema.priority,
     agent_id: agentIdSchema,
@@ -105,7 +105,7 @@ export const collaborationDynamicTools = Object.freeze([
         then: {},
         else: {required:["logical_session_id","user_message_event_id","user_message_sequence","turn_id"]} }]
     }),
-  tool("corptie_collaboration_tasks_create_batch", "Autonomously create 1-10 child Tasks and companion Worker Sessions in ONE call. The parent Session decides when and how many; no explicit user creation request, message/turn evidence, confirmation or total child quota is required. Worker may target only its bound root Task; Work Chat a root in its Work. No parent version is needed. Each item needs a stable idempotency_key; retry failed items with the SAME keys. Returns per-item success/failure and recovery; partial success is not rolled back. Never fall back to platform administration.", {
+  tool("corptie_collaboration_tasks_create_batch", "Autonomously create 1-10 child Tasks and companion Worker Sessions in ONE call. The parent Session decides when and how many; no explicit user creation request, message/turn evidence, confirmation or total child quota is required. Worker may target only its bound root Task; Project Chat a root in its Project. No parent version is needed. Each item needs a stable idempotency_key; retry failed items with the SAME keys. Returns per-item success/failure and recovery; partial success is not rolled back. Never fall back to platform administration.", {
     parent_task_id: taskIdSchema,
     expected_parent_resource_version: { type: "integer", minimum: 1 },
     logical_session_id: { type: "string", minLength: 1 },
@@ -124,14 +124,14 @@ export const collaborationDynamicTools = Object.freeze([
       }, required: ["title", "agent_id", "idempotency_key"]
     } }
   }, ["parent_task_id", "items"]),
-  tool("corptie_collaboration_tasks_relate", "Establish an allowed source/parent/dependency relation inside the authenticated Work; Worker relations must include its bound Task.", {
+  tool("corptie_collaboration_tasks_relate", "Establish an allowed source/parent/dependency relation inside the authenticated Project; Worker relations must include its bound Task.", {
     task_id: taskIdSchema,
     target_task_id: taskIdSchema,
     relationship: { type: "string", enum: [...COLLABORATION_RELATION_TYPES] }
   }, ["task_id", "target_task_id", "relationship"]),
-  tool("corptie_collaboration_tasks_share_artifact", "Grant one same-Work, explicitly related Task read-only access to an Artifact. Worker Sessions may share only Artifacts owned by their current Task; recipients cannot re-share received Artifacts.", {
+  tool("corptie_collaboration_tasks_share_artifact", "Grant one same-Project, explicitly related Task read-only access to an Artifact. Worker Sessions may share only Artifacts owned by their current Task; recipients cannot re-share received Artifacts.", {
     task_id: taskIdSchema,
-    artifact_id: { type: "string", pattern: "^artifact:", description: "Artifact owned by the sharing Task, or any same-Work Artifact when called by Work Chat." },
+    artifact_id: { type: "string", pattern: "^artifact:", description: "Artifact owned by the sharing Task, or any same-Project Artifact when called by Project Chat." },
     relation: { type: "string", enum: artifactRelations },
     required: { type: "boolean" },
     version_policy: { type: "string", enum: ["fixed", "latest_approved"] },
@@ -150,11 +150,11 @@ export const collaborationDynamicTools = Object.freeze([
   tool("corptie_services_describe", "Describe a service, its owner, endpoint, version, metadata, and consumers.", {
     service_id: { type: "string", minLength: 1 }
   }, ["service_id"]),
-  tool("corptie_collaboration_channel_open", "Send a first or follow-up message directly to an exact @Session name, opening or reusing its durable Channel. Pass recipient_session_name immediately without pre-discovery; the server resolves exact names and aliases (with or without @). Only if it returns structured not-found or ambiguity details should you discover Sessions and retry with recipient_session_id. Current direct parent/child Sessions in the same Work auto-authorize in BOTH directions, including child-first contact: call normally without asking for separate approval. The server checks current bindings and respects revocation; unrelated pairs retain ordinary authorization. A missing target may be created only through explicit user confirmation. Messages are stored directly in the recipient mailbox.", {
+  tool("corptie_collaboration_channel_open", "Send a first or follow-up message directly to an exact @Session name, opening or reusing its durable Channel. Pass recipient_session_name immediately without pre-discovery; the server resolves exact names and aliases (with or without @). Only if it returns structured not-found or ambiguity details should you discover Sessions and retry with recipient_session_id. Current direct parent/child Sessions in the same Project auto-authorize in BOTH directions, including child-first contact: call normally without asking for separate approval. The server checks current bindings and respects revocation; unrelated pairs retain ordinary authorization. A missing target may be created only through explicit user confirmation. Messages are stored directly in the recipient mailbox.", {
     recipient_session_name: { type: "string", minLength: 1, description: "Exact Session name or alias, optionally prefixed with @. Prefer this direct route before Session discovery." },
     recipient_session_id: sessionIdSchema,
     session_agent_id: { ...agentIdSchema, description: "Agent resource used only when Corptie must create the target Worker Session." },
-    target_work_id: workIdSchema,
+    target_project_id: projectIdSchema,
     task_id: taskIdSchema,
     title: { type: "string", minLength: 1 },
     body: { type: "string", minLength: 1 },
@@ -196,7 +196,7 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
   const handlers = {
     corptie_collaboration_capabilities: () => client.get("/internal/collaboration/session-capabilities"),
     corptie_sessions_discover: () => client.get("/internal/collaboration/sessions", {
-      agentId: input.agent_id, workId: input.work_id,
+      agentId: input.agent_id, projectId: input.project_id,
       taskId: input.task_id, sessionKind: input.session_kind
     }),
     corptie_sessions_get: () => client.get(`/internal/collaboration/sessions/${encodeURIComponent(input.session_id)}`),
@@ -238,7 +238,7 @@ export async function callCollaborationDynamicTool(client, name, input = {}) {
       sessionAgentId: input.session_agent_id,
       recipientSessionName: input.recipient_session_name,
       recipientSessionId: input.recipient_session_id,
-      targetWorkId: input.target_work_id,
+      targetProjectId: input.target_project_id,
       taskId: input.task_id,
       title: input.title,
       body: input.body,

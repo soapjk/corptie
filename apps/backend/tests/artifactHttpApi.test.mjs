@@ -4,13 +4,13 @@ import test from "node:test";
 
 import { handleArtifactHttpRequest } from "../src/application/artifactHttpApi.mjs";
 
-test("Work Artifact HTTP list always scopes rows and count to the same Work", async () => {
+test("Project Artifact HTTP list always scopes rows and count to the same Project", async () => {
   let options;
-  const result = await exchange({ method: "GET", path: "/works/work%3Aone/artifacts?limit=10", service: {
-    list(context, input) { assert.equal(context.workId, "work:one"); options = input; return []; },
-    store: { countArtifactsByWork(workId) { assert.equal(workId, "work:one"); return 0; } }
+  const result = await exchange({ method: "GET", path: "/projects/work%3Aone/artifacts?limit=10", service: {
+    list(context, input) { assert.equal(context.projectId, "work:one"); options = input; return []; },
+    store: { countArtifactsByProject(projectId) { assert.equal(projectId, "work:one"); return 0; } }
   } });
-  assert.equal(result.statusCode, 200); assert.equal(options.currentWorkOnly, true);
+  assert.equal(result.statusCode, 200); assert.equal(options.currentProjectOnly, true);
   assert.deepEqual(result.body, { artifacts: [], totalCount: 0, nextOffset: null });
 });
 
@@ -25,7 +25,7 @@ test("Task Artifact HTTP list preserves the scoped service projection", async ()
   const calls = [];
   const service = {
     store: {
-      getTask: (id) => id === "task:one" ? { id, work_id: "work:one" } : null,
+      getTask: (id) => id === "task:one" ? { id, project_id: "work:one" } : null,
       countArtifactsReferencedByTask: () => 1
     },
     listForTask(context, taskId) {
@@ -42,7 +42,7 @@ test("Task Artifact HTTP list preserves the scoped service projection", async ()
 test("Task private publish HTTP maps optimistic pin and idempotency fields", async () => {
   let received = null;
   const service = {
-    store: { getTask: () => ({ work_id: "work:one" }) },
+    store: { getTask: () => ({ project_id: "work:one" }) },
     async publishAndRepin(context, artifactId, input) {
       received = { context, artifactId, input };
       return { artifactId, version: { version: 2 }, reference: { pinnedVersion: 2 }, operationStatus: "completed" };
@@ -67,10 +67,10 @@ test("Task private publish HTTP maps optimistic pin and idempotency fields", asy
 
 test("Artifact HTTP returns a structured deadline failure instead of hanging", async () => {
   const service = {
-    async backupWork() { return new Promise(() => {}); }
+    async backupProject() { return new Promise(() => {}); }
   };
   const result = await exchange({
-    method: "POST", path: "/works/work%3Aone/artifacts/backup",
+    method: "POST", path: "/projects/work%3Aone/artifacts/backup",
     service, body: {}, requestTimeoutMs: 10
   });
   assert.equal(result.statusCode, 503);

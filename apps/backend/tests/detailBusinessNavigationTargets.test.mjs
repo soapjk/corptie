@@ -7,10 +7,10 @@ test("focus Task target preserves exact authorized read-port Session, never Task
   const task = { id: "task", title: "Task", current_session_id: "session-b" };
   const sessions = new Map([["session-a", { id: "session-a", taskId: "task" }], ["session-b", { id: "session-b", taskId: "task" }]]);
   const ports = createDetailBusinessReadPorts({ store: {
-    listTasksByWork: () => [task], getSession: id => sessions.get(id),
+    listTasksByProject: () => [task], getSession: id => sessions.get(id),
     getLogicalSessionByLegacySessionId: id => ({ logicalSessionId: `logical:${id}`, legacySessionId: id })
   } });
-  const scope = { session: { id: "current-work-chat", sessionKind: "workChat" }, work: { id: "work" } };
+  const scope = { session: { id: "current-project-chat", sessionKind: "projectChat" }, project: { id: "project" } };
   const before = ports.focusTasks.read(scope).items[0];
   assert.deepEqual(detailBusinessNavigationTarget("focusTasks", before), { resourceType: "session", id: "logical:session-b" });
   task.current_session_id = "session-a";

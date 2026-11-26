@@ -71,7 +71,7 @@ export function detailDocumentCacheScope(identity, sessionId, options = {}) {
 }
 const matchesScope = (scope, filter) => Object.entries(filter).every(([key, value]) => scope[key] === value);
 const resourceScope = scope => ({ session: { id: scope.session.id }, logicalSessionId: scope.logicalSessionId,
-  task: scope.task ? { id: scope.task.id } : null, work: scope.work ? { id: scope.work.id } : null });
+  task: scope.task ? { id: scope.task.id } : null, project: scope.project ? { id: scope.project.id } : null });
 
 // Accept is already authenticated and forwarded by the secure relay. Do not
 // introduce a new custom header that installed relay hosts would strip.
@@ -136,7 +136,7 @@ export class DetailDocumentService {
     if (!this.#richReadEnabled) throw failure("DETAIL_CATALOG_UNSUPPORTED", 409);
     const identity = trustedIdentity(authenticate(), true), scope = this.scope(id), reader = this.businessReader,
       epoch = this.businessPortsEpoch, retired = this.nativeRetireEpoch,
-      bound = digest({ task: scope.task, taskHierarchy: scope.taskHierarchy, parentSessionId: scope.parentSessionId, work: scope.work, session: scope.logicalSessionId }),
+      bound = digest({ task: scope.task, taskHierarchy: scope.taskHierarchy, parentSessionId: scope.parentSessionId, project: scope.project, session: scope.logicalSessionId }),
       authority = cacheScope(identity, scope.logicalSessionId, DETAIL_NATIVE_BUSINESS_PROFILE, []);
     const names = eligibleNativeBusinessModules(scope);
     if (!names.length || !reader) throw failure("DETAIL_CATALOG_UNSUPPORTED", 409);
@@ -156,9 +156,9 @@ export class DetailDocumentService {
         this.clearCache(owner); throw failure("DETAIL_IDENTITY_CHANGED", 403);
       }
       if (reader !== this.businessReader || epoch !== this.businessPortsEpoch || retired !== this.nativeRetireEpoch || entry.retired || this.nativeEntries.get(key) !== entry) throw failure("DETAIL_SCOPE_RETIRED", 409);
-      if (entry.resources.task?.id !== next.task?.id || entry.resources.work?.id !== next.work?.id
+      if (entry.resources.task?.id !== next.task?.id || entry.resources.project?.id !== next.project?.id
         || entry.resources.session.id !== next.session.id || entry.resources.logicalSessionId !== next.logicalSessionId) throw failure("DETAIL_BINDING_CHANGED", 409);
-      if (bound !== digest({ task: next.task, taskHierarchy: next.taskHierarchy, parentSessionId: next.parentSessionId, work: next.work, session: next.logicalSessionId })) throw failure("DETAIL_READ_SUPERSEDED", 409);
+      if (bound !== digest({ task: next.task, taskHierarchy: next.taskHierarchy, parentSessionId: next.parentSessionId, project: next.project, session: next.logicalSessionId })) throw failure("DETAIL_READ_SUPERSEDED", 409);
       if (mutationEpoch !== entry.mutationEpoch) throw failure("DETAIL_READ_SUPERSEDED", 409);
       return current;
     };
@@ -410,7 +410,7 @@ export class DetailDocumentService {
     const reader = this.businessReader, epoch = this.businessPortsEpoch;
     if (!reader || modulesFor(profile).some(name => !reader.ports[name])) throw failure("DETAIL_BUSINESS_RICH_MODULE_UNAVAILABLE", 409);
     const journal = this.v2Journal(id, { identity, ...profile });
-    const scope = this.scope(id), binding = digest({ resources: resourceScope(scope), task: scope.task, work: scope.work });
+    const scope = this.scope(id), binding = digest({ resources: resourceScope(scope), task: scope.task, project: scope.project });
     const revalidate = () => {
       let current;
       try {
@@ -422,7 +422,7 @@ export class DetailDocumentService {
       }
       const now = this.scope(id);
       if (reader !== this.businessReader || epoch !== this.businessPortsEpoch || journal.detailRetired || this.v2Journals.get(key) !== journal
-        || digest({ resources: resourceScope(now), task: now.task, work: now.work }) !== binding) throw failure("DETAIL_READ_INVALIDATED", 409);
+        || digest({ resources: resourceScope(now), task: now.task, project: now.project }) !== binding) throw failure("DETAIL_READ_INVALIDATED", 409);
       return current;
     };
     revalidate();
@@ -492,7 +492,7 @@ export class DetailDocumentService {
         const scope = client.detailResourceScope;
         if (change.sessionId && ![client.sessionId, scope?.session?.id, scope?.logicalSessionId].includes(change.sessionId)) return false;
         if (change.taskId && scope?.task?.id !== change.taskId) return false;
-        if (change.workId && scope?.work?.id !== change.workId) return false;
+        if (change.projectId && scope?.project?.id !== change.projectId) return false;
         return true;
       }).map(client => client.sessionId);
       events.invalidate(ids);
@@ -502,14 +502,14 @@ export class DetailDocumentService {
     for (const entry of this.nativeEntries?.values() ?? []) {
       if (change?.sessionId && entry.authority.sessionId !== change.sessionId) continue;
       if (change?.taskId && entry.resources?.task?.id !== change.taskId) continue;
-      if (change?.workId && entry.resources?.work?.id !== change.workId) continue;
+      if (change?.projectId && entry.resources?.project?.id !== change.projectId) continue;
       entry.mutationEpoch++;
     }
     this.businessReader?.invalidate(change);
     for (const journal of this.v2Journals.values()) {
       if (change?.sessionId && ![journal.detailCacheScope.sessionId, journal.detailResourceScope?.session?.id].includes(change.sessionId)) continue;
       if (change?.taskId && journal.detailResourceScope?.task?.id !== change.taskId) continue;
-      if (change?.workId && journal.detailResourceScope?.work?.id !== change.workId) continue;
+      if (change?.projectId && journal.detailResourceScope?.project?.id !== change.projectId) continue;
       for (const name of journal.detailPageContexts?.keys() ?? []) {
         if (!knownDependencies.has(change?.resourceType) || this.businessReader?.ports[name]?.dependencies.includes(change.resourceType)) {
           this.collectionPager.clear({ generation: journal.detailGeneration, collectionName: name });
@@ -522,7 +522,7 @@ export class DetailDocumentService {
     for (const entry of this.cache.values()) {
       if (change?.sessionId && ![entry.scope.session.id, entry.scope.logicalSessionId].includes(change.sessionId)) continue;
       if (change?.taskId && entry.scope.task?.id !== change.taskId) continue;
-      if (change?.workId && entry.scope.work?.id !== change.workId) continue;
+      if (change?.projectId && entry.scope.project?.id !== change.projectId) continue;
       for (const name of this.modules) {
         if (!knownDependencies.has(change?.resourceType) || DETAIL_BUSINESS_MODULES[name].dependencies.includes(change.resourceType)) entry.dirty.add(name);
       }
@@ -552,7 +552,7 @@ export class DetailDocumentService {
     }
     const reader = this.businessReader, portsEpoch = this.businessPortsEpoch;
     if (!reader || hostModules.some(name => !reader.ports[name])) throw failure("DETAIL_BUSINESS_RICH_MODULE_UNAVAILABLE", 409);
-    const scope = this.scope(id), binding = digest({ resources: resourceScope(scope), task: scope.task, work: scope.work });
+    const scope = this.scope(id), binding = digest({ resources: resourceScope(scope), task: scope.task, project: scope.project });
     const guard = journal => {
       try {
         const current = cacheScope(trustedIdentity(authenticate(), true), this.scope(id).logicalSessionId, profile.catalog, profile.clientCapabilities);
@@ -564,7 +564,7 @@ export class DetailDocumentService {
       const currentScope = this.scope(id);
       if (reader !== this.businessReader || portsEpoch !== this.businessPortsEpoch || journal.detailRetired
         || this.v2Journals.get(key) !== journal
-        || digest({ resources: resourceScope(currentScope), task: currentScope.task, work: currentScope.work }) !== binding) {
+        || digest({ resources: resourceScope(currentScope), task: currentScope.task, project: currentScope.project }) !== binding) {
         throw failure("DETAIL_READ_INVALIDATED", 409);
       }
     };
@@ -611,7 +611,7 @@ export class DetailDocumentService {
           for (const row of results.memories?.data?.items ?? []) {
             const target = { resourceType: "memory", id: row.resource.id }, resource = this.store.readClientInspectorMemory
               ? await this.store.readClientInspectorMemory({ sessionId: scope.session.id, taskId: scope.task?.id ?? null,
-                workId: scope.work?.id ?? null, actorId: identity.principalId ?? identity.deviceId }, target.id)
+                projectId: scope.project?.id ?? null, actorId: identity.principalId ?? identity.deviceId }, target.id)
               : this.store.getMemory?.(target.id);
             if (!resource || resource.revoked_at || typeof resource.content !== "string" || resource.content.length > 16000) continue;
             const save = await prepare("memory.update", target, { content: resource.content }, "save", "保存记忆");
@@ -830,7 +830,7 @@ export class DetailDocumentService {
       return previous.document;
     }
     const projection = businessDocument(scope, modules);
-    // Structure revisions cannot reset when an optional Work field disappears.
+    // Structure revisions cannot reset when an optional Project field disappears.
     const oldCards = new Map(previous?.document.cards.map(card => [card.id, card]) ?? []);
     projection.cards = projection.cards.map(card => {
       const old = oldCards.get(card.id);

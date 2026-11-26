@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, readFile, rm, stat, writeFile } from "node:fs/prom
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { createScopedGitWorkspaceSnapshot, inspectGitWorkspace } from "../utils/gitWorktreeInventory.mjs";
-import { ensureProjectLocalState } from "./projectLocalStateDirectory.mjs";
+import { ensureRepositoryLocalState } from "./repositoryLocalStateDirectory.mjs";
 import { pinToolsetExecution, verifyToolsetExecution } from "./projectToolsetExecutionSnapshot.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -63,7 +63,7 @@ export class ProjectToolsetManager {
 
   async scaffold(workingDirectory, options = {}) {
     const layout = await this.layout(workingDirectory);
-    await ensureProjectLocalState(layout.mainPath, { scope: "projectShared" });
+    await ensureRepositoryLocalState(layout.mainPath, { scope: "projectShared" });
     await this.assertToolsetDirectoryIsPrivate(layout.mainPath);
     await mkdir(layout.scriptsPath, { recursive: true, mode: 0o700 });
     await mkdir(layout.runtimePath, { recursive: true, mode: 0o700 });

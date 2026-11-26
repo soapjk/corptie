@@ -583,7 +583,7 @@ test("Codex, Claude, and OpenClacky receive the same provider-neutral Artifact c
   });
   for (const id of providerIds) await service.prepareSession(id, {
     actorId: "agent:artifact", sessionId: "session:artifact",
-    workId: "work:artifact", sessionKind: "worker"
+    projectId: "work:artifact", sessionKind: "worker"
   });
   const expected = artifactDynamicTools.map((tool) => tool.name);
   for (const id of providerIds) {
@@ -602,7 +602,7 @@ test("Artifact Host Tool authorization exposes provider-neutral scoped managemen
     actorId: "agent:worker",
     metadata: {
       sessionKind: "worker", sessionId: "session:worker",
-      workId: "work:one", taskId: "task:one"
+      projectId: "work:one", taskId: "task:one"
     }
   };
   assert.deepEqual(catalog.definitions(worker).map((tool) => tool.name), artifactDynamicTools.map((tool) => tool.name));
@@ -611,7 +611,7 @@ test("Artifact Host Tool authorization exposes provider-neutral scoped managemen
   }), { ok: true });
   assert.deepEqual(catalog.definitions({
     actorId: "agent:manager",
-    metadata: { sessionKind: "workChat", sessionId: "session:manager", workId: "work:one" }
+    metadata: { sessionKind: "projectChat", sessionId: "session:manager", projectId: "work:one" }
   }).map((tool) => tool.name), artifactDynamicTools.map((tool) => tool.name));
   assert.deepEqual(catalog.definitions({
     actorId: "agent:chat",
@@ -622,9 +622,9 @@ test("Artifact Host Tool authorization exposes provider-neutral scoped managemen
 test("Tool Host carries immutable Session scope metadata into authorization and Provider attachment", async () => {
   const calls = [];
   const catalog = new HostToolCatalog([{
-    id: "work-chat",
-    tools: [{ name: "corptie_work_context" }],
-    authorize: ({ metadata }) => metadata?.sessionKind === "workChat" && metadata?.workId === "work:1",
+    id: "project-chat",
+    tools: [{ name: "corptie_project_context" }],
+    authorize: ({ metadata }) => metadata?.sessionKind === "projectChat" && metadata?.projectId === "work:1",
     execute: () => ({})
   }]);
   const registry = new AgentProviderRegistry([provider("hosted", [
@@ -635,10 +635,10 @@ test("Tool Host carries immutable Session scope metadata into authorization and 
   })]);
   const service = new ToolHostService({ resolveInvocation: input => input, registry, catalog });
   const prepared = await service.prepareSession("hosted", {
-    actorId: "assistant", sessionKind: "workChat", workId: "work:1"
+    actorId: "assistant", sessionKind: "projectChat", projectId: "work:1"
   });
-  assert.equal(prepared.providerAttachment.tools[0].name, "corptie_work_context");
-  assert.equal(calls[0].metadata.workId, "work:1");
+  assert.equal(prepared.providerAttachment.tools[0].name, "corptie_project_context");
+  assert.equal(calls[0].metadata.projectId, "work:1");
   assert.ok(Object.isFrozen(calls[0].metadata));
 });
 
@@ -713,7 +713,7 @@ test("Host Tool Catalog exposes contracts independently of resource operation au
     execute: () => ({ ok: true })
   }]);
 
-  for (const sessionKind of ["assistantChat", "workChat", "worker"]) {
+  for (const sessionKind of ["assistantChat", "projectChat", "worker"]) {
     assert.deepEqual(catalog.definitions({ actorId: "ordinary-agent", metadata: { sessionKind } })
       .map((tool) => tool.name), ["corptie_platform_agents_list"]);
   }
@@ -896,7 +896,7 @@ test("Codex, Claude, and OpenClacky receive one provider-neutral Task read and c
     await service.prepareSession(id, {
       actorId: "agent:worker", sessionId: "provider-session:worker",
       logicalSessionId: "session:worker", sessionKind: "worker",
-      workId: "work:one", taskId: "task:one"
+      projectId: "work:one", taskId: "task:one"
     });
   }
   const expected = attachments.get(ids[0]).tools;

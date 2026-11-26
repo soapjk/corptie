@@ -35,7 +35,7 @@ export function createSessionProviderSwitchComposition({
         sessionId: reference.sessionId,
         logicalSessionId: logical.logicalSessionId,
         sessionKind: session?.sessionKind ?? "legacy",
-        workId: session?.workId ?? null,
+        projectId: session?.projectId ?? null,
         taskId: session?.taskId ?? null,
         desiredToolDomains
       };

@@ -1,16 +1,16 @@
 import { createHash } from "node:crypto";
 import { deviceError } from "./clientDeviceAuthority.mjs";
-import { validateEntityName, validateTaskInput } from "../domain/workTaskValidation.mjs";
+import { validateEntityName, validateTaskInput } from "../domain/projectTaskValidation.mjs";
 import { TASK_PRIORITIES } from "../domain/taskToolSchema.mjs";
 import { taskHierarchyCapabilities } from "./taskHierarchyService.mjs";
 
-const legacyTaskFields = ["workId", "title", "priority", "mainAgentId"];
+const legacyTaskFields = ["projectId", "title", "priority", "mainAgentId"];
 const taskFields = [...legacyTaskFields, "parentTaskId"];
 const providerFields = ["providerId", "model", "reasoningLevel"];
 const legacyFields = ["requestId", ...legacyTaskFields, ...providerFields];
 const fields = [...legacyFields, "parentTaskId", "expectedParentResourceVersion"];
 
-/** Read-only, Work-scoped choices; never expose configuration, paths, or Provider envelopes. */
+/** Read-only, Project-scoped choices; never expose configuration, paths, or Provider envelopes. */
 export async function clientTaskCreationCatalog(api, identity, sourceID, query) {
   if ([...query.keys()].some(key => key !== "providerId") || query.getAll("providerId").length > 1) {
     throw deviceError("INVALID_QUERY", 400);
@@ -19,13 +19,13 @@ export async function clientTaskCreationCatalog(api, identity, sourceID, query) 
   if (providerId !== null && (!providerId.trim() || providerId.length > 512)) throw deviceError("INVALID_PROVIDER_ID", 400);
   if (!api.taskCreation?.options) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   const { sessionId, session } = await api.session(sourceID);
-  const work = session.workId ? await api.store.getWork(session.workId) : null;
-  if (!work) throw deviceError("WORK_REQUIRED", 409);
+  const project = session.projectId ? await api.store.getProject(session.projectId) : null;
+  if (!project) throw deviceError("PROJECT_REQUIRED", 409);
   const options = await api.taskCreation.options(sessionId, providerId);
   const current = await api.session(sourceID);
-  if (current.sessionId !== sessionId || current.session.workId !== work.id) throw deviceError("SOURCE_SESSION_CHANGED", 409);
-  const currentWork = await api.store.getWork(work.id);
-  if (!currentWork) throw deviceError("WORK_REQUIRED", 409);
+  if (current.sessionId !== sessionId || current.session.projectId !== project.id) throw deviceError("SOURCE_SESSION_CHANGED", 409);
+  const currentProject = await api.store.getProject(project.id);
+  if (!currentProject) throw deviceError("PROJECT_REQUIRED", 409);
   const providers = (options.providers ?? []).filter(row => typeof row.id === "string").map(row => ({
     id: row.id, name: typeof row.name === "string" ? row.name : row.id,
     available: row.available === true, reason: row.available === true ? null : "PROVIDER_CAPABILITY_UNAVAILABLE",
@@ -39,10 +39,10 @@ export async function clientTaskCreationCatalog(api, identity, sourceID, query) 
     reasoningLevels: Array.isArray(row.reasoningLevels) ? row.reasoningLevels.filter(value => typeof value === "string") : [],
     defaultReasoningLevel: typeof row.defaultReasoningLevel === "string" ? row.defaultReasoningLevel : null
   }));
-  const agents = (await Promise.all((currentWork.contributorAgentIds ?? []).map(id => api.store.getAgent(id)))).filter(Boolean)
+  const agents = (await Promise.all((currentProject.contributorAgentIds ?? []).map(id => api.store.getAgent(id)))).filter(Boolean)
     .map(agent => ({ id: agent.agentId ?? agent.id, name: agent.name }));
   const result = { schemaVersion: 1, sourceSessionId: sessionId, taskHierarchyCapabilities,
-    work: { id: currentWork.id, name: currentWork.name }, agents, providers, providerId,
+    project: { id: currentProject.id, name: currentProject.name }, agents, providers, providerId,
     defaultProviderId: options.configuredDefaultProviderId
       ?? (providers.some(row => row.id === options.defaultProviderId && row.available) ? options.defaultProviderId : null),
     models, currentModel: typeof options.currentModel === "string" ? options.currentModel : null,
@@ -85,10 +85,10 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
   }
   if (!api.taskCreation) throw deviceError("CAPABILITY_UNSUPPORTED", 409);
   const { sessionId, session } = await api.session(sourceID);
-  if (!session.workId || session.workId !== taskInput.workId) throw deviceError("TASK_OUTSIDE_WORK", 403);
-  const work = await api.store.getWork(taskInput.workId);
-  if (!work) {
-    throw deviceError("TASK_OUTSIDE_WORK", 403);
+  if (!session.projectId || session.projectId !== taskInput.projectId) throw deviceError("TASK_OUTSIDE_PROJECT", 403);
+  const project = await api.store.getProject(taskInput.projectId);
+  if (!project) {
+    throw deviceError("TASK_OUTSIDE_PROJECT", 403);
   }
   if (!(await api.store.getAgent(taskInput.mainAgentId))) throw deviceError("AGENT_NOT_FOUND", 404);
   const provider = Object.fromEntries(providerFields.filter(key => input[key] !== undefined).map(key => [key, input[key]]));
@@ -101,7 +101,7 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
   }
   // Recheck scope after asynchronous preflight, before claiming or dispatching.
   const currentSession = await api.session(sourceID);
-  if (currentSession.sessionId !== sessionId || currentSession.session.workId !== taskInput.workId) {
+  if (currentSession.sessionId !== sessionId || currentSession.session.projectId !== taskInput.projectId) {
     throw deviceError("SOURCE_SESSION_CHANGED", 409);
   }
   if (!(await api.store.getAgent(taskInput.mainAgentId))) {
@@ -119,14 +119,14 @@ export async function createClientTask(api, identity, sourceID, input, revalidat
       throw new Error("Creation result is not a complete Task/Session binding");
     }
     await api.update(identity.deviceId, input.requestId, "completed", null,
-      { taskId: result.task.id, sessionId: result.session.id, workId: taskInput.workId });
+      { taskId: result.task.id, sessionId: result.session.id, projectId: taskInput.projectId });
   } catch (error) {
     // The Task may already exist even if companion Session startup failed.
     // Never represent a partial write as a pre-dispatch rejection or auto-replay it.
     const saved = error.taskId ? await api.store.getTask(error.taskId) : null;
-    if (saved?.work_id === taskInput.workId && error.startupOperationId && !error.creationPending) {
+    if (saved?.project_id === taskInput.projectId && error.startupOperationId && !error.creationPending) {
       await api.update(identity.deviceId, input.requestId, "failed", error.code,
-        { taskId: saved.id, workId: saved.work_id, sessionId: "", startupOperationId: error.startupOperationId });
+        { taskId: saved.id, projectId: saved.project_id, sessionId: "", startupOperationId: error.startupOperationId });
     } else if (error.taskCreationRejectedBeforePersistence === true || error.creationRecovery?.status === "failed") {
       await api.update(identity.deviceId, input.requestId, "rejected", error.code ?? "TASK_CREATION_REJECTED");
     } else await api.update(identity.deviceId, input.requestId, "unknown", "TASK_CREATION_OUTCOME_UNCERTAIN");

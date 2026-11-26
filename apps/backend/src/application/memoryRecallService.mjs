@@ -91,11 +91,11 @@ export class MemoryRecallService {
   applicablePreferences(scope = {}, profile = {}) {
     const contexts = new Set(profile.contexts ?? []);
     const selected = this.#visible(scope).filter((memory) =>
-      ["global", "work", "task"].includes(memory.owner_type) && memory.kind === "preference"
+      ["global", "project", "task"].includes(memory.owner_type) && memory.kind === "preference"
       && memory.delivery_mode === "applicable_preference" && isRecallableMemory(memory)
       && safeArray(memory.applies_to_json).some((context) => context === "all" || contexts.has(context)));
     if (!selected.length) return null;
-    const precedence = { global: 0, work: 1, task: 2 };
+    const precedence = { global: 0, project: 1, task: 2 };
     selected.sort((left, right) => precedence[left.owner_type] - precedence[right.owner_type]
       || String(left.created_at).localeCompare(String(right.created_at))
       || left.id.localeCompare(right.id));
@@ -135,7 +135,7 @@ export class MemoryRecallService {
     const memories = [];
     // Order is intentional and is retained as a stable tie-breaker by rankMemory.
     if (scope.taskId) memories.push(...this.store.listMemoriesByOwner("task", scope.taskId));
-    if (scope.workId) memories.push(...this.store.listMemoriesByOwner("work", scope.workId));
+    if (scope.projectId) memories.push(...this.store.listMemoriesByOwner("project", scope.projectId));
     memories.push(...this.store.listMemoriesByOwner("global", "user:local"));
     if (scope.agentId) memories.push(...this.store.listMemoriesByOwner("agent", scope.agentId));
     return memories.filter((memory) => !memory.revoked_at)

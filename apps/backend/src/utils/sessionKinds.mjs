@@ -1,6 +1,6 @@
 export const SESSION_KIND = Object.freeze({
   assistantChat: "assistantChat",
-  workChat: "workChat",
+  projectChat: "projectChat",
   worker: "worker",
   legacy: "legacy"
 });
@@ -8,7 +8,7 @@ export const SESSION_KIND = Object.freeze({
 const validSessionKinds = new Set(Object.values(SESSION_KIND));
 const productSessionKinds = new Set([
   SESSION_KIND.assistantChat,
-  SESSION_KIND.workChat,
+  SESSION_KIND.projectChat,
   SESSION_KIND.worker
 ]);
 
@@ -36,10 +36,10 @@ export function assertExplicitSessionKind(value, { allowLegacy = false, field = 
   return normalized;
 }
 
-export function inferSessionKind({ sessionKind, workId, taskId } = {}) {
+export function inferSessionKind({ sessionKind, projectId, taskId } = {}) {
   const normalized = normalizeSessionKind(sessionKind);
   if (normalized !== SESSION_KIND.legacy) return normalized;
   if (typeof taskId === "string" && taskId.trim()) return SESSION_KIND.worker;
-  if (typeof workId === "string" && workId.trim()) return SESSION_KIND.workChat;
+  if (typeof projectId === "string" && projectId.trim()) return SESSION_KIND.projectChat;
   return SESSION_KIND.assistantChat;
 }

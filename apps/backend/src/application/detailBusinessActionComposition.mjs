@@ -8,14 +8,14 @@ import { DETAIL_NATIVE_BUSINESS_PROFILE } from "./detailNativeBusinessContract.m
 import { ClientInspectorAPI } from "./clientInspectorAPI.mjs";
 
 /** Desktop and paired gateways must inject the same Task application operation. */
-export function createLocalDetailBusinessActionService({ commandAPI, documentService, workService, ...inspectorOptions }) {
-  if (typeof workService?.updateTask !== "function") throw new TypeError("Local Detail actions require WorkApplicationService.updateTask.");
+export function createLocalDetailBusinessActionService({ commandAPI, documentService, projectService, ...inspectorOptions }) {
+  if (typeof projectService?.updateTask !== "function") throw new TypeError("Local Detail actions require ProjectApplicationService.updateTask.");
   return createDetailBusinessActionService({ commandAPI, documentService,
     inspector: new ClientInspectorAPI({ ...inspectorOptions,
-      recoverCoordinationShadow: (...args) => workService.recoverCoordinationShadow?.(...args),
-      controlCoordinationRequest: (...args) => workService.controlCoordinationRequest?.(...args),
-      assertCoordinationCanEnable: task => workService.assertCoordinationCanEnable?.(task),
-      updateTask: (id, fields) => workService.updateTask(id, fields) }) });
+      recoverCoordinationShadow: (...args) => projectService.recoverCoordinationShadow?.(...args),
+      controlCoordinationRequest: (...args) => projectService.controlCoordinationRequest?.(...args),
+      assertCoordinationCanEnable: task => projectService.assertCoordinationCanEnable?.(task),
+      updateTask: (id, fields) => projectService.updateTask(id, fields) }) });
 }
 
 /** One host-owned action profile, never inferred from an ActionRequest. A

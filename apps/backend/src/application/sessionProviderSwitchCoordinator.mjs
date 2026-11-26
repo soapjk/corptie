@@ -618,7 +618,7 @@ function desiredDomainIds(materialization) {
   ].map((domain) => (
     typeof domain === "string" ? domain.trim() : domain?.domainId?.trim()
   )).filter(Boolean).map((domainId) => (
-    domainId === "work-item-acceptance" ? "task-acceptance" : domainId
+    domainId === "work-item-acceptance" ? "task-acceptance" : domainId === "work-chat" ? "project-chat" : domainId
   )))].sort();
 }
 

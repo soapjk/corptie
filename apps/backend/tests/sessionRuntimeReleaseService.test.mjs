@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SessionRuntimeReleaseService } from "../src/application/sessionRuntimeReleaseService.mjs";
@@ -9,7 +9,7 @@ test("archived Session runtime release waits for unsettled work and preserves pe
   const calls = [];
   const session = { id: "session:worker", archived: true, taskId: "task:one" };
   const service = new SessionRuntimeReleaseService({
-    store: workWorkspaceTestStore({
+    store: projectWorkspaceTestStore({
       getSession: () => session,
       listSessions: () => [session],
       hasUnsettledSessionRuntimeWork: () => busy
@@ -45,7 +45,7 @@ test("archived Session runtime release waits for unsettled work and preserves pe
 test("unarchiving cancels a pending runtime release", async () => {
   const scheduled = [];
   const service = new SessionRuntimeReleaseService({
-    store: workWorkspaceTestStore({
+    store: projectWorkspaceTestStore({
       getSession: () => ({ id: "session:assistant", archived: true }),
       listSessions: () => [],
       hasUnsettledSessionRuntimeWork: () => true
@@ -74,7 +74,7 @@ test("completed Task and startup reconciliation select only archived Sessions", 
     { id: "session:manual", archived: true, archiveReason: "manual", taskId: null }
   ];
   const service = new SessionRuntimeReleaseService({
-    store: workWorkspaceTestStore({
+    store: projectWorkspaceTestStore({
       getSession: () => null,
       listSessions: () => sessions,
       hasUnsettledSessionRuntimeWork: () => false
@@ -98,7 +98,7 @@ test("startup reconciliation reads only bounded Sessions without a durable relea
   const calls = [];
   const pending = [{ id: "session:pending", archived: true, archiveReason: "manual" }];
   const service = new SessionRuntimeReleaseService({
-    store: workWorkspaceTestStore({
+    store: projectWorkspaceTestStore({
       listArchivedSessionsPendingRuntimeRelease: (options) => {
         calls.push(options);
         return pending;
@@ -118,7 +118,7 @@ test("startup reconciliation reads only bounded Sessions without a durable relea
 test("restoring an archived Session reconnects its persisted Provider binding", async () => {
   const calls = [];
   const service = new SessionRuntimeReleaseService({
-    store: workWorkspaceTestStore({ listSessions: () => [], getSession: () => null, hasUnsettledSessionRuntimeWork: () => false }),
+    store: projectWorkspaceTestStore({ listSessions: () => [], getSession: () => null, hasUnsettledSessionRuntimeWork: () => false }),
     sessionService: {
       resumeSession: async (...args) => { calls.push(args); return { id: "session:assistant" }; }
     }

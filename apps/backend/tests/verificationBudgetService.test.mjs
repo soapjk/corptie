@@ -2,9 +2,9 @@ import { sessionToolTestContext } from "./helpers/sessionToolTestAuthority.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { AsyncExecutionChecklistService as ExecutionChecklistService } from "../src/application/asyncCoordinationServices.mjs";
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { CoordinationEffectDispatcher } from "../src/application/coordinationEffectDispatcher.mjs";
 import { VerificationBudgetService } from "../src/application/verificationBudgetService.mjs";
 import { CoordinationReadService } from "../src/application/coordinationReadService.mjs";
@@ -26,12 +26,12 @@ async function fixture(t, { provider = "codex-app-server", dbPath = ":memory:", 
   const store = new CorptieStore({ dbPath, configPath: join(dirname(dbPath), "config.json"), dataRoot: dirname(dbPath), manageProcessEnvironment: false });
   await store.initialize({ resolveDataPath: false, initializeRuntimeIndexes: false });
   t.after(async () => { await store.close(); if (directory) await rm(directory, { recursive: true, force: true }); });
-  const namedStore = workWorkspaceTestStore(store);
+  const namedStore = projectWorkspaceTestStore(store);
   const agent = store.createAgent({ name: "BudgetWorker" });
-  const work = await new WorkApplicationService({ store: namedStore }).createWork({ name: "Budget", contributorAgentIds: [agent.agentId] });
-  const task = store.createTask({ workId: work.id, title: "Budget_task", mainAgentId: agent.agentId });
+  const project = await new ProjectApplicationService({ store: namedStore }).createProject({ name: "Budget", contributorAgentIds: [agent.agentId] });
+  const task = store.createTask({ projectId: project.id, title: "Budget_task", mainAgentId: agent.agentId });
   const sessionId = "provider:budget";
-  store.createSession({ id: sessionId, agentId: agent.agentId, title: "Budget", provider, workId: work.id,
+  store.createSession({ id: sessionId, agentId: agent.agentId, title: "Budget", provider, projectId: project.id,
     taskId: task.id, raw: { activeTurnId: "turn:1" }, sessionKind: "worker" });
   store.createLogicalSessionRoute({ logicalSessionId: "logical:budget", legacySessionId: sessionId, providerThreadId: "budget", providerSessionId: sessionId,
     providerId: provider, boundCwd: "/tmp", sessionName: "Budget" });
@@ -51,7 +51,7 @@ async function fixture(t, { provider = "codex-app-server", dbPath = ":memory:", 
       handlers: { "verification.interrupt": input => service.executeInterruptEffect(input) } });
     try { await dispatcher.drain(); } finally { await dispatcher.close(); }
   };
-  return { service, store, namedStore, drainEffects, task, metadata, calls, interrupts, input, logical, agent, work, sessionId };
+  return { service, store, namedStore, drainEffects, task, metadata, calls, interrupts, input, logical, agent, project, sessionId };
 }
 
 test("one batch charges once and retries never rerun or duplicate outputs", async t => {
@@ -170,7 +170,7 @@ test("SQLite reopen preserves charges and existing limits despite changed defaul
   await f.service.execute(f.metadata, f.input("run:1")); (await f.service.setDefault(7));
   const reopened = new CorptieStore({ dbPath: path, configPath: "/unused-budget-reopened", manageProcessEnvironment: false });
   await reopened.initialize({ resolveDataPath: false }); t.after(() => reopened.close());
-  const service = new VerificationBudgetService({ store: workWorkspaceTestStore(reopened) });
+  const service = new VerificationBudgetService({ store: projectWorkspaceTestStore(reopened) });
   assert.equal((await service.read("instruction:1")).used, 1); assert.equal((await service.read("instruction:1")).limit, 3);
   assert.equal((await service.defaultLimit()), 7);
 });
@@ -271,7 +271,7 @@ test("same-millisecond receipts preserve admission order and the final passing r
 
 test("child UI includes both parent-shared and independently instructed child budgets", async t => {
   const f = await fixture(t); await f.service.execute(f.metadata, f.input("parent:run"));
-  const child = f.store.createTask({ workId: f.work.id, parentTaskId: f.task.id, mainAgentId: f.agent.agentId, title: "Child_budget" });
+  const child = f.store.createTask({ projectId: f.project.id, parentTaskId: f.task.id, mainAgentId: f.agent.agentId, title: "Child_budget" });
   (await f.service.reserve({ instructionId: "child:user", taskId: child.id, sessionId: f.logical.logicalSessionId }, "child:run"));
   assert.equal((await f.service.list(child.id)).length, 2);
   assert.equal((await f.service.list(f.task.id)).length, 1);
@@ -417,7 +417,7 @@ test("follow-up budget lookup exposes the extended original instead of treating 
 
 test("historical receipt lookup is ancestry scoped and never chooses between duplicate execution IDs",async t=>{
   const f=await fixture(t);await f.service.execute(f.metadata,f.input('shared-id'));
-  const foreign=f.store.createTask({workId:f.work.id,title:'Other',mainAgentId:f.agent.agentId});
+  const foreign=f.store.createTask({projectId:f.project.id,title:'Other',mainAgentId:f.agent.agentId});
   (await f.service.reserve({instructionId:'foreign:i',taskId:foreign.id,sessionId:f.logical.logicalSessionId},'foreign:run'));
   (await f.service.finish('foreign:i','foreign:run','passed'));
   let result=(await f.service.inspect(f.metadata,{executionId:'foreign:run'}));
@@ -475,8 +475,8 @@ test("a queued continuation takes precedence over creating another continuation 
 
 test('a user can switch a child shared current budget without changing parent defaults or resetting use',async t=>{
  const f=await fixture(t);await f.service.execute(f.metadata,f.input('round:before-toggle'));
- const child=f.store.createTask({workId:f.work.id,title:'Child_budget_switch',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
- f.store.createSession({id:'provider:child-budget',agentId:f.agent.agentId,provider:'codex-app-server',workId:f.work.id,taskId:child.id,sessionKind:'worker'});
+ const child=f.store.createTask({projectId:f.project.id,title:'Child_budget_switch',mainAgentId:f.agent.agentId,parentTaskId:f.task.id});
+ f.store.createSession({id:'provider:child-budget',agentId:f.agent.agentId,provider:'codex-app-server',projectId:f.project.id,taskId:child.id,sessionKind:'worker'});
  f.store.createLogicalSessionRoute({logicalSessionId:'logical:child-budget',legacySessionId:'provider:child-budget',providerId:'codex-app-server',providerThreadId:'child-budget',providerSessionId:'provider:child-budget',boundCwd:'/tmp',sessionName:'Child'});
  const before=(await f.service.snapshot('logical:child-budget'));assert.equal(before.policyEditable,false);assert.equal(before.budgets[0].instructionId,'instruction:1');
  await f.service.control('logical:child-budget',{action:'configure',instructionId:'instruction:1',enabled:true,limit:3},{requestId:'switch:on'});

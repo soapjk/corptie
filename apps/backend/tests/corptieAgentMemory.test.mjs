@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { ARTIFACT_RUNTIME_POLICY } from "../src/application/artifactRuntimePolicy.mjs";
 import { sessionResponsibilityInstructions } from "../src/application/sessionResponsibilityInstructions.mjs";
-import { TASK_WORKSPACE_INSTRUCTIONS } from "../src/application/workSessionContext.mjs";
+import { TASK_WORKSPACE_INSTRUCTIONS } from "../src/application/projectSessionContext.mjs";
 
 import {
   ensureCorptieAgentMemory,
@@ -24,7 +24,7 @@ test("Codex and Claude native memory files share one preserved Corptie memory so
     "",
     "- This is Corptie's {{CORPTIE_ENVIRONMENT}} environment.",
     "",
-    "# Authoritative Work Session workspace",
+    "# Authoritative Project Session workspace",
     "",
     "Bundled worktree rule.",
     ""
@@ -74,7 +74,7 @@ test("existing shared memory replaces legacy Worktree autonomy with authoritativ
     "",
     "- This is Corptie's {{CORPTIE_ENVIRONMENT}} environment.",
     "",
-    "# Authoritative Work Session workspace",
+    "# Authoritative Project Session workspace",
     "",
     "- Continue in the bound Workspace.",
     "- Create or switch only when the direct user explicitly requests it.",
@@ -112,7 +112,7 @@ test("existing shared memory replaces legacy Worktree autonomy with authoritativ
     const content = await readFile(sharedMemoryPath, "utf8");
     assert.equal(first.created, false);
     assert.equal(first.updatedManagedWorkspaceRules, true);
-    assert.match(content, /# Authoritative Work Session workspace/);
+    assert.match(content, /# Authoritative Project Session workspace/);
     assert.match(content, /only when the direct user explicitly requests it/);
     assert.doesNotMatch(content, /# Git worktree isolation|may create a task Worktree/);
     assert.match(content, /Preserve this customization/);
@@ -141,7 +141,7 @@ test("shared Provider memory has no Task binding; only Worker Turn context binds
   assert.equal(sessionResponsibilityInstructions("worker"), "");
   assert.match(TASK_WORKSPACE_INSTRUCTIONS, /only when the direct user explicitly requests it/);
   assert.match(TASK_WORKSPACE_INSTRUCTIONS, /Ordinary development is not authorization/);
-  for (const kind of ["workChat", "assistantChat"]) assert.ok(sessionResponsibilityInstructions(kind).includes(ARTIFACT_RUNTIME_POLICY));
+  for (const kind of ["projectChat", "assistantChat"]) assert.ok(sessionResponsibilityInstructions(kind).includes(ARTIFACT_RUNTIME_POLICY));
 });
 
 test("Artifact policy upgrades existing runtime memory once and preserves unrelated user memory", async () => {

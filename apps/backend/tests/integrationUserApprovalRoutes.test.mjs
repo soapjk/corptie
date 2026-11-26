@@ -23,13 +23,13 @@ test("desktop manual acceptance uses the trusted product actor and refuses Agent
   for(const action of ["intents","confirmations"]) {
     const path=`/tasks/task:p/integration-acceptance-${action}`;
     const req=request(path),res=response();
-    assert.equal(handleEntityHttpRequest({request:req,response:res,url:new URL(path,"http://localhost"),workService:{integrationAcceptance}}),true);
+    assert.equal(handleEntityHttpRequest({request:req,response:res,url:new URL(path,"http://localhost"),projectService:{integrationAcceptance}}),true);
     await res.completed;
     assert.equal(res.statusCode,200);
     assert.deepEqual(calls.at(-1)[2],{type:"user",id:"user:local-macos"});
     const denied=response();
     handleEntityHttpRequest({request:request(path,{}, {"x-corptie-agent-id":"agent:a"}),response:denied,
-      url:new URL(path,"http://localhost"),workService:{integrationAcceptance}});
+      url:new URL(path,"http://localhost"),projectService:{integrationAcceptance}});
     await denied.completed;
     assert.equal(denied.statusCode,403);
     assert.equal(denied.body.code,"DIRECT_USER_INTENT_REQUIRED");

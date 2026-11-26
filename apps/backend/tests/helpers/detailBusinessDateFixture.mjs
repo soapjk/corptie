@@ -10,7 +10,7 @@ export async function detailBusinessDateFixture() {
   const profile = { catalog: DETAIL_COMPONENTS_CATALOG, clientCapabilities: [...DETAIL_COMPONENT_CAPABILITIES] };
   const scope = { session: { id: "date-session", sessionKind: "worker", external: { currentModel: "fixture-model" } },
     logicalSessionId: "logical:business-date-fixture", task: { id: "date-task", title: "日期业务", description: "只读日期与列表验证" },
-    work: { id: "date-work", name: "Date fixture Work" } };
+    project: { id: "date-project", name: "Date fixture Project" } };
   const timestamps = [null, "2026-03-08T01:59:59-08:00", "2026-03-08T03:00:00-07:00", "2026-11-01T01:30:00-07:00",
     "2026-11-01T01:30:00-08:00", "2026-10-11T12:00:00+08:00", "2026-10-11T04:00:00Z", "2024-02-29T23:59:59.123+05:30"];
   const rows = Array.from({ length: 21 }, (_, i) => ({ taskId: `schedule:${i}`, name: `计划 ${i}`, status: "active", scheduleType: "once",

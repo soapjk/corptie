@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { ARTIFACT_RUNTIME_POLICY, ARTIFACT_RUNTIME_POLICY_HEADING } from "../application/artifactRuntimePolicy.mjs";
 
 const ENVIRONMENT_PLACEHOLDER = "{{CORPTIE_ENVIRONMENT}}";
-const AUTHORITATIVE_WORKSPACE_HEADING = "# Authoritative Work Session workspace";
+const AUTHORITATIVE_WORKSPACE_HEADING = "# Authoritative Project Session workspace";
 const LEGACY_WORKSPACE_HEADING = "# Git worktree isolation";
 const LEGACY_CODEX_CONTEXT = /# Corptie runtime context\n\n- You are running inside Corptie, an Agent client powered by the official Codex runtime\.\n- This is Corptie's (production|development) environment\.\n- The active Codex configuration and state directory \(`CODEX_HOME`\) is `[^`]+`\.\n- Treat that directory as authoritative for this session\. Do not assume or modify the native Codex home at `~\/\.codex` unless the user explicitly asks\./;
 

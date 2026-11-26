@@ -17,8 +17,8 @@ test("optional chart syntax is provider-neutral and bounded", () => {
   assert.doesNotMatch(CHART_PRESENTATION_INSTRUCTIONS, /Codex|Claude/);
 });
 
-test("chart syntax is included once for Worker, Work Chat, and Chat sessions", () => {
-  for (const sessionKind of ["worker", "workChat", "assistantChat"]) {
+test("chart syntax is included once for Worker, Project Chat, and Chat sessions", () => {
+  for (const sessionKind of ["worker", "projectChat", "assistantChat"]) {
     const instructions = collaborationRuntimeInstructions("agent:test", { sessionKind });
     assert.equal(instructions.split("```corptie-chart").length - 1, 1);
     assert.match(instructions, /Your stable Corptie identity is agent:test/);
@@ -27,7 +27,7 @@ test("chart syntax is included once for Worker, Work Chat, and Chat sessions", (
     assert.match(instructions, /Generated documents in every format/);
     assert.match(instructions, /Git-ignored \.corptie\/artifacts\//);
     if (sessionKind === "worker") {
-      // Worker binding is injected by buildWorkSessionContext per Turn, not
+      // Worker binding is injected by buildProjectSessionContext per Turn, not
       // duplicated in this provider-neutral presentation contract.
       assert.doesNotMatch(instructions, /Task Worktree/);
     } else {

@@ -104,14 +104,14 @@ export class CollaborationRoleDirectory {
         `UPDATE sessions SET
            agent_id = ?,
            session_kind = CASE
-             WHEN session_kind = 'legacy' AND work_id IS NULL AND task_id IS NULL THEN 'assistantChat'
+             WHEN session_kind = 'legacy' AND project_id IS NULL AND task_id IS NULL THEN 'assistantChat'
              ELSE session_kind
            END,
            updated_at = ?
          WHERE id = ?
            AND (
              agent_id IS NOT ?
-             OR (session_kind = 'legacy' AND work_id IS NULL AND task_id IS NULL)
+             OR (session_kind = 'legacy' AND project_id IS NULL AND task_id IS NULL)
            )`,
         [agent.roleId, timestamp, sessionId, agent.roleId]
       );

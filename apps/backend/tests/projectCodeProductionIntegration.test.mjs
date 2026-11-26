@@ -36,7 +36,7 @@ test("Project Tool Host production entry persists authoritative L0-L3 receipts t
   const metadata = {
     logicalSessionId: fixture.sessionContext.logicalSessionId,
     sessionKind: "worker",
-    workId: fixture.sessionContext.workId,
+    projectId: fixture.sessionContext.projectId,
     taskId: fixture.sessionContext.taskId
   };
   try {
@@ -211,7 +211,7 @@ function storeFor(fixture, receipts) {
   };
   return {
     readProjectCodeContext(id) { return readProjectCodeContext(this, { requireReady: () => fixture.startupReceipt }, id); },
-    assertLogicalWorkSessionBinding: () => ({ ...fixture.sessionContext, sessionId: "session:test" }),
+    assertLogicalProjectSessionBinding: () => ({ ...fixture.sessionContext, sessionId: "session:test" }),
     getLogicalSession: () => logical,
     getSession: () => ({ id: "session:test", sessionKind: "worker" }),
     getTask: () => ({ id: fixture.sessionContext.taskId }),

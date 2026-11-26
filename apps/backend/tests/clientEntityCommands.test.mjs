@@ -7,31 +7,31 @@ import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { ClientSessionAPI } from "./helpers/clientSessionTestAPI.mjs";
 
 const tasks = { deviceId: "device:test" };
-const works = tasks;
+const projects = tasks;
 
-test("local directory diagnosis is path-free and repair is an exact-Work idempotent command", async () => {
+test("local directory diagnosis is path-free and repair is an exact-Project idempotent command", async () => {
   const f = await fixture();
   try {
     const calls = [];
     const api = f.make({ entityCommands: {
-      inspectWorkLocalState: async id => ({ state: "missing", scope: "projectShared", root: "/private/host/path", message: "private" }),
-      repairWorkLocalState: async id => { calls.push(id); return { state: "ready" }; }
+      inspectProjectLocalState: async id => ({ state: "missing", scope: "projectShared", root: "/private/host/path", message: "private" }),
+      repairProjectLocalState: async id => { calls.push(id); return { state: "ready" }; }
     } });
-    assert.equal((await api.workManagement(works, "work:test")).actions.repairLocalState.available, true);
-    assert.deepEqual(await api.workLocalState(works, "work:test"), {
+    assert.equal((await api.projectManagement(projects, "work:test")).actions.repairLocalState.available, true);
+    assert.deepEqual(await api.projectLocalState(projects, "work:test"), {
       schemaVersion: 1, state: "missing", scope: "projectShared", gitStatus: null, code: null
     });
     const input = { requestId: "repair_local_0001" };
-    const result = await api.workCommand(works, "work:test", "repair-local-state", input);
+    const result = await api.projectCommand(projects, "work:test", "repair-local-state", input);
     assert.equal(result.status, "completed");
     assert.equal(result.entityResult.state, "ready");
-    assert.equal(result.kind, "work_repair-local-state");
-    await api.workCommand(works, "work:test", "repair-local-state", input);
+    assert.equal(result.kind, "project_repair-local-state");
+    await api.projectCommand(projects, "work:test", "repair-local-state", input);
     assert.deepEqual(calls, ["work:test"]);
-    await assert.rejects(async () => api.workCommand(works, "work:test", "repair-local-state", {
-      requestId: "repair_local_0002", path: "/other/work"
-    }), { code: "INVALID_WORK_COMMAND" });
-    await assert.rejects(api.workLocalState(works, "work:missing"), { code: "WORK_NOT_FOUND" });
+    await assert.rejects(async () => api.projectCommand(projects, "work:test", "repair-local-state", {
+      requestId: "repair_local_0002", path: "/other/project"
+    }), { code: "INVALID_PROJECT_COMMAND" });
+    await assert.rejects(api.projectLocalState(projects, "work:missing"), { code: "PROJECT_NOT_FOUND" });
   } finally { await f.close(); }
 });
 
@@ -41,12 +41,12 @@ async function fixture() {
   await store.initialize();
   const agent = store.createAgent({ id: "agent:test", name: "Test" });
   store.createAgent({ id: "agent:outside", name: "Outside" });
-  store.createWork({ id: "work:test", name: "Work", contributorAgentIds: [agent.agentId] });
-  const task = store.createTask({ workId: "work:test", title: "Task", mainAgentId: "agent:test" });
-  store.createSession({ id: "session:task", title: "Worker", workId: "work:test", taskId: task.id, agentId: "agent:test", status: "complete" });
+  store.createProject({ id: "work:test", name: "Project", contributorAgentIds: [agent.agentId] });
+  const task = store.createTask({ projectId: "work:test", title: "Task", mainAgentId: "agent:test" });
+  store.createSession({ id: "session:task", title: "Worker", projectId: "work:test", taskId: task.id, agentId: "agent:test", status: "complete" });
   const calls = [];
   const entityCommands = {
-    createWork: async input => { calls.push(["createWork", input]); return store.createWork(input); },
+    createProject: async input => { calls.push(["createProject", input]); return store.createProject(input); },
     updateTask: async (id, patch) => { calls.push(["updateTask", id, patch]); return store.updateTask(id, patch); },
     setTaskArchived: async (id, archived) => { calls.push(["setTaskArchived", id, archived]); return store.setTaskArchived(id, archived); },
     restartTask: async (id, context) => { calls.push(["restartTask", id, context]); return { status: "restarted", secret: "PRIVATE" }; },
@@ -60,8 +60,8 @@ async function fixture() {
         blockers: [] };
     },
     deleteTask: async (id, input, actor) => { calls.push(["deleteTask", id, input, actor]); return { accepted: true, operation: { operationId: "op:1", state: "queued", path: "PRIVATE" } }; },
-    updateWork: async (id, patch) => { calls.push(["updateWork", id, patch]); return store.updateWork(id, patch); },
-    deleteWork: async id => { calls.push(["deleteWork", id]); return store.deleteWork(id); }
+    updateProject: async (id, patch) => { calls.push(["updateProject", id, patch]); return store.updateProject(id, patch); },
+    deleteProject: async id => { calls.push(["deleteProject", id]); return store.deleteProject(id); }
 };
   let restart = { available: true, reason: null };
   const make = (options = {}) => new ClientSessionAPI({ store, actions: () => ({ restart }), entityCommands, ...options });
@@ -69,25 +69,25 @@ async function fixture() {
     close: async () => { await store.close(); await rm(dir, { recursive: true, force: true }); } };
 }
 
-test("Work creation shares services, validates contributors and returns replay-safe receipts", async () => {
+test("Project creation shares services, validates contributors and returns replay-safe receipts", async () => {
   const f = await fixture();
   try {
     const api = f.make();
-    assert.ok((await api.workCreationOptions()).agents.some(agent => agent.id === "agent:test"));
-    const input = { requestId: "create-work-001", name: "NewWork", description: "Scope", contributorAgentIds: ["agent:test"] };
-    const first = await api.createWork(works, input);
+    assert.ok((await api.projectCreationOptions()).agents.some(agent => agent.id === "agent:test"));
+    const input = { requestId: "create-work-001", name: "NewProject", description: "Scope", contributorAgentIds: ["agent:test"] };
+    const first = await api.createProject(projects, input);
     assert.equal(first.status, "completed");
-    assert.equal(first.kind, "work_create");
-    assert.equal(first.entityResult.name, "NewWork");
-    const replay = await api.createWork(works, input);
+    assert.equal(first.kind, "project_create");
+    assert.equal(first.entityResult.name, "NewProject");
+    const replay = await api.createProject(projects, input);
     assert.deepEqual(replay.entityResult, first.entityResult);
-    assert.equal(f.calls.filter(row => row[0] === "createWork").length, 1);
-    await assert.rejects(async () => api.createWork(works, { ...input, name: "Different" }), { code: "IDEMPOTENCY_CONFLICT" });
-    await assert.rejects(async () => api.createWork(works, { ...input, requestId: "create-work-002", contributorAgentIds: [] }), { code: "INVALID_WORK_COMMAND" });
-    await assert.rejects(async () => api.createWork(works, { ...input, requestId: "create-work-003", contributorAgentIds: ["agent:missing"] }), { code: "AGENT_NOT_FOUND" });
-    await assert.rejects(async () => api.createWork(works, { ...input, requestId: "create-work-004" }, () => { throw Object.assign(new Error(), { code: "INVALID_CREDENTIAL" }); }), { code: "INVALID_CREDENTIAL" });
-    assert.equal(f.calls.filter(row => row[0] === "createWork").length, 1);
-    await assert.rejects(() => f.make({ entityCommands: {} }).workCreationOptions(), { code: "CAPABILITY_UNSUPPORTED" });
+    assert.equal(f.calls.filter(row => row[0] === "createProject").length, 1);
+    await assert.rejects(async () => api.createProject(projects, { ...input, name: "Different" }), { code: "IDEMPOTENCY_CONFLICT" });
+    await assert.rejects(async () => api.createProject(projects, { ...input, requestId: "create-work-002", contributorAgentIds: [] }), { code: "INVALID_PROJECT_COMMAND" });
+    await assert.rejects(async () => api.createProject(projects, { ...input, requestId: "create-work-003", contributorAgentIds: ["agent:missing"] }), { code: "AGENT_NOT_FOUND" });
+    await assert.rejects(async () => api.createProject(projects, { ...input, requestId: "create-work-004" }, () => { throw Object.assign(new Error(), { code: "INVALID_CREDENTIAL" }); }), { code: "INVALID_CREDENTIAL" });
+    assert.equal(f.calls.filter(row => row[0] === "createProject").length, 1);
+    await assert.rejects(() => f.make({ entityCommands: {} }).projectCreationOptions(), { code: "CAPABILITY_UNSUPPORTED" });
   } finally { await f.close(); }
 });
 
@@ -97,11 +97,11 @@ test("management projections are available to every paired device and mirror the
     const api = f.make();
     await assert.rejects(async () => f.make({ entityCommands: null }).taskManagement(tasks, f.task.id), { code: "CAPABILITY_UNSUPPORTED", status: 409 });
     await assert.rejects(async () => api.taskManagement(tasks, "task:missing"), { code: "TASK_NOT_FOUND", status: 404 });
-    await assert.rejects(async () => api.workManagement(works, "work:missing"), { code: "WORK_NOT_FOUND", status: 404 });
+    await assert.rejects(async () => api.projectManagement(projects, "work:missing"), { code: "PROJECT_NOT_FOUND", status: 404 });
 
     const management = await api.taskManagement(tasks, f.task.id);
     assert.equal(management.schemaVersion, 1);
-    assert.deepEqual(management.task, { id: f.task.id, workId: "work:test", title: "Task",
+    assert.deepEqual(management.task, { id: f.task.id, projectId: "work:test", title: "Task",
        priority: "medium", lifecycleState: "todo", archived: false,
       autoTitleEnabled: true, coordinationEnabled: false, mainAgentId: "agent:test", deletionStatus: null });
     assert.deepEqual(management.agents, [{ id: "agent:test", name: "Test" }]);
@@ -121,9 +121,9 @@ test("management projections are available to every paired device and mirror the
     const deleting = await api.taskManagement(tasks, f.task.id);
     assert.equal(deleting.task.deletionStatus, "deleting");
     assert.ok(Object.values(deleting.actions).every(a => a.available === false && a.reason === "TASK_DELETING"));
-    assert.deepEqual((await api.workManagement(works, "work:test")).actions, { edit: { available: true, reason: null }, delete: { available: false, reason: "WORK_TASK_DELETING" } });
+    assert.deepEqual((await api.projectManagement(projects, "work:test")).actions, { edit: { available: true, reason: null }, delete: { available: false, reason: "PROJECT_TASK_DELETING" } });
     f.store.db.run("UPDATE tasks SET deletion_status=NULL WHERE id=?", [f.task.id]);
-    assert.deepEqual((await api.workManagement(works, "work:test")).work, { id: "work:test", name: "Work", description: "", status: "active" });
+    assert.deepEqual((await api.projectManagement(projects, "work:test")).project, { id: "work:test", name: "Project", description: "", status: "active" });
   } finally { await f.close(); }
 });
 
@@ -164,11 +164,11 @@ test("task commands validate closed DTOs before any receipt is journaled", async
     for (const [command, input] of bad) {
       await assert.rejects(async () => api.taskCommand(tasks, f.task.id, command, input), { code: "INVALID_TASK_COMMAND", status: 400 }, JSON.stringify([command, input]));
     }
-    await assert.rejects(async () => api.taskCommand(tasks, f.task.id, "update", { requestId: "req_00000001", mainAgentId: "agent:outside" }), { code: "AGENT_OUTSIDE_WORK", status: 403 });
+    await assert.rejects(async () => api.taskCommand(tasks, f.task.id, "update", { requestId: "req_00000001", mainAgentId: "agent:outside" }), { code: "AGENT_OUTSIDE_PROJECT", status: 403 });
     await assert.rejects(async () => api.taskCommand(tasks, f.task.id, "complete", { requestId: "req_00000001" }), { code: "ROUTE_NOT_AVAILABLE", status: 404 });
-    await assert.rejects(async () => api.workCommand(works, "work:test", "update", { requestId: "req_00000001" }), { code: "INVALID_WORK_COMMAND", status: 400 });
-    await assert.rejects(async () => api.workCommand(works, "work:test", "update", { requestId: "req_00000001", avatarPath: "/x" }), { code: "INVALID_WORK_COMMAND", status: 400 });
-    await assert.rejects(async () => api.workCommand(works, "work:test", "delete", { requestId: "req_00000001", force: true }), { code: "INVALID_WORK_COMMAND", status: 400 });
+    await assert.rejects(async () => api.projectCommand(projects, "work:test", "update", { requestId: "req_00000001" }), { code: "INVALID_PROJECT_COMMAND", status: 400 });
+    await assert.rejects(async () => api.projectCommand(projects, "work:test", "update", { requestId: "req_00000001", avatarPath: "/x" }), { code: "INVALID_PROJECT_COMMAND", status: 400 });
+    await assert.rejects(async () => api.projectCommand(projects, "work:test", "delete", { requestId: "req_00000001", force: true }), { code: "INVALID_PROJECT_COMMAND", status: 400 });
     assert.equal(f.calls.length, 0);
     assert.equal(f.store.selectOne("SELECT COUNT(*) AS count FROM client_command_receipts").count, 0);
   } finally { await f.close(); }
@@ -226,22 +226,22 @@ test("commands dispatch through shared services once, replay receipts and classi
     assert.equal(uncertain.errorCode, "TASK_UPDATE_OUTCOME_UNCERTAIN");
     assert.deepEqual(await lost.taskCommand(tasks, f.task.id, "update", { requestId: "req_update_3", title: "Lost" }), uncertain, "never auto-replayed");
 
-    // Work commands: rename then delete; a deleting Task blocks Work deletion with a definite code.
-    const work = await api.workCommand(works, "work:test", "update", { requestId: "req_work_1", name: "Renamed" });
-    assert.deepEqual(work.entityResult, { workId: "work:test", name: "Renamed" });
-    assert.equal(work.kind, "work_update");
+    // Project commands: rename then delete; a deleting Task blocks Project deletion with a definite code.
+    const project = await api.projectCommand(projects, "work:test", "update", { requestId: "req_work_1", name: "Renamed" });
+    assert.deepEqual(project.entityResult, { projectId: "work:test", name: "Renamed" });
+    assert.equal(project.kind, "project_update");
     f.store.db.run("UPDATE tasks SET deletion_status='deleting' WHERE id=?", [f.task.id]);
-    const blocked = await api.workCommand(works, "work:test", "delete", { requestId: "req_work_2" });
+    const blocked = await api.projectCommand(projects, "work:test", "delete", { requestId: "req_work_2" });
     assert.equal(blocked.status, "rejected");
-    assert.equal(blocked.errorCode, "WORK_TASK_DELETING");
+    assert.equal(blocked.errorCode, "PROJECT_TASK_DELETING");
     const deletingRestart = await api.taskCommand(tasks, f.task.id, "restart", { requestId: "req_restart_2" });
     assert.deepEqual([deletingRestart.status, deletingRestart.errorCode], ["rejected", "TASK_DELETING"]);
     assert.equal(f.calls.some(([name]) => name === "restartTask"), false);
     f.store.db.run("UPDATE tasks SET deletion_status=NULL WHERE id=?", [f.task.id]);
     f.store.deleteTask(f.task.id);
-    const deleted = await api.workCommand(works, "work:test", "delete", { requestId: "req_work_3" });
-    assert.deepEqual(deleted.entityResult, { workId: "work:test" });
-    assert.equal(f.store.getWork("work:test"), null);
+    const deleted = await api.projectCommand(projects, "work:test", "delete", { requestId: "req_work_3" });
+    assert.deepEqual(deleted.entityResult, { projectId: "work:test" });
+    assert.equal(f.store.getProject("work:test"), null);
   } finally { await f.close(); }
 });
 

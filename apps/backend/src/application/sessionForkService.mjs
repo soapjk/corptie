@@ -1,7 +1,7 @@
-import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./workWorkspaceOutcome.mjs";
+import {isWorkspaceOutcomeUnknown,workspaceOutcomeUnknown} from "./projectWorkspaceOutcome.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
-import { validateEntityName } from "../domain/workTaskValidation.mjs";
+import { validateEntityName } from "../domain/projectTaskValidation.mjs";
 import { generatedEntityTitle } from "../domain/entityTitlePolicy.mjs";
 
 const terminal = new Set(["completed", "complete", "interrupted", "cancelled", "canceled", "failed"]);
@@ -11,9 +11,9 @@ function json(value) { try { return JSON.parse(value ?? "null"); } catch { retur
 
 /** User-confirmed conversation branching. Provider history and product identity remain separate. */
 export class SessionForkService {
-  constructor({ store, registry, sessionService, workService, startWorkSession, createChat,
+  constructor({ store, registry, sessionService, projectService, startProjectSession, createChat,
     copyMetadata = async raw => raw, onChanged = () => {} }) {
-    Object.assign(this, { store, registry, sessionService, workService, startWorkSession, createChat, copyMetadata, onChanged });
+    Object.assign(this, { store, registry, sessionService, projectService, startProjectSession, createChat, copyMetadata, onChanged });
     this.inFlight = new Map();
   }
 
@@ -40,13 +40,13 @@ export class SessionForkService {
   async preview(sessionId, itemId) {
     const { session, reference, point, item } = await this.source(sessionId, itemId);
     const task = session.taskId ? (await this.store.getTask(session.taskId)) : null;
-    const work = task ? (await this.store.getWork(task.work_id)) : null;
+    const project = task ? (await this.store.getProject(task.project_id)) : null;
     const agent = (await this.store.getAgent(session.agentId));
     const turnNumber=await this.store.readSessionForkTurnNumber(session.id,reference.bindingId,item.ordinal);
     return { schemaVersion: 1, sourceSessionId: session.id, sourceItemId: itemId,
       sourceBindingId: reference.bindingId, turnId: point.turnId, kind: session.sessionKind,
       suggestedTitle: `${Array.from(generatedEntityTitle(session.title)).slice(0, 60).join("")}分支`,
-      workName: work?.name ?? null, agentName: agent?.name ?? null,
+      projectName: project?.name ?? null, agentName: agent?.name ?? null,
       providerName: this.registry.get(reference.providerId).descriptor.displayName,
       model: session.external?.currentModel ?? null,
       reasoningLevel: session.external?.currentReasoningLevel ?? null,
@@ -121,13 +121,13 @@ export class SessionForkService {
         const parent = (await this.store.getTask(source.session.taskId));
         const workspace = (await this.store.getTaskWorkspaceContext(parent));
         if (!workspace?.repository?.id) fail("FORK_WORKSPACE_UNSUPPORTED", "当前 Task 文件空间没有 Git Worktree，暂不能创建文件分支。");
-        const task = (await this.workService.createTask({ id: taskId, workId: parent.work_id,
+        const task = (await this.projectService.createTask({ id: taskId, projectId: parent.project_id,
           title: input.title,
 
           priority: input.priority ?? parent.priority,
           mainAgentId: parent.main_agent_id }, { creationPending: true, creationOrigin: { originType: "direct_user", operationId: input.requestId } }));
         const current = (await this.store.getTask(task.id));
-        const started = await this.startWorkSession({ taskId, assigneeAgentId: parent.main_agent_id,
+        const started = await this.startProjectSession({ taskId, assigneeAgentId: parent.main_agent_id,
           expectedTaskVersion: Number(current.resource_version ?? 1), providerId: source.reference.providerId,
           title: input.title, idempotencyKey: `fork:${input.requestId}`,
           sourceSessionId: source.reference.logicalSessionId, dispatchInitialTurn: false,

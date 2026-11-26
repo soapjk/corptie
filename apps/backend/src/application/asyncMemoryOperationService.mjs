@@ -9,7 +9,7 @@ export class AsyncMemoryOperationService {
     // Host callbacks stay in this process. Only memory operation data crosses the Worker boundary.
     const input = {
       tool, actorId: actorId ?? agentId, arguments: args,
-      metadata: { sessionId: metadata?.sessionId, workId: metadata?.workId, taskId: metadata?.taskId }
+      metadata: { sessionId: metadata?.sessionId, projectId: metadata?.projectId, taskId: metadata?.taskId }
     };
     if (["corptie_memory_search", "corptie.memory.search"].includes(input.tool)) {
       const { scopes } = await this.store.readMemoryToolContext(input);

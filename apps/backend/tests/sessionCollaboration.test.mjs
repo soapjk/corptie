@@ -1,12 +1,12 @@
 import { seedCoordinationStartupReceipt } from "./helpers/coordinationStartupTestReceipt.mjs";
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { AsyncArtifactService as ArtifactService } from "../src/application/asyncArtifactService.mjs";
 import {
   collaborationSessionEligibility,
@@ -23,21 +23,21 @@ async function fixture() {
   await store.initialize({initializeRuntimeIndexes:false});
   store.testDefaultProviderId="codex-app-server";
   const core = new CollaborationCore(store);
-  const workService = new WorkApplicationService({ store: workWorkspaceTestStore(store) });
-  const artifactService = new ArtifactService({ store: workWorkspaceTestStore(store), contentRoot: store.layout.artifactsDirectory });
+  const projectService = new ProjectApplicationService({ store: projectWorkspaceTestStore(store) });
+  const artifactService = new ArtifactService({ store: projectWorkspaceTestStore(store), contentRoot: store.layout.artifactsDirectory });
   await artifactService.initialize({ performMaintenance: false });
   const launches = [];
   let startImplementation = async input => {
     launches.push(input);
     const task = store.getTask(input.taskId);
     session(store, core, { providerSessionId: `provider:started:${task.id}`, logicalSessionId: `logical:started:${task.id}`,
-      agentId: input.assigneeAgentId ?? task.main_agent_id, kind: "worker", workId: task.work_id, taskId: task.id, cwd: directory });
+      agentId: input.assigneeAgentId ?? task.main_agent_id, kind: "worker", projectId: task.project_id, taskId: task.id, cwd: directory });
     return { status: "ready", session: store.getSession(`provider:started:${task.id}`) };
   };
   const startup = {
     getSessionBinding: id => {
       const logical = store.getLogicalSession(id), current = store.getSession(logical?.legacySessionId);
-      const receipt = store.selectOne("SELECT receipt_json FROM work_session_startup_receipts r JOIN work_session_startup_operations o USING(startup_operation_id) WHERE o.legacy_session_id=?", [current?.id]);
+      const receipt = store.selectOne("SELECT receipt_json FROM project_session_startup_receipts r JOIN project_session_startup_operations o USING(startup_operation_id) WHERE o.legacy_session_id=?", [current?.id]);
       return { status: "ready", session: current, task: store.getTask(current?.taskId), receipt: receipt && JSON.parse(receipt.receipt_json) };
     },
     get start() { return async input => {
@@ -49,19 +49,19 @@ async function fixture() {
     set start(value) { startImplementation = value; }
   };
   const service = new SessionCollaborationService({
-    store: workWorkspaceTestStore(store), workService, artifactService, collaborationCore: core,
-    workSessionStartApplicationService: startup, defaultProviderId: "codex-app-server"
+    store: projectWorkspaceTestStore(store), projectService, artifactService, collaborationCore: core,
+    projectSessionStartApplicationService: startup, defaultProviderId: "codex-app-server"
   });
-  return { directory, store, core, workService, artifactService, service, launches };
+  return { directory, store, core, projectService, artifactService, service, launches };
 }
 
-test("Channel routing accepts an active exact Work Chat without using Worker-only Task routing", async () => {
+test("Channel routing accepts an active exact Project Chat without using Worker-only Task routing", async () => {
   const service = {
     getSession: () => ({
-      sessionId: "logical:marketcow-work-chat",
+      sessionId: "logical:marketcow-project-chat",
       agentId: "agent:marketcow",
-      sessionKind: "workChat",
-      workId: "work:marketcow",
+      sessionKind: "projectChat",
+      projectId: "work:marketcow",
       taskId: null,
       active: true,
       routingRejectionReasons: []
@@ -69,13 +69,13 @@ test("Channel routing accepts an active exact Work Chat without using Worker-onl
   };
 
   const recipient = (await resolveChannelRecipientSession(service, {}, "agent:source", {
-    recipientSessionId: "logical:marketcow-work-chat",
+    recipientSessionId: "logical:marketcow-project-chat",
     sessionAgentId: "agent:marketcow",
-    targetWorkId: "work:marketcow"
+    targetProjectId: "work:marketcow"
   }));
 
-  assert.equal(recipient.sessionId, "logical:marketcow-work-chat");
-  assert.equal(recipient.sessionKind, "workChat");
+  assert.equal(recipient.sessionId, "logical:marketcow-project-chat");
+  assert.equal(recipient.sessionKind, "projectChat");
 });
 
 test("Channel routing returns structured errors for inactive or contradictory exact targets", async () => {
@@ -95,17 +95,17 @@ test("Channel routing returns structured errors for inactive or contradictory ex
     getSession: () => ({
       sessionId: "logical:target",
       agentId: "agent:target",
-      workId: "work:target",
+      projectId: "work:target",
       taskId: null,
       active: true,
       routingRejectionReasons: []
     })
   }, {}, "agent:source", {
     recipientSessionId: "logical:target",
-    targetWorkId: "work:different"
+    targetProjectId: "work:different"
   })), error => error.code === "CHANNEL_TARGET_RESOURCE_MISMATCH"
     && error.statusCode === 409
-    && error.message.includes("target_work_id")));
+    && error.message.includes("target_project_id")));
 });
 
 function session(store, core, input) {
@@ -114,7 +114,7 @@ function session(store, core, input) {
     title: input.logicalSessionId,
     agentId: input.agentId,
     sessionKind: input.kind,
-    workId: input.workId,
+    projectId: input.projectId,
     taskId: input.taskId
   });
   store.createLogicalSessionRoute({
@@ -206,12 +206,12 @@ test("an interrupted Worker remains an active collaboration delivery target", as
       name: "Interrupted Target",
       role: "independentContributor"
     });
-    const work = (await f.workService.createWork({
+    const project = (await f.projectService.createProject({
       name: "Interrupted_Target_Work",
       contributorAgentIds: [agent.agentId]
     }));
-    const task = (await f.workService.createTask({
-      workId: work.id,
+    const task = (await f.projectService.createTask({
+      projectId: project.id,
       title: "Continue_after_interruption",
       mainAgentId: agent.agentId
     }));
@@ -220,7 +220,7 @@ test("an interrupted Worker remains an active collaboration delivery target", as
       logicalSessionId: "session:interrupted-target",
       agentId: agent.agentId,
       kind: "worker",
-      workId: work.id,
+      projectId: project.id,
       taskId: task.id,
       cwd: f.directory
     });
@@ -230,7 +230,7 @@ test("an interrupted Worker remains an active collaboration delivery target", as
        WHERE id='provider:interrupted-target'`
     );
 
-    const eligibility = (await collaborationSessionEligibility(workWorkspaceTestStore(f.store), "session:interrupted-target"));
+    const eligibility = (await collaborationSessionEligibility(projectWorkspaceTestStore(f.store), "session:interrupted-target"));
     assert.equal(eligibility.active, true);
     assert.deepEqual(eligibility.reasons, []);
   } finally {
@@ -243,11 +243,11 @@ test("same-Agent Sessions are separately discoverable and can collaborate withou
   const f = await fixture();
   try {
     const agent = f.store.createAgent({ id: "agent:same", name: "Same Agent", role: "independentContributor" });
-    const work = (await f.workService.createWork({ name: "One_Work", contributorAgentIds: [agent.agentId] }));
-    const source = (await f.workService.createTask({ workId: work.id, title: "Source" }));
-    const target = (await f.workService.createTask({ workId: work.id, title: "Target", mainAgentId: agent.agentId }));
-    session(f.store, f.core, { providerSessionId: "provider:one", logicalSessionId: "session:one", agentId: agent.agentId, kind: "worker", workId: work.id, taskId: source.id, cwd: f.directory });
-    session(f.store, f.core, { providerSessionId: "provider:two", logicalSessionId: "session:two", agentId: agent.agentId, kind: "worker", workId: work.id, taskId: target.id, cwd: f.directory });
+    const project = (await f.projectService.createProject({ name: "One_Work", contributorAgentIds: [agent.agentId] }));
+    const source = (await f.projectService.createTask({ projectId: project.id, title: "Source" }));
+    const target = (await f.projectService.createTask({ projectId: project.id, title: "Target", mainAgentId: agent.agentId }));
+    session(f.store, f.core, { providerSessionId: "provider:one", logicalSessionId: "session:one", agentId: agent.agentId, kind: "worker", projectId: project.id, taskId: source.id, cwd: f.directory });
+    session(f.store, f.core, { providerSessionId: "provider:two", logicalSessionId: "session:two", agentId: agent.agentId, kind: "worker", projectId: project.id, taskId: target.id, cwd: f.directory });
 
     const discovered = (await f.service.discoverSessions({ sessionId: "provider:one" }, agent.agentId));
     assert.deepEqual(new Set(discovered.map((item) => item.sessionId)), new Set(["session:one", "session:two"]));
@@ -259,32 +259,32 @@ test("same-Agent Sessions are separately discoverable and can collaborate withou
   }
 });
 
-test("peer Work discovery exposes context without allowing Work Chat as a delivery target", async () => {
+test("peer Project discovery exposes context without allowing Project Chat as a delivery target", async () => {
   const f = await fixture();
   try {
     const sourceAgent = f.store.createAgent({ id: "agent:source", name: "Source", role: "independentContributor" });
     const peerAgent = f.store.createAgent({ id: "agent:marketcow", name: "MarketCow", role: "independentContributor" });
     const repositoryId = "repository:marketcow";
     registerRepository(f.store, repositoryId);
-    const sourceWork = (await f.workService.createWork({ name: "Corptie", contributorAgentIds: [sourceAgent.agentId] }));
-    const peerWork = (await f.workService.createWork({
+    const sourceProject = (await f.projectService.createProject({ name: "Corptie", contributorAgentIds: [sourceAgent.agentId] }));
+    const peerProject = (await f.projectService.createProject({
       name: "MarketCow", contributorAgentIds: [peerAgent.agentId],
       workspaceId: f.store.getGitRepository(repositoryId).workspaceId
     }));
-    const peerTask = (await f.workService.createTask({ workId: peerWork.id, title: "Existing", mainAgentId: peerAgent.agentId }));
-    session(f.store, f.core, { providerSessionId: "provider:source", logicalSessionId: "session:source", agentId: sourceAgent.agentId, kind: "workChat", workId: sourceWork.id, cwd: "/source/private" });
-    session(f.store, f.core, { providerSessionId: "provider:marketcow-chat", logicalSessionId: "session:marketcow-chat", agentId: peerAgent.agentId, kind: "workChat", workId: peerWork.id, cwd: "/marketcow/private" });
-    session(f.store, f.core, { providerSessionId: "provider:marketcow-worker", logicalSessionId: "session:marketcow-worker", agentId: peerAgent.agentId, kind: "worker", workId: peerWork.id, taskId: peerTask.id, cwd: "/marketcow/task" });
+    const peerTask = (await f.projectService.createTask({ projectId: peerProject.id, title: "Existing", mainAgentId: peerAgent.agentId }));
+    session(f.store, f.core, { providerSessionId: "provider:source", logicalSessionId: "session:source", agentId: sourceAgent.agentId, kind: "projectChat", projectId: sourceProject.id, cwd: "/source/private" });
+    session(f.store, f.core, { providerSessionId: "provider:marketcow-chat", logicalSessionId: "session:marketcow-chat", agentId: peerAgent.agentId, kind: "projectChat", projectId: peerProject.id, cwd: "/marketcow/private" });
+    session(f.store, f.core, { providerSessionId: "provider:marketcow-worker", logicalSessionId: "session:marketcow-worker", agentId: peerAgent.agentId, kind: "worker", projectId: peerProject.id, taskId: peerTask.id, cwd: "/marketcow/task" });
     const metadata = { sessionId: "provider:source" };
 
     assert.deepEqual((await f.service.discoverSessions(metadata, sourceAgent.agentId)), [
       (await f.service.getSession(metadata, sourceAgent.agentId, "session:source"))
     ]);
     const discovered = (await f.service.discoverSessions(metadata, sourceAgent.agentId, {
-      agentId: peerAgent.agentId, workId: peerWork.id
+      agentId: peerAgent.agentId, projectId: peerProject.id
     }));
     assert.deepEqual(new Set(discovered.map((item) => item.sessionId)), new Set(["session:marketcow-chat", "session:marketcow-worker"]));
-    assert.ok(discovered.every((item) => item.visibilityScope === "peer_work"));
+    assert.ok(discovered.every((item) => item.visibilityScope === "peer_project"));
     assert.ok(discovered.every((item) => item.workspace.path === null && item.workspace.repositoryId === null));
     assert.ok(discovered.every((item) => item.providerSessionId === null && item.providerId === null && item.bindingId === null));
     assert.ok(discovered.every((item) => item.collaborationCapabilities.includes("receive_message")));
@@ -292,7 +292,7 @@ test("peer Work discovery exposes context without allowing Work Chat as a delive
     (await assert.rejects(async () => (await f.service.getTask(metadata, sourceAgent.agentId, peerTask.id)), { code: "TASK_OUTSIDE_SCOPE" }));
     (await assert.rejects(async () => (await f.service.createTask(metadata, sourceAgent.agentId, {
       title: "Illegaltargetwrite", agentId: peerAgent.agentId, idempotencyKey: "illegal:target"
-    })), { code: "AGENT_OUTSIDE_WORK" }));
+    })), { code: "AGENT_OUTSIDE_PROJECT" }));
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });
@@ -303,9 +303,9 @@ test("Worker creates an independent Task with Session provenance and retries ide
   const f = await fixture();
   try {
     const agent = f.store.createAgent({ id: "agent:worker", name: "Worker", role: "independentContributor" });
-    const work = (await f.workService.createWork({ name: "Scoped", contributorAgentIds: [agent.agentId] }));
-    const source = (await f.workService.createTask({ workId: work.id, title: "Source" }));
-    session(f.store, f.core, { providerSessionId: "provider:worker", logicalSessionId: "session:worker", agentId: agent.agentId, kind: "worker", workId: work.id, taskId: source.id, cwd: f.directory });
+    const project = (await f.projectService.createProject({ name: "Scoped", contributorAgentIds: [agent.agentId] }));
+    const source = (await f.projectService.createTask({ projectId: project.id, title: "Source" }));
+    session(f.store, f.core, { providerSessionId: "provider:worker", logicalSessionId: "session:worker", agentId: agent.agentId, kind: "worker", projectId: project.id, taskId: source.id, cwd: f.directory });
     const metadata = { sessionId: "provider:worker" };
 
     const created = (await f.service.createTask(metadata, agent.agentId, {
@@ -338,23 +338,23 @@ test("tool Task creation uses one service operation to persist the Task and bind
   const f = await fixture();
   try {
     const agent = f.store.createAgent({ id: "agent:atomic-tool", name: "Atomic Tool", role: "independentContributor" });
-    const work = (await f.workService.createWork({ name: "Atomic_Tool_Work", contributorAgentIds: [agent.agentId] }));
+    const project = (await f.projectService.createProject({ name: "Atomic_Tool_Work", contributorAgentIds: [agent.agentId] }));
     session(f.store, f.core, {
       providerSessionId: "provider:atomic-source", logicalSessionId: "session:atomic-source",
-      agentId: agent.agentId, kind: "workChat", workId: work.id, cwd: f.directory
+      agentId: agent.agentId, kind: "projectChat", projectId: project.id, cwd: f.directory
     });
     await f.store.updateSettings({ newSessionDefaults: {
       taskCreation: { providerId: "claude-sdk", model: "selected-model", reasoningLevel: "high" }
     } });
     let startCount = 0;
-    f.service.workSessionStartApplicationService.start = async ({ taskId, assigneeAgentId, providerId, model, reasoningLevel }) => {
+    f.service.projectSessionStartApplicationService.start = async ({ taskId, assigneeAgentId, providerId, model, reasoningLevel }) => {
       assert.equal(providerId, "claude-sdk");
       assert.equal(model, "selected-model");
       assert.equal(reasoningLevel, "high");
       startCount += 1;
       session(f.store, f.core, {
         providerSessionId: "provider:atomic-worker", logicalSessionId: "session:atomic-worker",
-        agentId: assigneeAgentId, kind: "worker", workId: work.id, taskId, cwd: f.directory
+        agentId: assigneeAgentId, kind: "worker", projectId: project.id, taskId, cwd: f.directory
       });
       return { status: "ready", session: f.store.getSession("provider:atomic-worker") };
     };
@@ -402,10 +402,10 @@ test("tool Task creation rejects peer evidence", async () => {
   const f = await fixture();
   try {
     const agent = f.store.createAgent({ id: "agent:creation-guard", name: "Guard", role: "independentContributor" });
-    const work = (await f.workService.createWork({ name: "Guarded_creation", contributorAgentIds: [agent.agentId] }));
+    const project = (await f.projectService.createProject({ name: "Guarded_creation", contributorAgentIds: [agent.agentId] }));
     session(f.store, f.core, {
       providerSessionId: "provider:creation-guard", logicalSessionId: "session:creation-guard",
-      agentId: agent.agentId, kind: "workChat", workId: work.id, cwd: f.directory
+      agentId: agent.agentId, kind: "projectChat", projectId: project.id, cwd: f.directory
     });
     const metadata = { sessionId: "provider:creation-guard" };
     const collaborationEvidence = taskCreationEvidence(f.store, {
@@ -431,13 +431,13 @@ test("Task creation validates, persists, and returns an existing Artifact refere
   const f = await fixture();
   try {
     const agent = f.store.createAgent({ id: "agent:artifact-reference", name: "Artifact owner", role: "independentContributor" });
-    const work = (await f.workService.createWork({ name: "Artifact_Work", contributorAgentIds: [agent.agentId] }));
+    const project = (await f.projectService.createProject({ name: "Artifact_Work", contributorAgentIds: [agent.agentId] }));
     session(f.store, f.core, {
       providerSessionId: "provider:artifact-reference", logicalSessionId: "session:artifact-reference",
-      agentId: agent.agentId, kind: "workChat", workId: work.id, cwd: f.directory
+      agentId: agent.agentId, kind: "projectChat", projectId: project.id, cwd: f.directory
     });
     const artifact = await f.artifactService.create({
-      actorId: agent.agentId, sessionId: "provider:artifact-reference", workId: work.id
+      actorId: agent.agentId, sessionId: "provider:artifact-reference", projectId: project.id
     }, { title: "Implementation contract", content: "Use the shared contract." });
 
     const created = (await f.service.createTask({ sessionId: "provider:artifact-reference" }, agent.agentId, {
@@ -465,34 +465,34 @@ test("Task creation validates, persists, and returns an existing Artifact refere
     assert.equal(replay.idempotentReplay, true);
     assert.equal(f.store.listArtifactReferences({ taskId: created.task.id }).length, 1);
 
-    const otherWork = (await f.workService.createWork({ name: "Other_Work", contributorAgentIds: [agent.agentId] }));
-    const otherArtifact = await f.artifactService.create({ kind: "local_user", workId: otherWork.id }, {
+    const otherProject = (await f.projectService.createProject({ name: "Other_Work", contributorAgentIds: [agent.agentId] }));
+    const otherArtifact = await f.artifactService.create({ kind: "local_user", projectId: otherProject.id }, {
       title: "Other secret", content: "not visible"
     });
-    const before = f.store.listTasksByWork(work.id).length;
+    const before = f.store.listTasksByProject(project.id).length;
     (await assert.rejects(async () => (await f.service.createTask({ sessionId: "provider:artifact-reference" }, agent.agentId, {
-      title: "Forbiddencrosswork", idempotencyKey: "create:cross-work",
+      title: "Forbiddencrosswork", idempotencyKey: "create:cross-project",
       artifactReference: { artifactId: otherArtifact.artifactId }
-    })), { code: "ARTIFACT_CROSS_WORK_FORBIDDEN" }));
-    assert.equal(f.store.listTasksByWork(work.id).length, before);
+    })), { code: "ARTIFACT_CROSS_PROJECT_FORBIDDEN" }));
+    assert.equal(f.store.listTasksByProject(project.id).length, before);
     (await assert.rejects(async () => (await f.service.createTask({ sessionId: "provider:artifact-reference" }, agent.agentId, {
       title: "MissingArtifact", idempotencyKey: "create:missing-artifact",
       artifactReference: { artifactId: "artifact:missing" }
     })), { code: "ARTIFACT_NOT_FOUND" }));
 
     const workerAgent = f.store.createAgent({ id: "agent:artifact-worker", name: "Artifact worker", role: "independentContributor" });
-    (await f.workService.updateWork(work.id, {
+    (await f.projectService.updateProject(project.id, {
       contributorAgentIds: [agent.agentId, workerAgent.agentId]
     }));
-    const source = (await f.workService.createTask({ workId: work.id, title: "Worker_source" }));
+    const source = (await f.projectService.createTask({ projectId: project.id, title: "Worker_source" }));
     session(f.store, f.core, {
       providerSessionId: "provider:artifact-worker", logicalSessionId: "session:artifact-worker",
-      agentId: workerAgent.agentId, kind: "worker", workId: work.id,
+      agentId: workerAgent.agentId, kind: "worker", projectId: project.id,
       taskId: source.id, cwd: f.directory
     });
     f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?", ["provider:artifact-worker", source.id]);
     const workerCreated = (await f.service.createTask({ sessionId: "provider:artifact-worker" }, workerAgent.agentId, {
-      title: "SameWorkArtifactpropagation",
+      title: "SameProjectArtifactpropagation",
       idempotencyKey: "create:same-work-artifact",
       artifactReference: { artifactId: artifact.artifactId }
     }));
@@ -508,10 +508,10 @@ test("Task creation validates Workspace file authority and returns durable file 
   const outsideDirectory = await mkdtemp(join(tmpdir(), "corptie-file-reference-outside-"));
   try {
     const agent = f.store.createAgent({ id: "agent:file-reference", name: "File owner", role: "independentContributor" });
-    const work = (await f.workService.createWork({ name: "File_Work", contributorAgentIds: [agent.agentId] }));
+    const project = (await f.projectService.createProject({ name: "File_Work", contributorAgentIds: [agent.agentId] }));
     session(f.store, f.core, {
       providerSessionId: "provider:file-reference", logicalSessionId: "session:file-reference",
-      agentId: agent.agentId, kind: "workChat", workId: work.id, cwd: f.directory
+      agentId: agent.agentId, kind: "projectChat", projectId: project.id, cwd: f.directory
     });
     const filePath = join(f.directory, "implementation-plan.md");
     await writeFile(filePath, "local plan", "utf8");
@@ -520,9 +520,9 @@ test("Task creation validates Workspace file authority and returns durable file 
       ...taskCreationEvidence(f.store, { providerSessionId: metadata.sessionId, logicalSessionId: "session:file-reference",
         agentId: agent.agentId, suffix: input.idempotencyKey }), agentId: agent.agentId, ...input
     });
-    f.service.workSessionStartApplicationService.start = async ({ taskId }) => {
+    f.service.projectSessionStartApplicationService.start = async ({ taskId }) => {
       session(f.store, f.core, { providerSessionId: `provider:file:${taskId}`, logicalSessionId: `logical:file:${taskId}`,
-        agentId: agent.agentId, kind: "worker", workId: work.id, taskId, cwd: f.directory });
+        agentId: agent.agentId, kind: "worker", projectId: project.id, taskId, cwd: f.directory });
       return { status: "ready", session: f.store.getSession(`provider:file:${taskId}`) };
     };
     const created = (await createWithFile({
@@ -560,44 +560,44 @@ test("Task creation validates Workspace file authority and returns durable file 
   }
 });
 
-test("same-Work Work Sessions discover private Task Artifacts as read-only while explicit References remain fixed", async () => {
+test("same-Project Project Sessions discover private Task Artifacts as read-only while explicit References remain fixed", async () => {
   const f = await fixture();
   try {
     const agentA = f.store.createAgent({ id: "agent:share-a", name: "Share A", role: "independentContributor" });
     const agentB = f.store.createAgent({ id: "agent:share-b", name: "Share B", role: "independentContributor" });
     const agentU = f.store.createAgent({ id: "agent:share-unrelated", name: "Unrelated", role: "independentContributor" });
-    const work = (await f.workService.createWork({
+    const project = (await f.projectService.createProject({
       name: "Shared_Artifacts", contributorAgentIds: [agentA.agentId, agentB.agentId, agentU.agentId]
     }));
-    const workA = (await f.workService.createTask({ workId: work.id, title: "Work_A" }));
-    const workB = (await f.workService.createTask({ workId: work.id, title: "Work_B" }));
-    const unrelated = (await f.workService.createTask({ workId: work.id, title: "Unrelated" }));
-    (await f.workService.addDependency(workB.id, workA.id, "depends_on"));
+    const projectA = (await f.projectService.createTask({ projectId: project.id, title: "Work_A" }));
+    const projectB = (await f.projectService.createTask({ projectId: project.id, title: "Work_B" }));
+    const unrelated = (await f.projectService.createTask({ projectId: project.id, title: "Unrelated" }));
+    (await f.projectService.addDependency(projectB.id, projectA.id, "depends_on"));
     session(f.store, f.core, {
       providerSessionId: "provider:share-a", logicalSessionId: "session:share-a",
-      agentId: agentA.agentId, kind: "worker", workId: work.id,
-      taskId: workA.id, cwd: f.directory
+      agentId: agentA.agentId, kind: "worker", projectId: project.id,
+      taskId: projectA.id, cwd: f.directory
     });
     session(f.store, f.core, {
       providerSessionId: "provider:share-b", logicalSessionId: "session:share-b",
-      agentId: agentB.agentId, kind: "worker", workId: work.id,
-      taskId: workB.id, cwd: f.directory
+      agentId: agentB.agentId, kind: "worker", projectId: project.id,
+      taskId: projectB.id, cwd: f.directory
     });
     session(f.store, f.core, {
       providerSessionId: "provider:share-unrelated", logicalSessionId: "session:share-unrelated",
-      agentId: agentU.agentId, kind: "worker", workId: work.id,
+      agentId: agentU.agentId, kind: "worker", projectId: project.id,
       taskId: unrelated.id, cwd: f.directory
     });
-    f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?", ["provider:share-a", workA.id]);
-    f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?", ["provider:share-b", workB.id]);
+    f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?", ["provider:share-a", projectA.id]);
+    f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?", ["provider:share-b", projectB.id]);
     f.store.db.run("UPDATE tasks SET current_session_id=? WHERE id=?", ["provider:share-unrelated", unrelated.id]);
-    const contextA = { actorId: agentA.agentId, sessionId: "provider:share-a", workId: work.id, taskId: workA.id };
-    const contextB = { actorId: agentB.agentId, sessionId: "provider:share-b", workId: work.id, taskId: workB.id };
-    const contextU = { actorId: agentU.agentId, sessionId: "provider:share-unrelated", workId: work.id, taskId: unrelated.id };
+    const contextA = { actorId: agentA.agentId, sessionId: "provider:share-a", projectId: project.id, taskId: projectA.id };
+    const contextB = { actorId: agentB.agentId, sessionId: "provider:share-b", projectId: project.id, taskId: projectB.id };
+    const contextU = { actorId: agentU.agentId, sessionId: "provider:share-unrelated", projectId: project.id, taskId: unrelated.id };
     const artifactA = await f.artifactService.create(contextA, {
       title: "A contract", content: "read-only from A", idempotencyKey: "artifact:a"
     });
-    assert.equal(f.store.listArtifactReferences({ artifactId: artifactA.artifactId, taskId: workB.id }).length, 0);
+    assert.equal(f.store.listArtifactReferences({ artifactId: artifactA.artifactId, taskId: projectB.id }).length, 0);
     assert.equal(
       (await readPinnedArtifact(f.artifactService, contextB, artifactA, artifactA.references[0])).content,
       "read-only from A"
@@ -615,24 +615,24 @@ test("same-Work Work Sessions discover private Task Artifacts as read-only while
       turnExecutionId: `collaboration-artifact-turn:${++collaborationArtifactTurn}`
     })).content, "read-only from A");
     const sharedA = (await f.service.shareArtifact({ sessionId: "provider:share-a" }, agentA.agentId, {
-      taskId: workB.id, artifactId: artifactA.artifactId,
+      taskId: projectB.id, artifactId: artifactA.artifactId,
       relation: "handoff", required: true, versionPolicy: "fixed"
     }));
     assert.equal(sharedA.access, "read_only");
-    assert.equal(sharedA.reference.taskId, workB.id);
+    assert.equal(sharedA.reference.taskId, projectB.id);
     assert.equal(sharedA.reference.pinnedVersion, 1);
     assert.equal((await readPinnedArtifact(f.artifactService, contextB, artifactA, sharedA.reference)).content, "read-only from A");
     const replay = (await f.service.shareArtifact({ sessionId: "provider:share-a" }, agentA.agentId, {
-      taskId: workB.id, artifactId: artifactA.artifactId,
+      taskId: projectB.id, artifactId: artifactA.artifactId,
       relation: "handoff", required: true, versionPolicy: "fixed"
     }));
     assert.equal(replay.idempotentReplay, true);
-    assert.equal(f.store.listArtifactReferences({ artifactId: artifactA.artifactId, taskId: workB.id }).length, 1);
+    assert.equal(f.store.listArtifactReferences({ artifactId: artifactA.artifactId, taskId: projectB.id }).length, 1);
     await assert.rejects(() => f.artifactService.publishVersion(contextB, artifactA.artifactId, {
       content: "recipient mutation"
     }), { code: "ARTIFACT_PRIVATE_PUBLISH_FORBIDDEN" });
     (await assert.rejects(async () => (await f.service.shareArtifact({ sessionId: "provider:share-b" }, agentB.agentId, {
-      taskId: workA.id, artifactId: artifactA.artifactId
+      taskId: projectA.id, artifactId: artifactA.artifactId
     })), { code: "ARTIFACT_RESHARE_FORBIDDEN" }));
     (await assert.rejects(async () => (await f.service.shareArtifact({ sessionId: "provider:share-a" }, agentA.agentId, {
       taskId: unrelated.id, artifactId: artifactA.artifactId
@@ -645,7 +645,7 @@ test("same-Work Work Sessions discover private Task Artifacts as read-only while
       (await readPinnedArtifact(f.artifactService, contextA, artifactB, artifactB.references[0])).content,
       "read-only from B"
     );
-    f.store.removeTaskDependency(workB.id, workA.id);
+    f.store.removeTaskDependency(projectB.id, projectA.id);
     assert.equal((await readPinnedArtifact(f.artifactService, contextB, artifactB, artifactB.references[0])).content, "read-only from B");
   } finally {
     await f.store.close();
@@ -653,7 +653,7 @@ test("same-Work Work Sessions discover private Task Artifacts as read-only while
   }
 });
 
-test("Assistant Chat without an Work cannot create and Tasks reject non-lifecycle statuses", async () => {
+test("Assistant Chat without an Project cannot create and Tasks reject non-lifecycle statuses", async () => {
   const f = await fixture();
   try {
     const agent = f.store.createAgent({ id: "agent:assistant-chat", name: "Chat Agent", role: "independentContributor" });
@@ -662,11 +662,11 @@ test("Assistant Chat without an Work cannot create and Tasks reject non-lifecycl
       title: "Forbidden", idempotencyKey: "create:forbidden"
     })), { code: "COLLABORATION_CREATE_FORBIDDEN" }));
 
-    const work = (await f.workService.createWork({ name: "Work", contributorAgentIds: [agent.agentId] }));
-    const source = (await f.workService.createTask({ workId: work.id, title: "Source" }));
-    session(f.store, f.core, { providerSessionId: "provider:work", logicalSessionId: "session:work", agentId: agent.agentId, kind: "workChat", workId: work.id, cwd: f.directory });
-    (await assert.rejects(async () => (await f.workService.createTask({
-      workId: work.id, title: "Invalid_canceled_create", lifecycleState: "canceled"
+    const project = (await f.projectService.createProject({ name: "Project", contributorAgentIds: [agent.agentId] }));
+    const source = (await f.projectService.createTask({ projectId: project.id, title: "Source" }));
+    session(f.store, f.core, { providerSessionId: "provider:project", logicalSessionId: "session:project", agentId: agent.agentId, kind: "projectChat", projectId: project.id, cwd: f.directory });
+    (await assert.rejects(async () => (await f.projectService.createTask({
+      projectId: project.id, title: "Invalid_canceled_create", lifecycleState: "canceled"
     })), { code: "INVALID_LIFECYCLE_STATE" }));
     assert.throws(() => f.store.updateTask(source.id, { lifecycleState: "blocked" }), { code: "INVALID_LIFECYCLE_STATE" });
   } finally {
@@ -679,14 +679,14 @@ test("collaboration start delegates shared orchestration receipts and retries wi
   const f = await fixture();
   try {
     const agent = f.store.createAgent({ id: "agent:starter", name: "Starter", role: "independentContributor" });
-    const work = (await f.workService.createWork({ name: "Start", contributorAgentIds: [agent.agentId] }));
-    session(f.store, f.core, { providerSessionId: "provider:work-start", logicalSessionId: "session:work-start", agentId: agent.agentId, kind: "workChat", workId: work.id, cwd: f.directory });
+    const project = (await f.projectService.createProject({ name: "Start", contributorAgentIds: [agent.agentId] }));
+    session(f.store, f.core, { providerSessionId: "provider:work-start", logicalSessionId: "session:work-start", agentId: agent.agentId, kind: "projectChat", projectId: project.id, cwd: f.directory });
     const metadata = { sessionId: "provider:work-start" };
     const created = (await f.service.createTask(metadata, agent.agentId, {
       title: "Retryablelaunch", agentId: agent.agentId, idempotencyKey: "create:retryable"
     }));
 
-    f.service.workSessionStartApplicationService.start = async () => {
+    f.service.projectSessionStartApplicationService.start = async () => {
       f.store.db.run(
         `UPDATE tasks SET execution_status='start_failed' WHERE id=?`,
         [created.task.id]
@@ -710,12 +710,12 @@ test("collaboration start delegates shared orchestration receipts and retries wi
         && error.receipt?.failureStage === "creatingSession"
     );
     assert.equal(f.store.getTask(created.task.id).execution_status, "start_failed");
-    assert.equal((await f.workService.listTasksByWork(work.id)).filter((item) => item.title === "Retryablelaunch").length, 1);
+    assert.equal((await f.projectService.listTasksByProject(project.id)).filter((item) => item.title === "Retryablelaunch").length, 1);
 
-    f.service.workSessionStartApplicationService.start = async () => {
+    f.service.projectSessionStartApplicationService.start = async () => {
       session(f.store, f.core, {
         providerSessionId: "provider:launched", logicalSessionId: "session:launched",
-        agentId: agent.agentId, kind: "worker", workId: work.id,
+        agentId: agent.agentId, kind: "worker", projectId: project.id,
         taskId: created.task.id, cwd: f.directory
       });
       f.store.db.run(

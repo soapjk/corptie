@@ -14,13 +14,13 @@ async function fixture() {
   const store = new CorptieStore({ dbPath, configPath });
   await store.initialize();
   const agent = store.createAgent({ id: "agent:memory", name: "Memory", role: "independentContributor" });
-  store.createWork({
+  store.createProject({
     id: "work:memory", name: "Memory_lifecycle", contributorAgentIds: [agent.agentId]
   });
   for (const taskId of ["task:one", "task:two"]) {
     store.createTask({
       id: taskId,
-      workId: "work:memory",
+      projectId: "work:memory",
       title: taskId.replace(":", "_")
     });
   }
@@ -33,7 +33,7 @@ function start(store, taskId, sessionId) {
     title: sessionId,
     provider: "codex-app-server",
     status: "running",
-    workId: "work:memory",
+    projectId: "work:memory",
     taskId,
     agentId: "agent:memory"
   });

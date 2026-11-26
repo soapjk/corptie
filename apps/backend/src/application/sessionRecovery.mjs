@@ -1,3 +1,4 @@
+import { projectReceiptIdentity } from "../contracts/projectReceiptIdentity.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -40,7 +41,7 @@ const ATTEMPT_FIELDS = new Set([
   "sourceBindingId", "sourceProviderSessionId", "sourceRoutingVersion", "sourceBindingGeneration",
   "targetBindingGeneration", "capabilityRevision", "boundarySequence", "boundaryTurnId",
   "triggerDeliveryId",
-  "repositoryId", "workspaceId", "worktreeId", "boundCwd", "workId", "taskId",
+  "repositoryId", "workspaceId", "worktreeId", "boundCwd", "projectId", "taskId",
   "instructionSources", "permissionSnapshot", "toolCatalog", "artifactReferences", "contextReferences",
   "strategy", "manifest", "manifestHash", "state", "cancelRequested", "replacement", "error",
   "metrics", "createdAt", "updatedAt", "completedAt"
@@ -207,7 +208,8 @@ export function renderReplayManifestForProvider(manifestInput) {
   return lines.join("\n");
 }
 
-export function normalizeSessionRecoveryAttempt(input) {
+export function normalizeSessionRecoveryAttempt(stored) {
+  const input = projectReceiptIdentity(stored);
   assertClosedObject(input, ATTEMPT_FIELDS, "SessionRecoveryAttempt");
   const result = {
     ...input,

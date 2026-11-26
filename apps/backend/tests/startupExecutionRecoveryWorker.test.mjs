@@ -230,7 +230,7 @@ test("child delivery recovery runs after an unrelated Git recovery failure", asy
   const tracked = [];
   scheduleBackendStartupMaintenance({
     taskDeletionService:{recoverInterruptedDeletions:idle}, trackStartupMaintenance:work=>tracked.push(work),
-    runProviderStartupMaintenance:idle, reconcileEntityTasksAtStartup:idle, reconcileWorkChatsAtStartup:idle,
+    runProviderStartupMaintenance:idle, reconcileEntityTasksAtStartup:idle, reconcileProjectChatsAtStartup:idle,
     scheduledSessionTaskService:{start(){}},runtimeActivity:{startQueueTimer(){}},tickAgentWorkQueue:idle,
     artifactService:{runStartupMaintenance:idle},worktreeIntegrationJobService:{recover:async()=>{throw new Error("archived task");}},
     childTaskDeliveryService:{recover:async()=>{calls++;}},feishuGateway:{initialize:idle,status:()=>({})},

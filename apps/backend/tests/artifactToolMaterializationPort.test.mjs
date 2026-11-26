@@ -31,7 +31,7 @@ test("Artifact dynamic tools assert the canonical name before dispatch", async (
     actorId: "agent:1",
     metadata: {
       logicalSessionId: "logical:1", sessionId: "product-session:1",
-      sessionKind: "worker", workId: "work:1"
+      sessionKind: "worker", projectId: "work:1"
     },
     arguments: {}
   }, { toolMaterializationPort: port });
@@ -51,12 +51,12 @@ test("Artifact public materialization boundary contains no binding, catalog, or 
   assert.doesNotMatch(`${dynamicTools}\n${sessionService}`, /\b(?:codex|claude|openclacky)\b/i);
 });
 
-test("Artifact role requirements keep Worker eager and Work Chat on-demand", () => {
+test("Artifact role requirements keep Worker eager and Project Chat on-demand", () => {
   const worker = ArtifactDomainRequirements.forSessionRole({ sessionKind: "worker" });
-  const work = ArtifactDomainRequirements.forSessionRole({
-    sessionKind: "workChat", roleCapabilities: ["artifact:manage"]
+  const project = ArtifactDomainRequirements.forSessionRole({
+    sessionKind: "projectChat", roleCapabilities: ["artifact:manage"]
   });
   assert.deepEqual(worker.requiredBeforeFirstTurn.map((item) => item.domainId), ["artifacts"]);
-  assert.deepEqual(work.requiredBeforeFirstTurn, []);
-  assert.deepEqual(work.onDemandDomains.map((item) => item.domainId), ["artifacts"]);
+  assert.deepEqual(project.requiredBeforeFirstTurn, []);
+  assert.deepEqual(project.onDemandDomains.map((item) => item.domainId), ["artifacts"]);
 });

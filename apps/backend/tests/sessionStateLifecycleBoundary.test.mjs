@@ -111,10 +111,10 @@ test("message dispatch reuses binding readiness and invalidates it after Provide
 
 test("Worker initial prompts are durably admitted by the authoritative startup activation", async () => {
   const root = await readFile(sourceURL, "utf8");
-  assert.match(root, /createWorkSessionStartupComposition\(/);
-  const source = await readFile(new URL("../src/application/workSessionStartupComposition.mjs", import.meta.url), "utf8");
-  const serviceBegin = source.indexOf("const providerWorkSessionPort = new ProviderWorkSessionPort");
-  const serviceEnd = source.indexOf("const workSessionStartupCoordinator", serviceBegin);
+  assert.match(root, /createProjectSessionStartupComposition\(/);
+  const source = await readFile(new URL("../src/application/projectSessionStartupComposition.mjs", import.meta.url), "utf8");
+  const serviceBegin = source.indexOf("const providerProjectSessionPort = new ProviderProjectSessionPort");
+  const serviceEnd = source.indexOf("const projectSessionStartupCoordinator", serviceBegin);
   assert.ok(serviceBegin >= 0 && serviceEnd > serviceBegin);
   const serviceBody = source.slice(serviceBegin, serviceEnd);
 
@@ -129,9 +129,9 @@ test("Worker initial prompts are durably admitted by the authoritative startup a
 });
 
 test("Worker startup composition consumes only the authoritative assignee Agent identity", async () => {
-  const source = await readFile(new URL("../src/application/workSessionStartupComposition.mjs", import.meta.url), "utf8");
-  const serviceBegin = source.indexOf("const providerWorkSessionPort = new ProviderWorkSessionPort");
-  const serviceEnd = source.indexOf("const workSessionStartupCoordinator", serviceBegin);
+  const source = await readFile(new URL("../src/application/projectSessionStartupComposition.mjs", import.meta.url), "utf8");
+  const serviceBegin = source.indexOf("const providerProjectSessionPort = new ProviderProjectSessionPort");
+  const serviceEnd = source.indexOf("const projectSessionStartupCoordinator", serviceBegin);
   assert.ok(serviceBegin >= 0 && serviceEnd > serviceBegin);
   const serviceBody = source.slice(serviceBegin, serviceEnd);
 
@@ -143,17 +143,17 @@ test("every Worker Session production entry routes through the authoritative sta
   const source = await readFile(sourceURL, "utf8");
   const launchers = await readFile(new URL("../src/application/entitySessionLaunchers.mjs", import.meta.url), "utf8");
   const preparedLaunch = await readFile(new URL("../src/application/sessionLaunchPreparation.mjs", import.meta.url), "utf8");
-  assert.equal(source.match(/createProviderWorkSession\(/g)?.length, 1,
+  assert.equal(source.match(/createProviderProjectSession\(/g)?.length, 1,
     "root must expose only the deferred construction port");
-  const composition = await readFile(new URL("../src/application/workSessionStartupComposition.mjs", import.meta.url), "utf8");
-  assert.equal(composition.match(/createProviderWorkSession\(/g)?.length, 1,
-    "only ProviderWorkSessionPort may invoke the Worker Session constructor");
-  assert.equal(launchers.match(/async function createProviderWorkSession\(/g)?.length, 1);
+  const composition = await readFile(new URL("../src/application/projectSessionStartupComposition.mjs", import.meta.url), "utf8");
+  assert.equal(composition.match(/createProviderProjectSession\(/g)?.length, 1,
+    "only ProviderProjectSessionPort may invoke the Worker Session constructor");
+  assert.equal(launchers.match(/async function createProviderProjectSession\(/g)?.length, 1);
   assert.match(source, /createEntitySessionLaunchers\(/);
   assert.doesNotMatch(source, /launchAndBindTaskSession|launchTaskSession/);
-  assert.match(source, /workSessionStartApplicationService\.start\(/);
-  assert.match(source, /async function startPreparedWorkSession[\s\S]*startPreparedWorkSessionWithAuthority/);
-  assert.match(preparedLaunch, /export async function startPreparedWorkSession[\s\S]*workSessionStartApplicationService\.start/);
+  assert.match(source, /projectSessionStartApplicationService\.start\(/);
+  assert.match(source, /async function startPreparedProjectSession[\s\S]*startPreparedProjectSessionWithAuthority/);
+  assert.match(preparedLaunch, /export async function startPreparedProjectSession[\s\S]*projectSessionStartApplicationService\.start/);
 });
 
 test("a replaced Worker Session cannot overwrite its Task lifecycle", async () => {

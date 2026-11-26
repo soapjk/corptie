@@ -9,7 +9,7 @@ test("session topics change with conversation while short follow-ups reuse the c
     getSessionMemoryTopics: () => profile ? { profile } : null,
     upsertSessionMemoryTopics: (_id, next) => { profile = next; },
     getTask: () => ({ title: "MarketCow SDK" }),
-    getWork: () => ({ name: "MarketCow" })
+    getProject: () => ({ name: "MarketCow" })
   };
   const service = new MemoryTopicService({ store, classify: async ({ message }) => {
     calls += 1;
@@ -17,7 +17,7 @@ test("session topics change with conversation while short follow-ups reuse the c
       ? { topics: ["personal"], contexts: ["personal"], keywords: [] }
       : { topics: ["programming"], contexts: ["development"], keywords: ["MarketCow"] };
   } });
-  const session = { id: "session:a", sessionKind: "worker", taskId: "task:a", workId: "work:a" };
+  const session = { id: "session:a", sessionKind: "worker", taskId: "task:a", projectId: "work:a" };
   const first = await service.update(session, "讨论 MarketCow SDK");
   assert.deepEqual(first.contexts, ["development"]);
   assert.deepEqual((await service.update(session, "继续")).topics, ["programming"]);
@@ -30,9 +30,9 @@ test("session topics change with conversation while short follow-ups reuse the c
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 test("cold start recognizes an explicit development request without a model call", () => {
-  const store = { getSessionMemoryTopics: () => null, getWork: () => ({ profile: "software" }) };
+  const store = { getSessionMemoryTopics: () => null, getProject: () => ({ profile: "software" }) };
   const service = new MemoryTopicService({ store });
-  const session = { id: "s", workId: "w" };
+  const session = { id: "s", projectId: "w" };
   assert.deepEqual(service.profileForMessage(session, "开始开发").contexts, ["development"]);
   assert.deepEqual(service.profileForMessage(session, "继续").contexts, ["development"]);
   assert.deepEqual(service.profileForMessage(session, "帮我看看晚餐菜单").contexts, []);
@@ -45,7 +45,7 @@ function queuedFixture(classify, options = {}) {
   const store = {
     getSessionMemoryTopics: id => profiles.has(id) ? { profile: profiles.get(id) } : null,
     upsertSessionMemoryTopics: (id, profile) => profiles.set(id, { ...profile }),
-    getSession: id => sessions.get(id), getTask: () => null, getWork: () => null,
+    getSession: id => sessions.get(id), getTask: () => null, getProject: () => null,
     getLogicalSessionByLegacySessionId: () => ({ id: 'logical', activeThreadId: 'thread', routingVersion: version }),
     listQueuedAgentTasksForSession: () => queued ? [{}] : [], getRunningAgentTaskForSession: () => null
   };

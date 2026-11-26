@@ -1,4 +1,4 @@
-import {workWorkspaceTestStore} from './helpers/workWorkspaceTestStore.mjs';
+import {projectWorkspaceTestStore} from './helpers/projectWorkspaceTestStore.mjs';
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { ArtifactService } from "../src/application/artifactService.mjs";
 import { HostToolCatalog } from "../src/application/hostToolCatalog.mjs";
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { PlatformConfirmationService } from "../src/application/platformConfirmationService.mjs";
 import { platformDynamicTools, callPlatformDynamicTool } from "../src/application/platformDynamicTools.mjs";
 import { PlatformOperationService } from "../src/application/platformOperationService.mjs";
@@ -18,7 +18,7 @@ async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "corptie-platform-admin-"));
   const store = new CorptieStore({ dbPath: join(directory, "db.sqlite"), configPath: join(directory, "config.json") });
   await store.initialize();
-  const workService = new WorkApplicationService({ store:workWorkspaceTestStore(store) });
+  const projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });
   const contributor = store.createAgent({
     name: "Platform fixture contributor", role: "independentContributor"
   });
@@ -28,24 +28,24 @@ async function fixture() {
   const confirmationService = new PlatformConfirmationService({ store });
   const started = [];
   const service = new PlatformOperationService({
-    store: workWorkspaceTestStore(store), workService, artifactService, collaborationCore: core, confirmationService,
+    store: projectWorkspaceTestStore(store), projectService, artifactService, collaborationCore: core, confirmationService,
     sessionService: { listSessions: () => [], sendMessage: () => ({}) },
     listSessions: () => store.listSessions(),
     createSession: async (input) => { started.push(input); return { id: "provider:started", ...input }; },
     createTask: async ({ taskInput }) => ({
-      task: await workService.createTask(taskInput),
+      task: await projectService.createTask(taskInput),
       session: { id: "provider:task-session" },
       start: { status: "ready" }
     })
   });
   return {
-    directory, store, workService, core, artifactService, confirmationService, service, started,
+    directory, store, projectService, core, artifactService, confirmationService, service, started,
     contributorAgentId: contributor.agentId
   };
 }
 
-function bindSession(f, { id, logicalId, agentId, kind = "assistantChat", workId = null, taskId = null, capabilities = [] }) {
-  f.store.createSession({ id, title: logicalId, agentId, sessionKind: kind, workId, taskId });
+function bindSession(f, { id, logicalId, agentId, kind = "assistantChat", projectId = null, taskId = null, capabilities = [] }) {
+  f.store.createSession({ id, title: logicalId, agentId, sessionKind: kind, projectId, taskId });
   f.store.createLogicalSessionRoute({ logicalSessionId: logicalId, legacySessionId: id, providerThreadId: `thread:${id}`, providerSessionId: id, providerId: "codex-app-server", boundCwd: f.directory, sessionName: logicalId });
   f.core.bindSession({ agentId, sessionId: id });
   for (const capability of capabilities) f.store.grantSessionCapability(id, capability);
@@ -66,30 +66,30 @@ test("platform administration is granted to and revoked from the exact Session",
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
-test("platform Artifact create is explicitly Work-scoped, Session-attributed, atomic, strict, and idempotent", async () => {
+test("platform Artifact create is explicitly Project-scoped, Session-attributed, atomic, strict, and idempotent", async () => {
   const f = await fixture();
   try {
     bindSession(f, { id: "provider:platform", logicalId: "session:platform", agentId: "assistant", capabilities: ["platform.manage"] });
-    const work = await f.workService.createWork({
-      name: "ArtifactWork", contributorAgentIds: [f.contributorAgentId]
+    const project = await f.projectService.createProject({
+      name: "ArtifactProject", contributorAgentIds: [f.contributorAgentId]
     });
-    const other = await f.workService.createWork({
-      name: "OtherWork", contributorAgentIds: [f.contributorAgentId]
+    const other = await f.projectService.createProject({
+      name: "OtherProject", contributorAgentIds: [f.contributorAgentId]
     });
-    const wrongTask = await f.workService.createTask({ workId: other.id, title: "Wrong" });
-    const input = { actorId: "assistant", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { action: "create", work_id: work.id, title: "Platform evidence", content: "immutable", visibility: "work_private", idempotency_key: "artifact-create-1" } };
+    const wrongTask = await f.projectService.createTask({ projectId: other.id, title: "Wrong" });
+    const input = { actorId: "assistant", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { action: "create", project_id: project.id, title: "Platform evidence", content: "immutable", visibility: "project_private", idempotency_key: "artifact-create-1" } };
     const created = await f.service.execute(input);
     assert.equal(created.actorSessionId, "provider:platform");
     assert.match(created.auditId, /^platform_operation:/);
     assert.equal(created.target.id, created.result.artifactId);
     assert.equal(created.result.sourceSessionId, "provider:platform");
-    assert.equal(f.store.listArtifactAudit(work.id, created.result.artifactId)[0].sessionId, "provider:platform");
+    assert.equal(f.store.listArtifactAudit(project.id, created.result.artifactId)[0].sessionId, "provider:platform");
     const replay = await f.service.execute(input);
     assert.equal(replay.idempotentReplay, true);
     assert.equal(replay.result.artifactId, created.result.artifactId);
     await assert.rejects(() => f.service.execute({ ...input, arguments: { ...input.arguments, title: "Changed" } }), { code: "IDEMPOTENCY_CONFLICT" });
-    await assert.rejects(() => f.service.execute({ ...input, arguments: { ...input.arguments, idempotency_key: "bad-ref", visibility: "task_private", bound_task_id: wrongTask.id } }), { code: "ARTIFACT_CROSS_WORK_FORBIDDEN" });
-    assert.equal(f.store.listArtifactsByWork(work.id).length, 1);
+    await assert.rejects(() => f.service.execute({ ...input, arguments: { ...input.arguments, idempotency_key: "bad-ref", visibility: "task_private", bound_task_id: wrongTask.id } }), { code: "ARTIFACT_CROSS_PROJECT_FORBIDDEN" });
+    assert.equal(f.store.listArtifactsByProject(project.id).length, 1);
     await assert.rejects(() => f.service.execute({ ...input, arguments: { ...input.arguments, idempotency_key: "unknown", invented: true } }), { code: "UNKNOWN_FIELD" });
   } finally { await f.store.close(); await rm(f.directory, { recursive: true, force: true }); }
 });
@@ -98,11 +98,11 @@ test("high-impact Artifact actions consume a Session-and-digest-bound server con
   const f = await fixture();
   try {
     bindSession(f, { id: "provider:platform", logicalId: "session:platform", agentId: "assistant", capabilities: ["platform.manage"] });
-    const work = await f.workService.createWork({
-      name: "ConfirmedWork", contributorAgentIds: [f.contributorAgentId]
+    const project = await f.projectService.createProject({
+      name: "ConfirmedProject", contributorAgentIds: [f.contributorAgentId]
     });
-    const created = await f.service.execute({ actorId: "assistant", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { action: "create", work_id: work.id, title: "Status", content: "v1", idempotency_key: "create-confirmed" } });
-    const arguments_ = { action: "supersede", work_id: work.id, artifact_id: created.result.artifactId };
+    const created = await f.service.execute({ actorId: "assistant", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { action: "create", project_id: project.id, title: "Status", content: "v1", idempotency_key: "create-confirmed" } });
+    const arguments_ = { action: "supersede", project_id: project.id, artifact_id: created.result.artifactId };
     await assert.rejects(() => f.service.execute({ actorId: "assistant", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: { ...arguments_, confirmed: true } }), { code: "UNKNOWN_FIELD" });
     const staged = f.confirmationService.issue({ actorId: "assistant", sessionId: "provider:platform", tool: "corptie_platform_artifacts_manage", arguments: arguments_ });
     f.confirmationService.resolve(staged.confirmationId, true);
@@ -116,11 +116,11 @@ test("platform collaboration discovers exact Sessions, starts Workers, and rejec
   const f = await fixture();
   try {
     const workerAgent = f.store.createAgent({ name: "Worker", role: "independentContributor" });
-    const work = await f.workService.createWork({ name: "Target", contributorAgentIds: [workerAgent.agentId] });
-    const task = await f.workService.createTask({ workId: work.id, title: "TargetWork", mainAgentId: workerAgent.agentId });
+    const project = await f.projectService.createProject({ name: "Target", contributorAgentIds: [workerAgent.agentId] });
+    const task = await f.projectService.createTask({ projectId: project.id, title: "TargetProject", mainAgentId: workerAgent.agentId });
     bindSession(f, { id: "provider:platform", logicalId: "session:platform", agentId: "assistant", capabilities: ["platform.manage"] });
-    bindSession(f, { id: "provider:target", logicalId: "session:target", agentId: workerAgent.agentId, kind: "worker", workId: work.id, taskId: task.id });
-    const discovered = await f.service.execute({ actorId: "assistant", sessionId: "provider:platform", tool: "corptie_platform_collaboration_manage", arguments: { action: "discover_sessions", work_id: work.id } });
+    bindSession(f, { id: "provider:target", logicalId: "session:target", agentId: workerAgent.agentId, kind: "worker", projectId: project.id, taskId: task.id });
+    const discovered = await f.service.execute({ actorId: "assistant", sessionId: "provider:platform", tool: "corptie_platform_collaboration_manage", arguments: { action: "discover_sessions", project_id: project.id } });
     assert.deepEqual(discovered.result.sessions.map((entry) => entry.sessionId), ["session:target"]);
     await f.service.execute({ actorId: "assistant", sessionId: "provider:platform", tool: "corptie_platform_collaboration_manage", arguments: { action: "start_worker", task_id: task.id, agent_id: workerAgent.agentId, resource_version: task.resource_version, provider_id: "claude-sdk", idempotency_key: "start-worker" } });
     assert.equal(f.started[0].taskId, task.id);
@@ -151,7 +151,7 @@ test("Tool Host materializes platform tools provider-neutrally and execution rec
 });
 
 for(const [tool,action,method,args] of [
-  ['corptie_platform_works_manage','delete','deleteWork',{work_id:'work:pending'}],
+  ['corptie_platform_projects_manage','delete','deleteProject',{project_id:'work:pending'}],
   ['corptie_platform_tasks_manage','delete','deleteTask',{task_id:'task:pending'}],
   ['corptie_platform_tasks_manage','remove_dependency','removeDependency',{task_id:'task:pending',target_task_id:'task:target'}]
 ])test(`platform ${method} waits for the mutation and never records success for rejected writes`,async()=>{
@@ -159,7 +159,7 @@ for(const [tool,action,method,args] of [
   try{
     bindSession(f,{id:'provider:platform',logicalId:'session:platform',agentId:'assistant',capabilities:['platform.manage']});
     let release,entered;const held=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});
-    f.workService[method]=async()=>{entered();await held;throw Object.assign(new Error('mutation rejected'),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});};
+    f.projectService[method]=async()=>{entered();await held;throw Object.assign(new Error('mutation rejected'),{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});};
     const pending=f.service.execute({actorId:'assistant',sessionId:'provider:platform',tool,arguments:{action,...args}});
     const rejected=assert.rejects(pending,{code:"STORE_WRITE_COMMITTED_RESULT_UNAVAILABLE", committed: true});
     await started;

@@ -27,10 +27,10 @@ test("optional topic work follows database settlement and is omitted during star
     store: { settleTaskSessionExecution: async id => { calls.push(["settle", id]); return { task: null }; } },
     memoryTopicService: { flushPending: async id => calls.push(["topics", id]) }
   });
-  for (const id of ["assistantChat", "workChat", "worker"]) await projection.settleEntityTaskFromSession({ id });
+  for (const id of ["assistantChat", "projectChat", "worker"]) await projection.settleEntityTaskFromSession({ id });
   await projection.settleEntityTaskFromSession({ id: "startup" }, { extractMemory: false });
-  assert.deepEqual(calls, [["settle", "assistantChat"], ["topics", "assistantChat"], ["settle", "workChat"],
-    ["topics", "workChat"], ["settle", "worker"], ["topics", "worker"], ["settle", "startup"]]);
+  assert.deepEqual(calls, [["settle", "assistantChat"], ["topics", "assistantChat"], ["settle", "projectChat"],
+    ["topics", "projectChat"], ["settle", "worker"], ["topics", "worker"], ["settle", "startup"]]);
 });
 
 test("startup reconciliation consumes bounded cursor pages without a Session list scan", async () => {

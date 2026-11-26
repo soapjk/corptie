@@ -9,7 +9,7 @@ const fixture = JSON.parse(readFileSync(new URL("./fixtures/detail-v2-components
 const rich = { catalog: DETAIL_COMPONENTS_CATALOG, clientCapabilities: [...DETAIL_COMPONENT_CAPABILITIES] };
 const identity = { principalId: "principal", accountId: "account", serverId: "server", deviceId: "device", accessToken: "secret" };
 const setup = () => new DetailDocumentService({ getLogicalSession: () => null,
-  getSession: id => ({ id, sessionKind: "assistantChat", summary: "Summary" }), getTask: () => null, getWork: () => null });
+  getSession: id => ({ id, sessionKind: "assistantChat", summary: "Summary" }), getTask: () => null, getProject: () => null });
 function publish(journal, sessionId = "session") {
   const state = structuredClone(fixture.snapshot);
   state.sessionId = sessionId; state.documentId = `detail:${sessionId}`; state.generation = journal.detailGeneration;

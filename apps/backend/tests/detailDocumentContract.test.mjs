@@ -23,8 +23,8 @@ test("root major, unsafe integer, orphan, duplicate and diamond graph all fail c
     next => { next.schemaVersion = 2; },
     next => { next.revision = 9007199254740992; },
     next => { next.cards[0].nodes.push({ id: "orphan", kind: "text", props: {}, children: [] }); },
-    next => { next.cards[0].nodes[0].children = ["work", "work"]; },
-    next => { next.cards[0].nodes[1].children = ["work"]; }
+    next => { next.cards[0].nodes[0].children = ["project", "project"]; },
+    next => { next.cards[0].nodes[1].children = ["project"]; }
   ];
   for (const mutate of mutations) { const next = structuredClone(document); mutate(next); assert.throws(() => validateDetailContract(next, "Document")); }
 });

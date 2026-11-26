@@ -54,9 +54,9 @@ test("discovery prefers the compatible Codex bundle when classic ChatGPT also ex
 
 test("renamed official bundles remain official and filesystem denial is not absence", async () => {
   const result = await findOfficialComputerUseApp({ home: "/user",
-    fs: { stat: async path => path === "/External/Work Desktop.app" ? directory : missing() },
-    search: async () => ["relative.app", "/External/Work Desktop.app"] });
-  assert.equal(result.appPath, "/External/Work Desktop.app");
+    fs: { stat: async path => path === "/External/Project Desktop.app" ? directory : missing() },
+    search: async () => ["relative.app", "/External/Project Desktop.app"] });
+  assert.equal(result.appPath, "/External/Project Desktop.app");
   await assert.rejects(findOfficialComputerUseApp({ fs: { stat: async () => {
     throw Object.assign(Error("denied"), { code: "EACCES" }); } }, search: forbidden }), { code: "EACCES" });
 });

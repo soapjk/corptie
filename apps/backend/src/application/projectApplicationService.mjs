@@ -1,112 +1,120 @@
-export class ProjectNotFoundError extends Error {
-  constructor(projectId) {
-    super(`Project not found: ${projectId}`);
-    this.name = "ProjectNotFoundError";
-    this.code = "PROJECT_NOT_FOUND";
-    this.projectId = projectId;
-  }
-}
+import * as projectErrors from "./projectApplicationErrors.mjs";
+import {TaskIntegrationAcceptanceService} from "./taskIntegrationAcceptanceService.mjs";
+import {parseAcceptanceAssessment,TaskAcceptanceError} from "./taskAcceptance.mjs";
+export {ProjectNotFoundError,TaskNotFoundError,SessionNotFoundError,EntityCreationConflictError,DependencyCycleError} from "./projectApplicationErrors.mjs";
+export {projectCreationMatches} from "./projectCreationIdentity.mjs";
 
-// Product-level project orchestration. Agent Sessions may link to a Project,
-// but none of these operations require a Session or Agent Provider.
 export class ProjectApplicationService {
-  constructor(options = {}) {
-    this.resolveProject = options.resolveProject;
-    this.inspectWorkspaces = options.inspectWorkspaces;
-    this.inspectWorkspacePushStatus = options.inspectWorkspacePushStatus;
-    this.inspectDevelopmentService = options.inspectDevelopmentService;
-    this.performDevelopmentServiceAction = options.performDevelopmentServiceAction;
-    this.performWorkspaceAction = options.performWorkspaceAction;
-    for (const method of [
-      "resolveProject",
-      "inspectWorkspaces",
-      "inspectWorkspacePushStatus",
-      "inspectDevelopmentService",
-      "performDevelopmentServiceAction",
-      "performWorkspaceAction"
-    ]) {
-      if (typeof this[method] !== "function") {
-        throw new TypeError(`ProjectApplicationService requires ${method}().`);
-      }
-    }
+  constructor({store,onEntityChanged=null}) { this.store=store;this.onEntityChanged=onEntityChanged;this.integrationAcceptance=new TaskIntegrationAcceptanceService({store}); }
+  async #call(method,...args){
+    try{return await this.store[method](...args);}catch(error){const ErrorType=projectErrors[error.name]??({TypeError,RangeError,TaskAcceptanceError})[error.name];if(typeof ErrorType==='function')Object.setPrototypeOf(error,ErrorType.prototype);throw error;}
   }
-
-  async readProject(projectId) {
-    const project = await this.requireProject(projectId);
-    return { project: { id: project.id, mainWorkspaceId: project.mainWorkspaceId ?? null,
-      mainPath: project.mainPath, mainBranch: project.mainBranch ?? null,
-      workspaceCount: project.workspaceCount ?? null,
-      pendingWorkspaceCount: project.pendingWorkspaceCount ?? null } };
+  emit(type,entity,action) { this.onEntityChanged?.(type,{action,entity});return entity; }
+  async createProject(...args) {
+    let result=await this.#call("projectTaskCreateProject",...args);
+    this.emit("ProjectChanged",result,"created");
+    return result;
   }
-
-  async listWorkspaces(projectId, options = {}) {
-    const project = await this.requireProject(projectId);
-    const [status, development] = await Promise.all([
-      this.inspectWorkspaces(project, {
-        inspectionLevel: "session",
-        activeWorkspaceId: options.activeWorkspaceId,
-        reason: options.activeWorkspaceId ? "session_detail" : "worktree_management"
-      }),
-      this.inspectDevelopmentService(project)
-    ]);
-    const pushWorkspaceIds = new Set([
-      status.mainWorktreeId,
-      typeof options.activeWorkspaceId === "string" ? options.activeWorkspaceId.trim() : ""
-    ].filter(Boolean));
-    const worktrees = await Promise.all((status.worktrees ?? []).map(async (worktree) => ({
-      ...worktree,
-      gitHubPush: worktree.availability === "available" && pushWorkspaceIds.has(worktree.worktreeId)
-        ? await this.inspectWorkspacePushStatus(project, worktree)
-        : null
-    })));
-    return {
-      projectId: project.id,
-      project: { ...status, worktrees },
-      ...development
-    };
+  async listProjects(...args) {
+    let result=await this.#call("projectTaskListProjects",...args);
+    return result;
   }
-
-  async readDevelopmentService(projectId) {
-    const project = await this.requireProject(projectId);
-    return {
-      projectId: project.id,
-      ...(await this.inspectDevelopmentService(project))
-    };
+  async getProject(...args) {
+    let result=await this.#call("projectTaskGetProject",...args);
+    return result;
   }
-
-  async runWorkspaceAction(projectId, workspaceId, action, input = {}, authority) {
-    const project = await this.requireProject(projectId);
-    const normalizedWorkspaceId = typeof workspaceId === "string" ? workspaceId.trim() : "";
-    if (!normalizedWorkspaceId) throw new TypeError("A workspaceId is required.");
-    const result = await this.performWorkspaceAction(project, normalizedWorkspaceId, action, input, authority);
-    return {
-      projectId: project.id,
-      workspaceId: normalizedWorkspaceId,
-      action,
-      result,
-      project: await this.inspectWorkspaces(project, {
-        inspectionLevel: "session", activeWorkspaceId: normalizedWorkspaceId,
-        forceFresh: true,
-        reason: `workspace_action_${action}_completed`
-      })
-    };
+  async updateProject(...args) {
+    let result=await this.#call("projectTaskUpdateProject",...args);
+    this.emit("ProjectChanged",result,"updated");
+    return result;
   }
-
-  async runDevelopmentServiceAction(projectId, action, input = {}) {
-    const project = await this.requireProject(projectId);
-    const result = await this.performDevelopmentServiceAction(project, action, input);
-    return {
-      projectId: project.id,
-      action,
-      result,
-      ...(await this.inspectDevelopmentService(project))
-    };
+  async deleteProject(...args) {
+    let result=await this.#call("projectTaskDeleteProject",...args);
+    this.emit("ProjectChanged",{id:args[0]},"deleted");
+    return result;
   }
-
-  async requireProject(projectId) {
-    const normalized = typeof projectId === "string" ? projectId.trim() : "";
-    const project = normalized ? await this.resolveProject(normalized) : null;
-    if (!project?.id || !project?.mainPath) throw new ProjectNotFoundError(normalized);
-    return Object.freeze({ ...project });
+  async createTask(...args) {
+    let result=await this.#call("projectTaskCreateTask",...args);
+    if(!args[1]?.creationPending) this.emit("TaskChanged",result,"created");
+    return result;
+  }
+  async listTasks(...args) {
+    let result=await this.#call("projectTaskListTasks",...args);
+    return result;
+  }
+  async listTasksByProject(...args) {
+    let result=await this.#call("projectTaskListTasksByProject",...args);
+    return result;
+  }
+  async getTask(...args) {
+    let result=await this.#call("projectTaskGetTask",...args);
+    return result;
+  }
+  async updateTask(...args) {
+    const before=await this.getTask(args[0]);
+    if(args[1]?.coordinationEnabled===true) await this.assertCoordinationCanEnable?.(before);
+    let result=await this.#call("projectTaskUpdateTask",...args);
+    if(result.refusal) throw Object.assign(new Error(result.refusal.message),result.refusal);
+    result=result.value;
+    if(args[1] && Object.hasOwn(args[1],"coordinationEnabled") && result.coordination_enabled!==before.coordination_enabled) await this.onCoordinationChanged?.(result.id);
+    this.emit("TaskChanged",result,"updated");
+    return result;
+  }
+  async reviseTask(...args) {
+    let result=await this.#call("projectTaskReviseTask",...args);
+    this.emit("TaskChanged",result.task,"revised");
+    return result;
+  }
+  async listTaskSnapshots(...args) {
+    let result=await this.#call("projectTaskListTaskSnapshots",...args);
+    return result;
+  }
+  async rejectTaskAcceptance(...args) {
+    let result=await this.#call("projectTaskRejectTaskAcceptance",...args);
+    this.emit("TaskChanged",result,"acceptance-rejected-by-user");
+    return result;
+  }
+  async recordAcceptanceAssessment(id,input={}) {
+    const task=await this.getTask(id);
+    const snapshot=await this.integrationAcceptance.validateSnapshotForAssessment(task,input);
+    const {expectedExecution,...assessmentInput}=input;
+    const result=await this.#call("projectTaskRecordAcceptanceAssessment",id,assessmentInput,{task,snapshot,expectedExecution});
+    return this.emit("TaskChanged",result,parseAcceptanceAssessment(result.acceptance_assessment_json)?.status==='passed'?'acceptance-passed':'acceptance-not-proven');
+  }
+  async deleteTask(...args) {
+    let result=await this.#call("projectTaskDeleteTask",...args);
+    this.emit("TaskChanged",{id:args[0]},"deleted");
+    return result;
+  }
+  async bindSession(...args) {
+    let result=await this.#call("projectTaskBindSession",...args);
+    this.emit("TaskChanged",await this.getTask(args[1]),"session-bound");
+    return result;
+  }
+  async listSessionsByTask(...args) {
+    let result=await this.#call("projectTaskListSessionsByTask",...args);
+    return result;
+  }
+  async addDependency(...args) {
+    let result=await this.#call("projectTaskAddDependency",...args);
+    this.emit("TaskChanged",result,"dependency-added");
+    return result;
+  }
+  async removeDependency(...args) {
+    let result=await this.#call("projectTaskRemoveDependency",...args);
+    this.emit("TaskChanged",{id:args[0],targetTaskId:args[1]},"dependency-removed");
+    return result;
+  }
+  async listDependencies(...args) {
+    let result=await this.#call("projectTaskListDependencies",...args);
+    return result;
+  }
+  async listDependents(...args) {
+    let result=await this.#call("projectTaskListDependents",...args);
+    return result;
+  }
+  async wouldCreateCycle(...args) {
+    let result=await this.#call("projectTaskWouldCreateCycle",...args);
+    return result;
   }
 }

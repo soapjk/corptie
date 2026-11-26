@@ -4,7 +4,7 @@ import { createScheduledSessionBoundary } from "../src/application/scheduledSess
 
 function fixture() {
   const calls = [];
-  const session = { id: "session", workId: "work" };
+  const session = { id: "session", projectId: "project" };
   let inserted = true;
   let allowed = true;
   const boundary = createScheduledSessionBoundary({
@@ -40,7 +40,7 @@ test("authorization rechecks environment, current binding and device grant", asy
     ...scope, actor: { type: "agent", id: "other" }
   }), { code: "AUTHORIZATION_REVOKED" });
   const actor = { type: "user", id: "user:paired-device:one" };
-  assert.equal((await f.boundary.authorizeScheduledSessionTask({ ...scope, actor })).workId, "work");
+  assert.equal((await f.boundary.authorizeScheduledSessionTask({ ...scope, actor })).projectId, "project");
   f.revoke();
   await assert.rejects(() => f.boundary.authorizeScheduledSessionTask({ ...scope, actor }), { code: "AUTHORIZATION_REVOKED" });
 });
@@ -76,7 +76,7 @@ test("Session automation uses the transport binding and rejects a different targ
   const request = {headers:{"x-corptie-session-id":"session","x-corptie-provider-binding-id":"current","x-corptie-role-id":"irrelevant"}};
   const actor = await boundary.scheduledSessionHttpActor(request);
   assert.equal(actor.id, "logical");
-  assert.equal((await boundary.authorizeScheduledSessionTask({...scope, actor})).workId, "work");
+  assert.equal((await boundary.authorizeScheduledSessionTask({...scope, actor})).projectId, "project");
   await assert.rejects(boundary.authorizeScheduledSessionTask({...scope, actor:{...actor,id:"other"}}), {code:"AUTHORIZATION_REVOKED"});
   await assert.rejects(boundary.authorizeScheduledSessionTask({...scope, actor:{...actor,providerBindingId:"retired"}}), {code:"SESSION_TOOL_SCOPE_REQUIRED"});
   await assert.rejects(boundary.scheduledSessionHttpActor({headers:{"x-corptie-agent-id":"old-role"}}), {code:"SESSION_TOOL_SCOPE_REQUIRED"});
