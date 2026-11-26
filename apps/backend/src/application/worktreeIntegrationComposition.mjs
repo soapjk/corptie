@@ -197,6 +197,7 @@ export function createWorktreeIntegrationServices({
       ].join("\n"), { type: "worktree-integration", localVisibility: "normal",
         messageId: `integration-diagnostic:${messageId}`, deliveryId: `delivery:integration-diagnostic:${messageId}` });
     },
+    inspectLegacyConflict: input => gitWorkspaces.inspectLegacyConflict(input),
     prepareConflictResolution: (input) => gitWorkspaces.prepareIntegrationConflictResolutionForProject({
       repositoryId: input.repositoryId,
       workingDirectory: input.mainPath,
@@ -204,7 +205,8 @@ export function createWorktreeIntegrationServices({
       targetWorktreeId: input.targetWorktreeId,
       sourceHead: input.sourceHead,
       snapshotBase: input.snapshotBase,
-      expectedMainHead: input.expectedMainHead,
+      recoveredConflictBaseline:input.recoveredConflictBaseline, conflictFiles:input.conflictFiles,
+      targetBranchName:input.targetBranchName, expectedMainHead: input.expectedMainHead,
       jobId: input.jobId
     }),
     inspectConflictResolution: (input) => gitWorkspaces.inspectIntegrationConflictResolutionForProject(input),

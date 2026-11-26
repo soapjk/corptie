@@ -2361,18 +2361,32 @@ test("parent conflict resolution retains earlier child merges and completion req
       if (index < 3) await git(["merge", "--no-edit", children.at(-1)], parent);
     }
     const targetHead = (await gitOutput(["rev-parse", "HEAD"], parent)).trim();
-    await assert.rejects((await git(["merge", "--no-edit", children[2]], parent)));
+    await assert.rejects(git(["merge", "--no-edit", children[2]], parent));
     f.store.upsertGitWorkspaceSnapshot(await createGitWorkspaceSnapshot(f.repository));
     const parentIdentity = await inspectGitWorkspace(parent);
     const mainIdentity = await inspectGitWorkspace(f.repository);
     const input = { repositoryId: f.repositoryId, workingDirectory: parent, mainPath: parent,
       targetWorktreeId: parentIdentity.worktreeId, sourceHead: children[2], expectedMainHead: targetHead,
-      jobId: "job:parent-target" };
+      jobId: "job:parent-target", targetBranchName:"parent", conflictFiles:["shared.txt"] };
+    const legacy = {...input, expectedMainHead:base};
+    await assert.rejects(manager.inspectLegacyConflict({...legacy, sourceHead:children[1]}),
+      {code:"UNRELATED_MERGE_IN_PROGRESS"});
+    await assert.rejects(manager.inspectLegacyConflict({...legacy, conflictFiles:["shared.txt","other.txt"]}),
+      {code:"INTEGRATION_CONFLICT_EDITS_PRESENT"});
+    const original = await readFile(join(parent,"shared.txt"));
+    await writeFile(join(parent,"shared.txt"), "partially resolved\n");
+    await assert.rejects(manager.inspectLegacyConflict(legacy), {code:"INTEGRATION_CONFLICT_EDITS_PRESENT"});
+    assert.equal(await readFile(join(parent,"shared.txt"), "utf8"), "partially resolved\n");
+    await writeFile(join(parent,"shared.txt"),original);
+    input.expectedMainHead = await manager.inspectLegacyConflict(legacy);
+    assert.equal(input.expectedMainHead,targetHead);
+    input.recoveredConflictBaseline = true;
+    await writeFile(join(parent,"local-notes.txt"),"keep\n");
     const workspace = await manager.prepareIntegrationConflictResolutionForProject(input);
     assert.equal((await gitOutput(["rev-parse", "HEAD"], workspace.path)).trim(), targetHead);
-    assert.equal((await gitOutput(["status", "--porcelain=v1"], parent)).trim(), "");
+    assert.equal((await gitOutput(["status", "--porcelain=v1"], parent)).trim(), "?? local-notes.txt");
     for (const child of children.slice(0, 2)) await git(["merge-base", "--is-ancestor", child, "HEAD"], workspace.path);
-    await assert.rejects((await git(["merge", "--no-edit", children[2]], workspace.path)));
+    await assert.rejects(git(["merge", "--no-edit", children[2]], workspace.path));
     await writeFile(join(workspace.path, "shared.txt"), "parent and child-3\n");
     await git(["add", "shared.txt"], workspace.path); await git(["commit", "--no-edit"], workspace.path);
     const verified = await manager.inspectIntegrationConflictResolutionForProject({ ...input, workspace });
@@ -2380,6 +2394,7 @@ test("parent conflict resolution retains earlier child merges and completion req
       targetWorktreeId: mainIdentity.worktreeId, workspace }), { code: "INTEGRATION_TARGET_CHANGED" });
     await manager.mergeIntegrationSource({ mainPath: parent, sourceHead: verified.resolvedHead,
       expectedMainHead: targetHead, strictExpectedMain: true, mergeStrategy: "ff-only" });
+    assert.equal(await readFile(join(parent,"local-notes.txt"),"utf8"),"keep\n");
     const completion = { repositoryId: f.repositoryId, targetWorktreeId: mainIdentity.worktreeId,
       targetPath: f.repository, branchName: "main", expectedTargetHead: base,
       requiredHeads: [...children, verified.resolvedHead] };
