@@ -58,6 +58,9 @@ test("a settled Turn overrides a stale active item status on every read path", a
     projector.project({ binding, event: event("turn.started") });
     projector.project({ binding, event: event("tool.started", { payload: { item: toolItem() } }) });
     projector.project({ binding, event: event("turn.completed") });
+    const session = store.getSession(binding.sessionId);
+    assert.deepEqual(session.executionTurn, { turnId: "turn:one", bindingId: binding.bindingId,
+      status: session.executionStatus, startedAt: "2026-08-26T10:00:00.000Z", endedAt: "2026-08-26T10:00:00.000Z" });
     // History written before settlement kept the item's active Turn snapshot.
     store.db.run("UPDATE session_items SET turn_status='running' WHERE session_id=? AND turn_id=?",
       [binding.sessionId, "turn:one"]);

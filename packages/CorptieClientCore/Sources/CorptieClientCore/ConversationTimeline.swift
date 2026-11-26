@@ -4,6 +4,7 @@ import Foundation
 /// Platform adapters retain their own payloads; the projector never erases data.
 public protocol ConversationTimelineItem: Sendable {
     var id: String { get }
+    var executionTurn: ConversationExecutionTurn? { get }
     var timelineTurnID: String { get }
     var timelineTurnStatus: String { get }
     var userMessageStatus: String? { get }
@@ -22,6 +23,7 @@ public protocol ConversationTimelineItem: Sendable {
 }
 
 public extension ConversationTimelineItem {
+    var executionTurn: ConversationExecutionTurn? { nil }
     var userMessageStatus: String? { nil }
     var timelineLegacyMessageStatus: String? { nil }
     var collaborationDirection: String? { nil }
@@ -46,11 +48,13 @@ public struct ConversationEntry<Item: ConversationTimelineItem>: Identifiable, S
     public let processReplyCompleted: Bool
     /// Whole-reply lifecycle, independent of already closed process segments.
     public let processReplyState: ConversationProcessState?
+    public let executionTurn: ConversationExecutionTurn?
     public let replyStartedAt: String?
     public let processRowIdentity: String?
     public var processDisclosureID: String { processRowIdentity ?? { if case .process(let turn, _) = kind { return turn }; return id }() }
     public init(kind: Kind, mediaItems: [Item] = [], processReplyCompleted: Bool = false,
-                processReplyState: ConversationProcessState? = nil, processRowIdentity: String? = nil, replyStartedAt: String? = nil) {
+                processReplyState: ConversationProcessState? = nil, processRowIdentity: String? = nil, replyStartedAt: String? = nil, executionTurn: ConversationExecutionTurn? = nil) {
+        self.executionTurn = executionTurn
         self.replyStartedAt = replyStartedAt
         self.processRowIdentity = processRowIdentity
         self.kind = kind; self.mediaItems = mediaItems; self.processReplyCompleted = processReplyCompleted

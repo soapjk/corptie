@@ -101,7 +101,8 @@ public enum ConversationReplyProgressProjection {
                         }
                     }(), processRowIdentity: processIdentity, replyStartedAt:
                         (input?.timelineTurnID == turnID ? input?.processStartedAt : nil)
-                        ?? intermediate.lazy.compactMap { entries[$0].replyStartedAt }.first))
+                        ?? intermediate.lazy.compactMap { entries[$0].replyStartedAt }.first,
+                    executionTurn: input?.executionTurn.flatMap { $0.turnId == turnID ? $0 : nil }))
             }
             if let latest { result.append(entries[latest]) }
             for remaining in segment where !isIntermediate(remaining) && (remaining >= first || isQuestion(remaining)) {

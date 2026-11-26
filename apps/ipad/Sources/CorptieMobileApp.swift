@@ -833,14 +833,22 @@ struct ConversationView: View {
     }
 
     @ViewBuilder
-    private func processCard(entryID: String, items: [ClientMessage], laneWidth: CGFloat) -> some View {
-        if let presentation = workspace.processPresentations[entryID] {
+    private func processCard(entry: ConversationEntry<ClientMessage>, laneWidth: CGFloat) -> some View {
+        let entryID = entry.id
+        let turn = ConversationExecutionTurn.resolve(entry, current: workspace.sessions.first { $0.id == sessionID }?.executionTurn)
+        if let cached = workspace.processPresentations[entryID] {
+            let state = turn?.processState ?? cached.state
+            let start = ConversationProcessPresentation.executionDate(turn?.startedAt) ?? workspace.processReplyBounds[entryID]?.startedAt
+            let end = ConversationProcessPresentation.executionDate(turn?.endedAt)
+            let duration = start.flatMap { start in end.flatMap { ConversationProcessPresentation.durationText(startedAt: start, endingAt: $0) } }
+            let presentation = ConversationProcessPresentation(state: state, count: cached.count, duration: duration ?? cached.duration,
+                currentStepTitle: state == .running ? cached.currentStepTitle : nil, subagentCount: cached.subagentCount)
             PadProcessCard(entryID: entryID,
                            steps: workspace.processSteps[entryID] ?? [], presentation: presentation,
                            commentaryIDs: workspace.processCommentaryIDs[entryID] ?? [],
                            laneWidth: laneWidth, coordinateSpace: timelineCoordinateSpace,
                            startedAt: presentation.state == .running
-                               ? workspace.processReplyBounds[entryID]?.startedAt : nil,
+                               ? start : nil,
                            canAdvance: PadProcessClockPolicy.canAdvance(
                                isActiveProcess: entryID == workspace.activeProcessEntryID,
                                clientIsOnline: connection.connected,
@@ -869,6 +877,7 @@ struct ConversationView: View {
         var result: [String: PadNativeTimelineRowVersion] = [
             "__history__": .init(decoration: "\(workspace.isLoadingEarlier):\(workspace.historyRequestCursor ?? "")")
         ]
+        let currentTurn = workspace.sessions.first { $0.id == sessionID }?.executionTurn
         for entry in workspace.displayEntries where !dismissedDeliveryNoticeIDs.contains(entry.id) {
             let messages: [ClientMessage]
             switch entry.kind {
@@ -882,7 +891,7 @@ struct ConversationView: View {
             result[entry.id] = .init(messages: messages, decoration: decoration + ":phases-\(phaseRevisions[entry.id] ?? 0)",
                 expanded: expandedProcessEntryIDs.contains(entry.id),
                 canRespond: workspace.capabilities?.collaborationConfirmation?.available == true,
-                replyState: entry.processReplyState,
+                executionTurn: ConversationExecutionTurn.resolve(entry, current: currentTurn), replyState: entry.processReplyState,
                 replyStartedAt: workspace.processReplyBounds[entry.id]?.startedAt,
                 replyEndedAt: workspace.processReplyBounds[entry.id]?.endedAt)
         }
@@ -985,8 +994,8 @@ struct ConversationView: View {
                                             sessionID: sessionID, messageID: message.id) }
                                     } : nil)
                             }
-                        case .process(_, let items):
-                            processCard(entryID: entry.id, items: items, laneWidth: width)
+                        case .process:
+                            processCard(entry: entry, laneWidth: width)
                         }
 
             }

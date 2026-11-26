@@ -17,26 +17,12 @@ export function sessionProjectionSelectSQL() {
     (SELECT bindings.agent_id FROM agent_sessions bindings
      WHERE bindings.session_id = sessions.id AND bindings.unbound_at IS NULL
      LIMIT 1) AS projection_binding_agent_id,
-    CASE
-      WHEN EXISTS (
-        SELECT 1 FROM session_turns turns
-        WHERE turns.session_id = sessions.id AND turns.execution_status = 'blocked'
-      ) THEN 'blocked'
-      WHEN EXISTS (
-        SELECT 1 FROM session_turns turns
-        WHERE turns.session_id = sessions.id AND turns.execution_status = 'running'
-      ) THEN 'running'
-      WHEN EXISTS (
-        SELECT 1 FROM session_turns turns WHERE turns.session_id = sessions.id
-      ) THEN (
-        SELECT turns.execution_status FROM session_turns turns
-        WHERE turns.session_id = sessions.id
-        ORDER BY COALESCE(turns.ended_at, turns.started_at, turns.updated_at) DESC, turns.rowid DESC
-        LIMIT 1
-      )
-      WHEN sessions.status = 'complete' THEN 'completed'
-      ELSE sessions.status
-    END AS projection_execution_status,
+    projection_turn.turn_id AS projection_turn_id,
+    projection_turn.binding_id AS projection_turn_binding,
+    projection_turn.started_at AS projection_turn_start,
+    projection_turn.ended_at AS projection_turn_end,
+    COALESCE(projection_turn.execution_status,
+      CASE WHEN sessions.status = 'complete' THEN 'completed' ELSE sessions.status END) AS projection_execution_status,
     (SELECT deliveries.status FROM message_deliveries deliveries
      WHERE deliveries.session_id = sessions.id
      ORDER BY deliveries.created_at DESC, deliveries.delivery_id DESC
@@ -61,6 +47,11 @@ export function sessionProjectionSelectSQL() {
      WHERE logical.legacy_session_id = sessions.id
      LIMIT 1) AS projection_sync_health
     FROM sessions
+    LEFT JOIN session_turns projection_turn ON projection_turn.rowid = COALESCE(
+      (SELECT rowid FROM session_turns WHERE session_id = sessions.id AND execution_status = 'blocked' ORDER BY updated_at DESC, rowid DESC LIMIT 1),
+      (SELECT rowid FROM session_turns WHERE session_id = sessions.id AND execution_status = 'running' ORDER BY updated_at DESC, rowid DESC LIMIT 1),
+      (SELECT rowid FROM session_turns WHERE session_id = sessions.id
+       ORDER BY COALESCE(ended_at, started_at, updated_at) DESC, rowid DESC LIMIT 1))
     LEFT JOIN logical_sessions projection_logical
       ON projection_logical.legacy_session_id = sessions.id
     LEFT JOIN provider_thread_bindings projection_binding
