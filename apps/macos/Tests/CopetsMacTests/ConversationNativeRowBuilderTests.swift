@@ -522,8 +522,8 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
                     XCTAssertTrue(row.metadata.contains(L10n(direction == "inbound" ? "收到" : "发出")))
                     let route = try XCTUnwrap(row.collaborationRoute)
                     XCTAssertEqual(route.destinationKind, .existingSession)
-                    if sourceKind == "assistantChat" { XCTAssertEqual(route.sourceWork, "Work · " + L10n("未关联 Work")) }
-                    if targetKind == "assistantChat" { XCTAssertEqual(route.targetWork, "Work · " + L10n("未关联 Work")) }
+                    if sourceKind == "assistantChat" { XCTAssertEqual(route.sourceWork, "Project · " + L10n("未关联项目")) }
+                    if targetKind == "assistantChat" { XCTAssertEqual(route.targetWork, "Project · " + L10n("未关联项目")) }
                     for skin in [ConversationSkin.classic, .codexFlat] {
                         XCTAssertEqual(skin.surface(for: row.contentSurfaceRole), .legacy)
                         let layout = LegacyTimelineLayoutReference.shared.layout(for: row, columnWidth: 900,
@@ -742,10 +742,10 @@ final class ConversationNativeRowBuilderTests: XCTestCase {
     }
 
     func testCompletedAnswerExplainsUnavailableForkWithoutMakingItActionable() throws {
-        let row = builder(allowsFork: false, unavailableReason: "Work Chat 不支持分叉")
+        let row = builder(allowsFork: false, unavailableReason: "项目讨论不支持分叉")
             .nativeAppKitRow(ChatDisplayEntry(kind: .message(try item())), expandedTurnIds: [])
         XCTAssertNil(row.forkItemID)
-        XCTAssertEqual(row.forkUnavailableReason, "Work Chat 不支持分叉")
+        XCTAssertEqual(row.forkUnavailableReason, "项目讨论不支持分叉")
     }
 
     func testUserInputOptionsRenderInlineWithoutAnswerSheetAction() throws {

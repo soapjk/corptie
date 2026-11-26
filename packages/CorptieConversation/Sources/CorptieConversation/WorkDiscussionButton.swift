@@ -40,7 +40,7 @@ public struct WorkDiscussionButton: View {
 
     public init(isSelected: Bool, isRunning: Bool, isActive: Bool = true,
                 hasUnread: Bool = false, title: String = "讨论",
-                accessibilityTitle: String = "打开 Work 讨论", accessibilityState: String = "",
+                accessibilityTitle: String = "打开项目讨论", accessibilityState: String = "",
                 minimumHitHeight: CGFloat = 22, action: @escaping () -> Void) {
         self.isSelected = isSelected
         self.isRunning = isRunning

@@ -1408,7 +1408,7 @@ struct WorktreeManagementView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             } else if job.isActive {
-                Text(L10n("This Work merge is active. You can leave it running, or cancel it safely with the Cancel button above."))
+                Text(L10n("This Project merge is active. You can leave it running, or cancel it safely with the Cancel button above."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1639,7 +1639,7 @@ struct WorktreeManagementView: View {
             .font(.caption)
             .textSelection(.enabled)
             Text(automation.failureCode == "TASK_OUTSIDE_WORK" && automation.sessionId == nil
-                ? L10n("The conflict Session could not start. Restart it to continue with this Work’s chat.")
+                ? L10n("The conflict Session could not start. Restart it to continue with this Project’s chat.")
                 : automation.failureReason ?? job.error ?? L10n("The conflict could not be resolved automatically."))
                 .font(.caption)
                 .foregroundStyle(.red)
@@ -2065,12 +2065,12 @@ private struct IndividualWorktreeOperationView: View {
                 Text(L10n("Document commit needs confirmation")).font(.headline)
                 WorktreeCommitPolicyFileList(files: blocker.files, decisions: $markdownDecisions, isMutating: client.isMutating)
                 if let owners = blocker.artifactOwners, owners.count > 1 {
-                    Picker(L10n("Artifact Work"), selection: $artifactWorkId) {
+                    Picker(L10n("Artifact Project"), selection: $artifactWorkId) {
                         Text(L10n("Choose…")).tag(String?.none)
                         ForEach(owners) { owner in Text(owner.title).tag(Optional(owner.workId)) }
                     }
                 } else if blocker.artifactOwners?.isEmpty == true {
-                    Text(L10n("No Work owns this repository. Artifact conversion and tracking approval are unavailable."))
+                    Text(L10n("No Project owns this repository. Artifact conversion and tracking approval are unavailable."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Text(L10n("Delete removes the local file. Convert saves an Artifact before removing it. Allow Git Tracking authorizes only this exact file version."))

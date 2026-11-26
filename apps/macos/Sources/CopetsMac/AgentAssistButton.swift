@@ -6,7 +6,7 @@ import SwiftUI
 //
 // 用法示例：
 //   AgentAssistButton(fieldLabel: "描述", text: $detail,
-//                     selectedRoleId: $assistRoleId, context: "目标名称：\(name)")
+//                     selectedRoleId: $assistRoleId, context: "项目名称：\(name)")
 //
 // 组件无 provider 依赖，后端统一走 BackgroundAgentService（BACKGROUND_PROMPT 能力）。
 

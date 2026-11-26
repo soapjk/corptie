@@ -91,7 +91,7 @@ struct WorkPackingLayoutTests {
             for _ in 0..<100 {
                 engine.update(items: items, width: 800, spacing: 12, selectedWorkID: nil, refreshRevision: 0)
             }
-            print("Work packing: \(count) cards, native=\(packed), 100 cache hits=\(cachedStart.duration(to: .now))")
+            print("Project packing: \(count) cards, native=\(packed), 100 cache hits=\(cachedStart.duration(to: .now))")
             #expect(engine.packingCount == 1)
             #expect(engine.frames.count == count)
         }

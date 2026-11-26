@@ -33,7 +33,7 @@ struct ProjectIntegrationConflictCorptieTaskConfirmationView: View {
                     Text(L10n("Create Conflict-Resolution CorptieTask"))
                         .font(.system(size: 18, weight: .bold))
                     Text(L10nFormat(
-                        "This CorptieTask will be created under Work %@ and start immediately.",
+                        "This CorptieTask will be created under Project %@ and start immediately.",
                         status.work.name
                     ))
                     .font(.system(size: 11, weight: .medium))
@@ -72,7 +72,7 @@ struct ProjectIntegrationConflictCorptieTaskConfirmationView: View {
 
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                 GridRow {
-                    Text(L10n("Work"))
+                    Text(L10n("Project"))
                         .foregroundStyle(CorptiePalette.secondaryText)
                     Text(status.work.name)
                         .fontWeight(.semibold)
@@ -98,14 +98,14 @@ struct ProjectIntegrationConflictCorptieTaskConfirmationView: View {
 
             if let selectedAgent {
                 Text(L10nFormat(
-                    "After confirmation, Corptie will bind this CorptieTask to Role %@ and start its Work Session in a dedicated Integration Worktree.",
+                    "After confirmation, Corptie will bind this CorptieTask to Role %@ and start its Project Session in a dedicated Integration Worktree.",
                     selectedAgent.name
                 ))
                 .font(.system(size: 10.5))
                 .foregroundStyle(CorptiePalette.secondaryText)
             } else if status.eligibleAgents.isEmpty {
                 Label(
-                    L10n("This Work has no available IC Role."),
+                    L10n("This Project has no available IC Role."),
                     systemImage: "exclamationmark.triangle.fill"
                 )
                 .font(.system(size: 11, weight: .semibold))

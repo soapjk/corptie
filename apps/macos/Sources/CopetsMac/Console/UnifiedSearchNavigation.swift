@@ -80,7 +80,7 @@ extension UnifiedConsoleView {
             openTask(task, session: nil)
         } else if hit.kind == "work" {
             let (data, response) = try await URLSession.shared.data(from: backendClient.baseURL.appending(path: "works/\(hit.resourceId)"))
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BackendError.message(L10n("This Work no longer exists.")) }
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw BackendError.message(L10n("This Project no longer exists.")) }
             try Task.checkCancellation()
             AppStateStore.shared.hydrate(works: [try JSONDecoder().decode(Work.self, from: data)])
             selectedCategory = .worker; selectedWorkId = hit.resourceId; selectedTaskId = nil

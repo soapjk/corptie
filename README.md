@@ -20,7 +20,7 @@ Corptie 将项目、任务拆解、多 AI 会话与 Git 工具链深度整合。
 
 ## 核心工作流全景
 
-Corptie 围绕 **Work（项目/工作区）** 与 **Task（任务）** 建立清晰的开发闭环：
+Corptie 围绕 **Project（项目）** 与 **Task（任务）** 建立清晰的开发闭环：
 
 <p align="center">
   <img src="resources/workflow.svg" alt="Corptie 核心工作流" width="100%">
@@ -36,19 +36,19 @@ Corptie 围绕 **Work（项目/工作区）** 与 **Task（任务）** 建立清
   <img src="resources/core-concepts.svg" alt="Corptie 四大核心概念与层级装配关系" width="100%">
 </p>
 
-* **层级包含关系**：**Work 是顶层项目容器**（绑定本地代码仓库），一个 Work 拆解并包含多个具体的 **Task**；每个 Task 在内部拥有独立的 Git Worktree 物理隔离环境，并由该 Task 派生运行的 **Session** 负责具体执行。
+* **层级包含关系**：**Project 是顶层项目容器**（绑定本地代码仓库），一个 Project 拆解并包含多个具体的 **Task**；每个 Task 在内部拥有独立的 Git Worktree 物理隔离环境，并由该 Task 派生运行的 **Session** 负责具体执行。
 * **独立装配关系**：**Role 是独立于具体任务的人设与技能资源**，它不固定绑定单一会话，而是像插槽一样**随时动态注入 Session**，使 Session 获得特定领域的工作法则与工具集。
 
 | 概念 | 你可以理解成 | 在 Corptie 中的核心职责 |
 | :--- | :--- | :--- |
-| **Work** | 一个长期项目（顶层容器） | 绑定本地代码仓库，承载全局架构讨论，维护项目级长期记忆与公共资料，包含多个 Task。 |
-| **Task** | 一项可独立完成和验收的工作 | 隶属于 Work，拥有专属的 Git Worktree 隔离开发环境与独立分支，具备清晰的验收闭环。 |
+| **Project** | 一个长期项目（顶层容器） | 绑定本地代码仓库，承载全局架构讨论，维护项目级长期记忆与公共资料，包含多个 Task。 |
+| **Task** | 一项可独立完成和验收的工作 | 隶属于 Project，拥有专属的 Git Worktree 隔离开发环境与独立分支，具备清晰的验收闭环。 |
 | **Role** | AI 的职责与工作方式（能力插件） | 人设指令、编程准则与技能集合（Skills），随时可热插拔装配给任意 Session。 |
 | **Session** | 真正执行操作和保存上下文的会话 | 隶属于 Task，持有系统执行权限，动态装配 Role 与底层模型，与用户对话并落地代码。 |
 
 > **💡 最关键的核心认知**：
 > **Role 决定“怎么做”，Session 决定“谁在执行以及拥有什么权限”。**
-> Work 提供项目底座，Task 提供物理隔离；Session 负责在 Task 中推进，而 Role 随时为 Session 提供专业技能与思考方式。
+> Project 提供项目底座，Task 提供物理隔离；Session 负责在 Task 中推进，而 Role 随时为 Session 提供专业技能与思考方式。
 
 ---
 
@@ -64,19 +64,19 @@ Corptie 将会话严格区分为 **项目开发会话** 与 **聊天对话会话
   * **实体代码交付**：每个开发任务绑定独立的 Git Worktree 与工作分支，享有专用工作目录，修改代码绝不污染主干。
   * **完整工程能力**：具备文件读写、终端构建、执行自动化测试及子任务派发权限。
   * **长任务休眠唤醒**：执行耗时编译或测试时自动休眠，避免资源空耗，结果产出后自动唤醒继续执行。
-* **聊天对话会话 (Work Chat / Free Session)**：
+* **聊天对话会话 (Project Chat / Free Session)**：
   * **纯思考咨询**：面向架构论证、需求调研与技术咨询，不锁定、不修改任何本地代码仓库。
   * **知识共享中枢**：直接访问当前项目的记忆背景与全局 Artifacts 方案。
   * **无缝派发任务**：在对话中理清思路后，可直接将讨论成果一键提炼并派发为具体的项目开发任务。
 
 ---
 
-## Work 与 Git Worktree 物理隔离管理
+## Project 与 Git Worktree 物理隔离管理
 
 告别单工作区频繁切换分支的混乱。Corptie 为每个开发任务（Task）分配独立的 Git Worktree 与工作分支，提供原生、安全的 Git 全生命周期管理：
 
 <p align="center">
-  <img src="resources/work-git-workflow.svg" alt="Work 与 Git Worktree 管理全流程" width="100%">
+  <img src="resources/work-git-workflow.svg" alt="Project 与 Git Worktree 管理全流程" width="100%">
 </p>
 
 * **⚡ 一键同步 (Sync & Rebase)**：主仓库主线（main / master）有更新时，一键拉取最新 commit 并平滑变基到当前 Worktree 分支，时刻保持基底最新。
@@ -119,7 +119,7 @@ Corptie 将会话严格区分为 **项目开发会话** 与 **聊天对话会话
 
 ### 🧠 三层精准记忆架构
 * **L1 全局偏好记忆 (Global Preferences)**：跨所有项目与任务全局生效，记录用户个人的编码风格、技术选型铁律与禁忌。
-* **L2 项目级长期记忆 (Work Context)**：当前项目内所有 Task 共享，沉淀核心模块边界与业务设计原则，新任务无需从头解释背景。
+* **L2 项目级长期记忆 (Project Context)**：当前项目内所有 Task 共享，沉淀核心模块边界与业务设计原则，新任务无需从头解释背景。
 * **L3 任务级工作记忆 (Task Memory)**：单个任务执行期的临时上下文与即时决策，任务完成后归档，永不污染其他任务。
 
 ---
@@ -133,7 +133,7 @@ Corptie 将会话严格区分为 **项目开发会话** 与 **聊天对话会话
 </p>
 
 * **分层管理作用域**：
-  * **Work 层级 Artifacts**：面向项目全局的只读参考资料，如系统架构设计书、PRD、接口规范，供所有任务和会话调阅。
+  * **Project 层级 Artifacts**：面向项目全局的只读参考资料，如系统架构设计书、PRD、接口规范，供所有任务和会话调阅。
   * **Task 层级 Artifacts**：面向当前任务私有的中间交付物，如重构方案明细、单次覆盖率报告、调试日志，独立保留演进历史。
 * **安全物化机制 (Materialize)**：
   * 平时资料统一保存在 Corptie 本地托管存储中，不占用代码目录；
@@ -167,7 +167,7 @@ Corptie 将会话严格区分为 **项目开发会话** 与 **聊天对话会话
 ### 快速开始
 1. 从 [GitHub Releases](https://github.com/soapjk/corptie/releases) 下载并安装 Corptie。
 2. 打开应用，确认本地服务与已安装的 AI 运行环境状态正常。
-3. 创建一个 **Work**，绑定你的本地代码仓库。
+3. 创建一个 **Project**，绑定你的本地代码仓库。
 4. 创建 **Task** 明确开发目标，分配 Agent 并开启会话，开始并行研发。
 
 ---

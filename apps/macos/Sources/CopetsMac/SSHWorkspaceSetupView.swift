@@ -143,7 +143,7 @@ struct SSHWorkspaceSetupView: View {
             .formStyle(.grouped)
             .disabled(isBusy)
 
-            Text(L10n("保存仅记录本机配置。尚未验证远端仓库、Provider 工具路由和进程管理，暂不能用于 Work 执行。"))
+            Text(L10n("保存仅记录本机配置。尚未验证远端仓库、Provider 工具路由和进程管理，暂不能用于项目执行。"))
                 .font(.callout).foregroundStyle(.secondary)
                 .accessibilityIdentifier("ssh.workspace.availability")
             if let errorMessage {

@@ -99,7 +99,7 @@ enum ConsoleNavigationMode: String, CaseIterable {
     @MainActor
     var accessibilityValue: String {
         switch self {
-        case .workOutline: L10n("Expanded Work list")
+        case .workOutline: L10n("Expanded Project list")
         case .sessionList: L10n("列表")
         case .taskCards: "卡片 · 实验"
         }
@@ -302,7 +302,7 @@ struct ConsoleWorkOutlineHeader: View {
             .buttonStyle(.plain)
             .accessibilityLabel(work.name)
             .accessibilityValue(accessibilityValue)
-            .help(isExpanded ? L10n("Collapse Work") : L10n("Expand Work"))
+            .help(isExpanded ? L10n("Collapse Project") : L10n("Expand Project"))
         } discussion: {
             EmptyView()
         } actions: {

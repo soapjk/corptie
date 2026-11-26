@@ -245,7 +245,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
         return ConversationDetailModuleCard(title: "引用内容", systemImage: "link", headerActions: {
             Menu {
                 Button("导入本机文件…") { importAsArtifact = false; importing = true }
-                ForEach([("localFile", "Mac 本地文件"), ("webURL", "网页链接"), ("work", "Work"),
+                ForEach([("localFile", "Mac 本地文件"), ("webURL", "网页链接"), ("work", "项目"),
                          ("task", "Task"), ("agent", "角色"), ("session", "其他会话")], id: \.0) { type, title in
                     Button(title) { editor = referenceEditor(type: type, title: title) }
                 }
@@ -379,7 +379,7 @@ struct PadInspectorResources<Primary: View, Secondary: View>: View {
     }
 
     private var memories: some View {
-        ConversationDetailModuleCard(title: store.snapshot?.taskId == nil ? "Work 记忆" : "Task 记忆",
+        ConversationDetailModuleCard(title: store.snapshot?.taskId == nil ? "项目记忆" : "Task 记忆",
             systemImage: "brain", headerActions: {
             Button {
                 editor = .init(title: "记录记忆", action: "memory.create", inputs: [

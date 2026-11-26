@@ -33,7 +33,7 @@ struct WorkDetailView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(L10n("编辑 Work"))
+                    Text(L10n("编辑项目"))
                         .font(.title3.bold())
 
                     HStack(spacing: 12) {
@@ -48,7 +48,7 @@ struct WorkDetailView: View {
 
                     field(L10n("名称 *")) {
                         VStack(alignment: .leading, spacing: 4) {
-                            TextField(L10n("目标名称"), text: $name)
+                            TextField(L10n("项目名称"), text: $name)
                             EntityNameValidationMessage(value: name)
                         }
                     }
@@ -61,7 +61,7 @@ struct WorkDetailView: View {
                             .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
                             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.2), lineWidth: 1))
                     } trailing: {
-                        AgentAssistButton(fieldLabel: "描述", text: $detail, selectedRoleId: $assistRoleId, context: "目标名称：\(name)")
+                        AgentAssistButton(fieldLabel: "描述", text: $detail, selectedRoleId: $assistRoleId, context: "项目名称：\(name)")
                     }
                     Divider()
 
@@ -94,7 +94,7 @@ struct WorkDetailView: View {
                         .accessibilityIdentifier("work.local-state.repair")
                     }
 
-                    DisclosureGroup(L10n("Work Memories")) {
+                    DisclosureGroup(L10n("Project Memories")) {
                         MemoryManagementView(scope: .owner(type: "work", id: work.id))
                             .frame(height: 300)
                             .padding(.top, 8)
@@ -144,7 +144,7 @@ struct WorkDetailView: View {
             catch is CancellationError { return }
             catch { localStateUnavailable = true }
         }
-        .alert(L10n("删除 Work"), isPresented: $showDeleteConfirm) {
+        .alert(L10n("删除项目"), isPresented: $showDeleteConfirm) {
             Button(L10n("删除"), role: .destructive) {
                 Task { await client.deleteWork(workId: work.id) }
                 dismiss()

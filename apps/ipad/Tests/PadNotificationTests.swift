@@ -137,8 +137,8 @@ struct PadNotificationTests {
             resourceContext: context
         )
 
-        #expect(PadNotificationContent.sessionBody(session).contains("Work：BTC 五分钟反转策略 · Task：实盘全链路本地开发"))
-        #expect(PadNotificationContent.automationBody(automation) == "Work：BTC 五分钟反转策略 · Task：实盘全链路本地开发\n计划任务：检查生产服务")
+        #expect(PadNotificationContent.sessionBody(session).contains("项目：BTC 五分钟反转策略 · Task：实盘全链路本地开发"))
+        #expect(PadNotificationContent.automationBody(automation) == "项目：BTC 五分钟反转策略 · Task：实盘全链路本地开发\n计划任务：检查生产服务")
     }
 
     private func snapshot(

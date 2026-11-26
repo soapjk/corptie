@@ -287,7 +287,7 @@ struct ComposerMentionMenu: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(L10n("Mention a Work or Session"))
+            Text(L10n("Mention a Project or Session"))
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(CorptiePalette.secondaryText)
                 .padding(.horizontal, 10)

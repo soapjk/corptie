@@ -26,7 +26,7 @@ final class BackgroundTaskCenterTests: XCTestCase {
     func testSuccessfulTaskAutomaticallyDisappearsAfterConfiguredDelay() async throws {
         XCTAssertEqual(BackgroundTaskCenter.defaultSuccessVisibilityDuration, .seconds(3))
         let center = BackgroundTaskCenter(successVisibilityDuration: .milliseconds(200))
-        XCTAssertTrue(center.start(id: "work:auto-dismiss", title: "Create Work") {
+        XCTAssertTrue(center.start(id: "work:auto-dismiss", title: "Create Project") {
             .success("Created")
         })
 
@@ -38,7 +38,7 @@ final class BackgroundTaskCenterTests: XCTestCase {
 
     func testFailedTaskRemainsVisiblePastSuccessDismissalDelay() async throws {
         let center = BackgroundTaskCenter(successVisibilityDuration: .milliseconds(20))
-        XCTAssertTrue(center.start(id: "work:failure", title: "Create Work") {
+        XCTAssertTrue(center.start(id: "work:failure", title: "Create Project") {
             .failure("Backend unavailable")
         })
 
@@ -51,12 +51,12 @@ final class BackgroundTaskCenterTests: XCTestCase {
         let center = BackgroundTaskCenter()
         var invocationCount = 0
 
-        let first = center.start(id: "work:stable", title: "Create Work") {
+        let first = center.start(id: "work:stable", title: "Create Project") {
             invocationCount += 1
             try? await Task.sleep(for: .milliseconds(40))
             return .success("Created")
         }
-        let duplicate = center.start(id: "work:stable", title: "Create Work") {
+        let duplicate = center.start(id: "work:stable", title: "Create Project") {
             invocationCount += 1
             return .success("Duplicate")
         }
@@ -85,7 +85,7 @@ final class BackgroundTaskCenterTests: XCTestCase {
 
     func testRunningTaskCannotBeDismissedAndCompletedTaskCan() async throws {
         let center = BackgroundTaskCenter()
-        XCTAssertTrue(center.start(id: "work:dismiss", title: "Create Work") {
+        XCTAssertTrue(center.start(id: "work:dismiss", title: "Create Project") {
             try? await Task.sleep(for: .milliseconds(30))
             return .success("Created")
         })

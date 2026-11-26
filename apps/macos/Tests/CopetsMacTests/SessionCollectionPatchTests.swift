@@ -445,7 +445,7 @@ struct SessionCollectionPatchTests {
         )
 
         #expect(groups.map(\.key) == ["worker-work:work:1", "worker-work:__no_work__"])
-        #expect(groups.map(\.title) == ["Sessions UI", L10n("No Work")])
+        #expect(groups.map(\.title) == ["Sessions UI", L10n("No Project")])
         #expect(groups[0].rows.map(\.id) == ["active-worker"])
         #expect(groups[1].rows.map(\.id) == ["orphaned-worker"])
     }

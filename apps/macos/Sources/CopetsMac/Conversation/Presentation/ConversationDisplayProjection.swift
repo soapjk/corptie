@@ -408,12 +408,12 @@ func nativeCollaborationCardPresentation(
     let sourceWork = readableName(
         item.collaborationSourceWorkName,
         id: item.collaborationSourceWorkId,
-        fallback: nonEmpty(item.collaborationSourceWorkId) == nil ? L10n("未关联 Work") : L10n("来源 Work")
+        fallback: nonEmpty(item.collaborationSourceWorkId) == nil ? L10n("未关联项目") : L10n("来源项目")
     )
     let targetWork = readableName(
         item.collaborationTargetWorkName,
         id: item.collaborationTargetWorkId,
-        fallback: nonEmpty(item.collaborationTargetWorkId) == nil ? L10n("未关联 Work") : L10n("目标 Work")
+        fallback: nonEmpty(item.collaborationTargetWorkId) == nil ? L10n("未关联项目") : L10n("目标项目")
     )
     let message = nonEmpty(item.presentationText)
         ?? nonEmpty(item.text)
@@ -455,12 +455,12 @@ func nativeCollaborationCardPresentation(
             routeLabel: hasTargetSession ? L10n("发送到现有会话") : L10n("将创建新的 CorptieTask"),
             sourceLabel: L10n("来源"),
             sourceSession: "Session · \(sourceSession)",
-            sourceWork: "Work · \(sourceWork)",
+            sourceWork: "Project · \(sourceWork)",
             targetLabel: L10n("目标"),
             targetName: hasTargetSession
                 ? "Session · \(targetSession)"
                 : "CorptieTask · \(targetCorptieTask)",
-            targetWork: "Work · \(targetWork)"
+            targetWork: "Project · \(targetWork)"
         ) : nil
     )
 }

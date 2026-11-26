@@ -443,7 +443,7 @@ struct ProjectWorktreeManagerView: View {
                             || (run.conflictCorptieTaskId == nil && status.eligibleAgents.isEmpty)
                     )
                     .help(status.eligibleAgents.isEmpty && run.conflictCorptieTaskId == nil
-                        ? L10n("Add an IC Role to this Work before creating the resolution CorptieTask")
+                        ? L10n("Add an IC Role to this Project before creating the resolution CorptieTask")
                         : L10n("Create and immediately start a CorptieTask to resolve these merge conflicts"))
                 }
             }
@@ -502,7 +502,7 @@ struct ProjectWorktreeManagerView: View {
     private func integrationEntryHelp(_ state: ProjectWorktreeIntegrationEntryState) -> String {
         switch state {
         case .ready:
-            L10n("Serially merge every completed Worktree in this Work into main")
+            L10n("Serially merge every completed Worktree in this Project into main")
         case .noEligibleWorktrees:
             L10n("Click to see why no Worktrees can be integrated")
         case .unresolvedConflicts:

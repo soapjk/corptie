@@ -261,7 +261,7 @@ final class ArtifactAPIClient: ObservableObject {
         guard let taskId,
               artifact.availableActions?.contains("publish_and_repin") == true else {
             guard taskId == nil || artifact.availableActions?.contains("publish") == true else {
-                errorMessage = "This Artifact is read-only in the current Work Item."
+                errorMessage = "This Artifact is read-only in the current Project Item."
                 return false
             }
             let result: ArtifactPublicationEnvelope? = await mutate(
@@ -272,7 +272,7 @@ final class ArtifactAPIClient: ObservableObject {
         guard let reference = artifact.references.first(where: {
                   $0.taskId == taskId && $0.revokedAt == nil && $0.versionPolicy == "fixed"
               }) else {
-            errorMessage = "This Artifact is read-only in the current Work Item."
+            errorMessage = "This Artifact is read-only in the current Project Item."
             return false
         }
         let requestIdentity = [artifact.artifactId, String(artifact.resourceVersion),

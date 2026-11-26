@@ -728,7 +728,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
 
         XCTAssertTrue(view.contains("worktree.git-operation.continue"))
         XCTAssertTrue(view.contains("worktree.git-operation.abort"))
-        XCTAssertTrue(view.contains("Cancel this Work merge?"))
+        XCTAssertTrue(view.contains("Cancel this Project merge?"))
         XCTAssertTrue(view.contains("cancellation_requested"))
         XCTAssertTrue(client.contains("/git-operation"))
         XCTAssertTrue(client.contains("force: true"))

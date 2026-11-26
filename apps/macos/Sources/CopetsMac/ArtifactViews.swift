@@ -112,7 +112,7 @@ struct ArtifactSectionView: View {
                     .font(.system(size: 9)).foregroundStyle(.red).textSelection(.enabled)
                 Button(L10n("Retry")) { Task { await refresh() } }
                     .buttonStyle(.borderless)
-                    .accessibilityHint(L10n("Retry loading Artifacts for this Work Item."))
+                    .accessibilityHint(L10n("Retry loading Artifacts for this Project Item."))
                 if let previous {
                     Text(L10n("Displayed Artifact data may be stale."))
                         .font(.system(size: 9)).foregroundStyle(.secondary)

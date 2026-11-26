@@ -74,11 +74,11 @@ extension UnifiedConsoleView {
                 if let row = workChatRows.first {
                     workChatRow(row)
                 } else {
-                    Label(L10n("Start Work Chat"), systemImage: "scope")
+                    Label(L10n("Start Project Chat"), systemImage: "scope")
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text(L10n("Work Chat"))
+                Text(L10n("Project Chat"))
             }
 
             Section {

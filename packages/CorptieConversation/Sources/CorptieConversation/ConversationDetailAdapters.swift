@@ -8,7 +8,7 @@ public enum ConversationReferenceAddKind: String, CaseIterable, Identifiable {
         switch self {
         case .localFile: "本地文件…"
         case .webURL: "网页链接…"
-        case .work: "Work…"
+        case .work: "Project…"
         case .task: "Task…"
         case .agent: "Role…"
         case .session: "其他会话…"

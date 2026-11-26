@@ -56,7 +56,7 @@ final class ComposerMentionSearch {
         matches = []; selectedIndex = 0; isLoading = true
         searchCount += 1
         if retainedDirectory == nil { directoryBuildCount += 1 }
-        let workLabel = L10n("Work")
+        let workLabel = L10n("Project")
         let task = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
             let index: ComposerMentionCatalog.Index
@@ -108,7 +108,7 @@ final class ComposerMentionSearch {
         return ComposerMentionCandidate(mention: ConversationMention(
             targetType: targetType,
             targetId: value.targetId, displayName: value.displayName),
-            detail: value.kind == .work ? L10n("Work") : value.detail, symbol: value.symbol)
+            detail: value.kind == .work ? L10n("Project") : value.detail, symbol: value.symbol)
     }
 
     func move(_ delta: Int) {

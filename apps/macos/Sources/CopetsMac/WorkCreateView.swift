@@ -27,7 +27,7 @@ struct WorkCreateView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(L10n("创建 Work"))
+                    Text(L10n("创建项目"))
                         .font(.title3.bold())
 
                     if !isFirstRun {
@@ -55,7 +55,7 @@ struct WorkCreateView: View {
                     }
                     field(L10n("名称 *")) {
                         VStack(alignment: .leading, spacing: 4) {
-                            TextField(L10n("目标名称"), text: $name)
+                            TextField(L10n("项目名称"), text: $name)
                             EntityNameValidationMessage(value: name)
                         }
                     }
@@ -75,7 +75,7 @@ struct WorkCreateView: View {
                         contributorRoleIds: $contributorRoleIds
                     )
                     if contributorRoleIds.isEmpty {
-                        Text(L10n("请至少选择一个 Contributor 角色；创建 Work 时会由其中一个角色建立 Work Chat。"))
+                        Text(L10n("请至少选择一个 Contributor 角色；创建项目时会由其中一个角色建立项目讨论。"))
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
@@ -128,7 +128,7 @@ struct WorkCreateView: View {
                 onCreated(work)
                 if dismissOnCreated { dismiss() }
             } else {
-                creationError = client.errorMessage ?? L10n("Work 创建失败，可重试。")
+                creationError = client.errorMessage ?? L10n("项目创建失败，可重试。")
             }
         }
     }
@@ -149,7 +149,7 @@ struct WorkCreateView: View {
         let requestContributorAgentIds = Array(contributorRoleIds)
         return BackgroundTaskCenter.shared.start(
             id: requestId,
-            title: L10nFormat("创建 Work：%@", validatedName)
+            title: L10nFormat("创建项目：%@", validatedName)
         ) {
             let work = await client.createWork(
                 id: requestId,
@@ -162,9 +162,9 @@ struct WorkCreateView: View {
                 contributorRoleIds: requestContributorAgentIds
             )
             if work != nil {
-                return .success(L10nFormat("Work“%@”已创建。", validatedName))
+                return .success(L10nFormat("项目“%@”已创建。", validatedName))
             }
-            return .failure(client.errorMessage ?? L10n("Work 创建失败，可重试。"))
+            return .failure(client.errorMessage ?? L10n("项目创建失败，可重试。"))
         }
     }
 

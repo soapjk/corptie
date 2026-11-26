@@ -189,7 +189,7 @@ final class SessionNotificationPolicyTests: XCTestCase {
         )
 
         XCTAssertTrue(SessionNotificationContent.body(for: event).hasPrefix(
-            "Work：BTC 五分钟反转策略 · Task：实盘全链路本地开发\n"
+            "项目：BTC 五分钟反转策略 · Task：实盘全链路本地开发\n"
         ))
     }
 
