@@ -7,6 +7,7 @@ public struct ClientUserDecisionNotice: Decodable, Equatable, Sendable {
     public let title: String
     public let body: String
     public let occurredAt: String
+    public var messageId: String? = nil
     public var resolved: Bool? = nil
     public var notification: OperationNotificationEvent? {
         guard resolved != true, let date = ClientAutomationNotificationBatch.date(occurredAt) else { return nil }

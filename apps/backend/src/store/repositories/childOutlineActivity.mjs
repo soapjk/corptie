@@ -10,12 +10,19 @@ export function readChildOutlineActivity(selectAll, ids) {
   const rows = selectAll(`SELECT t.id,t.title,t.parent_task_id,t.creation_state,t.creation_error_code,t.lifecycle_state,
       t.deletion_status,t.deletion_error,CASE WHEN cr.task_id IS NOT NULL THEN NULLIF(cr.phase,'completed') ELSE r.phase END AS recovery_phase,
       CASE WHEN cr.task_id IS NOT NULL THEN cr.error_message ELSE r.last_error END AS last_error,
+      j.status job_status,j.phase job_phase,j.error job_error,
+      json_extract(j.details_json,'$.conflictResolution.sessionId') conflict_session,
+      json_extract(j.details_json,'$.conflictResolution.status') conflict_status,
+      json_extract(j.details_json,'$.conflictResolution.failureReason') conflict_error,
+      json_extract(j.details_json,'$.conflictResolution.decisionNotice.messageId') message_id,
+      json_extract(j.details_json,'$.conflictResolution.decisionNotice.body') question,
       op.phase AS delivery_phase,op.state AS delivery_state,op.error_code AS delivery_error_code,COALESCE(op.error_message,op.error_code) AS delivery_error,
       json_extract(a.state_json,'$.phase') AS assignment_phase,json_extract(a.state_json,'$.state') AS assignment_state,
       json_extract(a.state_json,'$.reclamationRequested') AS reclaim_requested,substr(json_extract(a.state_json,'$.reason'),1,512) AS assignment_reason
     FROM tasks t LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
     LEFT JOIN child_task_delivery_operations op ON op.rowid=(SELECT rowid FROM child_task_delivery_operations
       WHERE child_task_id=t.id ORDER BY created_at DESC,rowid DESC LIMIT 1)
+    LEFT JOIN worktree_integration_jobs j ON op.phase='code' AND j.id=json_extract(op.progress_json,'$.gitJobId')
     LEFT JOIN coordination_progress_assignments a ON a.rowid=(SELECT rowid FROM coordination_progress_assignments
       WHERE task_id=t.id AND state_json IS NOT NULL ORDER BY created_at DESC,rowid DESC LIMIT 1)
     WHERE t.parent_task_id IS NOT NULL AND (t.id IN (${params}) OR
@@ -33,7 +40,11 @@ export function readChildOutlineActivity(selectAll, ids) {
       if (phase === "delivery" && row.delivery_phase === "code") phase = "code_delivery";
       if (phase === "delivery" && row.delivery_phase === "artifacts") phase = "artifact_delivery";
       reason = row.last_error || row.deletion_error || row.delivery_error;
-      if (phase === "code_delivery" && row.delivery_state === "waiting" && row.delivery_error_code === "CHILD_DELIVERY_RESOLVING_CONFLICT") {
+      if (phase === "code_delivery" && row.delivery_state === "waiting" && row.delivery_error_code === "CHILD_DELIVERY_CONFLICT_DECISION") {
+        phase = "conflict_resolution";
+        state = "waiting_input";
+        reason = row.delivery_error;
+      } else if (phase === "code_delivery" && row.delivery_state === "waiting" && row.delivery_error_code === "CHILD_DELIVERY_RESOLVING_CONFLICT") {
         phase = "conflict_resolution";
         state = "running";
         reason = row.delivery_error;
@@ -52,6 +63,22 @@ export function readChildOutlineActivity(selectAll, ids) {
       if (row.reclaim_requested && !["delivery","reclamation"].includes(phase)) phase = "reclamation_request";
     } else continue;
     const activity = {phase:phase || "execution",state,reason:String(reason || "").slice(0,512)};
+    if (phase === "code_delivery" || phase === "conflict_resolution") {
+      if (row.conflict_session) {
+        activity.phase = "conflict_resolution";
+        activity.sessionId = row.conflict_session;
+        if (["conflict_waiting_for_user","conflict_resolution_blocked"].includes(row.job_phase)) {
+          activity.state = row.job_phase === "conflict_waiting_for_user" ? "waiting_input" : "blocked";
+          activity.messageId = row.message_id;
+          activity.reason = row.question || activity.reason;
+        } else if (row.job_status === "completed") activity.state = "completed";
+        else if (row.conflict_status === "failed" || row.job_status === "failed") {
+          activity.state = "failed";
+          activity.reason = row.conflict_error || row.job_error || activity.reason;
+        } else if (row.delivery_state === "blocked" || row.job_status === "canceled") activity.state = "blocked";
+        else activity.state = row.conflict_status === "ready" ? "verifying" : "running";
+      }
+    }
     byTask.set(row.id,activity);
     if (row.creation_state !== "ready" || row.deletion_status === "deleted" ||
         (row.lifecycle_state === "done" && (row.recovery_phase || row.reclaim_requested || row.delivery_state && row.delivery_state !== "completed"))) {

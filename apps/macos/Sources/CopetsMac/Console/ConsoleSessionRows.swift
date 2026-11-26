@@ -215,46 +215,56 @@ struct ConsoleTaskRowContent: View {
 
     private var outlineActivity: ChildOutlineActivity? {
         guard task.parentTaskId != nil, let activity = task.hierarchy?.activity else { return nil }
-        if ["preparation", "delivery", "code_delivery", "artifact_delivery", "reclamation", "reclamation_request"].contains(activity.phase) { return activity }
+        if ["conflict_resolution", "preparation", "delivery", "code_delivery", "artifact_delivery", "reclamation", "reclamation_request"].contains(activity.phase) { return activity }
         if [.processing, .failed, .waitingForInput, .paused].contains(sessionActivity),
            !activity.needsAttention { return nil }
         return activity
     }
 
     var body: some View {
-        Button(action: onOpen) {
-            HStack(spacing: 9) {
-                HStack(spacing: 4) {
-                    Text(task.title)
-                        .font(WorkbenchTypography.font(for: .navigation))
-                        .lineLimit(1)
+        HStack(spacing: 0) {
+            Button(action: onOpen) {
+                HStack(spacing: 9) {
+                    HStack(spacing: 4) {
+                        Text(task.title)
+                            .font(WorkbenchTypography.font(for: .navigation))
+                            .lineLimit(1)
+                    }
+                    if task.hasPendingScheduledWake == true {
+                        ConsoleScheduledWakeIcon()
+                    }
+                    Spacer(minLength: 0)
+                    if session?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
+                    if let outlineActivity {
+                        if outlineActivity.sessionId == nil { OutlineActivityLabel(activity: outlineActivity) }
+                    } else if task.parentTaskId != nil || [.processing, .waitingForInput, .paused, .failed].contains(sessionActivity) {
+                        TaskActivityIndicator(activity: sessionActivity, lifecycleState: task.lifecycleState,
+                            label: L10nFormat("Session: %@", sessionActivity.label), isActive: isActive)
+                    }
+                    if task.deletionStatus == "deleting", outlineActivity == nil {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .accessibilityLabel(L10n("后台处理中"))
+                    }
+                    if isUnread {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 8, height: 8)
+                            .accessibilityLabel(L10n("Unread Session"))
+                            .help(L10n("Unread Session"))
+                    }
                 }
-                if task.hasPendingScheduledWake == true {
-                    ConsoleScheduledWakeIcon()
-                }
-                Spacer(minLength: 0)
-                if session?.verificationPause != nil { Label("验证预算耗尽", systemImage: "pause.circle").font(.caption2).foregroundStyle(.orange) }
-                if let outlineActivity {
-                    OutlineActivityLabel(activity: outlineActivity)
-                } else if task.parentTaskId != nil || [.processing, .waitingForInput, .paused, .failed].contains(sessionActivity) {
-                    TaskActivityIndicator(activity: sessionActivity, lifecycleState: task.lifecycleState,
-                        label: L10nFormat("Session: %@", sessionActivity.label), isActive: isActive)
-                }
-                if task.deletionStatus == "deleting", outlineActivity == nil {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .accessibilityLabel(L10n("后台处理中"))
-                }
-                if isUnread {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 8, height: 8)
-                        .accessibilityLabel(L10n("Unread Session"))
-                        .help(L10n("Unread Session"))
-                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
+            if let activity = outlineActivity, let sessionId = activity.sessionId {
+                Button {
+                    NotificationCenter.default.openConversation(sessionId: sessionId, messageId: activity.messageId)
+                } label: {
+                    OutlineActivityLabel(activity: activity).padding(.vertical, 4)
+                }
+                .accessibilityIdentifier("task.conflictStatus." + task.id)
+            }
         }
         .buttonStyle(SessionSelectionPressStyle())
         .consoleHoverFeedback(enabled: showsHoverFeedback)

@@ -32,7 +32,7 @@ extension UnifiedConsoleView {
 
     func archivedTasks(for workID: String, activity: [String: String]? = nil) -> [CorptieTask] {
         sortedOutlineTasks(entityClient.tasks.filter {
-            $0.workId == workID && $0.archived == true
+            !ConflictSessionNavigation.isInternalTask($0.id) && $0.workId == workID && $0.archived == true
                 && (searchText.isEmpty || $0.title.localizedCaseInsensitiveContains(searchText))
         }, activity: activity)
     }
@@ -102,7 +102,9 @@ extension UnifiedConsoleView {
 
     func pendingChildRow(_ child: PendingOutlineChild, parent: CorptieTask) -> some View {
         Button {
-            if child.activity.phase == "preparation", !child.id.hasPrefix("dispatch:") {
+            if let sessionId = child.activity.sessionId {
+                NotificationCenter.default.openConversation(sessionId: sessionId, messageId: child.activity.messageId)
+            } else if child.activity.phase == "preparation", !child.id.hasPrefix("dispatch:") {
                 taskStartupRecoveryTarget = .init(id: child.id, parentTaskId: parent.id, workId: parent.workId)
             } else {
                 openTask(parent, session: workerSession(for: parent))

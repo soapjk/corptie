@@ -8,7 +8,7 @@ import {MANUAL_CHILD_STOP} from "./manualChildStop.mjs";
 import { unresolvedMergeTarget } from "./worktreeExecutionBarrier.mjs";
 
 const COMMIT_WAIT = "REPOSITORY_COMMIT_IN_PROGRESS";
-const deliveryWaits = new Set(["CHILD_DELIVERY_RESOLVING_CONFLICT", COMMIT_WAIT, "REPOSITORY_BUSY", "TASK_HIERARCHY_BUSY", MANUAL_CHILD_STOP]);
+const deliveryWaits = new Set(["CHILD_DELIVERY_CONFLICT_BLOCKED","CHILD_DELIVERY_CONFLICT_DECISION","CHILD_DELIVERY_RESOLVING_CONFLICT", COMMIT_WAIT, "REPOSITORY_BUSY", "TASK_HIERARCHY_BUSY", MANUAL_CHILD_STOP]);
 
 function matchesDeliveryJob(job, git) {
   if (!job || !git || job.repositoryId !== git.repositoryId || job.plan?.targetWorktreeId !== git.parentWorktreeId
@@ -220,6 +220,10 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       return false;
     }
     if (job?.status === "paused" && matchesDeliveryJob(job, git)) {
+      if (job.phase === "conflict_resolution_blocked" && job.conflictResolution?.decisionNotice)
+        throw failure("CHILD_DELIVERY_CONFLICT_BLOCKED",job.conflictResolution.decisionNotice.body);
+      if (job.phase === "conflict_waiting_for_user" && job.conflictResolution?.decisionNotice)
+        throw failure("CHILD_DELIVERY_CONFLICT_DECISION",job.conflictResolution.decisionNotice.body);
       const item = job.plan.items.find(entry => entry.worktreeId === git.worktreeId);
       if (["conflict","conflict_resolution_preparing","conflict_resolution_running"].includes(job.phase) && item.mergeStatus === "conflict"
           && job.failureDiagnostic?.code !== "UNTRACKED_MERGE_DECISION_REQUIRED") {

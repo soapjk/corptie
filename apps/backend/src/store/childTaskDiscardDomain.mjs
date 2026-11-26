@@ -101,8 +101,9 @@ export function finishChildDiscardDecision(store, sessionId, itemId, operationId
 }
 
 export function readChildDiscardNotices(store) {
-    const attention=store.selectAll(`SELECT a.notice_id id,a.session_id sessionId,a.title,a.reason body,a.occurred_at occurredAt
-      FROM child_progress_attention a JOIN sessions s ON s.id=a.session_id
+    const attention=store.selectAll(`SELECT a.notice_id id,a.session_id sessionId,a.title,a.reason body,a.occurred_at occurredAt,
+      json_extract(j.details_json,'$.conflictResolution.decisionNotice.messageId') messageId
+      FROM child_progress_attention a JOIN sessions s ON s.id=a.session_id LEFT JOIN worktree_integration_jobs j ON j.id=a.owner_id
       WHERE s.archived=0 AND s.deleted_at IS NULL ORDER BY a.occurred_at DESC LIMIT 100`);
     const resolved=store.selectAll("SELECT notice_id id,session_id sessionId,resolved_at occurredAt FROM child_progress_resolved_notices ORDER BY resolved_at DESC LIMIT 500")
       .map(row=>({...row,title:"",body:"",resolved:true}));

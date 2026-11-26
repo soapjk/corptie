@@ -55,6 +55,7 @@ const reads=[
   "readSnapshotStartupReferences",
   "readSnapshotIntegrationReferences",
   "readGitRepositoryForPath",
+  "readConflictDecisionWait",
   "readApprovedChildDeliveryRow",
   "readFailedTaskDeletion",
   "readPriorFailedTaskDeletion",

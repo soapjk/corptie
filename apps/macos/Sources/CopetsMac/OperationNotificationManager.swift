@@ -1,13 +1,30 @@
 import AppKit
 import CorptieClientCore
 import Foundation
+import Observation
 import OSLog
 @preconcurrency import UserNotifications
+
+@MainActor
+@Observable
+final class ConflictDecisionInbox {
+    private(set) var pending: [ClientUserDecisionNotice] = []
+
+    func receive(_ notice: ClientUserDecisionNotice) {
+        guard notice.id.hasPrefix("conflict-decision:") else { return }
+        if notice.resolved == true {
+            if pending.contains(where: { $0.id == notice.id }) { pending.removeAll { $0.id == notice.id } }
+        } else if !pending.contains(where: { $0.id == notice.id }) {
+            pending.append(notice)
+        }
+    }
+}
 
 /// App-scoped observer; no dependency on the Worktree window or its polling task.
 @MainActor
 final class OperationNotificationManager {
     static let shared = OperationNotificationManager()
+    let conflictDecisions = ConflictDecisionInbox()
     let preferences: OperationNotificationPreferences
     private let ledger: OperationNotificationLedger
     private let baseURL: URL
@@ -92,15 +109,16 @@ final class OperationNotificationManager {
     }
 
     func receive(_ notice: ClientUserDecisionNotice) {
+        conflictDecisions.receive(notice)
         if notice.resolved == true {
             let identifiers = ["operation:\(notice.id)"]
             let center = SystemNotificationCenter.currentIfAvailable()
             center?.removePendingNotificationRequests(withIdentifiers: identifiers)
             center?.removeDeliveredNotifications(withIdentifiers: identifiers)
-        } else if let event = notice.notification { complete(event) }
+        } else if let event = notice.notification { complete(event, messageId: notice.messageId) }
     }
 
-    func complete(_ event: OperationNotificationEvent) {
+    func complete(_ event: OperationNotificationEvent, messageId: String? = nil) {
         guard ledger.consume(event), preferences.allows(event),
               event.outcome != .succeeded || Date().timeIntervalSince(event.occurredAt) < 86400,
               let center = SystemNotificationCenter.currentIfAvailable() else { return }
@@ -118,6 +136,7 @@ final class OperationNotificationManager {
             if let id = event.worktreeID { info["worktreeId"] = id }
             if let id = event.sessionID { info["sessionId"] = id }
             if let id = event.jobID { info["jobId"] = id }
+            info["messageId"] = messageId
             info["category"] = event.category.rawValue
             content.userInfo = info
             do {
@@ -149,7 +168,7 @@ final class OperationNotificationManager {
             || eventID?.hasPrefix("child-discard:") == true
 
         if let session, prefersSession || repository == nil {
-            NotificationCenter.default.post(name: .openSessionConversation, object: nil, userInfo: ["sessionId": session])
+            NotificationCenter.default.openConversation(sessionId: session, messageId: info["messageId"] as? String)
         } else if repository != nil || category == OperationNotificationCategory.worktree.rawValue {
             AppDelegate.shared?.openWorktreeManagement(repositoryId: repository,
                 worktreeId: info["worktreeId"] as? String ?? event?.worktreeID, worktreePath: nil,

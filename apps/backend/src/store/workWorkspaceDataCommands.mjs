@@ -235,7 +235,26 @@ export const workWorkspaceDataHandlers={
   if(plan?.taskScope){const root=store.getTask(plan.taskScope.rootTaskId),binding=root&&store.getTaskDeliveryBinding(root.id);
    if(!root||root.deletion_status||root.archived||binding?.repository_id!==current.repositoryId)fail('TASK_DELIVERY_BINDING_CHANGED');
   }
-  return store.updateWorktreeIntegrationJob(current.id,patch);
+  if (!["conflict_waiting_for_user","conflict_resolution_blocked"].some(phase => phase === current.phase || phase === patch.phase))
+    return store.updateWorktreeIntegrationJob(current.id,patch);
+  return store.runInTransaction(() => {
+    const updated = store.updateWorktreeIntegrationJob(current.id,patch);
+    const previous = ["conflict_waiting_for_user","conflict_resolution_blocked"].includes(current.phase) && current.details.conflictResolution?.decisionNotice;
+    const next = ["conflict_waiting_for_user","conflict_resolution_blocked"].includes(updated.phase) && updated.details.conflictResolution?.decisionNotice;
+    if (previous?.id !== next?.id) {
+      if (previous) {
+        store.db.run("DELETE FROM child_progress_attention WHERE owner_id=? AND notice_id=?",[current.id,previous.id]);
+        store.db.run("INSERT OR IGNORE INTO child_progress_resolved_notices VALUES(?,?,?)",[previous.id,previous.sessionId,new Date().toISOString()]);
+      }
+      if (next?.messageId === next?.id && next) {
+        store.upsertTimelineItemProjection(next.sessionId,{id:next.id,turnId:next.id,type:"agentMessage",
+          status:"completed",turnStatus:"completed",presentationRole:"final_answer",createdAt:next.occurredAt,text:next.body});
+      }
+      if (next) store.db.run("INSERT OR REPLACE INTO child_progress_attention(owner_id,session_id,reason,state,notice_id,title,occurred_at) VALUES(?,?,?,?,?,?,?)",
+        [current.id,next.sessionId,next.body,updated.phase === "conflict_resolution_blocked" ? "blocked" : "waiting_input",next.id,next.title,next.occurredAt]);
+    }
+    return updated;
+  });
  },
  claimArchivedSessionRuntimeRelease(store,sessionId,reason){
   const session=store.getSession(sessionId);
