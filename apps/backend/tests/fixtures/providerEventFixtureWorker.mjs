@@ -49,6 +49,25 @@ try {
     store.createUserMessageDelivery({ deliveryId: "delivery:queue", messageId: "message:queue", sessionId,
       binding: route.activeBinding, agentId: "agent:events", text: "queued work", source: { type: "desktop" } });
     value = store.getAgentTask("message:queue");
+  } else if (["retiredContinuation", "restartRetired", "restartAttempted"].includes(workerData.action)) {
+    const messageId = "mailbox:retired", taskId = "work:retired";
+    const link = { planId: "plan:replaced", generation: 1, stepIds: ["step:old"] };
+    const time = new Date().toISOString();
+    store.createUserMessageDelivery({ deliveryId: messageId, messageId: taskId, sessionId: "session:one",
+      binding: store.getLogicalSession("logical:one").activeBinding, agentId: "agent:events", text: "retired",
+      source: { type: "mailbox_event", mailboxMessageId: messageId, checklistContinuation: link } });
+    store.db.run(`INSERT INTO session_mailbox_messages(message_id,recipient_session_id,operation_id,source_type,source_id,
+      authorization_json,created_at,updated_at) VALUES(?,'logical:one',?,'system',?,?,?,?)`,
+      [messageId,taskId,taskId,JSON.stringify({purpose:"checklist_continuation",...link}),time,time]);
+    store.db.run("UPDATE agent_operations SET priority=1000 WHERE task_id=?", [taskId]);
+    if (workerData.action !== "retiredContinuation") {
+      store.claimAgentTask(taskId);
+      store.db.run("UPDATE agent_operations SET execution_evidence_json=? WHERE task_id=?", [
+        JSON.stringify({restartRecovery:{state:"awaiting_provider_receipt"}}),taskId]);
+      store.updateMessageDelivery(messageId, {status:"failed",lastError:"PROVIDER_RECEIPT_MISSING",
+        attemptCount:workerData.action === "restartAttempted" ? 1 : 0});
+    }
+    value = store.getAgentTask(taskId);
   } else if (workerData.action === "attachDispatch") {
     const work = store.getAgentTask("message:queue");
     store.updateAgentTask(work.taskId, {source:{...work.source, coordinationDispatchId:"dispatch:test"}});

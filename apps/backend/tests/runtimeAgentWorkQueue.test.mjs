@@ -1,3 +1,4 @@
+import { recoverStartupExecutionOffMainThread } from "../src/store/startupExecutionRecoveryRunner.mjs";
 import {testWorkerAt} from "./helpers/testWorkerAt.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -469,7 +470,7 @@ async function workerQueueFixture(t, options = {}) {
   const task = await action('queue');
   store = new AsyncCorptieStore({ ...paths, readConcurrency: 1, startupTimeoutMs: 15000, ...options });
   await store.initialize();
-  return { store, task, action };
+  return { store, task, action, paths };
 }
 
 test('the sole claimed Session stays watched after a post-claim policy read failure', { timeout: 40000 }, async t => {
@@ -524,3 +525,30 @@ test('a lost real preparation ACK is decided by its receipt and dispatches exact
   assert.equal((await store.getAgentTask(task.taskId)).status, 'completed');
   assert.equal(f.sends.length, 1, 'a late durable terminal fact releases observation without replay');
 });
+
+test('retired checklist releases its claim and dispatches the following message in the same drain', async t => {
+  const { store, task, action } = await workerQueueFixture(t);
+  const retired = await action('retiredContinuation');
+  const f = fixture({ store });
+  for (const operation of [retired, task]) f.queue.registerRuntimeQueuedWork(operation.sessionId, operation.taskId);
+  await f.queue.drainAgentWork(task.sessionId);
+  const settled = await store.getAgentTask(retired.taskId);
+  assert.equal(settled.status, 'failed');
+  assert.equal(settled.source.dispatchBlock.code, 'CHECKLIST_CONTINUATION_RETIRED');
+  assert.equal(settled.source.runtimeDispatchAttempted, undefined);
+  assert.deepEqual(f.sends.map(call => call[1]), [task.text]);
+});
+
+for (const attempted of [false, true]) {
+  test(`restart reconciles retired checklist with previous receipt wait, attempted=${attempted}`, async t => {
+    const { store, paths, action, task } = await workerQueueFixture(t);
+    const retired = await action(attempted ? 'restartAttempted' : 'restartRetired');
+    for (let boot = 0; boot < 2; boot++) {
+      const { queued } = await recoverStartupExecutionOffMainThread(paths);
+      const result = await store.getAgentTask(retired.taskId);
+      assert.equal(result.status, attempted ? 'running' : 'failed');
+      assert.equal(result.executionEvidence.restartRecovery.state, attempted ? 'awaiting_provider_receipt' : 'not_sent');
+      assert.deepEqual(queued, [[task.taskId, task.sessionId]]);
+    }
+  });
+}

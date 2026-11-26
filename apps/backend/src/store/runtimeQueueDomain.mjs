@@ -177,7 +177,13 @@ export function createRuntimeQueueDomain(store, { core, mailbox, productEvents }
           : decision.allowed ? dispatchBlocked('SESSION_STATE_CHANGED') : decision) };
       }
       task = match(expected);
-      return task ? { prepared: true, task: markDispatchIntent(task) } : null;
+      if (!task) return null;
+      try {
+        return { prepared: true, task: markDispatchIntent(task) };
+      } catch (error) {
+        if (!task.source?.checklistContinuation || error.code !== 'CHECKLIST_CONTINUATION_RETIRED') throw error;
+        return { prepared: false, task: block(task, dispatchBlocked(error.code, 'rejected', error.message)) };
+      }
     },
     settleRuntimeQueueDispatch(expected, outcome) {
       let task = match(expected, false);
