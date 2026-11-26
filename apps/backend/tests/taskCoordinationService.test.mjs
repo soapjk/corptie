@@ -3883,6 +3883,18 @@ for(const provider of ["codex-app-server","claude-sdk"])test(`host closeout cons
   await f.coordinator.flushReports();
   const receipt=f.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[row.target_task_id]);
   assert.ok(receipt?.operation_id);
+  const followUp={action:"send",taskId:row.target_task_id,text:"Follow up",idempotencyKey:"late-send"};
+  const rejected=await f.coordinator.acceptDispatch(f.source,{items:[followUp]});
+  const [late]=rejected.dispatches;
+  assert.equal(late.errorCode,"CHILD_RECLAMATION_IN_PROGRESS");
+  assert.equal(late.mailboxMessageId,null);
+  assert.equal(late.deliveryId,null);
+  assert.equal((await f.coordinator.retryDispatch(f.source,late.dispatchId)).retryAction,"inspect_delivery");
+  assert.equal(late.reclamation.operationId,receipt.operation_id);
+  assert.equal((await f.coordinator.acceptDispatch(f.source,{items:[followUp]})).dispatches[0].dispatchId,late.dispatchId);
+  const port=workWorkspaceTestStore(f.store);
+  const claimed=await port.command("childDeliveryClaimOperation",[await port.query("childDeliveryGetOperation",[receipt.operation_id])]);
+  assert.equal((await port.query("childDeliveryAssertAuthority",[claimed.operationId])).operationId,receipt.operation_id);
   assert.equal(receipt.dispatch_id,id);
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM coordination_shadow_reports").n,0);
 });

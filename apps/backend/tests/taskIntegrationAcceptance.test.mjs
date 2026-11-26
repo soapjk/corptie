@@ -10,7 +10,7 @@ import test from "node:test";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
 import { TaskIntegrationAcceptanceService } from "../src/application/taskIntegrationAcceptanceService.mjs";
-import { TaskWorktreeHierarchyService } from "../src/application/taskWorktreeHierarchyService.mjs";
+import { deliveryMergeTarget, TaskWorktreeHierarchyService } from "../src/application/taskWorktreeHierarchyService.mjs";
 import { GitWorkspaceManager } from "../src/runtime/gitWorkspaceManager.mjs";
 import { WorktreeIntegrationJobService } from "../src/application/worktreeIntegrationJobService.mjs";
 import { WorktreeIntegrationGraph } from "../src/application/worktreeIntegrationGraph.mjs";
@@ -661,4 +661,20 @@ test("graph step changes retain the plan Session and workspace and completion se
   assert.equal(result.conflictAutomation.sessionId, "session:plan");
   assert.equal(result.conflictAutomation.workspaceId, "worktree:plan");
   assert.equal(result.conflictAutomation.status, "completed");
+});
+
+test("reclamation merge skips child queue and hierarchy rereads across job phases", async () => {
+  const checked = [];
+  const hierarchy = new TaskWorktreeHierarchyService({store:{
+    assertTaskWorktreesIdle:async ids=>checked.push(ids)
+  }});
+  const plan = {operationType:"merge", taskScope:{action:"merge_children"},
+    targetWorktreeId:"parent",sourceWorktreeIds:["child"]};
+  await deliveryMergeTarget.run({target:"parent",stoppedSource:"child"},async()=>{
+    const scope=await hierarchy.resolveOperationScope("repo",plan,{worktrees:[]});
+    assert.deepEqual(scope.reservedWorktreeIds,["child","parent"]);
+    await hierarchy.assertOperationFresh(plan,"job");
+    await hierarchy.assertIdle(["child","parent","sibling"],true);
+  });
+  assert.deepEqual(checked,[["sibling"]]);
 });

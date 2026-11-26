@@ -112,7 +112,7 @@ export class ChildTaskDeliveryDatabaseService {
   onShadowBlocked(operation){return this.effect('child.shadow_blocked',{operationId:operation.operationId,revision:operation.revision},{operationId:operation.operationId,revision:operation.revision});}
   prepareCapture(taskId){
     const task=this.store.getTask(taskId),parent=task?.parent_task_id&&this.store.getTask(task.parent_task_id);
-    if(!task||!parent||parent.work_id!==task.work_id||parent.archived||parent.deletion_status||task.archived||task.deletion_status)throw failure('CHILD_DELIVERY_SCOPE_INVALID','子任务或父任务已不可用。');
+    if(!task||!parent||parent.archived||parent.deletion_status||task.archived||task.deletion_status)throw failure('CHILD_DELIVERY_SCOPE_INVALID','子任务或父任务已不可用。');
     const sessions=this.store.listSessionsByTask(taskId),sessionIds=sessions.flatMap(session=>[session.id,this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId]).filter(Boolean);
     const binding=this.store.getTaskDeliveryBinding(taskId),parentBinding=this.store.getTaskDeliveryBinding(parent.id);
     let failedStartup=null;
@@ -126,17 +126,6 @@ export class ChildTaskDeliveryDatabaseService {
       failedStartup={startups,claims,intents,unboundStartupId:unboundStartupId(this.store,task)};
     }
     return {task,parent,sessionIds,binding,parentBinding,failedStartup,tree:binding&&this.store.getGitWorktree(binding.worktree_id),workspace:this.store.getTaskWorkspaceContext(task)};
-  }
-  validateCapture(expected){
-    const current=this.prepareCapture(expected.task.id);
-    if(current.task.revision!==expected.task.revision||current.task.resource_version!==expected.task.resource_version||current.parent.id!==expected.parent.id
-      ||current.binding?.binding_revision!==expected.binding?.binding_revision||current.binding?.worktree_id!==expected.binding?.worktree_id
-      ||current.parentBinding?.binding_revision!==expected.parentBinding?.binding_revision||current.parentBinding?.worktree_id!==expected.parentBinding?.worktree_id)throw failure('CHILD_DELIVERY_CHANGED','准备交付期间任务或工作区绑定已变化。');
-    return current;
-  }
-  validateArtifactRead(taskId,expected){
-    const {task,parent}=this.prepareCapture(taskId);
-    if(task.work_id!==expected.workId||task.parent_task_id!==expected.parentTaskId||task.resource_version!==expected.resourceVersion||parent.work_id!==expected.workId)throw failure('CHILD_DELIVERY_CHANGED','读取成果期间任务已变化。');return true;
   }
   artifactVersions(ids){return this.store.listArtifactVersionsByArtifactIds(ids);}
   prepareShadow(taskId){
@@ -161,17 +150,10 @@ export class ChildTaskDeliveryDatabaseService {
     const prepared=this.prepareShadow(taskId);if(prepared.existing)return prepared.existing;
     const review=prepared.review;
     if(review.report_id!==expected.report_id||review.updated_at!==expected.updated_at||!this.reviewMatchesLatestDispatch(review))throw failure('SHADOW_REVIEW_CHANGED','影子验收依据已变化。');
-    this.assertSnapshot(snapshot);
     this.store.db.run('UPDATE coordination_shadow_reclamation SET last_error=NULL WHERE task_id=?',[taskId]);
     const operation=this.repository.createFromApproval({operationId:`${review.report_id}:${taskId}`},snapshot,{type:'shadow_session',id:review.shadow_session_id});
-    this.wake(operation.operationId);return operation;
-  }
-  assertSnapshot(snapshot){
-    const current=this.prepareCapture(snapshot.taskId);
-    if(current.task.revision!==snapshot.taskRevision||current.parent.id!==snapshot.parentTaskId||current.task.work_id!==snapshot.workId
-      ||snapshot.git&&(current.binding?.binding_revision!==snapshot.git.bindingRevision||current.binding?.worktree_id!==snapshot.git.worktreeId||current.parentBinding?.binding_revision!==snapshot.git.parentBindingRevision||current.parentBinding?.worktree_id!==snapshot.git.parentWorktreeId))throw failure('CHILD_DELIVERY_CHANGED','交付输入已变化。');
-    for(const pin of snapshot.artifacts){const artifact=this.store.getArtifact(pin.artifactId);if(!artifact||artifact.resourceVersion!==pin.resourceVersion)throw failure('CHILD_DELIVERY_CHANGED','成果版本已变化。');for(const version of pin.deliveryVersions??pin.versions??[]){const row=this.store.getArtifactVersion(pin.artifactId,version.version);if(row?.contentHash!==version.contentHash)throw failure('CHILD_DELIVERY_CHANGED','成果固定版本已变化。');}}
-    return current;
+    const stopped=this.repository.advanceOperation(operation,{progress:{...operation.progress,executionStopped:true}});
+    this.wake(stopped.operationId);return stopped;
   }
   preparationFailed(taskId,error){
     const reason=['GIT_ARTIFACT_POLICY_REJECTED','CHILD_ARTIFACT_DELIVERABLE_MISSING','CHILD_ARTIFACT_VERSION_UNAVAILABLE'].includes(error.code)?`${error.code} · ${error.message}`:error.waitingForDirectCommit?COMMIT_WAIT:error.code??error.message;
@@ -179,7 +161,7 @@ export class ChildTaskDeliveryDatabaseService {
   }
   refreshInputs(operation,current){
     operation=this.assertAuthority(operation.operationId);
-    const parent=this.store.getTask(operation.parentTaskId);this.assertSnapshot(current);
+    const parent=this.store.getTask(operation.parentTaskId);
     const progress={...operation.progress},moved=new Map((progress.artifacts??[]).map(item=>[item.artifactId,item]));
     for(const pin of current.version === 3 ? [] : operation.snapshot.artifacts){
       const artifact=this.store.getArtifact(pin.artifactId),saved=this.store.selectOne('SELECT receipt_json FROM artifact_ownership_operations WHERE session_id=? AND idempotency_key=?',[isSessionDelivery(operation.actor)?operation.actor.id:`local-actor:${operation.actor.id}`,`child-delivery:${operation.operationId}:${pin.artifactId}`]);
@@ -284,13 +266,13 @@ export class ChildTaskDeliveryDatabaseService {
       const rows=this.store.selectAll(`SELECT operation_id FROM child_task_delivery_operations
         WHERE operation_id>? AND state='blocked' AND (json_extract(actor_json,'$.type')='shadow_session'
           OR (phase='cleanup' AND error_code='CHILD_DELIVERY_CLEANUP_FAILED' AND COALESCE(json_extract(progress_json,'$.artifactCleanupRecoveryAttempted'),0)=0)
-          OR (error_code='CHILD_ARTIFACT_DELIVERABLE_MISSING' AND EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.operation_id=child_task_delivery_operations.operation_id))
+          OR (error_code IN ('CHILD_ARTIFACT_DELIVERABLE_MISSING','CHILD_DELIVERY_APPROVAL_INVALID') AND EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.operation_id=child_task_delivery_operations.operation_id AND r.completed_at IS NULL))
           OR (phase='code' AND error_code IN ('REPOSITORY_BUSY','CHILD_DELIVERY_GIT_PAUSED','UNTRACKED_MERGE_DECISION_REQUIRED')))
         ORDER BY operation_id LIMIT 100`,[after]);
       for(const row of rows){
       const blocked = this.repository.getOperation(row.operation_id);
       if (this.unknownDelivery(blocked.operationId)) continue;
-      if (blocked.errorCode === "CHILD_ARTIFACT_DELIVERABLE_MISSING") {this.retry(blocked.operationId);continue;}
+      if (blocked.errorCode === "CHILD_ARTIFACT_DELIVERABLE_MISSING" || (blocked.errorCode === "CHILD_DELIVERY_APPROVAL_INVALID" && this.store.selectOne("SELECT 1 FROM child_reclamation_receipts WHERE operation_id=? AND completed_at IS NULL",[blocked.operationId]))) {this.retry(blocked.operationId);continue;}
       if (blocked.phase === "cleanup" && blocked.errorCode === "CHILD_DELIVERY_CLEANUP_FAILED" &&
           !blocked.progress.artifactCleanupRecoveryAttempted && blocked.progress.deletionOperationId) {
         const deletion = this.deletionService.getOperation(blocked.progress.deletionOperationId);

@@ -36,6 +36,7 @@ async function fixture(t,provider="codex-app-server",nested=false) {
   let service;
   const deletion=new TaskDeletionService({store:workWorkspaceTestStore(store),
     authorize:async ({actor,task})=>actor?.type==="child_delivery" && (await service.authorizesCleanup(task.id,actor.id)),
+    stopSession:async()=>{},
     inspectWorktree:async()=>({status:"none",worktree:null,blocker:null}),
     removeWorktree:async()=>assert.fail("Gitless child must not remove a Worktree"),
     deleteSession:async id=>store.deleteSession(id),
@@ -57,7 +58,7 @@ async function settled(f,id) {
 }
 
 for (const policyVersion of [1, 2]) {
-  test(`artifact inspection rejects a task changed after the Worker snapshot (policy ${policyVersion})`, async t => {
+  test(`artifact inspection accepts a task revision change after reading (policy ${policyVersion})`, async t => {
     const f = await fixture(t);
     const pool = f.store.getChildArtifactReadPool();
     const read = pool.readChildArtifacts.bind(pool);
@@ -66,7 +67,7 @@ for (const policyVersion of [1, 2]) {
       f.store.db.run("UPDATE tasks SET resource_version=resource_version+1 WHERE id=?", [f.child.id]);
       return result;
     };
-    await assert.rejects((f.service.captureVersion(f.child.id, policyVersion)), { code: "CHILD_DELIVERY_CHANGED" });
+    assert.equal((await f.service.captureVersion(f.child.id, policyVersion)).taskId, f.child.id);
     assert.equal((await f.service.listParentDeliveries(f.parent.id)).items.length, 0);
   });
 }

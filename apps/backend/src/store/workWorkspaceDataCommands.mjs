@@ -130,16 +130,19 @@ export const workWorkspaceDataHandlers={
  },
  assertChildDeliveryCommitScope(store,input){
   const task=store.getTask(input.taskId),parent=store.getTask(input.parentTaskId),binding=store.getTaskDeliveryBinding(input.taskId),tree=store.getGitWorktree(input.worktreeId);
-  if(!task||!parent||task.deletion_status||task.archived||parent.deletion_status||parent.archived||task.parent_task_id!==parent.id||task.work_id!==parent.work_id||tree?.isMain||binding?.repository_id!==input.repositoryId||binding.worktree_id!==input.worktreeId||binding.binding_revision!==input.bindingRevision||(tree?.canonicalPath||tree?.path)!==input.path)fail('TASK_DELIVERY_BINDING_CHANGED');
+  if(!input.reclaiming && (!task||!parent||task.deletion_status||task.archived||parent.deletion_status||parent.archived||task.parent_task_id!==parent.id||task.work_id!==parent.work_id||tree?.isMain||binding?.repository_id!==input.repositoryId||binding.worktree_id!==input.worktreeId||binding.binding_revision!==input.bindingRevision||(tree?.canonicalPath||tree?.path)!==input.path))fail('TASK_DELIVERY_BINDING_CHANGED');
   if(queries.readOtherTaskWorktreeOwner(store,input.worktreeId,task.id)||queries.readCompetingChildDelivery(store,task.id,input.operationId??'')||queries.readActiveRepositoryIntegrationJobs(store,input.repositoryId).some(job=>{const plan=JSON.parse(job.details_json).plan;return(plan.writeWorktreeIds??plan.items?.map(item=>item.worktreeId)??[]).includes(input.worktreeId);}))fail('REPOSITORY_BUSY');
   for(const logical of store.listLogicalSessionsByWorkspaceId(input.worktreeId))if((logical.taskId??store.getSession(logical.legacySessionId)?.taskId)!==task.id)fail('WORKTREE_IN_USE');
   return {taskVersion:task.resource_version,parentVersion:parent.resource_version,bindingRevision:binding.binding_revision};
  },
  recordTaskDeletionTarget(store,operationId,taskId,input){
-  const operation=store.getTaskDeletionOperation(operationId),task=store.getTask(taskId),binding=store.getTaskDeliveryBinding(taskId);
+  const operation=store.getTaskDeletionOperation(operationId),task=store.getTask(taskId);
   if(!operation||operation.taskId!==taskId||!['queued','running'].includes(operation.state)||!task)fail('TASK_DELETE_STATE_CONFLICT');
-  if(input.target?.bindingRevision!=null && binding?.binding_revision!==input.target.bindingRevision)fail('TASK_DELIVERY_BINDING_CHANGED');
-  if(input.target?.worktreeId && binding && binding.worktree_id!==input.target.worktreeId)fail('TASK_DELIVERY_BINDING_CHANGED');
+  if(operation.input.actor?.type !== 'child_delivery') {
+    const binding=store.getTaskDeliveryBinding(taskId);
+    if(input.target?.bindingRevision!=null && binding?.binding_revision!==input.target.bindingRevision)fail('TASK_DELIVERY_BINDING_CHANGED');
+    if(input.target?.worktreeId && binding && binding.worktree_id!==input.target.worktreeId)fail('TASK_DELIVERY_BINDING_CHANGED');
+  }
   store.db.run('UPDATE task_deletion_operations SET input_json=? WHERE operation_id=? AND task_id=?',[JSON.stringify(input),operationId,taskId]);
   return store.getTaskDeletionOperation(operationId);
  },
