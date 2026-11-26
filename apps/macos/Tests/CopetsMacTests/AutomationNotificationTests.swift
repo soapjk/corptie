@@ -78,7 +78,7 @@ struct AutomationNotificationTests {
         let body = AutomationNotificationContent.body(
             for: event,
             resourceContext: NotificationResourceContext(
-                projectName: "BTC 五分钟反转策略",
+                workName: "BTC 五分钟反转策略",
                 taskTitle: "实盘全链路本地开发"
             )
         )

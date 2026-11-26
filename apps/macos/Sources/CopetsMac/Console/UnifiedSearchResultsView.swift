@@ -183,7 +183,7 @@ struct UnifiedSearchResultsView: View {
                     if hit.archived { Text(L10n("Archived")).font(.caption).foregroundStyle(.secondary) }
                 }
                 if !hit.snippet.isEmpty { Text(highlight(hit.snippet)).font(.caption).lineLimit(4) }
-                Text([hit.projectTitle, hit.taskTitle, hit.createdAt].compactMap { $0 }.joined(separator: " · "))
+                Text([hit.workTitle, hit.taskTitle, hit.createdAt].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(8)

@@ -101,7 +101,7 @@ import CorptieConversation
         let timeline = SessionTimelineState(sessionID: value.id)
         let scope = ClientDetailBusinessScope(serverID: client.baseURL.absoluteString,
             ownerID: client.detailBusinessOwnerID, principalID: "local-user", sessionID: value.id,
-            taskID: value.taskId, projectID: value.projectId)
+            taskID: value.taskId, workID: value.projectId)
         let inputs = SessionPageRenderInputs(session: value, scope: scope, backend: client,
             timeline: timeline, projection: projection ?? SessionPresentationState(cache: nil),
             entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source)
@@ -984,7 +984,7 @@ import CorptieConversation
                 guard targetAvailable, id == target.id else { return nil }
                 return SessionPageRenderInputs(session: target,
                     scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                        principalID: "local-user", sessionID: target.id, taskID: target.taskId, projectID: target.projectId),
+                        principalID: "local-user", sessionID: target.id, taskID: target.taskId, workID: target.projectId),
                     backend: client, timeline: SessionTimelineState(sessionID: target.id),
                     projection: SessionPresentationState(cache: nil), entities: EntityAPIClient(appState: source),
                     search: UnifiedSearchNavigation(), sourceState: source)
@@ -1024,7 +1024,7 @@ import CorptieConversation
                 allocations += 1
                 return SessionPageRenderInputs(session: value,
                     scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                        principalID: "local-user", sessionID: id, taskID: value.taskId, projectID: value.projectId),
+                        principalID: "local-user", sessionID: id, taskID: value.taskId, workID: value.projectId),
                     backend: client, timeline: SessionTimelineState(sessionID: id),
                     projection: SessionPresentationState(cache: nil), entities: EntityAPIClient(appState: source),
                     search: UnifiedSearchNavigation(), sourceState: source)
@@ -1061,7 +1061,7 @@ import CorptieConversation
                 XCTAssertLessThan(observed?.entries.count ?? 0, 8)
                 return SessionPageRenderInputs(session: value,
                     scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                        principalID: "local-user", sessionID: id, taskID: value.taskId, projectID: value.projectId),
+                        principalID: "local-user", sessionID: id, taskID: value.taskId, workID: value.projectId),
                     backend: client, timeline: SessionTimelineState(sessionID: id), projection: SessionPresentationState(cache: nil),
                     entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source)
             }, root: { Text($0.session.title) })
@@ -1148,7 +1148,7 @@ import CorptieConversation
             let timeline = SessionTimelineRepository.shared.state(for: id)
             return SessionPageRenderInputs(session: value,
                 scope: .init(serverID: client.baseURL.absoluteString, ownerID: client.detailBusinessOwnerID,
-                    principalID: "local-user", sessionID: id, taskID: value.taskId, projectID: value.projectId),
+                    principalID: "local-user", sessionID: id, taskID: value.taskId, workID: value.projectId),
                 backend: client, timeline: timeline, projection: cache.state(for: id),
                 entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source)
         }, root: { inputs in

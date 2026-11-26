@@ -48,7 +48,7 @@ struct MainWindowPageHeader<Actions: View>: View {
         .padding(.leading, 16)
         .padding(.trailing, MainWindowLayoutMetrics.taskSurfaceWidth + 24)
         .frame(height: MainWindowLayoutMetrics.titlebarHeight)
-        .platformProjectOutlineToolbarDensity(.titlebar)
+        .platformWorkOutlineToolbarDensity(.titlebar)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("main-window.page-header")
     }

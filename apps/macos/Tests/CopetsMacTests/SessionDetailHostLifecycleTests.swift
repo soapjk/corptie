@@ -13,7 +13,7 @@ import CorptieConversation
             accent: .cyan, archived: false, pinned: false, sortOrder: 0, capabilities: nil, external: nil)
     }
     private func scope(_ id: String, owner: String = "window", task: String? = nil) -> ClientDetailBusinessScope {
-        .init(serverID: "fixture", ownerID: owner, principalID: "local", sessionID: id, taskID: task ?? "task-\(id)", projectID: "project")
+        .init(serverID: "fixture", ownerID: owner, principalID: "local", sessionID: id, taskID: task ?? "task-\(id)", workID: "project")
     }
     private func seed(_ repository: ClientDetailBusinessRepository, _ scope: ClientDetailBusinessScope) throws {
         let bytes = Data("""

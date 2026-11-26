@@ -116,7 +116,7 @@ struct UnifiedConsoleView: View {
     @State private var navigationModeValue = CorptieAppEnvironment.userDefaults.string(
         forKey: "console.navigationCard.navigationMode") ?? ConsoleNavigationMode.projectOutline.rawValue
     @State private var outlineSortValue = CorptieAppEnvironment.userDefaults.string(
-        forKey: "console.workOutline.sort") ?? ProjectOutlineSort.standard.rawValue
+        forKey: "console.workOutline.sort") ?? WorkOutlineSort.standard.rawValue
     var navigationModeRawValue: String {
         get { navigationModeValue }
         nonmutating set {
@@ -194,7 +194,7 @@ struct UnifiedConsoleView: View {
             object: CorptieAppEnvironment.userDefaults)) { _ in
             let defaults = CorptieAppEnvironment.userDefaults
             let mode = defaults.string(forKey: "console.navigationCard.navigationMode") ?? ConsoleNavigationMode.projectOutline.rawValue
-            let sort = defaults.string(forKey: "console.workOutline.sort") ?? ProjectOutlineSort.standard.rawValue
+            let sort = defaults.string(forKey: "console.workOutline.sort") ?? WorkOutlineSort.standard.rawValue
             if navigationModeValue != mode { navigationModeValue = mode }
             if outlineSortValue != sort { outlineSortValue = sort }
         }
@@ -435,7 +435,7 @@ struct UnifiedConsoleView: View {
                 .padding(.leading, 13)
                 .padding(.trailing, 16)
         }
-        .platformProjectOutlineToolbarDensity(.titlebar)
+        .platformWorkOutlineToolbarDensity(.titlebar)
         .padding(.bottom, MainWindowPageLayoutMetrics.sidebarHeaderBottomInset)
     }
 
@@ -443,13 +443,13 @@ struct UnifiedConsoleView: View {
         ConsoleNavigationMode.resolved(navigationModeRawValue)
     }
 
-    var outlineSort: ProjectOutlineSort {
-        ProjectOutlineSort(rawValue: outlineSortRaw) ?? .standard
+    var outlineSort: WorkOutlineSort {
+        WorkOutlineSort(rawValue: outlineSortRaw) ?? .standard
     }
 
     var outlineSortMenu: some View {
         Picker("排序方式", selection: Binding(get: { outlineSortRaw }, set: { outlineSortRaw = $0 })) {
-            ForEach(ProjectOutlineSort.allCases, id: \.rawValue) { mode in
+            ForEach(WorkOutlineSort.allCases, id: \.rawValue) { mode in
                 Text(mode.title).tag(mode.rawValue)
             }
         }
@@ -844,9 +844,9 @@ struct UnifiedConsoleView: View {
             }
             isSearchFieldFocused = true
         } label: {
-            PlatformProjectOutlineToolbarGlyph(symbol: "magnifyingglass")
+            PlatformWorkOutlineToolbarGlyph(symbol: "magnifyingglass")
         }
-        .platformProjectOutlineToolbarControl()
+        .platformWorkOutlineToolbarControl()
         .help(L10n("Search sessions"))
         .accessibilityLabel("搜索").accessibilityIdentifier("project-outline-search")
     }
@@ -1299,7 +1299,7 @@ struct UnifiedConsoleView: View {
                     SessionDetailHostSwitcher(session: session,
                         scope: ClientDetailBusinessScope(serverID: CorptieAppEnvironment.backendBaseURL.absoluteString,
                             ownerID: backendClient.detailBusinessOwnerID, principalID: "local-user", sessionID: session.id,
-                            taskID: session.taskId, projectID: session.projectId),
+                            taskID: session.taskId, workID: session.projectId),
                         repository: backendClient.detailBusinessRepository, presentation: detailPresentation,
                         revision: entityGroupingRevision, railWidth: ConversationDetailWidgetMetrics.railWidth,
                         isActive: sidebarState.isSelected)

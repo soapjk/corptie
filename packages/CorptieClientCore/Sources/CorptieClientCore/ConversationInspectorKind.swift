@@ -5,7 +5,7 @@ public enum ConversationInspectorKind: String, Sendable {
     public static func resolve(sessionKind: String?, taskID: String?, workID: String?) -> Self {
         switch sessionKind {
         case "assistantChat": return .chat
-        case "workChat": return .work
+        case "projectChat", "workChat": return .work
         case "worker": return .task
         default: return .legacy
         }

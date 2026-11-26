@@ -35,7 +35,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     let selectedTaskID: String?
     var selectedSessionID: String? = nil
     let query: String
-    var sortMode: ProjectOutlineSort = .standard
+    var sortMode: WorkOutlineSort = .standard
     var showsArchive = false
     @Binding var attentionCount: Int
     let openChat: (TaskSession) -> Void
@@ -354,11 +354,11 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                 if let id=candidates[offset].parentTaskId,seen.insert(id).inserted,let parent=byID[id],parent.projectId==project.id {candidates.append(parent)}
                 offset+=1
             }
-            let nodes=candidates.map {TaskHierarchyIndex.Node(id:$0.id,projectId:$0.projectId,parentTaskId:$0.parentTaskId)}
+            let nodes=candidates.map {TaskHierarchyIndex.Node(id:$0.id,workId:$0.projectId,parentTaskId:$0.parentTaskId)}
             let index=TaskHierarchyIndex(nodes:nodes)
             let values=Dictionary(candidates.map {($0.id,$0)},uniquingKeysWith: { _,last in last })
             let visible=TaskHierarchyIndex.visibleOrder(nodes:nodes,expanded:query.isEmpty ? expandedChildGroups : seen)
-            var projection=CanvasTaskHierarchyProjection(roots:index.rootIDsByProject[project.id] ?? [],
+            var projection=CanvasTaskHierarchyProjection(roots:index.rootIDsByWork[project.id] ?? [],
                 depths:index.depthByTaskID,childCounts:index.childrenByParentID.mapValues(\.count))
             for id in visible {
                 if let root=index.rootByTaskID[id],let task=values[id] {projection.rowsByRoot[root,default:[]].append(task)}

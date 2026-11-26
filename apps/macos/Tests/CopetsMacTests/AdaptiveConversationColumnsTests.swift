@@ -581,18 +581,24 @@ struct AdaptiveConversationColumnsTests {
         host.layoutSubtreeIfNeeded()
         #expect(inspector.window === window)
 
+        // Sample a rendered frame instead of assuming the test runner schedules
+        // a 70 ms wakeup inside the 200 ms animation.
+        let rail = try railPosition()
+        host.wantsLayer = true
+        host.layer?.speed = 0.1
         window.setContentSize(NSSize(width: Columns.minimumDockedWidth - 1, height: 600))
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(70))
-        host.layoutSubtreeIfNeeded()
-        let rail = try railPosition()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while rail.slideOffset < 10 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(8))
+        }
         let midpoint = rail.slideOffset
         #expect(midpoint > 0 && midpoint < ConversationDetailWidgetMetrics.railWidth,
             "The rail should be partway through its slide")
 
         window.setContentSize(NSSize(width: Columns.redockWidth + 60, height: 600))
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(30))
+        try await Task.sleep(for: .milliseconds(80))
         #expect(rail.slideOffset < midpoint + 2,
             "Reversing must continue from the on-screen position, not snap back to the far edge")
         #expect(rail.railAlphaValue == 1)

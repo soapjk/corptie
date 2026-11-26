@@ -14,6 +14,20 @@ final class ComposerMentionSearchTests: XCTestCase {
         .init(query: query, catalogRevision: revision, draftRevision: 1, selectedMentions: mentions, active: active)
     }
 
+    func testSelectedProjectMentionIsExcludedFromSharedCatalogResults() async throws {
+        let search = ComposerMentionSearch()
+        let project = Project(id: "project:one", workspaceId: "workspace:one", name: "Alpha",
+            description: "", status: "active", profile: "", tags: [], contributorRoleIds: [],
+            createdAt: "", updatedAt: "")
+        await search.search(request("Alpha"), sessionID: "current", sessions: [], projects: [project], draft: "@Alpha")
+        let mention = try XCTUnwrap(search.candidate(at: 0)?.mention)
+        XCTAssertEqual(mention.targetType, .project)
+        XCTAssertEqual(mention.targetId, project.id)
+        await search.search(request("Alpha", mentions: [mention]), sessionID: "current", sessions: [],
+                            projects: [project], draft: "@Alpha")
+        XCTAssertTrue(search.matches.isEmpty)
+    }
+
     func testInstalledAbilitiesInvalidateDirectoryAndPreserveWireTypes() async throws {
         let search = ComposerMentionSearch()
         var value = request("")

@@ -116,8 +116,8 @@ struct WorktreeListProjection {
         let filtering = isFiltering
         eligibleMatches = trees.filter { matchedIDs.contains($0.worktreeId) && WorktreePresentationPolicy.batchBlocker($0) == nil }.map(\.worktreeId)
         let included = filtering ? trees.filter { matchedIDs.contains($0.worktreeId) || parents.contains($0.worktreeId) } : trees
-        let index = TaskHierarchyIndex(nodes: included.map { .init(id: $0.worktreeId, projectId: "inventory", parentTaskId: $0.hierarchy?.parentWorktreeId) })
-        roots = (index.rootIDsByProject["inventory"] ?? []).compactMap { byID[$0] }
+        let index = TaskHierarchyIndex(nodes: included.map { .init(id: $0.worktreeId, workId: "inventory", parentTaskId: $0.hierarchy?.parentWorktreeId) })
+        roots = (index.rootIDsByWork["inventory"] ?? []).compactMap { byID[$0] }
         childrenByParent = index.childrenByParentID.mapValues { ids in ids.compactMap { byID[$0] } }
     }
 

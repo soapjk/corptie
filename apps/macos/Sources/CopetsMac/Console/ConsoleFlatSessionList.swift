@@ -32,7 +32,7 @@ struct ConsoleFlatSessionList<MenuContent: View>: View {
     @ObservedObject var store: SessionIndexStore
     let projects: [Project]
     let tasks: [CorptieTask]
-    let sort: ProjectOutlineSort
+    let sort: WorkOutlineSort
     let selectedSessionID: String?
     let isActive: Bool
     let showsAllChats: Bool
@@ -81,17 +81,17 @@ struct ConsoleFlatSessionList<MenuContent: View>: View {
 }
 
 extension ConsoleFlatSessionList where MenuContent == EmptyView {
-    @MainActor static func partitionedRows(_ rows: [SessionRowModel], sort: ProjectOutlineSort)
+    @MainActor static func partitionedRows(_ rows: [SessionRowModel], sort: WorkOutlineSort)
         -> (chats: [SessionRowModel], projects: [SessionRowModel]) {
         let ordered = orderedRows(rows, sort: sort)
-        let chats = ProjectOutlineSort.updated.ordered(ordered.filter { $0.session.resolvedSessionKind == .assistantChat },
+        let chats = WorkOutlineSort.updated.ordered(ordered.filter { $0.session.resolvedSessionKind == .assistantChat },
             id: { $0.id }, title: { $0.listTitle }, updatedAt: { $0.session.updatedAt },
             activityAt: { $0.session.lastMessageAt })
         return (chats,
                 ordered.filter { $0.session.resolvedSessionKind != .assistantChat })
     }
 
-    @MainActor static func orderedRows(_ rows: [SessionRowModel], sort: ProjectOutlineSort) -> [SessionRowModel] {
+    @MainActor static func orderedRows(_ rows: [SessionRowModel], sort: WorkOutlineSort) -> [SessionRowModel] {
         sort.ordered(rows.filter { $0.session.hasValidProductClassification }, id: { $0.id },
             title: { $0.listTitle }, updatedAt: { $0.session.updatedAt },
             activityAt: { $0.session.lastMessageAt })
