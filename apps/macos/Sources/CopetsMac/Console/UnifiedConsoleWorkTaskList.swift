@@ -175,7 +175,7 @@ extension UnifiedConsoleView {
         }
         let byID=Dictionary(all.map{($0.id,$0)},uniquingKeysWith:{$1})
         let expanded=searchText.isEmpty ? expandedParentTaskIDs : Set(all.map(\.id))
-        return TaskHierarchyIndex.visibleOrder(nodes:all.map{.init(id:$0.id,projectId:$0.projectId,parentTaskId:$0.parentTaskId)},expanded:expanded).compactMap{byID[$0]}
+        return TaskHierarchyIndex.visibleOrder(nodes:all.map{.init(id:$0.id,workId:$0.projectId,parentTaskId:$0.parentTaskId)},expanded:expanded).compactMap{byID[$0]}
     }
 
     @ViewBuilder

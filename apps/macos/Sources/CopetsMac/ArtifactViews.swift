@@ -137,7 +137,7 @@ struct ArtifactSectionView: View {
                 Button {
                     let version = ArtifactVersionSelectionPolicy.preferredVersion(for: artifact, taskId: taskId)
                     let hash = artifact.versions.first { $0.version == version }?.contentHash
-                    AppTabRouter.shared.openResource(.init(id: artifact.artifactId, version: version, hash: hash, projectId: artifact.projectId))
+                    AppTabRouter.shared.openResource(.init(id: artifact.artifactId, version: version, hash: hash, workId: artifact.projectId))
                 } label: {
                     ConversationArtifactRow(title: artifact.title, summary: artifact.summary,
                         visibility: artifact.visibility.rawValue,

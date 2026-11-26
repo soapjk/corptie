@@ -76,13 +76,15 @@ struct SessionConversationHeaderSurface: View {
     private let hasPendingScheduledWake: Bool
     private let providers: [AgentProviderDescriptor]
     private let renderInputs: SessionPageRenderInputs?
+    private let creation: UnifiedCreationSubmission?
     private let projectName: String?
 
     init(session: TaskSession?, historicalWorkspacePath: String? = nil,
          activity: ConversationDetailPresentationActivity? = nil, backendClient: BackendClient,
          repositoryStatus: RepositoryWorktreeStatusResponse?, showsHistoricalThread: Bool,
          hasPendingScheduledWake: Bool, providers: [AgentProviderDescriptor],
-         renderInputs: SessionPageRenderInputs? = nil, projectName: String? = nil) {
+         renderInputs: SessionPageRenderInputs? = nil, projectName: String? = nil, creation: UnifiedCreationSubmission? = nil) {
+        self.creation = creation
         self.session = session; self.historicalWorkspacePath = historicalWorkspacePath
         self.activity = renderInputs?.activity ?? activity; self.backendClient = backendClient
         self.incomingRepositoryStatus = repositoryStatus; self.showsHistoricalThread = showsHistoricalThread
@@ -277,6 +279,11 @@ struct SessionConversationHeaderSurface: View {
                     SessionHeaderProviderIdentity(session: selectedSession, providers: providers)
                         .font(WorkbenchTypography.font(for: .conversationMetadata))
                 }
+                if session == nil, let provider = creation?.providerID {
+                    ProviderBrandLabel(iconAsset: ProviderBrandIcon.assetName(for: provider, providers: providers),
+                        label: sessionProviderIdentityLabel(providerIdentity: provider, legacyAgentLabel: provider, providers: providers), foreground: Color.primary)
+                        .font(WorkbenchTypography.font(for: .conversationMetadata))
+                }
                 if let cwd = workspacePath, !cwd.isEmpty {
                     Button(action: copyWorkspacePath) {
                         HStack(spacing: 4) {
@@ -303,7 +310,7 @@ struct SessionConversationHeaderSurface: View {
     }
 
     private var selectedTitle: String? {
-        guard let session else { return nil }
+        guard let session else { return creation?.initialTitle }
         return Self.displayTitle(session: session, projectName: projectName)
     }
 

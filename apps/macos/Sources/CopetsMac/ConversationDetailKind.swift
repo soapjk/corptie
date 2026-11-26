@@ -7,9 +7,9 @@ enum ConversationDetailKind: String {
     case chatDetail, projectDetail, taskDetail
 
     static func resolve(_ kind: SessionKind) -> Self? {
-        switch ConversationInspectorKind.resolve(sessionKind: kind.rawValue, taskID: nil, projectID: nil) {
+        switch ConversationInspectorKind.resolve(sessionKind: kind.rawValue, taskID: nil, workID: nil) {
         case .chat: .chatDetail
-        case .project: .projectDetail
+        case .work: .projectDetail
         case .task: .taskDetail
         case .legacy: nil
         }

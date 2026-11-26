@@ -88,6 +88,7 @@ struct UnifiedConsoleView: View {
     @State var showNewSessionCreation = false
     @State var isCreatingProject = false
     @State private var creationDraft = UnifiedCreationDraft()
+    @State private var otherCreations: [UnifiedCreationDraft] = []
 
     struct TaskCreationTarget: Identifiable {
         let id = UUID()
@@ -115,7 +116,7 @@ struct UnifiedConsoleView: View {
     @State private var navigationModeValue = CorptieAppEnvironment.userDefaults.string(
         forKey: "console.navigationCard.navigationMode") ?? ConsoleNavigationMode.projectOutline.rawValue
     @State private var outlineSortValue = CorptieAppEnvironment.userDefaults.string(
-        forKey: "console.workOutline.sort") ?? ProjectOutlineSort.standard.rawValue
+        forKey: "console.workOutline.sort") ?? WorkOutlineSort.standard.rawValue
     var navigationModeRawValue: String {
         get { navigationModeValue }
         nonmutating set {
@@ -193,7 +194,7 @@ struct UnifiedConsoleView: View {
             object: CorptieAppEnvironment.userDefaults)) { _ in
             let defaults = CorptieAppEnvironment.userDefaults
             let mode = defaults.string(forKey: "console.navigationCard.navigationMode") ?? ConsoleNavigationMode.projectOutline.rawValue
-            let sort = defaults.string(forKey: "console.workOutline.sort") ?? ProjectOutlineSort.standard.rawValue
+            let sort = defaults.string(forKey: "console.workOutline.sort") ?? WorkOutlineSort.standard.rawValue
             if navigationModeValue != mode { navigationModeValue = mode }
             if outlineSortValue != sort { outlineSortValue = sort }
         }
@@ -255,8 +256,7 @@ struct UnifiedConsoleView: View {
         }
         .onChange(of: taskCreationTarget?.id) { _, _ in
             guard let target = taskCreationTarget else { return }
-            creationDraft.prepare(.resolve(session: backendClient.selectedSession, projectID: target.projectID), parentTaskID: target.parentTaskId)
-            showNewSessionCreation = true
+            beginCreation(.resolve(session: backendClient.selectedSession, projectID: target.projectID), parentTaskID: target.parentTaskId)
             taskCreationTarget = nil
         }
         .sheet(item: $taskPendingEdit) { task in
@@ -435,7 +435,7 @@ struct UnifiedConsoleView: View {
                 .padding(.leading, 13)
                 .padding(.trailing, 16)
         }
-        .platformProjectOutlineToolbarDensity(.titlebar)
+        .platformWorkOutlineToolbarDensity(.titlebar)
         .padding(.bottom, MainWindowPageLayoutMetrics.sidebarHeaderBottomInset)
     }
 
@@ -443,13 +443,13 @@ struct UnifiedConsoleView: View {
         ConsoleNavigationMode.resolved(navigationModeRawValue)
     }
 
-    var outlineSort: ProjectOutlineSort {
-        ProjectOutlineSort(rawValue: outlineSortRaw) ?? .standard
+    var outlineSort: WorkOutlineSort {
+        WorkOutlineSort(rawValue: outlineSortRaw) ?? .standard
     }
 
     var outlineSortMenu: some View {
         Picker("排序方式", selection: Binding(get: { outlineSortRaw }, set: { outlineSortRaw = $0 })) {
-            ForEach(ProjectOutlineSort.allCases, id: \.rawValue) { mode in
+            ForEach(WorkOutlineSort.allCases, id: \.rawValue) { mode in
                 Text(mode.title).tag(mode.rawValue)
             }
         }
@@ -506,7 +506,7 @@ struct UnifiedConsoleView: View {
                 selectedSessionID: selectionController.presentationSessionID, query: searchText,
                 sortMode: outlineSort, showsArchive: isShowingWorkerArchive,
                 attentionCount: $cardAttentionCount,
-                openChat: openSessionFromUserSelection, createChat: { showNewSessionCreation = true },
+                openChat: openSessionFromUserSelection, createChat: { beginCreation(.resolve(session: backendClient.selectedSession, projectID: nil, chatSpace: true)) },
                 openTask: { task, session in
                     openTask(task, session: session)
                     if session == nil, let id = task.currentSessionId {
@@ -530,10 +530,7 @@ struct UnifiedConsoleView: View {
                 }, createTask: { presentTaskCreation(for: $0.id) },
                 taskMenu: { task in taskContextMenuContent(for: task, session: workerSession(for: task)) })
         }
-        .sheet(isPresented: Binding(
-            get: { navigationMode == .taskCards && showNewSessionCreation },
-            set: { if navigationMode == .taskCards { showNewSessionCreation = $0 } }
-        )) { NewSessionCreationSheet(fixedKind: .assistantChat) }
+
     }
 
 
@@ -847,9 +844,9 @@ struct UnifiedConsoleView: View {
             }
             isSearchFieldFocused = true
         } label: {
-            PlatformProjectOutlineToolbarGlyph(symbol: "magnifyingglass")
+            PlatformWorkOutlineToolbarGlyph(symbol: "magnifyingglass")
         }
-        .platformProjectOutlineToolbarControl()
+        .platformWorkOutlineToolbarControl()
         .help(L10n("Search sessions"))
         .accessibilityLabel("搜索").accessibilityIdentifier("project-outline-search")
     }
@@ -952,11 +949,38 @@ struct UnifiedConsoleView: View {
         backendClient.select(session: session)
     }
 
+    private func beginCreation(_ context: UnifiedCreationContext, parentTaskID: String? = nil) {
+        if creationDraft.submissionStarted {
+            let previous = creationDraft
+            previous.isPresented = false
+            if previous.stage == .completed, let session = previous.createdSession {
+                preserveFollowup(previous, session: session)
+            } else {
+                otherCreations.append(previous)
+                previous.onDelivery = { [weak previous] session in
+                    guard let previous else { return }
+                    preserveFollowup(previous, session: session)
+                    otherCreations.removeAll { $0 === previous }
+                }
+            }
+            creationDraft = UnifiedCreationDraft()
+        }
+        creationDraft.prepare(context, parentTaskID: parentTaskID)
+        showNewSessionCreation = true
+    }
+
+    private func preserveFollowup(_ draft: UnifiedCreationDraft, session: TaskSession) {
+        let text = draft.followupEditor.draft.text
+        guard !text.isEmpty else { return }
+        let destination = composerDraftRepository.draft(for: session.id)
+        if destination.text != text {
+            destination.updateFromEditor(destination.text.isEmpty ? text : destination.text + "\n" + text)
+        }
+    }
+
     var outlineCreationMenu: some View {
         Button {
-            guard !showNewSessionCreation else { return }
-            creationDraft.prepare(.resolve(session: backendClient.selectedSession, projectID: selectedProjectId, chatSpace: selectedCategory == .assistant))
-            showNewSessionCreation = true
+            beginCreation(.resolve(session: backendClient.selectedSession, projectID: selectedProjectId, chatSpace: selectedCategory == .assistant))
             pendingSelectionTask?.cancel()
             pendingSelectionTask = nil
             pagePresentation.cancel()
@@ -1198,11 +1222,19 @@ struct UnifiedConsoleView: View {
     @ViewBuilder var sessionConversation: some View {
         if showNewSessionCreation {
             if sidebarState.isSelected {
-                UnifiedConversationCreateView(draft: creationDraft) { session, followup in
-                    composerDraftRepository.draft(for: session.id).updateFromEditor(followup)
-                    backendClient.acceptCreatedSession(session)
-                    showNewSessionCreation = false
-                    creationDraft = UnifiedCreationDraft()
+                let draft = creationDraft
+                VStack(spacing: 0) {
+                    ForEach(otherCreations, id: \.requestID) { previous in
+                        CreationRecoveryButton(draft: previous)
+                    }
+                    UnifiedConversationCreateView(draft: draft) { session, _ in
+                        guard creationDraft === draft, showNewSessionCreation else { return }
+                        preserveFollowup(draft, session: session)
+                        backendClient.acceptCreatedSession(session)
+                        showNewSessionCreation = false
+                        creationDraft = UnifiedCreationDraft()
+                    }
+                    .id(draft.requestID)
                 }
             } else {
                 Color.clear
@@ -1267,7 +1299,7 @@ struct UnifiedConsoleView: View {
                     SessionDetailHostSwitcher(session: session,
                         scope: ClientDetailBusinessScope(serverID: CorptieAppEnvironment.backendBaseURL.absoluteString,
                             ownerID: backendClient.detailBusinessOwnerID, principalID: "local-user", sessionID: session.id,
-                            taskID: session.taskId, projectID: session.projectId),
+                            taskID: session.taskId, workID: session.projectId),
                         repository: backendClient.detailBusinessRepository, presentation: detailPresentation,
                         revision: entityGroupingRevision, railWidth: ConversationDetailWidgetMetrics.railWidth,
                         isActive: sidebarState.isSelected)

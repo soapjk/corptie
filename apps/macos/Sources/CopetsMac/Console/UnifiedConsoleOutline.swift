@@ -89,7 +89,7 @@ extension UnifiedConsoleView {
         for project in orderedOutlineProjects {
             let projectRows = outlineProjection.projectRowsByProjectID[project.id] ?? .empty
             let showsAll = outlineFullyExpandedProjectIDs.contains(project.id)
-            let visibleTaskCount = ProjectOutlineTaskDisclosurePolicy.visibleCount(
+            let visibleTaskCount = WorkOutlineTaskDisclosurePolicy.visibleCount(
                 totalCount: projectRows.rootCount, showsAll: showsAll,
                 isSearching: queryIsActive, isShowingArchive: isShowingWorkerArchive)
             let hiddenTaskCount = projectRows.rootCount - visibleTaskCount
@@ -352,7 +352,7 @@ extension UnifiedConsoleView {
 
     var assistantSessionRows: [SessionRowModel] {
         let rows = searchFilteredRows.filter { $0.session.resolvedSessionKind == .assistantChat }
-        return ProjectOutlineSort.updated.ordered(rows, id: { $0.session.id }, title: { $0.session.title },
+        return WorkOutlineSort.updated.ordered(rows, id: { $0.session.id }, title: { $0.session.title },
                                    updatedAt: { $0.session.updatedAt },
                                    activityAt: { $0.session.lastMessageAt })
     }
