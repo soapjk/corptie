@@ -364,7 +364,7 @@ function completionError(code, message, statusCode = 409) {
 
 function assertChildCompletionSnapshot(store,task,snapshot) {
  if(!snapshot)return;
- if(snapshot.taskId!==task.id||snapshot.taskRevision!==task.revision||snapshot.parentTaskId!==task.parent_task_id||snapshot.workId!==task.work_id)throw completionError("TASK_COMPLETION_SNAPSHOT_STALE","Child delivery snapshot changed.");
+ if(snapshot.taskId!==task.id||snapshot.taskRevision!==task.revision||snapshot.parentTaskId!==task.parent_task_id||(snapshot.projectId ?? snapshot.workId)!==task.work_id)throw completionError("TASK_COMPLETION_SNAPSHOT_STALE","Child delivery snapshot changed.");
  const parent=store.getTask(snapshot.parentTaskId);
  if(!parent||parent.archived||parent.deletion_status||parent.work_id!==task.work_id)throw completionError("TASK_PARENT_UNAVAILABLE","Parent Task is unavailable.");
  if(snapshot.git){const binding=store.getTaskDeliveryBinding(task.id),parentBinding=store.getTaskDeliveryBinding(parent.id);

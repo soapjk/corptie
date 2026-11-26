@@ -3,7 +3,7 @@ import { assignedConflictTargets } from "../application/worktreeExecutionBarrier
 import { isMainThread } from "node:worker_threads";
 import { coordinationCreationPolicy, coordinationExecutionPolicy, coordinationDelegation, delegatedWorktreePaths } from "../domain/coordinationDelegation.mjs";
 import { persistProviderSessionProjection, persistSessionModelSelection } from "../application/providerSessionProjection.mjs";
-import { buildWorkSessionContext } from "../application/workSessionContext.mjs";
+import { buildProjectSessionContext } from "../application/projectSessionContext.mjs";
 import { resolveMessageMentionContext } from "../application/messageMentionContext.mjs";
 import { buildDirectUserMessageEvidence } from "../application/directUserMessageEvidence.mjs";
 import { appliedToolDomainIds } from "../application/sessionToolBindingProjection.mjs";
@@ -95,7 +95,8 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       const toolMaterialization = store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId);
       const delegation = task && task.current_session_id !== session.id && coordinationDelegation(store, reference.logicalSessionId);
       const assignedConflicts = assignedConflictTargets(store, task);
-      baseContext = buildWorkSessionContext({ session, task, work,
+      baseContext = buildProjectSessionContext({ session: { ...session, projectId: session.workId },
+        task: task && { ...task, project_id: task.work_id }, project: work,
         coordination: task ? {
           assignedConflicts,
           delegatedWorktrees: delegation

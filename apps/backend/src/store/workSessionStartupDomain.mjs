@@ -1,7 +1,7 @@
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { decodeWorkSessionStartCommand, DESKTOP_TASK_CREATOR } from "../contracts/workSessionStartCommand.mjs";
+import { decodeProjectSessionStartCommand, DESKTOP_TASK_CREATOR } from "../contracts/projectSessionStartCommand.mjs";
 import { isMainThread } from "node:worker_threads";
 
 const ACTIVE_STATES = new Set([
@@ -15,7 +15,7 @@ const PHASE_TIMESTAMP = Object.freeze({
   ready: "ready_at"
 });
 
-import { startContractError } from "../contracts/workSessionStartCommand.mjs";
+import { startContractError } from "../contracts/projectSessionStartCommand.mjs";
 
 // Only pure database state transitions live here. The central writer owns every command transaction.
 class WorkSessionStartupDatabase {
@@ -247,7 +247,7 @@ class WorkSessionStartupDatabase {
   }
 
   #allocate(input) {
-    const command = decodeWorkSessionStartCommand(input);
+    const command = decodeProjectSessionStartCommand(input);
     const { taskId, assigneeAgentId, expectedTaskVersion, idempotencyKey, sourceSessionId } = command;
     const task = this.store.getTask(taskId);
     if (!task) throw coded("START_REFERENCE_INVALID", "Task was not found.", 404, false);
@@ -992,7 +992,7 @@ export const workSessionStartupDomainHandlers = Object.freeze({
 });
 
 export function authorizeStartupDatabase(store,input) {
-    const command = decodeWorkSessionStartCommand(input);
+    const command = decodeProjectSessionStartCommand(input);
     const task = store.getTask(command.taskId);
     if (!task) throw startContractError("TASK_NOT_FOUND", "Task was not found.");
     authorizeTaskSource(store, task, command.sourceSessionId);

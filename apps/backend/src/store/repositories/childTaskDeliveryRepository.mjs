@@ -13,7 +13,7 @@ export class ChildTaskDeliveryRepository {
     const id = `child-delivery:${randomUUID()}`, now = new Date().toISOString();
     this.store.db.run(`INSERT INTO child_task_delivery_operations
       (operation_id,child_task_id,parent_task_id,work_id,approval_operation_id,snapshot_json,actor_json,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?)`, [id,snapshot.taskId,snapshot.parentTaskId,snapshot.workId,approval.operationId,
+      VALUES (?,?,?,?,?,?,?,?,?)`, [id,snapshot.taskId,snapshot.parentTaskId,(snapshot.projectId ?? snapshot.workId),approval.operationId,
       JSON.stringify(snapshot),JSON.stringify(actor),now,now]);
     this.store.scheduleSave();
     return this.getOperation(id);

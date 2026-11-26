@@ -26,7 +26,7 @@ export function buildProjectSessionContext({
   if (startupReceipt && (startupReceipt.schemaVersion !== 2
     || startupReceipt.status !== "ready"
     || startupReceipt.taskId !== task.id
-    || startupReceipt.projectId !== task.project_id
+    || (startupReceipt.projectId ?? startupReceipt.workId) !== task.project_id
     || !validReceiptHash(startupReceipt)
     || !startupWorkingDirectory
     || (session.external?.cwd

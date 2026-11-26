@@ -1,7 +1,7 @@
 import {isMainThread} from "node:worker_threads";
 import { activeStoredSessionProjections } from "../application/providerSessionProjection.mjs";
 import { sortSessionsForList, withLastMessageTimestamp, withSessionMessageCursors } from "../application/sessionListPresentation.mjs";
-import { presentProjectIntegrationRun } from "../application/projectWorktreeIntegrationService.mjs";
+import { presentRepositoryIntegrationRun } from "../application/repositoryWorktreeIntegrationService.mjs";
 import { presentTaskAcceptance } from "../application/taskAcceptance.mjs";
 
 // Read-only control-plane projection shared by snapshots and incremental reads.
@@ -59,7 +59,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
       skills: store.listRegistrySkills(),
       repositories: store.listGitRepositories(),
       integrationRuns: store.listProjectIntegrationRuns(50).map((run) => (
-        presentProjectIntegrationRun(run, {
+        presentRepositoryIntegrationRun(run, {
           resolveTask: (taskId) => store.getTask(taskId)
         })
       ))
@@ -105,7 +105,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
       case "repository": return store.getGitRepository(entityId);
       case "integrationRun": {
         const run = store.getProjectIntegrationRun(entityId);
-        return run ? presentProjectIntegrationRun(run, {
+        return run ? presentRepositoryIntegrationRun(run, {
           resolveTask: (taskId) => store.getTask(taskId)
         }) : null;
       }

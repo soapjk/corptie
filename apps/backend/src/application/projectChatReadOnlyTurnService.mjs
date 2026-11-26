@@ -7,7 +7,7 @@ import { redactInlineSecrets } from '../utils/providerRawMetadata.mjs';
 
 export function projectChatReadOnlyRestriction(store, reference, operation, options) {
   const session = store.getSession(reference.sessionId ?? reference.legacySessionId);
-  if (!session || !(isUserConversation(operation) || (!operation?.source && session.sessionKind === 'projectChat' && !session.taskId))) return null;
+  if (!session || !(isUserConversation(operation) || (!operation?.source && ['projectChat', 'workChat'].includes(session.sessionKind) && !session.taskId))) return null;
   return worktreeDispatchBlocker(store, reference, {...options, userTurn:true});
 }
 export function supportsReadOnlyDiscussion(registry, providerId) {
@@ -32,7 +32,7 @@ export function conversationWorktreeBlocker(store, registry, reference, operatio
     return supportsReadOnlyDiscussion(registry, providerId) ? null : { ...blocker,
       reason: 'COORDINATION_ISOLATION_UNSUPPORTED', message: '当前 Provider 无法在工作树被占用时运行隔离的汇总影子。' };
   }
-  if (operation?.source || session?.sessionKind !== 'projectChat') return blocker;
+  if (operation?.source || !['projectChat', 'workChat'].includes(session?.sessionKind)) return blocker;
   return supportsReadOnlyDiscussion(registry, providerId) ? null : { ...blocker,
     reason: 'PROJECT_CHAT_READ_ONLY_UNSUPPORTED', message: '主目录正在合并或处理冲突；当前 Provider 不支持隔离的只读对话，请等待占用解除。' };
 }
