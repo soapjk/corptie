@@ -1,10 +1,12 @@
+import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { registerWorkspace } from "../src/application/gitRepositoryRegistrationService.mjs";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { WorkApplicationService } from "../src/application/workApplicationService.mjs";
+import { ProjectApplicationService } from "../src/application/projectApplicationService.mjs";
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 
 async function fixture() {
@@ -19,19 +21,19 @@ async function fixture() {
     name: "Worker",
     role: "independentContributor"
   });
-  return { directory, store, agent, service: new WorkApplicationService({ store }) };
+  return { directory, store, agent, service: new ProjectApplicationService({ store: workWorkspaceTestStore(store) }) };
 }
 
 test("Work owns exactly one managed Workspace and requires a contributor", async () => {
   const f = await fixture();
   try {
-    assert.throws(
-      () => f.service.createWork({ name: "No owner" }),
+    await assert.rejects(
+      () => f.service.createProject({ name: "No_owner" }),
       { code: "WORK_CONTRIBUTOR_REQUIRED", field: "contributorAgentIds" }
     );
 
-    const work = f.service.createWork({
-      name: "Quarterly report",
+    const work = await f.service.createProject({
+      name: "Quarterly_report",
       profile: "office",
       contributorAgentIds: [f.agent.agentId]
     });
@@ -65,7 +67,7 @@ test("Work owns exactly one managed Workspace and requires a contributor", async
   }
 });
 
-test("Workspace binding is unique and immutable after Work creation", async () => {
+test("Rebinding a Work from a plain folder to Git preserves Work identity and unique ownership", async () => {
   const f = await fixture();
   try {
     const workspace = f.store.createWorkspace({
@@ -74,24 +76,45 @@ test("Workspace binding is unique and immutable after Work creation", async () =
       ownership: "userManaged",
       rootPath: f.directory
     });
-    const work = f.service.createWork({
-      name: "Linked work",
+    const work = await f.service.createProject({
+      name: "Linked_work",
       workspaceId: workspace.workspaceId,
       contributorAgentIds: [f.agent.agentId]
     });
     assert.equal(work.workspaceId, workspace.workspaceId);
-    assert.throws(
-      () => f.service.createWork({
-        name: "Second owner",
+    await assert.rejects(
+      () => f.service.createProject({
+        name: "Second_owner",
         workspaceId: workspace.workspaceId,
         contributorAgentIds: [f.agent.agentId]
       }),
       { code: "WORKSPACE_ALREADY_BOUND", field: "workspaceId" }
     );
-    assert.throws(
-      () => f.service.updateWork(work.id, { workspaceId: "workspace:other" }),
-      { code: "UNKNOWN_PATCH_FIELD", field: "workspaceId" }
+    await assert.rejects(
+      () => f.service.updateProject(work.id, { workspaceId: "workspace:other" }),
+      { code: "WORKSPACE_NOT_FOUND", field: "workspaceId" }
     );
+    const target = join(f.directory, "new-repository");
+    await mkdir(target);
+    const registered = await registerWorkspace({ dirPath: target, initializeGit: true, store: workWorkspaceTestStore(f.store) });
+    const other = await f.service.createProject({ name: "Other", contributorAgentIds: [f.agent.agentId] });
+    const task = f.store.createTask({ workId: work.id, title: "Pending", mainAgentId: f.agent.agentId });
+    f.store.db.run(
+      `INSERT INTO execution_spaces (execution_space_id, work_id, task_id, workspace_id, strategy, status,
+        idempotency_key, request_fingerprint, created_at, updated_at)
+       VALUES ('sandbox-test', ?, ?, ?, 'managedSandbox', 'running', 'test', 'test', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      [work.id, task.id, workspace.workspaceId]
+    );
+    await assert.rejects(f.service.updateProject(work.id, { workspaceId: registered.workspace.workspaceId }),
+      { code: "WORK_SCOPE_CONFLICT" });
+    assert.equal(f.store.getWork(work.id).workspaceId, workspace.workspaceId);
+    f.store.db.run("UPDATE execution_spaces SET status='released' WHERE execution_space_id='sandbox-test'");
+    const changed = await f.service.updateProject(work.id, { workspaceId: registered.workspace.workspaceId });
+    assert.equal(changed.id, work.id);
+    assert.equal(f.store.getTaskWorkspaceContext(task).repository.id, registered.repository.id);
+    await assert.rejects(f.service.updateProject(other.id, { workspaceId: changed.workspaceId }),
+      { code: "WORKSPACE_ALREADY_BOUND" });
+    assert.equal((await f.service.updateProject(other.id, { workspaceId: workspace.workspaceId })).workspaceId, workspace.workspaceId);
   } finally {
     await f.store.close();
     await rm(f.directory, { recursive: true, force: true });

@@ -1261,7 +1261,7 @@ final class EntityAPIClient: ObservableObject {
     // 更新 Project：PATCH /projects/:id → project（直接返回对象）
     @discardableResult
     func updateProject(projectId: String, name: String? = nil, description: String? = nil,
-                         profile: String? = nil, tags: [String]? = nil,
+                         profile: String? = nil, tags: [String]? = nil, workspaceId: String? = nil,
                          contributorRoleIds: [String]? = nil) async -> Project? {
         var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)"))
         request.httpMethod = "PATCH"
@@ -1270,6 +1270,7 @@ final class EntityAPIClient: ObservableObject {
         if let name { body["name"] = name }
         if let description { body["description"] = description }
         if let profile { body["profile"] = profile }
+        if let workspaceId { body["workspaceId"] = workspaceId }
         if let tags { body["tags"] = tags }
         if let contributorRoleIds { body["contributorAgentIds"] = contributorRoleIds }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)

@@ -11,25 +11,25 @@ export class ProjectApplicationService {
   }
   emit(type,entity,action) { this.onEntityChanged?.(type,{action,entity});return entity; }
   async createProject(...args) {
-    let result=await this.#call("projectTaskCreateProject",...args);
+    let result=await this.#call("workTaskCreateWork",...args);
     this.emit("ProjectChanged",result,"created");
     return result;
   }
   async listProjects(...args) {
-    let result=await this.#call("projectTaskListProjects",...args);
+    let result=await this.#call("workTaskListWorks",...args);
     return result;
   }
   async getProject(...args) {
-    let result=await this.#call("projectTaskGetProject",...args);
+    let result=await this.#call("workTaskGetWork",...args);
     return result;
   }
   async updateProject(...args) {
-    let result=await this.#call("projectTaskUpdateProject",...args);
+    let result=await this.#call("workTaskUpdateWork",...args);
     this.emit("ProjectChanged",result,"updated");
     return result;
   }
   async deleteProject(...args) {
-    let result=await this.#call("projectTaskDeleteProject",...args);
+    let result=await this.#call("workTaskDeleteWork",...args);
     this.emit("ProjectChanged",{id:args[0]},"deleted");
     return result;
   }

@@ -141,13 +141,36 @@ export class WorkRepository {
       contributorAgentIds: prospectiveContributorIds,
       primaryAgentId: prospectivePrimaryAgentId
     };
-    this.assertWorkAssociations(prospective, { workId: id, validateTaskScope: true });
+
     const has = (key) => Object.prototype.hasOwnProperty.call(patch, key);
     const now = createdAtFromOrNow();
     this.runInTransaction(() => {
+      this.assertWorkAssociations(prospective, { workId: id, validateTaskScope: true });
+      if (prospective.workspaceId !== current.workspaceId) {
+        const target = this.getWorkspace(prospective.workspaceId);
+        if (target.status !== "ready" || !target.canonicalRootPath || target.location?.transport === "ssh") {
+          throw associationError("WORK_DIRECTORY_REQUIRED", "workspaceId", "ready local Workspace",
+            prospective.workspaceId, "Select a ready local folder for this Work.");
+        }
+        const activeTask = this.selectOne(
+          `SELECT t.id FROM tasks t WHERE t.work_id=? AND t.lifecycle_state <> 'done'
+             AND COALESCE(t.deletion_status, '') <> 'deleted' AND (
+               EXISTS (SELECT 1 FROM task_delivery_worktrees d WHERE d.task_id=t.id)
+               OR EXISTS (SELECT 1 FROM work_session_startup_operations o WHERE o.task_id=t.id
+                 AND o.state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating','ready'))
+               OR EXISTS (SELECT 1 FROM execution_spaces e WHERE e.task_id=t.id
+                 AND e.status NOT IN ('released','prepareFailed'))
+             ) LIMIT 1`, [id]
+        );
+        if (activeTask) {
+          throw associationError("WORK_SCOPE_CONFLICT", "workspaceId", "no unfinished Task using the old folder",
+            activeTask.id, `任务 ${activeTask.id} 仍在使用原文件夹，请在任务完成后更换。`);
+        }
+      }
       this.db.run(
-        `UPDATE works SET name=?, description=?, avatar_path=?, status=?, profile=?, tags_json=?, updated_at=? WHERE id=?`,
+        `UPDATE works SET workspace_id=?, name=?, description=?, avatar_path=?, status=?, profile=?, tags_json=?, updated_at=? WHERE id=?`,
         [
+          prospective.workspaceId,
           has("name") ? normalized.name : current.name,
           has("description") ? normalized.description : current.description,
           has("avatarPath") ? normalized.avatarPath : current.avatarPath,

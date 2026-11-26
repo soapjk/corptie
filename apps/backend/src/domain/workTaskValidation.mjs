@@ -6,7 +6,7 @@ const WORK_CREATE_FIELDS = [
 ];
 
 const WORK_UPDATE_FIELDS = WORK_CREATE_FIELDS.filter(
-  (field) => field !== "id" && field !== "workspaceId"
+  (field) => field !== "id"
 );
 
 const TASK_CREATE_FIELDS = [
@@ -87,7 +87,7 @@ export function validateWorkInput(input, operation = "create") {
   return normalized;
 }
 
-export function validateTaskInput(input, operation = "create") {
+export function validateTaskInput(input, operation = "create", parentField = "workId") {
   if (operation === "update" && input && has(input, "parentTaskId")) {
     throw new EntityValidationError("TASK_REPARENT_UNSUPPORTED", "parentTaskId", "immutable parent", input.parentTaskId);
   }
@@ -95,11 +95,11 @@ export function validateTaskInput(input, operation = "create") {
     ? ENTITY_FIELD_ALLOWLISTS.taskUpdate
     : ENTITY_FIELD_ALLOWLISTS.taskCreate;
   assertRecord(input, operation === "update" ? "patch" : "input");
-  assertKnownFields(input, allowed, operation);
+  assertKnownFields(input, parentField === "workId" ? allowed : allowed.map(field => field === "workId" ? parentField : field), operation);
 
   const normalized = { ...input };
   if (has(input, "id")) normalized.id = string(input.id, "id", { nonEmpty: true });
-  if (has(input, "workId")) normalized.workId = string(input.workId, "workId", { nonEmpty: true, trim: true });
+  if (has(input, parentField)) normalized[parentField] = string(input[parentField], parentField, { nonEmpty: true, trim: true });
   if (has(input, "parentTaskId")) {
     normalized.parentTaskId = optionalString(input.parentTaskId, "parentTaskId", { trim: true });
     if (normalized.parentTaskId && !/^task:[^\s]+$/u.test(normalized.parentTaskId)) {
@@ -127,8 +127,8 @@ export function validateTaskInput(input, operation = "create") {
     normalized.coordinationEnabled = input.coordinationEnabled;
   }
 
-  if (operation === "create" && !has(input, "workId")) {
-    throw new EntityValidationError("INVALID_FIELD_TYPE", "workId", "non-empty string", undefined, "Task workId is required.");
+  if (operation === "create" && !has(input, parentField)) {
+    throw new EntityValidationError("INVALID_FIELD_TYPE", parentField, "non-empty string", undefined, `Task ${parentField} is required.`);
   }
   if (operation === "create" && !has(input, "title")) {
     throw new EntityValidationError("INVALID_FIELD_TYPE", "title", "non-empty string", undefined, "Task title is required.");
