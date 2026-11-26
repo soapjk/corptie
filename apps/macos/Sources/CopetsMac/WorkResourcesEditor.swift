@@ -11,7 +11,7 @@ struct ProjectResourcesEditor: View {
 
     @Binding var workspaceId: String?
     @Binding var contributorRoleIds: Set<String>
-    var workspaceEditable = true
+    var editingProjectId: String? = nil
 
     @State private var showAgentPicker = false
     @State private var workspaceError: String?
@@ -77,7 +77,9 @@ struct ProjectResourcesEditor: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if workspaceEditable {
+                if editingProjectId != nil {
+                    Button(L10n("更换文件夹"), action: chooseWorkspace)
+                } else {
                     Menu {
                         Button(L10n("本机文件夹"), action: chooseWorkspace)
                         Button(L10n("SSH 远程 Workspace")) { showSSHWorkspaceSetup = true }
@@ -98,7 +100,7 @@ struct ProjectResourcesEditor: View {
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     if let repo = selectedRepository {
-                        if workspaceEditable {
+                        if editingProjectId == nil {
                             resourceRow(label: repo.name, icon: "shippingbox") { workspaceId = nil }
                         } else {
                             Label(repo.name, systemImage: "shippingbox")
@@ -106,7 +108,7 @@ struct ProjectResourcesEditor: View {
                     }
                     if selectedRepository == nil, let id = workspaceId {
                         let label = selectedWorkspace?.rootPath ?? id
-                        if workspaceEditable {
+                        if editingProjectId == nil {
                             resourceRow(label: label, icon: "folder") { workspaceId = nil }
                         } else {
                             Label(label, systemImage: "folder")
@@ -153,7 +155,7 @@ struct ProjectResourcesEditor: View {
                 case .success(let registration):
                     await client.refreshProjects()
                     if let owner = client.projects.first(where: {
-                        $0.workspaceId == registration.workspace.workspaceId
+                        $0.workspaceId == registration.workspace.workspaceId && $0.id != editingProjectId
                     }) {
                         workspaceError = L10nFormat(
                             "该文件夹已属于项目“%@”。每个 Workspace 只能绑定一个项目，请选择其他文件夹。",
@@ -181,7 +183,7 @@ struct ProjectResourcesEditor: View {
 
     private func acceptWorkspace(_ workspace: WorkspaceResource) async {
         await client.refreshProjects()
-        if let owner = client.projects.first(where: { $0.workspaceId == workspace.workspaceId }) {
+        if let owner = client.projects.first(where: { $0.workspaceId == workspace.workspaceId && $0.id != editingProjectId }) {
             workspaceError = L10nFormat(
                 "该文件夹已属于项目“%@”。每个 Workspace 只能绑定一个项目，请选择其他文件夹。",
                 owner.name

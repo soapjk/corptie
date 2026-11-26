@@ -2766,3 +2766,5 @@
 "Could not load branches: %@" = "无法读取分支：%@";
 
 "The selected branches changed. Open branch selection again." = "所选分支已发生变化，请重新选择分支。";
+"更换文件夹" = "更换文件夹";
+"保存后，新会话使用所选文件夹。已有会话继续使用原目录，原文件保留在原处。" = "保存后，新会话使用所选文件夹。已有会话继续使用原目录，原文件保留在原处。";
