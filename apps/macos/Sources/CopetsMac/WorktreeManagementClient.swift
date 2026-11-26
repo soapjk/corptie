@@ -36,6 +36,7 @@ final class WorktreeManagementClient: ObservableObject {
     private let now: () -> Date
     private var detailGeneration = 0
     private var planPreparationId: UUID?
+    private var lastBranchSelection: (project: ManagedGitRepository, sources: [String], target: String)?
     private var lastCandidatePreparationBody: [String: Any]?
     private var candidateIdempotencyKey: String?
     private var candidateConfirmationPayloadIdentity: String?
@@ -149,6 +150,12 @@ final class WorktreeManagementClient: ObservableObject {
             return
         }
         await loadRepository(repositoryId, force: true)
+    }
+
+    func receiveBranchChange(repositoryID: String) async {
+        detailCache.removeValue(forKey: repositoryID)
+        guard selection.repositoryId == repositoryID, detail != nil else { return }
+        await loadRepository(repositoryID, force: true, presentsLoadingState: false)
     }
 
     /// The existing event stream owns live updates, including paused Jobs.
@@ -614,14 +621,72 @@ final class WorktreeManagementClient: ObservableObject {
     }
 
     func scanMainIntegrationSources(repositoryID: String) async throws -> ManagedGitRepository {
-        let result: ManagedRepositoryDetail = try await get(
+        async let detailRequest: ManagedRepositoryDetail = get(
             "worktree-management/repositories/\(repositoryID)",
             queryItems: [URLQueryItem(name: "forceFresh", value: "true")]
         )
+        async let inventory: ManagedBranchInventory = get("worktree-management/repositories/\(repositoryID)/branches")
+        var result = try await detailRequest
+        result.inventory.applyBranchInventory(try await inventory)
         guard selection.repositoryId == repositoryID, result.repository.id == repositoryID else {
             throw CancellationError()
         }
         return result.inventory
+    }
+
+    private struct BranchActionResult: Decodable { let worktreeId: String? }
+
+    func performBranchAction(repositoryID: String, branch: String, action: String,
+                             remote: String? = nil, upstream: String? = nil) async throws {
+        guard selection.repositoryId == repositoryID, !isMutating else { throw CancellationError() }
+        isMutating = true
+        defer { isMutating = false }
+        var body = ["action": action, "branch": branch]
+        body["remote"] = remote
+        body["upstream"] = upstream
+        do {
+            let _: BranchActionResult = try await post("worktree-management/repositories/\(repositoryID)/branches", body: body)
+        } catch {
+            // A pull may have fetched new tracking refs before Git declined the fast-forward.
+            await loadRepository(repositoryID, force: true, presentsLoadingState: false)
+            throw error
+        }
+        await loadRepository(repositoryID, force: true, presentsLoadingState: false)
+    }
+
+    func prepareBranchIntegration(project: ManagedGitRepository, sourceBranches: [String], targetBranch: String) async {
+        let repositoryID = project.repositoryId
+        guard selection.repositoryId == repositoryID, !sourceBranches.isEmpty,
+              !sourceBranches.contains(targetBranch) else { return }
+        let preparation = UUID()
+        discardCandidateReview()
+        lastBranchSelection = (project, sourceBranches, targetBranch)
+        planPreparationId = preparation
+        isPreparingPlan = true
+        do {
+            var ids: [String: String] = [:]
+            for branch in [targetBranch] + sourceBranches {
+                guard planPreparationId == preparation, selection.repositoryId == repositoryID else { return }
+                if let tree = project.worktrees.first(where: { $0.branchName == branch && $0.availability == "available" }) {
+                    ids[branch] = tree.worktreeId
+                } else {
+                    let result: BranchActionResult = try await post(
+                        "worktree-management/repositories/\(repositoryID)/branches",
+                        body: ["branch": branch, "action": "checkout"]
+                    )
+                    guard let id = result.worktreeId else { throw URLError(.cannotParseResponse) }
+                    ids[branch] = id
+                }
+            }
+            guard planPreparationId == preparation, selection.repositoryId == repositoryID, let targetID = ids[targetBranch] else { return }
+            await prepareBranchOperation(operationType: "integrate", sourceWorktreeIds: sourceBranches.compactMap { ids[$0] }, targetWorktreeId: targetID)
+        } catch {
+            guard planPreparationId == preparation else { return }
+            planPreparationId = nil
+            isPreparingPlan = false
+            setCandidateReview(WorktreeIntegrationCandidateReviewState(candidate: nil, refreshDiff: nil,
+                preparationError: error.localizedDescription, wasRefreshed: false))
+        }
     }
 
     func prepareFreshPlan() async {
@@ -664,6 +729,10 @@ final class WorktreeManagementClient: ObservableObject {
     }
 
     func retryCandidatePreparation() async {
+        if let selection = lastBranchSelection {
+            await prepareBranchIntegration(project: selection.project, sourceBranches: selection.sources, targetBranch: selection.target)
+            return
+        }
         guard let body = lastCandidatePreparationBody else { return }
         await prepareCandidate(body: body)
     }
@@ -677,6 +746,7 @@ final class WorktreeManagementClient: ObservableObject {
         guard !isMutating else { return }
         planPreparationId = nil
         isPreparingPlan = false
+        lastBranchSelection = nil
         lastCandidatePreparationBody = nil
         setCandidateReview(.empty)
         candidateIdempotencyKey = nil
@@ -730,6 +800,7 @@ final class WorktreeManagementClient: ObservableObject {
             applyJob(envelope.job)
             detailCache.removeValue(forKey: repositoryId)
             setCandidateReview(.empty)
+            lastBranchSelection = nil
             lastCandidatePreparationBody = nil
             candidateIdempotencyKey = nil
             candidateConfirmationPayloadIdentity = nil
@@ -785,6 +856,13 @@ final class WorktreeManagementClient: ObservableObject {
             )
             guard planPreparationId == preparationId,
                   selection.repositoryId == repositoryId else { return }
+            if let choice = lastBranchSelection {
+                let names = Set(envelope.candidate.plan.items.compactMap(\.branchName))
+                guard envelope.candidate.plan.targetBranchName == choice.target,
+                      Set(choice.sources).isSubset(of: names) else {
+                    throw WorktreeManagementClientError(message: L10n("The selected branches changed. Open branch selection again."), code: "BRANCH_CHANGED")
+                }
+            }
             setCandidateReview(WorktreeIntegrationCandidateReviewState(
                 candidate: envelope.candidate,
                 refreshDiff: nil,
@@ -1127,7 +1205,10 @@ final class WorktreeManagementClient: ObservableObject {
                 queryItems: force ? [URLQueryItem(name: "forceFresh", value: "true")] : []
             )
             async let serviceRequest: RepositoryDevelopmentServiceStatus? = try? get("repositories/\(id)/development-service")
+            async let branchRequest: ManagedBranchInventory = get("worktree-management/repositories/\(id)/branches")
             var response = try await detailRequest
+            do { response.inventory.applyBranchInventory(try await branchRequest) }
+            catch { response.inventory.branchInventoryError = error.localizedDescription }
             let detailMilliseconds = milliseconds(since: startedAt)
             guard generation == detailGeneration, selection.repositoryId == id else { return }
             applyJob(response.latestJob)
@@ -1213,7 +1294,7 @@ final class WorktreeManagementClient: ObservableObject {
 
     private func scheduleGitHubPushInspection() {
         gitHubPushInspectionTask?.cancel()
-        guard let repositoryId = selection.repositoryId,
+        guard detail?.inventory.branches == nil, let repositoryId = selection.repositoryId,
               let worktreeId = selection.worktreeId,
               detail?.inventory.worktrees.first(where: { $0.worktreeId == worktreeId })?.gitHubPush == nil else {
             return

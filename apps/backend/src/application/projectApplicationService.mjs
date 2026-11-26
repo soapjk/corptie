@@ -47,7 +47,7 @@ export class ProjectApplicationService {
     return result;
   }
   async getTask(...args) {
-    let result=await this.#call("projectTaskGetTask",...args);
+    let result=await this.#call("workTaskGetTask",...args);
     return result;
   }
   async updateTask(...args) {
@@ -78,7 +78,7 @@ export class ProjectApplicationService {
     const task=await this.getTask(id);
     const snapshot=await this.integrationAcceptance.validateSnapshotForAssessment(task,input);
     const {expectedExecution,...assessmentInput}=input;
-    const result=await this.#call("projectTaskRecordAcceptanceAssessment",id,assessmentInput,{task,snapshot,expectedExecution});
+    const result=await this.#call("workTaskRecordAcceptanceAssessment",id,assessmentInput,{task,snapshot,expectedExecution});
     return this.emit("TaskChanged",result,parseAcceptanceAssessment(result.acceptance_assessment_json)?.status==='passed'?'acceptance-passed':'acceptance-not-proven');
   }
   async deleteTask(...args) {

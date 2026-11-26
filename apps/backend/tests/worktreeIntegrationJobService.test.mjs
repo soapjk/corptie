@@ -1,5 +1,5 @@
-import { projectWorkspaceDataHandlers } from "../src/store/projectWorkspaceDataCommands.mjs";
-import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
+import { workWorkspaceDataHandlers } from "../src/store/workWorkspaceDataCommands.mjs";
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -156,7 +156,7 @@ function memoryFixture({
   const configuredConflicts = [...remainingConflicts];
   let launchedSession = 0;
   const service = new WorktreeIntegrationJobService({
-    store:projectWorkspaceTestStore(store),
+    store:workWorkspaceTestStore(store),
     candidateTtlMs,
     now,
     inspectRepositorySummary,
@@ -2843,7 +2843,7 @@ test("selected integration scopes stay below the Store RPC limit with over 8 MiB
   const plan={items:[{worktreeId:"tree:b",mergeStatus:"conflict"}],targetWorktreeId:"tree:main",reservedWorktreeIds:["tree:b","tree:main"]};
   const queued=create("queued",{plan});
   const owner=create("paused",{plan,currentWorktreeId:"tree:b"},{phase:"conflict"});
-  const store=projectWorkspaceTestStore(seed);
+  const store=workWorkspaceTestStore(seed);
   await assert.rejects(store.listWorktreeIntegrationJobs(repositoryId),{code:"STORE_RESULT_TOO_LARGE"});
   assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",requested,true),owner.id);
   assert.equal(await store.readIntegrationBlockerId(repositoryId,"job:new",["tree:c"],true),null);
@@ -2860,7 +2860,7 @@ test("an uncertain worktree outcome can still be explicitly canceled without ret
   // Route the service through the real central guard, then model the fenced
   // state exactly as holdWorktreeIntegrationOutcome persists it.
   fixture.store.transitionWorktreeIntegrationJob = (expected, patch) =>
-    projectWorkspaceDataHandlers.transitionWorktreeIntegrationJob(fixture.store, expected, patch);
+    workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(fixture.store, expected, patch);
   const current = fixture.store.getWorktreeIntegrationJob(plan.id);
   fixture.store.updateWorktreeIntegrationJob(plan.id, {
     status: "paused", phase: "outcome_unknown", error: "Git 或 Provider 操作结果待确认，系统不会自动重放。",
@@ -2888,13 +2888,13 @@ test("cancel merges a concurrent progress update and audit without validating an
     getWorktreeIntegrationJob: () => current,
     updateWorktreeIntegrationJob: (_, patch) => (current = { ...current, ...patch })
   };
-  const result = projectWorkspaceDataHandlers.transitionWorktreeIntegrationJob(store, original, {
+  const result = workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(store, original, {
     status: "cancellation_requested", phase: "stopping",
     details: { ...original.details, audit: ["started", "cancel"] }
   });
   assert.deepEqual(result.details.audit, ["started", "sync", "cancel"]);
   assert.equal(result.details.progress, 2);
-  assert.throws(() => projectWorkspaceDataHandlers.transitionWorktreeIntegrationJob(store, original, {
+  assert.throws(() => workWorkspaceDataHandlers.transitionWorktreeIntegrationJob(store, original, {
     status: "completed"
   }), { code: "INTEGRATION_JOB_STATE_CHANGED" });
 });

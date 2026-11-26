@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { validateEntityName } from "../domain/projectTaskValidation.mjs";
+import { validateEntityName } from "../domain/workTaskValidation.mjs";
 
 export const TASK_SUMMARY_SCHEMA_VERSION = 1;
 export const TASK_SUMMARY_PROMPT_VERSION = "task-summary:5-title-whitelist";

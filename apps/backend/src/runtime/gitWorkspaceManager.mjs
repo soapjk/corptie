@@ -316,7 +316,7 @@ export class GitWorkspaceManager {
   async repositoryStatusForPath(workingDirectory, expectedRepositoryId = null, options = {}) {
     const inspectionLevel = normalizedInspectionLevel(options.inspectionLevel, options.activeWorkspaceId);
     const repositoryKey = expectedRepositoryId || `path:${absolutePath(workingDirectory)}`;
-    const cacheKey = `${repositoryKey}\0${inspectionLevel}\0${(options.worktreeIds ?? []).join(",")}`;
+    const cacheKey = `${repositoryKey}\0${options.readOnly ? "preview" : "live"}\0${inspectionLevel}\0${(options.worktreeIds ?? []).join(",")}`;
     const reason = String(options.reason || "unspecified");
     this.inspectionMetrics.requests += 1;
     this.inspectionMetrics.reasons.set(reason, (this.inspectionMetrics.reasons.get(reason) ?? 0) + 1);
@@ -352,7 +352,7 @@ export class GitWorkspaceManager {
     if (expectedRepositoryId && snapshot.repository.id !== expectedRepositoryId) {
       throw new Error("The active workspace no longer belongs to the registered repository.");
     }
-    (await this.store.upsertGitWorkspaceSnapshot(snapshot));
+    if (!options.readOnly) await this.store.upsertGitWorkspaceSnapshot(snapshot);
     const main = snapshot.worktrees.find((worktree) => worktree.isMain);
     if (!main || main.availability !== "available") {
       throw new Error("The repository's main worktree is unavailable.");
@@ -387,7 +387,9 @@ export class GitWorkspaceManager {
             sessions
           };
         }
-        const status = await this.gitOutput(worktree.path, ["status", "--porcelain=v1"]);
+        const status = await this.gitOutput(worktree.path, options.readOnly
+          ? ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1"]
+          : ["status", "--porcelain=v1"]);
         const dirty = Boolean(status.trim());
         const diffStat = dirty && worktree.headOid && options.includeDiffStat !== false
           ? (await this.gitOutput(worktree.path, ["diff", "--stat", "HEAD"])).trim()
@@ -537,6 +539,7 @@ export class GitWorkspaceManager {
     const status = await this.repositoryStatusForPath(workingDirectory, expectedRepositoryId, {
       includeDiffStat: false,
       inspectionLevel: "management",
+      readOnly: options.readOnly === true,
       reason: "worktree_management",
       forceFresh: options.forceFresh === true,
       cacheTtlMs: options.cacheTtlMs ?? 60_000
@@ -1673,8 +1676,8 @@ export class GitWorkspaceManager {
     const snapshot = await this.operationSnapshot(absolutePath(input.targetPath), input);
     const {expectedTargetHead,expectedMainHead,...targetIdentity}=input;
     const main = await this.#resolveIntegrationTarget(targetIdentity, snapshot);
-    if (!main.isMain || (input.branchName && main.branchName !== input.branchName)) {
-      throw integrationGitError("INTEGRATION_FINAL_TARGET_INVALID", "The final integration target is no longer the reviewed main Worktree and branch.");
+    if ((input.requireMain !== false && !main.isMain) || (input.branchName && main.branchName !== input.branchName)) {
+      throw integrationGitError("INTEGRATION_FINAL_TARGET_INVALID", "The final integration target is no longer the reviewed Worktree and branch.");
     }
     if (await this.integrationOperationState(main.path)) {
       throw integrationGitError("GIT_OPERATION_IN_PROGRESS", `Final target ${main.branchName} still has an unfinished Git operation.`);

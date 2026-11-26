@@ -136,7 +136,7 @@ export class ChildTaskDeliveryDatabaseService {
   }
   validateArtifactRead(taskId,expected){
     const {task,parent}=this.prepareCapture(taskId);
-    if(task.work_id!==expected.workId||task.parent_task_id!==expected.parentTaskId||task.resource_version!==expected.resourceVersion||parent.work_id!==expected.workId)throw failure('CHILD_DELIVERY_CHANGED','读取成果期间任务已变化。');return true;
+    if(task.work_id!==(expected.projectId ?? expected.workId)||task.parent_task_id!==expected.parentTaskId||task.resource_version!==expected.resourceVersion||parent.work_id!==(expected.projectId ?? expected.workId))throw failure('CHILD_DELIVERY_CHANGED','读取成果期间任务已变化。');return true;
   }
   artifactVersions(ids){return this.store.listArtifactVersionsByArtifactIds(ids);}
   prepareShadow(taskId){
@@ -168,7 +168,7 @@ export class ChildTaskDeliveryDatabaseService {
   }
   assertSnapshot(snapshot){
     const current=this.prepareCapture(snapshot.taskId);
-    if(current.task.revision!==snapshot.taskRevision||current.parent.id!==snapshot.parentTaskId||current.task.work_id!==snapshot.workId
+    if(current.task.revision!==snapshot.taskRevision||current.parent.id!==snapshot.parentTaskId||current.task.work_id!==(snapshot.projectId ?? snapshot.workId)
       ||snapshot.git&&(current.binding?.binding_revision!==snapshot.git.bindingRevision||current.binding?.worktree_id!==snapshot.git.worktreeId||current.parentBinding?.binding_revision!==snapshot.git.parentBindingRevision||current.parentBinding?.worktree_id!==snapshot.git.parentWorktreeId))throw failure('CHILD_DELIVERY_CHANGED','交付输入已变化。');
     for(const pin of snapshot.artifacts){const artifact=this.store.getArtifact(pin.artifactId);if(!artifact||artifact.resourceVersion!==pin.resourceVersion)throw failure('CHILD_DELIVERY_CHANGED','成果版本已变化。');for(const version of pin.deliveryVersions??pin.versions??[]){const row=this.store.getArtifactVersion(pin.artifactId,version.version);if(row?.contentHash!==version.contentHash)throw failure('CHILD_DELIVERY_CHANGED','成果固定版本已变化。');}}
     return current;

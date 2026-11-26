@@ -259,7 +259,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
   })) return;
 
   if (handleRepositoryWorkspaceHttpRequest({
-    request, response, url, repositoryApplicationService,
+    request, response, url, repositoryApplicationService, developmentPreview,
     repositoryWorktreeIntegrationService, worktreeIntegrationJobService,
     readJson, sendJson, emitEvent, errorStatus, unifiedErrorStatus
   })) return;

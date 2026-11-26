@@ -17,7 +17,7 @@ import {
 import { bindIntegrationAssessment } from "./taskIntegrationDatabaseDomain.mjs";
 import { isMainThread } from "node:worker_threads";
 
-import { WorkNotFoundError, TaskNotFoundError, SessionNotFoundError, EntityCreationConflictError, DependencyCycleError } from "../application/workApplicationErrors.mjs";
+import { ProjectNotFoundError, TaskNotFoundError, SessionNotFoundError, EntityCreationConflictError, DependencyCycleError } from "../application/projectApplicationErrors.mjs";
 class WorkTaskDatabaseService {
   constructor({ store, onEntityChanged = null }) {
     this.store = store;
@@ -61,7 +61,7 @@ class WorkTaskDatabaseService {
 
   getWork(id) {
     const work = this.store.getWork(id);
-    if (!work) throw new WorkNotFoundError(id);
+    if (!work) throw new ProjectNotFoundError(id);
     return work;
   }
 

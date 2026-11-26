@@ -1,6 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import { randomUUID } from "node:crypto";
-import { workChatReadOnlyRestriction } from "../application/workChatReadOnlyTurnService.mjs";
+import { projectChatReadOnlyRestriction } from "../application/projectChatReadOnlyTurnService.mjs";
 
 const fail = code => { throw Object.assign(new Error(code), { code, dispatchState: "not_sent", statusCode: 409 }); };
 const terminalStatuses = new Set(["completed", "failed", "cancelled"]);
@@ -39,14 +39,14 @@ export function createWorkChatReadOnlyDomain(store, { terminal }) {
     readWorkChatDiscussionContext: (sessionId, beforeId) => readWorkspaceDiscussionHandoff(store, store.getSession(sessionId), beforeId),
     readWorkChatReadOnlyRequirement(reference, operation, includeBlocker = false, inspectOwnedConflict = false) {
       current(reference);
-      const blocker = workChatReadOnlyRestriction(store, reference, operation, {inspectOwnedConflict});
+      const blocker = projectChatReadOnlyRestriction(store, reference, operation, {inspectOwnedConflict});
       return includeBlocker ? blocker : Boolean(blocker);
     },
     beginWorkChatReadOnlyTurn({ reference, turnId, taskId = null, operationClaim = null, deliveryId = null, operation = null, beforeId = null }) {
       const session = current(reference);
       const previous = store.getSessionTurn(reference.sessionId, reference.bindingId, turnId);
       if (terminalStatuses.has(previous?.execution_status)) return { replay: true };
-      const restriction = workChatReadOnlyRestriction(store, reference, operation);
+      const restriction = projectChatReadOnlyRestriction(store, reference, operation);
       if (!restriction) fail("WORK_CHAT_POLICY_CHANGED");
       if (previous || store.listUnsettledSessionTurns(reference.sessionId).length) fail("SESSION_BUSY");
       const claimId = randomUUID(), startedAt = new Date().toISOString();

@@ -938,7 +938,7 @@
 "Preflight" = "预检";
 "Generate a reviewable local-only integration plan before anything is changed." = "在执行任何修改前，先生成一份仅在本地执行、可审阅的集成计划。";
 "Generate Integration Plan" = "生成集成计划";
-"Merge All into main" = "一键合并至 main";
+"Merge into Target Branch" = "一键合并至目标分支";
 "Clean Up Orphaned Worktrees" = "清理游离 Worktree";
 "Preparing Worktree merge…" = "正在准备合并 Worktree…";
 "The integration state changed. Cancel this operation and start again." = "Worktree 状态已变化，请取消本次操作后重新开始。";
@@ -2737,3 +2737,32 @@
 "Retry loading Artifacts" = "重新加载此处的 Artifact";
 
 "This Artifact is read-only in this task." = "此 Artifact 在当前工作项中为只读。";
+
+"Merged into %@." = "已合并至 %@。";
+"Target Branch" = "目标分支";
+
+"Reviewing creates a Worktree for each selected branch that has none. These Worktrees remain after review." = "生成计划时，会为尚未检出的所选分支创建 Worktree。关闭计划后仍会保留这些 Worktree。";
+"Branches and Worktrees" = "分支与 Worktree";
+"Search branches and Worktrees" = "搜索分支和 Worktree";
+"No Worktree checked out" = "未检出到 Worktree";
+"No matching branches or Worktrees" = "没有匹配的分支或 Worktree";
+"Remote tracking" = "上游与同步";
+"No upstream configured" = "未设置上游";
+"%@ · upstream reference missing" = "%@ · 上游引用已失效";
+"%@ · comparison unavailable" = "%@ · 暂无对比数据";
+"%@ · up to date" = "%@ · 已同步";
+"%@ · diverged ↑%d ↓%d" = "%@ · 已分叉 ↑%d ↓%d";
+"%@ · %d ahead" = "%@ · 领先 %d 个提交";
+"%@ · %d behind" = "%@ · 落后 %d 个提交";
+"Repository last fetched: %@" = "仓库上次获取：%@";
+"Repository fetch time unavailable" = "暂无仓库获取时间";
+"Fetch" = "获取";
+"Pull (fast-forward)" = "拉取（仅快进）";
+"Push" = "推送";
+"Publish to %@" = "发布至 %@";
+"Publish branch" = "发布分支";
+"Set upstream" = "设置上游";
+"Branch operation completed." = "分支操作已完成。";
+"Could not load branches: %@" = "无法读取分支：%@";
+
+"The selected branches changed. Open branch selection again." = "所选分支已发生变化，请重新选择分支。";

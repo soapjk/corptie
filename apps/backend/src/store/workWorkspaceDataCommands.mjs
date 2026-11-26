@@ -476,10 +476,11 @@ function resolveConflictResolutionAgentContext(item, store) {
   }
   for (const taskId of new Set(taskIds)) {
     const sourceTask = store.getTask(taskId);
-    const work = sourceTask?.work_id ? store.getWork(sourceTask.work_id) : null;
+    const projectId = sourceTask?.project_id ?? sourceTask?.work_id;
+    const project = projectId ? (store.getProject ?? store.getWork).call(store, projectId) : null;
     const agent = sourceTask?.main_agent_id ? store.getAgent(sourceTask.main_agent_id) : null;
-    if (sourceTask && work && agent) {
-      return { sourceTask, work, agent };
+    if (sourceTask && project && agent) {
+      return { sourceTask, project, agent };
     }
   }
   return null;

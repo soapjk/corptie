@@ -378,7 +378,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertTrue(view.contains(".scrollIndicators(.automatic)"))
         XCTAssertFalse(view.contains("Only these Worktrees, whose branches are merged into main and have no unfinished CorptieTask or active Session association, will be removed with their local branches:\\n%@"))
         XCTAssertTrue(view.contains("HStack(spacing: 8)"))
-        XCTAssertTrue(view.contains("Merge All into main"))
+        XCTAssertTrue(view.contains("Merge into Target Branch"))
         XCTAssertTrue(view.contains("Clean Up Orphaned Worktrees"))
         XCTAssertFalse(view.contains("Blocked from cleanup (%d)"))
         XCTAssertFalse(view.contains("worktree.cleanup.blocker.\\(worktree.worktreeId)"))
@@ -434,7 +434,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         )
 
         XCTAssertTrue(view.contains("showingIntegrationSelection = true"))
-        XCTAssertTrue(view.contains("Task { await client.prepareMainIntegration(sourceWorktreeIds: sources) }"))
+        XCTAssertTrue(view.contains("sourceBranches: choice.sources, targetBranch: choice.target"))
         XCTAssertTrue(view.contains("client.cancelPlanPreparation()"))
         XCTAssertFalse(view.contains("worktree.integrate.regenerate"))
         XCTAssertFalse(view.contains("Regenerate Plan"))
@@ -590,7 +590,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
             "\"Protected local files were detected.\" = \"检测到受保护的本地文件。\";",
             "\"Operations run in the displayed order. No remote push or deletion is performed.\" = \"操作将按显示顺序执行；不会远程推送或删除任何内容。\";",
             "\"No Worktree changes require integration.\" = \"没有需要集成的 Worktree 修改。\";",
-            "\"Merge All into main\" = \"一键合并至 main\";",
+            "\"Merge into Target Branch\" = \"一键合并至目标分支\";",
             "\"Clean Up Orphaned Worktrees\" = \"清理游离 Worktree\";",
             "\"Preparing Worktree merge…\" = \"正在准备合并 Worktree…\";",
             "\"The integration state changed. Cancel this operation and start again.\" = \"Worktree 状态已变化，请取消本次操作后重新开始。\";",
@@ -728,7 +728,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
 
         XCTAssertTrue(view.contains("worktree.git-operation.continue"))
         XCTAssertTrue(view.contains("worktree.git-operation.abort"))
-        XCTAssertTrue(view.contains("Cancel this Project merge?"))
+        XCTAssertTrue(view.contains("Stop this task and keep completed merges?"))
         XCTAssertTrue(view.contains("cancellation_requested"))
         XCTAssertTrue(client.contains("/git-operation"))
         XCTAssertTrue(client.contains("force: true"))

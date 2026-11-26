@@ -1,5 +1,5 @@
 import {drainChildEffects} from "./helpers/drainChildEffects.mjs";
-import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
+import {workWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
@@ -51,11 +51,10 @@ async function fixture(t) {
   store.db.run(`INSERT INTO git_worktrees
     (worktree_id,repository_id,path,canonical_path,availability,inventory_version,observed_at,branch_name,is_main)
     VALUES (?,?,?,?,?,?,?,?,1)`, ["worktree:main","repository:integration",mainPath,mainPath,"available","fixture:1",now,"main"]);
-  const entities = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });
   const agent = store.createAgent({ name: "Integration", role: "independentContributor" });
-  const project = (await entities.createProject({ name: "Integration", workspaceId: "workspace:integration", contributorAgentIds: [agent.agentId] }));
-  const parent = store.createTask({ projectId: project.id, title: "Parent"});
-  const children = ["Child_one", "Child_two"].map(title => store.createTask({ projectId: project.id, title, parentTaskId: parent.id }, {}, {
+  const project = store.createWork({ name: "Integration", workspaceId: "workspace:integration", contributorAgentIds: [agent.agentId] });
+  const parent = store.createTask({ workId: project.id, title: "Parent"});
+  const children = ["Child_one", "Child_two"].map(title => store.createTask({ workId: project.id, title, parentTaskId: parent.id }, {}, {
     expectedParentResourceVersion: store.getTask(parent.id).resource_version
   }));
   const trees = new Map();
@@ -75,10 +74,11 @@ async function fixture(t) {
       branchName, availability: "available", isMain: false, isDetached: false });
   }
   const resolve = taskId => ({ task: store.getTask(taskId), binding: store.getTaskDeliveryBinding(taskId), inventory: trees.get(taskId) });
-  const acceptance = new TaskIntegrationAcceptanceService({ store:projectWorkspaceTestStore(store), execGit: git });
+  const acceptance = new TaskIntegrationAcceptanceService({ store:workWorkspaceTestStore(store), execGit: git });
   acceptance.delivery.resolveTaskDelivery = resolve;
+  const entities = new ProjectApplicationService({ store: workWorkspaceTestStore(store) });
   entities.integrationAcceptance = acceptance;
-  const hierarchy = new TaskWorktreeHierarchyService({ store:projectWorkspaceTestStore(store), execGit: git });
+  const hierarchy = new TaskWorktreeHierarchyService({ store:workWorkspaceTestStore(store), execGit: git });
   hierarchy.resolveTaskDelivery = resolve;
   const parentTree = trees.get(parent.id);
   const scope = action => ({ version: 1, rootTaskId: parent.id, action,
@@ -102,7 +102,7 @@ async function fixture(t) {
 }
 
 function integrationJobs(f, { beforeMerge = null } = {}) {
-  const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(f.store) });
+  const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store) });
   const inspect = async () => {
     const inspection = await f.inspect();
     const worktrees = await Promise.all(inspection.worktrees.map(async tree => {
@@ -117,7 +117,7 @@ function integrationJobs(f, { beforeMerge = null } = {}) {
       mainHeadOid: worktrees.find(tree => tree.isMain).headOid, worktrees };
   };
   const unused = async () => assert.fail("Clean parent-scoped operations must not auto-commit, spawn Sessions, or alter protection policy");
-  const jobs = new WorktreeIntegrationJobService({ store: projectWorkspaceTestStore(f.store), inspectRepository: inspect,
+  const jobs = new WorktreeIntegrationJobService({ store: workWorkspaceTestStore(f.store), inspectRepository: inspect,
     inspectCommitProtection: unused, commitChanges: unused, inspectCommitPolicyFiles: unused,
     ignoreCommitPolicyFile: unused, deleteCommitPolicyFile: unused, convertCommitPolicyFileToArtifact: unused,
     allowCommitPolicyFileTracking: unused, recoverGitOperation: unused,
@@ -128,14 +128,15 @@ function integrationJobs(f, { beforeMerge = null } = {}) {
     // evidence through those IDs instead of rediscovering production hash IDs.
     inspectMainIntegrationCompletion: async input => {
       assert.equal(input.repositoryId,"repository:integration");
-      assert.equal(input.targetWorktreeId,"worktree:main");
-      assert.equal(input.targetPath,f.mainPath);
-      assert.equal(await git(f.mainPath,["symbolic-ref","--short","HEAD"]),input.branchName);
-      assert.equal(await git(f.mainPath,["rev-parse","HEAD"]),input.expectedTargetHead);
-      assert.equal(await git(f.mainPath,["status","--porcelain=v1"]),"");
-      assert.equal(await manager.integrationOperationState(f.mainPath),null);
-      for(const head of input.requiredHeads) await git(f.mainPath,["merge-base","--is-ancestor",head,"HEAD"]);
-      return {mainWorktreeId:"worktree:main",mainHead:input.expectedTargetHead,verifiedHeads:input.requiredHeads};
+      const target = (await inspect()).worktrees.find(tree => tree.worktreeId === input.targetWorktreeId);
+      assert.ok(target);
+      assert.equal(input.targetPath,target.path);
+      assert.equal(await git(target.path,["symbolic-ref","--short","HEAD"]),input.branchName);
+      assert.equal(await git(target.path,["rev-parse","HEAD"]),input.expectedTargetHead);
+      assert.equal(await git(target.path,["status","--porcelain=v1"]),"");
+      assert.equal(await manager.integrationOperationState(target.path),null);
+      for(const head of input.requiredHeads) await git(target.path,["merge-base","--is-ancestor",head,"HEAD"]);
+      return {mainWorktreeId:target.worktreeId,mainHead:input.expectedTargetHead,verifiedHeads:input.requiredHeads};
     },
     inspectSyncWorktree: async ({ item }) => (await inspect()).worktrees.find(tree => tree.worktreeId === item.worktreeId),
     prepareConflictResolution: unused, inspectConflictResolution: unused, launchConflictResolution: unused });
@@ -145,8 +146,8 @@ function integrationJobs(f, { beforeMerge = null } = {}) {
   return jobs;
 }
 
-async function startGraph(f, jobs, sources) {
-  const options = { operationType: "integrate", sourceWorktreeIds: sources, targetWorktreeId: "worktree:main" };
+async function startGraph(f, jobs, sources, targetWorktreeId = "worktree:main") {
+  const options = { operationType: "integrate", sourceWorktreeIds: sources, targetWorktreeId };
   const candidate = await jobs.createCandidate("repository:integration", options);
   const job = await jobs.startCandidate("repository:integration", { ...options, candidateId: candidate.id,
     candidateFingerprint: candidate.planFingerprint, idempotencyKey: `graph:${candidate.id}` });
@@ -155,7 +156,7 @@ async function startGraph(f, jobs, sources) {
 
 async function acceptWaitingParent(f) {
   const snapshot = await f.capture(`snapshot:graph-acceptance:${await git(f.parentTree.path, ["rev-parse", "HEAD"])}`);
-  f.store.upsertSession({ id: "session:graph-verifier", title: "Verifier", provider: "provider:test", status: "complete", projectId: f.parent.project_id, taskId: f.parent.id });
+  f.store.upsertSession({ id: "session:graph-verifier", title: "Verifier", provider: "provider:test", status: "complete", workId: f.parent.work_id, taskId: f.parent.id });
   await f.entities.recordAcceptanceAssessment(f.parent.id, { sourceSessionId: "session:graph-verifier", integrationSnapshotId: snapshot.snapshotId,
     results: [{ criterion: "Combined changes pass", verdict: "passed", evidence: [{ summary: "Exact integrated code verified", reference: `commit:${snapshot.parentHeadOid}` }] }] });
   return snapshot;
@@ -185,17 +186,17 @@ async function waitForTerminal(jobs, id) {
 }
 
 test("accepted child delivery uses a real scoped Git Job, never main or a sibling",{timeout:20000},async t=>{
-  const f=await fixture(t),child=f.children[0],tree=f.trees.get(child.id),manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store)});
+  const f=await fixture(t),child=f.children[0],tree=f.trees.get(child.id),manager=new GitWorkspaceManager({store:workWorkspaceTestStore(f.store)});
   const childHead=await f.commit(child,"delivered.js","export const delivered = true;\n");
   await f.commit(f.children[1],"sibling.js","export const pending = true;\n");
   const siblingHead=await git(f.trees.get(f.children[1].id).path,["rev-parse","HEAD"]);
   const jobs=integrationJobs(f);let cleanupCount=0;
-  const service=new ChildTaskDeliveryService({store:projectWorkspaceTestStore(f.store),readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),gitWorkspaces:manager,jobs,artifactService:{childCleanup:{drain:async()=>{}}},deletionService:{
+  const service=new ChildTaskDeliveryService({store:workWorkspaceTestStore(f.store),readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),gitWorkspaces:manager,jobs,artifactService:{childCleanup:{drain:async()=>{}}},deletionService:{
     requestAfterChildDelivery:async()=>{cleanupCount++;return {operation:{operationId:"delete:fixture"}};},
     resumeChildDeliveryDeletion:async()=>{},getOperation:()=>({state:"succeeded"})
   }});
   jobs.onEvent=(type,payload)=>service.onRuntimeEvent(type,payload);
-  const completion=new TaskCompletionService({store:projectWorkspaceTestStore(f.store)});completion.childDelivery=service;
+  const completion=new TaskCompletionService({store:workWorkspaceTestStore(f.store)});completion.childDelivery=service;
   const receipt=await completion.issueMacOSIntent(child.id,{requestId:"real:child",interactionId:"real:click",uiSurface:"task_completion_confirmation",
     displayedTaskId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
   const result=await completion.completeFromMacOS(child.id,{requestId:receipt.requestId,intentToken:receipt.intentToken,idempotencyKey:"real:accept"});
@@ -217,9 +218,9 @@ test("accepted child delivery uses a real scoped Git Job, never main or a siblin
 });
 
 test("native delivery preparation commits only child code, and refuses unapproved documents",{timeout:20000},async t=>{
-  const f=await fixture(t),child=f.children[0],tree=f.trees.get(child.id),manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store)});
+  const f=await fixture(t),child=f.children[0],tree=f.trees.get(child.id),manager=new GitWorkspaceManager({store:workWorkspaceTestStore(f.store)});
   const parentHead=await git(f.parentTree.path,["rev-parse","HEAD"]);
-  const service=new ChildTaskDeliveryService({store:projectWorkspaceTestStore(f.store),readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),gitWorkspaces:manager,jobs:{},artifactService:{verifyRepositoryPromotion:async()=>false},deletionService:{},prepareProtection:async()=>{}});
+  const service=new ChildTaskDeliveryService({store:workWorkspaceTestStore(f.store),readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),gitWorkspaces:manager,jobs:{},artifactService:{verifyRepositoryPromotion:async()=>false},deletionService:{},prepareProtection:async()=>{}});
   await writeFile(join(tree.path,"uncommitted.js"),"export const prepared = true;\n");
   const snapshot=await service.prepareVersion(child.id);
   assert.notEqual(snapshot.git.headOid,f.baseHead);
@@ -314,7 +315,7 @@ test("sync mutates only child while parent and main remain byte-identical", asyn
   const job = f.store.createWorktreeIntegrationJob({ repositoryId: "repository:integration", status: "running", planFingerprint: "fixture:sync", details: { plan } });
   assert.doesNotThrow(() => f.store.assertStandaloneWorktreeMutation({ paths: [tree.path], readPaths: [f.parentTree.path], jobId: job.id }));
   assert.throws(() => f.store.assertStandaloneWorktreeMutation({ paths: [f.parentTree.path], jobId: job.id }), { code: "TASK_HIERARCHY_SCOPE_REQUIRED" });
-  const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(f.store) });
+  const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store) });
   const result = await manager.rebaseIntegrationSource({ path: tree.path, expectedSourceHead: childHead,
     targetHead: parentHead, syncStrategy: plan.syncStrategy, jobId: job.id });
   assert.equal(result.rebased, true);
@@ -332,7 +333,7 @@ test("child conflict remains in parent for explicit recovery and does not advanc
     taskScope: f.scope("merge_children")
   }, await f.inspect());
   const job = f.store.createWorktreeIntegrationJob({ repositoryId: "repository:integration", status: "running", planFingerprint: "fixture:conflict", details: { plan } });
-  const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(f.store) });
+  const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store) });
   await assert.rejects(() => manager.mergeIntegrationSource({ mainPath: f.parentTree.path,
     sourcePath: tree.path, sourceHead: childHead, expectedMainHead: parentHead, jobId: job.id }), { code: "MERGE_CONFLICT" });
   assert.equal(await git(f.parentTree.path, ["rev-parse", "MERGE_HEAD"]), childHead);
@@ -344,7 +345,7 @@ test("child conflict remains in parent for explicit recovery and does not advanc
 });
 
 test("final promotion policy rejects unmanaged Markdown and managed runtime content without mutating main", async t => {
-  const f = await fixture(t), manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(f.store) });
+  const f = await fixture(t), manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store) });
   const head = await f.commit(f.parent, "unauthorized.md", "Unapproved artifact\n");
   await assert.rejects(() => manager.assertIntegrationTreePolicy(f.mainPath, head, f.baseHead), { code: "GIT_ARTIFACT_POLICY_REJECTED" });
   assert.equal(await git(f.mainPath, ["rev-parse", "HEAD"]), f.baseHead);
@@ -438,8 +439,8 @@ test("only bound-session evidence grants fresh acceptance and child changes inva
   const f = await fixture(t);
   await f.commit(f.children[0], "one.txt"); await f.commit(f.children[1], "two.txt"); await f.integrate();
   const snapshot = await f.capture("snapshot:acceptance");
-  f.store.upsertSession({ id: "session:parent-verifier", title: "Verifier", provider: "provider:test", status: "complete", projectId:f.parent.project_id, taskId: f.parent.id });
-  f.store.upsertSession({ id: "session:child-verifier", title: "Child", provider: "provider:test", status: "complete", projectId:f.parent.project_id, taskId: f.children[0].id });
+  f.store.upsertSession({ id: "session:parent-verifier", title: "Verifier", provider: "provider:test", status: "complete", workId:f.parent.work_id, taskId: f.parent.id });
+  f.store.upsertSession({ id: "session:child-verifier", title: "Child", provider: "provider:test", status: "complete", workId:f.parent.work_id, taskId: f.children[0].id });
   const input = { sourceSessionId: "session:parent-verifier", integrationSnapshotId: snapshot.snapshotId,
     results: [{ criterion: "Combined changes pass", verdict: "passed", evidence: [{ summary: "Integration verification passed", reference: `commit:${snapshot.parentHeadOid}` }] }] };
   await assert.rejects(() => f.entities.recordAcceptanceAssessment(f.parent.id, { ...input, sourceSessionId: "session:child-verifier" }), { code: "ACCEPTANCE_SOURCE_MISMATCH" });
@@ -450,7 +451,7 @@ test("only bound-session evidence grants fresh acceptance and child changes inva
   const job = f.store.createWorktreeIntegrationJob({ repositoryId: "repository:integration", status: "running", planFingerprint: "fixture:promotion",
     details: { plan: { taskScope: { ...f.scope("promote_parent"), acceptanceReceiptId: passed.receiptId },
       reservedWorktreeIds: ["worktree:main", ...[...f.trees.values()].map(tree => tree.worktreeId)], writeWorktreeIds: ["worktree:main"] } } });
-  const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(f.store) });
+  const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store) });
   const promoted = await manager.mergeIntegrationSource({ mainPath: f.mainPath, sourcePath: f.parentTree.path,
     sourceHead: passed.testedHeadOid, expectedMainHead: f.baseHead, mergeStrategy: "ff-only", jobId: job.id });
   assert.equal(promoted.mainHead, snapshot.parentHeadOid);
@@ -509,7 +510,7 @@ test("old reviewed versions refresh automatically before execution and Task hier
   const plan=await jobs.preflight("repository:integration",{operationType:"batch_merge",sourceWorktreeIds:[tree.worktreeId],
     targetWorktreeId:f.parentTree.worktreeId,taskScope:f.scope("merge_children")});
   const head=await f.commit(child,"new-after-preview.js");
-  f.store.createTask({projectId:f.parent.project_id,title:"Another_child",parentTaskId:f.parent.id});
+  f.store.createTask({workId:f.parent.work_id,title:"Another_child",parentTaskId:f.parent.id});
   await jobs.confirm(plan.id,{confirmed:true,planFingerprint:plan.planFingerprint});
   const completed=await waitForTerminal(jobs,plan.id);assert.equal(completed.status,"completed",completed.error);
   await git(f.parentTree.path,["merge-base","--is-ancestor",head,"HEAD"]);
@@ -540,7 +541,7 @@ test("Task lifecycle can complete independently of Git acceptance while source a
 
 for(const action of ["delete","ignore","artifact"]) test(`publication Markdown ${action} remains an actual document authorization boundary without an acceptance gate`,async t=>{
   const f=await fixture(t);await f.commit(f.parent,"policy.md","unapproved\n");
-  const jobs=integrationJobs(f),manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store)});
+  const jobs=integrationJobs(f),manager=new GitWorkspaceManager({store:workWorkspaceTestStore(f.store)});
   jobs.inspectCommitPolicyFiles=input=>manager.inspectIntegrationMarkdownFiles(input);
   jobs.deleteCommitPolicyFile=input=>manager.deleteIntegrationMarkdownFile(input);
   jobs.ignoreCommitPolicyFile=input=>manager.ignoreIntegrationMarkdownFile(input);
@@ -556,13 +557,13 @@ for(const action of ["delete","ignore","artifact"]) test(`publication Markdown $
 });
 
 test("new committed code after human approval is delivered under the same operation without rewriting original approval",async t=>{
-  const f=await fixture(t),child=f.children[0],manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store)}),jobs=integrationJobs(f);
+  const f=await fixture(t),child=f.children[0],manager=new GitWorkspaceManager({store:workWorkspaceTestStore(f.store)}),jobs=integrationJobs(f);
   let cleaned=0;
-  const service=new ChildTaskDeliveryService({store:projectWorkspaceTestStore(f.store),readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),gitWorkspaces:manager,jobs,artifactService:{childCleanup:{drain:async()=>{}}},deletionService:{
+  const service=new ChildTaskDeliveryService({store:workWorkspaceTestStore(f.store),readChildArtifacts:input=>f.store.getChildArtifactReadPool().readChildArtifacts(input),gitWorkspaces:manager,jobs,artifactService:{childCleanup:{drain:async()=>{}}},deletionService:{
     requestAfterChildDelivery:async()=>{cleaned++;return {operation:{operationId:"delete:late"}};},
     resumeChildDeliveryDeletion:async()=>{},getOperation:()=>({state:"succeeded"})}});
   jobs.onEvent=(type,payload)=>service.onRuntimeEvent(type,payload);
-  const completion=new TaskCompletionService({store:projectWorkspaceTestStore(f.store)});completion.childDelivery=service;
+  const completion=new TaskCompletionService({store:workWorkspaceTestStore(f.store)});completion.childDelivery=service;
   const intent=await completion.issueMacOSIntent(child.id,{requestId:"approve-before-late",interactionId:"click-late",uiSurface:"task_completion_confirmation",displayedTaskId:child.id,displayedTaskTitle:child.title},{type:"user",id:"user:local-macos"});
   const result=await completion.completeFromMacOS(child.id,{requestId:intent.requestId,intentToken:intent.intentToken,idempotencyKey:"approve-before-late"});
   const opId=result.childDelivery.operationId,approvalId=(await service.repository.getOperation(opId)).approvalOperationId;
@@ -578,7 +579,7 @@ test("new committed code after human approval is delivered under the same operat
 
 test("a grandchild publishes through each immediate parent and leaves unrelated siblings unmerged",async t=>{
   const f=await fixture(t),parent=f.children[0];
-  const grandchild=f.store.createTask({projectId:f.parent.project_id,title:"Grandchild",parentTaskId:parent.id});
+  const grandchild=f.store.createTask({workId:f.parent.work_id,title:"Grandchild",parentTaskId:parent.id});
   const path=join(f.mainPath,"..","grandchild"),branch="grandchild",worktreeId="worktree:grandchild",now=new Date().toISOString();
   await git(f.mainPath,["worktree","add","-b",branch,path,await git(f.trees.get(parent.id).path,["rev-parse","HEAD"])]);
   f.store.db.run(`INSERT INTO task_delivery_worktrees(task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at) VALUES (?,?,?,?,?,?)`,[grandchild.id,"repository:integration",worktreeId,"startup:grandchild",now,now]);
@@ -592,7 +593,7 @@ test("a grandchild publishes through each immediate parent and leaves unrelated 
 });
 
 test("dirty merge source is captured without moving its branch or index, and dirty target changes survive",async t=>{
-  const f=await fixture(t),child=f.children[0],source=f.trees.get(child.id),manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store)});
+  const f=await fixture(t),child=f.children[0],source=f.trees.get(child.id),manager=new GitWorkspaceManager({store:workWorkspaceTestStore(f.store)});
   await writeFile(join(source.path,"unsaved.js"),"export const unsaved = true;\n");
   await writeFile(join(f.parentTree.path,"base.txt"),"local parent edit\n");
   const plan=await f.hierarchy.resolveOperationScope("repository:integration",{operationType:"merge",sourceWorktreeIds:[source.worktreeId],targetWorktreeId:f.parentTree.worktreeId,taskScope:f.scope("merge_children")},await f.inspect());
@@ -608,7 +609,7 @@ test("dirty merge source is captured without moving its branch or index, and dir
 
 test("one-click graph commits dirty children to their branches before any merge", async t => {
   const f = await fixture(t);
-  const manager = new GitWorkspaceManager({ store: projectWorkspaceTestStore(f.store) });
+  const manager = new GitWorkspaceManager({ store: workWorkspaceTestStore(f.store) });
   const sources = f.children.map(child => f.trees.get(child.id));
   const before = await Promise.all(sources.map(async source => (await git(source.path, ["rev-parse", "HEAD"]))));
   for (const [index, source] of sources.entries()) await writeFile(join(source.path, `dirty-${index}.js`), `export const value = ${index};\n`);
@@ -661,4 +662,17 @@ test("graph step changes retain the plan Session and workspace and completion se
   assert.equal(result.conflictAutomation.sessionId, "session:plan");
   assert.equal(result.conflictAutomation.workspaceId, "worktree:plan");
   assert.equal(result.conflictAutomation.status, "completed");
+});
+
+test("one-click merge delivers to the selected parent and leaves main untouched", async t => {
+  const f = await fixture(t);
+  const source = f.trees.get(f.children[0].id);
+  const head = await f.commit(f.children[0], "selected-parent.js");
+  const jobs = integrationJobs(f);
+  const { candidate, job } = await startGraph(f, jobs, [source.worktreeId], f.parentTree.worktreeId);
+  assert.deepEqual(candidate.plan.orchestration.steps.map(step => step.targetWorktreeId), [f.parentTree.worktreeId]);
+  const result = await waitForTerminal(jobs, job.id);
+  assert.equal(result.status, "completed", result.error);
+  await git(f.parentTree.path, ["merge-base", "--is-ancestor", head, "HEAD"]);
+  assert.equal(await git(f.mainPath, ["rev-parse", "HEAD"]), f.baseHead);
 });

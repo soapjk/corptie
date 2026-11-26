@@ -39,6 +39,7 @@ export class WorktreeIntegrationJobService {
   constructor(options = {}) {
     this.store = options.store;
     this.reclaimConflictTask = options.reclaimConflictTask;
+    this.repositoryBranches = options.repositoryBranches;
     this.assertRepositoryWritable=options.assertRepositoryWritable ?? (()=>{});
     this.hierarchy = new TaskWorktreeHierarchyService({store:this.store});
     this.integrationGraph = new WorktreeIntegrationGraph({ store: this.store, hierarchy: this.hierarchy });
@@ -153,6 +154,7 @@ export class WorktreeIntegrationJobService {
       },
       latestJob: (await (async () => {
         const latest = (await this.store.getLatestWorktreeIntegrationJob(repository.id));
+        if (options.readOnly) return latest ? presentJob(latest) : null;
         if (latest?.phase === "conflict" && latest.status === "paused") {
           const targetId = unresolvedMergeTarget(latest);
           const target = inventory.worktrees.find(tree => tree.worktreeId === targetId);
@@ -507,34 +509,35 @@ export class WorktreeIntegrationJobService {
       ...inspectionOptions, worktreeIds: [...requested, options.targetWorktreeId, ...ancestors.map(row => row.worktree_id)].filter(Boolean)
     })));
     inspection.repositoryId = repository.id;
-    if (options.targetWorktreeId !== inspection.mainWorktreeId) throw new WorktreeIntegrationJobError("INVALID_INTEGRATION_TARGET", "Hierarchical integration must target main.", 409);
     const notices=[];
-    const graph = await this.integrationGraph.build(inspection, options.sourceWorktreeIds, {onNotice:notice=>notices.push(notice)});
-    const selected = new Set([inspection.mainWorktreeId, ...graph.includedWorktreeIds]);
+    const graph = await this.integrationGraph.build(inspection, options.sourceWorktreeIds, {targetWorktreeId: options.targetWorktreeId, onNotice:notice=>notices.push(notice)});
+    const target = inspection.worktrees.find(tree => tree.worktreeId === options.targetWorktreeId);
+    const selected = new Set([target.worktreeId, ...graph.includedWorktreeIds]);
     // Reuse the existing item/protection builder, but only for the confirmed
     // closure. Unselected Worktrees must not enter validation or risk checks.
     const scopedInspection = { ...inspection, worktrees: inspection.worktrees.filter(tree => selected.has(tree.worktreeId)) };
     const items = [];
     const blockingRisks = [];
-    for (const tree of scopedInspection.worktrees.sort((a, b) => Number(b.isMain) - Number(a.isMain) || a.worktreeId.localeCompare(b.worktreeId))) {
+    for (const tree of scopedInspection.worktrees.sort((a, b) => Number(b.worktreeId === target.worktreeId) - Number(a.worktreeId === target.worktreeId) || a.worktreeId.localeCompare(b.worktreeId))) {
       const risks = risksFor(tree);
-      const shouldCommit = !tree.isMain && tree.dirty === true;
+      const isTarget = tree.worktreeId === target.worktreeId;
+      const shouldCommit = !isTarget && tree.dirty === true;
       const protection = shouldCommit ? withProtectedPathsDigest(await this.inspectCommitProtection(tree.path)) : null;
       if (protection?.localSymlinkPaths?.length) risks.push({ code: "GIT_LOCAL_AGENT_SYMLINK_NOT_COMMITTABLE", message: "Local Agent configuration links cannot be committed." });
       blockingRisks.push(...risks.map(risk => ({ worktreeId: tree.worktreeId, ...risk })));
       items.push({ ordinal: items.length, snapshotNoChanges: tree.hierarchy?.changeState === "no_changes", snapshotBase: await snapshotBaseForWorktree(this.store, tree.worktreeId), worktreeId: tree.worktreeId, path: tree.path, branchName: tree.branchName,
-        isMain: tree.isMain, actualIsMain: tree.isMain, availability: tree.availability, sourceHeadBefore: tree.headOid,
+        isTarget, isMain: isTarget, actualIsMain: tree.isMain, availability: tree.availability, sourceHeadBefore: tree.headOid,
         statusSummary: tree.statusSummary ?? "", changedFiles: tree.changedFiles ?? [], dirty: tree.dirty === true,
         aheadOfMain: tree.aheadOfMain, behindMain: tree.behindMain, mergedIntoMain: tree.mergedIntoMain,
         associations: tree.associations ?? [], risks, commitProtection: protection,
         commitMessage: shouldCommit ? `Corptie: preserve changes in ${tree.branchName}`.slice(0, 120) : null,
         commitStatus: shouldCommit ? "pending" : "not_needed", commitHead: null,
-        mergeStatus: tree.isMain ? "not_needed" : "pending", mergeMainHead: null, resolutionHead: null,
+        mergeStatus: isTarget ? "not_needed" : "pending", mergeMainHead: null, resolutionHead: null,
         conflictFiles: [...(tree.conflictFiles ?? [])], error: null });
     }
-    const plan = { repositoryId: repository.id, operationType: "integrate", targetWorktreeId: inspection.mainWorktreeId,
-      targetBranchName: inspection.mainBranch ?? "main", sourceWorktreeIds: options.sourceWorktreeIds,
-      mainWorktreeId: inspection.mainWorktreeId, mainPath: inspection.mainPath, mainHeadBefore: inspection.mainHeadOid,
+    const plan = { repositoryId: repository.id, operationType: "integrate", targetWorktreeId: target.worktreeId,
+      targetBranchName: target.branchName, sourceWorktreeIds: options.sourceWorktreeIds,
+      mainWorktreeId: target.worktreeId, mainPath: target.path, mainHeadBefore: target.headOid,
       inventoryVersion: fingerprint(planValidationSnapshot(scopedInspection)), validationSnapshot: planValidationSnapshot(scopedInspection),
       mergeOrder: graph.includedWorktreeIds, blockingRisks, items, orchestration: graph,
       reservedWorktreeIds: [...selected], writeWorktreeIds: [...selected] };
@@ -2794,7 +2797,7 @@ export class WorktreeIntegrationJobService {
         ?? target?.commitHead ?? plan.mainHeadBefore;
       const verified = await this.inspectMainIntegrationCompletion({ repositoryId: job.repositoryId,
         targetWorktreeId: goalId, targetPath: target.path, branchName: target.branchName,
-        expectedTargetHead, requiredHeads });
+        expectedTargetHead, requiredHeads, requireMain: target.actualIsMain ?? target.isMain });
       if (verified?.mainWorktreeId !== goalId || !verified?.mainHead
         || !Array.isArray(verified?.verifiedHeads) || requiredHeads.some(head => !verified.verifiedHeads.includes(head))) {
         throw new WorktreeIntegrationJobError("INTEGRATION_COMPLETION_INVALID", "The main verification result does not match this integration's target and source commits.", 409);
