@@ -1587,11 +1587,13 @@ export class GitWorkspaceManager {
       throw integrationGitError("INTEGRATION_CONFLICT_EDITS_PRESENT",
         "The conflict Worktree contains resolution edits, or its original conflict state cannot be verified. Those edits were preserved. Complete or preserve them before stopping this merge.");
     }
+    if (input.recoveredConflictBaseline) await this.#checkLegacyMergeIndex(input.mainPath, input, mainHead);
     await this.runGit(input.mainPath, ["merge", "--abort"]);
     const remainingOperation = await this.integrationOperationState(input.mainPath);
     const status = (await this.gitOutput(input.mainPath, ["status", "--porcelain=v1"])).trim();
     const restoredHead = (await this.gitOutput(input.mainPath, ["rev-parse", "--verify", "HEAD"])).trim();
-    if (remainingOperation || status || restoredHead !== input.expectedMainHead) {
+    if (remainingOperation || (status && !input.recoveredConflictBaseline) || restoredHead !== input.expectedMainHead
+      || (input.recoveredConflictBaseline && !await this.gitSucceeds(input.mainPath, ["diff","--quiet","--diff-filter=U"]))) {
       throw integrationGitError(
         "MAIN_NOT_RESTORED",
         "Git aborted the task-owned merge, but main did not return to its recorded clean state."
@@ -2055,6 +2057,37 @@ export class GitWorkspaceManager {
     throw new Error("Could not allocate a unique compact Task Worktree name.");
   }
 
+  async inspectLegacyConflict(input) {
+    const snapshot = await this.operationSnapshot(input.mainPath, input);
+    const target = await this.#resolveIntegrationTarget({...input, expectedMainHead:undefined}, snapshot);
+    if (!input.targetBranchName || target.branchName !== input.targetBranchName)
+      throw integrationGitError("INTEGRATION_TARGET_CHANGED", "父工作树分支已变化，请核对原作业的目标分支。");
+    const state = await this.integrationOperationState(target.path);
+    if (!state && target.headOid === input.expectedMainHead) return null;
+    if (state !== "merge") throw integrationGitError("LEGACY_MERGE_EVIDENCE_MISSING",
+      "父工作树缺少原作业的合并现场，请核对当前提交并重新规划合入。");
+    await this.#checkLegacyMergeIndex(target.path, input, target.headOid);
+    return target.headOid;
+  }
+
+  async #checkLegacyMergeIndex(path, input, head) {
+    const branch = (await this.gitOutput(path, ["symbolic-ref","--short","HEAD"])).trim();
+    const mergePath = (await this.gitOutput(path, ["rev-parse","--git-path","MERGE_HEAD"])).trim();
+    const merging = (await readFile(resolve(path,mergePath),"utf8")).trim();
+    if (branch !== input.targetBranchName || merging !== input.sourceHead)
+      throw integrationGitError("UNRELATED_MERGE_IN_PROGRESS", "当前分支或 MERGE_HEAD 与原作业不同，请先处理当前合并。");
+    if (!await this.gitSucceeds(path, ["rev-parse","--verify","ORIG_HEAD"]) ||
+        (await this.gitOutput(path, ["rev-parse","ORIG_HEAD"])).trim() !== head)
+      throw integrationGitError("LEGACY_MERGE_BASE_CHANGED", "ORIG_HEAD 与父工作树 HEAD 不一致，请核对合并起点。");
+    const actual = (await this.gitOutput(path, ["diff","--name-only","--diff-filter=U","-z"])).split("\0").filter(Boolean).sort();
+    const expected = [...(input.conflictFiles ?? [])].sort();
+    if (!expected.length || actual.length !== expected.length || actual.some((name,i) => name !== expected[i])
+        || !await this.gitSucceeds(path, ["diff","--quiet","AUTO_MERGE","--"])
+        || !await this.gitSucceeds(path, ["diff","--cached","--quiet","--diff-filter=ACDMRT","AUTO_MERGE","--"]))
+      throw integrationGitError("INTEGRATION_CONFLICT_EDITS_PRESENT",
+        "冲突路径、暂存区或文件内容已变化，或缺少 AUTO_MERGE 记录。已保留现场，请在父工作树完成或保存当前处理后重试。");
+  }
+
   async prepareIntegrationConflictResolutionForProject(input) {
     const snapshot = await this.operationSnapshot(absolutePath(input.workingDirectory), input);
     if (snapshot.repository.id !== input.repositoryId) {
@@ -2073,7 +2106,7 @@ export class GitWorkspaceManager {
     const mainHead = (await this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])).trim();
     if (!operationState) {
       const status = (await this.gitOutput(main.path, ["status", "--porcelain=v1"])).trim();
-      if (status && !input.snapshotBase) {
+      if (status && !input.snapshotBase && !input.recoveredConflictBaseline) {
         throw integrationGitError(
           "MAIN_DIRTY",
           "main no longer contains the task-owned merge and now has uncommitted changes."
@@ -2108,12 +2141,13 @@ export class GitWorkspaceManager {
     }
     const conflicts = (await this.gitOutput(main.path, ["diff", "--name-only", "--diff-filter=U"]))
       .split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+    if (input.recoveredConflictBaseline) await this.#checkLegacyMergeIndex(main.path,input,mainHead);
     if (conflicts.length === 0) {
       return { readyForRetry: true, mainHead };
     }
     await this.abortIntegrationMerge({ ...input, mainPath: main.path });
     const status = (await this.gitOutput(main.path, ["status", "--porcelain=v1"])).trim();
-    if (status) {
+    if (status && !input.recoveredConflictBaseline) {
       throw integrationGitError(
         "MAIN_NOT_RESTORED",
         "Git aborted the task-owned merge, but main did not return to a clean state."
@@ -2157,7 +2191,9 @@ export class GitWorkspaceManager {
     const mainOperation = await this.integrationOperationState(main.path);
     const mainHead = (await this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])).trim();
     const mainStatus = (await this.gitOutput(main.path, ["status", "--porcelain=v1"])).trim();
-    if (mainOperation || mainStatus || mainHead !== input.expectedMainHead) {
+    if (input.recoveredConflictBaseline && main.branchName !== input.targetBranchName)
+      throw integrationGitError("INTEGRATION_TARGET_CHANGED","父工作树分支已变化，请重新核对目标。");
+    if (mainOperation || (mainStatus && !input.recoveredConflictBaseline) || mainHead !== input.expectedMainHead) {
       throw integrationGitError(
         mainStatus ? "MAIN_DIRTY" : (mainHead !== input.expectedMainHead ? "MAIN_HEAD_CHANGED" : "GIT_OPERATION_IN_PROGRESS"),
         "The recorded integration target changed while the conflict Session was working. The result was preserved; review a fresh plan before continuing."

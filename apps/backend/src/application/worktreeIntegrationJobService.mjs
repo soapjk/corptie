@@ -71,6 +71,7 @@ export class WorktreeIntegrationJobService {
     this.cleanupConvergence = options.cleanupConvergence ?? null;
     this.allocateConflictSessionWorkspace = options.allocateConflictSessionWorkspace;
     this.notifyConflictPreparationFailure = options.notifyConflictPreparationFailure;
+    this.inspectLegacyConflict = options.inspectLegacyConflict;
     this.prepareConflictResolution = options.prepareConflictResolution;
     this.inspectConflictResolution = options.inspectConflictResolution;
     this.containsMergeHeads = options.containsMergeHeads;
@@ -1728,7 +1729,22 @@ export class WorktreeIntegrationJobService {
         }));
       }
       const sourceHead = item.commitHead ?? item.sourceHeadBefore;
-      const expectedMainHead = expectedMainHeadBefore(job.details.plan, item.worktreeId);
+      let expectedMainHead = expectedMainHeadBefore(job.details.plan, item.worktreeId);
+      if (!item.conflictTargetHead && job.idempotencyKey?.startsWith("child-delivery:") && this.inspectLegacyConflict) {
+        const plan = job.details.plan;
+        const recovered = await this.inspectLegacyConflict({
+          repositoryId:job.repositoryId, mainPath:plan.mainPath, targetWorktreeId:plan.targetWorktreeId,
+          targetBranchName:plan.targetBranchName, sourceHead, conflictFiles:item.conflictFiles, expectedMainHead
+        });
+        if (recovered) {
+          const updatedPlan = {...plan, items:plan.items.map(entry => entry.worktreeId === item.worktreeId
+            ? {...entry, conflictTargetHead:recovered, recoveredConflictBaseline:true} : entry)};
+          job = await this.#update(job, {details:{...job.details, plan:updatedPlan},
+            auditEvent:"conflict_target_head_recovered", auditData:{worktreeId:item.worktreeId,
+              previousHead:expectedMainHead, targetHead:recovered, sourceHead}});
+          expectedMainHead = recovered;
+        }
+      }
       const conflictKey = conflictResolutionKey(job, item, sourceHead, expectedMainHead);
       let resolution = job.details.conflictResolution;
       if (resolution && !conflictResolutionMatches(job, resolution, item, conflictKey)) {
@@ -1806,11 +1822,15 @@ export class WorktreeIntegrationJobService {
               sourceHead,
               expectedMainHead,
               conflictFiles: item.conflictFiles,
+              recoveredConflictBaseline:job.details.plan.items.find(entry => entry.worktreeId === item.worktreeId)?.recoveredConflictBaseline,
+              targetBranchName:job.details.plan.targetBranchName,
               snapshotBase: item.snapshotBase ?? null
             });
             break;
           } catch (error) {
       if(isWorkspaceOutcomeUnknown(error))throw error;
+            if (job.details.plan.items.find(entry => entry.worktreeId === item.worktreeId)?.recoveredConflictBaseline
+                && error.code === "MAIN_HEAD_CHANGED") throw error;
             if (!isRecoverableConflictFallbackError(error)) throw error;
             if (attempt + 1 >= this.maxConflictFallbackAttempts) {
               throw conflictFallbackFailure(error, failureStage, attempt + 1);
@@ -2339,6 +2359,8 @@ export class WorktreeIntegrationJobService {
               targetWorktreeId: job.details.plan.mainWorktreeId,
               mainPath: job.details.plan.executionPath ?? job.details.plan.mainPath,
               workspace: resolution.workspace,
+              recoveredConflictBaseline:item.recoveredConflictBaseline,
+              targetBranchName:job.details.plan.targetBranchName,
               sourceHead: originalSourceHead,
               expectedMainHead: expectedResolutionMainHead
             });

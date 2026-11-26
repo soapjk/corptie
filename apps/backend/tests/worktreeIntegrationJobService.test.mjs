@@ -1754,6 +1754,32 @@ test("a paused merge conflict launches an Agent and resumes automatically when i
     && entry.failureStage === "completed"));
 });
 
+test("legacy child delivery persists the observed conflict base and finishes the original job", async () => {
+  const {service,store,worktrees} = memoryFixture({conflictOnce:true});
+  const plan = await service.preflight("repository:1");
+  await service.confirm(plan.id, {confirmed:true,planFingerprint:plan.planFingerprint});
+  await waitForJob(service, plan.id, "paused");
+  const raw = store.getWorktreeIntegrationJob(plan.id);
+  const item = raw.details.plan.items.find(entry => entry.mergeStatus === "conflict");
+  delete item.conflictTargetHead;
+  raw.details.plan.mainHeadBefore = "old-parent";
+  store.updateWorktreeIntegrationJob(plan.id, {details:raw.details,idempotencyKey:"child-delivery:legacy:merge:aa"});
+  store.readApprovedChildDeliveryRow = () => null;
+  service.inspectLegacyConflict = async evidence => {
+    assert.equal(evidence.expectedMainHead, "old-parent");
+    assert.equal(evidence.sourceHead, item.commitHead ?? item.sourceHeadBefore);
+    return worktrees[0].headOid;
+  };
+  const delegated = await service.resolveConflictWithAgent(plan.id);
+  const saved = delegated.plan.items.find(entry => entry.worktreeId === item.worktreeId);
+  assert.equal(saved.conflictTargetHead, worktrees[0].headOid);
+  assert.equal(saved.recoveredConflictBaseline,true);
+  assert.ok(delegated.audit.some(event => event.event === "conflict_target_head_recovered" && event.previousHead === "old-parent"));
+  await service.reconcileConflictResolutionSession(delegated.conflictResolution.sessionId);
+  const completed = await waitForJob(service,plan.id,"completed");
+  assert.equal(completed.plan.items.find(entry => entry.worktreeId === item.worktreeId).mergeMainHead, saved.conflictTargetHead+":merge");
+});
+
 test("a completed Session with a queued conflict instruction remains running until delivery settles", async () => {
   const { service } = memoryFixture({ conflictOnce: true, conflictSessionHasQueuedWork: true });
   const plan = await service.preflight("repository:1");
