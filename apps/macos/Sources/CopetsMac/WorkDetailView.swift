@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import CorptieClientCore
 
-// Work 详情/编辑页。Workspace 是创建后不可换绑的唯一资源。
+// Work 详情/编辑页。
 
 struct WorkDetailView: View {
     @ObservedObject private var client = EntityAPIClient.shared
@@ -15,6 +15,8 @@ struct WorkDetailView: View {
     @State private var showAdvanced = false
     @State private var workspaceId: String?
     @State private var contributorRoleIds = Set<String>()
+    @State private var isSaving = false
+    @State private var saveError: String?
     @State private var showDeleteConfirm = false
     @State private var assistRoleId: String?
     @State private var localState: ClientWorkLocalState?
@@ -68,30 +70,38 @@ struct WorkDetailView: View {
                     WorkResourcesEditor(
                         workspaceId: $workspaceId,
                         contributorRoleIds: $contributorRoleIds,
-                        workspaceEditable: false
+                        editingWorkId: work.id
                     )
 
-                    HStack {
-                        Text(L10n(localState?.titleKey ?? (localStateUnavailable ? "本地目录需要检查" : "正在检查本地目录…")))
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button(L10n("修复本地目录")) {
-                            let id = work.id
-                            if BackgroundTaskCenter.shared.start(id: "work-local-state:\(id)", title: L10n("修复本地目录"), operation: {
-                                do {
-                                    _ = try await client.workLocalState(workId: id, repair: true)
-                                    OperationNotificationManager.shared.complete(.init(category: .environment,
-                                        outcome: .succeeded, name: L10n("修复本地目录")))
-                                    return .success(L10n("本地目录已就绪"))
-                                } catch {
-                                    OperationNotificationManager.shared.complete(.init(category: .environment,
-                                        outcome: .errorOutcome(error), name: L10n("修复本地目录")))
-                                    return .failure(error.localizedDescription)
-                                }
-                            }) { dismiss() }
+                    if workspaceId != work.workspaceId {
+                        Text(L10n("保存后，新会话使用所选文件夹。已有会话继续使用原目录，原文件保留在原处。"))
+                            .font(.callout)
+                    } else {
+                        HStack {
+                            Text(L10n(localState?.titleKey ?? (localStateUnavailable ? "本地目录需要检查" : "正在检查本地目录…")))
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button(L10n("修复本地目录")) {
+                                let id = work.id
+                                if BackgroundTaskCenter.shared.start(id: "work-local-state:\(id)", title: L10n("修复本地目录"), operation: {
+                                    do {
+                                        _ = try await client.workLocalState(workId: id, repair: true)
+                                        OperationNotificationManager.shared.complete(.init(category: .environment,
+                                            outcome: .succeeded, name: L10n("修复本地目录")))
+                                        return .success(L10n("本地目录已就绪"))
+                                    } catch {
+                                        OperationNotificationManager.shared.complete(.init(category: .environment,
+                                            outcome: .errorOutcome(error), name: L10n("修复本地目录")))
+                                        return .failure(error.localizedDescription)
+                                    }
+                                }) { dismiss() }
+                            }
+                            .disabled(localState?.isReady == true || (localState == nil && !localStateUnavailable))
+                            .accessibilityIdentifier("work.local-state.repair")
                         }
-                        .disabled(localState?.isReady == true || (localState == nil && !localStateUnavailable))
-                        .accessibilityIdentifier("work.local-state.repair")
+                    }
+                    if let saveError {
+                        Text(saveError).foregroundStyle(.red)
                     }
 
                     DisclosureGroup(L10n("Work Memories")) {
@@ -138,6 +148,7 @@ struct WorkDetailView: View {
             }
             .padding(16)
         }
+        .disabled(isSaving)
         .frame(width: 620, height: 680)
         .task(id: work.id) {
             do { localState = try await client.workLocalState(workId: work.id) }
@@ -156,7 +167,9 @@ struct WorkDetailView: View {
     }
 
     private func save() {
-        guard canSaveName else { return }
+        guard canSaveName, !isSaving else { return }
+        isSaving = true
+        saveError = nil
 
         let tags = tagsText
             .split(separator: ",")
@@ -169,10 +182,14 @@ struct WorkDetailView: View {
                 name: name == work.name ? nil : name,
                 description: detail,
                 tags: tags,
+                workspaceId: workspaceId == work.workspaceId ? nil : workspaceId,
                 contributorRoleIds: Array(contributorRoleIds)
             )
+            isSaving = false
             if updatedWork != nil {
                 dismiss()
+            } else {
+                saveError = client.errorMessage
             }
         }
     }

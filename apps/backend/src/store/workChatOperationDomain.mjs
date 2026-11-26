@@ -48,6 +48,7 @@ export function createWorkChatOperationDomain(store){
   const {work}=scope(metadata);let value,type,id;
   if(tool==='corptie_work_update'){
    const valuePatch=patch(args.patch);
+   if(Object.hasOwn(valuePatch,'workspaceId'))fail('UNKNOWN_PATCH_FIELD');
    for(const id of valuePatch.contributorAgentIds??[])if(!store.getAgent(text(id,'contributorAgentIds[]')))fail('AGENT_NOT_FOUND');
    value=workService.updateWork(work.id,valuePatch);type='WorkChanged';id=work.id;
   }else if(tool==='corptie_work_tasks_manage'){

@@ -6,7 +6,7 @@ const WORK_CREATE_FIELDS = [
 ];
 
 const WORK_UPDATE_FIELDS = WORK_CREATE_FIELDS.filter(
-  (field) => field !== "id" && field !== "workspaceId"
+  (field) => field !== "id"
 );
 
 const TASK_CREATE_FIELDS = [
