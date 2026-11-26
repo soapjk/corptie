@@ -148,7 +148,7 @@ export function createProductEventPublisher({
       if (["AgentWorkStarted", "AgentWorkCompleted", "AgentWorkFailed"].includes(type)) {
         notify("scheduled work reconciliation", handleScheduledWorkEvent, type, type, payload?.task);
       }
-      if ((["AgentWorkCompleted", "AgentWorkFailed", "AgentWorkStarted","SessionUserInputRequested","SessionUserInputResponded"].includes(type) ||
+      if ((["AgentWorkCompleted", "AgentWorkFailed", "AgentWorkStarted","SessionUserInputRequested","SessionUserInputResponded","SessionApprovalResponded"].includes(type) ||
           sessionEvent?.item?.type === "userInput" || payload?.item?.type === "userInput" ||
           (type === "ExecutionChecklistChanged" && payload.taskId?.startsWith("task:integration_conflicts:"))) && sessionId) {
         defer(() => notify("conflict reconciliation", reconcileConflictResolutionSession, type, sessionId));

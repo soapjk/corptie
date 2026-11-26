@@ -98,6 +98,7 @@ const writes=[
   "markTaskDeletion",
   "markTaskWorktreeRemoved",
   "finalizeTaskDeletion",
+  "recordConflictSessionCleanup",
   "createWorktreeIntegrationJob",
   "createWorktreeIntegrationJobIdempotently",
   "createProjectIntegrationRun",

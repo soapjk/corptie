@@ -11,6 +11,15 @@ const overlapsIntegrationScope = `EXISTS (
   WHERE CASE tree.type WHEN 'object' THEN json_extract(tree.value,'$.worktreeId') ELSE tree.value END
         IN (SELECT value FROM json_each(?)))`;
 
+// A deletion operation has its own durable recovery. Never queue Git execution
+// for a completed job, even across the completion -> cleanup admission crash window.
+const outstandingConflictCleanup = `status='completed'
+  AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=json_extract(details_json,'$.conflictAutomation.taskId')
+    AND t.id GLOB 'task:integration_conflicts:*' AND COALESCE(t.deletion_status,'')='')
+  AND NOT EXISTS (SELECT 1 FROM task_deletion_operations d
+    WHERE d.task_id=json_extract(details_json,'$.conflictAutomation.taskId')
+      AND d.idempotency_key='conflict-cleanup:'||worktree_integration_jobs.id)`;
+
 export class ProjectIntegrationRepository {
   constructor({ getDatabase, selectAll, selectOne, scheduleSave, runInTransaction }) {
     this.getDatabase = getDatabase;
@@ -249,8 +258,10 @@ export class ProjectIntegrationRepository {
   }
 
   listConflictResolutionJobIds(sessionId) {
-    return this.selectAll(`SELECT id FROM worktree_integration_jobs WHERE status IN ('paused','queued','running')
-      AND json_extract(details_json,'$.conflictResolution.sessionId')=? ORDER BY created_at DESC`,[sessionId]).map(row=>row.id);
+    return this.selectAll(`SELECT id FROM worktree_integration_jobs WHERE (status IN ('paused','queued','running')
+      AND json_extract(details_json,'$.conflictResolution.sessionId')=?) OR
+      (json_extract(details_json,'$.conflictAutomation.sessionId')=? AND ${outstandingConflictCleanup})
+      ORDER BY created_at DESC`,[sessionId,sessionId]).map(row=>row.id);
   }
 
   findReplacementIntegrationJobId(repositoryId, excludedId) {
@@ -262,7 +273,7 @@ export class ProjectIntegrationRepository {
   listIntegrationRecoveryIds(afterId) {
     return this.selectAll(`SELECT id FROM worktree_integration_jobs WHERE id>?
       AND (status IN ('queued','running','cancellation_requested','replanning','paused')
-        OR (status='canceled' AND phase='canceled_conflict_preserved'))
+        OR (${outstandingConflictCleanup}) OR (status='canceled' AND phase='canceled_conflict_preserved'))
       ORDER BY id LIMIT 128`,[afterId]).map(row=>row.id);
   }
 

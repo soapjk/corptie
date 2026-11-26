@@ -38,6 +38,7 @@ export class WorktreeIntegrationJobError extends Error {
 export class WorktreeIntegrationJobService {
   constructor(options = {}) {
     this.store = options.store;
+    this.reclaimConflictTask = options.reclaimConflictTask;
     this.assertRepositoryWritable=options.assertRepositoryWritable ?? (()=>{});
     this.hierarchy = new TaskWorktreeHierarchyService({store:this.store});
     this.integrationGraph = new WorktreeIntegrationGraph({ store: this.store, hierarchy: this.hierarchy });
@@ -984,7 +985,11 @@ export class WorktreeIntegrationJobService {
     const id = String(sessionId ?? "").trim();
     if (!id) return [];
     const ids=await this.store.listConflictResolutionJobIds(id);
-    return asyncMap(ids,async jobId=>presentJob(await this.#reconcileConflictResolution(await this.#requireJob(jobId), true)));
+    return asyncMap(ids,async jobId => {
+      const job = await this.#requireJob(jobId);
+      return presentJob(job.status === "completed" ? await this.#cleanupConflictSession(job)
+        : await this.#reconcileConflictResolution(job,true));
+    });
   }
 
   async cancel(jobId, input = {}) {
@@ -1938,6 +1943,7 @@ export class WorktreeIntegrationJobService {
             agentId: created.agentId,
             agentName: created.agentName,
             workspaceId: workspace.worktreeId,
+            workspaceBranch: workspace.branchName,
             workspacePath: workspace.path
           },
           conflictResolution: {
@@ -2016,6 +2022,10 @@ export class WorktreeIntegrationJobService {
     let count=0;
     for(const id of ids){
       let job=await this.#requireJob(id);
+      if (job.status === "completed") {
+        await this.#cleanupConflictSession(job);
+        continue;
+      }
       if (job.status === "cancellation_requested" && ["rollback_stopping", "rollback_running"].includes(job.phase)) {
         await this.#finishCancellation(job);
         continue;
@@ -2799,13 +2809,34 @@ export class WorktreeIntegrationJobService {
       throw new WorktreeIntegrationJobError("JOB_STATE_CHANGED", "The task state changed during completion verification. Refresh before continuing.", 409);
     }
     const details = patch.details ?? latest.details;
-    return (await this.#update(latest, { ...patch, details: { ...details,
+    const completed = await this.#update(latest, { ...patch, details: { ...details,
       ...(patch.status === "completed" && details.conflictAutomation ? {
         conflictAutomation: { ...details.conflictAutomation, status: "completed",
           currentWorktreeId: null, blockedWorktreeId: null, conflictFiles: [],
           failureCode: null, failureReason: null, completedAt: patch.completedAt }
       } : {}),
-      ...(completionEvidence ? { completionEvidence } : {}) } }));
+      ...(completionEvidence ? { completionEvidence } : {}) } });
+    return this.#cleanupConflictSession(completed);
+  }
+
+  async #cleanupConflictSession(job) {
+    const owner = job.details.conflictAutomation;
+    if (job.status !== "completed" || !owner?.taskId || !owner.sessionId || !this.reclaimConflictTask) return job;
+    // This is a terminal side effect. A cleanup failure must never pause or replay the merge.
+    try {
+      const receipt = await this.reclaimConflictTask(job);
+      await this.store.recordConflictSessionCleanup?.(job.id,{state:"completed",operationId:receipt?.operationId ?? null});
+    } catch (error) {
+      console.warn("[conflict-session-cleanup]",job.id,error.code,redactInlineSecrets(error.message));
+      try {
+        const updated = await this.store.recordConflictSessionCleanup?.(job.id,{state:"blocked",
+          reason:redactInlineSecrets(error.message),code:error.code ?? "CONFLICT_CLEANUP_FAILED"});
+        if (updated) this.onEvent("WorktreeIntegrationJobChanged",{job:presentJob(updated)});
+      } catch (storeError) {
+        console.warn("[conflict-cleanup-receipt]",job.id,storeError.code ?? storeError.message);
+      }
+    }
+    return job;
   }
 
   async #runSync(jobId) {

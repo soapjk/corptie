@@ -328,9 +328,37 @@ export const workWorkspaceDataHandlers={
   const job=store.getWorktreeIntegrationJob(id);if(!job||['completed','canceled'].includes(job.status))return job;
   return store.updateWorktreeIntegrationJob(id,{status:'paused',phase:'outcome_unknown',error:diagnostic?.message ?? 'Git 或 Provider 操作结果待确认，系统不会自动重放。',details:{...job.details,...(diagnostic && {failureDiagnostic:diagnostic})}});
  },
+ recordConflictSessionCleanup(store,id,receipt){
+  const job=store.getWorktreeIntegrationJob(id);
+  if(job?.status!=="completed" || !job.details.conflictAutomation?.taskId)return null;
+  if(isDeepStrictEqual(job.details.conflictAutomation.cleanup,receipt))return null;
+  const audit=[...(job.details.audit ?? []),{at:new Date().toISOString(),event:"conflict_cleanup_"+receipt.state,
+    ...(receipt.code && {code:receipt.code}),...(receipt.reason && {message:receipt.reason})}];
+  return store.updateWorktreeIntegrationJob(id,{details:{...job.details,audit,
+    conflictAutomation:{...job.details.conflictAutomation,cleanup:receipt}}});
+ },
  readTaskDeletionAuthorization(store,actor,taskId){
   const task=store.getTask(taskId);if(!task)return false;
   if(actor?.type==='user')return actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(String(actor.id??''));
+  if (actor?.type === "conflict_cleanup") {
+    const job = store.getWorktreeIntegrationJob(actor.id), owner = job?.details.conflictAutomation;
+    const base = "task:integration_conflicts:"+actor.id.replace(/^worktree_integration:/,"");
+    if (job?.status !== "completed" || owner?.taskId !== taskId || !owner.sessionId || !owner.workspaceId ||
+        !(taskId === base || (taskId.startsWith(base+":replacement-") && /^[1-9]\d*$/.test(taskId.slice(base.length+13))))) return false;
+    const sessions = store.listSessionsByTask(taskId);
+    if ((!task.deletion_status && task.current_session_id !== owner.sessionId) || sessions.some(session => session.id !== owner.sessionId) ||
+        store.selectOne("SELECT 1 FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')!='deleted' LIMIT 1",[taskId])) return false;
+    const checklist = store.selectOne("SELECT body_json FROM execution_checklists WHERE task_id=?",[taskId]);
+    const plan = checklist && JSON.parse(checklist.body_json);
+    if (plan && !plan.closed && plan.lifecycle !== "completed" &&
+        plan.steps.some(step => step.status === "blocked" && /需要用户决定|等待用户(?:选择|决定)/u.test(step.reason ?? ""))) {
+      fail("CONFLICT_CLEANUP_WAITING_INPUT","冲突会话还有待答问题，答复后继续清理。");
+    }
+    if (store.selectOne("SELECT 1 FROM session_items WHERE session_id=? AND type IN ('userInput','approval','choice') AND status='pending' LIMIT 1",[owner.sessionId]) ||
+        store.selectOne("SELECT 1 FROM child_progress_attention WHERE session_id=? LIMIT 1",[owner.sessionId]))
+      fail("CONFLICT_CLEANUP_WAITING_INPUT","冲突会话还有待答问题，答复后继续清理。");
+    return true;
+  }
   if(actor?.type==='parent_session')return authorizesParentDeletion(store,actor.id,task);
   if(actor?.type==='child_delivery'){
     const row=store.selectOne('SELECT * FROM child_task_delivery_operations WHERE operation_id=?',[actor.id]);

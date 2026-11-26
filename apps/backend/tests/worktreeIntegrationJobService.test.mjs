@@ -2346,6 +2346,13 @@ test("a clean target only settles its paused conflict after both recorded heads 
 
 test("one Agent trigger resolves successive conflicting Worktrees across the complete plan", async () => {
   const { service, calls } = memoryFixture({ conflictAttempts: [1, 1], mainDirty: false, featureDirty: false });
+  const cleanups = [];
+  service.reclaimConflictTask = async job => {
+    cleanups.push(job.id);
+    assert.equal(job.status,"completed");
+    assert.equal(job.details.plan.items.filter(item => item.resolutionHead && item.mergeMainHead).length,2);
+    return {operationId:"deletion:conflict"};
+  };
   const plan = await service.preflight("repository:1");
   await service.confirm(plan.id, { confirmed: true, planFingerprint: plan.planFingerprint });
 
@@ -2357,6 +2364,7 @@ test("one Agent trigger resolves successive conflicting Worktrees across the com
   assert.deepEqual(firstReady.conflictAutomation.scopeWorktreeIds, ["wt:feature", "wt:feature-two"]);
   assert.equal((await service.get(plan.id)).phase, "conflict_resolution_resume_queued");
   const completed = await waitForJob(service, plan.id, "completed");
+  assert.deepEqual(cleanups,[plan.id]);
   assert.equal(completed.conflictResolution, undefined);
   assert.equal(completed.conflictAutomation.status, "completed");
   assert.deepEqual(completed.conflictAutomation.completedWorktreeIds, ["wt:feature", "wt:feature-two"]);

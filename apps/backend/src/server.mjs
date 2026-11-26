@@ -1881,6 +1881,7 @@ const { projectWorktreeIntegrationService, worktreeIntegrationJobService } = cre
   store: domainStore, settings: () => storeSettings.settings(), projectApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
   workService, artifactService, agentProviderRegistry, startPreparedWorkSession,
   admitReliableSessionMessage: (...args) => sessionMessageOperation.admitReliableMessage(...args),
+  reclaimConflictTask: job => taskDeletionService.requestConflictCleanup(job),
   prepareConflictSession: async sessionId => {
     try {
       return await sessionApplicationService.prepareExecution(sessionId);
