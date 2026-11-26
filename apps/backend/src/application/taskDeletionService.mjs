@@ -56,6 +56,17 @@ export class TaskDeletionService {
     }
   }
 
+  async requestConflictCleanup(job) {
+    const owner = job.details.conflictAutomation;
+    const actor = {type:"conflict_cleanup",id:job.id};
+    const accepted = await this.request(owner.taskId,{idempotencyKey:"conflict-cleanup:"+job.id,
+      deleteWorktree:true,artifactDisposition:"delete",stopRunning:true},actor);
+    const operation = await this.#schedule(accepted.operation.operationId);
+    if (operation.state !== "succeeded") throw coded(operation.errorCode ?? "TASK_DELETE_INCOMPLETE",
+      operation.errorMessage ?? "专用冲突会话清理尚未完成。",409);
+    return operation;
+  }
+
   async requestAfterChildDelivery(operation) {
     if (operation.phase !== "cleanup" || !operation.progress.codeDelivered || !operation.progress.artifactsDelivered) {
       if (!this.prepareChildDelivery) throw coded("CAPABILITY_UNAVAILABLE", "自动交付服务尚未装配。", 503);
@@ -313,6 +324,20 @@ export class TaskDeletionService {
       action: "cancelIntegration", canResolve: typeof this.cancelIntegration === "function"
     });
     const plan = deletionPlan(item, inspection, risks, blockers, associatedSessionCount, artifacts);
+    if (actor?.type === "conflict_cleanup") {
+      const job = await this.store.getWorktreeIntegrationJob(actor.id);
+      const owner = job.details.conflictAutomation;
+      const tree = inspection.worktree;
+      const items = [...job.details.plan.items,...(job.details.graphExecution?.steps ?? []).flatMap(step => step.items ?? [])];
+      const branch = owner.workspaceBranch ?? job.details.audit?.findLast(event =>
+        event.event === "conflict_workspace_created" && event.worktreeId === owner.workspaceId)?.branchName;
+      const merged = tree && items.some(item => item.resolutionHead === tree.headOid && item.mergeMainHead &&
+        ["completed","already_integrated","recovered"].includes(item.mergeStatus));
+      if (!tree || !branch || tree.branchName !== branch || tree.worktreeId !== owner.workspaceId || tree.isMain || tree.dirty || !merged ||
+          ["GIT_OPERATION_IN_PROGRESS","UNRESOLVED_CONFLICTS","WORKTREE_LOCKED"].includes(inspection.blocker)) {
+        blockers.push({code:"CONFLICT_CLEANUP_WORKTREE_CHANGED",message:"专用工作树与已合入的提交不一致，已保留现场。"});
+      }
+    }
     plan.childTaskIds = (await this.#children(taskId));
     plan.associatedTaskIds = (await this.#associatedTasks(plan.worktree?.worktreeId, taskId));
     if (plan.associatedTaskIds.length && !blockers.some(b => b.code === "SHARED_WITH_ACTIVE_TASK")) blockers.push({ code: "SHARED_WITH_ACTIVE_TASK", message: "可选择一并删除共用此 Worktree 的关联任务。", action: "deleteAssociatedTasks" });

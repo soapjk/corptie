@@ -30,7 +30,7 @@ function isDeletedSession(session) {
 export function createWorktreeIntegrationServices({
   store, settings = () => ({}), projectApplicationService, gitWorkspaces, gitHubPushes, gitCommitProtection,
   workService, artifactService, agentProviderRegistry, startPreparedWorkSession,
-  admitReliableSessionMessage, prepareConflictSession, emitEvent, presentTaskForClient,
+  admitReliableSessionMessage, prepareConflictSession, reclaimConflictTask, emitEvent, presentTaskForClient,
   authorizeAutomaticFollow
 }) {
   const applyArtifactDecision = createMarkdownArtifactDecision({store,gitWorkspaces,artifactService,
@@ -209,6 +209,7 @@ export function createWorktreeIntegrationServices({
       targetBranchName:input.targetBranchName, expectedMainHead: input.expectedMainHead,
       jobId: input.jobId
     }),
+    reclaimConflictTask,
     inspectConflictResolution: (input) => gitWorkspaces.inspectIntegrationConflictResolutionForProject(input),
     containsMergeHeads: async (target, heads) => {
       for (const head of heads) {

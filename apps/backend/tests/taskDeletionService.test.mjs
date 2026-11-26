@@ -354,3 +354,21 @@ test("detached background work blocks even when the Session turn is complete", a
   await assert.rejects(f.service.delete("task:one"), { code: "TASK_BACKGROUND_WORK_RUNNING" });
   assert.equal((await f.service.delete("task:one", { stopRunning: true })).ok, true);
 });
+
+test("temporary conflict session cleanup deletes only the recorded merged checkout without running delivery",async()=>{
+  for (const branchName of ["integration/one","other"]) {
+    const f=fixture({sessions:[{id:"resolver",status:"complete"}],inspection:{status:"available",
+      worktree:{worktreeId:"tree",headOid:"merged",path:"/integration",branchName,dirty:false}}});
+    f.service.store.getWorktreeIntegrationJob=()=>({details:{conflictAutomation:{workspaceId:"tree",workspaceBranch:"integration/one"},
+      plan:{items:[{resolutionHead:"merged",mergeMainHead:"parent",mergeStatus:"completed"}]}}});
+    const action=f.service.delete("task:one",{deleteWorktree:true},{type:"conflict_cleanup",id:"job"});
+    if(branchName==="other") {
+      await assert.rejects(action,{code:"CONFLICT_CLEANUP_WORKTREE_CHANGED"});
+      assert.deepEqual(f.calls,[]);
+    } else {
+      assert.equal((await action).ok,true);
+      assert.deepEqual(f.calls.filter(([name])=>name==="deleteSession"),[["deleteSession","resolver"]]);
+      assert.equal(f.calls.filter(([name])=>name==="remove").length,1);
+    }
+  }
+});

@@ -2564,7 +2564,11 @@ export class GitWorkspaceManager {
       error.code = "WORKTREE_IN_USE";
       throw error;
     }
-    const snapshot = await this.operationSnapshot(input.workingDirectory, input);
+    const cleanupJob = operation?.input.actor?.type === "conflict_cleanup"
+      ? await this.store.getWorktreeIntegrationJob(operation.input.actor.id) : null;
+    const cleanupPlan = cleanupJob?.details.plan;
+    const destinationId = cleanupPlan?.orchestration?.mainWorktreeId ?? cleanupPlan?.targetWorktreeId ?? cleanupPlan?.mainWorktreeId;
+    const snapshot = await this.operationSnapshot(input.workingDirectory, destinationId ? {...input,targetWorktreeId:destinationId} : input);
     const main = snapshot.worktrees.find((worktree) => worktree.isMain && worktree.availability === "available");
     if (!main) throw new Error("The repository's main worktree is unavailable.");
     const currentSource = snapshot.worktrees.find((worktree) => {
@@ -2586,6 +2590,17 @@ export class GitWorkspaceManager {
     ]);
     if (target && (await this.store.getTask(target.taskId))?.parent_task_id) {
       merged = (await this.taskDeletionDeliveryComparison(target.taskId, currentSource)).delivered;
+    }
+    if (operation?.input.actor?.type === "conflict_cleanup") {
+      const owner = cleanupJob?.details.conflictAutomation;
+      const destination = snapshot.worktrees.find(tree => tree.worktreeId === destinationId && tree.availability === "available");
+      if (cleanupJob?.status !== "completed" || owner?.taskId !== target.taskId || owner.workspaceId !== sourceWorktreeId ||
+          currentSource.headOid !== target.headOid || currentSource.branchName !== target.branchName ||
+          dirty || operationState || currentSource.isLocked || conflicts.length || !destination ||
+          !await this.gitSucceeds(destination.path,["merge-base","--is-ancestor",currentSource.headOid,"HEAD"])) {
+        throw deletionSafetyError("CONFLICT_CLEANUP_WORKTREE_CHANGED","目标分支或临时工作树已变化，已保留现场。");
+      }
+      merged = true;
     }
     let discardedCommitCount = 0;
     if (!merged) {
@@ -2613,7 +2628,7 @@ export class GitWorkspaceManager {
         sourcePath: currentSource.path, sourceBranch: currentSource.branchName,
         forced: requiresForceConfirmation, discardedCommitCount } }
     }));
-    await this.runGit(main.path, ["worktree", "remove", "--force", "--force", currentSource.path]);
+    await this.runGit(main.path, ["worktree", "remove", ...(cleanupJob ? [] : ["--force","--force"]), currentSource.path]);
     if (operation) (await this.store.updateTaskDeletionOperation(operation.operationId, {
       stage: "branch_cleanup", result: { ...operation.result, cleanup: { worktreeRemoved: true, directoryIdentity, sourceHead: currentSource.headOid,
         sourceWorktreeId, sourcePath: currentSource.path, sourceBranch: currentSource.branchName,
@@ -2623,7 +2638,11 @@ export class GitWorkspaceManager {
     if (input.deleteBranch !== false && currentSource.branchName) {
       // Parent-delivered commits need not be on main. The service has already
       // verified the exact child ref, so -D here removes only that local ref.
-      await this.runGit(main.path, ["branch", target ? "-D" : merged ? "-d" : "-D", currentSource.branchName]);
+      if (cleanupJob) {
+        await this.runGit(main.path,["update-ref","-d","refs/heads/"+currentSource.branchName,currentSource.headOid]);
+      } else {
+        await this.runGit(main.path, ["branch", target ? "-D" : merged ? "-d" : "-D", currentSource.branchName]);
+      }
       branchDeleted = true;
     }
     if (branchDeleted) await this.releaseRetiredWorktreeSnapshots(main.path, sourceWorktreeId, snapshot.repository.id);

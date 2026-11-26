@@ -12,7 +12,7 @@ import {WorkApplicationService} from '../src/application/workApplicationService.
 import {TaskCompletionService} from '../src/application/taskCompletionService.mjs';
 
 const oid='a'.repeat(40),treeOid='b'.repeat(40),hash='c'.repeat(64);
-async function fixture(fault=null){
+async function fixture(fault=null, taskId="task:one", prepareSeed=null){
  const directory=await mkdtemp(join(tmpdir(),'corptie-work-domain-'));
  const paths={dbPath:join(directory,'db.sqlite'),configPath:join(directory,'config.json'),dataRoot:directory};
  const seed=new CorptieStore(paths);let store;
@@ -24,11 +24,12 @@ async function fixture(fault=null){
   seed.db.run('INSERT INTO git_repositories (repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES (?,?,?,?,?)',['repository:one','workspace:one',join(directory,'.git'),now,now]);
   seed.db.run(`INSERT INTO git_worktrees (worktree_id,repository_id,path,canonical_path,git_dir,is_main,availability,head_oid,branch_ref,branch_name,detached,inventory_version,observed_at,raw_json) VALUES ('worktree:one','repository:one',?,?,?,0,'available',?,'refs/heads/task/one','task/one',0,'inventory:one',?,'{}')`,[path,path,join(directory,'.git','worktrees','one'),oid,now]);
   seed.createWork({id:'work:one',name:'Work',workspaceId:'workspace:one',contributorAgentIds:['agent:worker']});
-  const task=seed.createTask({id:'task:one',workId:'work:one',title:'Authoritative_startup',mainAgentId:'agent:worker'});
+  const task=seed.createTask({id:taskId,workId:'work:one',title:'Authoritative_startup',mainAgentId:'agent:worker'});
   for(const [id,kind,cwd]of [['source','workChat',directory],['worker','worker',path]]){
    seed.createSession({id,title:id,provider:'provider:test',agentId:'agent:worker',sessionKind:kind,workId:'work:one',...(kind==='worker'?{taskId:task.id,deferTaskProjection:true}:{}),cwd});
    seed.createLogicalSessionRoute({logicalSessionId:`session:${id}`,legacySessionId:id,providerThreadId:`native:${id}`,providerSessionId:`native:${id}`,providerId:'provider:test',boundCwd:cwd,sessionName:id});
   }
+  prepareSeed?.(seed);
   await seed.close();
   const options={...paths,readConcurrency:1,startupTimeoutMs:10000,...(fault?{createWorker: testWorkerAt(new URL('./fixtures/messageDomainDelayedAcknowledgementWorker.mjs',import.meta.url)),writeTimeoutMs:250,config:{messageDomainTestFault:{method:fault,delayMs:1000}}}:{})};
   store=new AsyncCorptieStore(options);await store.initialize();
@@ -181,5 +182,40 @@ test('a conflict question survives a worker restart and its resolution clears th
    details:{...waiting.details,conflictResolution:{status:'running'}}});
   const notices=await store.readChildDiscardNotices();
   assert.deepEqual(notices.filter(row=>row.id===notice.id).map(row=>row.resolved),[true]);
+ }finally{await f.close();}
+});
+
+test('cleanup rejects other tasks and records failure independently of the completed merge',async()=>{
+ const id='worktree_integration:cleanup', taskId='task:integration_conflicts:cleanup';
+ const f=await fixture(null,taskId,seed=>{
+   seed.db.run("UPDATE tasks SET current_session_id='worker' WHERE id=?",[taskId]);
+ });
+ try{
+  const actor={type:'conflict_cleanup',id};
+  const job=await f.store.createWorktreeIntegrationJob({id,repositoryId:'repository:one',status:'completed',
+    phase:'completed',planFingerprint:'pin',details:{plan:{items:[]},conflictAutomation:{taskId,sessionId:'worker',workspaceId:'wt:one'}}});
+  assert.equal(await f.store.readTaskDeletionAuthorization(actor,'task:one'),false);
+  assert.equal(await f.store.readTaskDeletionAuthorization(actor,taskId),true);
+  assert.ok((await f.store.listIntegrationRecoveryIds('')).includes(id));
+  assert.ok((await f.store.listConflictResolutionJobIds('worker')).includes(id));
+  await f.store.recordConflictSessionCleanup(id,{state:'blocked',code:'TEST_CLEANUP_FAILURE'});
+  const saved=await f.store.getWorktreeIntegrationJob(job.id);
+  assert.equal(saved.status,'completed');
+  assert.equal(saved.details.conflictAutomation.cleanup.code,'TEST_CLEANUP_FAILURE');
+ }finally{await f.close();}
+});
+
+test('pending question survives restart and excludes the conflict task from deletion',async()=>{
+ const id='worktree_integration:wait',taskId='task:integration_conflicts:wait';
+ const f=await fixture(null,taskId,seed=>{
+   seed.db.run("UPDATE tasks SET current_session_id='worker' WHERE id=?",[taskId]);
+   seed.upsertTimelineItemProjection('worker',{id:'question',turnId:'turn',type:'userInput',status:'pending'});
+ });
+ try{
+   await f.store.createWorktreeIntegrationJob({id,repositoryId:'repository:one',status:'completed',phase:'completed',
+     planFingerprint:'pin',details:{plan:{items:[]},conflictAutomation:{taskId,sessionId:'worker',workspaceId:'wt:one'}}});
+   const store=await f.restart();
+   await assert.rejects(store.readTaskDeletionAuthorization({type:'conflict_cleanup',id},taskId),{code:'CONFLICT_CLEANUP_WAITING_INPUT'});
+   assert.equal((await store.getWorktreeIntegrationJob(id)).status,'completed');
  }finally{await f.close();}
 });
