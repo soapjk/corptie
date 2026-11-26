@@ -43,10 +43,8 @@ export class TaskDeletionService {
     await this.cancelStartup?.(taskId);
     await this.backgroundProject?.cancelWakeups(taskId);
     for (const session of await this.store.listSessionsByTask(taskId)) {
-      if (sessionHasActiveRun(session) || await this.store.getSessionRuntimeBlocker?.(session.id, {includeQueued:true})) {
-        if (!this.stopSession) throw coded("CHILD_STOP_UNAVAILABLE", "缺少子会话停止能力。", 503);
-        await this.stopSession(session.id);
-      }
+      if (!this.stopSession) throw coded("CHILD_STOP_UNAVAILABLE", "缺少子会话停止能力。", 503);
+      await this.stopSession(session.id);
     }
     const integration = gitJobId && await this.store.getWorktreeIntegrationJob(gitJobId);
     if (this.backgroundProject && !["running","cancellation_requested","replanning"].includes(integration?.status)) {
@@ -267,7 +265,7 @@ export class TaskDeletionService {
     const artifacts = Array.isArray(associations?.artifacts) ? associations.artifacts : [];
     const associatedSessionCount = sessions.length;
     const blockers = [];
-    if ((await asyncSome(sessions, async session => sessionHasActiveRun(session)
+    if (actor?.type !== "child_delivery" && (await asyncSome(sessions, async session => sessionHasActiveRun(session)
       || (await this.store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }))))) {
       blockers.push({ code: "SESSION_BUSY", message: "会话正在执行，可选择停止后删除。", action: "stopRunning" });
     }
@@ -384,7 +382,7 @@ export class TaskDeletionService {
       }
     }
     if (input.cancelStartup && this.cancelStartup) await this.cancelStartup(taskId);
-    if (input.stopRunning && this.stopSession) {
+    if (actor?.type !== "child_delivery" && input.stopRunning && this.stopSession) {
       for (const session of (await this.store.listSessionsByTask(taskId))) {
         if (sessionHasActiveRun(session) || (await this.store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }))) await this.stopSession(session.id);
       }

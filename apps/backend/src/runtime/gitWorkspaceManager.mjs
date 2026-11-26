@@ -702,7 +702,7 @@ export class GitWorkspaceManager {
     if(this.directCommitRepositories.has(input.repositoryId)) throw integrationGitError("REPOSITORY_BUSY","Another commit is running.", { waitingForDirectCommit: true });
     this.directCommitRepositories.add(input.repositoryId);
     try {
-      const assertScope=async()=>{ await input.revalidate(); return (await this.store.assertChildDeliveryCommitScope({taskId:input.taskId,parentTaskId:input.parentTaskId,worktreeId:input.worktreeId,repositoryId:input.repositoryId,bindingRevision:input.bindingRevision,path:input.path,operationId:input.operationId})); };
+      const assertScope=async()=>{ await input.revalidate(); return (await this.store.assertChildDeliveryCommitScope({reclaiming:input.reclaiming === true,taskId:input.taskId,parentTaskId:input.parentTaskId,worktreeId:input.worktreeId,repositoryId:input.repositoryId,bindingRevision:input.bindingRevision,path:input.path,operationId:input.operationId})); };
       await assertScope();
       if(await this.integrationOperationState(input.path)) throw integrationGitError("GIT_OPERATION_IN_PROGRESS","Finish the existing Git operation first.");
       const before=await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
@@ -713,18 +713,18 @@ export class GitWorkspaceManager {
           `有 ${violations.length} 项未通过 Worktree 提交检查：${examples.join("、")}。请在子工作树处理后继续交付。`, { violations });
       }
       await input.prepareProtection(input.path);
-      const after=await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
-      if(after.state!==before.state) throw integrationGitError("COMMIT_REVIEW_CHANGED","The child files changed during preparation.");
+      const after=input.reclaiming ? before : await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
+      if(!input.reclaiming && after.state!==before.state) throw integrationGitError("COMMIT_REVIEW_CHANGED","The child files changed during preparation.");
       await assertScope();
       await stageValidatedIntegrationTree({cwd:input.path,execFile:this.execFile});
       await assertScope();
       const staged=await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
-      if(staged.files.length || staged.violations.length || staged.contentState!==before.contentState) {
+      if(staged.files.length || staged.violations.length || (!input.reclaiming && staged.contentState!==before.contentState)) {
         throw integrationGitError("COMMIT_REVIEW_CHANGED","Files changed while staging; review the child again. No commit was created.");
       }
       await input.prepareProtection(input.path);
       await assertScope();
-      if((await this.gitOutput(input.path,["rev-parse","HEAD"])).trim()!==before.headOid) throw integrationGitError("WORKTREE_HEAD_CHANGED","The child HEAD changed during preparation.");
+      if(!input.reclaiming && (await this.gitOutput(input.path,["rev-parse","HEAD"])).trim()!==before.headOid) throw integrationGitError("WORKTREE_HEAD_CHANGED","The child HEAD changed during preparation.");
       await this.runGit(input.path,["commit","-m",`Corptie: prepare accepted child ${input.taskId}`]);
       return {headOid:(await this.gitOutput(input.path,["rev-parse","HEAD"])).trim()};
     } finally { this.releaseDirectCommit(input.repositoryId); }

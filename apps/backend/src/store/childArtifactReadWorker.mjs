@@ -22,8 +22,7 @@ parentPort.on('message', ({ requestId, operation, input }) => {
       if (!task || task.archived || task.deletion_status) throw Object.assign(new Error('Child task is no longer available.'),
         { code: 'CHILD_DELIVERY_SCOPE_INVALID', statusCode: 409 });
       if (input.expected && (task.work_id !== (input.expected.projectId ?? input.expected.workId)
-        || task.parent_task_id !== input.expected.parentTaskId
-        || task.resource_version !== input.expected.resourceVersion)) {
+        || task.parent_task_id !== input.expected.parentTaskId)) {
         throw Object.assign(new Error('Child task changed before artifact inspection.'),
           { code: 'CHILD_DELIVERY_CHANGED', statusCode: 409 });
       }

@@ -1,3 +1,4 @@
+import { childReclamationActive } from "./childReclamationActive.mjs";
 import { readDispatchRequest } from "./storedDispatchRequest.mjs";
 import { isMainThread } from "node:worker_threads";
 import { coordinationProgressFor } from '../application/coordinationProgressService.mjs';
@@ -58,7 +59,7 @@ export class TaskCoordinationDatabaseService {
   receipt(row) {
     const task = row.target_task_id && this.store.getTask(row.target_task_id);
     const session = task?.current_session_id && this.store.getSession(task.current_session_id);
-    const reclaim = JSON.parse(row.request_json).action === 'request_reclamation' && this.store.selectOne(
+    const reclaim = (JSON.parse(row.request_json).action === 'request_reclamation' || row.error_code === 'CHILD_RECLAMATION_IN_PROGRESS') && this.store.selectOne(
       'SELECT * FROM child_reclamation_receipts WHERE task_id=? AND parent_task_id=?',[row.target_task_id,row.parent_task_id]);
     const op = reclaim?.operation_id && this.childDelivery.getOperation(reclaim.operation_id);
     return { ...(reclaim ? {reclamation:{operationId:reclaim.operation_id,phase:reclaim.phase==='delivery'?op?.phase:reclaim.phase,
@@ -189,6 +190,11 @@ export class TaskCoordinationDatabaseService {
               ? { verificationOperationId: this.verificationBudget.operationForSession(executorSessionId) } : {}) }),
           scope.parent.coordination_enabled === 1 ? 1 : 0, request.taskId ?? null, now, now]);
         if (requestOwner || delegation) this.store.db.run("UPDATE task_coordination_dispatches SET executor_session_id=? WHERE dispatch_id=?", [executorSessionId, id]);
+        if (request.action === "send" && childReclamationActive(this.store, request.taskId)) {
+          this.update(id,{status:"failed",error_code:"CHILD_RECLAMATION_IN_PROGRESS",error_message:"宿主已接管该子任务并正在回收。"});
+          rows.push(this.get(id));
+          continue;
+        }
         if (request.action === "send") this.deliverChildInstruction(scope, this.get(id), request);
         rows.push(this.get(id));
         if (request.action === "send") amendments.push({ id, taskId: request.taskId, text: request.text.slice(0, 2400) });
@@ -374,6 +380,10 @@ export class TaskCoordinationDatabaseService {
     if (JSON.parse(row.request_json).action==='request_reclamation') {
       const receipt=this.store.runInTransaction(()=>this.handoffReclamation(row));
       return {...this.receipt(receipt ?? this.get(id)),reused:true,retryAction:'inspect_delivery'};
+    }
+    if (row.error_code === "CHILD_RECLAMATION_IN_PROGRESS" ||
+        (JSON.parse(row.request_json).action === "send" && childReclamationActive(this.store,row.target_task_id))) {
+      return {...this.receipt(row),reused:true,retryAction:"inspect_delivery"};
     }
     const managementMessage = row.mailbox_message_id && !row.operation_id
       ? this.store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=?", [row.mailbox_message_id]) : null;
@@ -599,14 +609,18 @@ export class TaskCoordinationDatabaseService {
           const final=child?.current_session_id===work.sessionId && work.status==="completed" && this.store.selectOne(
             "SELECT id FROM session_items WHERE session_id=? AND turn_id=? AND type='agentMessage' AND presentation_role='final_answer' LIMIT 1",
             [work.sessionId,work.targetTurnId]);
-          const newer=this.store.selectOne("SELECT 1 FROM task_coordination_dispatches WHERE target_task_id=? AND rowid>(SELECT rowid FROM task_coordination_dispatches WHERE dispatch_id=?) LIMIT 1",[row.target_task_id,row.dispatch_id]);
-          if(final && !newer && !child.archived && !child.deletion_status) {
+          if (final && !child.archived && !child.deletion_status) {
             const parentSession=this.store.getLogicalSession(row.source_session_id);
             if(parentSession && !parentSession.archived && this.store.getSession(parentSession.legacySessionId)?.taskId===row.parent_task_id) {
-              this.store.runInTransaction(()=>this.childDelivery.admitReclamation({taskId:child.id,parentId:row.parent_task_id,
-                actor:{type:'parent_session',id:row.source_session_id},dispatchId:row.dispatch_id}));
-              this.progress.scheduleDispatch(row.dispatch_id);
-              continue;
+              const receipt=this.store.runInTransaction(()=>{
+                const newer=this.store.selectOne(`SELECT 1 FROM task_coordination_dispatches
+                  WHERE target_task_id=? AND rowid>(SELECT rowid FROM task_coordination_dispatches WHERE dispatch_id=?)
+                  AND json_extract(request_json,'$.action') IN ('send','create')
+                  AND COALESCE(error_code,'')<>'CHILD_RECLAMATION_IN_PROGRESS' LIMIT 1`,[child.id,row.dispatch_id]);
+                return newer ? null : this.childDelivery.admitReclamation({taskId:child.id,parentId:row.parent_task_id,
+                  actor:{type:'parent_session',id:row.source_session_id},dispatchId:row.dispatch_id});
+              });
+              if (receipt) { this.progress.scheduleDispatch(row.dispatch_id); continue; }
             }
           }
         }

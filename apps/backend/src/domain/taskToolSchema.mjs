@@ -16,6 +16,7 @@ export const agentIdSchema = roleIdSchema;
 export const taskIdSchema = id("task", "Stable Task identity (task: ID) within its owning Work.");
 export const sessionIdSchema = id("session", "Stable logical Session identity (session: ID), not a Provider thread id.");
 export const workIdSchema = id("work", "Stable Work identity (work: ID).");
+export const projectIdSchema = id("project", "Stable Project identity (project: ID).");
 
 export const taskFieldsSchema = Object.freeze({
   priority: { type: "string", enum: [...TASK_PRIORITIES] },

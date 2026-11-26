@@ -12,6 +12,15 @@ import { gitScalarOutput } from "../utils/gitScalarOutput.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 // Scoped to host-created Git delivery operations; unrelated integrations keep their idle checks.
 export const deliveryMergeTarget = new AsyncLocalStorage();
+export function deliveryOwnsWorktree(id) {
+  const delivery = deliveryMergeTarget.getStore();
+  return Boolean(delivery && (id === delivery.target || id === delivery.stoppedSource));
+}
+function isReclamationMerge(input) {
+  const delivery = deliveryMergeTarget.getStore();
+  return Boolean(delivery?.stoppedSource && input.targetWorktreeId === delivery.target &&
+    input.sourceWorktreeIds?.length === 1 && input.sourceWorktreeIds[0] === delivery.stoppedSource);
+}
 const execFile = promisify(execFileCallback);
 async function runGit(path, args) {
   return (await execFile("git", ["-C", path, ...args], { encoding:"utf8", timeout:15000, maxBuffer:1024*1024 })).stdout;
@@ -75,6 +84,10 @@ export class TaskWorktreeHierarchyService {
   async resolveOperationScope(repositoryId, input, inspection) {
     const scope=input.taskScope;
     const ids=[...input.sourceWorktreeIds,input.targetWorktreeId];
+    if (isReclamationMerge(input)) {
+      return { taskScope:scope, baseHeadOid:inspection.worktrees.find(w=>w.worktreeId===input.targetWorktreeId)?.headOid,
+        syncStrategy:null, mergeStrategy:"merge", reservedWorktreeIds:ids, writeWorktreeIds:[input.targetWorktreeId] };
+    }
     if(!scope) { (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:ids})); return null; }
     const allowed=["version","rootTaskId","action","expectedHierarchyRevision","expectedBindingRevision","acceptanceReceiptId"];
     if(Object.keys(scope).some(k=>!allowed.includes(k)) || scope.version!==1
@@ -117,8 +130,12 @@ export class TaskWorktreeHierarchyService {
       reservedWorktreeIds,writeWorktreeIds:isSync ? [...input.sourceWorktreeIds] : [targetId]};
   }
 
-  async assertIdle(ids,includeQueued=false) { return (await this.store.assertTaskWorktreesIdle(ids.filter(id=>id!==deliveryMergeTarget.getStore()),includeQueued)); }
+  async assertIdle(ids,includeQueued=false) {
+    const remaining = ids.filter(id=>!deliveryOwnsWorktree(id));
+    if (remaining.length) return this.store.assertTaskWorktreesIdle(remaining,includeQueued);
+  }
   async assertOperationFresh(plan,jobId) {
+    if (isReclamationMerge(plan)) return;
     if(!plan.taskScope) { (await this.store.assertStandaloneWorktreeMutation?.({worktreeIds:plan.items.map(w=>w.worktreeId)}));return; }
     const scope=plan.taskScope,root=(await this.resolveTaskDelivery(scope.rootTaskId));
     if (plan.operationType !== "sync") await this.assertIdle(plan.reservedWorktreeIds ?? [],(await this.store.getWorktreeIntegrationJob?.(jobId))?.status==="awaiting_confirmation");
