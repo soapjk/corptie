@@ -313,7 +313,7 @@ final class SessionPresentationCacheTests: XCTestCase {
         commands.objectWillChange.sink { commandInvalidations += 1 }.store(in: &cancellables)
 
         supplementary.isLoadingContextReferences = true
-        supplementary.isLoadingProjectWorktrees = true
+        supplementary.isLoadingRepositoryWorktrees = true
         supplementary.isLoadingScheduledTasks = true
         commands.isSendingMessage = true
         commands.scheduledTaskMutationIds.insert("task-a")

@@ -133,7 +133,7 @@ struct PadEntityCommandTests {
         let other = PadConnection(transportOverride: try await connection.transport())
         other.serverID = "server:b"; other.address = connection.address
         #expect(!state.matches(other))
-        _ = await state.run(other, target: .work("work:a"), kind: "work_delete", label: "删除 Work") { api, requestID in
+        _ = await state.run(other, target: .work("work:a"), kind: "work_delete", label: "删除项目") { api, requestID in
             try await api.workCommand(workId: "work:a", command: .delete, body: ClientEntityRequest(requestId: requestID))
         }
         #expect(EntityProtocol.posts == 0 && state.pending == nil)

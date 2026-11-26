@@ -4,13 +4,13 @@ import Testing
 
 struct CorptieTaskCompletionSubmissionTests {
     @Test func frozenSubmissionDoesNotFollowLaterSelectionOrViewReuse() throws {
-        let first = try task(id: "task:first", workId: "work:one", title: "First")
-        let second = try task(id: "task:second", workId: "work:one", title: "Second")
+        let first = try task(id: "task:first", projectId: "project:one", title: "First")
+        let second = try task(id: "task:second", projectId: "project:one", title: "Second")
         let receipt = CorptieTaskCompletionIntentReceipt(
             receiptId: "receipt:first",
             intentToken: "opaque:first",
             taskId: first.id,
-            workId: first.workId,
+            projectId: first.projectId,
             interactionId: "click:first",
             uiSurface: "task_completion_confirmation",
             issuedAt: "2026-08-29T00:00:00Z",
@@ -34,12 +34,12 @@ struct CorptieTaskCompletionSubmissionTests {
     }
 
     @Test func staleOrCrossCorptieTaskReceiptCannotBeFrozen() throws {
-        let target = try task(id: "task:target", workId: "work:one", title: "Target")
+        let target = try task(id: "task:target", projectId: "project:one", title: "Target")
         let crossReceipt = CorptieTaskCompletionIntentReceipt(
             receiptId: "receipt:other",
             intentToken: "opaque:other",
             taskId: "task:other",
-            workId: target.workId,
+            projectId: target.projectId,
             interactionId: "click:other",
             uiSurface: "task_edit_status_confirmation",
             issuedAt: "2026-08-29T00:00:00Z",
@@ -56,10 +56,10 @@ struct CorptieTaskCompletionSubmissionTests {
     }
 
     @Test func retryRetainsExactlyTheSameImmutableCapability() throws {
-        let target = try task(id: "task:retry", workId: "work:one", title: "Retry")
+        let target = try task(id: "task:retry", projectId: "project:one", title: "Retry")
         let receipt = CorptieTaskCompletionIntentReceipt(
             receiptId: "receipt:retry", intentToken: "opaque:retry",
-            taskId: target.id, workId: target.workId,
+            taskId: target.id, projectId: target.projectId,
             interactionId: "click:retry", uiSurface: "task_completion_confirmation",
             issuedAt: "2026-08-29T00:00:00Z", expiresAt: "2026-08-29T00:05:00Z",
             purpose: "task_completion"
@@ -73,10 +73,10 @@ struct CorptieTaskCompletionSubmissionTests {
     }
 }
 
-private func task(id: String, workId: String, title: String) throws -> CorptieTask {
+private func task(id: String, projectId: String, title: String) throws -> CorptieTask {
     let data = try JSONSerialization.data(withJSONObject: [
         "id": id,
-        "workId": workId,
+        "projectId": projectId,
         "title": title,
         "description": "",
         "acceptanceCriteria": "",

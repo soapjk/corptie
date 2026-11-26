@@ -5,18 +5,18 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct ProjectWorktreeStatusChip: View {
-    let status: ProjectWorktreeStatusResponse
+struct RepositoryWorktreeStatusChip: View {
+    let status: RepositoryWorktreeStatusResponse
     var showsSurface = true
 
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: "arrow.triangle.branch")
                 .font(.system(size: 10, weight: .semibold))
-            Text("\(status.project.pendingWorktreeCount)")
+            Text("\(status.repository.pendingWorktreeCount)")
                 .font(.system(size: 10, weight: .bold, design: .rounded))
         }
-        .foregroundStyle(status.project.pendingWorktreeCount > 0 ? CorptiePalette.amber : CorptiePalette.secondaryText)
+        .foregroundStyle(status.repository.pendingWorktreeCount > 0 ? CorptiePalette.amber : CorptiePalette.secondaryText)
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background {
@@ -29,8 +29,8 @@ struct ProjectWorktreeStatusChip: View {
 
 }
 
-struct ProjectServiceStatusDot: View {
-    let status: ProjectServiceStatus
+struct RepositoryServiceStatusDot: View {
+    let status: RepositoryServiceStatus
 
     var body: some View {
         Circle()
@@ -54,7 +54,7 @@ struct ProjectServiceStatusDot: View {
         case "stale": return L10n("Service is running older or modified code")
         case "configurationMismatch": return L10n("Service profile does not match the selected profile")
         case "unverifiedBuild": return L10n("Running build cannot be verified")
-        case "toolsetUpdateRequired": return L10n("Update the project toolset to verify this service")
+        case "toolsetUpdateRequired": return L10n("Update the repository toolset to verify this service")
         case "unhealthy": return L10n("Service is running but unhealthy")
         case "stopped": return L10n("Service is stopped")
         default: return L10n("Service version is unknown")
@@ -63,16 +63,16 @@ struct ProjectServiceStatusDot: View {
 }
 
 @MainActor
-final class ProjectWorktreeWindowManager {
-    static let shared = ProjectWorktreeWindowManager()
-    private var controller: ProjectWorktreeWindowController?
+final class RepositoryWorktreeWindowManager {
+    static let shared = RepositoryWorktreeWindowManager()
+    private var controller: RepositoryWorktreeWindowController?
 
     func show(backendClient: BackendClient) {
         if let controller {
             controller.show()
             return
         }
-        let controller = ProjectWorktreeWindowController(backendClient: backendClient) { [weak self] in
+        let controller = RepositoryWorktreeWindowController(backendClient: backendClient) { [weak self] in
             self?.controller = nil
         }
         self.controller = controller
@@ -85,13 +85,13 @@ final class ProjectWorktreeWindowManager {
 }
 
 @MainActor
-private final class ProjectWorktreeWindowController: NSObject, NSWindowDelegate {
+private final class RepositoryWorktreeWindowController: NSObject, NSWindowDelegate {
     private let panel: NSPanel
     private let didClose: () -> Void
 
     init(backendClient: BackendClient, didClose: @escaping () -> Void) {
         self.didClose = didClose
-        let content = ProjectWorktreeManagerView()
+        let content = RepositoryWorktreeManagerView()
             .environmentObject(backendClient)
         let hostingController = NSHostingController(rootView: content)
         let panel = NSPanel(
@@ -100,7 +100,7 @@ private final class ProjectWorktreeWindowController: NSObject, NSWindowDelegate 
             backing: .buffered,
             defer: false
         )
-        panel.title = L10n("Project Worktrees")
+        panel.title = L10n("Repository Worktrees")
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
@@ -133,13 +133,13 @@ private final class ProjectWorktreeWindowController: NSObject, NSWindowDelegate 
 
 struct PendingWorktreeDeletion: Identifiable {
     let id = UUID()
-    let worktree: ProjectWorktreeStatus
+    let worktree: RepositoryWorktreeStatus
     let deleteSessions: Bool
     let restartService: Bool
 }
 
-enum ProjectWorktreeCleanupPolicy {
-    static func eligibleWorktrees(from worktrees: [ProjectWorktreeStatus]) -> [ProjectWorktreeStatus] {
+enum RepositoryWorktreeCleanupPolicy {
+    static func eligibleWorktrees(from worktrees: [RepositoryWorktreeStatus]) -> [RepositoryWorktreeStatus] {
         worktrees.filter { worktree in
             !worktree.isMain
                 && worktree.availability == "available"
@@ -150,7 +150,7 @@ enum ProjectWorktreeCleanupPolicy {
     }
 }
 
-enum ProjectWorktreeIntegrationEntryState: Equatable {
+enum RepositoryWorktreeIntegrationEntryState: Equatable {
     case ready
     case noEligibleWorktrees
     case unresolvedConflicts
@@ -169,9 +169,9 @@ enum ProjectWorktreeIntegrationEntryState: Equatable {
     }
 }
 
-enum ProjectGitHubPushSelection {
+enum RepositoryGitHubPushSelection {
     static func status(
-        for worktree: ProjectWorktreeStatus?,
+        for worktree: RepositoryWorktreeStatus?,
         fallback: GitHubPushStatus?
     ) -> GitHubPushStatus? {
         worktree?.gitHubPush ?? fallback

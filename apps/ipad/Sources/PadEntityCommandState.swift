@@ -55,7 +55,7 @@ final class PadEntityCommandState {
                 pending = record
             } else {
                 recoveryBlocked = true
-                notice = "无法读取本地操作记录。为避免重复执行，已停止 Work / Task 管理操作。"
+                notice = "无法读取本地操作记录。为避免重复执行，已停止项目 / Task 管理操作。"
             }
         }
     }
@@ -166,7 +166,7 @@ final class PadEntityCommandState {
     static func explain(_ failure: ClientServiceFailure, label: String) -> String {
         switch failure.code {
         case "TASK_DELETING": return "该 Task 正在删除，无法\(label)。"
-        case "WORK_TASK_DELETING": return "Work 内有 Task 正在删除，请稍后再试。"
+        case "WORK_TASK_DELETING": return "项目内有 Task 正在删除，请稍后再试。"
         case "TASK_ARCHIVED": return "Task 已归档。"
         case "TASK_NOT_ARCHIVED": return "Task 未归档。"
         case "TASK_COMPLETED": return "已完成的 Task 不需要归档。"

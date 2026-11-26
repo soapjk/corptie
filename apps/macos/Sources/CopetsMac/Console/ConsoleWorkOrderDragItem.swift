@@ -2,10 +2,10 @@ import CoreTransferable
 import Foundation
 import UniformTypeIdentifiers
 
-/// An in-memory, Work-only payload; external text and Task drops cannot reorder Works.
-struct ConsoleWorkOrderDragItem: Transferable, Sendable {
+/// An in-memory, Project-only payload; external text and Task drops cannot reorder Projects.
+struct ConsoleProjectOrderDragItem: Transferable, Sendable {
     let id: String
-    static let typeIdentifier = "com.corptie.work-order"
+    static let typeIdentifier = "com.corptie.project-order"
 
     static var transferRepresentation: some TransferRepresentation {
         DataRepresentation(contentType: UTType(exportedAs: typeIdentifier)) { item in

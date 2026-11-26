@@ -6,7 +6,7 @@ struct CorptieTaskBoardView: View {
     @ObservedObject private var client = EntityAPIClient.shared
     @ObservedObject private var backendClient = BackendClient.shared
     @EnvironmentObject private var router: AppTabRouter
-    let work: Work?
+    let project: Project?
     let items: [CorptieTask]
     @Binding var selectedCorptieTaskId: String?
     let pendingDeletionIds: Set<String>
@@ -16,18 +16,18 @@ struct CorptieTaskBoardView: View {
     var onRequestLoadMore: () async -> Void = {}
     @State private var boardItems: [CorptieTask] = []
     @State private var isCreating = false
-    @State private var isCreatingWorkChat = false
+    @State private var isCreatingProjectChat = false
     @State private var collapsedColumns: Set<CorptieTaskColumn> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(work?.name ?? L10n("All"))
+                Text(project?.name ?? L10n("All"))
                     .font(.title3.bold())
                 Spacer()
-                if work != nil {
+                if project != nil {
                     Button {
-                        openOrCreateWorkDiscussion()
+                        openOrCreateProjectDiscussion()
                     } label: {
                         Label(L10n("讨论"), systemImage: "bubble.left.and.bubble.right")
                     }
@@ -69,9 +69,9 @@ struct CorptieTaskBoardView: View {
         .onAppear { boardItems = items }
         .onChange(of: items) { _, newValue in boardItems = newValue }
         .sheet(isPresented: $isCreating) {
-            if let work {
+            if let project {
                 CorptieTaskCreateView(
-                    initialWorkId: work.id
+                    initialProjectId: project.id
                 ) { created in
                     if !boardItems.contains(where: { $0.id == created.id }) {
                         boardItems.append(created)
@@ -80,25 +80,25 @@ struct CorptieTaskBoardView: View {
                 }
             }
         }
-        .sheet(isPresented: $isCreatingWorkChat) {
-            if let work {
-                NewSessionCreationSheet(fixedWork: work) { session in
+        .sheet(isPresented: $isCreatingProjectChat) {
+            if let project {
+                NewSessionCreationSheet(fixedProject: project) { session in
                     router.openSession(session.id, source: .createdSession)
                 }
             }
         }
     }
 
-    private func openOrCreateWorkDiscussion() {
-        guard let work else { return }
-        switch WorkDiscussionRouteDecision.resolve(
-            workId: work.id,
+    private func openOrCreateProjectDiscussion() {
+        guard let project else { return }
+        switch ProjectDiscussionRouteDecision.resolve(
+            projectId: project.id,
             sessions: backendClient.sessions
         ) {
         case .open(let sessionId):
             router.openSession(sessionId, source: .userSelection)
         case .create:
-            isCreatingWorkChat = true
+            isCreatingProjectChat = true
         }
     }
 }

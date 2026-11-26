@@ -30,10 +30,10 @@ struct EntityRefreshGeneration: Equatable {
 
 /// Constant-size change signal for the Session grouping projection. Holding
 /// entity dictionaries here made `removeDuplicates()` deep-compare every Task,
-/// Work and Role on each State frame.
+/// Project and Role on each State frame.
 private struct SessionGroupingCommitCounters: Equatable {
     let tasks: UInt64
-    let works: UInt64
+    let projects: UInt64
     let roles: UInt64
 }
 
@@ -46,7 +46,7 @@ final class EntityAPIClient: ObservableObject {
     static let shared = EntityAPIClient()
 
     private let appState: AppStateStore
-    var works: [Work] { appState.works }
+    var projects: [Project] { appState.projects }
     var roles: [Role] { appState.roles }
     var tasks: [CorptieTask] { appState.tasks }
     /// Direct resource lookup; never materialize or scan the sorted inventory for a menu.
@@ -58,7 +58,7 @@ final class EntityAPIClient: ObservableObject {
     private var taskChildrenLoads = Set<String>()
     @Published private(set) var browsedTasksHasMore = false
     @Published private(set) var browsedMemoriesHasMore = false
-    @Published private(set) var worksLoadError: String?
+    @Published private(set) var projectsLoadError: String?
     @Published private(set) var workspaces: [WorkspaceResource] = []
 
     var repositories: [GitRepository] { appState.repositories }
@@ -68,10 +68,10 @@ final class EntityAPIClient: ObservableObject {
     private let skillDeletionHTTPClient = SkillDeletionHTTPClient()
 
     private let baseURL = CorptieAppEnvironment.backendBaseURL
-    private var worksRefreshGeneration = EntityRefreshGeneration()
+    private var projectsRefreshGeneration = EntityRefreshGeneration()
     private var appStateCancellables = Set<AnyCancellable>()
     private var browsedTasksNextCursor: String?
-    private var browsedTasksWorkId: String?
+    private var browsedTasksProjectId: String?
     private var browsedTasks: [CorptieTask] = []
     private var browsedMemories: [MemoryItem] = []
     private var browsedMemoryQueryItems: [URLQueryItem] = []
@@ -100,7 +100,7 @@ final class EntityAPIClient: ObservableObject {
             .store(in: &appStateCancellables)
 
         appState.$commitToken
-            .map { SessionGroupingCommitCounters(tasks: $0.tasks, works: $0.works, roles: $0.roles) }
+            .map { SessionGroupingCommitCounters(tasks: $0.tasks, projects: $0.projects, roles: $0.roles) }
             .removeDuplicates()
             .dropFirst()
             .receive(on: DispatchQueue.main)
@@ -110,33 +110,33 @@ final class EntityAPIClient: ObservableObject {
             .store(in: &appStateCancellables)
     }
 
-    func refreshWorks() async {
-        let generation = worksRefreshGeneration.begin()
+    func refreshProjects() async {
+        let generation = projectsRefreshGeneration.begin()
         isLoading = true
         defer {
-            if worksRefreshGeneration.isCurrent(generation) {
+            if projectsRefreshGeneration.isCurrent(generation) {
                 isLoading = false
             }
         }
         do {
             await AppStateSyncController.shared.refreshSnapshot()
-            guard worksRefreshGeneration.isCurrent(generation) else { return }
+            guard projectsRefreshGeneration.isCurrent(generation) else { return }
             if let syncError = appState.syncError { throw EntityLaunchError(message: syncError, code: "STATE_SYNC_FAILED") }
-            worksLoadError = nil
+            projectsLoadError = nil
             errorMessage = nil
         } catch {
-            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.refreshWorks")
-            guard worksRefreshGeneration.isCurrent(generation) else { return }
-            worksLoadError = error.localizedDescription
+            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.refreshProjects")
+            guard projectsRefreshGeneration.isCurrent(generation) else { return }
+            projectsLoadError = error.localizedDescription
             errorMessage = error.localizedDescription
         }
     }
 
     /// Entity requests made while the production launch agent is still starting
     /// are retried when the canonical backend Session stream becomes available.
-    /// This keeps the first Work view in sync without requiring a Tab switch.
+    /// This keeps the first Project view in sync without requiring a Tab switch.
     func refreshAfterBackendConnected() async {
-        await refreshWorks()
+        await refreshProjects()
         await refreshWorkspaces()
         await refreshRepositories()
         await refreshRoles()
@@ -173,28 +173,28 @@ final class EntityAPIClient: ObservableObject {
         errorMessage = appState.syncError
     }
 
-    func tasks(for work: Work) async -> [CorptieTask]? {
-        await loadBrowsedTasks(workId: work.id, reset: true)
+    func tasks(for project: Project) async -> [CorptieTask]? {
+        await loadBrowsedTasks(projectId: project.id, reset: true)
     }
 
     func allCorptieTasks() async -> [CorptieTask]? {
-        await loadBrowsedTasks(workId: nil, reset: true)
+        await loadBrowsedTasks(projectId: nil, reset: true)
     }
 
     func loadMoreBrowsedTasks() async -> [CorptieTask]? {
         guard browsedTasksHasMore, browsedTasksNextCursor != nil else { return browsedTasks }
-        return await loadBrowsedTasks(workId: browsedTasksWorkId, reset: false)
+        return await loadBrowsedTasks(projectId: browsedTasksProjectId, reset: false)
     }
 
     func clearCorptieTasksLoadError() {
         tasksLoadError = nil
     }
-    func loadTaskParentChoices(workID: String) async {
+    func loadTaskParentChoices(projectID: String) async {
         struct Page: Decodable { let tasks: [CorptieTask]; let nextCursor: String? }
         var cursor: String?
         do {
             repeat {
-                var url=URLComponents(url:baseURL.appending(path:"works/\(workID)/task-hierarchy"),resolvingAgainstBaseURL:false)!
+                var url=URLComponents(url:baseURL.appending(path:"projects/\(projectID)/task-hierarchy"),resolvingAgainstBaseURL:false)!
                 url.queryItems=[.init(name:"parentTaskId",value:"root"),.init(name:"limit",value:"100")]
                 if let cursor { url.queryItems?.append(.init(name:"cursor",value:cursor)) }
                 let (data,response)=try await URLSession.shared.data(from:url.url!)
@@ -214,7 +214,7 @@ final class EntityAPIClient: ObservableObject {
         if more && taskChildrenCursors[parent.id] == nil { return }
         do {
             let cursor=more ? taskChildrenCursors[parent.id] : nil
-                var url=URLComponents(url:baseURL.appending(path:"works/\(parent.workId)/task-hierarchy"),resolvingAgainstBaseURL:false)!
+                var url=URLComponents(url:baseURL.appending(path:"projects/\(parent.projectId)/task-hierarchy"),resolvingAgainstBaseURL:false)!
                 url.queryItems=[URLQueryItem(name:"parentTaskId",value:parent.id),URLQueryItem(name:"limit",value:"100"),URLQueryItem(name:"includeArchived",value:"true")]
                 if let cursor {url.queryItems?.append(.init(name:"cursor",value:cursor))}
                 let (data,response)=try await URLSession.shared.data(from:url.url!)
@@ -252,9 +252,9 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
-    private func loadBrowsedTasks(workId: String?, reset: Bool) async -> [CorptieTask]? {
+    private func loadBrowsedTasks(projectId: String?, reset: Bool) async -> [CorptieTask]? {
         do {
-            let endpoint = workId.map { baseURL.appending(path: "works/\($0)/tasks") }
+            let endpoint = projectId.map { baseURL.appending(path: "projects/\($0)/tasks") }
                 ?? baseURL.appending(path: "tasks")
             var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)!
             var queryItems = [
@@ -274,13 +274,13 @@ final class EntityAPIClient: ObservableObject {
                 )
             }
             let page = try decoder.decode(CorptieTaskListEnvelope.self, from: data)
-            if reset || browsedTasksWorkId != workId {
+            if reset || browsedTasksProjectId != projectId {
                 browsedTasks = page.tasks
             } else {
                 var knownIDs = Set(browsedTasks.map(\.id))
                 browsedTasks.append(contentsOf: page.tasks.filter { knownIDs.insert($0.id).inserted })
             }
-            browsedTasksWorkId = workId
+            browsedTasksProjectId = projectId
             browsedTasksHasMore = page.hasMore == true
             browsedTasksNextCursor = page.nextCursor
             tasksLoadError = nil
@@ -509,7 +509,7 @@ final class EntityAPIClient: ObservableObject {
                 throw EntityLaunchError(message: envelope?.displayMessage ?? L10n("Unable to authorize CorptieTask completion"), code: envelope?.code)
             }
             let receipt = try decoder.decode(CorptieTaskCompletionIntentReceipt.self, from: data)
-            guard receipt.taskId == task.id, receipt.workId == task.workId,
+            guard receipt.taskId == task.id, receipt.projectId == task.projectId,
                   receipt.interactionId == interactionId else {
                 throw EntityLaunchError(message: L10n("Completion authorization target mismatch"), code: "COMPLETION_INTENT_TARGET_MISMATCH")
             }
@@ -684,9 +684,9 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
-    // 创建 CorptieTask 及其伴生 Work Session：统一 POST /tasks，一次返回两者。
+    // 创建 CorptieTask 及其伴生 Project Session：统一 POST /tasks，一次返回两者。
     @discardableResult
-    func createCorptieTask(id: String? = nil, workId: String, title: String, mainRoleId: String? = nil,
+    func createCorptieTask(id: String? = nil, projectId: String, title: String, mainRoleId: String? = nil,
                         priority: String? = nil,
                         providerId: String,
                         model: String? = nil,
@@ -695,11 +695,11 @@ final class EntityAPIClient: ObservableObject {
                         sourceSession explicitSourceSession: TaskSession? = nil) async -> CorptieTask? {
         let backendClient = BackendClient.shared
         guard let sourceSession = CorptieTaskSessionSourcePolicy.resolve(
-            workId: workId,
+            projectId: projectId,
             preferred: explicitSourceSession ?? backendClient.selectedSession,
             sessions: backendClient.sessions
         ), let sourceSessionId = CorptieTaskSessionSourcePolicy.sourceSessionId(for: sourceSession) else {
-            errorMessage = L10n("所属 Work 没有可用于创建 CorptieTask 的 Session。")
+            errorMessage = L10n("所属项目没有可用于创建 CorptieTask 的 Session。")
             return nil
         }
         var request = URLRequest(url: baseURL.appending(path: "tasks"))
@@ -711,7 +711,7 @@ final class EntityAPIClient: ObservableObject {
         }
         let operationId = id?.isEmpty == false ? id! : "task-create:\(UUID().uuidString.lowercased())"
         var body: [String: Any] = [
-            "workId": workId,
+            "projectId": projectId,
             "title": title,
             "providerId": providerId,
             "sourceSessionId": sourceSessionId,
@@ -1127,11 +1127,11 @@ final class EntityAPIClient: ObservableObject {
         }
         let backendClient = BackendClient.shared
         guard let sourceSession = CorptieTaskSessionSourcePolicy.resolve(
-            workId: task.workId,
+            projectId: task.projectId,
             preferred: explicitSourceSession ?? backendClient.selectedSession,
             sessions: backendClient.sessions
         ), let sourceSessionId = CorptieTaskSessionSourcePolicy.sourceSessionId(for: sourceSession) else {
-            let message = L10n("所属 Work 没有可用于启动 CorptieTask 的 Session。")
+            let message = L10n("所属项目没有可用于启动 CorptieTask 的 Session。")
             errorMessage = message
             return .failure(message: message, code: "SOURCE_SESSION_NOT_FOUND")
         }
@@ -1140,7 +1140,7 @@ final class EntityAPIClient: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(sourceSessionId, forHTTPHeaderField: "X-Corptie-Logical-Session-Id")
         let idempotencyKey = "task-start:\(taskId):\(roleId):\(providerId)" + (dispatchInitialTurn ? "" : ":prepare-chat")
-        let command = WorkSessionStartRequest(
+        let command = ProjectSessionStartRequest(
             taskId: taskId,
             assigneeRoleId: roleId,
             expectedTaskVersion: task.resourceVersion,
@@ -1165,16 +1165,16 @@ final class EntityAPIClient: ObservableObject {
                 errorMessage = message
                 return .failure(message: message, code: envelope?.code)
             }
-            let created = try decoder.decode(WorkSessionCreateEnvelope.self, from: data)
+            let created = try decoder.decode(ProjectSessionCreateEnvelope.self, from: data)
             let startup = created.start
             guard startup.receipt.taskId == taskId,
                   created.session.taskId == startup.receipt.taskId,
-                  created.session.workId == startup.receipt.workId,
+                  created.session.projectId == startup.receipt.projectId,
                   created.session.sessionKind == .worker,
                   (startup.receipt.logicalSessionId.hasPrefix("session:")
                     || startup.receipt.logicalSessionId.hasPrefix("logical:")) else {
                 throw EntityLaunchError(
-                    message: L10n("Work Session startup receipt is missing or mismatched"),
+                    message: L10n("Project Session startup receipt is missing or mismatched"),
                     code: "START_RECEIPT_MISMATCH"
                 )
             }
@@ -1226,14 +1226,14 @@ final class EntityAPIClient: ObservableObject {
     }
 
     @discardableResult
-    func startWorkChat(
-        workId: String,
+    func startProjectChat(
+        projectId: String,
         roleId: String,
         providerId: String,
         title: String? = nil,
         prompt: String? = nil
     ) async -> EntitySessionLaunchResult {
-        var request = URLRequest(url: baseURL.appending(path: "works/\(workId)/sessions"))
+        var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)/sessions"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = ["agentId": roleId, "providerId": providerId]
@@ -1244,7 +1244,7 @@ final class EntityAPIClient: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                 let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                let message = envelope?.error ?? "启动 Work Chat 失败（HTTP \(http.statusCode)）"
+                let message = envelope?.error ?? "启动项目讨论失败（HTTP \(http.statusCode)）"
                 errorMessage = message
                 return .failure(message: message, code: envelope?.code)
             }
@@ -1252,18 +1252,18 @@ final class EntityAPIClient: ObservableObject {
             errorMessage = nil
             return .success(session)
         } catch {
-            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.startWorkChat")
+            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.startProjectChat")
             errorMessage = error.localizedDescription
             return .failure(message: error.localizedDescription)
         }
     }
 
-    // 更新 Work：PATCH /works/:id → work（直接返回对象）
+    // 更新 Project：PATCH /projects/:id → project（直接返回对象）
     @discardableResult
-    func updateWork(workId: String, name: String? = nil, description: String? = nil,
+    func updateProject(projectId: String, name: String? = nil, description: String? = nil,
                          profile: String? = nil, tags: [String]? = nil,
-                         contributorRoleIds: [String]? = nil) async -> Work? {
-        var request = URLRequest(url: baseURL.appending(path: "works/\(workId)"))
+                         contributorRoleIds: [String]? = nil) async -> Project? {
+        var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)"))
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = [:]
@@ -1273,16 +1273,16 @@ final class EntityAPIClient: ObservableObject {
         if let tags { body["tags"] = tags }
         if let contributorRoleIds { body["contributorAgentIds"] = contributorRoleIds }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        if let work = await performEntityMutation(request, as: Work.self) {
-            await refreshWorks()
-            return work
+        if let project = await performEntityMutation(request, as: Project.self) {
+            await refreshProjects()
+            return project
         }
         return nil
     }
 
-    // 删除 Work：DELETE /works/:id → { ok }
-    func workLocalState(workId: String, repair: Bool = false) async throws -> ClientWorkLocalState {
-        var request = URLRequest(url: baseURL.appending(path: "works/\(workId)/local-state"))
+    // 删除 Project：DELETE /projects/:id → { ok }
+    func projectLocalState(projectId: String, repair: Bool = false) async throws -> ClientProjectLocalState {
+        var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)/local-state"))
         if repair {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -1293,24 +1293,24 @@ final class EntityAPIClient: ObservableObject {
             let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
             throw BackendError.message(envelope?.displayMessage ?? L10n("本地目录需要检查"))
         }
-        return try decoder.decode(ClientWorkLocalState.self, from: data)
+        return try decoder.decode(ClientProjectLocalState.self, from: data)
     }
 
-    func deleteWork(workId: String) async -> Bool {
-        var request = URLRequest(url: baseURL.appending(path: "works/\(workId)"))
+    func deleteProject(projectId: String) async -> Bool {
+        var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)"))
         request.httpMethod = "DELETE"
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                errorMessage = envelope?.displayMessage ?? L10n("Unable to delete Work.")
+                errorMessage = envelope?.displayMessage ?? L10n("Unable to delete Project.")
                 return false
             }
             errorMessage = nil
-            await refreshWorks()
+            await refreshProjects()
             return true
         } catch {
-            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.deleteWork")
+            ClientFailureDiagnostics.log(error, operation: "EntityAPIClient.deleteProject")
             errorMessage = error.localizedDescription
             return false
         }
@@ -1400,13 +1400,13 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
-    // 创建 Work：POST /works { name, ... } → 直接返回 work
+    // 创建 Project：POST /projects { name, ... } → 直接返回 project
     @discardableResult
-    func createWork(id: String? = nil, name: String, description: String? = nil,
+    func createProject(id: String? = nil, name: String, description: String? = nil,
                          avatarPath: String? = nil, profile: String = "general", tags: [String] = [],
                          workspaceId: String? = nil,
-                         contributorRoleIds: [String] = []) async -> Work? {
-        var request = URLRequest(url: baseURL.appending(path: "works"))
+                         contributorRoleIds: [String] = []) async -> Project? {
+        var request = URLRequest(url: baseURL.appending(path: "projects"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = ["name": name]
@@ -1418,31 +1418,31 @@ final class EntityAPIClient: ObservableObject {
         if let workspaceId, !workspaceId.isEmpty { body["workspaceId"] = workspaceId }
         if !contributorRoleIds.isEmpty { body["contributorAgentIds"] = contributorRoleIds }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        if let work = await performEntityMutation(request, as: Work.self) {
-            await refreshWorks()
-            return work
+        if let project = await performEntityMutation(request, as: Project.self) {
+            await refreshProjects()
+            return project
         }
         return nil
     }
 
     @discardableResult
-    func setWorkAvatar(workId: String, sourcePath: String) async -> Work? {
-        await patchWorkAvatar(workId: workId, body: ["avatarPath": sourcePath])
+    func setProjectAvatar(projectId: String, sourcePath: String) async -> Project? {
+        await patchProjectAvatar(projectId: projectId, body: ["avatarPath": sourcePath])
     }
 
     @discardableResult
-    func clearWorkAvatar(workId: String) async -> Work? {
-        await patchWorkAvatar(workId: workId, body: ["avatarPath": NSNull()])
+    func clearProjectAvatar(projectId: String) async -> Project? {
+        await patchProjectAvatar(projectId: projectId, body: ["avatarPath": NSNull()])
     }
 
-    private func patchWorkAvatar(workId: String, body: [String: Any]) async -> Work? {
-        var request = URLRequest(url: baseURL.appending(path: "works/\(workId)"))
+    private func patchProjectAvatar(projectId: String, body: [String: Any]) async -> Project? {
+        var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)"))
         request.httpMethod = "PATCH"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        if let work = await performEntityMutation(request, as: Work.self) {
-            await refreshWorks()
-            return work
+        if let project = await performEntityMutation(request, as: Project.self) {
+            await refreshProjects()
+            return project
         }
         return nil
     }
@@ -1477,7 +1477,7 @@ final class EntityAPIClient: ObservableObject {
         }
     }
 
-    /// 注册普通文件夹 Workspace；Git 是可选能力，不是 Work 的前置条件。
+    /// 注册普通文件夹 Workspace；Git 是可选能力，不是 Project 的前置条件。
     @discardableResult
     func registerWorkspace(path: String, initializeGit: Bool = false) async -> WorkspaceRegistrationResult {
         var request = URLRequest(url: baseURL.appending(path: "workspaces/detect"))

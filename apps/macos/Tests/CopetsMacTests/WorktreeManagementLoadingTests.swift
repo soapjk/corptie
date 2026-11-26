@@ -15,8 +15,8 @@ struct WorktreeManagementLoadingTests {
         recorder.setDetail(Self.detail(repositoryId: "repository:one", worktrees: [
             main, Self.worktree("wt:new", branch: "new")
         ]), for: "repository:one")
-        let project = try await client.scanMainIntegrationSources(repositoryID: "repository:one")
-        #expect(project.worktrees.map(\.worktreeId) == ["wt:main", "wt:new"])
+        let inventory = try await client.scanMainIntegrationSources(repositoryID: "repository:one")
+        #expect(inventory.worktrees.map(\.worktreeId) == ["wt:main", "wt:new"])
         #expect(recorder.count(path: "/worktree-management/repositories/repository:one") == 2)
     }
 
@@ -26,7 +26,7 @@ struct WorktreeManagementLoadingTests {
             worktrees: [Self.worktree("wt:main", branch: "main", isMain: true), Self.worktree("wt:feature", branch: "feature").replacingOccurrences(of: "\"mergedIntoMain\":true", with: "\"mergedIntoMain\":false")])])
         let client = makeClient(recorder: recorder)
         await client.loadRepositories()
-        let tree = try #require(client.detail?.project.worktrees.last)
+        let tree = try #require(client.detail?.inventory.worktrees.last)
         let before = recorder.count(path: "/worktree-management/repositories/repository:one")
         recorder.setDetail(Self.detail(repositoryId: "repository:one", worktrees: [
             Self.worktree("wt:main", branch: "main", isMain: true), Self.worktree("wt:feature", branch: "feature")]), for: "repository:one")
@@ -38,12 +38,12 @@ struct WorktreeManagementLoadingTests {
         #expect(await client.receiveJobEvent(event))
         await mutation.value
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while client.detail?.project.worktrees.last?.mergedIntoMain != true && ContinuousClock.now < deadline {
+        while client.detail?.inventory.worktrees.last?.mergedIntoMain != true && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(recorder.count(path: "/worktree-management/repositories/repository:one") > before)
         #expect(client.job?.status == "completed")
-        #expect(client.detail?.project.worktrees.last?.mergedIntoMain == true)
+        #expect(client.detail?.inventory.worktrees.last?.mergedIntoMain == true)
     }
 
     @MainActor
@@ -57,10 +57,10 @@ struct WorktreeManagementLoadingTests {
         await client.loadRepositories()
 
         #expect(client.listLoadState == .loaded)
-        #expect(client.detail?.project.worktrees.map(\.worktreeId) == ["wt:main", "wt:z"])
+        #expect(client.detail?.inventory.worktrees.map(\.worktreeId) == ["wt:main", "wt:z"])
         #expect(client.selection.worktreeId == "wt:main")
         #expect(recorder.count(path: "/worktree-management/repositories/repository:one") == 1)
-        #expect(recorder.count(path: "/projects/repository:one/development-service") == 1)
+        #expect(recorder.count(path: "/repositories/repository:one/development-service") == 1)
         #expect(client.lastLoadMetrics?.cacheHit == false)
     }
 
@@ -77,7 +77,7 @@ struct WorktreeManagementLoadingTests {
 
         #expect(recorder.count(path: "/worktree-management/repositories") == 2)
         #expect(recorder.count(path: "/worktree-management/repositories/repository:one") == 1)
-        #expect(recorder.count(path: "/projects/repository:one/development-service") == 1)
+        #expect(recorder.count(path: "/repositories/repository:one/development-service") == 1)
         #expect(client.lastLoadMetrics?.cacheHit == true)
     }
 
@@ -99,7 +99,7 @@ struct WorktreeManagementLoadingTests {
         await client.activate()
 
         #expect(recorder.count(path: "/worktree-management/repositories") == 1)
-        #expect(client.detail?.project.worktrees.map(\.worktreeId) == ["wt:main"])
+        #expect(client.detail?.inventory.worktrees.map(\.worktreeId) == ["wt:main"])
         #expect(client.isLoading == false)
     }
 
@@ -219,7 +219,7 @@ struct WorktreeManagementLoadingTests {
         await client.loadRepositories()
 
         #expect(client.listLoadState == .loaded)
-        #expect(client.detail?.project.worktrees.isEmpty == true)
+        #expect(client.detail?.inventory.worktrees.isEmpty == true)
         #expect(client.selection.worktreeId == nil)
     }
 
@@ -238,7 +238,7 @@ struct WorktreeManagementLoadingTests {
 
         #expect(client.listLoadState == .loaded)
         #expect(client.errorMessage == nil)
-        #expect(client.detail?.project.mainHeadOid == nil)
+        #expect(client.detail?.inventory.mainHeadOid == nil)
         #expect(client.selectedWorktree?.headOid == nil)
     }
 
@@ -262,7 +262,7 @@ struct WorktreeManagementLoadingTests {
         await client.refreshSelected()
 
         #expect(client.listLoadState == .loaded)
-        #expect(client.detail?.project.worktrees.map(\.worktreeId) == ["wt:main", "wt:new"])
+        #expect(client.detail?.inventory.worktrees.map(\.worktreeId) == ["wt:main", "wt:new"])
         #expect(recorder.count(path: "/worktree-management/repositories/repository:one") == 2)
     }
 
@@ -297,8 +297,8 @@ struct WorktreeManagementLoadingTests {
             Issue.record("Expected the dirty Worktree to be selected")
             return
         }
-        let preparePath = "/projects/repository:one/workspaces/wt:dirty/actions/commit-prepare"
-        let messagePath = "/projects/repository:one/workspaces/wt:dirty/actions/commit-message"
+        let preparePath = "/repositories/repository:one/workspaces/wt:dirty/actions/commit-prepare"
+        let messagePath = "/repositories/repository:one/workspaces/wt:dirty/actions/commit-message"
 
         let preparation = await client.prepareIndividualOperation(for: selected)
 
@@ -334,7 +334,7 @@ struct WorktreeManagementLoadingTests {
         currentTime.addTimeInterval(16)
         await client.loadRepositories()
 
-        #expect(client.detail?.project.worktrees.map(\.worktreeId) == ["wt:main", "wt:changed"])
+        #expect(client.detail?.inventory.worktrees.map(\.worktreeId) == ["wt:main", "wt:changed"])
         #expect(recorder.count(path: "/worktree-management/repositories/repository:one") == 2)
         #expect(client.lastLoadMetrics?.cacheHit == false)
     }
@@ -360,11 +360,11 @@ struct WorktreeManagementLoadingTests {
         let reload = Task { await client.loadRepositories(presentsLoadingState: false) }
         while recorder.count(path: "/worktree-management/repositories") < 2 { await Task.yield() }
 
-        #expect(client.detail?.project.worktrees.map(\.worktreeId) == ["wt:main", "wt:cached"])
+        #expect(client.detail?.inventory.worktrees.map(\.worktreeId) == ["wt:main", "wt:cached"])
         #expect(client.isLoading == false)
 
         await reload.value
-        #expect(client.detail?.project.worktrees.map(\.worktreeId) == ["wt:main", "wt:fresh"])
+        #expect(client.detail?.inventory.worktrees.map(\.worktreeId) == ["wt:main", "wt:fresh"])
     }
 
     @MainActor
@@ -406,7 +406,7 @@ struct WorktreeManagementLoadingTests {
             host.layoutSubtreeIfNeeded()
             #expect(abs(host.bounds.width - width) < 1)
             #expect(abs(host.bounds.height - height) < 1)
-            #expect(client.detail?.project.worktrees.count == 200)
+            #expect(client.detail?.inventory.worktrees.count == 200)
             #expect(client.selection.repositoryId == "repository:one")
             #expect(client.selection.worktreeId == "wt:main")
             #expect(window.defaultButtonCell == nil)
@@ -462,7 +462,7 @@ struct WorktreeManagementLoadingTests {
         worktreeId: String
     ) async {
         for _ in 0..<100 {
-            if client.detail?.project.worktrees.first(where: {
+            if client.detail?.inventory.worktrees.first(where: {
                 $0.worktreeId == worktreeId
             })?.gitHubPush != nil { return }
             await Task.yield()
@@ -478,7 +478,7 @@ struct WorktreeManagementLoadingTests {
         let suffix = repositoryId.split(separator: ":").last ?? "repo"
         let encodedMainHeadOid = mainHeadOid.map { "\"\($0)\"" } ?? "null"
         return """
-        {"repository":\(repository(repositoryId)),"project":{"repositoryId":"\(repositoryId)","inventoryVersion":"inventory-\(suffix)","mainWorktreeId":"\(worktrees.first.flatMap { worktreeId(from: $0) } ?? "missing")","mainPath":"/tmp/\(suffix)","mainBranch":"main","mainHeadOid":\(encodedMainHeadOid),"pendingWorktreeCount":0,"worktrees":[\(worktrees.joined(separator: ","))]},"latestJob":null}
+        {"repository":\(repository(repositoryId)),"inventory":{"repositoryId":"\(repositoryId)","inventoryVersion":"inventory-\(suffix)","mainWorktreeId":"\(worktrees.first.flatMap { worktreeId(from: $0) } ?? "missing")","mainPath":"/tmp/\(suffix)","mainBranch":"main","mainHeadOid":\(encodedMainHeadOid),"pendingWorktreeCount":0,"worktrees":[\(worktrees.joined(separator: ","))]},"latestJob":null}
         """
     }
 

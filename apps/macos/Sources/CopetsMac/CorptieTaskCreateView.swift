@@ -12,7 +12,7 @@ enum CorptieTaskCreateFormPolicy {
     @MainActor
     static func validationMessage(
         title: String,
-        workId: String?,
+        projectId: String?,
         roleId: String?
     ) -> String? {
         if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -21,8 +21,8 @@ enum CorptieTaskCreateFormPolicy {
         if !EntityNamePolicy.isValid(title) {
             return EntityNamePolicy.validationMessage
         }
-        if workId == nil {
-            return L10n("请选择 Work。")
+        if projectId == nil {
+            return L10n("请选择项目。")
         }
         if roleId == nil {
             return L10n("请选择负责该 CorptieTask 的角色。")
@@ -44,18 +44,18 @@ enum CorptieTaskCreateProviderPolicy {
     }
 }
 
-// 新建 Task 表单（sheet）。Task 与 Work Session 伴生，创建成功后立即启动其 Session。
+// 新建 Task 表单（sheet）。Task 与 Project Session 伴生，创建成功后立即启动其 Session。
 struct CorptieTaskCreateView: View {
     @ObservedObject private var modelCatalog = BackendClient.shared.modelCatalog
     @ObservedObject private var client = EntityAPIClient.shared
     @ObservedObject private var backendClient = BackendClient.shared
     @Environment(\.dismiss) private var dismiss
-    let initialWorkId: String?
+    let initialProjectId: String?
     let onCreated: (CorptieTask) -> Void
 
     @State private var title = ""
     @State private var priority = "medium"
-    @State private var selectedWorkId: String?
+    @State private var selectedProjectId: String?
     @State private var selectedRoleId: String?
     @State private var selectedProviderId = ""
     @State private var selectedModelId = ""
@@ -73,13 +73,13 @@ struct CorptieTaskCreateView: View {
     @State private var defaultsLoaded = false
     @State private var parentTaskId: String?
     private var parentChoices: [CorptieTask] {
-        client.tasks.filter { $0.workId == selectedWorkId && $0.hierarchy?.canCreateChild == true }
+        client.tasks.filter { $0.projectId == selectedProjectId && $0.hierarchy?.canCreateChild == true }
     }
 
-    init(initialWorkId: String? = nil, parentTaskId: String? = nil, onCreated: @escaping (CorptieTask) -> Void) {
-        self.initialWorkId = initialWorkId
+    init(initialProjectId: String? = nil, parentTaskId: String? = nil, onCreated: @escaping (CorptieTask) -> Void) {
+        self.initialProjectId = initialProjectId
         self.onCreated = onCreated
-        _selectedWorkId = State(initialValue: initialWorkId)
+        _selectedProjectId = State(initialValue: initialProjectId)
         _parentTaskId = State(initialValue:parentTaskId)
     }
 
@@ -103,7 +103,7 @@ struct CorptieTaskCreateView: View {
                         TextField(L10n("Task 标题"), text: $title)
                         EntityNameValidationMessage(value: title)
                     }
-                    workSection
+                    projectSection
                     agentSection
                     if let parentTaskId, let parent = parentChoices.first(where: { $0.id == parentTaskId }) {
                         Label(parent.title, systemImage: "arrow.turn.down.right").font(.callout)
@@ -152,48 +152,48 @@ struct CorptieTaskCreateView: View {
         .interactiveDismissDisabled(isSubmitting)
         .task {
             async let roles: Void = client.refreshRoles()
-            async let works: Void = client.refreshWorks()
+            async let projects: Void = client.refreshProjects()
             if modelCatalog.agentProviders.isEmpty { await backendClient.loadProviders() }
-            _ = await (roles, works)
+            _ = await (roles, projects)
             if let settings = try? await ProviderSettingsAPI.readTaskDefaults() {
                 taskDefaults = settings.value
             }
             defaultsLoaded = true
-            reconcileWorkSelection()
+            reconcileProjectSelection()
             reconcileProviderSelection()
         }
-        .onChange(of: client.works) { _, _ in reconcileWorkSelection() }
-        .onChange(of: selectedWorkId) { _, _ in reconcileAgentSelection(); parentTaskId=nil }
+        .onChange(of: client.projects) { _, _ in reconcileProjectSelection() }
+        .onChange(of: selectedProjectId) { _, _ in reconcileAgentSelection(); parentTaskId=nil }
         .onChange(of: modelCatalog.agentProviders) { _, _ in reconcileProviderSelection() }
         .task(id: selectedProviderId) { await loadModelChoices() }
-        .task(id: selectedWorkId) {
-            if let selectedWorkId { await client.loadTaskParentChoices(workID:selectedWorkId) }
+        .task(id: selectedProjectId) {
+            if let selectedProjectId { await client.loadTaskParentChoices(projectID:selectedProjectId) }
         }
         .onChange(of: selectedModelId) { _, _ in reconcileReasoning() }
     }
 
-    private var availableWorks: [Work] {
-        client.works.sorted { lhs, rhs in
+    private var availableProjects: [Project] {
+        client.projects.sorted { lhs, rhs in
             lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
         }
     }
 
-    private var selectedWork: Work? {
-        guard let selectedWorkId else { return nil }
-        return client.works.first(where: { $0.id == selectedWorkId })
+    private var selectedProject: Project? {
+        guard let selectedProjectId else { return nil }
+        return client.projects.first(where: { $0.id == selectedProjectId })
     }
 
     private var availableAgents: [Role] {
         CorptieTaskCreateFormPolicy.availableAgents(
             from: client.roles,
-            allowedAgentIds: Set(selectedWork?.contributorRoleIds ?? [])
+            allowedAgentIds: Set(selectedProject?.contributorRoleIds ?? [])
         )
     }
 
     private var validationMessage: String? {
         CorptieTaskCreateFormPolicy.validationMessage(
             title: title,
-            workId: selectedWorkId,
+            projectId: selectedProjectId,
             roleId: selectedRoleId
         )
     }
@@ -212,22 +212,22 @@ struct CorptieTaskCreateView: View {
         return true
     }
 
-    private var workSection: some View {
+    private var projectSection: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(L10n("Work *"))
+            Text(L10n("Project *"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Picker(L10n("Work"), selection: $selectedWorkId) {
-                Text(L10n("请选择 Work")).tag(String?.none)
-                ForEach(availableWorks) { work in
-                    Text(work.name).tag(String?.some(work.id))
+            Picker(L10n("Project"), selection: $selectedProjectId) {
+                Text(L10n("请选择项目")).tag(String?.none)
+                ForEach(availableProjects) { project in
+                    Text(project.name).tag(String?.some(project.id))
                 }
             }
             .labelsHidden()
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if defaultsLoaded && availableWorks.isEmpty {
-                Text(L10n("当前没有可用的 Work。"))
+            if defaultsLoaded && availableProjects.isEmpty {
+                Text(L10n("当前没有可用的项目。"))
                     .font(.caption)
                     .foregroundStyle(.red)
             }
@@ -249,8 +249,8 @@ struct CorptieTaskCreateView: View {
             .labelsHidden()
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if defaultsLoaded && selectedWorkId != nil && availableAgents.isEmpty {
-                Text(L10n("当前 Work 没有可用角色，请先在 Work 详情中添加角色。"))
+            if defaultsLoaded && selectedProjectId != nil && availableAgents.isEmpty {
+                Text(L10n("当前项目没有可用角色，请先在项目详情中添加角色。"))
                     .font(.caption)
                     .foregroundStyle(.red)
             }
@@ -278,11 +278,11 @@ struct CorptieTaskCreateView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if creatableProviders.isEmpty {
-                Text(L10n("没有可创建 Work Session 的 Provider，暂时无法创建 CorptieTask。"))
+                Text(L10n("没有可创建项目 Session 的 Provider，暂时无法创建 CorptieTask。"))
                     .font(.caption)
                     .foregroundStyle(.red)
             } else {
-                Text(L10n("创建 CorptieTask 后会立即创建并启动其伴生 Work Session。"))
+                Text(L10n("创建 CorptieTask 后会立即创建并启动其伴生项目 Session。"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -369,14 +369,14 @@ struct CorptieTaskCreateView: View {
         )
     }
 
-    private func reconcileWorkSelection() {
-        guard !availableWorks.isEmpty else { return }
-        if let selectedWorkId,
-           availableWorks.contains(where: { $0.id == selectedWorkId }) {
+    private func reconcileProjectSelection() {
+        guard !availableProjects.isEmpty else { return }
+        if let selectedProjectId,
+           availableProjects.contains(where: { $0.id == selectedProjectId }) {
             return
         }
-        selectedWorkId = availableWorks.first(where: { $0.id == initialWorkId })?.id
-            ?? availableWorks.first?.id
+        selectedProjectId = availableProjects.first(where: { $0.id == initialProjectId })?.id
+            ?? availableProjects.first?.id
     }
 
     private func reconcileAgentSelection() {
@@ -394,19 +394,19 @@ struct CorptieTaskCreateView: View {
             return
         }
         guard validationMessage == nil,
-              let selectedWorkId,
+              let selectedProjectId,
               let selectedRoleId else {
             submissionError = validationMessage ?? L10n("请选择负责该 CorptieTask 的角色。")
             return
         }
         guard !selectedProviderId.isEmpty else {
-            submissionError = L10n("没有可创建 Work Session 的 Provider，无法创建 CorptieTask。")
+            submissionError = L10n("没有可创建项目 Session 的 Provider，无法创建 CorptieTask。")
             return
         }
 
         submissionError = nil
         let requestId = creationId
-        let requestWorkId = selectedWorkId
+        let requestProjectId = selectedProjectId
         let requestTitle = trimmedTitle
         let requestPriority = priority
         let parent=parentChoices.first{$0.id == parentTaskId}
@@ -428,7 +428,7 @@ struct CorptieTaskCreateView: View {
             let created = await PerfStopwatch.measure("CorptieTask.create.request") {
                 await client.createCorptieTask(
                     id: requestId,
-                    workId: requestWorkId,
+                    projectId: requestProjectId,
                     title: requestTitle,
                     mainRoleId: selectedRoleId,
                     priority: requestPriority,

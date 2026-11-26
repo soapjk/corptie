@@ -19,7 +19,7 @@ import AppKit
             "generation": "binding", "revision": "\(revision)", "order": ["session", "summary"],
             "cards": [
                 ["id": "session", "kind": "sessionInfo", "version": 1, "revision": "fixed", "loadState": "ready",
-                 "data": ["sessionId": "a", "workName": "Work"], "actions": []],
+                 "data": ["sessionId": "a", "workName": "Project"], "actions": []],
                 ["id": "summary", "kind": "chatSummary", "version": 1, "revision": "\(revision)", "loadState": "ready",
                  "data": ["text": title], "actions": []]
             ]

@@ -2,7 +2,7 @@ import SwiftUI
 
 enum AssistFormType: String, Encodable {
     case agent
-    case work
+    case project
     case task
 }
 
@@ -19,7 +19,8 @@ struct AssistFormDraft: Decodable, Equatable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        formType = try container.decode(String.self, forKey: .formType)
+        let receivedType = try container.decode(String.self, forKey: .formType)
+        formType = receivedType == "work" ? AssistFormType.project.rawValue : receivedType
         fields = try container.decode([String: String].self, forKey: .fields)
         providerId = try container.decodeIfPresent(String.self, forKey: .providerId)
 
@@ -27,7 +28,7 @@ struct AssistFormDraft: Decodable, Equatable {
         switch formType {
         case AssistFormType.agent.rawValue:
             expected = ["name", "description", "systemPrompt", "capabilities"]
-        case AssistFormType.work.rawValue:
+        case AssistFormType.project.rawValue:
             expected = ["name", "description", "profile", "tags"]
         case AssistFormType.task.rawValue:
             expected = ["title", "priority"]
@@ -54,7 +55,7 @@ enum FormAssistOverwritePolicy {
         switch formType {
         case .agent:
             defaults = [:]
-        case .work:
+        case .project:
             defaults = [:]
         case .task:
             defaults = ["priority": "medium"]

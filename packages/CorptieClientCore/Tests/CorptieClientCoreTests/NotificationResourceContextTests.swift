@@ -13,7 +13,7 @@ struct NotificationResourceContextTests {
         let context = index.context(forSessionID: "session:provider-thread")
         #expect(context.workName == "BTC 五分钟反转策略")
         #expect(context.taskTitle == "实盘全链路本地开发")
-        #expect(context.displayLine() == "Work：BTC 五分钟反转策略 · Task：实盘全链路本地开发")
+        #expect(context.displayLine() == "项目：BTC 五分钟反转策略 · Task：实盘全链路本地开发")
     }
 
     @Test func resolvesUniqueLogicalAndProviderSessionAliases() {

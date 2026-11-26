@@ -1156,18 +1156,18 @@ private struct DetachedCollaborationConfirmationCard: View {
                     } else {
                         confirmationField("目标 CorptieTask", value: pendingTargetCorptieTask)
                     }
-                    if confirmation.sourceWorkId != nil {
-                        confirmationField("来源 Work", value: readableName(
-                            confirmation.sourceWorkName,
-                            id: confirmation.sourceWorkId,
-                            fallback: L10n("来源 Work")
+                    if confirmation.sourceProjectId != nil {
+                        confirmationField("来源项目", value: readableName(
+                            confirmation.sourceProjectName,
+                            id: confirmation.sourceProjectId,
+                            fallback: L10n("来源项目")
                         ))
                     }
-                    if confirmation.targetWorkId != nil {
-                        confirmationField("目标 Work", value: readableName(
-                            confirmation.targetWorkName,
-                            id: confirmation.targetWorkId,
-                            fallback: L10n("目标 Work")
+                    if confirmation.targetProjectId != nil {
+                        confirmationField("目标项目", value: readableName(
+                            confirmation.targetProjectName,
+                            id: confirmation.targetProjectId,
+                            fallback: L10n("目标项目")
                         ))
                     }
                     confirmationField("消息", value: confirmation.summary)
@@ -1218,7 +1218,7 @@ private struct DetachedCollaborationConfirmationCard: View {
         let lowercased = value.lowercased()
         guard value != normalizedID,
               !lowercased.hasPrefix("session:"),
-              !lowercased.hasPrefix("work:"),
+              !lowercased.hasPrefix("project:"), !lowercased.hasPrefix("work:"),
               !lowercased.hasPrefix("task:") else { return fallback }
         return value
     }
@@ -1230,7 +1230,7 @@ private struct DetachedCollaborationConfirmationCard: View {
             fallback: L10n("目标 Task")
         )
         guard confirmation.recipientCorptieTaskId == nil else { return title }
-        return "\(title) · \(L10n("确认后在目标 Work 下新建"))"
+        return "\(title) · \(L10n("确认后在目标 Project 下新建"))"
     }
 }
 

@@ -9,7 +9,7 @@ final class SessionListRowStyleTests: XCTestCase {
         for title in ["短标题", "消息列表 UI 持续优化", String(repeating: "很长的会话标题 ", count: 20)] {
             for selected in [false, true] {
                 let buttonBounds = NSView(), surfaceBounds = NSView()
-                let task = CorptieTask(id: "task:row", workId: "work:row", title: title,
+                let task = CorptieTask(id: "task:row", projectId: "project:row", title: title,
                       priority: "medium", lifecycleState: "in_progress",
                     mainRoleId: "role:row", currentSessionId: nil, executionStatus: "running",
                     acceptanceAssessment: nil, completionSuggestion: nil,

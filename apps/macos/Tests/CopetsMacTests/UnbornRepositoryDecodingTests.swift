@@ -5,7 +5,7 @@ import Testing
 
 struct UnbornRepositoryDecodingTests {
     @Test
-    func projectStatusAcceptsAMissingInitialCommit() throws {
+    func repositoryStatusAcceptsAMissingInitialCommit() throws {
         let data = Data(#"""
         {
           "repositoryId": "repository:unborn",
@@ -18,7 +18,7 @@ struct UnbornRepositoryDecodingTests {
         }
         """#.utf8)
 
-        let status = try JSONDecoder().decode(ProjectGitStatus.self, from: data)
+        let status = try JSONDecoder().decode(RepositoryGitStatus.self, from: data)
 
         #expect(status.mainHeadOid == nil)
     }
@@ -27,8 +27,8 @@ struct UnbornRepositoryDecodingTests {
     func integrationStatusAcceptsAMissingInitialCommit() throws {
         let data = Data(#"""
         {
-          "projectId": "repository:unborn",
-          "work": { "id": "work:one", "name": "Bootstrap" },
+          "repositoryId": "repository:unborn",
+          "project": { "id": "project:one", "name": "Bootstrap" },
           "mainHeadOid": null,
           "eligibleWorktrees": [],
           "excludedWorktrees": [],
@@ -37,7 +37,7 @@ struct UnbornRepositoryDecodingTests {
         }
         """#.utf8)
 
-        let status = try JSONDecoder().decode(ProjectIntegrationStatusResponse.self, from: data)
+        let status = try JSONDecoder().decode(RepositoryIntegrationStatusResponse.self, from: data)
 
         #expect(status.mainHeadOid == nil)
     }

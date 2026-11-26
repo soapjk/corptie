@@ -216,7 +216,7 @@ struct CorptieTaskDetailView: View {
                 worktreeSection.modifier(ConversationDetailModuleSurface())
             }
 
-            ArtifactSectionView(workId: task.workId, taskId: task.id)
+            ArtifactSectionView(projectId: task.projectId, taskId: task.id)
                 .modifier(ConversationDetailModuleSurface())
             memorySection.modifier(ConversationDetailModuleSurface())
         }
@@ -324,7 +324,7 @@ struct CorptieTaskDetailView: View {
 
     private var taskResourcesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ArtifactSectionView(workId: task.workId, taskId: task.id)
+            ArtifactSectionView(projectId: task.projectId, taskId: task.id)
 
             Divider()
 
@@ -492,7 +492,7 @@ struct CorptieTaskDetailView: View {
             )
             isDeletingCorptieTask = false
             if deleted {
-                await client.refreshWorks()
+                await client.refreshProjects()
                 onRequestReload()
                 return .success(L10nFormat("CorptieTask“%@”已删除。", task.title))
             }
@@ -618,7 +618,7 @@ struct CorptieTaskDetailView: View {
         }
     }
 
-    // Task 创建时已经自动启动伴生 Work Session，因此这里不再提供手动开始按钮。
+    // Task 创建时已经自动启动伴生 Project Session，因此这里不再提供手动开始按钮。
     // 仅保留运行中的终止操作，以及已完成 Task 的显式恢复操作。
     @ViewBuilder
     private var executionControlButton: some View {

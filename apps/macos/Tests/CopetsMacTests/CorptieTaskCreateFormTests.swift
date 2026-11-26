@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class CorptieTaskCreateFormTests: XCTestCase {
-    func testAvailableAgentsIncludeEveryAgentAssignedToTheWork() {
+    func testAvailableAgentsIncludeEveryAgentAssignedToTheProject() {
         let available = agent(id: "agent:available", status: "available")
         let secondAvailable = agent(id: "agent:second", status: "available")
         let unavailable = agent(id: "agent:unavailable", status: "unavailable")
@@ -20,7 +20,7 @@ final class CorptieTaskCreateFormTests: XCTestCase {
     func testMissingAgentHasExplicitValidationAndCannotSubmit() {
         let message = CorptieTaskCreateFormPolicy.validationMessage(
             title: "Implement",
-            workId: "work:one",
+            projectId: "project:one",
             roleId: nil
         )
 
@@ -30,7 +30,7 @@ final class CorptieTaskCreateFormTests: XCTestCase {
     func testCompleteFormPassesValidation() {
         XCTAssertNil(CorptieTaskCreateFormPolicy.validationMessage(
             title: "Implement",
-            workId: "work:one",
+            projectId: "project:one",
             roleId: "agent:one"
         ))
     }
@@ -39,21 +39,21 @@ final class CorptieTaskCreateFormTests: XCTestCase {
         XCTAssertEqual(
             CorptieTaskCreateFormPolicy.validationMessage(
                 title: "",
-                workId: "work:one",
+                projectId: "project:one",
                 roleId: "agent:one"
             ),
             L10n("请输入 Task 标题。")
         )
     }
 
-    func testMissingWorkHasExplicitValidation() {
+    func testMissingProjectHasExplicitValidation() {
         XCTAssertEqual(
             CorptieTaskCreateFormPolicy.validationMessage(
                 title: "Implement",
-                workId: nil,
+                projectId: nil,
                 roleId: "agent:one"
             ),
-            L10n("请选择 Work。")
+            L10n("请选择项目。")
         )
     }
 

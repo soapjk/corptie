@@ -41,26 +41,26 @@ struct CorptieTaskDeletionInteractionTests {
     }
 
     @Test
-    func workRowsExposeFullWidthEditAndDeleteContextActions() throws {
+    func projectRowsExposeFullWidthEditAndDeleteContextActions() throws {
         let contents = try warRoomSource()
 
         #expect(contents.contains("Button(L10n(\"View Tasks\"), systemImage: \"rectangle.grid.1x2\")"))
-        #expect(contents.contains("workPendingEdit = work"))
-        #expect(contents.contains("workPendingDeletion = work"))
-        #expect(contents.contains("private func deleteWork(_ work: Work) async"))
+        #expect(contents.contains("projectPendingEdit = project"))
+        #expect(contents.contains("projectPendingDeletion = project"))
+        #expect(contents.contains("private func deleteProject(_ project: Project) async"))
 
         let clientSource = try entityAPIClientSource()
         #expect(clientSource.contains("!(200..<300).contains(http.statusCode)"))
-        #expect(clientSource.contains("envelope?.displayMessage ?? L10n(\"Unable to delete Work.\")"))
+        #expect(clientSource.contains("envelope?.displayMessage ?? L10n(\"Unable to delete Project.\")"))
     }
 
     @Test
-    func productionConsoleWorkAvatarsAndTaskRowsExposeContextActions() throws {
+    func productionConsoleProjectAvatarsAndTaskRowsExposeContextActions() throws {
         let source = try unifiedConsoleSource()
 
-        #expect(source.contains("var workOutlineList: some View"))
-        #expect(source.contains("workPendingEdit = work"))
-        #expect(source.contains("workPendingDeletion = work"))
+        #expect(source.contains("var projectOutlineList: some View"))
+        #expect(source.contains("projectPendingEdit = project"))
+        #expect(source.contains("projectPendingDeletion = project"))
         #expect(source.contains("func taskRow(_ task: CorptieTask, ownsContextMenu: Bool = true"))
         #expect(!source.contains("Button(L10n(\"Open Details\"), systemImage: \"sidebar.right\")"))
         #expect(source.contains("taskPendingEdit = task"))
@@ -116,7 +116,7 @@ struct CorptieTaskDeletionInteractionTests {
         #expect(contents.contains("此操作无法撤销"))
         #expect(contents.contains("@State private var deleteWorktree = true"))
         #expect(contents.contains("@State private var artifactDisposition: CorptieTaskArtifactDisposition = .delete"))
-        #expect(contents.contains("移入 Work 层级"))
+        #expect(contents.contains("移入项目层级"))
         #expect(contents.contains("留在原地"))
     }
 

@@ -11,7 +11,7 @@ struct SessionForkPreview: Decodable {
     let sourceBindingId: String
     let kind: String
     let suggestedTitle: String
-    let workName: String?
+    let projectName: String?
     let agentName: String?
     let providerName: String
     let model: String?
@@ -21,6 +21,37 @@ struct SessionForkPreview: Decodable {
     let sourceExcerpt: String
     let priority: String
     let hasWorktree: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case sourceBindingId, kind, suggestedTitle, projectName, agentName
+        case providerName, model, reasoningLevel, sourceSessionTitle, sourceTurnNumber
+        case sourceExcerpt, priority, hasWorktree
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case workName
+    }
+}
+
+extension SessionForkPreview {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        sourceBindingId = try values.decode(String.self, forKey: .sourceBindingId)
+        kind = try values.decode(String.self, forKey: .kind)
+        suggestedTitle = try values.decode(String.self, forKey: .suggestedTitle)
+        projectName = try values.contains(.projectName)
+            ? values.decodeIfPresent(String.self, forKey: .projectName)
+            : decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(String.self, forKey: .workName)
+        agentName = try values.decodeIfPresent(String.self, forKey: .agentName)
+        providerName = try values.decode(String.self, forKey: .providerName)
+        model = try values.decodeIfPresent(String.self, forKey: .model)
+        reasoningLevel = try values.decodeIfPresent(String.self, forKey: .reasoningLevel)
+        sourceSessionTitle = try values.decode(String.self, forKey: .sourceSessionTitle)
+        sourceTurnNumber = try values.decode(Int.self, forKey: .sourceTurnNumber)
+        sourceExcerpt = try values.decode(String.self, forKey: .sourceExcerpt)
+        priority = try values.decode(String.self, forKey: .priority)
+        hasWorktree = try values.decode(Bool.self, forKey: .hasWorktree)
+    }
 }
 
 struct SessionForkResponse: Decodable {
@@ -69,7 +100,7 @@ struct SessionForkSheet: View {
                         VStack(alignment: .leading, spacing: 12) {
                             TextField(L10n("Name"), text: $title).focused($titleFocused)
                             EntityNameValidationMessage(value: title)
-                            if let work = preview.workName { LabeledContent("Work", value: work) }
+                            if let project = preview.projectName { LabeledContent("Project", value: project) }
                             if let agent = preview.agentName { LabeledContent("Role", value: agent) }
                             LabeledContent(L10n("Model"), value: [preview.providerName, preview.model, preview.reasoningLevel]
                                 .compactMap { $0 }.joined(separator: " · "))

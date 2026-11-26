@@ -15,7 +15,7 @@ struct RoleWireCompatibilityTests {
     }
 
     @Test func legacySnapshotCollectionUsesOneRoleDictionary() throws {
-        let data = Data(#"{"sessions":[],"tasks":[],"works":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}"#.utf8)
+        let data = Data(#"{"sessions":[],"tasks":[],"projects":[],"agents":[],"skills":[],"repositories":[],"integrationRuns":[]}"#.utf8)
         let payload = try JSONDecoder().decode(ControlPlaneStatePayload.self, from: data)
         #expect(payload.roles.isEmpty)
         #expect(NormalizedAppState().roles.isEmpty)

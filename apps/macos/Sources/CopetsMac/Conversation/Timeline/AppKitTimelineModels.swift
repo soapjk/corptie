@@ -452,10 +452,10 @@ struct NativeCollaborationRoutePresentation: Hashable {
     let routeLabel: String
     let sourceLabel: String
     let sourceSession: String
-    let sourceWork: String
+    let sourceProject: String
     let targetLabel: String
     let targetName: String
-    let targetWork: String
+    let targetProject: String
 }
 
 typealias AppKitChatTimelinePosition = ConversationViewportPosition

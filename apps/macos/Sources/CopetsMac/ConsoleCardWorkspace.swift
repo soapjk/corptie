@@ -3,16 +3,16 @@ import Flow
 import CorptieConversation
 import CorptieClientCore
 
-private struct WorkCanvasEntryRequest: Equatable {
+private struct ProjectCanvasEntryRequest: Equatable {
     let active: Bool
     let ready: Bool
     let ids: [String]
     let size: CGSize
 }
 
-private struct WorkCanvasDataRebuildInput: Equatable {
+private struct ProjectCanvasDataRebuildInput: Equatable {
     let active: Bool
-    let works: [Work]
+    let projects: [Project]
     let tasks: [CorptieTask]
     let sessions: [CardSessionKey]
 }
@@ -29,47 +29,47 @@ private struct CanvasTaskHierarchyProjection {
 struct ConsoleCardWorkspace<TaskMenu: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var isActive = true
-    let works: [Work]
+    let projects: [Project]
     let tasks: [CorptieTask]
     let sessions: [TaskSession]
     let selectedTaskID: String?
     var selectedSessionID: String? = nil
     let query: String
-    var sortMode: WorkOutlineSort = .standard
+    var sortMode: ProjectOutlineSort = .standard
     var showsArchive = false
     @Binding var attentionCount: Int
     let openChat: (TaskSession) -> Void
     let createChat: () -> Void
     let openTask: (CorptieTask, TaskSession?) -> Void
     let clearSelection: () -> Void
-    let discuss: (Work) -> Void
-    let createTask: (Work) -> Void
+    let discuss: (Project) -> Void
+    let createTask: (Project) -> Void
     let taskMenu: (CorptieTask) -> TaskMenu
     @State private var members: [String: [String]] = [:]
     @State private var expandedChildGroups: Set<String> = []
-    @State private var cardHierarchyByWork: [String: CanvasTaskHierarchyProjection] = [:]
+    @State private var cardHierarchyByProject: [String: CanvasTaskHierarchyProjection] = [:]
     @ObservedObject private var displayPreferences = TaskCardDisplayPreferences.shared
     @State private var clickHistory = TaskCardClickHistory()
     @State private var canvasPositions: [String: CGPoint] = Self.loadCanvasPositions()
     @State private var filteredCanvasPositions: [String: CGPoint]? = nil
-    @State private var viewportState = WorkCanvasViewportState()
-    @State private var frontWorkID: String?
-    @State private var canvasDrag = WorkCanvasDragController()
-    @State private var layoutSnapshot = WorkCanvasLayoutSnapshot()
-    private static var canvasKey: String { "console.freeWorkCanvas.positions.v1" }
-    private static var anchorKey: String { "console.freeWorkCanvas.anchor.v1" }
+    @State private var viewportState = ProjectCanvasViewportState()
+    @State private var frontProjectID: String?
+    @State private var canvasDrag = ProjectCanvasDragController()
+    @State private var layoutSnapshot = ProjectCanvasLayoutSnapshot()
+    private static var canvasKey: String { "console.freeProjectCanvas.positions.v1" }
+    private static var anchorKey: String { "console.freeProjectCanvas.anchor.v1" }
     private var isFilteredCanvas: Bool { !query.isEmpty || showsArchive }
-    private var canInitializeCanvas: Bool { reachable || !works.isEmpty || !sessions.isEmpty }
+    private var canInitializeCanvas: Bool { reachable || !projects.isEmpty || !sessions.isEmpty }
     private var effectiveCanvasPositions: [String: CGPoint] { filteredCanvasPositions ?? canvasPositions }
     private var canvasOrder: [String] {
-        (showsArchive ? [] : [Self.chatCardID]) + orderedWorks.map(\.id)
+        (showsArchive ? [] : [Self.chatCardID]) + orderedProjects.map(\.id)
     }
     private var selectedCardID: String? {
         if let selectedTaskID, let task = tasks.first(where: { $0.id == selectedTaskID }) {
-            return task.workId
+            return task.projectId
         }
         guard let session = sessions.first(where: { $0.id == selectedSessionID }) else { return nil }
-        return session.resolvedSessionKind == .assistantChat ? Self.chatCardID : session.workId
+        return session.resolvedSessionKind == .assistantChat ? Self.chatCardID : session.projectId
     }
     private static func loadCanvasPositions() -> [String: CGPoint] {
         guard let data = CorptieAppEnvironment.userDefaults.data(forKey: canvasKey),
@@ -87,7 +87,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
             // Filtering is a temporary projection, not a rewrite of the full canvas.
             filteredCanvasPositions = frames.mapValues(\.origin)
         } else {
-            let validIDs = Set(works.map(\.id) + [Self.chatCardID])
+            let validIDs = Set(projects.map(\.id) + [Self.chatCardID])
             canvasPositions = canvasPositions.filter { validIDs.contains($0.key) }
                 .merging(frames.mapValues(\.origin), uniquingKeysWith: { _, new in new })
             saveCanvasPositions()
@@ -106,10 +106,10 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     }
     @State private var retainedTasks: [String: CorptieTask] = [:]
     @State private var sessionByTask: [String: TaskSession] = [:]
-    @State private var runningDiscussionWorkIDs = Set<String>()
-    @State private var discussionSessionIDByWork: [String: String] = [:]
-    @State private var workOrder: [String] = []
-    @State private var browsing: Work?
+    @State private var runningDiscussionProjectIDs = Set<String>()
+    @State private var discussionSessionIDByProject: [String: String] = [:]
+    @State private var projectOrder: [String] = []
+    @State private var browsing: Project?
     @State private var pageTasks: [CorptieTask] = []
     @State private var cursor: String?
     @State private var hasMore = false
@@ -120,7 +120,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     @State private var syncError = AppStateStore.shared.syncError
     @State private var counts: [String: (attention: Int, running: Int)] = [:]
     @State private var residentTaskIDs = Set<String>()
-    @State private var tasksByWork: [String: [CorptieTask]] = [:]
+    @State private var tasksByProject: [String: [CorptieTask]] = [:]
     @State private var latestActivityByTask: [String: String] = [:]
     @State private var deferred: [String: ConsoleAttentionPolicy.Receipt] = Self.loadDeferred()
     private static var deferredKey: String { "console.taskCards.deferred.v1" }
@@ -160,14 +160,14 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                 }
                                 if isLoading { ProgressView().controlSize(.small) }
                                }.padding(10)
-                                .background(ConsoleOverlayScroller(usesWorkStyle: true))
+                                .background(ConsoleOverlayScroller(usesProjectStyle: true))
                               }
                             } else {
-                              InfiniteWorkCanvasViewport(origin: canvasOrigin, isActive: isActive,
+                              InfiniteProjectCanvasViewport(origin: canvasOrigin, isActive: isActive,
                                                          cardDragging: canvasDrag.activeID != nil,
                                                          viewportState: viewportState,
                                                          layoutSnapshot: layoutSnapshot, selectedCardID: selectedCardID) {
-                                FreeWorkCanvasLayout(
+                                FreeProjectCanvasLayout(
                                     positions: effectiveCanvasPositions,
                                     viewport: CGSize(width: max(1, viewport.size.width - 20), height: max(1, viewport.size.height - 20)),
                                     worldOrigin: canvasOrigin,
@@ -178,23 +178,23 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                     ConsoleChatCanvasCard(sessions: chatSessions, selectedSessionID: selectedSessionID,
                                         isActive: isActive, openChat: openChat, createChat: createChat)
                                         .modifier(groupInteraction(for: Self.chatCardID, availableWidth: max(1, viewport.size.width - 20)))
-                                        .modifier(WorkCanvasMotionModifier(motion: canvasDrag.motion(for: Self.chatCardID),
+                                        .modifier(ProjectCanvasMotionModifier(motion: canvasDrag.motion(for: Self.chatCardID),
                                             frozenSize: canvasDrag.snapshot[Self.chatCardID]?.size))
-                                        .zIndex(frontWorkID == Self.chatCardID ? 1 : 0)
-                                        .layoutValue(key: WorkPackingID.self, value: Self.chatCardID).id(Self.chatCardID)
+                                        .zIndex(frontProjectID == Self.chatCardID ? 1 : 0)
+                                        .layoutValue(key: ProjectPackingID.self, value: Self.chatCardID).id(Self.chatCardID)
                                     }
-                                    ForEach(orderedWorks) { work in
-                                        group(work, availableWidth: max(1, viewport.size.width - 20))
-                                            .modifier(WorkCanvasMotionModifier(motion: canvasDrag.motion(for: work.id),
-                                                frozenSize: canvasDrag.snapshot[work.id]?.size))
+                                    ForEach(orderedProjects) { project in
+                                        group(project, availableWidth: max(1, viewport.size.width - 20))
+                                            .modifier(ProjectCanvasMotionModifier(motion: canvasDrag.motion(for: project.id),
+                                                frozenSize: canvasDrag.snapshot[project.id]?.size))
                                             .transition(.opacity)
-                                            .zIndex(frontWorkID == work.id ? 1 : 0)
-                                            .layoutValue(key: WorkPackingID.self, value: work.id).id(work.id)
+                                            .zIndex(frontProjectID == project.id ? 1 : 0)
+                                            .layoutValue(key: ProjectPackingID.self, value: project.id).id(project.id)
                                     }
                                 }
-                                .coordinateSpace(name: "freeWorkCanvas")
+                                .coordinateSpace(name: "freeProjectCanvas")
                               }
-                              .task(id: WorkCanvasEntryRequest(active: isActive, ready: canInitializeCanvas,
+                              .task(id: ProjectCanvasEntryRequest(active: isActive, ready: canInitializeCanvas,
                                                              ids: canvasOrder, size: viewport.size)) {
                                   await initializeCanvas(viewport: viewport.size, ids: canvasOrder)
                               }
@@ -217,7 +217,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         }
         .onDisappear { canvasDrag.cancel() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in canvasDrag.cancel() }
-        .onChange(of: isActive ? Set(orderedWorks.map(\.id)) : []) { _, _ in canvasDrag.cancel() }
+        .onChange(of: isActive ? Set(orderedProjects.map(\.id)) : []) { _, _ in canvasDrag.cancel() }
         .onChange(of: showsArchive) { _, _ in if isActive { rebuild() } }
         .onChange(of: query) { _, _ in filteredCanvasPositions = nil; rebuildHierarchy() }
         .onChange(of: sortMode) { _, _ in rebuildHierarchy() }
@@ -234,8 +234,8 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         .onReceive(AppStateStore.shared.$syncError.removeDuplicates()) { syncError = $0 }
         // Activation is handled above. Coalesce data changes into one rebuild,
         // and do not map or compare the hidden canvas's entire inventories.
-        .onChange(of: WorkCanvasDataRebuildInput(active: isActive,
-            works: isActive ? works : [], tasks: isActive ? tasks : [],
+        .onChange(of: ProjectCanvasDataRebuildInput(active: isActive,
+            projects: isActive ? projects : [], tasks: isActive ? tasks : [],
             sessions: isActive ? sessions.map(CardSessionKey.init) : [])) { previous, next in
             if previous.active && next.active { rebuild() }
         }
@@ -255,15 +255,15 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                                 updatedAt: { $0.updatedAt }, activityAt: { $0.lastMessageAt })
     }
 
-    private var orderedWorks: [Work] {
-        let index = Dictionary(uniqueKeysWithValues: works.map { ($0.id, $0) })
-        return workOrder.compactMap { index[$0] }.filter { !displayedTasks(for: $0).isEmpty }
+    private var orderedProjects: [Project] {
+        let index = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
+        return projectOrder.compactMap { index[$0] }.filter { !displayedTasks(for: $0).isEmpty }
     }
 
     // Animate structural changes, not streaming messages, hover or container width.
     private var packingAnimationKey: [[String]] {
-        orderedWorks.map { work in
-            [work.id, work.name] + displayedTasks(for: work).flatMap { [$0.id, $0.title] }
+        orderedProjects.map { project in
+            [project.id, project.name] + displayedTasks(for: project).flatMap { [$0.id, $0.title] }
         }
     }
 
@@ -271,16 +271,16 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         latestActivityByTask = Dictionary(grouping: sessions.filter { $0.lastMessageAt != nil },
                                          by: { $0.taskId ?? "" })
             .mapValues { $0.compactMap(\.lastMessageAt).max() ?? "" }
-        runningDiscussionWorkIDs = Set(sessions.compactMap { session in
-            session.archived != true && session.resolvedSessionKind == .workChat
-                && session.executionTaskStatus == .running ? session.workId : nil
+        runningDiscussionProjectIDs = Set(sessions.compactMap { session in
+            session.archived != true && session.resolvedSessionKind == .projectChat
+                && session.executionTaskStatus == .running ? session.projectId : nil
         })
         var discussionSessions: [String: String] = [:]
-        for session in sessions where session.archived != true && session.resolvedSessionKind == .workChat {
-            guard let workID = session.workId, discussionSessions[workID] == nil else { continue }
-            discussionSessions[workID] = session.id
+        for session in sessions where session.archived != true && session.resolvedSessionKind == .projectChat {
+            guard let projectID = session.projectId, discussionSessions[projectID] == nil else { continue }
+            discussionSessions[projectID] = session.id
         }
-        discussionSessionIDByWork = discussionSessions
+        discussionSessionIDByProject = discussionSessions
         let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
         var latest: [String: TaskSession] = [:]
         for session in sessions where session.archived != true {
@@ -305,17 +305,17 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                 CorptieAppEnvironment.userDefaults.set(data, forKey: Self.deferredKey)
             }
         }
-        let existingWorks = Set(works.map(\.id))
-        members = members.filter { existingWorks.contains($0.key) }
-        workOrder = workOrder.filter { existingWorks.contains($0) }
-        let known = Set(workOrder)
-        workOrder.append(contentsOf: works.filter { !known.contains($0.id) }.map(\.id))
-        let grouped = Dictionary(grouping: tasks.filter { !ConflictSessionNavigation.isInternalTask($0.id) }, by: \.workId)
-        tasksByWork = grouped
+        let existingProjects = Set(projects.map(\.id))
+        members = members.filter { existingProjects.contains($0.key) }
+        projectOrder = projectOrder.filter { existingProjects.contains($0) }
+        let known = Set(projectOrder)
+        projectOrder.append(contentsOf: projects.filter { !known.contains($0.id) }.map(\.id))
+        let grouped = Dictionary(grouping: tasks.filter { !ConflictSessionNavigation.isInternalTask($0.id) }, by: \.projectId)
+        tasksByProject = grouped
         residentTaskIDs = Set(tasks.map(\.id))
         var nextAttentionCount = 0
-        for work in works {
-            let candidates = grouped[work.id] ?? []
+        for project in projects {
+            let candidates = grouped[project.id] ?? []
             for task in candidates { retainedTasks[task.id] = task }
             let wanted = candidates.filter { task in
                 if showsArchive { return task.archived == true }
@@ -332,10 +332,10 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                 return false
             }
             let wantedIDs = Set(wanted.map(\.id))
-            var ids = (members[work.id] ?? []).filter { wantedIDs.contains($0) }
+            var ids = (members[project.id] ?? []).filter { wantedIDs.contains($0) }
             let old = Set(ids)
             ids.append(contentsOf: wanted.filter { !old.contains($0.id) }.map(\.id))
-            members[work.id] = ids
+            members[project.id] = ids
         }
         if attentionCount != nextAttentionCount { attentionCount = nextAttentionCount }
         let retainedIDs = Set(members.values.flatMap { $0 })
@@ -346,44 +346,44 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     private func rebuildHierarchy() {
         let byID=Dictionary(tasks.map { ($0.id,$0) },uniquingKeysWith: { _,last in last })
         var result:[String:CanvasTaskHierarchyProjection]=[:]
-        for work in works {
-            var candidates=displayedTasks(for:work)
+        for project in projects {
+            var candidates=displayedTasks(for:project)
             var seen=Set(candidates.map(\.id))
             var offset=0
             while offset<candidates.count {
-                if let id=candidates[offset].parentTaskId,seen.insert(id).inserted,let parent=byID[id],parent.workId==work.id {candidates.append(parent)}
+                if let id=candidates[offset].parentTaskId,seen.insert(id).inserted,let parent=byID[id],parent.projectId==project.id {candidates.append(parent)}
                 offset+=1
             }
-            let nodes=candidates.map {TaskHierarchyIndex.Node(id:$0.id,workId:$0.workId,parentTaskId:$0.parentTaskId)}
+            let nodes=candidates.map {TaskHierarchyIndex.Node(id:$0.id,projectId:$0.projectId,parentTaskId:$0.parentTaskId)}
             let index=TaskHierarchyIndex(nodes:nodes)
             let values=Dictionary(candidates.map {($0.id,$0)},uniquingKeysWith: { _,last in last })
             let visible=TaskHierarchyIndex.visibleOrder(nodes:nodes,expanded:query.isEmpty ? expandedChildGroups : seen)
-            var projection=CanvasTaskHierarchyProjection(roots:index.rootIDsByWork[work.id] ?? [],
+            var projection=CanvasTaskHierarchyProjection(roots:index.rootIDsByProject[project.id] ?? [],
                 depths:index.depthByTaskID,childCounts:index.childrenByParentID.mapValues(\.count))
             for id in visible {
                 if let root=index.rootByTaskID[id],let task=values[id] {projection.rowsByRoot[root,default:[]].append(task)}
             }
-            result[work.id]=projection
+            result[project.id]=projection
         }
-        cardHierarchyByWork=result
+        cardHierarchyByProject=result
     }
 
-    private func displayedTasks(for work: Work) -> [CorptieTask] {
-        let visible = (members[work.id] ?? []).compactMap { retainedTasks[$0] }.filter {
+    private func displayedTasks(for project: Project) -> [CorptieTask] {
+        let visible = (members[project.id] ?? []).compactMap { retainedTasks[$0] }.filter {
             ($0.archived == true) == showsArchive
-                && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || work.name.localizedCaseInsensitiveContains(query))
+                && (query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || project.name.localizedCaseInsensitiveContains(query))
         }
         return sortMode.ordered(visible, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updatedAt },
                                 activityAt: { latestActivityByTask[$0.id] }, prioritizesActivity: true)
     }
 
-    private func group(_ work: Work, availableWidth: CGFloat) -> some View {
-        let hierarchy=cardHierarchyByWork[work.id] ?? CanvasTaskHierarchyProjection()
+    private func group(_ project: Project, availableWidth: CGFloat) -> some View {
+        let hierarchy=cardHierarchyByProject[project.id] ?? CanvasTaskHierarchyProjection()
         return
-        CompactWorkCard(work: work, isChatRunning: runningDiscussionWorkIDs.contains(work.id),
-                        isChatSelected: discussionSessionIDByWork[work.id].map { selectedSessionID == $0 } ?? false,
-                        isActive: isActive, discuss: { discuss(work) }, createTask: { createTask(work) }) {
-            WorkTaskCardGrid(itemCount: hierarchy.roots.count, availableWidth: availableWidth) {
+        CompactProjectCard(project: project, isChatRunning: runningDiscussionProjectIDs.contains(project.id),
+                        isChatSelected: discussionSessionIDByProject[project.id].map { selectedSessionID == $0 } ?? false,
+                        isActive: isActive, discuss: { discuss(project) }, createTask: { createTask(project) }) {
+            ProjectTaskCardGrid(itemCount: hierarchy.roots.count, availableWidth: availableWidth) {
                 ForEach(hierarchy.roots,id: \.self) { rootID in
                     VStack(alignment:.leading,spacing:6) {
                         ForEach(hierarchy.rowsByRoot[rootID] ?? []) { task in
@@ -404,14 +404,14 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
             }
         }
 
-        .modifier(groupInteraction(for: work.id, availableWidth: availableWidth))
+        .modifier(groupInteraction(for: project.id, availableWidth: availableWidth))
     }
 
     private func groupInteraction(for id: String, availableWidth: CGFloat) -> CanvasGroupCardModifier {
         CanvasGroupCardModifier(
             beginDrag: {
                 viewportState.cancelAutomaticEntry()
-                if canvasDrag.begin(id: id, frames: layoutSnapshot.frames, reducedMotion: reduceMotion) { frontWorkID = id }
+                if canvasDrag.begin(id: id, frames: layoutSnapshot.frames, reducedMotion: reduceMotion) { frontProjectID = id }
             },
             updateDrag: { canvasDrag.update(id: id, translation: $0) },
             cancelDrag: { canvasDrag.cancel() },
@@ -463,12 +463,12 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     }
 
     private func returnAfterDeferring(_ id: String) {
-        let workIDs = Set(works.map(\.id))
+        let projectIDs = Set(projects.map(\.id))
         let candidates = Dictionary((tasks + pageTasks).filter { task in
             !ConflictSessionNavigation.isInternalTask(task.id) && task.id != id && task.archived != true && task.deletionStatus == nil
-                && workIDs.contains(task.workId) && !isDeferred(task)
+                && projectIDs.contains(task.projectId) && !isDeferred(task)
                 && (query.isEmpty || task.title.localizedCaseInsensitiveContains(query)
-                    || works.first(where: { $0.id == task.workId })?.name.localizedCaseInsensitiveContains(query) == true)
+                    || projects.first(where: { $0.id == task.projectId })?.name.localizedCaseInsensitiveContains(query) == true)
         }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard let previous = clickHistory.dismiss(id, eligible: Set(candidates.keys)),
               let task = candidates[previous] else { clearSelection(); return }
@@ -518,7 +518,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         return session == nil ? "尚无可用会话" : "当前未执行"
     }
 
-    private func loadPage(_ work: Work, reset: Bool) {
+    private func loadPage(_ project: Project, reset: Bool) {
         guard !isLoading else { return }
         isLoading = true
         loadError = nil
@@ -527,7 +527,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         let nextCursor = reset ? nil : cursor
         Task { @MainActor in
             do {
-                var url = URLComponents(url: CorptieAppEnvironment.backendBaseURL.appending(path: "works/\(work.id)/tasks"), resolvingAgainstBaseURL: false)!
+                var url = URLComponents(url: CorptieAppEnvironment.backendBaseURL.appending(path: "projects/\(project.id)/tasks"), resolvingAgainstBaseURL: false)!
                 url.queryItems = [URLQueryItem(name: "limit", value: "50"), URLQueryItem(name: "includeCompleted", value: "true")]
                 if let nextCursor { url.queryItems?.append(URLQueryItem(name: "cursor", value: nextCursor)) }
                 let (data, response) = try await URLSession.shared.data(from: url.url!)
@@ -548,9 +548,9 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     }
 }
 
-/// Keep hover state within one Work card, not the workspace projection.
-private struct CompactWorkCard<Content: View>: View {
-    let work: Work
+/// Keep hover state within one Project card, not the workspace projection.
+private struct CompactProjectCard<Content: View>: View {
+    let project: Project
     let isChatRunning: Bool
     let isChatSelected: Bool
     let isActive: Bool
@@ -564,8 +564,8 @@ private struct CompactWorkCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 HStack(spacing: 6) {
-                    ObjectiveAvatarView(objectiveID: work.id, name: work.name, avatarPath: work.avatarPath, size: 14)
-                    Text(work.name).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
+                    ObjectiveAvatarView(objectiveID: project.id, name: project.name, avatarPath: project.avatarPath, size: 14)
+                    Text(project.name).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Button(action: discuss) {
                     Text("讨论")
@@ -584,7 +584,7 @@ private struct CompactWorkCard<Content: View>: View {
                     .fixedSize()
                     .overlay { ConsoleDiscussionActivityBorder(isRunning: isChatRunning, isActive: isActive) }
                     .accessibilityValue(isChatSelected ? L10n("Selected") : "")
-                    .help("打开 Work 讨论")
+                    .help("打开项目讨论")
                 Spacer(minLength: 8)
                 Button(action: createTask) {
                     Image(systemName: "plus")
@@ -596,8 +596,8 @@ private struct CompactWorkCard<Content: View>: View {
                 .consoleHoverFeedback()
                 .focused($isCreateTaskFocused)
                 .opacity(isHovering || isCreateTaskFocused ? 1 : 0)
-                .accessibilityLabel(L10nFormat("Create Task in %@", work.name))
-                .help(L10nFormat("Create Task in %@", work.name))
+                .accessibilityLabel(L10nFormat("Create Task in %@", project.name))
+                .help(L10nFormat("Create Task in %@", project.name))
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
             content
@@ -606,9 +606,9 @@ private struct CompactWorkCard<Content: View>: View {
     }
 }
 
-/// Work and Chat share the same surface and whole-card drag interaction.
+/// Project and Chat share the same surface and whole-card drag interaction.
 struct CanvasGroupCardModifier: ViewModifier {
-    @Environment(\.workCanvasInteractionTransform) private var interactionTransform
+    @Environment(\.projectCanvasInteractionTransform) private var interactionTransform
     let beginDrag: () -> Void
     let updateDrag: (CGSize) -> Void
     let cancelDrag: () -> Void
@@ -622,7 +622,7 @@ struct CanvasGroupCardModifier: ViewModifier {
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .modifier(ConversationSkinSurface(role: .project, radius: 12,
-            legacyFill: CorptiePalette.workCardSurface, legacyBorder: Color.accentColor.opacity(0.30)))
+            legacyFill: CorptiePalette.projectCardSurface, legacyBorder: Color.accentColor.opacity(0.30)))
         .contentShape(Rectangle())
         // Apply to the whole card, including Task buttons. The nonzero distance
         // leaves ordinary clicks intact; a recognized drag takes precedence.
@@ -630,10 +630,10 @@ struct CanvasGroupCardModifier: ViewModifier {
             .updating($gestureActive) { _, active, _ in active = true }
             .onChanged { value in
                 if !dragging { dragging = true; beginDrag() }
-                updateDrag(WorkCanvasCamera.worldDelta(value.translation, scale: interactionTransform?.scale ?? 1))
+                updateDrag(ProjectCanvasCamera.worldDelta(value.translation, scale: interactionTransform?.scale ?? 1))
             }
             .onEnded { value in
-                updateDrag(WorkCanvasCamera.worldDelta(value.translation, scale: interactionTransform?.scale ?? 1))
+                updateDrag(ProjectCanvasCamera.worldDelta(value.translation, scale: interactionTransform?.scale ?? 1))
                 finishDrag()
                 dragging = false
             }, including: .all)
@@ -646,8 +646,8 @@ struct CanvasGroupCardModifier: ViewModifier {
 
 private struct CardSessionKey: Equatable {
     let id: String
-    let workID: String?
-    let isWorkChat: Bool
+    let projectID: String?
+    let isProjectChat: Bool
     let taskID: String?
     let status: TaskStatus
     let attention: SessionAttention?
@@ -659,8 +659,8 @@ private struct CardSessionKey: Equatable {
 
     init(_ session: TaskSession) {
         id = session.id
-        workID = session.workId
-        isWorkChat = session.resolvedSessionKind == .workChat
+        projectID = session.projectId
+        isProjectChat = session.resolvedSessionKind == .projectChat
         taskID = session.taskId
         status = session.executionTaskStatus
         attention = session.attention

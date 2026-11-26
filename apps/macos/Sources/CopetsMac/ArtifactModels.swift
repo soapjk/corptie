@@ -1,17 +1,21 @@
 import Foundation
 
 enum ArtifactVisibility: String, Codable, CaseIterable, Identifiable, Sendable {
-    case workPrivate = "work_private"
+    case projectPrivate = "project_private"
     case taskPrivate = "task_private"
     case sessionPrivate = "session_private"
     case repositoryTracked = "repository_tracked"
     var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        self = try decoder.decodeRenamedValue(Self.self, legacy: "work_private", current: .projectPrivate)
+    }
 }
 
-struct WorkArtifact: Identifiable, Codable, Hashable, Sendable {
+struct ProjectArtifact: Identifiable, Codable, Hashable, Sendable {
     var id: String { artifactId }
     let artifactId: String
-    let workId: String
+    let projectId: String
     let title: String
     let summary: String
     let visibility: ArtifactVisibility
@@ -31,15 +35,56 @@ struct WorkArtifact: Identifiable, Codable, Hashable, Sendable {
     let references: [ArtifactReference]
     let audit: [ArtifactAuditEvent]
     let availableActions: [String]?
+
+    private enum CodingKeys: String, CodingKey {
+        case artifactId, projectId, title, summary, visibility
+        case boundTaskId, boundSessionId, repositoryLocator, currentVersion, approvedVersion
+        case status, sourceSessionId, sourceEventId, createdByActorId, createdAt
+        case updatedAt, resourceVersion, versions, references, audit
+        case availableActions
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case workId
+    }
+}
+
+extension ProjectArtifact {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        artifactId = try values.decode(String.self, forKey: .artifactId)
+        projectId = try values.contains(.projectId)
+            ? values.decode(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        title = try values.decode(String.self, forKey: .title)
+        summary = try values.decode(String.self, forKey: .summary)
+        visibility = try values.decode(ArtifactVisibility.self, forKey: .visibility)
+        boundTaskId = try values.decodeIfPresent(String.self, forKey: .boundTaskId)
+        boundSessionId = try values.decodeIfPresent(String.self, forKey: .boundSessionId)
+        repositoryLocator = try values.decodeIfPresent(String.self, forKey: .repositoryLocator)
+        currentVersion = try values.decode(Int.self, forKey: .currentVersion)
+        approvedVersion = try values.decodeIfPresent(Int.self, forKey: .approvedVersion)
+        status = try values.decode(String.self, forKey: .status)
+        sourceSessionId = try values.decodeIfPresent(String.self, forKey: .sourceSessionId)
+        sourceEventId = try values.decodeIfPresent(String.self, forKey: .sourceEventId)
+        createdByActorId = try values.decode(String.self, forKey: .createdByActorId)
+        createdAt = try values.decode(String.self, forKey: .createdAt)
+        updatedAt = try values.decode(String.self, forKey: .updatedAt)
+        resourceVersion = try values.decode(Int.self, forKey: .resourceVersion)
+        versions = try values.decode([ArtifactVersion].self, forKey: .versions)
+        references = try values.decode([ArtifactReference].self, forKey: .references)
+        audit = try values.decode([ArtifactAuditEvent].self, forKey: .audit)
+        availableActions = try values.decodeIfPresent([String].self, forKey: .availableActions)
+    }
 }
 
 enum ArtifactCollectionLoadState: Equatable, Sendable {
     case idle
-    case loading(previousValue: [WorkArtifact]?)
-    case loaded([WorkArtifact])
-    case failed(message: String, previousValue: [WorkArtifact]?)
+    case loading(previousValue: [ProjectArtifact]?)
+    case loaded([ProjectArtifact])
+    case failed(message: String, previousValue: [ProjectArtifact]?)
 
-    var value: [WorkArtifact]? {
+    var value: [ProjectArtifact]? {
         switch self {
         case .idle: nil
         case .loading(let previous), .failed(_, let previous): previous
@@ -68,7 +113,7 @@ struct ArtifactReference: Identifiable, Codable, Hashable, Sendable {
     var id: String { referenceId }
     let referenceId: String
     let artifactId: String
-    let workId: String
+    let projectId: String
     let taskId: String?
     let sessionId: String?
     let relation: String
@@ -84,13 +129,50 @@ struct ArtifactReference: Identifiable, Codable, Hashable, Sendable {
     let revokedByActorId: String?
     let revocationReason: String?
     let resourceVersion: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case referenceId, artifactId, projectId, taskId, sessionId
+        case relation, required, versionPolicy, pinnedVersion, pinnedHash
+        case pendingVersion, pendingHash, authorizedByActorId, authorizedAt, revokedAt
+        case revokedByActorId, revocationReason, resourceVersion
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case workId
+    }
+}
+
+extension ArtifactReference {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        referenceId = try values.decode(String.self, forKey: .referenceId)
+        artifactId = try values.decode(String.self, forKey: .artifactId)
+        projectId = try values.contains(.projectId)
+            ? values.decode(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
+        sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
+        relation = try values.decode(String.self, forKey: .relation)
+        required = try values.decode(Bool.self, forKey: .required)
+        versionPolicy = try values.decode(String.self, forKey: .versionPolicy)
+        pinnedVersion = try values.decode(Int.self, forKey: .pinnedVersion)
+        pinnedHash = try values.decode(String.self, forKey: .pinnedHash)
+        pendingVersion = try values.decodeIfPresent(Int.self, forKey: .pendingVersion)
+        pendingHash = try values.decodeIfPresent(String.self, forKey: .pendingHash)
+        authorizedByActorId = try values.decode(String.self, forKey: .authorizedByActorId)
+        authorizedAt = try values.decode(String.self, forKey: .authorizedAt)
+        revokedAt = try values.decodeIfPresent(String.self, forKey: .revokedAt)
+        revokedByActorId = try values.decodeIfPresent(String.self, forKey: .revokedByActorId)
+        revocationReason = try values.decodeIfPresent(String.self, forKey: .revocationReason)
+        resourceVersion = try values.decode(Int.self, forKey: .resourceVersion)
+    }
 }
 
 struct ArtifactAuditEvent: Identifiable, Codable, Hashable, Sendable {
     var id: String { auditId }
     let auditId: String
     let artifactId: String?
-    let workId: String
+    let projectId: String
     let action: String
     let actorId: String
     let sessionId: String?
@@ -98,10 +180,37 @@ struct ArtifactAuditEvent: Identifiable, Codable, Hashable, Sendable {
     let fromVersion: Int?
     let toVersion: Int?
     let createdAt: String
+
+    private enum CodingKeys: String, CodingKey {
+        case auditId, artifactId, projectId, action, actorId
+        case sessionId, taskId, fromVersion, toVersion, createdAt
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case workId
+    }
+}
+
+extension ArtifactAuditEvent {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        auditId = try values.decode(String.self, forKey: .auditId)
+        artifactId = try values.decodeIfPresent(String.self, forKey: .artifactId)
+        projectId = try values.contains(.projectId)
+            ? values.decode(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        action = try values.decode(String.self, forKey: .action)
+        actorId = try values.decode(String.self, forKey: .actorId)
+        sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
+        taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
+        fromVersion = try values.decodeIfPresent(Int.self, forKey: .fromVersion)
+        toVersion = try values.decodeIfPresent(Int.self, forKey: .toVersion)
+        createdAt = try values.decode(String.self, forKey: .createdAt)
+    }
 }
 
 struct ArtifactListEnvelope: Codable, Sendable {
-    let artifacts: [WorkArtifact]
+    let artifacts: [ProjectArtifact]
     let totalCount: Int?
     let nextOffset: Int?
 }
@@ -149,12 +258,12 @@ struct ArtifactImportReceipt: Codable, Sendable {
 }
 
 struct ArtifactImportEnvelope: Codable, Sendable {
-    let artifact: WorkArtifact
+    let artifact: ProjectArtifact
     let receipt: ArtifactImportReceipt
 }
 
 struct ArtifactPublicationEnvelope: Codable, Sendable {
-    let artifact: WorkArtifact
+    let artifact: ProjectArtifact
     let version: ArtifactVersion
     let reference: ArtifactReference?
     let operationStatus: String?

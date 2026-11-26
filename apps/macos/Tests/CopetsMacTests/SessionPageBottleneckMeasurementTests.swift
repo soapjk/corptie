@@ -293,7 +293,7 @@ final class SessionPageBottleneckMeasurementTests: XCTestCase {
                 rows: rows,
                 roles: [],
                 tasks: [],
-                works: [],
+                projects: [],
                 category: .assistant
             )
         }
@@ -301,7 +301,7 @@ final class SessionPageBottleneckMeasurementTests: XCTestCase {
             rows: rows,
             roles: [],
             tasks: [],
-            works: [],
+            projects: [],
             category: .assistant
         )
 
@@ -321,7 +321,7 @@ final class SessionPageBottleneckMeasurementTests: XCTestCase {
                 rows: filtered,
                 roles: [],
                 tasks: [],
-                works: [],
+                projects: [],
                 category: .assistant
             )
         }
@@ -337,7 +337,7 @@ final class SessionPageBottleneckMeasurementTests: XCTestCase {
             entityRevision: 3,
             category: .assistant,
             workerScope: .active,
-            workerGroupingMode: .work,
+            workerGroupingMode: .project,
             searchText: ""
         )
         var builds = 0

@@ -124,9 +124,9 @@ struct PinnedExecutionChecklistCard: View {
                     isExpanded: expanded, onToggleExpansion: toggleExpansion, compact: true)
                     .padding(.horizontal, 10).padding(.vertical, 8)
                     // Probe the floating card's own scroll content, never the
-                    // transcript or Detail rail. Use the exact Work navigation
+                    // transcript or Detail rail. Use the exact Project navigation
                     // drawing/fading policy used by ConsoleFlatSessionList.
-                    .background(ConsoleOverlayScroller(usesWorkStyle: true, allowsVerticalIndicator: allowsIndicator))
+                    .background(ConsoleOverlayScroller(usesProjectStyle: true, allowsVerticalIndicator: allowsIndicator))
             }
         }
         // SwiftUI and the native configuration receive the same gate, including

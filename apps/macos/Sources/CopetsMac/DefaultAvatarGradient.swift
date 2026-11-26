@@ -3,7 +3,7 @@ import SwiftUI
 import CorptieConversation
 
 // The avatar palette, initials, squircle geometry and the objective avatar body
-// live in CorptieConversation so iPad renders the same Work/Agent identity.
+// live in CorptieConversation so iPad renders the same Project/Agent identity.
 // macOS only injects its file-path image leaf.
 typealias DefaultAvatarGradientStyle = CorptieConversation.DefaultAvatarGradientStyle
 typealias DefaultAvatarInitials = CorptieConversation.DefaultAvatarInitials

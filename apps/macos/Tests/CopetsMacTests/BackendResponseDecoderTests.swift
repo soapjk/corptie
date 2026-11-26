@@ -40,6 +40,8 @@ final class BackendResponseDecoderTests: XCTestCase {
               "sessions": [{
                 "id": "codex:stable-ui",
                 "title": "Stable UI",
+                "workId": "work:existing",
+                "sessionKind": "workChat",
                 "agent": "Codex",
                 "status": "complete",
                 "progress": 1,
@@ -68,11 +70,36 @@ final class BackendResponseDecoderTests: XCTestCase {
 
         let session = try await BackendResponseDecoder.sessions(from: data).first
         XCTAssertEqual(session?.id, "codex:stable-ui")
+        XCTAssertEqual(session?.projectId, "work:existing")
+        XCTAssertEqual(session?.resolvedSessionKind, .projectChat)
+        XCTAssertEqual(session?.external?.workspace?.repositoryId, "repository:one")
+        let encoded = try JSONEncoder().encode(XCTUnwrap(session))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(object["projectId"] as? String, "work:existing")
+        XCTAssertEqual(object["sessionKind"] as? String, "projectChat")
+        XCTAssertNil(object["workId"])
         XCTAssertEqual(session?.external?.threadId, "thread-after-fork")
         XCTAssertEqual(session?.external?.logicalSessionId, "logical:one")
         XCTAssertEqual(session?.external?.workspace?.path, "/repo/feature worktree")
         XCTAssertEqual(session?.external?.workspace?.branchName, "feature/workspace")
         XCTAssertEqual(session?.external?.routingVersion, 4)
+    }
+
+    func testIntegrationStatusKeepsRepositoryAndProjectBindingsSeparate() throws {
+        let fields: [String: Any] = ["eligibleWorktrees": [], "excludedWorktrees": [], "eligibleAgents": []]
+        let project = ["id": "work:existing", "name": "Existing project"]
+        func decode(_ bindings: [String: Any]) throws -> RepositoryIntegrationStatusResponse {
+            let object = fields.merging(bindings) { _, value in value }
+            return try JSONDecoder().decode(RepositoryIntegrationStatusResponse.self,
+                                            from: JSONSerialization.data(withJSONObject: object))
+        }
+        for bindings in [["repositoryId": "repository:one", "project": project] as [String: Any],
+                         ["projectId": "repository:one", "work": project]] {
+            let result = try decode(bindings)
+            XCTAssertEqual(result.repositoryId, "repository:one")
+            XCTAssertEqual(result.project.id, "work:existing")
+        }
+        XCTAssertThrowsError(try decode(["projectId": "work:existing", "project": project]))
     }
 
     func testWorkspaceInventoryEventDecodesNewlyDiscoveredWorktrees() throws {

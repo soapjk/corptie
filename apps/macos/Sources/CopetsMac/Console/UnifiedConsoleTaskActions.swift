@@ -62,7 +62,7 @@ extension UnifiedConsoleView {
         let trace = SessionSwitchTrace.shared.start(.taskAction, sessionID: session?.id)
         defer { SessionSwitchTrace.shared.finish(trace) }
         cardSelectionExplicitlyCleared = false
-        selectedWorkId = task.workId
+        selectedProjectId = task.projectId
         selectedCategory = .worker
         selectedTaskId = task.id
         switch ConsoleTaskOpenDecision.resolve(task: task, session: session) {
@@ -75,14 +75,14 @@ extension UnifiedConsoleView {
         }
     }
 
-    func deleteWork(_ work: Work) async {
-        guard await entityClient.deleteWork(workId: work.id) else {
-            workDeletionError = entityClient.errorMessage ?? L10n("Unable to delete Work.")
+    func deleteProject(_ project: Project) async {
+        guard await entityClient.deleteProject(projectId: project.id) else {
+            projectDeletionError = entityClient.errorMessage ?? L10n("Unable to delete Project.")
             return
         }
-        outlineExpansionPreferences.removeWork(work.id)
-        if selectedWorkId == work.id {
-            selectedWorkId = entityClient.works.first?.id
+        outlineExpansionPreferences.removeProject(project.id)
+        if selectedProjectId == project.id {
+            selectedProjectId = entityClient.projects.first?.id
             selectedTaskId = nil
             selectDefaultContentForCurrentSpace()
         }

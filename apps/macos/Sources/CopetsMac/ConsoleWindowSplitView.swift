@@ -282,7 +282,7 @@ struct AdaptiveConversationColumns<Transcript: View, Detail: View, Header: View>
 }
 
 /// A local AppKit monitor sees clicks in native message/editor views and sibling
-/// Work/Tab panes too. It returns the original event and exists only while open.
+/// Project/Tab panes too. It returns the original event and exists only while open.
 struct DetailOutsideClickDismissal: NSViewRepresentable {
     @Environment(\.detailToggleExclusion) private var toggleExclusion
     let enabled: Bool
@@ -627,7 +627,7 @@ protocol ConsoleSplitContentUpdating: AnyObject {
 }
 
 @MainActor
-final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewController, ConsoleSplitContentUpdating, WorkColumnControlling {
+final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewController, ConsoleSplitContentUpdating, ProjectColumnControlling {
     private let sidebarController: ConsolePaneController<Sidebar>
     private let detailController: ConsolePaneController<Detail>
     private var mode: ConsoleNavigationMode
@@ -649,10 +649,10 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     /// Test seam: `NSWindow.inLiveResize` is not settable outside AppKit.
     var liveResizeOverride: Bool?
     private let widthDefaults: UserDefaults
-    private let workRestoreHandle = WorkColumnRestoreHandle(frame: .zero)
+    private let projectRestoreHandle = ProjectColumnRestoreHandle(frame: .zero)
     private var collapseObservation: NSKeyValueObservation?
-    private var workColumnAnimationGeneration = 0
-    private(set) var workColumnAnimationTarget: Bool?
+    private var projectColumnAnimationGeneration = 0
+    private(set) var projectColumnAnimationTarget: Bool?
     /// Injected only by geometry tests; production follows the system setting.
     var reduceMotionOverride: Bool?
 
@@ -676,12 +676,12 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     override func viewDidLoad() {
         splitView.isVertical = true
         splitView.dividerStyle = .thin
-        // The console's Work/Task surfaces already draw their own cards.
+        // The console's Project/Task surfaces already draw their own cards.
         // A system Sidebar item adds a full-column material behind them.
         let sidebar = NSSplitViewItem(viewController: sidebarController)
         sidebar.allowsFullHeightLayout = true
         sidebar.canCollapse = true
-        sidebar.minimumThickness = MainWindowMinimumSizePolicy.workColumnMinimumWidth
+        sidebar.minimumThickness = MainWindowMinimumSizePolicy.projectColumnMinimumWidth
         sidebar.maximumThickness = 900
         // Window resizing belongs to the transcript. AppKit still lets the
         // user change this held width by dragging the native divider.
@@ -694,20 +694,20 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         // whole window wide when only messages are visible.
         detail.minimumThickness = MainWindowMinimumSizePolicy.transcriptMinimumWidth
         addSplitViewItem(detail)
-        workRestoreHandle.translatesAutoresizingMaskIntoConstraints = false
-        workRestoreHandle.expand = { [weak self] in self?.setWorkColumnCollapsed(false) }
-        detailController.view.addSubview(workRestoreHandle, positioned: .above, relativeTo: nil)
+        projectRestoreHandle.translatesAutoresizingMaskIntoConstraints = false
+        projectRestoreHandle.expand = { [weak self] in self?.setProjectColumnCollapsed(false) }
+        detailController.view.addSubview(projectRestoreHandle, positioned: .above, relativeTo: nil)
         NSLayoutConstraint.activate([
-            workRestoreHandle.leadingAnchor.constraint(equalTo: detailController.view.leadingAnchor, constant: 8),
-            workRestoreHandle.topAnchor.constraint(equalTo: detailController.view.topAnchor, constant: 4),
-            workRestoreHandle.widthAnchor.constraint(equalToConstant: 32),
-            workRestoreHandle.heightAnchor.constraint(equalToConstant: 36)
+            projectRestoreHandle.leadingAnchor.constraint(equalTo: detailController.view.leadingAnchor, constant: 8),
+            projectRestoreHandle.topAnchor.constraint(equalTo: detailController.view.topAnchor, constant: 4),
+            projectRestoreHandle.widthAnchor.constraint(equalToConstant: 32),
+            projectRestoreHandle.heightAnchor.constraint(equalToConstant: 36)
         ])
         collapseObservation = sidebar.observe(\.isCollapsed, options: [.initial, .new]) { [weak self] _, change in
             let collapsed = change.newValue ?? false
             MainActor.assumeIsolated {
-                self?.workRestoreHandle.isHidden = !collapsed
-                self?.workRestoreHandle.resetHover()
+                self?.projectRestoreHandle.isHidden = !collapsed
+                self?.projectRestoreHandle.resetHover()
                 self?.updateWindowMinimumSize()
             }
         }
@@ -730,7 +730,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     }
 
     /// Keep the window floor equal to the sum of the visible column minimums.
-    /// Collapsing the Work outline frees its minimum width; expanding it asks for the
+    /// Collapsing the Project outline frees its minimum width; expanding it asks for the
     /// space back. Comparing before assigning avoids touching AppKit layout on
     /// the many update passes that happen during a live resize.
     private func updateWindowMinimumSize() {
@@ -738,7 +738,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         let showsLabels = widthDefaults.bool(forKey: "ui.navigation.showLabels")
         let collapsed = splitViewItems.first?.isCollapsed ?? false
         let minimum = MainWindowMinimumSizePolicy.contentMinSize(
-            workColumnCollapsed: collapsed,
+            projectColumnCollapsed: collapsed,
             navigationShowsLabels: showsLabels
         )
         guard window.contentMinSize != minimum else { return }
@@ -834,22 +834,22 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
         mode == .taskCards ? "console.nativeSidebar.cardsWidth" : "console.nativeSidebar.listWidth.v2"
     }
 
-    func setWorkColumnCollapsed(_ collapsed: Bool) {
+    func setProjectColumnCollapsed(_ collapsed: Bool) {
         guard isActive, isViewLoaded, let item = splitViewItems.first,
-              (workColumnAnimationTarget ?? item.isCollapsed) != collapsed else { return }
+              (projectColumnAnimationTarget ?? item.isCollapsed) != collapsed else { return }
         // A reversal must not persist a partly expanded sidebar as its width.
-        if collapsed, workColumnAnimationTarget == nil { saveWidth() }
-        workColumnAnimationGeneration += 1
-        let generation = workColumnAnimationGeneration
+        if collapsed, projectColumnAnimationTarget == nil { saveWidth() }
+        projectColumnAnimationGeneration += 1
+        let generation = projectColumnAnimationGeneration
         let reduceMotion = reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         guard !reduceMotion, view.window?.isVisible == true,
               !view.isHiddenOrHasHiddenAncestor, !ConsoleNativeSplitView.isResizing(view) else {
-            workColumnAnimationTarget = nil
+            projectColumnAnimationTarget = nil
             item.isCollapsed = collapsed
             if !collapsed { restoreWidth() }
             return
         }
-        workColumnAnimationTarget = collapsed
+        projectColumnAnimationTarget = collapsed
         // Let AppKit animate its existing split items. No SwiftUI animation,
         // root replacement, snapshot or per-frame application callback.
         NSAnimationContext.runAnimationGroup { context in
@@ -858,8 +858,8 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
             item.animator().isCollapsed = collapsed
         } completionHandler: { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.workColumnAnimationGeneration == generation else { return }
-                self.workColumnAnimationTarget = nil
+                guard let self, self.projectColumnAnimationGeneration == generation else { return }
+                self.projectColumnAnimationTarget = nil
                 if self.splitViewItems.first?.isCollapsed == false { self.restoreWidth() }
             }
         }
@@ -870,8 +870,8 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
               splitViewItems.first?.isCollapsed == false else { return }
         isRestoring = true
         let stored = widthDefaults.double(forKey: widthKey)
-        let minimum = MainWindowMinimumSizePolicy.workColumnMinimumWidth
-        let preferred = stored > 0 ? stored : (mode == .taskCards ? 540 : MainWindowMinimumSizePolicy.workColumnDefaultWidth)
+        let minimum = MainWindowMinimumSizePolicy.projectColumnMinimumWidth
+        let preferred = stored > 0 ? stored : (mode == .taskCards ? 540 : MainWindowMinimumSizePolicy.projectColumnDefaultWidth)
         let maximum = max(minimum,
                           splitView.bounds.width - MainWindowMinimumSizePolicy.transcriptMinimumWidth)
         splitViewItems[0].holdingPriority = .defaultLow
@@ -883,7 +883,7 @@ final class ConsoleSplitController<Sidebar: View, Detail: View>: NSSplitViewCont
     private func saveWidth() {
         guard isViewLoaded, !splitViewItems[0].isCollapsed else { return }
         let width = sidebarController.view.frame.width
-        if width >= MainWindowMinimumSizePolicy.workColumnMinimumWidth { widthDefaults.set(width, forKey: widthKey) }
+        if width >= MainWindowMinimumSizePolicy.projectColumnMinimumWidth { widthDefaults.set(width, forKey: widthKey) }
     }
 
     @objc private func dividerTrackingDidEnd(_ notification: Notification) {

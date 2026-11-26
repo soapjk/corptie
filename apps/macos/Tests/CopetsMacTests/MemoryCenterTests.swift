@@ -39,10 +39,10 @@ private final class MemoryCenterURLProtocol: URLProtocol, @unchecked Sendable {
         }
         let cursor = values["cursor"]
         let id = cursor == nil ? query + "first" : "second"
-        let record: [String: Any] = ["id": id, "ownerType": "work", "ownerId": values["ownerId"] ?? "work:a",
+        let record: [String: Any] = ["id": id, "ownerType": "project", "ownerId": values["ownerId"] ?? "project:a",
             "kind": "fact", "sourceType": "user", "content": "Prepared summary \(id)", "createdAt": "2026-11-02T00:00:00Z"]
         let records = cursor == nil ? [record] : [
-            ["id": query + "first", "ownerType": "work", "ownerId": "work:a", "kind": "fact", "sourceType": "user", "content": "Duplicate", "createdAt": "2026-11-02T00:00:00Z"], record]
+            ["id": query + "first", "ownerType": "project", "ownerId": "project:a", "kind": "fact", "sourceType": "user", "content": "Duplicate", "createdAt": "2026-11-02T00:00:00Z"], record]
         let envelope: [String: Any] = ["memories": records, "hasMore": cursor == nil, "nextCursor": cursor == nil ? "next" : NSNull()]
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: envelope))
@@ -60,7 +60,7 @@ struct MemoryCenterTests {
     }
 
     @Test func searchAndReviewUseServerFiltersAndPreserveCursor() {
-        var query = MemoryCenterQuery(ownerType: "work", ownerID: "work:one")
+        var query = MemoryCenterQuery(ownerType: "project", ownerID: "project:one")
         query.text = "关键词 & swift"
         query.kind = "fact"
         query.topic = "programming"
@@ -70,7 +70,7 @@ struct MemoryCenterTests {
         query.trustLevel = "untrusted"
         let values = Dictionary(uniqueKeysWithValues: query.parameters(cursor: "page:two").map { ($0.name, $0.value) })
         #expect(values["query"] == "关键词 & swift")
-        #expect(values["ownerId"] == "work:one")
+        #expect(values["ownerId"] == "project:one")
         #expect(values["global"] == nil)
         #expect(values["sourceType"] == "extracted")
         #expect(values["status"] == "candidate")
@@ -107,7 +107,7 @@ struct MemoryCenterTests {
     @Test func scopedPreferencesRequireASupportedOwnerAndSelectedContexts() {
         #expect(ScopedMemoryPreference.isAvailable(ownerType: "global", kind: "preference"))
         #expect(!ScopedMemoryPreference.isAvailable(ownerType: "global", kind: "fact"))
-        #expect(ScopedMemoryPreference.isAvailable(ownerType: "work", kind: "preference"))
+        #expect(ScopedMemoryPreference.isAvailable(ownerType: "project", kind: "preference"))
         #expect(ScopedMemoryPreference.isAvailable(ownerType: "task", kind: "preference"))
         #expect(ScopedMemoryPreference.deliveryMode(enabled: true, contexts: []) == "on_demand")
         #expect(ScopedMemoryPreference.deliveryMode(enabled: false, contexts: ["development"]) == "on_demand")
@@ -117,7 +117,7 @@ struct MemoryCenterTests {
     @Test func ownerWindowsHaveIndependentPagingAndDuplicateRowsAreDiscarded() async {
         let first = MemoryCenterStore(reader: reader())
         let second = MemoryCenterStore(reader: reader())
-        let a = MemoryCenterQuery(ownerType: "work", ownerID: "work:a")
+        let a = MemoryCenterQuery(ownerType: "project", ownerID: "project:a")
         var b = MemoryCenterQuery(ownerType: "task", ownerID: "task:b")
         b.text = "other"
         await first.load(a)
@@ -325,7 +325,7 @@ struct MemoryCenterTests {
 
     @Test func projectionsBoundLongContentAndEnforceReviewAndMergeEligibility() throws {
         func memory(_ extra: [String: Any]) throws -> MemoryItem {
-            var object: [String: Any] = ["id": "memory:a", "kind": "fact", "ownerType": "work", "ownerId": "work:a",
+            var object: [String: Any] = ["id": "memory:a", "kind": "fact", "ownerType": "project", "ownerId": "project:a",
                 "sourceType": "extracted", "promotionStatus": "candidate", "content": String(repeating: "长正文\n", count: 10000), "createdAt": "2026-11-02T00:00:00Z"]
             object.merge(extra) { _, new in new }
             return try JSONDecoder().decode(MemoryItem.self, from: JSONSerialization.data(withJSONObject: object))

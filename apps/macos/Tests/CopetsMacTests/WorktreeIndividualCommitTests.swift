@@ -8,7 +8,7 @@ struct WorktreeIndividualCommitTests {
     {"worktreeId":"tree:main","path":"/repo","isMain":true,"availability":"available","headOid":"abc","branchName":"main","isDetached":false,"isLocked":false,"state":"dirty","dirty":true,"changedFiles":["one.md"],"conflictFiles":[],"pendingIntegration":false,"associations":[]}
     """
     fileprivate static let blocker = """
-    {"id":"review:one","version":1,"worktreeId":"tree:main","branchName":"main","checkedAt":"now","files":[{"path":"one.md","contentHash":"abc","byteLength":4,"code":"GIT_MARKDOWN_PROMOTION_REQUIRED","supportedActions":["ignore","delete","artifact","track"]}],"artifactOwners":[{"workId":"work:one","title":"One"}]}
+    {"id":"review:one","version":1,"worktreeId":"tree:main","branchName":"main","checkedAt":"now","files":[{"path":"one.md","contentHash":"abc","byteLength":4,"code":"GIT_MARKDOWN_PROMOTION_REQUIRED","supportedActions":["ignore","delete","artifact","track"]}],"artifactOwners":[{"projectId":"project:one","title":"One"}]}
     """
     fileprivate static let protection = """
     {"repositoryRoot":"/repo","protectedPaths":[],"localSymlinkPaths":[],"suggestedIgnorePatterns":[],"warningEnabled":true,"requiresDecision":false}
@@ -22,7 +22,7 @@ struct WorktreeIndividualCommitTests {
         {"schemaVersion":2,"reviewId":"review:one","protection":\(Self.protection),"commitPolicyBlocker":\(Self.blocker)}
         """.utf8))
         #expect(current.value.reviewId == "review:one")
-        #expect(current.value.commitPolicyBlocker?.artifactOwners?.first?.workId == "work:one")
+        #expect(current.value.commitPolicyBlocker?.artifactOwners?.first?.projectId == "project:one")
     }
 
     @MainActor
@@ -33,7 +33,7 @@ struct WorktreeIndividualCommitTests {
         let prepared = await client.prepareIndividualOperation(for: tree)
         #expect(prepared?.reviewId == "review:one")
         #expect(recorder.commitBodies.isEmpty)
-        let outcome = await client.commitMainWorktreeChanges(worktree: tree, commitMessage: "My manual message", privateFilesDecision: nil, neverRemindPrivateFiles: false, reviewId: prepared?.reviewId, decisions: ["one.md": .track], artifactWorkId: "work:one")
+        let outcome = await client.commitMainWorktreeChanges(worktree: tree, commitMessage: "My manual message", privateFilesDecision: nil, neverRemindPrivateFiles: false, reviewId: prepared?.reviewId, decisions: ["one.md": .track], artifactProjectId: "project:one")
         guard case let .blocked(blocker, reviewID, _, needsReview) = outcome else {
             Issue.record("Expected an inline Markdown blocker"); return
         }

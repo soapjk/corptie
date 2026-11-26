@@ -88,9 +88,9 @@ final class GitBranchResolverTests: XCTestCase {
 
     @MainActor
     func testHeaderLastStatusCannotBleedAcrossSessionWorkspaceOrServer() throws {
-        let json = #"{"project":{"repositoryId":"repo","mainWorktreeId":"main","mainPath":"/repo","mainBranch":"main","pendingWorktreeCount":0,"worktrees":[]},"toolset":{"installed":true,"configured":true,"manifestConfigured":true,"compatible":true,"requiresUpdate":false,"mainPath":"/repo","toolsetPath":"/repo/tools","profiles":[],"selectedProfile":"default"},"service":{"state":"running","freshness":"current","healthy":true}}"#
-        let status = try JSONDecoder().decode(ProjectWorktreeStatusResponse.self, from: Data(json.utf8))
-        let snapshot = SessionConversationHeaderSurface.ProjectStatusSnapshot(serverID: "local", sessionID: "a", workspacePath: "/repo/a", status: status)
+        let json = #"{"repository":{"repositoryId":"repo","mainWorktreeId":"main","mainPath":"/repo","mainBranch":"main","pendingWorktreeCount":0,"worktrees":[]},"toolset":{"installed":true,"configured":true,"manifestConfigured":true,"compatible":true,"requiresUpdate":false,"mainPath":"/repo","toolsetPath":"/repo/tools","profiles":[],"selectedProfile":"default"},"service":{"state":"running","freshness":"current","healthy":true}}"#
+        let status = try JSONDecoder().decode(RepositoryWorktreeStatusResponse.self, from: Data(json.utf8))
+        let snapshot = SessionConversationHeaderSurface.RepositoryStatusSnapshot(serverID: "local", sessionID: "a", workspacePath: "/repo/a", status: status)
         XCTAssertEqual(snapshot.value(serverID: "local", sessionID: "a", workspacePath: "/repo/a"), status)
         XCTAssertNil(snapshot.value(serverID: "local", sessionID: "b", workspacePath: "/repo/a"))
         XCTAssertNil(snapshot.value(serverID: "local", sessionID: "a", workspacePath: "/repo/b"))

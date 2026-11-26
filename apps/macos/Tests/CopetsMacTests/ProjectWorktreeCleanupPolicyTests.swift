@@ -1,9 +1,9 @@
 import Testing
 @testable import CorptieMac
 
-struct ProjectWorktreeCleanupPolicyTests {
+struct RepositoryWorktreeCleanupPolicyTests {
     @Test func keepsOnlyMergedCleanAvailableWorktreesWithoutSessions() {
-        let eligible = ProjectWorktreeCleanupPolicy.eligibleWorktrees(from: [
+        let eligible = RepositoryWorktreeCleanupPolicy.eligibleWorktrees(from: [
             worktree(id: "main", isMain: true),
             worktree(id: "eligible"),
             worktree(id: "unmerged", merged: false),
@@ -11,7 +11,7 @@ struct ProjectWorktreeCleanupPolicyTests {
             worktree(id: "unknown-dirty-state", dirty: nil),
             worktree(id: "missing", availability: "missing"),
             worktree(id: "owned", sessions: [
-                ProjectWorktreeSession(
+                RepositoryWorktreeSession(
                     logicalSessionId: "logical:one",
                     sessionId: "session:one",
                     title: "Session",
@@ -29,9 +29,9 @@ struct ProjectWorktreeCleanupPolicyTests {
         availability: String = "available",
         merged: Bool = true,
         dirty: Bool? = false,
-        sessions: [ProjectWorktreeSession] = []
-    ) -> ProjectWorktreeStatus {
-        ProjectWorktreeStatus(
+        sessions: [RepositoryWorktreeSession] = []
+    ) -> RepositoryWorktreeStatus {
+        RepositoryWorktreeStatus(
             worktreeId: id,
             path: "/repo/\(id)",
             isMain: isMain,

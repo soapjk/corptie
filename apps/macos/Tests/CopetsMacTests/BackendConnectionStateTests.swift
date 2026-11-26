@@ -9,7 +9,7 @@ import Testing
 struct BackendConnectionStateTests {
     private func snapshot(revision: Int64) -> StateSnapshotEnvelope {
         .init(revision: revision, state: .init(
-            sessions: [], tasks: [], works: [], roles: [], skills: [], repositories: [], integrationRuns: []
+            sessions: [], tasks: [], projects: [], roles: [], skills: [], repositories: [], integrationRuns: []
         ))
     }
 
@@ -90,13 +90,13 @@ struct BackendConnectionStateTests {
         AppStateStore.shared.reportSyncError("Store initializing")
         pumpRunLoop()
         let client = BackendClient()
-        client.recordProjectWorktreeActionError("Merge conflict in server.mjs")
+        client.recordRepositoryWorktreeActionError("Merge conflict in server.mjs")
         #expect(client.lastError != nil)
 
         client.markBackendConnectedFromSessionStream()
         #expect(client.isOnline == true)
         #expect(client.lastError == nil)
-        #expect(client.projectWorktreeActionError == "Merge conflict in server.mjs")
+        #expect(client.repositoryWorktreeActionError == "Merge conflict in server.mjs")
     }
 
     @Test func stateStreamHeartbeatExpiryUsesAConservativeWindow() {

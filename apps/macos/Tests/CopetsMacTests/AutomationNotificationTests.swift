@@ -70,7 +70,7 @@ struct AutomationNotificationTests {
         #expect(router.pendingAutomationId == nil)
     }
 
-    @Test @MainActor func notificationBodyIdentifiesOwningWorkAndTask() throws {
+    @Test @MainActor func notificationBodyIdentifiesOwningProjectAndTask() throws {
         let event = try #require(AutomationTerminalNotificationEvent.decode(
             eventName: "ScheduledSessionRunCompleted",
             data: envelope(eventID: "event:context", scheduleType: "once")
@@ -78,12 +78,12 @@ struct AutomationNotificationTests {
         let body = AutomationNotificationContent.body(
             for: event,
             resourceContext: NotificationResourceContext(
-                workName: "BTC 五分钟反转策略",
+                projectName: "BTC 五分钟反转策略",
                 taskTitle: "实盘全链路本地开发"
             )
         )
 
-        #expect(body.contains("Work：BTC 五分钟反转策略 · Task：实盘全链路本地开发"))
+        #expect(body.contains("项目：BTC 五分钟反转策略 · Task：实盘全链路本地开发"))
         #expect(body.contains("计划任务：Nightly review"))
     }
 

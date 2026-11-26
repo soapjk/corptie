@@ -125,14 +125,14 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertEqual(
             WorktreeNavigationTarget.preferredRepositoryId(
                 sessionRepositoryId: " repository:task ",
-                loadedProjectRepositoryId: "repository:previous"
+                loadedRepositoryId: "repository:previous"
             ),
             "repository:task"
         )
         XCTAssertEqual(
             WorktreeNavigationTarget.preferredRepositoryId(
                 sessionRepositoryId: nil,
-                loadedProjectRepositoryId: "repository:fallback"
+                loadedRepositoryId: "repository:fallback"
             ),
             "repository:fallback"
         )
@@ -178,7 +178,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
             .appendingPathComponent("Sources/CopetsMac/Conversation/ConversationHeader.swift")
         let contents = try String(contentsOf: source, encoding: .utf8)
 
-        XCTAssertFalse(contents.contains("ProjectWorktreeWindowManager.shared.show"))
+        XCTAssertFalse(contents.contains("RepositoryWorktreeWindowManager.shared.show"))
         XCTAssertTrue(contents.contains("openWorktreeManagement()"))
     }
 
@@ -340,8 +340,8 @@ final class WorktreeManagementNavigationTests: XCTestCase {
         XCTAssertFalse(view.contains("worktree.integrate.blocked-repreflight"))
         XCTAssertTrue(view.contains("$0.commitStatus != \"not_needed\" || $0.mergeStatus != \"not_needed\""))
         XCTAssertFalse(view.contains("Toggle(L10n(\"Delete this Worktree\")"))
-        XCTAssertTrue(client.contains("projects/\\(repositoryId)/workspaces/\\(worktree.worktreeId)/actions/merge"))
-        XCTAssertTrue(client.contains("projects/\\(repositoryId)/workspaces/\\(worktree.worktreeId)/actions/commit"))
+        XCTAssertTrue(client.contains("repositories/\\(repositoryId)/workspaces/\\(worktree.worktreeId)/actions/merge"))
+        XCTAssertTrue(client.contains("repositories/\\(repositoryId)/workspaces/\\(worktree.worktreeId)/actions/commit"))
         XCTAssertTrue(client.contains("func commitMainWorktreeChanges("))
         XCTAssertTrue(client.contains("commitProtectionDecisions: commitProtectionDecisions"))
         XCTAssertTrue(client.contains("await loadRepository(repositoryId)\n            errorMessage = operationError"))
@@ -728,7 +728,7 @@ final class WorktreeManagementNavigationTests: XCTestCase {
 
         XCTAssertTrue(view.contains("worktree.git-operation.continue"))
         XCTAssertTrue(view.contains("worktree.git-operation.abort"))
-        XCTAssertTrue(view.contains("Cancel this Work merge?"))
+        XCTAssertTrue(view.contains("Cancel this Project merge?"))
         XCTAssertTrue(view.contains("cancellation_requested"))
         XCTAssertTrue(client.contains("/git-operation"))
         XCTAssertTrue(client.contains("force: true"))

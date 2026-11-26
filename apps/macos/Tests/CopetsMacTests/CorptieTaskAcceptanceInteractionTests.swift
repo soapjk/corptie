@@ -79,18 +79,18 @@ struct CorptieTaskAcceptanceInteractionTests {
         #expect(CorptieTaskAcceptanceReviewState.resolve(item) == .manuallyRejected)
     }
 
-    @Test func workDiscussionOpensItsExistingBoundSession() {
-        let existing = makeWorkSession(id: "session:discussion", workId: "work:one")
-        #expect(WorkDiscussionRouteDecision.resolve(
-            workId: "work:one",
+    @Test func projectDiscussionOpensItsExistingBoundSession() {
+        let existing = makeProjectSession(id: "session:discussion", projectId: "project:one")
+        #expect(ProjectDiscussionRouteDecision.resolve(
+            projectId: "project:one",
             sessions: [existing]
         ) == .open(sessionId: existing.id))
     }
 
-    @Test func workDiscussionUsesCreationFlowWhenNoBoundSessionExists() {
-        let other = makeWorkSession(id: "session:other", workId: "work:other")
-        #expect(WorkDiscussionRouteDecision.resolve(
-            workId: "work:one",
+    @Test func projectDiscussionUsesCreationFlowWhenNoBoundSessionExists() {
+        let other = makeProjectSession(id: "session:other", projectId: "project:other")
+        #expect(ProjectDiscussionRouteDecision.resolve(
+            projectId: "project:one",
             sessions: [other]
         ) == .create)
     }
@@ -102,7 +102,7 @@ private func makeAcceptanceCorptieTask(
 ) -> CorptieTask {
     CorptieTask(
         id: "task:acceptance",
-        workId: "work:one",
+        projectId: "project:one",
         title: "Acceptance",
 
         priority: "medium",
@@ -140,14 +140,14 @@ private func acceptanceResult(verdict: String) -> CorptieTaskAcceptanceResult {
     )
 }
 
-private func makeWorkSession(id: String, workId: String) -> TaskSession {
+private func makeProjectSession(id: String, projectId: String) -> TaskSession {
     TaskSession(
         id: id,
         title: id,
         agent: "Agent",
         roleId: "agent:one",
-        sessionKind: .workChat,
-        workId: workId,
+        sessionKind: .projectChat,
+        projectId: projectId,
         taskId: nil,
         status: .complete,
         progress: 1,

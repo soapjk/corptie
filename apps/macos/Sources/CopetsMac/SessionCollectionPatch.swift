@@ -143,7 +143,7 @@ enum SessionCollectionDiffer {
         if previous.external != next.external
             || previous.roleId != next.roleId
             || previous.sessionKind != next.sessionKind
-            || previous.workId != next.workId
+            || previous.projectId != next.projectId
             || previous.taskId != next.taskId
             || previous.lastAgentMessageSequence != next.lastAgentMessageSequence
             || previous.lastReadMessageSequence != next.lastReadMessageSequence

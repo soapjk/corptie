@@ -4,7 +4,7 @@ import CorptieClientCore
 struct UnifiedSearchRequest: Equatable, Hashable {
     let query: String
     let scope: String
-    let workID: String?
+    let projectID: String?
 }
 
 @MainActor
@@ -63,7 +63,7 @@ final class UnifiedSearchModel: ObservableObject {
     static func fetchPage(_ request: UnifiedSearchRequest, _ cursor: String?) async throws -> UnifiedSearchPage {
         var url = URLComponents(url: CorptieAppEnvironment.backendBaseURL.appending(path: "search"), resolvingAgainstBaseURL: false)!
         url.queryItems = [URLQueryItem(name: "q", value: request.query), URLQueryItem(name: "scope", value: request.scope)]
-        if let workID = request.workID { url.queryItems?.append(URLQueryItem(name: "workId", value: workID)) }
+        if let projectID = request.projectID { url.queryItems?.append(URLQueryItem(name: "projectId", value: projectID)) }
         if let cursor { url.queryItems?.append(URLQueryItem(name: "cursor", value: cursor)) }
         let (data, response) = try await URLSession.shared.data(from: url.url!)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SearchFailure.invalidResponse }
@@ -73,13 +73,13 @@ final class UnifiedSearchModel: ObservableObject {
 
 struct UnifiedSearchResultsView: View {
     let query: String
-    let currentWorkID: String?
+    let currentProjectID: String?
     let submitRevision: Int
     let open: (UnifiedSearchHit) async throws -> Void
     @ObservedObject private var searchNavigation = UnifiedSearchNavigation.shared
     @StateObject private var model = UnifiedSearchModel()
     @State private var scope = "all"
-    @State private var currentWorkOnly = false
+    @State private var currentProjectOnly = false
     @State private var selectedID: String?
     @State private var retryRevision = 0
     @State private var navigationError: String?
@@ -89,7 +89,7 @@ struct UnifiedSearchResultsView: View {
 
     private var request: UnifiedSearchRequest {
         UnifiedSearchRequest(query: query.trimmingCharacters(in: .whitespacesAndNewlines), scope: scope,
-                             workID: currentWorkOnly ? currentWorkID : nil)
+                             projectID: currentProjectOnly ? currentProjectID : nil)
     }
     private var titles: [UnifiedSearchHit] { model.items.filter { $0.kind != "message" } }
     private var groups: [(id: String, hits: [UnifiedSearchHit])] {
@@ -109,8 +109,8 @@ struct UnifiedSearchResultsView: View {
                 Text(L10n("Titles")).tag("titles")
                 Text(L10n("Chat history")).tag("messages")
             }.pickerStyle(.segmented)
-            if currentWorkID != nil {
-                Toggle(L10n("Current Work only"), isOn: $currentWorkOnly).toggleStyle(.checkbox)
+            if currentProjectID != nil {
+                Toggle(L10n("Current Project only"), isOn: $currentProjectOnly).toggleStyle(.checkbox)
             }
             if model.indexState == "building" {
                 Text(L10n("Historical messages are being indexed. Results may be incomplete."))
@@ -183,7 +183,7 @@ struct UnifiedSearchResultsView: View {
                     if hit.archived { Text(L10n("Archived")).font(.caption).foregroundStyle(.secondary) }
                 }
                 if !hit.snippet.isEmpty { Text(highlight(hit.snippet)).font(.caption).lineLimit(4) }
-                Text([hit.workTitle, hit.taskTitle, hit.createdAt].compactMap { $0 }.joined(separator: " · "))
+                Text([hit.projectTitle, hit.taskTitle, hit.createdAt].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(8)

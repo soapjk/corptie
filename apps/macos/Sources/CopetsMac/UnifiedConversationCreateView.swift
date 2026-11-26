@@ -4,14 +4,14 @@ import CorptieConversation
 import UniformTypeIdentifiers
 
 struct UnifiedCreationContext {
-    var workID: String?
+    var projectID: String?
     var roleID: String?
     var providerID: String?
     var modelID: String?
 
-    static func resolve(session: TaskSession?, workID: String?, chatSpace: Bool = false) -> Self {
-        let targetWork = chatSpace ? nil : (workID ?? session?.workId)
-        return .init(workID: targetWork, roleID: session?.roleId,
+    static func resolve(session: TaskSession?, projectID: String?, chatSpace: Bool = false) -> Self {
+        let targetProject = chatSpace ? nil : (projectID ?? session?.projectId)
+        return .init(projectID: targetProject, roleID: session?.roleId,
                      providerID: session?.external?.provider, modelID: session?.external?.currentModel)
     }
 }
@@ -20,8 +20,8 @@ struct UnifiedCreationContext {
 final class UnifiedCreationDraft: ObservableObject {
     var context = UnifiedCreationContext()
     var parentTaskID: String?
-    var taskMode: Bool { workID != nil }
-    @Published var workID: String? = nil
+    var taskMode: Bool { projectID != nil }
+    @Published var projectID: String? = nil
     @Published var roleID: String? = nil
     @Published var providerID: String = ""
     @Published var modelID: String = ""
@@ -46,7 +46,7 @@ final class UnifiedCreationDraft: ObservableObject {
     }
     @Published var busy = false
     @Published var error: String? = nil
-    @Published var editingWork = false
+    @Published var editingProject = false
     @Published var choosingImages = false
     @Published var importingLocalImages = false
     @Published var imageURLs: [URL] = []
@@ -57,15 +57,15 @@ final class UnifiedCreationDraft: ObservableObject {
     @Published var requestID = UUID().uuidString.lowercased()
     @Published var messageID = "message:\(UUID().uuidString.lowercased())"
     @Published var deliveryID = "delivery:\(UUID().uuidString.lowercased())"
-    func selectWork(_ id: String?) {
+    func selectProject(_ id: String?) {
         guard !submissionStarted else { return }
-        if workID != id { parentTaskID = nil }
-        workID = id
+        if projectID != id { parentTaskID = nil }
+        projectID = id
     }
     func prepare(_ context: UnifiedCreationContext, parentTaskID: String? = nil) {
-        guard prompt.isEmpty, imageURLs.isEmpty, !submissionStarted, !editingWork else { return }
+        guard prompt.isEmpty, imageURLs.isEmpty, !submissionStarted, !editingProject else { return }
         self.context = context; self.parentTaskID = parentTaskID
-        workID = context.workID; roleID = context.roleID
+        projectID = context.projectID; roleID = context.roleID
         providerID = context.providerID ?? ""; modelID = context.modelID ?? ""
     }
 }
@@ -82,14 +82,14 @@ struct UnifiedConversationCreateView: View {
     private var context: UnifiedCreationContext { draftState.context }
     private var parentTaskID: String? { draftState.parentTaskID }
     private var taskMode: Bool { draftState.taskMode }
-    @Binding private var workID: String?
+    @Binding private var projectID: String?
     @Binding private var roleID: String?
     @Binding private var providerID: String
     @Binding private var modelID: String
     @Binding private var prompt: String
     @Binding private var busy: Bool
     @Binding private var error: String?
-    @Binding private var editingWork: Bool
+    @Binding private var editingProject: Bool
     @Binding private var choosingImages: Bool
     @Binding private var imageURLs: [URL]
     @Binding private var importedImages: [ChatImageReference]
@@ -101,14 +101,14 @@ struct UnifiedConversationCreateView: View {
 
     init(draft: UnifiedCreationDraft, onSent: @escaping (TaskSession, String) -> Void) {
         self.draftState = draft; self.onSent = onSent
-        _workID = Binding(get: { draft.workID }, set: { draft.workID = $0 })
+        _projectID = Binding(get: { draft.projectID }, set: { draft.projectID = $0 })
         _roleID = Binding(get: { draft.roleID }, set: { draft.roleID = $0 })
         _providerID = Binding(get: { draft.providerID }, set: { draft.providerID = $0 })
         _modelID = Binding(get: { draft.modelID }, set: { draft.modelID = $0 })
         _prompt = Binding(get: { draft.prompt }, set: { draft.prompt = $0 })
         _busy = Binding(get: { draft.busy }, set: { draft.busy = $0 })
         _error = Binding(get: { draft.error }, set: { draft.error = $0 })
-        _editingWork = Binding(get: { draft.editingWork }, set: { draft.editingWork = $0 })
+        _editingProject = Binding(get: { draft.editingProject }, set: { draft.editingProject = $0 })
         _choosingImages = Binding(get: { draft.choosingImages }, set: { draft.choosingImages = $0 })
         _imageURLs = Binding(get: { draft.imageURLs }, set: { draft.imageURLs = $0 })
         _importedImages = Binding(get: { draft.importedImages }, set: { draft.importedImages = $0 })
@@ -119,9 +119,9 @@ struct UnifiedConversationCreateView: View {
         _deliveryID = Binding(get: { draft.deliveryID }, set: { draft.deliveryID = $0 })
     }
 
-    private var work: Work? { client.works.first { $0.id == workID } }
+    private var project: Project? { client.projects.first { $0.id == projectID } }
     private var roles: [Role] {
-        // Roles are global resources; Work selection must not narrow this menu.
+        // Roles are global resources; Project selection must not narrow this menu.
         client.roles.filter { $0.status == "available" }
     }
     private var providers: [AgentProviderDescriptor] {
@@ -134,7 +134,7 @@ struct UnifiedConversationCreateView: View {
         return ComposerServiceTier.fastID(catalog.models(for: providerID).first { $0.id == id }?.serviceTiers)
     }
     private var validation: String? {
-        if taskMode && work == nil { return L10n("请选择 Work。") }
+        if taskMode && project == nil { return L10n("请选择项目。") }
         if !roles.contains(where: { $0.roleId == roleID }) { return L10n("请选择可用 Agent。") }
         if !providers.contains(where: { $0.id == providerID }) { return L10n("请选择可用执行引擎。") }
         return nil
@@ -154,11 +154,11 @@ struct UnifiedConversationCreateView: View {
                             .frame(height: 60).padding(.horizontal, 10)
                     }
                 }
-            } else if editingWork {
+            } else if editingProject {
                 VStack(spacing: 0) {
-                    HStack { Button { editingWork = false } label: { Label(L10n("返回"), systemImage: "chevron.left") }; Spacer() }.padding()
-                    WorkCreateView(isFirstRun: true, dismissOnCreated: false, onCancel: { editingWork = false }, onCreated: { created in
-                        draftState.selectWork(created.id); editingWork = false; reconcile()
+                    HStack { Button { editingProject = false } label: { Label(L10n("返回"), systemImage: "chevron.left") }; Spacer() }.padding()
+                    ProjectCreateView(isFirstRun: true, dismissOnCreated: false, onCancel: { editingProject = false }, onCreated: { created in
+                        draftState.selectProject(created.id); editingProject = false; reconcile()
                     })
                 }
             } else {
@@ -188,15 +188,15 @@ struct UnifiedConversationCreateView: View {
             }
             reconcile()
             if client.roles.isEmpty { await client.refreshRoles() }
-            if client.works.isEmpty { await client.refreshWorks() }
+            if client.projects.isEmpty { await client.refreshProjects() }
             if catalog.agentProviders.isEmpty { await backend.loadProviders() }
             reconcile()
         }
         .onChange(of: providerID) { _, _ in if !submissionStarted { draftState.serviceTier = "default" } }
         .onChange(of: modelID) { _, _ in if !submissionStarted { draftState.serviceTier = "default" } }
-        .onChange(of: workID) { _, _ in reconcile() }
+        .onChange(of: projectID) { _, _ in reconcile() }
         .onChange(of: client.roles) { _, _ in reconcile() }
-        .onChange(of: client.works) { _, _ in reconcile() }
+        .onChange(of: client.projects) { _, _ in reconcile() }
         .onChange(of: catalog.agentProviders) { _, _ in reconcile() }
         .fileImporter(isPresented: $choosingImages, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result {
@@ -327,22 +327,22 @@ struct UnifiedConversationCreateView: View {
     private var creationDestination: some View {
         HStack(spacing: 18) {
             Menu {
-                Button(L10n("聊天")) { draftState.selectWork(nil) }
+                Button(L10n("聊天")) { draftState.selectProject(nil) }
                 Divider()
-                ForEach(client.works) { value in
-                    Button(value.name) { draftState.selectWork(value.id) }
+                ForEach(client.projects) { value in
+                    Button(value.name) { draftState.selectProject(value.id) }
                 }
                 Divider()
-                Button(L10n("新建 Work")) { editingWork = true }
+                Button(L10n("新建项目")) { editingProject = true }
             } label: {
-                Label(work?.name ?? L10n("选择 Work"), systemImage: "folder")
+                Label(project?.name ?? L10n("选择项目"), systemImage: "folder")
                     .lineLimit(1)
             }
             .menuIndicator(.hidden)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: 220, alignment: .leading)
             .fixedSize(horizontal: true, vertical: true)
-            .help(L10n("选择 Work"))
+            .help(L10n("选择项目"))
             Button { choosingRole = true } label: {
                 HStack(spacing: 6) {
                     if let role = roles.first(where: { $0.roleId == roleID }) {
@@ -425,7 +425,7 @@ struct UnifiedConversationCreateView: View {
         guard !busy, !draftState.importingLocalImages, validation == nil, let roleID,
               !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !imageURLs.isEmpty else { return }
         draftState.start(UnifiedCreationSubmission(requestID: requestID, messageID: messageID, deliveryID: deliveryID,
-            text: prompt, imageURLs: imageURLs, workID: workID, parentTaskID: parentTaskID,
+            text: prompt, imageURLs: imageURLs, projectID: projectID, parentTaskID: parentTaskID,
             roleID: roleID, providerID: providerID, modelID: modelID,
             permission: draftState.permission, serviceTier: draftState.serviceTier,
             supportsPermissions: selectedProvider?.supports("configuration.permissions.update") == true,

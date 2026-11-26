@@ -473,12 +473,12 @@ private struct DetachedChatWindowTitle: View {
     let session: TaskSession?
     let maximumWidth: CGFloat
 
-    private var work: Work? {
+    private var project: Project? {
         guard let session else { return nil }
-        let workID = session.workId ?? session.taskId.flatMap { taskID in
-            entityClient.tasks.first(where: { $0.id == taskID })?.workId
+        let projectID = session.projectId ?? session.taskId.flatMap { taskID in
+            entityClient.tasks.first(where: { $0.id == taskID })?.projectId
         }
-        return entityClient.works.first(where: { $0.id == workID })
+        return entityClient.projects.first(where: { $0.id == projectID })
     }
 
     var body: some View {
@@ -490,11 +490,11 @@ private struct DetachedChatWindowTitle: View {
                     .accessibilityAddTraits(.isHeader)
                 if let session { SessionTitleBadges(session: session, size: 12) }
             }
-            if let work {
+            if let project {
                 HStack(spacing: 4) {
-                    ObjectiveAvatarView(objectiveID: work.id, name: work.name,
-                                        avatarPath: work.avatarPath, size: 12)
-                    Text(work.name)
+                    ObjectiveAvatarView(objectiveID: project.id, name: project.name,
+                                        avatarPath: project.avatarPath, size: 12)
+                    Text(project.name)
                         .lineLimit(1)
                 }
                 .font(.system(size: 9, weight: .medium))

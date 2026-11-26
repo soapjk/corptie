@@ -2,25 +2,25 @@ import SwiftUI
 import Observation
 
 @Observable @MainActor
-final class WorkCanvasCardMotion {
+final class ProjectCanvasCardMotion {
     var offset = CGSize.zero
 }
 
 /// Only the grabbed card moves during dragging. Resolve once on drop, then
 /// animate with SwiftUI. There is no physics world or per-frame clock.
 @Observable @MainActor
-final class WorkCanvasDragController {
+final class ProjectCanvasDragController {
     private(set) var activeID: String?
     private(set) var snapshot: [String: CGRect] = [:]
-    @ObservationIgnored private var motions: [String: WorkCanvasCardMotion] = [:]
+    @ObservationIgnored private var motions: [String: ProjectCanvasCardMotion] = [:]
     @ObservationIgnored private var current: [String: CGRect] = [:]
     @ObservationIgnored private var completion: (([String: CGRect]) -> Void)?
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var reducedMotion = false
 
-    func motion(for id: String) -> WorkCanvasCardMotion {
+    func motion(for id: String) -> ProjectCanvasCardMotion {
         if let motion = motions[id] { return motion }
-        let motion = WorkCanvasCardMotion()
+        let motion = ProjectCanvasCardMotion()
         motions[id] = motion
         return motion
     }
@@ -46,7 +46,7 @@ final class WorkCanvasDragController {
     func update(id: String, translation: CGSize) {
         guard activeID == id, completion == nil, let home = snapshot[id],
               translation.width.isFinite, translation.height.isFinite else { return }
-        let target = FreeWorkCanvasGeometry.moved(home.origin, by: translation)
+        let target = FreeProjectCanvasGeometry.moved(home.origin, by: translation)
         current[id] = CGRect(origin: target, size: home.size)
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
@@ -57,7 +57,7 @@ final class WorkCanvasDragController {
 
     static func landingFrames(_ frames: [String: CGRect], active: String,
                               width: CGFloat = 800, order: [String] = []) -> [String: CGRect] {
-        WorkCanvasClusterGeometry.resolve(frames, active: active, width: width, order: order)
+        ProjectCanvasClusterGeometry.resolve(frames, active: active, width: width, order: order)
     }
 
     func finish(id: String, width: CGFloat = 800, order: [String] = [],
@@ -101,8 +101,8 @@ final class WorkCanvasDragController {
     }
 }
 
-struct WorkCanvasMotionModifier: ViewModifier {
-    let motion: WorkCanvasCardMotion
+struct ProjectCanvasMotionModifier: ViewModifier {
+    let motion: ProjectCanvasCardMotion
     let frozenSize: CGSize?
 
     func body(content: Content) -> some View {

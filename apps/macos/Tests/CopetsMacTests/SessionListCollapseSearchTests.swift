@@ -94,7 +94,7 @@ struct SessionSelectionResolutionTests {
     func returnsNilWhenCategoryHasNoSessions() {
         #expect(
             resolvedSessionSelection(
-                category: .work,
+                category: .project,
                 rows: [makeRow("worker-a", kind: .worker)],
                 selectedSessionId: nil,
                 lastSelectedId: nil

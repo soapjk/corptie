@@ -43,8 +43,8 @@ struct SessionCorptieTaskDetailCard: View {
         .frame(maxHeight: embedsInParentScroll ? nil : .infinity)
         .task(id: taskId) {
             isLoading = true
-            if entityClient.works.isEmpty {
-                await entityClient.refreshWorks()
+            if entityClient.projects.isEmpty {
+                await entityClient.refreshProjects()
             }
             if entityClient.repositories.isEmpty {
                 await entityClient.refreshRepositories()
@@ -64,12 +64,12 @@ struct SessionCorptieTaskDetailCard: View {
     }
 
     private func taskDetail(_ task: CorptieTask, embedsInParentScroll: Bool) -> some View {
-        let work = entityClient.works.first { $0.id == task.workId }
+        let project = entityClient.projects.first { $0.id == task.projectId }
         return CorptieTaskDetailView(
             task: task,
-            contributorRoleIds: work?.contributorRoleIds ?? [],
+            contributorRoleIds: project?.contributorRoleIds ?? [],
             onRequestReload: {
-                Task { await entityClient.refreshWorks() }
+                Task { await entityClient.refreshProjects() }
             },
             showsHeader: showsHeader,
             embedsInParentScroll: embedsInParentScroll

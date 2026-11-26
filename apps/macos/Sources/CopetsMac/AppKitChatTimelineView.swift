@@ -74,7 +74,7 @@ struct AppKitChatTimelineView: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         // The parent owns the viewport, not the table's document/fitting size.
         // In the compact workspace a long row must wrap inside its card rather
-        // than widen the NSViewRepresentable into the neighbouring Work grid.
+        // than widen the NSViewRepresentable into the neighbouring Project grid.
         let width = proposal.width ?? 10
         let height = proposal.height ?? 10
         return CGSize(
@@ -151,7 +151,7 @@ struct AppKitChatTimelineView: NSViewRepresentable {
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
         scrollView.verticalScroller = TimelineIntentScroller()
-        WorkNavigationScrollStyle.configure(scrollView)
+        ProjectNavigationScrollStyle.configure(scrollView)
         scrollView.contentView.drawsBackground = false
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true

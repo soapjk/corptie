@@ -7,7 +7,7 @@ import CorptieConversation
 final class ChatBubbleWidthPolicyTests: XCTestCase {
     func testNaturalWidthMatchesRenderedTextWithoutSpareCharacterOrOrphanLine() throws {
         let samples = ["开始开发", "开始开发。", "（开始开发）", "好的，谢谢！", "Please continue.",
-            "Mixed 中文 **bold** punctuation!", "Emoji 👩🏽‍💻 works", "مرحبا بالعالم",
+            "Mixed 中文 **bold** punctuation!", "Emoji 👩🏽‍💻 projects", "مرحبا بالعالم",
             "第一行较长的正文\n短句", "A longer first line\nSecond line.",
             "> 一段引用。", "- 第一项\n- 第二个项目", "# Heading\n正文。"]
         for typography in [ConversationTypography.classic, .codexReading] {

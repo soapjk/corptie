@@ -12,7 +12,7 @@ import Testing
                 "candidates": [["kind": "directory", "path": "/tmp/official", "state": "found"]],
                 "state": source == nil ? "unselected" : "found", "message": "local", "sourceChanged": false]]
         return try JSONDecoder().decode(FirstRunStatus.self, from:
-            JSONSerialization.data(withJSONObject: ["completed": true, "hasWorks": false, "providers": [row]]))
+            JSONSerialization.data(withJSONObject: ["completed": true, "hasProjects": false, "providers": [row]]))
     }
 
     @Test func visibleDiscoveredSourceIsIncludedWhenTheWholePageIsSaved() async throws {
@@ -94,7 +94,7 @@ import Testing
     }
     @Test func manualModelSourceUsesTheSharedDraftAndFailureKeepsTheCredential() async throws {
         let data = Data("""
-        {"completed":false,"hasWorks":false,"providers":[
+        {"completed":false,"hasProjects":false,"providers":[
          {"id":"example","name":"Example","path":"/fixture/engine","executable":true,"enabled":true,"checkState":"unknown",
           "runtime":{"runtimeDirectory":"/fixture/runtime","reuseMethod":"synchronize","sourceKinds":["file","settings","connection"],
            "candidates":[],"source":null,"state":"unselected","message":"","sourceChanged":false,

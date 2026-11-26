@@ -1,11 +1,11 @@
 import Testing
 @testable import CorptieMac
 
-struct ProjectGitHubPushSelectionTests {
+struct RepositoryGitHubPushSelectionTests {
     @Test func currentWorktreeStatusOverridesLegacyTopLevelStatus() {
         let current = push(branch: "main", commits: 22)
         let fallback = push(branch: "feature", commits: 1)
-        let selected = ProjectGitHubPushSelection.status(
+        let selected = RepositoryGitHubPushSelection.status(
             for: worktree(push: current),
             fallback: fallback
         )
@@ -15,7 +15,7 @@ struct ProjectGitHubPushSelectionTests {
 
     @Test func legacySessionResponseRemainsSupported() {
         let fallback = push(branch: "main", commits: 3)
-        let selected = ProjectGitHubPushSelection.status(
+        let selected = RepositoryGitHubPushSelection.status(
             for: worktree(push: nil),
             fallback: fallback
         )
@@ -35,8 +35,8 @@ struct ProjectGitHubPushSelectionTests {
         )
     }
 
-    private func worktree(push: GitHubPushStatus?) -> ProjectWorktreeStatus {
-        ProjectWorktreeStatus(
+    private func worktree(push: GitHubPushStatus?) -> RepositoryWorktreeStatus {
+        RepositoryWorktreeStatus(
             worktreeId: "worktree:main",
             path: "/project",
             isMain: true,

@@ -1,33 +1,33 @@
 import Testing
 @testable import CorptieMac
 
-struct WarRoomWorkScopeTests {
-    @Test func defaultsToAllWhenThereIsNoSavedWork() {
-        #expect(WarRoomWorkScope.restoredSelection(
+struct WarRoomProjectScopeTests {
+    @Test func defaultsToAllWhenThereIsNoSavedProject() {
+        #expect(WarRoomProjectScope.restoredSelection(
             savedId: nil,
-            works: [work(id: "work:one")]
-        ) == WarRoomWorkScope.allSelectionId)
+            projects: [project(id: "project:one")]
+        ) == WarRoomProjectScope.allSelectionId)
     }
 
-    @Test func restoresAllOrAnExistingWorkButNotADeletedWork() {
-        let works = [work(id: "work:one")]
-        #expect(WarRoomWorkScope.restoredSelection(
-            savedId: WarRoomWorkScope.allSelectionId,
-            works: works
-        ) == WarRoomWorkScope.allSelectionId)
-        #expect(WarRoomWorkScope.restoredSelection(
-            savedId: "work:one",
-            works: works
-        ) == "work:one")
-        #expect(WarRoomWorkScope.restoredSelection(
-            savedId: "work:deleted",
-            works: works
-        ) == WarRoomWorkScope.allSelectionId)
+    @Test func restoresAllOrAnExistingProjectButNotADeletedProject() {
+        let projects = [project(id: "project:one")]
+        #expect(WarRoomProjectScope.restoredSelection(
+            savedId: WarRoomProjectScope.allSelectionId,
+            projects: projects
+        ) == WarRoomProjectScope.allSelectionId)
+        #expect(WarRoomProjectScope.restoredSelection(
+            savedId: "project:one",
+            projects: projects
+        ) == "project:one")
+        #expect(WarRoomProjectScope.restoredSelection(
+            savedId: "project:deleted",
+            projects: projects
+        ) == WarRoomProjectScope.allSelectionId)
     }
 }
 
-private func work(id: String) -> Work {
-    Work(
+private func project(id: String) -> Project {
+    Project(
         id: id,
         workspaceId: "workspace:\(id)",
         name: id,
