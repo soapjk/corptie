@@ -16,7 +16,7 @@ export function createArtifactDomain(store) {
   const authority = input => {
     if (!input?.childDeliveryOperationId) return input;
     return { ...input, revalidateUser: () => assertChildDeliveryAuthority(store, input.childDeliveryOperationId,
-      { expectedSnapshot: input.childDeliverySnapshot ?? null, requiredPhase: "artifacts" }) };
+      { requiredPhase: "artifacts" }) };
 
   };
   const handlers = {};
@@ -54,7 +54,7 @@ export function createArtifactDomain(store) {
   }
   Object.assign(handlers, createArtifactSearchBodyDomain(store), createArtifactContentDomain(store, service, authority), createArtifactReadDomain(store, service, authority), createArtifactFileDomain(store, service, authority), createArtifactMaintenanceDomain(store), createArtifactBackupDomain(store, service, authority));
   function childPlan(input) {
-    const operation = assertChildDeliveryAuthority(store, input.operationId, { expectedSnapshot: input.snapshot, requiredPhase: "artifacts" });
+    const operation = assertChildDeliveryAuthority(store, input.operationId, { requiredPhase: "artifacts" });
     const pin = operation.snapshot.artifacts.find(value => value.artifactId === input.artifactId);
     if (!pin || operation.snapshot.parentTaskId !== operation.parentTaskId) throw Object.assign(new Error("Artifact is outside the accepted delivery."), { code: "ARTIFACT_WRITE_FORBIDDEN" });
     const selected = pin.deliveryVersions ?? [{ version: pin.currentVersion, contentHash: pin.versions?.find(value => value.version === pin.currentVersion)?.contentHash }];
