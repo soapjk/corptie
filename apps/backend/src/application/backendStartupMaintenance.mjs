@@ -1,5 +1,53 @@
 import { recoverStartupExecutionOffMainThread } from "../store/startupExecutionRecoveryRunner.mjs";
 
+// Startup maintenance is real work: provider preflights, cleanup scans and
+// detached SQLite repair. None of it may compete with the first successful
+// /state/snapshot, otherwise the App waits on a 10s Store queue deadline
+// while health already says the backend is ready. Hold every maintenance
+// callback until the first screen can actually render, then release once.
+export function createFirstScreenMaintenanceGate({ onRelease = () => {} } = {}) {
+  let released = false;
+  const pending = [];
+  const serialPending = [];
+  let serialTail = Promise.resolve();
+  const report = error => console.error("[first-screen-maintenance] task failed", error);
+  const start = task => { void Promise.resolve().then(task).catch(report); };
+  const runSerial = task => {
+    if (!released) {
+      serialPending.push(task);
+      return;
+    }
+    // Runtime-event follow-ups are durable but not latency-critical. Draining
+    // them one at a time (with a loop turn between) keeps a replayed outbox
+    // from turning into a burst of 8-second SQLite commands on the single-slot
+    // write Worker after the first screen has rendered.
+    serialTail = serialTail
+      .catch(() => {})
+      .then(() => new Promise(resolve => setImmediate(resolve)))
+      .then(task)
+      .catch(report);
+    return serialTail;
+  };
+  return {
+    run(task) {
+      if (released) start(task);
+      else pending.push(task);
+    },
+    runSerial,
+    release() {
+      if (released) return false;
+      released = true;
+      const tasks = pending.splice(0);
+      const deferred = serialPending.splice(0);
+      for (const task of tasks) start(task);
+      for (const task of deferred) runSerial(task);
+      onRelease(tasks.length + deferred.length);
+      return true;
+    },
+    get isReleased() { return released; }
+  };
+}
+
 export async function reconcileStartupQueue(location, registerQueuedWork, onCommitted = () => {}) {
   const { counts, queued } = await recoverStartupExecutionOffMainThread({
     dbPath: location.dbPath, configPath: location.configPath, dataRoot: location.dataRoot

@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { CorptieStore } from "../src/store/corptieStore.mjs";
+import { EXPECTED_SCHEMA_VERSION } from "../src/store/schemaVersion.mjs";
+
+test("migration records the current schema version only after it succeeds", async () => {
+  const root = await mkdtemp(join(os.tmpdir(), "corptie-schema-version-"));
+  const dbPath = join(root, "database", "corptie.sqlite");
+  const configPath = join(root, "config", "config.json");
+  try {
+    const store = new CorptieStore({ dbPath, configPath, dataRoot: root });
+    await store.initialize();
+    assert.equal(
+      Number(store.selectOne("PRAGMA user_version").user_version),
+      EXPECTED_SCHEMA_VERSION,
+      "a freshly migrated database must carry the version this build expects"
+    );
+    assert.equal(store.selectOne("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='sessions'").n, 1);
+    await store.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a current schema version skips the migration pass on the next open", async () => {
+  const root = await mkdtemp(join(os.tmpdir(), "corptie-schema-current-"));
+  const dbPath = join(root, "database", "corptie.sqlite");
+  const configPath = join(root, "config", "config.json");
+  try {
+    const store = new CorptieStore({ dbPath, configPath, dataRoot: root });
+    await store.initialize();
+    // migrate() is the whole pass; on a current database it must be a no-op.
+    assert.equal(store.migrate(), false, "migrate must skip when the stored version is current");
+    await store.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a stale schema version re-runs the migration pass", async () => {
+  const root = await mkdtemp(join(os.tmpdir(), "corptie-schema-stale-"));
+  const dbPath = join(root, "database", "corptie.sqlite");
+  const configPath = join(root, "config", "config.json");
+  try {
+    const store = new CorptieStore({ dbPath, configPath, dataRoot: root });
+    await store.initialize();
+    store.db.run(`PRAGMA user_version = ${EXPECTED_SCHEMA_VERSION - 1}`);
+    assert.equal(store.migrate(), true, "a stale database must re-run the migration pass");
+    assert.equal(Number(store.selectOne("PRAGMA user_version").user_version), EXPECTED_SCHEMA_VERSION);
+    await store.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("worker ready handshake is free of receipt pruning and index DDL", async () => {
+  const source = await readFile(new URL("../src/store/storeDomainWorker.mjs", import.meta.url), "utf8");
+  const readyIndex = source.indexOf('parentPort.postMessage({ type: "ready" })');
+  assert.notEqual(readyIndex, -1, "the worker must announce readiness");
+
+  const handshake = source.slice(0, readyIndex);
+  assert.equal(handshake.includes("pruneStoreWriteReceipts("), false,
+    "pruning hundreds of thousands of receipt rows must not run inside the ready handshake");
+  assert.equal(handshake.includes("initializeQuickMessageIndex("), false,
+    "quick-message index DDL must not run inside the ready handshake");
+
+  const deferredIndex = source.indexOf("function runDeferredWriteMaintenance()");
+  assert.ok(deferredIndex > readyIndex, "deferred maintenance must be scheduled after the ready announcement");
+  const deferred = source.slice(deferredIndex, source.indexOf('if (initialized) parentPort.on("message"'));
+  // A large synchronous DELETE cannot live in this single-slot worker: it would
+  // block the startup's first write and the 10s execute deadline would kill the
+  // backend. Pruning was moved to the detached post-startup repair Worker.
+  assert.doesNotMatch(deferred, /pruneStoreWriteReceipts\s*\(/,
+    "receipt pruning must never run in the single-slot write Worker");
+  // Cheap, idempotent DDL and the batched (setImmediate) quick-message builder
+  // are safe after ready and remain here.
+  assert.match(deferred, /ensureStoreWriteReceiptTable\(store\.db\)/);
+  assert.match(deferred, /initializeQuickMessageIndex\(store\)/);
+});
+
+test("schema migration is gated by the compiled version constant", async () => {
+  const source = await readFile(new URL("../src/store/corptieStore.mjs", import.meta.url), "utf8");
+  const migrate = source.slice(source.indexOf("  migrate(onProgress) {"), source.indexOf("  ensureProjectCodeReceiptTables()"));
+  assert.match(migrate, /readSchemaVersion\(this\.db\) >= EXPECTED_SCHEMA_VERSION/,
+    "the migration pass must be gated by the stored schema version");
+  const writeIndex = migrate.indexOf("writeSchemaVersion(");
+  const migrationCallIndex = migrate.indexOf("migrateStoreDatabase(");
+  assert.ok(writeIndex > migrationCallIndex,
+    "the version must be written only after the migration pass completes");
+});

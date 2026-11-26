@@ -8,6 +8,38 @@ import CorptieConversation
 private struct FirstRunFailure: Decodable { let error: String; var requestId: String? }
 private let firstRunLogger = Logger(subsystem: "com.corptie.mac", category: "FirstRunSetup")
 
+// Progress of the rare on-startup schema upgrade, read from /health while the
+// launch page is visible. The steady state has no migration and emits nothing.
+struct SchemaMigrationProgress: Decodable, Equatable {
+    let active: Bool
+    let phase: String?
+    let completed: Int
+    let total: Int
+
+    var fraction: Double {
+        guard total > 0 else { return 0 }
+        return Double(completed) / Double(total)
+    }
+
+    @MainActor var phaseLabel: String {
+        switch phase {
+        case "schema": return L10n("初始化数据结构")
+        case "work": return L10n("升级工作区数据")
+        case "memory": return L10n("升级记忆数据")
+        case "routing": return L10n("升级会话路由")
+        case "items": return L10n("升级消息数据")
+        case "pipeline": return L10n("升级事件管线")
+        case "repair": return L10n("修复历史数据")
+        case "finalize": return L10n("完成升级")
+        default: return L10n("升级数据库")
+        }
+    }
+}
+
+private struct BackendHealthSnapshot: Decodable {
+    let schemaMigration: SchemaMigrationProgress?
+}
+
 private enum FirstRunBrandAssets {
     // Copied SwiftPM resources are loaded by URL, rather than asset-catalog
     // lookup. Decode once, including when the page redraws during a check.
@@ -138,6 +170,7 @@ struct FirstRunSetupRoot<Content: View>: View {
     @State private var status: FirstRunStatus?
     @State private var error: String?
     @State private var busy = false
+    @State private var migration: SchemaMigrationProgress?
     /// Onboarding owns the same draft-backed form as Settings. Every card edit
     /// is staged here and submitted through one `/first-run/settings` save.
     @State private var providerDraft = ProviderSettingsDraft()
@@ -192,6 +225,23 @@ struct FirstRunSetupRoot<Content: View>: View {
             guard ready, status == nil else { return }
             perform { try await refresh() }
         }
+        // Only the launch page polls health. It shows a real progress bar while
+        // a schema upgrade runs and stops as soon as the page is gone or ready.
+        .task(id: status == nil && error == nil) { await pollMigrationProgress() }
+    }
+
+    private func pollMigrationProgress() async {
+        while !Task.isCancelled, status == nil, error == nil, !storeReady {
+            do {
+                let health: BackendHealthSnapshot = try await FirstRunSetupAPI.request("health")
+                migration = health.schemaMigration
+            } catch {
+                // health may not be up yet; the readiness signal still drives
+                // the existing retry path, so a failed poll is harmless here.
+                migration = nil
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000) // 0.5s
+        }
     }
 
     private var startupLoadingPage: some View {
@@ -199,9 +249,22 @@ struct FirstRunSetupRoot<Content: View>: View {
             CorptieLoadingLogo()
                 .frame(width: 128, height: 128)
                 .accessibilityHidden(true)
-            Text(L10n("正在准备本地数据…"))
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            if let migration, migration.active {
+                Text(L10n("正在升级数据库，请稍候…"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                ProgressView(value: migration.fraction)
+                    .progressViewStyle(.linear)
+                    .frame(width: 260)
+                    .accessibilityLabel(L10nFormat("数据库升级：%@", migration.phaseLabel))
+                Text("\(migration.completed) / \(migration.total)  ·  \(migration.phaseLabel)")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            } else {
+                Text(L10n("正在准备本地数据…"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))

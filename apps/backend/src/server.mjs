@@ -131,7 +131,7 @@ import { handleBenchmarkHttpRequest } from "./benchmark/httpApi.mjs";
 import { handleArtifactHttpRequest } from "./application/artifactHttpApi.mjs";
 import { clientCapabilities } from "./application/clientCapabilities.mjs";
 import { startClientDeviceGateway } from "./application/clientDeviceGatewayComposition.mjs";
-import { reconcileStartupQueue, scheduleBackendStartupMaintenance } from "./application/backendStartupMaintenance.mjs";
+import { createFirstScreenMaintenanceGate, reconcileStartupQueue, scheduleBackendStartupMaintenance } from "./application/backendStartupMaintenance.mjs";
 import { createSessionMessageReceiptReader } from "./application/sessionMessageReceiptReader.mjs";
 import { createSessionInteractionCommands } from "./application/sessionInteractionCommands.mjs";
 import { ToolHostService } from "./application/toolHostService.mjs";
@@ -382,10 +382,23 @@ let sessionBindingReadinessProbe = null;
 let backendStoreReady = false;
 let historyReadable = false;
 let stateReadable = false;
+// Progress of the (rare) on-startup schema upgrade. Exposed on /health so the
+// App can show a real progress bar instead of a frozen-looking launch screen.
+// Null when no migration is running (the steady-state case).
+let schemaMigrationStatus = null;
 const startupBegin = performance.now();
 function startupStage(stage) {
   console.info("[backend-startup]", JSON.stringify({ stage, elapsedMs: Math.round(performance.now() - startupBegin) }));
 }
+// Readiness means store-backed APIs can answer, not that the first screen has
+// rendered. Defer all Store-hungry post-ready maintenance until the first
+// /state/snapshot is actually delivered; otherwise the App stalls on a 10s
+// queue deadline while health already reports ready.
+const firstScreenMaintenance = createFirstScreenMaintenanceGate({
+  onRelease: tasks => console.info("[backend-startup]", JSON.stringify({
+    stage: "firstScreenMaintenanceReleased", elapsedMs: Math.round(performance.now() - startupBegin), tasks
+  }))
+});
 let clientDeviceGateway = null;
 let detailActionService = null;
 const sessionStateDiagnostics = new SessionStateDiagnostics();
@@ -2153,7 +2166,16 @@ function getProductEventPublisher() {
       const runtimePayload = options.sessionId ? { ...payload, sessionId: options.sessionId } : payload;
       for (const service of [verificationBudgetService, checklistContinuationService, childTaskDeliveryService, taskCoordinationService]) {
         if (service === taskCoordinationService && isDispatchExecutionEvent(type, payload)) continue;
-        try { Promise.resolve(service?.onRuntimeEvent(type, runtimePayload)).catch(error => logError("product-event.followup", error, { type })); }
+        // These follow-ups are all Store commands. During a startup outbox
+        // replay they used to hit the single-slot write Worker in parallel and
+        // starve the first /state/snapshot. Hold them behind the same first-
+        // screen gate, then drain serially so one terminal event cannot queue a
+        // burst of multi-second verification/checklist scans at once.
+        const followup = async () => {
+          try { await service?.onRuntimeEvent(type, runtimePayload); }
+          catch (error) { logError("product-event.followup", error, { type }); }
+        };
+        try { firstScreenMaintenance.runSerial(followup); }
         catch (error) { logError("product-event.followup", error, { type }); }
       }
     },
@@ -2614,6 +2636,7 @@ const backendHttpPorts = Object.freeze({
   get historyReadable() { return historyReadable; },
   get stateReadable() { return stateReadable; },
   get backendStoreReady() { return backendStoreReady; },
+  get schemaMigration() { return schemaMigrationStatus; },
   get store() { return domainStore; },
   get storeSettings() { return storeSettings; },
   get dataLocation() { return dataLocation; },
@@ -2764,7 +2787,12 @@ const backendHttpPorts = Object.freeze({
   get switchSessionProvider() { return switchSessionProvider; },
   get decorateSessionForClient() { return decorateSessionForClient; },
   get handleSessionTurnHttpRequest() { return handleSessionTurnHttpRequest; },
-  get handleStateSyncHttpRequest() { return input => handleStateSyncHttpRequest({ ...input, store: domainStore }); },
+  get handleStateSyncHttpRequest() {
+    return input => handleStateSyncHttpRequest({
+      ...input, store: domainStore,
+      onSnapshotReady: () => firstScreenMaintenance.release()
+    });
+  },
   get eventLog() { return eventLog; },
   get sseClients() { return sseClients; },
   get stateSyncService() { return stateSyncService; },
@@ -2853,26 +2881,25 @@ await migrateStoreOffMainThread({
   dbPath: dataLocation.dbPath,
   configPath: dataLocation.configPath,
   dataRoot: dataLocation.dataRoot
+}, progress => {
+  if (!developmentPreview) schemaMigrationStatus = {
+    active: true,
+    phase: progress.phase,
+    completed: progress.completed,
+    total: progress.total
+  };
 });
+// Any state left here means the worker emitted progress; the pass is over now.
+schemaMigrationStatus = null;
 startupStage("migrated");
 await domainStore.initialize({ dbPath: dataLocation.dbPath, configPath: dataLocation.configPath, dataRoot: dataLocation.dataRoot, config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId,
   readRuntimeConfiguration: () => ({ config: dataLocation.config, defaultProviderId: agentProviderRegistry.defaultProviderId }) });
+startupStage("domainWorkersReady");
 await domainStore.initializeReliableMessageSchema();
+startupStage("reliableMessageSchema");
 if (!developmentPreview) await dataRootMigrationCoordinator.initialize();
 historyReadable = true;
 startupStage("historyReadable");
-// Bounded duplicate-summary repair is idempotent data cleanup. It used to run
-// inside the awaited migration pass, where its per-report lookups could hold
-// the startup path for tens of seconds on a large/slow database and starve the
-// domain worker's 10s ready handshake. Run it only after readiness, on its own
-// Worker, fully detached from startup.
-if (!developmentPreview) {
-  void repairCoordinationSummariesOffMainThread({
-    dbPath: dataLocation.dbPath,
-    configPath: dataLocation.configPath,
-    dataRoot: dataLocation.dataRoot
-  }).catch(error => logError("coordination.repair", error, { stage: "startup" }));
-}
 // Reconcile exact, durably queued package/Keychain cleanup after a prior crash.
 void mcpRegistryService.initializeCredentials().then(() => mcpRegistryService.drainCleanup()).catch(() => {});
 const mcpCleanupInterval = setInterval(() => {
@@ -2892,6 +2919,7 @@ if (!developmentPreview && process.platform === "darwin") {
   const builtin = builtinComputerUseConfig(dataLocation.dataDir);
   await mkdir(builtin.cwd, { recursive: true, mode: 0o700 });
   await domainStore.ensureBuiltinComputerUse(builtin);
+  startupStage("builtinComputerUse");
 }
 // Skills, including the built-in collaboration protocol, are resolved through
 // the Session-authorized gateway. Native Provider scanners must never see a
@@ -2904,13 +2932,19 @@ for (const skill of await domainStore.listRegistrySkills()) {
 }
 await rm(join(corptieCodexRuntimePaths.skillsDir, "corptie-collaboration"), { recursive: true, force: true });
 await rm(dirname(corptieClaudeRuntimePaths.legacyPluginSkillsDir), { recursive: true, force: true });
+startupStage("skillRegistryPurge");
 
 if (!developmentPreview) await domainStore.reconcileInterruptedSkillInstallations();
+startupStage("skillInstallReconcile");
 detailServiceFor(domainStore, detailMigration);
 await providerRuntimeSettings.initialize();
+startupStage("providerRuntimeSettings");
 await firstRunSetup.initialize();
+startupStage("firstRunSetup");
 await codexEnvironmentRegistry.initialize();
+startupStage("codexEnvironment");
 await codexAccounts.initialize();
+startupStage("codexAccounts");
 if (firstRunSetup.state.defaultProviderId) {
   agentProviderRegistry.defaultProviderId = firstRunSetup.state.defaultProviderId;
   backgroundAgentService.defaultProviderId = firstRunSetup.state.defaultProviderId;
@@ -2950,7 +2984,8 @@ await initializeBackendStoreReadiness({
     stateReadable = true;
     startupStage("stateReadable");
   },
-  onResetForecastMonitorReady: (monitor) => { codexResetForecastMonitor = monitor; }
+  onResetForecastMonitorReady: (monitor) => { codexResetForecastMonitor = monitor; },
+  onStage: stage => startupStage(`readiness.${stage}`)
 });
 if (!developmentPreview) await artifactService.ensureContentRecovery();
 await activateStartupSessions({
@@ -2996,14 +3031,14 @@ function startBackendRuntime() {
     console.log("[development-preview] read-only browsing; recovery, providers, schedules and integrations disabled");
     return;
   }
-  trackStartupMaintenance(replayPendingProductEvents());
-  trackStartupMaintenance(restoreTurnExecutionProbes());
-  trackStartupMaintenance(handleCommittedProviderTerminalLifecycle.start());
-  trackStartupMaintenance(startCoordinationEffects());
-  trackStartupMaintenance(startKnowledgeEffects());
-  trackStartupMaintenance(memoryExtractionScheduler.start());
-  trackStartupMaintenance(taskSummaryService.start());
-  worktreeAutoFollowService.start();
+  firstScreenMaintenance.run(() => trackStartupMaintenance(replayPendingProductEvents()));
+  firstScreenMaintenance.run(() => trackStartupMaintenance(restoreTurnExecutionProbes()));
+  firstScreenMaintenance.run(() => trackStartupMaintenance(handleCommittedProviderTerminalLifecycle.start()));
+  firstScreenMaintenance.run(() => trackStartupMaintenance(startCoordinationEffects()));
+  firstScreenMaintenance.run(() => trackStartupMaintenance(startKnowledgeEffects()));
+  firstScreenMaintenance.run(() => trackStartupMaintenance(memoryExtractionScheduler.start()));
+  firstScreenMaintenance.run(() => trackStartupMaintenance(taskSummaryService.start()));
+  firstScreenMaintenance.run(() => worktreeAutoFollowService.start());
   startClientDeviceGateway({
     verificationBudgetService,executionChecklistService,
     sessionAbilityPreferences,
@@ -3027,13 +3062,13 @@ function startBackendRuntime() {
     getClientDeviceGateway: () => clientDeviceGateway,
     onReady: gateway => { clientDeviceGateway = gateway; }
   });
-  scheduleBackendStartupMaintenance({
+  firstScreenMaintenance.run(() => scheduleBackendStartupMaintenance({
     taskDeletionService, trackStartupMaintenance, runProviderStartupMaintenance,
     readMovedWorktrees: () => domainStore.prepareStartupSessionInventory(), worktreeIntegrationJobService, reconcileEntityTasksAtStartup,
     reconcileWorkChatsAtStartup, scheduledSessionTaskService, runtimeActivity,
     tickAgentWorkQueue, emitEvent, artifactService, feishuGateway,
     skillRegistryService, legacySessionHistoryRepairService, childTaskDeliveryService, taskCoordinationService
-  });
+  }));
 }
 
 const {
@@ -3078,9 +3113,23 @@ if (!developmentPreview) {
 if (startupExecutionRecovered) {
   backendStoreReady = true;
   startupStage("storeReady");
-  void turnObservability.initialize().catch(error => logError("turn-observability.initialize", error));
+  firstScreenMaintenance.run(() => turnObservability.initialize().catch(error => logError("turn-observability.initialize", error)));
   emitEvent("BackendStoreReady", { ready: true, time: now() }, { recordSessionEvent: false });
   startBackendRuntime();
+
+  // Post-startup, detached cleanup. Both jobs are idempotent and can hold a
+  // long SQLite write transaction on a large/slow database (bounded duplicate-
+  // summary repair, and pruning hundreds of thousands of receipt rows). They
+  // used to sit on the awaited startup path or inside the single-slot write
+  // Worker, where they starved the ready handshake and the first startup write.
+  // storeReady alone is not enough: the App still has to fetch the first
+  // snapshot. Release this Worker only after that snapshot is delivered, so a
+  // 19G database cannot starve the launch screen through write contention.
+  firstScreenMaintenance.run(() => void repairCoordinationSummariesOffMainThread({
+    dbPath: dataLocation.dbPath,
+    configPath: dataLocation.configPath,
+    dataRoot: dataLocation.dataRoot
+  }).catch(error => logError("coordination.repair", error, { stage: "startup" })));
 }
 
 

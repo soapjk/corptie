@@ -12,17 +12,20 @@ export async function initializeBackendStoreReadiness({
   collaborationCore, readControlPlaneSnapshotEnvelope, readControlPlaneChanges, stateRevision,
   runtimeActivity,
   activateStoredBackendLogging, onStateSyncReady,
-  onResetForecastMonitorReady
+  onResetForecastMonitorReady, onStage = () => {}
 }) {
   await databaseStore.initializeBenchmarkSchema();
+  onStage("benchmarkSchema");
   if (runIsolationCoordinator) {
     await mkdir(runIsolationDataRoot, { recursive: true, mode: 0o700 });
     await runIsolationCoordinator.initialize();
     console.log(`[run-isolation] production coordinator ready dataRootHash=${runIsolationCoordinator.service.binding.canonicalPathHash}`);
   }
+  onStage("runIsolation");
   // Only establish local Artifact directories before readiness. Traversal,
   // orphan audits, FTS rebuilds and usage reconciliation are maintenance.
   await artifactService.initialize({ performMaintenance: false });
+  onStage("artifactInit");
   // Development Preview is diagnostic-only: it must never race production to
   // rewrite repository-local Git configuration. Production retires old installations once per
   // repository common directory rather than once per linked Worktree.
@@ -40,6 +43,7 @@ export async function initializeBackendStoreReadiness({
     })();
   }))).catch(error => console.error("[artifact-commit-gate] repository inventory failed", error));
   await chatResourceService.initialize();
+  onStage("chatResources");
   const stateSyncService = new StateSyncService({
     snapshot: readControlPlaneSnapshotEnvelope, changes: readControlPlaneChanges, revision: stateRevision
   });
@@ -52,8 +56,10 @@ export async function initializeBackendStoreReadiness({
       ? codexResetProxy.httpsProxy || codexResetProxy.httpProxy || codexResetProxy.allProxy
       : null
   });
+  onStage("resetForecast");
   onResetForecastMonitorReady(codexResetForecastMonitor);
   const detachedOrphanedAgents = await collaborationCore.detachMissingSessionBindings();
+  onStage("detachMissingBindings");
   if (detachedOrphanedAgents.length > 0) {
     console.log(`[collaboration] detached deleted Session bindings from ${detachedOrphanedAgents.length} Agent(s)`);
   }

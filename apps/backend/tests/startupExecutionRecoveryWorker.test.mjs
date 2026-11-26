@@ -12,7 +12,7 @@ import { createSessionMessageOperation } from "../src/application/sessionMessage
 import { CorptieStore } from "../src/store/corptieStore.mjs";
 import { reconcileStartupExecution } from "../src/store/startupExecutionRepair.mjs";
 import { recoverStartupExecutionOffMainThread } from "../src/store/startupExecutionRecoveryRunner.mjs";
-import { reconcileStartupQueue, scheduleBackendStartupMaintenance } from "../src/application/backendStartupMaintenance.mjs";
+import { createFirstScreenMaintenanceGate, reconcileStartupQueue, scheduleBackendStartupMaintenance } from "../src/application/backendStartupMaintenance.mjs";
 import { rejectUnavailableStoreRequest } from "../src/application/backendHttpGuards.mjs";
 
 async function fixture(t, { dispatched = true, seedTurn = true } = {}) {
@@ -240,4 +240,53 @@ test("child delivery recovery runs after an unrelated Git recovery failure", asy
   await new Promise(resolve=>setImmediate(resolve));
   await Promise.all(tracked);
   assert.equal(calls,1);
+});
+
+test("first-screen maintenance gate holds tasks until a snapshot succeeds", async () => {
+  const calls = [];
+  const releases = [];
+  const gate = createFirstScreenMaintenanceGate({ onRelease: count => releases.push(count) });
+  gate.run(() => calls.push("replay"));
+  gate.run(() => calls.push("repair"));
+  assert.deepEqual(calls, [], "no maintenance may run before the first screen");
+  assert.equal(gate.isReleased, false);
+
+  assert.equal(gate.release(), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["replay", "repair"]);
+  assert.deepEqual(releases, [2]);
+
+  assert.equal(gate.release(), false, "release must be one-shot");
+  gate.run(() => calls.push("late"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["replay", "repair", "late"]);
+  assert.deepEqual(releases, [2], "a released gate must not report another batch");
+});
+
+test("first-screen runtime followups drain one at a time after a snapshot", async () => {
+  const order = [];
+  const gate = createFirstScreenMaintenanceGate();
+  let active = 0;
+  let maxActive = 0;
+  const task = name => async () => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await delay(2);
+    order.push(name);
+    active--;
+  };
+  gate.runSerial(task("budget"));
+  gate.runSerial(task("checklist"));
+  assert.deepEqual(order, [], "runtime followups must not reach the write worker before the first screen");
+  assert.equal(gate.isReleased, false);
+
+  gate.release();
+  await delay(30);
+  assert.deepEqual(order, ["budget", "checklist"]);
+  assert.equal(maxActive, 1, "replayed events must not fan out into parallel Store commands");
+
+  gate.runSerial(task("late"));
+  await delay(30);
+  assert.deepEqual(order, ["budget", "checklist", "late"]);
+  assert.equal(maxActive, 1);
 });

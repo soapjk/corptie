@@ -244,12 +244,88 @@ test("startup migrations run in place without creating full database backups", a
     store.indexOf("\n  reconcileInterruptedSessionExecutionAtStartup(")
   );
 
-  assert.match(initialize, /performMigrations !== false\)[\s\S]*this\.migrate\(\)/);
+  assert.match(initialize, /performMigrations !== false\)[\s\S]*this\.migrate\([^)]*\)/);
   assert.doesNotMatch(initialize, /backup\(/);
   assert.doesNotMatch(initialize, /MigrationBackup/);
   assert.doesNotMatch(store, /pre-task-domain-v1\.backup/);
   assert.doesNotMatch(store, /pre-sqlite-performance-v1\.backup/);
   assert.doesNotMatch(store, /pre-canonical-unread-v2\.backup/);
+});
+
+test("post-ready maintenance starts only after the first snapshot is delivered", async () => {
+  const [serverSource, stateSyncSource] = await Promise.all([
+    readFile(new URL("../src/server.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/application/stateSyncHttpApi.mjs", import.meta.url), "utf8")
+  ]);
+  assert.match(serverSource,
+    /onSnapshotReady: \(\) => firstScreenMaintenance\.release\(\)/,
+    "the HTTP snapshot route must be the single first-screen release signal");
+  assert.match(stateSyncSource,
+    /sendJson\(response, 200, snapshot\);[\s\S]{0,240}onSnapshotReady\(\);/,
+    "maintenance must be released only after a successful snapshot response");
+  for (const gated of [
+    "firstScreenMaintenance.run(() => trackStartupMaintenance(",
+    "firstScreenMaintenance.run(() => worktreeAutoFollowService.start())",
+    "firstScreenMaintenance.run(() => scheduleBackendStartupMaintenance({",
+    "firstScreenMaintenance.run(() => void repairCoordinationSummariesOffMainThread({"
+  ]) {
+    assert.ok(serverSource.includes(gated), `post-ready maintenance must be gated: ${gated}`);
+  }
+  assert.equal(
+    serverSource.includes("trackStartupMaintenance(replayPendingProductEvents());"),
+    false,
+    "product-event replay must not run before the first snapshot"
+  );
+});
+
+test("runtime-event followups stay behind the first-screen gate and drain serially", async () => {
+  const server = await readFile(new URL("../src/server.mjs", import.meta.url), "utf8");
+  const loop = server.indexOf("for (const service of [verificationBudgetService, checklistContinuationService,");
+  assert.ok(loop > 0, "runtime followup fan-out not found");
+  const block = server.slice(loop, loop + 900);
+  assert.match(
+    block,
+    /const followup = async \(\) => \{[\s\S]{0,240}service\?\.onRuntimeEvent\(type, runtimePayload\)[\s\S]{0,240}\};[\s\S]{0,240}firstScreenMaintenance\.runSerial\(followup\)/,
+    "service followups must be invoked inside the serial gate, not directly on the write Worker"
+  );
+});
+
+test("heavy receipt pruning stays off the single-slot write Worker and the startup path", async () => {
+  const [workerSource, migrationWorkerSource, serverSource] = await Promise.all([
+    readFile(new URL("../src/store/storeDomainWorker.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/store/storeMigrationWorker.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/server.mjs", import.meta.url), "utf8")
+  ]);
+
+  // The write Worker has one slot and a 10s execute deadline. A synchronous,
+  // large prune inside it blocks the startup's first write (and every later
+  // write) until STORE_WRITE_TIMEOUT kills the process. It must not be called
+  // there, before or after the ready handshake.
+  assert.doesNotMatch(workerSource, /pruneStoreWriteReceipts\s*\(/,
+    "receipt pruning must never execute inside the single-slot write Worker");
+  // The detached migration/repair Worker owns an independent connection and runs
+  // only after readiness, so its long DELETE cannot contend with the handshake.
+  assert.match(migrationWorkerSource, /pruneStoreWriteReceipts\(store\)/,
+    "the detached repair Worker must own receipt pruning after readiness");
+  const repairBranch = migrationWorkerSource.slice(
+    migrationWorkerSource.indexOf('workerData.operation === "repair"'),
+    migrationWorkerSource.indexOf("} else {", migrationWorkerSource.indexOf('workerData.operation === "repair"'))
+  );
+  const pruneIndex = repairBranch.indexOf("pruneStoreWriteReceipts");
+  const repairIndex = repairBranch.indexOf("repairDuplicateCoordinationSummaries(store)");
+  assert.ok(pruneIndex >= 0 && repairIndex > pruneIndex,
+    "pruning must complete before the repair Worker reports success");
+
+  // The detached cleanup must be launched only after storeReady is published.
+  const storeReadyIndex = serverSource.indexOf("backendStoreReady = true");
+  const repairLaunchIndex = serverSource.indexOf("repairCoordinationSummariesOffMainThread({", storeReadyIndex);
+  assert.ok(storeReadyIndex >= 0 && repairLaunchIndex > storeReadyIndex,
+    "detached repair/pruning must start only after storeReady, never on the startup path");
+  assert.equal(
+    serverSource.slice(0, storeReadyIndex).includes("repairCoordinationSummariesOffMainThread({"),
+    false,
+    "post-startup cleanup must not be launched before readiness"
+  );
 });
 
 test("unhandled rejections cannot kill the backend during slow startup writes", async () => {

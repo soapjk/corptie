@@ -12,6 +12,23 @@ export class FirstRunSetupService {
     this.pending = Promise.resolve();
     this.settingsPending = Promise.resolve();
     this.checks = new Map();
+    this.discoveryScan = null;
+  }
+
+  // Executable discovery shells out to `<program> --version` for every
+  // candidate (codex budget 8s, claude 12s). It only populates each provider's
+  // version-candidate inventory for the setup/settings panel; it is NOT a
+  // precondition for serving sessions. Defer it off the startup readiness path
+  // and coalesce callers into one scan. The launch view of an existing install
+  // never reads these candidates, so steady-state restarts skip it entirely.
+  ensureDiscoveryScanned() {
+    if (!this.discoveryScan) {
+      this.discoveryScan = Promise.all(this.providers.filter(p => p.programDiscovery).map(p =>
+        p.programDiscovery.scan({ additionalPaths: [this.state.providers[p.id]?.configuredPath,
+          this.state.providers[p.id]?.path].filter(Boolean) })))
+        .catch(error => { logError("firstRun.discovery", error, { stage: "scan" }); this.discoveryScan = null; });
+    }
+    return this.discoveryScan;
   }
 
   async initialize() {
@@ -37,9 +54,7 @@ export class FirstRunSetupService {
       }
       if (changed) await this.save({ ...this.state, providers });
     }
-    await Promise.all(this.providers.filter(p => p.programDiscovery).map(p =>
-      p.programDiscovery.scan({ additionalPaths: [this.state.providers[p.id]?.configuredPath,
-        this.state.providers[p.id]?.path].filter(Boolean) })));
+    if (!this.state.completed) await this.ensureDiscoveryScanned();
   }
 
   command(id, fallback) {
@@ -79,6 +94,7 @@ export class FirstRunSetupService {
   }
 
   async status() {
+    await this.ensureDiscoveryScanned();
     return { providers: await Promise.all(this.providers.map((p) => this.row(p))),
       completed: this.state.completed === true, hasWorks: await this.hasWorks(),
       defaultProviderId: this.state.defaultProviderId ?? null,

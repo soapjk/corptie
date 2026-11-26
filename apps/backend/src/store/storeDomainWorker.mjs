@@ -24,7 +24,7 @@ import { resolveDataRootLayout } from "../runtime/dataRootLayout.mjs";
 import { environmentName } from "./storeDataLocation.mjs";
 import { initializeQuickMessageIndex } from "./quickMessageIndex.mjs";
 import { serializeStoreDomainError as serializeError } from "./storeDomainErrorWire.mjs";
-import { ensureStoreWriteReceiptTable, pruneStoreWriteReceipts,
+import { ensureStoreWriteReceiptTable,
   readStoreWriteReceipt, recordStoreWriteReceipt } from "./storeWriteReceipts.mjs";
 import { createSessionLaunchPreparationDomain } from "./sessionLaunchPreparationDomain.mjs";
 import { createRuntimeQueueDomain } from "./runtimeQueueDomain.mjs";
@@ -293,25 +293,34 @@ handlers = {
     if (notifications) notifications.timelines.set(change.sessionId, change);
     else if (workerData.maintainQuickMessageIndex && change.quickMessagesGlobalChanged) parentPort.postMessage({type: "indexTimelineChanged", change});
   });
-  if (workerData.kind === "write" && workerData.maintainQuickMessageIndex) {
-    store.quickMessageBuild = initializeQuickMessageIndex(store);
-  }
-  if (workerData.kind === "write") {
-    // The migration owns schema for a managed data root; this keeps ad-hoc and
-    // in-memory Stores (tests, isolated Workers) decidable too. Neither step may
-    // fail startup: a locked or read-only database still serves reads, and the
-    // receipt table is already present wherever migrations ran.
-    try { ensureStoreWriteReceiptTable(store.db); }
-    catch (error) { console.warn(`[store-receipts] table unavailable: ${error?.message ?? error}`); }
-    try { pruneStoreWriteReceipts(store); }
-    catch (error) { console.warn(`[store-receipts] pruning skipped: ${error?.message ?? error}`); }
-  }
   initialized = true;
   parentPort.postMessage({ type: "ready" });
+
+  // Deferred index setup. Only cheap, idempotent DDL and the batched quick-message
+  // builder run here, and only after ready. The heavy receipt prune (hundreds of
+  // thousands of rows on a production database) is NOT safe in this Worker: the
+  // write port has a single slot, so a synchronous DELETE blocks every queued
+  // write — including the startup's initializeReliableMessageSchema — until the
+  // 10s execution deadline kills the backend. Receipt pruning now runs in the
+  // detached post-startup maintenance Worker together with coordination repair.
+  if (workerData.kind === "write") {
+    setImmediate(() => runDeferredWriteMaintenance());
+  }
 } catch (error) {
   try { await store.close({ checkpoint: false }); } catch { /* Preserve startup error. */ }
   parentPort.postMessage({ type: "fatal", error: serializeError(error) });
   parentPort.close();
+}
+
+function runDeferredWriteMaintenance() {
+  // Schema for managed data roots is owned by the migration worker; these are
+  // best-effort guards for ad-hoc and in-memory Stores (tests, isolated Workers).
+  // A locked or read-only database must still serve reads.
+  try { ensureStoreWriteReceiptTable(store.db); }
+  catch (error) { console.warn(`[store-receipts] table unavailable: ${error?.message ?? error}`); }
+  if (workerData.maintainQuickMessageIndex) {
+    store.quickMessageBuild = initializeQuickMessageIndex(store);
+  }
 }
 
 if (initialized) parentPort.on("message", message => {

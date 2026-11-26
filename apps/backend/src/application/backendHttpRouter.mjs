@@ -196,7 +196,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
 
   if (handleBackendHealthHttpRequest({
     request, response, url, developmentPreview, now, backendStoreReady, historyReadable: ports.historyReadable, stateReadable: ports.stateReadable, store: ports.dataLocation ?? store,
-    dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
+    schemaMigration: ports.schemaMigration, dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
     projectCodeApplicationService, projectCodeFreshnessMonitor, sendJson
   })) return;
 

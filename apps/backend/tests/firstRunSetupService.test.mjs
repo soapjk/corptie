@@ -8,6 +8,43 @@ import { join } from "node:path";
 import { FirstRunSetupService } from "../src/application/firstRunSetupService.mjs";
 import { ProviderExecutableDiscovery } from "../src/application/providerExecutableDiscovery.mjs";
 
+test("steady-state restart never shells out for executable discovery during initialization", async t => {
+  const root = await mkdtemp(join(tmpdir(), "corptie-setup-lazy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let scans = 0;
+  const provider = { id: "codex-app-server", name: "Codex", discover: () => "/bin/true",
+    configure: async () => {}, probe: async () => ({ ok: true }),
+    programDiscovery: { scan: async () => { scans++; return []; }, describe: () => ({ mode: "controlled" }), controlledPath: () => "/bin/true" } };
+  // Pre-seed a completed setup so this is a restart, not a first run.
+  await writeFile(join(root, "setup.json"), JSON.stringify({ providers: {}, completed: true }));
+  const service = new FirstRunSetupService({
+    path: () => join(root, "setup.json"), providers: [provider], hasWorks: () => true,
+    findAssistantSession: () => null
+  });
+  await service.initialize();
+  assert.equal(scans, 0, "completed setup must not scan executables on the startup readiness path");
+  // The settings panel asks for full status; that is when candidates are needed.
+  await service.status();
+  assert.equal(scans, 1, "status() lazily performs one coalesced scan");
+  await service.status();
+  assert.equal(scans, 1, "repeat status calls reuse the coalesced scan");
+});
+
+test("first run still scans executables eagerly so onboarding has candidates", async t => {
+  const root = await mkdtemp(join(tmpdir(), "corptie-setup-first-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let scans = 0;
+  const provider = { id: "codex-app-server", name: "Codex", discover: () => "/bin/true",
+    configure: async () => {}, probe: async () => ({ ok: true }),
+    programDiscovery: { scan: async () => { scans++; return []; }, describe: () => ({}), controlledPath: () => null } };
+  const service = new FirstRunSetupService({
+    path: () => join(root, "setup.json"), providers: [provider], hasWorks: () => false,
+    findAssistantSession: () => null
+  });
+  await service.initialize();
+  assert.equal(scans, 1, "first run must scan eagerly to populate onboarding candidates");
+});
+
 test("account changes invalidate connection proof without replacing provider or enable intent", async t => {
   const f = await fixture(t);
   const id = "codex-app-server";

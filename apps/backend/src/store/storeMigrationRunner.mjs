@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 
-function runStoreWorker(options, operation) {
+function runStoreWorker(options, operation, onProgress) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL("./storeMigrationWorker.mjs", import.meta.url), {
       workerData: {
@@ -11,7 +11,11 @@ function runStoreWorker(options, operation) {
       }
     });
     let settled = false;
-    worker.once("message", (message) => {
+    worker.on("message", (message) => {
+      if (message?.type === "migration-progress") {
+        if (typeof onProgress === "function") onProgress(message);
+        return;
+      }
       settled = true;
       if (message?.ok) {
         resolve();
@@ -34,8 +38,8 @@ function runStoreWorker(options, operation) {
   });
 }
 
-export function migrateStoreOffMainThread(options) {
-  return runStoreWorker(options, "migrate");
+export function migrateStoreOffMainThread(options, onProgress) {
+  return runStoreWorker(options, "migrate", onProgress);
 }
 
 export function optimizeStoreOffMainThread(options) {

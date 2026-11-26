@@ -12,6 +12,7 @@ import { createStoreRepositories } from "./createStoreRepositories.mjs";
 import { installStoreRepositoryDelegates } from "./storeRepositoryDelegates.mjs";
 import { createUserMessageDelivery as commitUserMessageDelivery } from "./storeUserMessageDelivery.mjs";
 import { migrateStoreDatabase } from "./migrations/migrateStoreDatabase.mjs";
+import { EXPECTED_SCHEMA_VERSION, readSchemaVersion, writeSchemaVersion } from "./schemaVersion.mjs";
 import { StoreSettings } from "./storeSettings.mjs";
 import { StoreDataLocation, environmentName } from "./storeDataLocation.mjs";
 export { resolveRunIsolationStorePaths } from "./storeDataLocation.mjs";
@@ -177,7 +178,7 @@ export class CorptieStore {
     try {
       configureStoreDatabase(this.db, options);
       if (!readOnly && options.performMigrations !== false) {
-        this.migrate();
+        this.migrate(options.onMigrationProgress);
         initializeUnifiedSearch(this);
       }
       if (!readOnly && options.initializeRuntimeIndexes !== false) this.scheduleArtifactIndex();
@@ -394,9 +395,16 @@ export class CorptieStore {
     });
   }
 
-  migrate() {
-    return migrateStoreDatabase({
+  migrate(onProgress) {
+    // Schema upgrade is a low-frequency event: only when the stored version
+    // differs from the version this build expects. A steady-state restart skips
+    // the entire migration pass (hundreds of idempotent DDL statements) and goes
+    // straight to serving reads. The version is written only after every step
+    // succeeds, so a failed upgrade is retried in full on the next start.
+    if (readSchemaVersion(this.db) >= EXPECTED_SCHEMA_VERSION) return false;
+    migrateStoreDatabase({
       db: this.db,
+      onProgress,
       selectAll: (...args) => this.selectAll(...args),
       selectOne: (...args) => this.selectOne(...args),
       ensureColumn: (...args) => this.ensureColumn(...args),
@@ -435,6 +443,8 @@ export class CorptieStore {
         migrateTaskSummary: () => migrateTaskSummary(this)
       }
     });
+    writeSchemaVersion(this.db, EXPECTED_SCHEMA_VERSION);
+    return true;
   }
 
   ensureProjectCodeReceiptTables() {

@@ -28,9 +28,19 @@ import { migrateAutomationTimelineV2 } from "./automationTimelineV2.mjs";
 import { migrateDispatchResponses, migrateMailboxTimeline } from "./mailboxTimelineMigrations.mjs";
 import { migrateStoreWriteReceipts } from "./writeReceiptMigrations.mjs";
 
+// Coarse, stable phase names for migration progress reporting. The migration
+// runs in a worker with no ability to carry a callback through workerData, so
+// progress is emitted as postMessage events keyed by these phases. The App shows
+// them during the (rare) schema upgrade so a slow upgrade is never mistaken for
+// a frozen startup.
+export const MIGRATION_PHASES = Object.freeze([
+  "schema", "work", "memory", "routing", "items", "pipeline", "repair", "finalize"
+]);
+
 // Ordered schema/data upgrade composition. Store retains connection and transaction ownership.
 // Steps are explicit migration capabilities, not the Store object.
-export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, runDataMigrationOnce, dropColumnIfExists, steps }) {
+export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, runDataMigrationOnce, dropColumnIfExists, steps, onProgress }) {
+    const report = index => onProgress?.({ phase: MIGRATION_PHASES[index], completed: index + 1, total: MIGRATION_PHASES.length });
     db.run("PRAGMA foreign_keys = ON");
     const existingWorkColumns = selectAll("PRAGMA table_info(works)");
     if (existingWorkColumns.length > 0
@@ -54,6 +64,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     db.run(sessionRuntimeSchemaSql);
     migrateServiceRoleReference(db, selectAll);
     migrateStoreWriteReceipts(db);
+    report(0); // schema
 
     // --- 实体层：Work / Task / 依赖 DAG（净新增，见 15 Phase 1） ---
     db.run(workDomainSchemaSql);
@@ -70,6 +81,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     // application schedules overlapping write scopes; repository identity is
     // not an exclusive execution lease.
     db.run("DROP INDEX IF EXISTS idx_worktree_integration_jobs_active");
+    report(1); // work
 
     ensureMemoryFoundationTables({ db, selectOne });
     ensureColumn("memories", "primary_topic", "TEXT");
@@ -82,6 +94,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     quarantinePreModelExtractionCandidates({ db, selectAll, runDataMigrationOnce });
 
     ensureCollaborationDirectoryTables({ db: db });
+    report(2); // memory
 
     migrateSshWorkspaces(db);
     steps.migrateWorkspaceCreationRequestAuditReferences();
@@ -175,6 +188,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     ensureColumn("provider_thread_bindings", "provider_metadata_json", "TEXT NOT NULL DEFAULT '{}'");
     steps.migrateSessionRecoverySchema();
     steps.migrateSessionProviderBindings();
+    report(3); // routing
     steps.migrateWorkspaceTransitionsForDirectoryTargets();
     ensureColumn("workspace_transitions", "resume_goal_after_transition", "INTEGER NOT NULL DEFAULT 0");
     ensureColumn("workspace_transitions", "continuation_prompt", "TEXT");
@@ -208,6 +222,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
         WHERE d.session_id=NEW.session_id AND d.message_id=NEW.id)
       BEGIN SELECT RAISE(IGNORE); END`);
     steps.pruneHistoricalAutomationTimelineItems();
+    report(4); // items
     ensureColumn("feishu_bindings", "chat_id", "TEXT");
     ensureColumn("feishu_bots", "app_id", "TEXT");
     ensureColumn("feishu_bots", "brand", "TEXT NOT NULL DEFAULT 'feishu'");
@@ -242,6 +257,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     steps.ensureSkillTables();
     steps.ensureStateSyncTables();
     steps.ensureProviderEventPipelineTables();
+    report(5); // pipeline
     migrateAutomationTimelineV2({ db, selectAll, selectOne, runDataMigrationOnce });
     runDataMigrationOnce("unreceived-message-delete-capability-v1", () => {
       db.run(`UPDATE session_items SET raw_metadata_json=json_set(
@@ -302,6 +318,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     db.run(`CREATE INDEX IF NOT EXISTS idx_agent_operations_session_next
       ON agent_operations(session_id, status, priority DESC, created_at ASC)`);
 
+    report(6); // repair
     runDataMigrationOnce("retire-task-collaboration-delivery-v1", () => {
       db.run(`UPDATE agent_operations SET status='cancelled', completed_at=CURRENT_TIMESTAMP,
         updated_at=CURRENT_TIMESTAMP, last_error='DELIVERY_TYPE_RETIRED'
@@ -341,5 +358,6 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     db.run(artifactRetentionTriggers);
     migrateDispatchResponses({ db, selectAll, selectOne, runDataMigrationOnce });
     repairCompletedDispatchTurns({ db, selectAll, runDataMigrationOnce });
+    report(7); // finalize
 
 }

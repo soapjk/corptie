@@ -27,7 +27,7 @@ export function handleBackendRestartHttpRequest({
 
 export function handleBackendHealthHttpRequest({
   request, response, url, developmentPreview, now, backendStoreReady, historyReadable, stateReadable, store,
-  dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
+  schemaMigration, dataRootMigrationCoordinator, projectCodeIndexStore, projectCodeRunIsolationPort,
   projectCodeApplicationService, projectCodeFreshnessMonitor, sendJson
 }) {
   if (request.method === "GET" && url.pathname === "/health") {
@@ -41,6 +41,7 @@ export function handleBackendHealthHttpRequest({
       historyReadable: historyReadable ?? backendStoreReady,
       stateReadable: stateReadable ?? backendStoreReady,
       maintenance: store.migrationInProgress,
+      schemaMigration: schemaMigration ?? null,
       dataRootMigration: dataRootMigrationCoordinator.status(),
       projectCode: (() => {
         const readiness = projectCodeIndexStore.getReadiness();

@@ -97,6 +97,20 @@ test("state initialization failure returns JSON before opening a stream", async 
   assert.deepEqual(f.timers, []);
 });
 
+test("a successful snapshot is the only signal that releases first-screen maintenance", async () => {
+  const f = fixture();
+  let releases = 0;
+  f.dependencies.onSnapshotReady = () => { releases += 1; };
+  const ok = await f.dispatch("/state/snapshot");
+  assert.equal(ok.response.status, 200);
+  assert.equal(releases, 1);
+
+  f.dependencies.stateSyncService.snapshot = () => { throw new Error("not ready"); };
+  const failed = await f.dispatch("/state/snapshot");
+  assert.equal(failed.response.status, 503);
+  assert.equal(releases, 1, "a failed snapshot must never release deferred maintenance");
+});
+
 test("diagnostics remain opt-in and snapshot-required changes retain HTTP 410", async () => {
   const f = fixture();
   assert.equal((await f.dispatch("/state/snapshot")).response.body.revision, 10);
