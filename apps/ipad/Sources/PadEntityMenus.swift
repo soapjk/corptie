@@ -145,7 +145,7 @@ struct PadCreateWorkSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Work") {
+                Section("项目") {
                     TextField("名称", text: $name)
                     Text(EntityTitlePolicy.guidance)
                         .font(.caption).foregroundStyle(.secondary)
@@ -170,7 +170,7 @@ struct PadCreateWorkSheet: View {
                 if !commands.notice.isEmpty { Text(commands.notice).font(.footnote) }
             }
             .disabled(commands.isBusy)
-            .navigationTitle("新增 Work")
+            .navigationTitle("新增项目")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -194,13 +194,13 @@ struct PadCreateWorkSheet: View {
         do {
             options = try await ClientSessionAPI(transport: connection.transport()).workCreationOptions()
         } catch let failure as ClientServiceFailure where ["CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE"].contains(failure.code) {
-            error = "此 Mac 服务端尚未支持新增 Work，请更新服务端后重试。"
+            error = "此 Mac 服务端尚未支持新增项目，请更新服务端后重试。"
         } catch { self.error = PadConnection.explain(error) }
     }
 
     private func create() async {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let receipt = await commands.run(connection, target: .work("new"), kind: "work_create", label: "新增 Work") { api, requestID in
+        let receipt = await commands.run(connection, target: .work("new"), kind: "work_create", label: "新增项目") { api, requestID in
             try await api.createWork(ClientWorkCreation(requestId: requestID, name: title,
                 description: description, contributorRoleIds: selectedRoles.sorted()))
         }
@@ -231,7 +231,7 @@ struct PadEditWorkSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Work 名称") {
+                Section("项目名称") {
                     TextField("名称", text: $name)
                 }
                 if supportsLocalState {
@@ -265,7 +265,7 @@ struct PadEditWorkSheet: View {
                     }
                 }
             }
-            .navigationTitle("编辑 Work")
+            .navigationTitle("编辑项目")
             .task(id: work.id) {
                 do {
                     let api = ClientSessionAPI(transport: try await connection.transport())
@@ -287,7 +287,7 @@ struct PadEditWorkSheet: View {
                         Task {
                             var body = ClientWorkUpdate(requestId: "")
                             body.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let receipt = await commands.run(connection, target: .work(work.id), kind: "work_update", label: "编辑 Work") { api, requestID in
+                            let receipt = await commands.run(connection, target: .work(work.id), kind: "work_update", label: "编辑项目") { api, requestID in
                                 let update = ClientWorkUpdate(requestId: requestID)
                                 var req = update
                                 req.name = body.name
@@ -593,7 +593,7 @@ struct PadDeleteTaskSheet: View {
             Section("Artifact 处理") {
                 Picker("处理方式", selection: $artifactDisposition) {
                     Text("删除").tag("delete")
-                    Text("移入 Work 层级").tag("work")
+                    Text("移入项目层级").tag("work")
                     Text("留在原地").tag("retain")
                 }
                 ForEach(plan.artifacts.prefix(5)) { artifact in
@@ -762,9 +762,9 @@ struct PadDeleteWorkSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("确定要删除 Work「\(work.name)」吗？")
+                    Text("确定要删除项目「\(work.name)」吗？")
                         .font(.headline)
-                    Text("删除后会永久清除该 Work、头像，以及其中的所有 Task 和关联数据，无法撤销。如果已有 Task 正在删除，请稍后重试。")
+                    Text("删除后会永久清除该项目、头像，以及其中的所有 Task 和关联数据，无法撤销。如果已有 Task 正在删除，请稍后重试。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
 
@@ -779,7 +779,7 @@ struct PadDeleteWorkSheet: View {
                         submitting = true
                         deleteNotice = nil
                         Task {
-                            let receipt = await commands.run(connection, target: .work(work.id), kind: "work_delete", label: "删除 Work") { api, requestID in
+                            let receipt = await commands.run(connection, target: .work(work.id), kind: "work_delete", label: "删除项目") { api, requestID in
                                 try await api.workCommand(workId: work.id, command: .delete, body: ClientEntityRequest(requestId: requestID))
                             }
                             submitting = false
@@ -797,7 +797,7 @@ struct PadDeleteWorkSheet: View {
                                 ProgressView().controlSize(.small)
                                     .padding(.trailing, 4)
                             }
-                            Text("删除 Work")
+                            Text("删除项目")
                                 .fontWeight(.semibold)
                             Spacer()
                         }
@@ -805,7 +805,7 @@ struct PadDeleteWorkSheet: View {
                     .disabled(submitting || commands.isBusy)
                 }
             }
-            .navigationTitle("删除 Work")
+            .navigationTitle("删除项目")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

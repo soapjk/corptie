@@ -184,16 +184,16 @@ public struct ResourceBrowser: View {
                 Button { refreshID &+= 1 } label: { Image(systemName: "arrow.clockwise") }.help("刷新资源").accessibilityLabel("刷新资源")
             }
             TextField("搜索标题、摘要、标签", text: $query).textFieldStyle(.roundedBorder)
-            Picker("Work", selection: $work) {
-                Text("全部 Work").tag("")
-                if let currentWorkId { Text("当前 Work").tag(currentWorkId) }
+            Picker("Project", selection: $work) {
+                Text("全部项目").tag("")
+                if let currentWorkId { Text("当前项目").tag(currentWorkId) }
                 ForEach(availableWorks.filter { $0.id != currentWorkId }, id: \.id) { value in Text(value.name).tag(value.id) }
             }
             if worksCursor != nil {
-                if catalogWorks.count >= 1000 { Text("Work 较多，可从工作台选中当前 Work 后筛选").font(.caption).foregroundStyle(.secondary) }
-                else { Button("加载更多 Work") { Task { await loadWorks(more: true) } }.font(.caption).disabled(worksLoading) }
+                if catalogWorks.count >= 1000 { Text("项目较多，可从工作台选中当前项目后筛选").font(.caption).foregroundStyle(.secondary) }
+                else { Button("加载更多项目") { Task { await loadWorks(more: true) } }.font(.caption).disabled(worksLoading) }
             }
-            if let worksError { Text(worksError).font(.caption).foregroundStyle(.secondary); Button("重试 Work 列表") { Task { await loadWorks() } } }
+            if let worksError { Text(worksError).font(.caption).foregroundStyle(.secondary); Button("重试项目列表") { Task { await loadWorks() } } }
             HStack {
                 Picker("状态", selection: $status) {
                     Text("全部状态").tag("all"); Text("草稿").tag("draft"); Text("已批准").tag("approved")
@@ -264,7 +264,7 @@ public struct ResourceBrowser: View {
             if more { var ids = Set(catalogWorks.map(\.id)); catalogWorks += page.items.filter { ids.insert($0.id).inserted } }
             else { catalogWorks = page.items }
             worksCursor = page.nextCursor; worksError = nil
-        } catch is CancellationError { } catch { worksError = "Work 列表未完整载入，可重试" }
+        } catch is CancellationError { } catch { worksError = "项目列表未完整载入，可重试" }
     }
 }
 
@@ -591,7 +591,7 @@ private struct ResourceCreateForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("创建 Artifact").font(.headline)
-            Picker("所属 Work", selection: $work) { ForEach(works, id: \.id) { Text($0.name).tag($0.id) } }
+            Picker("所属项目", selection: $work) { ForEach(works, id: \.id) { Text($0.name).tag($0.id) } }
             TextField("标题", text: $title)
             TextField("摘要", text: $summary)
             if let importedBytes {

@@ -56,7 +56,7 @@ struct WorkResourcesEditor: View {
                 pendingWorkspaceRegistration = nil
             }
         } message: { registration in
-            Text(L10nFormat("“%@”不是 Git 仓库。办公类 Work 可以直接使用；需要代码版本管理时也可以现在初始化 Git。", registration.workspace.rootPath))
+            Text(L10nFormat("“%@”不是 Git 仓库。办公类项目可以直接使用；需要代码版本管理时也可以现在初始化 Git。", registration.workspace.rootPath))
         }
         .onAppear {
             Task {
@@ -116,7 +116,7 @@ struct WorkResourcesEditor: View {
                         Label("\(location.hostLabel) · \(location.connectionStatusText)", systemImage: "network")
                             .font(.caption).foregroundStyle(.secondary)
                         if !location.executionSupported {
-                            Text(L10n("远端执行尚未验证，暂不能创建 Work。"))
+                            Text(L10n("远端执行尚未验证，暂不能创建项目。"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if let workspaceId {
@@ -142,7 +142,7 @@ struct WorkResourcesEditor: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.message = "选择 Work 使用的文件夹"
+        panel.message = "选择项目使用的文件夹"
         panel.prompt = "添加"
         if panel.runModal() == .OK, let url = panel.url {
             WorkspaceAccessStore.shared.authorize(url)
@@ -156,7 +156,7 @@ struct WorkResourcesEditor: View {
                         $0.workspaceId == registration.workspace.workspaceId
                     }) {
                         workspaceError = L10nFormat(
-                            "该文件夹已属于 Work“%@”。每个 Workspace 只能绑定一个 Work，请选择其他文件夹。",
+                            "该文件夹已属于项目“%@”。每个 Workspace 只能绑定一个项目，请选择其他文件夹。",
                             owner.name
                         )
                         return
@@ -183,7 +183,7 @@ struct WorkResourcesEditor: View {
         await client.refreshWorks()
         if let owner = client.works.first(where: { $0.workspaceId == workspace.workspaceId }) {
             workspaceError = L10nFormat(
-                "该文件夹已属于 Work“%@”。每个 Workspace 只能绑定一个 Work，请选择其他文件夹。",
+                "该文件夹已属于项目“%@”。每个 Workspace 只能绑定一个项目，请选择其他文件夹。",
                 owner.name
             )
             return

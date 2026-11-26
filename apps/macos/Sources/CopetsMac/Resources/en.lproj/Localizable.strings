@@ -20,15 +20,15 @@
 "Simplified Chinese" = "Simplified Chinese";
 "Archived sessions are hidden from the main screen until you restore them." = "Archived sessions are hidden from the main screen until you restore them.";
 "Sessions you archive will appear here and can be restored at any time." = "Assistant Sessions you archive will appear here and can be restored at any time.";
-"Group by Work" = "Group by Work";
+"Group by Project" = "Group by Project";
 "All" = "All";
 "No Grouping" = "No Grouping";
-"Work Session Grouping" = "Work Session Grouping";
+"Project Session Grouping" = "Project Session Grouping";
 "%@ Sessions" = "%@ Sessions";
-"Back to Active Work Sessions" = "Back to Active Work Sessions";
-"No Archived Work Sessions" = "No Archived Work Sessions";
-"View Archived Work Sessions" = "View Archived Work Sessions";
-"Work Session Archive" = "Work Session Archive";
+"Back to Active Project Sessions" = "Back to Active Project Sessions";
+"No Archived Project Sessions" = "No Archived Project Sessions";
+"View Archived Project Sessions" = "View Archived Project Sessions";
+"Project Session Archive" = "Project Session Archive";
 "Delete this archived session permanently?" = "Delete this archived session permanently?";
 "This action cannot be undone." = "This action cannot be undone.";
 "会话协作" = "Session Collaboration";
@@ -118,14 +118,14 @@
 "Project Worktrees" = "Project Worktrees";
 "Clean Up Merged (%d)" = "Clean Up Merged (%d)";
 "Integrate Completed (%d)" = "Integrate Completed (%d)";
-"Serially merge every completed Worktree in this Work into main" = "Serially merge every completed Worktree in this Work into main";
+"Serially merge every completed Worktree in this Project into main" = "Serially merge every completed Worktree in this Project into main";
 "Resolve the current Integration Run conflicts before starting another one" = "Resolve the current Integration Run conflicts before starting another one";
 "Integrate all completed Worktrees?" = "Integrate all completed Worktrees?";
 "Start Serial Integration" = "Start Serial Integration";
 "Worktree integration is already running." = "Worktree integration is already running.";
 "Select a Session before starting Worktree integration." = "Select a Session before starting Worktree integration.";
 "The selected Session is not attached to a repository workspace." = "The selected Session is not attached to a repository workspace.";
-"The selected Session is not attached to an Work." = "The selected Session is not attached to an Work.";
+"The selected Session is not attached to a Project." = "The selected Session is not attached to a Project.";
 "Integrated %d Worktrees; %d have conflicts; %d failed" = "Integrated %d Worktrees; %d have conflicts; %d failed";
 "Integration finished with %d failed Worktrees. Review the failure details below." = "Integration finished with %d failed Worktrees. Review the failure details below.";
 "No completed Worktrees are eligible for integration. Complete the CorptieTask, stop its active Session, and commit its local changes before trying again." = "No completed Worktrees are eligible for integration. Complete the CorptieTask, stop its active Session, and commit its local changes before trying again.";
@@ -144,15 +144,15 @@
 "%d Worktrees require conflict resolution" = "%d Worktrees require conflict resolution";
 "Resolve Conflicts…" = "Resolve Conflicts…";
 "Open Conflict CorptieTask" = "Open Conflict CorptieTask";
-"Add an IC Role to this Work before creating the resolution CorptieTask" = "Add an IC Role to this Work before creating the resolution CorptieTask";
+"Add an IC Role to this Project before creating the resolution CorptieTask" = "Add an IC Role to this Project before creating the resolution CorptieTask";
 "Create and immediately start a CorptieTask to resolve these merge conflicts" = "Create and immediately start a CorptieTask to resolve these merge conflicts";
 "Create Conflict-Resolution CorptieTask" = "Create Conflict-Resolution CorptieTask";
-"This CorptieTask will be created under Work %@ and start immediately." = "This CorptieTask will be created under Work %@ and start immediately.";
+"This CorptieTask will be created under Project %@ and start immediately." = "This CorptieTask will be created under Project %@ and start immediately.";
 "This operation creates one dedicated CorptieTask to resolve the merge conflicts in the following %d branches and merge the result into main:" = "This operation creates one dedicated CorptieTask to resolve the merge conflicts in the following %d branches and merge the result into main:";
 "CorptieTask title" = "CorptieTask title";
 "Resolve completed Worktree merge conflicts" = "Resolve completed Worktree merge conflicts";
-"After confirmation, Corptie will bind this CorptieTask to Role %@ and start its Work Session in a dedicated Integration Worktree." = "After confirmation, Corptie will bind this CorptieTask to Role %@ and start its Work Session in a dedicated Integration Worktree.";
-"This Work has no available IC Role." = "This Work has no available IC Role.";
+"After confirmation, Corptie will bind this CorptieTask to Role %@ and start its Project Session in a dedicated Integration Worktree." = "After confirmation, Corptie will bind this CorptieTask to Role %@ and start its Project Session in a dedicated Integration Worktree.";
+"This Project has no available IC Role." = "This Project has no available IC Role.";
 "Create and Start CorptieTask" = "Create and Start CorptieTask";
 "Connecting to the server…" = "Connecting to the server…";
 "Click to copy Session title" = "Click to copy Session title";
@@ -418,8 +418,8 @@
 "搜索角色名称" = "Search Role names";
 "新建角色" = "New Role";
 "完成" = "Done";
-"创建 Work" = "Create Work";
-"目标名称" = "Work name";
+"创建项目" = "Create Project";
+"项目名称" = "Project name";
 "优先级" = "Priority";
 "未设置" = "Not Set";
 "低" = "Low";
@@ -456,7 +456,7 @@
 "开始新会话" = "Start New Session";
 "打开详情" = "Open Details";
 "Workspace（Git 仓库）" = "Workspace (Git Repository)";
-"所属 Work 尚未挂靠仓库，请先在 Work 中添加" = "This Work has no linked repository. Add one to the Work first.";
+"所属项目尚未挂靠仓库，请先在项目中添加" = "This Project has no linked repository. Add one to the Project first.";
 "未选择" = "Not Selected";
 "绑定 Workspace" = "Bind Workspace";
 "保存" = "Save";
@@ -473,12 +473,12 @@
 "名称" = "Name";
 "无" = "None";
 "清除头像" = "Clear Avatar";
-"编辑 Work" = "Edit Work";
+"编辑项目" = "Edit Project";
 "已保存" = "Saved";
-"删除 Work" = "Delete Work";
+"删除项目" = "Delete Project";
 "编辑" = "Edit";
-"通过助手对话或快捷输入创建第一个目标" = "Create your first Work through an Assistant conversation or quick input";
-"选择目标" = "Select an Work";
+"通过助手对话或快捷输入创建第一个项目" = "Create your first Project through an Assistant conversation or quick input";
+"选择项目" = "Select a Project";
 "选择工作项" = "Select a CorptieTask";
 "执行失败" = "Execution Failed";
 "好" = "OK";
@@ -488,7 +488,7 @@
 "负责角色" = "Responsible Role";
 "请选择角色" = "Select a Role";
 "请选择负责该 CorptieTask 的角色。" = "Select the Role responsible for this CorptieTask.";
-"当前 Work 没有可用的 Independent Contributor 角色。" = "This Work has no available Independent Contributor Role.";
+"当前项目没有可用的 Independent Contributor 角色。" = "This Project has no available Independent Contributor Role.";
 "仅创建不执行" = "Create Without Running";
 "创建后立即执行" = "Create and Run";
 "重试执行" = "Retry Execution";
@@ -527,7 +527,7 @@
 "查看归档 Task" = "View Archived Tasks";
 "返回活动 Task" = "Back to Active Tasks";
 "归档失败" = "Could not archive Task.";
-"Mention a Work or Session" = "Mention a Work or Session";
+"Mention a Project or Session" = "Mention a Project or Session";
 "Mention suggestions" = "Mention suggestions";
 "Roles" = "Roles";
 "Execution Engine" = "Execution Engine";
@@ -535,18 +535,18 @@
 "Controls when the Session asks before running privileged actions" = "Controls when the Session asks before running privileged actions";
 "Full Access lets the Session operate outside the workspace. Use it only for trusted tasks." = "Full Access lets the Session operate outside the workspace. Use it only for trusted tasks.";
 "Roles define reusable instructions and skills. Sessions run through execution engines." = "Roles define reusable instructions and skills. Sessions run through execution engines.";
-"Work" = "Work";
-"Work *" = "Work *";
-"请选择 Work" = "Select a Work";
-"请选择 Work。" = "Select a Work.";
-"当前没有可用的 Work。" = "There are no available Works.";
+"Project" = "Project";
+"Project *" = "Project *";
+"请选择项目" = "Select a Project";
+"请选择项目。" = "Select a Project.";
+"当前没有可用的项目。" = "There are no available Projects.";
 "Create Task in %@" = "Create Task in %@";
 "Description" = "Description";
 "Acceptance Criteria" = "Acceptance Criteria";
 "In Progress" = "In Progress";
 "Completed" = "Completed";
-"No Work" = "No Work";
-"Unknown Work" = "Unknown Work";
+"No Project" = "No Project";
+"Unknown Project" = "Unknown Project";
 "Awaiting Completion Approval" = "Awaiting Completion Approval";
 "Assistant" = "Assistant";
 "Independent Contributor" = "Independent Contributor";
@@ -556,7 +556,7 @@
 "Inactive" = "Inactive";
 "Hide Sidebar" = "Hide Sidebar";
 "Show Sidebar" = "Show Sidebar";
-"No Works" = "No Works";
+"No Projects" = "No Projects";
 "New %@" = "New %@";
 "No Workspace Bound" = "No Workspace Bound";
 "No Content" = "No Content";
@@ -636,10 +636,10 @@
 "保留当前内容" = "Keep Current Content";
 "已恢复生成前的表单内容。" = "Restored the form content from before generation.";
 "Worker" = "Worker";
-"Work Session" = "Work Session";
+"Project Session" = "Project Session";
 "Session Type" = "Session Type";
 "No Sessions in This Category" = "No sessions in this category";
-"Create an Assistant, Work, or Worker Session" = "Create an Assistant, Work, or Worker Session";
+"Create an Assistant, Project, or Worker Session" = "Create an Assistant, Project, or Worker Session";
 "讨论" = "Discuss";
 "自动验收已通过" = "Automated Acceptance Passed";
 "人工验收未通过" = "Manual Acceptance Rejected";
@@ -671,7 +671,7 @@
 "Unable to restore CorptieTask execution" = "Unable to restore CorptieTask execution";
 "Restore this completed CorptieTask to In Progress? Corptie will reuse its Worktree when available, or recreate it before restoring the bound Session." = "Restore this completed CorptieTask to In Progress? Corptie will reuse its Worktree when available, or recreate it before restoring the bound Session.";
 "All" = "All";
-"New Work" = "New Work";
+"New Project" = "New Project";
 "初始化 Git 仓库？" = "Initialize Git Repository?";
 "初始化并添加" = "Initialize and Add";
 "“%@”不是 Git 仓库。是否在该文件夹中初始化 Git 仓库？" = "“%@” is not a Git repository. Initialize a Git repository in this folder?";
@@ -742,7 +742,7 @@
 "目标 Session" = "Target Session";
 "消息" = "Message";
 "目标 CorptieTask" = "Target CorptieTask";
-"确认后在目标 Work 下新建" = "Create under the target Work after confirmation";
+"确认后在目标项目下新建" = "Create under the target Project after confirmation";
 "跨会话协作" = "Cross-session collaboration";
 "Cross-session collaboration message from %@" = "Cross-session collaboration message from %@";
 "Sessions and resources" = "Sessions and resources";
@@ -905,7 +905,7 @@
 "Push committed branch changes to GitHub. Uncommitted files are not included." = "Push committed branch changes to GitHub. Uncommitted files are not included.";
 "Push this local branch to the configured GitHub repository and set its upstream branch if needed." = "Push this local branch to the configured GitHub repository and set its upstream branch if needed.";
 "CorptieTask Memory" = "Task Memory";
-"Work Memory" = "Work Memory";
+"Project Memory" = "Project Memory";
 "Role Long-term Memory" = "Role Memory";
 "Kept by me" = "Kept by me";
 "Suggested by Role" = "Suggested memories";
@@ -919,15 +919,15 @@
 "Preserved for audit but excluded from normal recall." = "Preserved for audit but excluded from normal recall.";
 "Layered Memory Inspector" = "Memory";
 "Structured Memory" = "Structured Memory";
-"CorptieTask → Work → Role is the recall priority. Memories are grouped by both scope and origin." = "CorptieTask → Work → Role is the recall priority. Memories are grouped by both scope and origin.";
-"Only this Role's long-term layer is managed here. Work and CorptieTask memories remain in their own context pages." = "Only this Role's long-term layer is managed here. Work and CorptieTask memories remain in their own context pages.";
-"Only this Role's structured long-term layer is managed here. Work, CorptieTask, and runtime file memories remain separate." = "Only this Role's structured long-term layer is managed here. Work, CorptieTask, and runtime file memories remain separate.";
-"Shared Work context. CorptieTask-local and Role long-term memories are managed separately." = "Shared Work context. CorptieTask-local and Role long-term memories are managed separately.";
+"CorptieTask → Project → Role is the recall priority. Memories are grouped by both scope and origin." = "CorptieTask → Project → Role is the recall priority. Memories are grouped by both scope and origin.";
+"Only this Role's long-term layer is managed here. Project and CorptieTask memories remain in their own context pages." = "Only this Role's long-term layer is managed here. Project and CorptieTask memories remain in their own context pages.";
+"Only this Role's structured long-term layer is managed here. Project, CorptieTask, and runtime file memories remain separate." = "Only this Role's structured long-term layer is managed here. Project, CorptieTask, and runtime file memories remain separate.";
+"Shared Project context. CorptieTask-local and Role long-term memories are managed separately." = "Shared Project context. CorptieTask-local and Role long-term memories are managed separately.";
 "The most specific task-local layer and the first layer considered during recall." = "The most specific task-local layer and the first layer considered during recall.";
 "Structured Memory for the selected owner." = "Structured Memory for the selected owner.";
 "Add Memory" = "Add Memory";
 "Add structured Memory" = "Add structured Memory";
-"Choose the narrowest scope that should be affected. CorptieTask is local, Work is shared by the work, and Role is long-term." = "Choose the narrowest scope that should be affected. CorptieTask is local, Work is shared by the work, and Role is long-term.";
+"Choose the narrowest scope that should be affected. CorptieTask is local, Project is shared by the work, and Role is long-term." = "Choose the narrowest scope that should be affected. CorptieTask is local, Project is shared by the project, and Role is long-term.";
 "Memory layer" = "Memory layer";
 "All scopes" = "All scopes";
 "Extraction queue" = "Extraction queue";
@@ -945,8 +945,8 @@
 "Edit Memory" = "Edit Memory";
 "Active extracted Memory" = "Active extracted Memory";
 "Candidates awaiting review; they do not participate in recall." = "Candidates awaiting review; they do not participate in recall.";
-"Task → Work → Global memories apply across their scopes. Role memories remain a separate legacy layer." = "Manage memories by task, Work, global or role scope. Pending suggestions are excluded from recall.";
-"Choose the scope where this memory should apply. Global memories follow you across Works and Tasks." = "Choose the scope where this memory should apply. Global memories follow you across Works and Tasks.";
+"Task → Project → Global memories apply across their scopes. Role memories remain a separate legacy layer." = "Manage memories by task, Project, global or role scope. Pending suggestions are excluded from recall.";
+"Choose the scope where this memory should apply. Global memories follow you across Projects and Tasks." = "Choose the scope where this memory should apply. Global memories follow you across Projects and Tasks.";
 "Owner" = "Owner";
 "Keep Memory" = "Keep Memory";
 "Disable Memory recall?" = "Disable Memory recall?";
@@ -995,27 +995,27 @@
 "删除关联的 Worktree 和分支" = "Delete the associated Worktree and branch";
 "Artifact 处理（%d 个）" = "Artifact handling (%d)";
 "Artifact 处理" = "Artifact handling";
-"移入 Work 层级" = "Move to Work level";
+"移入项目层级" = "Move to Project level";
 "留在原地" = "Leave in place";
 "删除 CorptieTask：%@" = "Delete CorptieTask: %@";
 "删除此 CorptieTask 将永久删除 %d 个关联会话及完整会话历史。Worktree 和 Artifact 将按下方选项处理。此操作无法撤销。" = "Deleting this CorptieTask permanently deletes %d associated Session(s) and their complete conversation history. The Worktree and Artifacts will be handled according to the options below. This cannot be undone.";
 "The Provider Session binding is being verified." = "The Provider Session binding is being verified.";
 "Preparing" = "Preparing";
-"Work & Tasks" = "Work & Tasks";
+"Project & Tasks" = "Project & Tasks";
 "Navigation layout" = "Navigation layout";
-"Work icons and Task list" = "Work icons and Task list";
-"Expanded Work list" = "Expanded Work list";
-"Show Works as icons" = "Show Works as icons";
-"Show Works and Tasks in one list" = "Show Works and Tasks in one list";
-"Expand Work" = "Expand Work";
-"Collapse Work" = "Collapse Work";
+"Project icons and Task list" = "Project icons and Task list";
+"Expanded Project list" = "Expanded Project list";
+"Show Projects as icons" = "Show Projects as icons";
+"Show Projects and Tasks in one list" = "Show Projects and Tasks in one list";
+"Expand Project" = "Expand Project";
+"Collapse Project" = "Collapse Project";
 "Expanded group" = "Expanded";
 "Collapsed group" = "Collapsed";
-"Work Chat" = "Project Discussion";
-"Start Work Chat" = "Start Project Discussion";
-"Open Work Chat" = "Open Project Discussion";
-"请至少选择一个 Contributor 角色；创建 Work 时会由其中一个角色建立 Work Chat。" = "Select at least one Contributor role to start the project's discussion.";
-"Work Chat 必须绑定一个 Work。" = "Project Discussion must be linked to a project.";
+"Project Chat" = "Project Discussion";
+"Start Project Chat" = "Start Project Discussion";
+"Open Project Chat" = "Open Project Discussion";
+"请至少选择一个 Contributor 角色；创建项目时会由其中一个角色建立项目讨论。" = "Select at least one Contributor role to start the project's discussion.";
+"项目讨论必须绑定一个项目。" = "Project Discussion must be linked to a project.";
 "引用内容" = "References";
 "已安装 Skill" = "Installed Skills";
 "添加 Skill" = "Add Skill";
@@ -1085,7 +1085,7 @@
 "远端仓库绝对根目录" = "Absolute remote repository root";
 "目录是命令工作目录，不是安全沙箱。项目和 Worktree 保留在远端，Provider 与认证保留在本机。" = "The directory is a working directory, not a security sandbox. Projects and worktrees stay remote; the provider and authentication stay local.";
 "添加已有 OpenSSH 连接" = "Add an existing OpenSSH connection";
-"保存仅记录本机配置。尚未验证远端仓库、Provider 工具路由和进程管理，暂不能用于 Work 执行。" = "Saving stores local configuration only. The remote repository, tool routing, and process management have not been verified, so this workspace cannot run a Work yet.";
+"保存仅记录本机配置。尚未验证远端仓库、Provider 工具路由和进程管理，暂不能用于项目执行。" = "Saving stores local configuration only. The remote repository, tool routing, and process management have not been verified, so this workspace cannot run a Project yet.";
 "SSH 配置请求失败" = "SSH configuration request failed";
 "保存配置" = "Save configuration";
 "未找到具体 Host 别名。请先在本机 OpenSSH 配置中建立连接并核验主机密钥。" = "No concrete Host aliases found. Configure a local OpenSSH connection and verify its host key first.";
@@ -1099,7 +1099,7 @@
 "本机文件夹" = "Local folder";
 "已断开，保留远端记录" = "Disconnected; remote records retained";
 "连接状态未知" = "Connection state unknown";
-"远端执行尚未验证，暂不能创建 Work。" = "Remote execution is not verified. Work creation is unavailable.";
+"远端执行尚未验证，暂不能创建项目。" = "Remote execution is not verified. Project creation is unavailable.";
 
 "验证远端仓库" = "Verify remote repository";
 
@@ -1130,7 +1130,7 @@
 "Creating Task, copying workspace, and forking history…" = "Creating Task, copying workspace, and forking history…";
 "Creating Chat and forking history…" = "Creating Chat and forking history…";
 "Create a branch from this turn" = "Create a branch from this turn";
-"Work Chat does not support conversation branching." = "Project Discussion does not support conversation branching.";
+"Project Chat does not support conversation branching." = "Project Discussion does not support conversation branching.";
 "The current Provider does not support native conversation branching." = "The current Provider does not support native conversation branching.";
 "Wait for the current turn to finish before creating a branch." = "Wait for the current turn to finish before creating a branch.";
 "Copy Message" = "Copy Message";
@@ -1274,17 +1274,17 @@
 
 "Worktree merge" = "Worktree merge";
 
-"Search Work, Task and chat history" = "Search Work, Task and chat history";
+"Search Project, Task and chat history" = "Search Project, Task and chat history";
 "Search scope" = "Search scope";
 "Titles" = "Titles";
 "Chat history" = "Chat history";
-"Current Work only" = "Current Work only";
+"Current Project only" = "Current Project only";
 "Historical messages are being indexed. Results may be incomplete." = "Historical messages are being indexed. Results may be incomplete.";
 "No search results" = "No search results";
 "Search unavailable. Try again." = "Search unavailable. Try again.";
 "This conversation no longer exists." = "This conversation no longer exists.";
 "This Task no longer exists." = "This Task no longer exists.";
-"This Work no longer exists." = "This Work no longer exists.";
+"This Project no longer exists." = "This Project no longer exists.";
 "This message no longer exists." = "This message no longer exists.";
 "Could not locate this message. Try again." = "Could not locate this message. Try again.";
 "Search match" = "Search match";
@@ -1665,7 +1665,7 @@
 
 "发出" = "Sent";
 
-"未关联 Work" = "No associated Work";
+"未关联项目" = "No associated Project";
 
 "来源会话信息不可用" = "Source session information unavailable";
 
@@ -1749,7 +1749,7 @@
 
 "加载中…" = "Loading…";
 
-"当前 Work 没有可用角色，请先在 Work 详情中添加角色。" = "No roles are available in this Work. Add a role in Work details.";
+"当前项目没有可用角色，请先在项目详情中添加角色。" = "No roles are available in this Project. Add a role in Project details.";
 
 "执行配置尚未就绪，请检查后重试。" = "Execution settings are not ready. Check the settings and try again.";
 
@@ -1835,7 +1835,7 @@
 
 "显示快捷指令" = "Show quick messages";
 
-"Create Task, Work, or chat" = "Create Task, Work, or chat";
+"Create Task, Project, or chat" = "Create Task, Project, or chat";
 
 "Create" = "Create";
 
@@ -2206,9 +2206,8 @@
 
 "请选择可用执行引擎。" = "Choose an available engine.";
 
-"选择 Work" = "Choose Work";
 
-"新建 Work" = "New Work";
+"新建项目" = "New Project";
 
 "你想做什么？" = "What would you like to do?";
 
@@ -2348,7 +2347,7 @@
 
 "同步" = "Sync";
 
-"The conflict Session could not start. Restart it to continue with this Work’s chat." = "The conflict Session could not start. Restart it to continue with this Work’s chat.";
+"The conflict Session could not start. Restart it to continue with this Project’s chat." = "The conflict Session could not start. Restart it to continue with this Project’s chat.";
 "正在检查删除影响…" = "Checking what will be deleted…";
 
 "核对未结算的 Git 操作" = "Review unresolved Git operation";

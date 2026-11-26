@@ -34,14 +34,14 @@ struct WorkCanvasRenderingTests {
                 FreeWorkCanvasLayout(positions: positions, viewport: CGSize(width: width, height: 600), snapshot: snapshot) {
                     ForEach(0..<6, id: \.self) { work in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Work \(work)").font(.caption)
+                            Text("Project \(work)").font(.caption)
                             WorkTaskCardGrid(itemCount: 3, availableWidth: width) {
                                 ForEach(0..<3, id: \.self) { task in
                                     ConsoleConversationCardLabel(title: "Task \(task) with a realistic long title 中文",
                                         execution: .complete, needsAttention: false, status: "Completed",
                                         isSelected: false, isFixed: false, hasScheduledWake: false,
                                         isUnread: false, isActive: false) {
-                                            Text("Task summary for real Work grid sizing").font(.caption).lineLimit(3)
+                                            Text("Task summary for real Project grid sizing").font(.caption).lineLimit(3)
                                         }
                                 }
                             }

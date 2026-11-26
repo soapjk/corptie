@@ -110,7 +110,7 @@ struct UnifiedSearchResultsView: View {
                 Text(L10n("Chat history")).tag("messages")
             }.pickerStyle(.segmented)
             if currentWorkID != nil {
-                Toggle(L10n("Current Work only"), isOn: $currentWorkOnly).toggleStyle(.checkbox)
+                Toggle(L10n("Current Project only"), isOn: $currentWorkOnly).toggleStyle(.checkbox)
             }
             if model.indexState == "building" {
                 Text(L10n("Historical messages are being indexed. Results may be incomplete."))

@@ -7,7 +7,7 @@ import AppKit
 
 @MainActor struct WorkOutlineHeaderLayoutTests {
     @Test func longTitleReclaimsSpacePreviouslyTakenByBlankButton() throws {
-        let name = String(repeating: "较长的Work标题", count: 10)
+        let name = String(repeating: "较长的项目标题", count: 10)
         let old = geometry(name: name, width: 312, legacy: true)
         let new = geometry(name: name, width: 312)
         #expect(try frame("title", new).width > frame("title", old).width + 30)
@@ -17,7 +17,7 @@ import AppKit
 
     @Test func shortTitlesKeepDiscussionAdjacentAndLongTitlesExhaustWhitespaceFirst() throws {
         for width in [180.0, 240.0, 312.0, 600.0] {
-            for name in ["短", "Work", "中英文标题", String(repeating: "W", count: 100), String(repeating: "长标题", count: 40)] {
+            for name in ["短", "Project", "中英文标题", String(repeating: "W", count: 100), String(repeating: "长标题", count: 40)] {
                 let result = geometry(name: name, width: width)
                 let title = try frame("title", result), discussion = try frame("discussion", result)
                 let actions = try frame("actions", result)
@@ -33,7 +33,7 @@ import AppKit
     }
 
     @Test func noDiscussionReservesNoBadgeOrGapAndHoverKeepsWidthStable() throws {
-        let long = String(repeating: "Work", count: 40)
+        let long = String(repeating: "Project", count: 40)
         let absent = geometry(name: long, width: 312, discussions: 0)
         let present = geometry(name: long, width: 312)
         #expect(try frame("title", absent).width >= frame("title", present).width + 55)
@@ -97,7 +97,7 @@ import AppKit
         let capture = FrameCapture()
         var toggles = 0, opens = 0, creates = 0
         let host = NSHostingView(rootView: WorkOutlineHeaderRow(toggleExpanded: { toggles += 1 }) {
-            Button { toggles += 1 } label: { Text("Work").padding(4).contentShape(Rectangle()) }
+            Button { toggles += 1 } label: { Text("Project").padding(4).contentShape(Rectangle()) }
                 .buttonStyle(.plain).background(FrameProbe(id: "title", capture: capture))
         } discussion: {
             WorkDiscussionButton(isSelected: false, isRunning: false) { opens += 1 }
@@ -153,7 +153,7 @@ import AppKit
             return Date().timeIntervalSince(start)
         }
         let old = duration(legacy: true), new = duration(legacy: false)
-        print("Work header 100-row native layout: legacy=\(old)s updated=\(new)s")
+        print("Project header 100-row native layout: legacy=\(old)s updated=\(new)s")
         #expect(new < old * 2 + 0.5)
     }
 
@@ -231,13 +231,13 @@ private struct FrameProbe: NSViewRepresentable {
 @MainActor struct WorkTitleFlowLayerTests {
     @Test func runningTitleInstallsACompositorAnimationAndPausesWithoutAWindow() throws {
         let view = WorkTitleFlowLayerView(frame: NSRect(x: 0, y: 0, width: 240, height: 18))
-        view.configure(title: "Running Work", fontSize: 13, weight: .regular)
+        view.configure(title: "Running Project", fontSize: 13, weight: .regular)
         view.layout()
         #expect(view.hasFlowAnimation)
         #expect(view.isPlaybackPaused, "an off-window title must not run on the layer clock")
 
         // A title/font change must not tear down the flow.
-        view.configure(title: "Another Running Work", fontSize: 13, weight: .medium)
+        view.configure(title: "Another Running Project", fontSize: 13, weight: .medium)
         #expect(view.hasFlowAnimation)
 
         // A narrower row rebuilds the animation for the new cycle width.

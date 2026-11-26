@@ -95,7 +95,7 @@ enum MemoryScopeLayer: String, CaseIterable {
     var title: String {
         switch self {
         case .task: L10n("CorptieTask Memory")
-        case .work: L10n("Work Memory")
+        case .work: L10n("Project Memory")
         case .global: L10n("Global Memory")
         case .agent: L10n("Role Long-term Memory")
         }
@@ -364,11 +364,11 @@ struct MemoryManagementView: View {
     private var scopeSubtitle: String {
         switch scope {
         case .global:
-            L10n("Task → Work → Global memories apply across their scopes. Role memories remain a separate legacy layer.")
+            L10n("Task → Project → Global memories apply across their scopes. Role memories remain a separate legacy layer.")
         case .owner(type: "agent", id: _):
-            L10n("Only this Role's structured long-term layer is managed here. Work, CorptieTask, and runtime file memories remain separate.")
+            L10n("Only this Role's structured long-term layer is managed here. Project, CorptieTask, and runtime file memories remain separate.")
         case .owner(type: "work", id: _):
-            L10n("Shared Work context. CorptieTask-local and Role long-term memories are managed separately.")
+            L10n("Shared Project context. CorptieTask-local and Role long-term memories are managed separately.")
         case .owner(type: "task", id: _):
             L10n("The most specific task-local layer and the first layer considered during recall.")
         case .owner:
@@ -681,7 +681,7 @@ struct MemoryCreationSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(L10n("Add structured Memory")).font(.headline)
-            Text(L10n("Choose the scope where this memory should apply. Global memories follow you across Works and Tasks."))
+            Text(L10n("Choose the scope where this memory should apply. Global memories follow you across Projects and Tasks."))
                 .font(.caption).foregroundStyle(.secondary)
 
             Form {

@@ -85,7 +85,7 @@ struct PadWorkOutline: View {
                     ForEach(orderedTasks) { task in
                         VStack(alignment: .leading, spacing: 2) {
                             hierarchyTaskRow(task, sessionID: workspace.sessionIDByTaskID[task.id])
-                            Text(workNames[task.workId] ?? "Work")
+                            Text(workNames[task.workId] ?? "项目")
                                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                         .padding(8)
@@ -223,7 +223,7 @@ struct PadWorkOutline: View {
             .accessibilityIdentifier("work-outline-sort")
             Menu {
                 Picker("视图", selection: $viewMode) {
-                    Text("Work 分组").tag("groups")
+                    Text("项目分组").tag("groups")
                     Text("卡片").tag("tasks")
                 }
             } label: {
@@ -233,7 +233,7 @@ struct PadWorkOutline: View {
             }
             .platformWorkOutlineToolbarControl()
             .accessibilityLabel("切换视图")
-            .accessibilityValue(viewMode == "tasks" ? "卡片" : "Work 分组")
+            .accessibilityValue(viewMode == "tasks" ? "卡片" : "项目分组")
             .accessibilityIdentifier("work-outline-view")
             Button {
                 isSearching = true
@@ -254,24 +254,24 @@ struct PadWorkOutline: View {
             .accessibilityIdentifier("work-outline-archive")
         } trailing: {
             Menu {
-                Button("新增 Work", systemImage: "folder.badge.plus") { onEntityRoute(.createWork) }
+                Button("新增项目", systemImage: "folder.badge.plus") { onEntityRoute(.createWork) }
                 if let work = workspace.works.first(where: { $0.id == selectedWorkID }) {
-                    Button("在当前 Work 新增 Task", systemImage: "plus") { createTask(work) }
+                    Button("在当前项目新增 Task", systemImage: "plus") { createTask(work) }
                 }
-                Menu("选择 Work 新增 Task") {
+                Menu("选择项目新增 Task") {
                     ForEach(orderedWorks) { work in Button(work.name) { createTask(work) } }
                 }
                 .disabled(orderedWorks.isEmpty)
             } label: { PlatformWorkOutlineToolbarGlyph(symbol: "plus") }
             .platformWorkOutlineToolbarControl()
             .disabled(entityCommands.isBusy)
-            .accessibilityLabel("新增 Work 或 Task")
+            .accessibilityLabel("新增项目或 Task")
             .accessibilityIdentifier("work-outline-create")
         }
         if isSearching {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索 Work、Task 和聊天", text: $searchText)
+                TextField("搜索项目、Task 和聊天", text: $searchText)
                     .textFieldStyle(.plain).focused($searchFocused)
                     .submitLabel(.search)
                 Button {
@@ -328,7 +328,7 @@ struct PadWorkOutline: View {
             }
             if isChatExpanded || hasSearch {
                 if visibleChats.isEmpty {
-                    emptyRow(showingArchived ? "归档 Task 显示在 Work 分组中" : "暂无匹配聊天")
+                    emptyRow(showingArchived ? "归档 Task 显示在项目分组中" : "暂无匹配聊天")
                 } else {
                     ForEach(visibleChats) { session in
                         sessionRow(session)
@@ -464,7 +464,7 @@ struct PadWorkOutline: View {
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
                 .fixedSize()
-                .accessibilityLabel("选择 Work 讨论")
+                .accessibilityLabel("选择项目讨论")
                 .accessibilityIdentifier("work-discussions-menu-\(work.id)")
               }
               .padding(.leading, 6)

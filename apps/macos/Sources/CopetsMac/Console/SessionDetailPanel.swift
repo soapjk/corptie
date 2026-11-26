@@ -295,7 +295,7 @@ struct SessionDetailPanel: View {
                 if let path = reference.locator { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
             case .work:
                 if let value = displayValues.works.first(where: { $0.id == reference.targetId }) { detailNativeSheet = .work(value) }
-                else { AppTabRouter.shared.navigationError = "Work 暂不可用，请先刷新资源列表" }
+                else { AppTabRouter.shared.navigationError = "项目暂不可用，请先刷新资源列表" }
             case .task:
                 if let value = backendClient.appState.task(reference.targetId ?? "") { detailNativeSheet = .task(value) }
                 else { AppTabRouter.shared.navigationError = "Task 暂不可用，请先刷新资源列表" }
@@ -354,7 +354,7 @@ struct SessionDetailPanel: View {
                 Button {
                     AppTabRouter.shared.openMemory(ownerType: "work", ownerId: work.id)
                 } label: {
-                    Label("Work 记忆", systemImage: "brain")
+                    Label("项目记忆", systemImage: "brain")
                         .font(.system(size: 11))
                 }
                 .buttonStyle(.plain)
@@ -531,7 +531,7 @@ struct SessionDetailPanel: View {
                     Button("本地文件…", systemImage: "doc") { chooseLocalFile() }
                     Button("网页链接…", systemImage: "globe") { contextReferenceAddMode = .webURL }
                     Divider()
-                    Button("Work…", systemImage: "scope") { contextReferenceAddMode = .work }
+                    Button("Project…", systemImage: "scope") { contextReferenceAddMode = .work }
                     Button("CorptieTask…", systemImage: "checklist") { contextReferenceAddMode = .task }
                     Button("Role…", systemImage: "person.2") { contextReferenceAddMode = .agent }
                     Button("其他会话…", systemImage: "bubble.left.and.bubble.right") { contextReferenceAddMode = .session }

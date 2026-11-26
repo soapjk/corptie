@@ -699,7 +699,7 @@ final class EntityAPIClient: ObservableObject {
             preferred: explicitSourceSession ?? backendClient.selectedSession,
             sessions: backendClient.sessions
         ), let sourceSessionId = CorptieTaskSessionSourcePolicy.sourceSessionId(for: sourceSession) else {
-            errorMessage = L10n("所属 Work 没有可用于创建 CorptieTask 的 Session。")
+            errorMessage = L10n("所属项目没有可用于创建 CorptieTask 的 Session。")
             return nil
         }
         var request = URLRequest(url: baseURL.appending(path: "tasks"))
@@ -1131,7 +1131,7 @@ final class EntityAPIClient: ObservableObject {
             preferred: explicitSourceSession ?? backendClient.selectedSession,
             sessions: backendClient.sessions
         ), let sourceSessionId = CorptieTaskSessionSourcePolicy.sourceSessionId(for: sourceSession) else {
-            let message = L10n("所属 Work 没有可用于启动 CorptieTask 的 Session。")
+            let message = L10n("所属项目没有可用于启动 CorptieTask 的 Session。")
             errorMessage = message
             return .failure(message: message, code: "SOURCE_SESSION_NOT_FOUND")
         }
@@ -1174,7 +1174,7 @@ final class EntityAPIClient: ObservableObject {
                   (startup.receipt.logicalSessionId.hasPrefix("session:")
                     || startup.receipt.logicalSessionId.hasPrefix("logical:")) else {
                 throw EntityLaunchError(
-                    message: L10n("Work Session startup receipt is missing or mismatched"),
+                    message: L10n("Project Session startup receipt is missing or mismatched"),
                     code: "START_RECEIPT_MISMATCH"
                 )
             }
@@ -1244,7 +1244,7 @@ final class EntityAPIClient: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                 let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                let message = envelope?.error ?? "启动 Work Chat 失败（HTTP \(http.statusCode)）"
+                let message = envelope?.error ?? "启动项目讨论失败（HTTP \(http.statusCode)）"
                 errorMessage = message
                 return .failure(message: message, code: envelope?.code)
             }
@@ -1303,7 +1303,7 @@ final class EntityAPIClient: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                 let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
-                errorMessage = envelope?.displayMessage ?? L10n("Unable to delete Work.")
+                errorMessage = envelope?.displayMessage ?? L10n("Unable to delete Project.")
                 return false
             }
             errorMessage = nil

@@ -879,7 +879,7 @@ import CorptieConversation
         let page = SessionConversationSurface(sessionId: inputs.scope.sessionID,
             presentationCache: SessionPresentationCache(), composerDraftRepository: ComposerDraftRepository(),
             backendClient: client, showsHeader: false, renderInputs: inputs)
-        let split = ConsoleSplitController(mode: .workOutline, sidebar: Text("Work"), detail: page, defaults: defaults)
+        let split = ConsoleSplitController(mode: .workOutline, sidebar: Text("Project"), detail: page, defaults: defaults)
         split.reduceMotionOverride = false
         let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 1400, height: 800),
             styleMask: [.borderless], backing: .buffered, defer: false)

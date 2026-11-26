@@ -22,7 +22,7 @@ public struct ConversationWorkOverviewCard: View {
 
     public var body: some View {
         if let description = description?.trimmingCharacters(in: .whitespacesAndNewlines), !description.isEmpty {
-            ConversationDetailModuleCard(title: "Work 概述", systemImage: "scope") {
+            ConversationDetailModuleCard(title: "项目概述", systemImage: "scope") {
                 ConversationDetailText(text: description)
             }
         }

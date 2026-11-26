@@ -17,7 +17,7 @@ enum WorkerSessionGroupingMode: String, CaseIterable, Identifiable {
 
     @MainActor var title: String {
         switch self {
-        case .work: L10n("Group by Work")
+        case .work: L10n("Group by Project")
         case .none: L10n("All")
         }
     }
@@ -41,7 +41,7 @@ enum SessionCategory: String, CaseIterable, Identifiable {
     @MainActor var title: String {
         switch self {
         case .worker: L10n("Worker")
-        case .work: L10n("Work")
+        case .work: L10n("Project")
         case .assistant: L10n("Assistant")
         }
     }
@@ -134,7 +134,7 @@ func makeSessionGroups(
         if workTitles[key] == nil {
             workOrder.append(key)
             workTitles[key] = normalizedID.flatMap { worksByID[$0]?.name }
-                ?? (normalizedID == nil ? L10n("No Work") : L10n("Unknown Work"))
+                ?? (normalizedID == nil ? L10n("No Project") : L10n("Unknown Project"))
         }
         return key
     }
@@ -196,7 +196,7 @@ func makeSessionGroups(
            !rows.isEmpty {
             groups.append(SessionGroup(
                 key: "worker-work:\(workKey)",
-                title: workTitles[workKey] ?? L10n("Unknown Work"),
+                title: workTitles[workKey] ?? L10n("Unknown Project"),
                 rows: rows
             ))
         } else if category == .work,
@@ -204,7 +204,7 @@ func makeSessionGroups(
                   !rows.isEmpty {
             groups.append(SessionGroup(
                 key: "work:\(workKey)",
-                title: workTitles[workKey] ?? L10n("Unknown Work"),
+                title: workTitles[workKey] ?? L10n("Unknown Project"),
                 rows: rows
             ))
         }

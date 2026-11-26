@@ -114,7 +114,7 @@ struct CorptieTaskDeletionConfirmationView: View {
                         .foregroundStyle(.secondary)
                     Picker(L10n("Artifact 处理"), selection: $artifactDisposition) {
                         Text(L10n("删除")).tag(CorptieTaskArtifactDisposition.delete)
-                        Text(L10n("移入 Work 层级")).tag(CorptieTaskArtifactDisposition.work)
+                        Text(L10n("移入项目层级")).tag(CorptieTaskArtifactDisposition.work)
                         Text(L10n("留在原地")).tag(CorptieTaskArtifactDisposition.retain)
                     }
                     .pickerStyle(.radioGroup)

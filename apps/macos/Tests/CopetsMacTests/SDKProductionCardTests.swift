@@ -131,8 +131,8 @@ final class SDKProductionCardTests: XCTestCase {
             let text = String(repeating: "A collaboration notification with a long visible explanation of the implementation and its verification, including 中文 and a [link](https://example.com).\n\n", count: 8)
                 + "| Name | Details |\n| --- | --- |\n| A | Visible table detail |\n"
             let route = NativeCollaborationRoutePresentation(destinationKind: .existingSession,
-                routeLabel: "会话协作", sourceLabel: "来源", sourceSession: "Source", sourceWork: "Work",
-                targetLabel: "目标", targetName: "Target", targetWork: "Work")
+                routeLabel: "会话协作", sourceLabel: "来源", sourceSession: "Source", sourceWork: "Project",
+                targetLabel: "目标", targetName: "Target", targetWork: "Project")
             let row = AppKitChatTimelineRow(id: "native-collaboration", contentRevision: 0,
                 nativeText: text, copyText: text, nativeStyle: .agent, title: "Collaboration", metadata: "12:34",
                 isCollaboration: true, collaborationRoute: route, expandableTurnId: nil, isExpanded: false,

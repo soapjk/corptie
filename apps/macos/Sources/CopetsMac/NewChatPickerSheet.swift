@@ -11,7 +11,7 @@ enum NewSessionKind: String, CaseIterable, Identifiable {
     @MainActor var title: String {
         switch self {
         case .assistantChat: L10n("Assistant Chat")
-        case .workChat: L10n("Work Chat")
+        case .workChat: L10n("Project Chat")
         case .worker: L10n("Worker Session")
         }
     }
@@ -335,7 +335,7 @@ struct NewSessionCreationSheet: View {
     @ViewBuilder
     private var workSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L10n("选择 Work"))
+            Text(L10n("选择项目"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             if let fixedWork {
@@ -346,9 +346,9 @@ struct NewSessionCreationSheet: View {
                 )
             } else if client.works.isEmpty {
                 ContentUnavailableView(
-                    L10n("暂无 Work"),
+                    L10n("暂无项目"),
                     systemImage: "scope",
-                    description: Text(L10n("Work Chat 必须绑定一个 Work。"))
+                    description: Text(L10n("项目讨论必须绑定一个项目。"))
                 )
                 .frame(maxWidth: .infinity, minHeight: 120)
             } else {
@@ -366,9 +366,9 @@ struct NewSessionCreationSheet: View {
         }
         if fixedAgent == nil {
             choiceSection(
-                title: L10n("选择 Work 角色"),
-                emptyTitle: L10n("Work 暂无可用角色"),
-                emptyDescription: L10n("请先在 Work 详情中分配角色。"),
+                title: L10n("选择项目角色"),
+                emptyTitle: L10n("项目暂无可用角色"),
+                emptyDescription: L10n("请先在项目详情中分配角色。"),
                 rows: workAgents
             ) { agent in agentChoiceRow(agent) }
         }

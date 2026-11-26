@@ -4,7 +4,7 @@ import Testing
 struct EntityNamePolicyTests {
     @Test("标题接受中文英文数字横杠下划线")
     func acceptsAllowedCharacters() {
-        #expect(EntityNamePolicy.isValid("Work任务2026"))
+        #expect(EntityNamePolicy.isValid("项目任务2026"))
         #expect(EntityNamePolicy.isValid("ABCxyz123"))
         #expect(EntityNamePolicy.isValid("纯中文名称"))
         #expect(EntityNamePolicy.isValid("MarketCow-SDK_v2"))

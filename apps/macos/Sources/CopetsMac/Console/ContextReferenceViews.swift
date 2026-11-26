@@ -14,7 +14,7 @@ enum ContextReferenceAddMode: String, Identifiable {
     var title: String {
         switch self {
         case .webURL: "添加网页链接"
-        case .work: "引用 Work"
+        case .work: "引用项目"
         case .task: "引用 CorptieTask"
         case .agent: "引用角色"
         case .session: "引用其他会话"

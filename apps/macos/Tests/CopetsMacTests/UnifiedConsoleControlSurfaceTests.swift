@@ -12,7 +12,7 @@ struct UnifiedConsoleControlSurfaceTests {
         _ = NSApplication.shared
         var selections: [String] = []
         let host = NSHostingView(rootView: ConsoleNativeOutline(groups: {
-            [ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("Work")),
+            [ConsoleNativeOutlineGroup(id: "work", header: AnyView(Text("Project")),
                 rows: (0..<1000).map { Row(id: String($0)) }, isExpanded: true)]
         }) { row in
             Button { selections.append(row.id) } label: {
@@ -146,7 +146,7 @@ struct UnifiedConsoleControlSurfaceTests {
         _ = NSApplication.shared
         var toggles = 0
         var taskCreates = 0
-        let work = Work(id: "work:hit-test", workspaceId: "workspace:test", name: "Work",
+        let work = Work(id: "work:hit-test", workspaceId: "workspace:test", name: "Project",
             description: "", status: "active", profile: "general", tags: [], contributorRoleIds: [],
             createdAt: "", updatedAt: "")
         let host = NSHostingView(rootView: ConsoleWorkOutlineHeader(work: work,
@@ -618,7 +618,7 @@ struct UnifiedConsoleControlSurfaceTests {
         ))
         let composer = source[start.lowerBound..<end.lowerBound]
 
-        #expect(source.contains("Mention a Work or Session"))
+        #expect(source.contains("Mention a Project or Session"))
         #expect(composer.contains("targetType: .work"))
         #expect(composer.contains("targetType: .session"))
         #expect(composer.contains("mentions: submittedMentions"))
@@ -650,7 +650,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(unifiedSource.contains("CorptieTaskCreateView("))
         #expect(unifiedSource.contains("Button(L10n(\"New Assistant Session\")"))
         #expect(unifiedSource.contains("Button(L10n(\"New Task\")"))
-        #expect(unifiedSource.contains("Button(L10n(\"New Work\")"))
+        #expect(unifiedSource.contains("Button(L10n(\"New Project\")"))
         #expect(unifiedSource.contains("presentTaskCreation(for: work.id)"))
         #expect(unifiedSource.contains("struct HoverRevealHeaderAction<Header: View>: View"))
         #expect(unifiedSource.contains(".opacity(isHovering || isFocused ? 1 : 0)"))
@@ -666,7 +666,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let createSource = try source(named: "CorptieTaskCreateView.swift")
         #expect(createSource.contains("Text(L10n(\"新建 Task\"))"))
         #expect(createSource.contains("TextField(L10n(\"Task 标题\")"))
-        #expect(createSource.contains("Picker(L10n(\"Work\"), selection: $selectedWorkId)"))
+        #expect(createSource.contains("Picker(L10n(\"Project\"), selection: $selectedWorkId)"))
         #expect(createSource.contains("initialWorkId: String? = nil"))
         #expect(!createSource.contains("新建工作项"))
         #expect(!createSource.contains("工作项标题"))
@@ -688,7 +688,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!createSource.contains("requestProfile"))
 
         let resourcesSource = try source(named: "WorkResourcesEditor.swift")
-        #expect(resourcesSource.contains("每个 Workspace 只能绑定一个 Work"))
+        #expect(resourcesSource.contains("每个 Workspace 只能绑定一个项目"))
         #expect(resourcesSource.contains("client.works.first(where:"))
 
         let detailSource = try source(named: "WorkDetailView.swift")
@@ -969,7 +969,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let taskRows = try self.source(named: "Console/UnifiedConsoleWorkTaskList.swift")
         #expect(taskRows.contains("taskRow(task, showsHoverFeedback: showsHoverFeedback)"))
         #expect(!outline.contains("workChatRow(row)"))
-        #expect(!outline.contains("Start Work Chat"))
+        #expect(!outline.contains("Start Project Chat"))
         #expect(outline.contains("sessionRow(row, showsHoverFeedback: false)"))
         #expect(outline.contains("workContextMenuContent(for: work)"))
         #expect(!source.contains("workOutlineContextMenu(for work: Work)"))
@@ -1145,7 +1145,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let row = try source(named: "Console/ConsoleSessionRows.swift")
 
         #expect(host.contains("ConsoleWorkChatRowContent("))
-        #expect(!host.contains("sessionRow(row, subtitle: L10n(\"Work discussion\"))"))
+        #expect(!host.contains("sessionRow(row, subtitle: L10n(\"Project discussion\"))"))
         #expect(row.contains("HStack(spacing: 9)"))
         #expect(row.contains(".frame(width: 7, height: 7)"))
         #expect(row.contains(".font(.system(size: 12, weight: .semibold))"))

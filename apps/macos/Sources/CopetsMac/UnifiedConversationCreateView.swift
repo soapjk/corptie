@@ -134,7 +134,7 @@ struct UnifiedConversationCreateView: View {
         return ComposerServiceTier.fastID(catalog.models(for: providerID).first { $0.id == id }?.serviceTiers)
     }
     private var validation: String? {
-        if taskMode && work == nil { return L10n("请选择 Work。") }
+        if taskMode && work == nil { return L10n("请选择项目。") }
         if !roles.contains(where: { $0.roleId == roleID }) { return L10n("请选择可用 Agent。") }
         if !providers.contains(where: { $0.id == providerID }) { return L10n("请选择可用执行引擎。") }
         return nil
@@ -333,16 +333,16 @@ struct UnifiedConversationCreateView: View {
                     Button(value.name) { draftState.selectWork(value.id) }
                 }
                 Divider()
-                Button(L10n("新建 Work")) { editingWork = true }
+                Button(L10n("新建项目")) { editingWork = true }
             } label: {
-                Label(work?.name ?? L10n("选择 Work"), systemImage: "folder")
+                Label(work?.name ?? L10n("选择项目"), systemImage: "folder")
                     .lineLimit(1)
             }
             .menuIndicator(.hidden)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: 220, alignment: .leading)
             .fixedSize(horizontal: true, vertical: true)
-            .help(L10n("选择 Work"))
+            .help(L10n("选择项目"))
             Button { choosingRole = true } label: {
                 HStack(spacing: 6) {
                     if let role = roles.first(where: { $0.roleId == roleID }) {

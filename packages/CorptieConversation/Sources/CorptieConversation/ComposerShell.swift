@@ -155,11 +155,11 @@ public enum ComposerMentionCatalog {
         let workIDs = Set(works.map(\.id))
         func session(_ candidate: Session, workName: String?) -> ComposerMentionSuggestion {
             ComposerMentionSuggestion(kind: .session, targetId: candidate.id, displayName: candidate.title,
-                                      detail: workName.map { "Session · Work: \($0)" } ?? "Session")
+                                      detail: workName.map { "Session · Project: \($0)" } ?? "Session")
         }
         var all: [ComposerMentionSuggestion] = []
         for work in works {
-            all.append(ComposerMentionSuggestion(kind: .work, targetId: work.id, displayName: work.name, detail: "Work"))
+            all.append(ComposerMentionSuggestion(kind: .work, targetId: work.id, displayName: work.name, detail: "Project"))
             all.append(contentsOf: (byWork[work.id] ?? []).map { session($0, workName: work.name) })
         }
         all.append(contentsOf: available.filter { !workIDs.contains($0.workId ?? "") }.map { session($0, workName: nil) })
@@ -601,7 +601,7 @@ public struct ComposerMentionMenu: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Mention a Work or Session")
+            Text("Mention a Project or Session")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ComposerPalette.secondaryText)
                 .padding(.horizontal, 10)

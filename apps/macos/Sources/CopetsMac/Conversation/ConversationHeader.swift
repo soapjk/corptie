@@ -310,7 +310,7 @@ struct SessionConversationHeaderSurface: View {
     static func displayTitle(session: TaskSession, workName: String?) -> String {
         guard session.resolvedSessionKind == .workChat else { return session.title }
         guard let name = workName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
-            return L10n("Work Chat")
+            return L10n("Project Chat")
         }
         return "\(name) · \(L10n("Work Chat"))"
     }

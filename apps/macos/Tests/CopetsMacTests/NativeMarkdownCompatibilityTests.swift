@@ -260,7 +260,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         collaboration.collaborationRecipientSessionId = "session:ui"
         collaboration.collaborationRecipientSessionKind = "worker"
         collaboration.collaborationTargetCorptieTaskId = "task:ui"
-        collaboration.collaborationInitiatorSessionTitle = "Platform Work Chat"
+        collaboration.collaborationInitiatorSessionTitle = "Platform Project Chat"
         collaboration.collaborationInitiatorSessionId = "session:platform"
         collaboration.collaborationInitiatorSessionKind = "workChat"
         collaboration.collaborationSourceWorkName = "Platform"
@@ -282,10 +282,10 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         XCTAssertTrue(presentation.metadata.contains(L10n("处理中")))
         XCTAssertEqual(route.destinationKind, .existingSession)
         XCTAssertEqual(route.routeLabel, L10n("发送到现有会话"))
-        XCTAssertEqual(route.sourceSession, "Session · Platform Work Chat")
-        XCTAssertEqual(route.sourceWork, "Work · Platform")
+        XCTAssertEqual(route.sourceSession, "Session · Platform Project Chat")
+        XCTAssertEqual(route.sourceWork, "Project · Platform")
         XCTAssertEqual(route.targetName, "Session · Sessions UI")
-        XCTAssertEqual(route.targetWork, "Work · macOS")
+        XCTAssertEqual(route.targetWork, "Project · macOS")
         let visibleContent = [
             presentation.bodyMarkdown,
             route.sourceSession,
@@ -315,25 +315,25 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         message.collaborationChannelId = "channel:authorized"
         message.collaborationDirection = "outbound"
         message.collaborationInitiatorSessionId = "logical:source"
-        message.collaborationInitiatorSessionTitle = "Source Work Chat"
+        message.collaborationInitiatorSessionTitle = "Source Project Chat"
         message.collaborationRecipientSessionId = "logical:target"
         message.collaborationRecipientSessionTitle = "Target Worker"
         message.collaborationSourceWorkId = "work:source"
-        message.collaborationSourceWorkName = "Source Work"
+        message.collaborationSourceWorkName = "Source Project"
         message.collaborationTargetWorkId = "work:target"
-        message.collaborationTargetWorkName = "Target Work"
+        message.collaborationTargetWorkName = "Target Project"
         message.collaborationMessageKind = "update"
         message.collaborationProcessingStatus = "sent"
 
         let presentation = try XCTUnwrap(nativeCollaborationCardPresentation(
             for: message,
-            currentSessionTitle: "Source Work Chat"
+            currentSessionTitle: "Source Project Chat"
         ))
         let route = try XCTUnwrap(presentation.route)
 
         XCTAssertTrue(presentation.metadata.contains(L10n("已发送")))
         XCTAssertEqual(route.destinationKind, .existingSession)
-        XCTAssertEqual(route.sourceSession, "Session · Source Work Chat")
+        XCTAssertEqual(route.sourceSession, "Session · Source Project Chat")
         XCTAssertEqual(route.targetName, "Session · Target Worker")
         XCTAssertEqual(presentation.messageText, "Status update")
     }
@@ -365,9 +365,9 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
         XCTAssertEqual(route.destinationKind, .newCorptieTask)
         XCTAssertEqual(route.routeLabel, L10n("将创建新的 CorptieTask"))
         XCTAssertEqual(route.sourceSession, "Session · Source Worker")
-        XCTAssertEqual(route.sourceWork, "Work · Platform")
+        XCTAssertEqual(route.sourceWork, "Project · Platform")
         XCTAssertEqual(route.targetName, "CorptieTask · Repair delivery")
-        XCTAssertEqual(route.targetWork, "Work · macOS")
+        XCTAssertEqual(route.targetWork, "Project · macOS")
         let visibleContent = [
             presentation.bodyMarkdown,
             route.sourceSession,
@@ -391,7 +391,7 @@ final class NativeMarkdownCompatibilityTests: XCTestCase {
 
         let presentation = nativeCollaborationCardPresentation(
             for: collaboration,
-            currentSessionTitle: "Current Work Session"
+            currentSessionTitle: "Current Project Session"
         )
 
         let card = try XCTUnwrap(presentation)

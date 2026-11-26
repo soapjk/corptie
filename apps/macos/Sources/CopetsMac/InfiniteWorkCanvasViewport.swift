@@ -173,7 +173,7 @@ struct InfiniteWorkCanvasViewport<Content: View>: View {
                         .onEnded { value in
                             viewportState.pan(by: value.translation)
                         })
-                    .accessibilityLabel("Work 画布，滚轮缩放，拖动空白处平移")
+                    .accessibilityLabel("项目画布，滚轮缩放，拖动空白处平移")
                 content
                     .environment(\.workCanvasInteractionTransform, viewportState.interactionTransform)
                     // Keep wheel updates compositor-only, then redraw leaf

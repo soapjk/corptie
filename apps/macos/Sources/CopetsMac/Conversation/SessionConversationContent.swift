@@ -1108,7 +1108,7 @@ struct SessionConversationSurface: View {
     private var forkUnavailableReason: String? {
         guard let action = selectedSession?.actions?.fork, action.available == false else { return nil }
         switch action.reason {
-        case "SESSION_KIND_UNSUPPORTED": return L10n("Work Chat does not support conversation branching.")
+        case "SESSION_KIND_UNSUPPORTED": return L10n("Project Chat does not support conversation branching.")
         case "CAPABILITY_UNSUPPORTED": return L10n("The current Provider does not support native conversation branching.")
         case "SESSION_BUSY": return L10n("Wait for the current turn to finish before creating a branch.")
         default: return nil
