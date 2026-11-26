@@ -43,15 +43,12 @@ test("Detail uses the persisted active Worktree and configured local main branch
   assert.equal((await f.service.worktreeDetail("session")).job.id, "old");
 });
 
-test("Session detail preserves independent Project and repository bindings across protocol versions", async () => {
+test("Session detail preserves independent Project and repository bindings", async () => {
   const { session, logical, service } = fixture();
   logical.repositoryId = "work:git-repository";
-  session.workId = "repository:historical-project";
-  const legacy = await service.worktreeDetail("session");
-  assert.equal(legacy.projectId, session.workId);
-  assert.equal(legacy.repositoryId, logical.repositoryId);
   session.projectId = "work:migrated-project";
   assert.equal((await service.worktreeDetail("session")).projectId, session.projectId);
+  assert.equal((await service.worktreeDetail("session")).repositoryId, logical.repositoryId);
   session.projectId = null;
   assert.equal((await service.worktreeDetail("session")).projectId, null);
 });

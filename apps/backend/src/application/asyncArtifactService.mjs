@@ -1,4 +1,4 @@
-import { PROJECT_BACKUP_FORMAT, readArtifactBackupManifest } from "./artifactBackupManifest.mjs";
+import { PROJECT_BACKUP_FORMAT } from "./artifactBackupManifest.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { access, link, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -418,7 +418,7 @@ export class AsyncArtifactService {
     const source = resolve(String(input.sourcePath ?? ""));
     const raw = await readFile(join(source, "manifest.json"));
     if (raw.length > 16 * 1024 * 1024) throw Object.assign(new Error("Backup manifest is too large."), { code: "ARTIFACT_BACKUP_FORMAT_INVALID" });
-    const manifest = readArtifactBackupManifest(raw.toString("utf8"));
+    const manifest = JSON.parse(raw.toString("utf8"));
     if (manifest?.format !== PROJECT_BACKUP_FORMAT || !Array.isArray(manifest.artifacts)) throw Object.assign(new Error("Unsupported Artifact backup."), { code: "ARTIFACT_BACKUP_FORMAT_INVALID" });
     if (manifest.projectId !== scope.context.projectId) throw Object.assign(new Error("Backup belongs to another Project."), { code: "ARTIFACT_CROSS_PROJECT_FORBIDDEN" });
     let restoredArtifacts = 0, verifiedContentObjects = 0;

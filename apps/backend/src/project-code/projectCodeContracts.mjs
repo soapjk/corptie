@@ -1,4 +1,4 @@
-import { projectIdentitySchema, projectReceiptIdentity, projectToolsetReceiptFields } from "../contracts/projectReceiptIdentity.mjs";
+import { projectIdentitySchema } from "../contracts/projectReceiptIdentity.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
@@ -92,7 +92,7 @@ export async function validateProjectCodeReceipt(receipt, definition) {
   const root = schema?.$defs?.[definition];
   if (!root) throw contractError("SNAPSHOT_CONTRACT_MISMATCH", `Unknown receipt definition: ${definition}`);
   const errors = [];
-  validateSchemaNode(definition === "RepositorySourceSnapshotReceipt" ? projectReceiptIdentity(receipt) : receipt, root, schema, "$", errors);
+  validateSchemaNode(definition === "RepositorySourceSnapshotReceipt" ? receipt : receipt, root, schema, "$", errors);
   validateReceiptInvariants(receipt, definition, errors);
   if (errors.length > 0) {
     const code = definition === "SearchReceipt" ? "RECEIPT_REFERENCE_MISMATCH" : "SNAPSHOT_CONTRACT_MISMATCH";
@@ -122,7 +122,7 @@ export function searchArtifactRef() {
 export async function validateToolsetValidationReceipt(receipt) {
   const schema = await loadToolsetValidationReceiptSchema();
   const errors = [];
-  validateSchemaNode(projectToolsetReceiptFields(receipt), schema, schema, "$", errors);
+  validateSchemaNode(receipt, schema, schema, "$", errors);
   try { verifyReceiptHash(receipt, "TOOLSET_RECEIPT_HASH_MISMATCH"); } catch (error) { errors.push(error.message); }
   const artifactRef = receipt?.artifactRef;
   if (artifactRef?.artifactId !== PROJECT_TOOLSET_ARTIFACT.artifactId

@@ -1,4 +1,4 @@
-import { PROJECT_BACKUP_FORMAT, readArtifactBackupManifest } from "./artifactBackupManifest.mjs";
+import { PROJECT_BACKUP_FORMAT } from "./artifactBackupManifest.mjs";
 import { isSessionDelivery } from "../domain/childDeliveryActor.mjs";
 import { isDatabaseArtifactContent } from "./artifactContentDescriptor.mjs";
 import { ChildArtifactCleanup } from "./childArtifactCleanup.mjs";
@@ -2384,7 +2384,7 @@ export class ArtifactService {
     this.#assertManager(context);
     if (input.confirmed !== true) throw artifactError("ARTIFACT_CONFIRMATION_REQUIRED", "Restore requires explicit confirmation.", 409);
     const source = resolve(requiredText(input.sourcePath, "sourcePath"));
-    const manifest = readArtifactBackupManifest(await readFile(join(source, "manifest.json"), "utf8"));
+    const manifest = JSON.parse(await readFile(join(source, "manifest.json"), "utf8"));
     if (manifest?.format !== PROJECT_BACKUP_FORMAT) throw artifactError("ARTIFACT_BACKUP_FORMAT_INVALID", "Unsupported Artifact backup format.", 400);
     if (manifest.projectId !== context.projectId) throw artifactError("ARTIFACT_CROSS_PROJECT_FORBIDDEN", "Backup belongs to another Project; restore will not widen access.", 403);
     const verified = [];

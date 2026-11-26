@@ -1,4 +1,3 @@
-import { projectRequestFields, projectResponseFields } from "./projectProtocol.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { desktopUserIdentity } from "./desktopChatCreationHttp.mjs";
 import { DESKTOP_TASK_CREATOR } from "../contracts/projectSessionStartCommand.mjs";
@@ -800,20 +799,7 @@ export function handleEntityHttpRequest({
       if (projectMatch) {
         const id = decodeURIComponent(projectMatch[1]);
         if (request.method === "GET") {
-          try {
-            return sendJson(response, 200, await projectService.getProject(id));
-          } catch (error) {
-            // Older clients used this same GET path for a Git repository.
-            if (error.code !== "PROJECT_NOT_FOUND" || !repositoryApplicationService ||
-                new URL(request.url, "http://localhost").pathname !== path) throw error;
-            try {
-              const { repository } = await repositoryApplicationService.readRepository(id);
-              return sendJson(response, 200, { project: repository });
-            } catch (repositoryError) {
-              if (repositoryError.code === "REPOSITORY_NOT_FOUND") throw error;
-              throw repositoryError;
-            }
-          }
+          return sendJson(response, 200, await projectService.getProject(id));
         }
         if (request.method === "PATCH") {
           await projectService.getProject(id);
@@ -1726,7 +1712,7 @@ async function readJson(request) {
   for await (const chunk of request) chunks.push(chunk);
   if (chunks.length === 0) return {};
   try {
-    return projectRequestFields(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
     throw apiError("INVALID_JSON", "Request body must be valid JSON.", 400);
   }
@@ -1735,7 +1721,7 @@ async function readJson(request) {
 function sendJson(response, status, payload, extraHeaders = {}) {
   if (response.headersSent) return;
   response.writeHead(status, { "content-type": "application/json; charset=utf-8", ...extraHeaders });
-  response.end(JSON.stringify(projectResponseFields(response, payload)));
+  response.end(JSON.stringify(payload));
 }
 
 function roundedMilliseconds(value) {

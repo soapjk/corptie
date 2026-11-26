@@ -81,7 +81,7 @@ export function createRepositoryWorktreeStatusReader({
     const job = ["awaiting_confirmation", "queued", "running", "paused", "failed", "cancellation_requested", "replanning"].includes(latest?.status)
       && latest?.plan?.items?.some(item => item.worktreeId === worktree.worktreeId) ? latest : null;
     const session = reference.metadata.session;
-    return { attached: true, projectId: Object.hasOwn(session, "projectId") ? session.projectId : session.workId ?? null,
+    return { attached: true, projectId: session.projectId ?? null,
       repositoryId: logical.repositoryId, mainWorktreeId: repository.mainWorktreeId, job,
       autoFollow: await readAutoFollow(worktree.worktreeId),
       mainBranch: main?.branchName ?? repository.mainBranch ?? null, blockedReason,

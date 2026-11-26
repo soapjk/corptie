@@ -28,9 +28,6 @@ struct SessionForkPreview: Decodable {
         case sourceExcerpt, priority, hasWorktree
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case workName
-    }
 }
 
 extension SessionForkPreview {
@@ -39,9 +36,7 @@ extension SessionForkPreview {
         sourceBindingId = try values.decode(String.self, forKey: .sourceBindingId)
         kind = try values.decode(String.self, forKey: .kind)
         suggestedTitle = try values.decode(String.self, forKey: .suggestedTitle)
-        projectName = try values.contains(.projectName)
-            ? values.decodeIfPresent(String.self, forKey: .projectName)
-            : decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(String.self, forKey: .workName)
+        projectName = try values.decodeIfPresent(String.self, forKey: .projectName)
         agentName = try values.decodeIfPresent(String.self, forKey: .agentName)
         providerName = try values.decode(String.self, forKey: .providerName)
         model = try values.decodeIfPresent(String.self, forKey: .model)

@@ -7,9 +7,6 @@ enum ArtifactVisibility: String, Codable, CaseIterable, Identifiable, Sendable {
     case repositoryTracked = "repository_tracked"
     var id: String { rawValue }
 
-    init(from decoder: Decoder) throws {
-        self = try decoder.decodeRenamedValue(Self.self, legacy: "work_private", current: .projectPrivate)
-    }
 }
 
 struct ProjectArtifact: Identifiable, Codable, Hashable, Sendable {
@@ -44,18 +41,13 @@ struct ProjectArtifact: Identifiable, Codable, Hashable, Sendable {
         case availableActions
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case workId
-    }
 }
 
 extension ProjectArtifact {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         artifactId = try values.decode(String.self, forKey: .artifactId)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         title = try values.decode(String.self, forKey: .title)
         summary = try values.decode(String.self, forKey: .summary)
         visibility = try values.decode(ArtifactVisibility.self, forKey: .visibility)
@@ -137,9 +129,6 @@ struct ArtifactReference: Identifiable, Codable, Hashable, Sendable {
         case revokedByActorId, revocationReason, resourceVersion
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case workId
-    }
 }
 
 extension ArtifactReference {
@@ -147,9 +136,7 @@ extension ArtifactReference {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         referenceId = try values.decode(String.self, forKey: .referenceId)
         artifactId = try values.decode(String.self, forKey: .artifactId)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         relation = try values.decode(String.self, forKey: .relation)
@@ -186,9 +173,6 @@ struct ArtifactAuditEvent: Identifiable, Codable, Hashable, Sendable {
         case sessionId, taskId, fromVersion, toVersion, createdAt
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case workId
-    }
 }
 
 extension ArtifactAuditEvent {
@@ -196,9 +180,7 @@ extension ArtifactAuditEvent {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         auditId = try values.decode(String.self, forKey: .auditId)
         artifactId = try values.decodeIfPresent(String.self, forKey: .artifactId)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         action = try values.decode(String.self, forKey: .action)
         actorId = try values.decode(String.self, forKey: .actorId)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)

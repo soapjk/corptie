@@ -168,8 +168,7 @@ export async function createClientProject(api, identity, input, revalidateIdenti
       || input.contributorAgentIds.length > 100) throw deviceError(code, 400);
   fields.contributorAgentIds = [...new Set(input.contributorAgentIds.map(id => entityId(id, code)))].sort();
   for (const id of fields.contributorAgentIds) if (!(await api.store.getAgent(id))) throw deviceError("AGENT_NOT_FOUND", 404);
-  // The journal fingerprint must match retries from earlier paired clients.
-  return execute(api, identity, revalidateIdentity, { kind: "work_create", entityId: "works",
+  return execute(api, identity, revalidateIdentity, { kind: "project_create", entityId: "projects",
     requestId: input.requestId, fields, uncertainCode: "PROJECT_CREATE_OUTCOME_UNCERTAIN",
     run: async fingerprint => {
       const project = await commands.createProject({ ...fields, id: `project:device:${fingerprint}` });
@@ -217,7 +216,7 @@ export async function clientProjectCommand(api, identity, projectId, command, in
   const commands = requireSupport(api);
   const project = await requireProject(api, projectId);
   const fields = validateProjectCommand(command, input);
-  return execute(api, identity, revalidateIdentity, { kind: `work_${command}`,
+  return execute(api, identity, revalidateIdentity, { kind: `project_${command}`,
     entityId: project.id, requestId: input.requestId, fields, uncertainCode: `PROJECT_${command.toUpperCase().replaceAll("-", "_")}_OUTCOME_UNCERTAIN`,
     run: async () => {
       const current = await requireProject(api, project.id);

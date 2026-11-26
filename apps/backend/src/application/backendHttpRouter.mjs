@@ -1,4 +1,3 @@
-import { projectRequestURL } from "./projectProtocol.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { handleDesktopChatCreation } from "./desktopChatCreationHttp.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
@@ -42,7 +41,7 @@ export async function routeBackendHttpRequest(request, response, ports) {
     handleStateSyncHttpRequest, eventLog, sseClients, stateSyncService, stateSyncClients,
     sessionStateDiagnostics, writeStateSyncFrame
   } = ports;
-  const url = projectRequestURL(new URL(request.url, `http://${request.headers.host}`), response);
+  const url = new URL(request.url, `http://${request.headers.host}`);
   if (url.pathname.startsWith("/internal/client-devices")) {
     if (!clientDeviceGateway && request.method === "GET" && url.pathname === "/internal/client-devices"
         && !request.headers.origin) sendJson(response, 200, {

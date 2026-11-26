@@ -157,18 +157,13 @@ struct CorptieTask: Identifiable, Codable, Hashable {
         case updatedAt
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case workId
-    }
 }
 
 extension CorptieTask {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
         hierarchy = try values.decodeIfPresent(TaskHierarchySummary.self, forKey: .hierarchy)
         title = try values.decode(String.self, forKey: .title)
@@ -252,9 +247,6 @@ struct CorptieTaskCompletionIntentReceipt: Codable, Hashable {
         case uiSurface, issuedAt, expiresAt, purpose
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case workId
-    }
 }
 
 extension CorptieTaskCompletionIntentReceipt {
@@ -263,9 +255,7 @@ extension CorptieTaskCompletionIntentReceipt {
         receiptId = try values.decode(String.self, forKey: .receiptId)
         intentToken = try values.decode(String.self, forKey: .intentToken)
         taskId = try values.decode(String.self, forKey: .taskId)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         interactionId = try values.decode(String.self, forKey: .interactionId)
         uiSurface = try values.decode(String.self, forKey: .uiSurface)
         issuedAt = try values.decode(String.self, forKey: .issuedAt)
@@ -290,9 +280,6 @@ struct CorptieTaskCompletionOperation: Codable, Hashable {
         case requestId, idempotencyKey, errorCode, createdAt
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case workId
-    }
 }
 
 extension CorptieTaskCompletionOperation {
@@ -300,9 +287,7 @@ extension CorptieTaskCompletionOperation {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         operationId = try values.decode(String.self, forKey: .operationId)
         taskId = try values.decode(String.self, forKey: .taskId)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         result = try values.decode(String.self, forKey: .result)
         sourceType = try values.decode(String.self, forKey: .sourceType)
         requestId = try values.decode(String.self, forKey: .requestId)
@@ -475,17 +460,12 @@ struct ProjectListEnvelope: Codable {
         case projects
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case works
-    }
 }
 
 extension ProjectListEnvelope {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        projects = try values.contains(.projects)
-            ? values.decode([Project].self, forKey: .projects)
-            : decoder.container(keyedBy: LegacyKeys.self).decode([Project].self, forKey: .works)
+        projects = try values.decode([Project].self, forKey: .projects)
     }
 }
 
@@ -591,7 +571,6 @@ struct StartupBindingReceipt: Codable, Hashable {
     let compensation: StartupCompensation
     let error: String?
     let receiptHash: String
-    private let usesLegacyProjectKey: Bool
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case schemaVersion, status, startupOperationId, projectId, taskId, logicalSessionId
@@ -599,7 +578,7 @@ struct StartupBindingReceipt: Codable, Hashable {
         case bindingGeneration, sourceCommitOid, sourceTreeOid, baseRef, repositoryInventoryVersion
         case workspaceResourceVersion, resourceVersion, providerContextHash, toolContractHash
         case instructionSourcesHash, phaseTimestamps
-        case compensation, error, receiptHash, workId
+        case compensation, error, receiptHash
     }
 
     init(from decoder: Decoder) throws {
@@ -614,11 +593,7 @@ struct StartupBindingReceipt: Codable, Hashable {
             )
         }
         startupOperationId = try container.decode(String.self, forKey: .startupOperationId)
-        usesLegacyProjectKey = container.contains(.workId)
-        guard !(usesLegacyProjectKey && container.contains(.projectId)) else {
-            throw DecodingError.dataCorruptedError(forKey: .projectId, in: container, debugDescription: "Ambiguous project binding")
-        }
-        projectId = try container.decode(String.self, forKey: usesLegacyProjectKey ? .workId : .projectId)
+        projectId = try container.decode(String.self, forKey: .projectId)
         taskId = try container.decode(String.self, forKey: .taskId)
         logicalSessionId = try container.decode(String.self, forKey: .logicalSessionId)
         repositoryId = try container.decode(String.self, forKey: .repositoryId)
@@ -670,7 +645,7 @@ struct StartupBindingReceipt: Codable, Hashable {
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(status, forKey: .status)
         try container.encode(startupOperationId, forKey: .startupOperationId)
-        try container.encode(projectId, forKey: usesLegacyProjectKey ? .workId : .projectId)
+        try container.encode(projectId, forKey: .projectId)
         try container.encode(taskId, forKey: .taskId)
         try container.encode(logicalSessionId, forKey: .logicalSessionId)
         try container.encode(repositoryId, forKey: .repositoryId)

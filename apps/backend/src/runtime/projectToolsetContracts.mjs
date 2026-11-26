@@ -1,4 +1,3 @@
-import { projectReceiptIdentity } from "../contracts/projectReceiptIdentity.mjs";
 import {
   canonicalJson, contractError, dependencyManifestIdentity,
   requireClosedObject,
@@ -81,7 +80,7 @@ export function validateStartupBindingRef(value) {
 export function validateStartupBindingReceipt(receipt, expected, ref) {
   if (!plain(receipt) || receipt.schemaVersion !== 2 || receipt.status !== "ready"
     || receipt.startupOperationId !== ref.startupOperationId || receipt.receiptHash !== ref.startupReceiptHash
-    || receipt.logicalSessionId !== expected.logicalSessionId || projectReceiptIdentity(receipt).projectId !== expected.projectId
+    || receipt.logicalSessionId !== expected.logicalSessionId || receipt.projectId !== expected.projectId
     || receipt.taskId !== expected.taskId || receipt.repositoryId !== expected.repositoryId
     || receipt.worktreeId !== expected.worktreeId) fail("STARTUP_BINDING_INVALID");
   if (Object.hasOwn(receipt, "receiptId") || Object.hasOwn(receipt, "artifactRef")) fail("STARTUP_BINDING_INVALID");
@@ -190,7 +189,7 @@ export function validateToolsetReceiptShape(receipt) {
     || !Number.isInteger(receipt.resourceVersion) || receipt.resourceVersion < 1) fail("RECEIPT_INVALID");
   requireHash(receipt.receiptHash, "receiptHash");
   validateContractArtifactRef(receipt.artifactRef, "ToolsetValidationReceipt", 3, TOOLSET_RECEIPT_SCHEMA);
-  const identity = projectReceiptIdentity(receipt.identity);
+  const identity = receipt.identity;
   requireClosedObject(identity, IDENTITY_FIELDS, "identity");
   for (const name of ["logicalSessionId", "projectId", "taskId", "repositoryId", "worktreeId"]) boundedString(identity[name], 512, name);
   validateStartupBindingRef(receipt.identity.startupBindingRef);
@@ -215,7 +214,7 @@ export async function validateToolsetReceipt(receipt, context, ports) {
   validateToolsetReceiptShape(receipt);
   if (validationReceiptHash(receipt) !== receipt.receiptHash) fail("RECEIPT_INVALID");
   for (const key of ["logicalSessionId", "projectId", "taskId", "repositoryId", "worktreeId"]) {
-    if (projectReceiptIdentity(receipt.identity)[key] !== context[key]) fail("SOURCE_FINGERPRINT_MISMATCH");
+    if (receipt.identity[key] !== context[key]) fail("SOURCE_FINGERPRINT_MISMATCH");
   }
   if (receipt.snapshotRef.receiptHash !== context.snapshotRef.receiptHash
     || receipt.snapshotRef.sourceFingerprint !== context.snapshotRef.sourceFingerprint) fail("SNAPSHOT_STALE");

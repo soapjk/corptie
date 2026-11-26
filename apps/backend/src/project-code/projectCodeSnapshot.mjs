@@ -1,4 +1,3 @@
-import { projectReceiptIdentity } from "../contracts/projectReceiptIdentity.mjs";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, open, readFile, readlink, realpath } from "node:fs/promises";
@@ -98,7 +97,7 @@ export class RepositorySourceSnapshotBuilder {
       resourceVersion: 1,
       artifactRef: snapshotArtifactRef(),
       startupBindingRef: startupBindingRef(input.startupReceipt),
-      projectId: projectReceiptIdentity(input.startupReceipt).projectId,
+      projectId: input.startupReceipt.projectId,
       taskId: input.startupReceipt.taskId,
       logicalSessionId: input.startupReceipt.logicalSessionId,
       repositoryId: input.startupReceipt.repositoryId,
@@ -143,7 +142,7 @@ export class RepositorySourceSnapshotBuilder {
   async pointReadHistorical(input) {
     await validateProjectCodeReceipt(input.receipt,"RepositorySourceSnapshotReceipt");
     verifyReceiptHash(input.receipt,"SOURCE_SNAPSHOT_HASH_MISMATCH");
-    for(const field of ["projectId","taskId","logicalSessionId"]) if(projectReceiptIdentity(input.receipt)[field]!==input.sessionContext[field])
+    for(const field of ["projectId","taskId","logicalSessionId"]) if(input.receipt[field]!==input.sessionContext[field])
       throw contractError("STARTUP_BINDING_MISMATCH","Historical Snapshot belongs to another Session.",403);
     const verified=await this.startupConsumer.verify(input.startupReceipt,input.binding,input.sessionContext,{signal:input.signal});
     if(input.receipt.worktreeId!==input.startupReceipt.worktreeId || input.receipt.repositoryId!==input.startupReceipt.repositoryId)
@@ -426,7 +425,7 @@ function assertExactStartupShape(receipt) {
 }
 
 function assertStartupAuthority(receipt, binding, sessionContext) {
-  const identity = projectReceiptIdentity(receipt);
+  const identity = receipt;
   assertExactStartupShape(identity);
   verifyReceiptHash(receipt, "STARTUP_RECEIPT_HASH_MISMATCH");
   if (receipt.schemaVersion !== 2 || receipt.status !== "ready" || receipt.error !== null) {

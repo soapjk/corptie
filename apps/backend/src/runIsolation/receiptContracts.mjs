@@ -1,4 +1,4 @@
-import { projectIdentitySchema, projectToolsetReceiptFields } from "../contracts/projectReceiptIdentity.mjs";
+import { projectIdentitySchema } from "../contracts/projectReceiptIdentity.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -106,7 +106,7 @@ export function validateReceipt(receipt, kind, { verifyHash = true } = {}) {
 }
 
 export function validateToolsetValidationReceipt(receipt, { verifyHash = true } = {}) {
-  if (!validateToolsetValidationReceiptSchema(projectToolsetReceiptFields(receipt))) {
+  if (!validateToolsetValidationReceiptSchema(receipt)) {
     throw contractError("RUN_TOOLSET_SCHEMA_INVALID", "ToolsetValidationReceipt does not match the approved ed9 schemaVersion 3 contract.", { errors: validateToolsetValidationReceiptSchema.errors });
   }
   if (verifyHash && receiptHash(receipt) !== receipt.receiptHash) throw contractError("RUN_TOOLSET_RECEIPT_HASH_MISMATCH", "ToolsetValidationReceipt RFC8785 hash is invalid.");

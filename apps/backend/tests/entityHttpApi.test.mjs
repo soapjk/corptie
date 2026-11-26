@@ -53,7 +53,7 @@ function mockRequest(method, pathname, search = "", body = {}, headers = {}) {
   };
 }
 
-test("shared historical detail paths resolve exact entities and prefer a Project on collision", async () => {
+test("project detail never resolves a repository with the same identifier", async () => {
   const ids = [];
   async function get(path, projectExists) {
     const id = "repository:historical";
@@ -79,9 +79,8 @@ test("shared historical detail paths resolve exact entities and prefer a Project
   }
   const path = "/projects/repository%3Ahistorical";
   assert.deepEqual(await get(path, true), { status: 200, body: { id: "repository:historical" } });
-  assert.deepEqual(await get(path, false), { status: 200, body: { project: { id: "repository:historical" } } });
-  assert.equal((await get("/works/repository%3Ahistorical", false)).status, 404);
-  assert.deepEqual(ids, ["repository:historical"]);
+  assert.equal((await get(path, false)).status, 404);
+  assert.deepEqual(ids, []);
 });
 
 function projectSessionStartRequest(task, assigneeAgentId, providerId, suffix, title = undefined) {

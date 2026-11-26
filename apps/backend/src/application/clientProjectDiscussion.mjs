@@ -37,7 +37,7 @@ export async function openClientDiscussion(api, identity, projectId, input, reva
       || typeof projectId !== "string" || !projectId.trim() || projectId.length > 512) {
     throw deviceError("INVALID_DISCUSSION_CREATION", 400);
   }
-  const fingerprint = createHash("sha256").update(JSON.stringify(["open_work_discussion", projectId, input.requestId, input.agentId, input.providerId])).digest("hex");
+  const fingerprint = createHash("sha256").update(JSON.stringify(["open_project_discussion", projectId, input.requestId, input.agentId, input.providerId])).digest("hex");
   const existing = await api.messageStore.readClientCommandReceipt(identity.deviceId, input.requestId);
   if (existing) {
     if (existing.payload_hash !== fingerprint) throw deviceError("IDEMPOTENCY_CONFLICT", 409);
@@ -53,7 +53,7 @@ export async function openClientDiscussion(api, identity, projectId, input, reva
   if (!((await project(api, projectId)).contributorAgentIds ?? []).includes(input.agentId)) throw deviceError("AGENT_OUTSIDE_PROJECT", 403);
   if (!(await api.store.getAgent(input.agentId))) throw deviceError("AGENT_NOT_FOUND", 404);
   const claim = await api.messageStore.claimClientCommandReceipt({ principal: identity.deviceId, requestId: input.requestId,
-    sessionId: "", kind: "open_work_discussion", fingerprint });
+    sessionId: "", kind: "open_project_discussion", fingerprint });
   if (!claim.inserted) return api.receipt(identity, input.requestId);
   const key = `${identity.deviceId}:${input.requestId}`;
   api.inFlight.add(key);

@@ -19,7 +19,7 @@ export function handleSessionToolHttpRequest({
     const projectChat = url.pathname === "/internal/project-chat/tool";
     readJson(request).then(async (input) => {
       const authentication = credentials();
-      if (projectChat) Object.assign(authentication.evidence, { sessionKind: "projectChat", projectId: input.projectId ?? input.workId });
+      if (projectChat) Object.assign(authentication.evidence, { sessionKind: "projectChat", projectId: input.projectId });
       const result = await toolHostService.execute({
         ...authentication, tool: input.tool, arguments: input.arguments ?? {}
       });

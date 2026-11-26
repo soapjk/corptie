@@ -1,4 +1,3 @@
-import { projectReceiptIdentity } from "../contracts/projectReceiptIdentity.mjs";
 import { logError } from "../utils/errorDiagnostics.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -209,7 +208,7 @@ export function renderReplayManifestForProvider(manifestInput) {
 }
 
 export function normalizeSessionRecoveryAttempt(stored) {
-  const input = projectReceiptIdentity(stored);
+  const input = stored;
   assertClosedObject(input, ATTEMPT_FIELDS, "SessionRecoveryAttempt");
   const result = {
     ...input,

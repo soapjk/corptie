@@ -763,18 +763,14 @@ export class ClientSessionAPI {
         return this.receipt(identity, requestId);
       }
     }
-    const kind = row.kind === "open_work_discussion" ? "open_project_discussion" : row.kind.replace(/^work_/, "project_");
+    const kind = row.kind;
     const result = row.result_json ? JSON.parse(row.result_json) : null;
-    if (result && Object.hasOwn(result, "workId") && !Object.hasOwn(result, "projectId")) {
-      result.projectId = result.workId;
-      delete result.workId;
-    }
     return { schemaVersion: 1, requestId: row.request_id, sessionId: row.session_id, kind,
       status: row.status === "dispatching" && !this.inFlight.has(key) ? "unknown" : row.status,
       errorCode: row.error_code, updatedAt: row.updated_at,
       ...(row.kind === "send" && row.status === "accepted" && await this.messageStore.getMessageDelivery(`delivery:client:${createHash("sha256").update(key).digest("hex")}`)
         ? { messageId: `client:${createHash("sha256").update(key).digest("hex")}` } : {}),
-      ...(row.result_json ? { [row.kind === "create_task" ? "taskResult" : row.kind === "open_work_discussion" ? "discussionResult"
+      ...(row.result_json ? { [row.kind === "create_task" ? "taskResult" : row.kind === "open_project_discussion" ? "discussionResult"
         : row.kind.startsWith("inspector:") ? "inspectorResult"
         : /^(task|project|chat)_/.test(kind) ? "entityResult" : "commandResult"]: result } : {}) };
   }

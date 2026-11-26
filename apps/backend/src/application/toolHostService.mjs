@@ -1,4 +1,3 @@
-import { projectToolInvocation } from "./projectProtocol.mjs";
 import { AGENT_PROVIDER_CAPABILITIES } from "../agent-provider/contracts.mjs";
 import { performance } from "node:perf_hooks";
 import { providerToolSchemaCapabilities } from "../agent-provider/toolSchemaCapabilities.mjs";
@@ -173,7 +172,7 @@ export class ToolHostService {
   async execute(input = {}) {
     const started = performance.now();
     try {
-      input = projectToolInvocation(await this.resolveInvocation(input), TOOL_RESTRICTED_GATEWAY);
+      input = await this.resolveInvocation(input);
       input.signal?.throwIfAborted();
       const result = await this.#execute(input);
       await this.#recordToolCall(input, "success", performance.now() - started, null, result);

@@ -1,4 +1,3 @@
-import { projectRequestURL, projectRequestFields, projectResponseFields } from "./projectProtocol.mjs";
 import { hasSessionRequestHeaders } from "../utils/sessionRequestHeaders.mjs";
 import { withDetailScope, refreshDetailScope } from "./detailRequestScope.mjs";
 import { messageImageResponse } from "./messageImageResponse.mjs";
@@ -24,7 +23,7 @@ import { handleChildTaskDeliveryHttp } from "./childTaskDeliveryHttp.mjs";
 export const reply = (response, status, body) => {
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store",
     "x-content-type-options": "nosniff" });
-  response.end(clientSafeJSONStringify(projectResponseFields(response, body)));
+  response.end(clientSafeJSONStringify(body));
 };
 export const bearer = request => /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "")?.[1];
 const decode = (value, code) => {
@@ -42,7 +41,7 @@ async function body(request, maxBytes = 4096) {
   try {
     const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
-    return projectRequestFields(value);
+    return value;
   } catch { throw deviceError("INVALID_JSON", 400); }
 }
 
@@ -136,7 +135,7 @@ export class ClientDeviceGateway {
       if (request.headers.origin || hasSessionRequestHeaders(request)) {
         throw deviceError("REQUEST_NOT_ALLOWED", 403);
       }
-      const url = projectRequestURL(new URL(request.url, "https://client.invalid"), response);
+      const url = new URL(request.url, "https://client.invalid");
       const path = url.pathname;
       const search = path === "/client/v1/search";
       const resource = /^\/client\/v1\/resources(?:\/([^/]+)(?:\/(read|commands))?)?$/.exec(path);

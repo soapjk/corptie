@@ -14,7 +14,7 @@ enum SessionKind: String, Codable, Equatable, Sendable {
         let container = try decoder.singleValueContainer()
         let value = (try? container.decode(String.self))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        self = value == "workChat" ? .projectChat : value.flatMap(Self.init(rawValue:)) ?? .legacy
+        self = value.flatMap(Self.init(rawValue:)) ?? .legacy
     }
 
     func encode(to encoder: Encoder) throws {
@@ -23,19 +23,6 @@ enum SessionKind: String, Codable, Equatable, Sendable {
     }
 }
 
-extension Decoder {
-    func decodeRenamedValue<Value: RawRepresentable>(
-        _ type: Value.Type, legacy: String, current: Value
-    ) throws -> Value where Value.RawValue == String {
-        let container = try singleValueContainer()
-        let rawValue = try container.decode(String.self)
-        if rawValue == legacy { return current }
-        guard let value = Value(rawValue: rawValue) else {
-            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown \(type) value \(rawValue)")
-        }
-        return value
-    }
-}
 
 enum SessionContextReferenceType: String, Codable, CaseIterable, Sendable {
     case localFile
@@ -45,9 +32,6 @@ enum SessionContextReferenceType: String, Codable, CaseIterable, Sendable {
     case agent
     case session
 
-    init(from decoder: Decoder) throws {
-        self = try decoder.decodeRenamedValue(Self.self, legacy: "work", current: .project)
-    }
 }
 
 struct SessionContextReference: Identifiable, Codable, Equatable, Sendable {
@@ -90,9 +74,6 @@ struct ConversationMention: Identifiable, Codable, Equatable, Sendable {
         case skill
         case mcp
 
-        init(from decoder: Decoder) throws {
-            self = try decoder.decodeRenamedValue(Self.self, legacy: "work", current: .project)
-        }
     }
 
     let targetType: TargetType
@@ -273,9 +254,6 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         case actions
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case workId
-    }
 }
 
 extension TaskSession {
@@ -287,9 +265,7 @@ extension TaskSession {
         agent = try values.decode(String.self, forKey: .agent)
         roleId = try values.decodeIfPresent(String.self, forKey: .roleId)
         sessionKind = try values.decodeIfPresent(SessionKind.self, forKey: .sessionKind)
-        projectId = try values.contains(.projectId)
-            ? values.decodeIfPresent(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(String.self, forKey: .workId)
+        projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
         taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
         status = try values.decode(TaskStatus.self, forKey: .status)
         executionTurn = try values.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
@@ -377,9 +353,6 @@ struct PendingCollaborationConfirmation: Codable, Equatable, Sendable {
         case summary
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case sourceWorkId, sourceWorkName, targetWorkId, targetWorkName
-    }
 }
 
 extension PendingCollaborationConfirmation {
@@ -390,18 +363,10 @@ extension PendingCollaborationConfirmation {
         initiatorName = try values.decodeIfPresent(String.self, forKey: .initiatorName)
         recipientRoleId = try values.decodeIfPresent(String.self, forKey: .recipientRoleId)
         recipientName = try values.decode(String.self, forKey: .recipientName)
-        sourceProjectId = try values.contains(.sourceProjectId)
-            ? values.decodeIfPresent(String.self, forKey: .sourceProjectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(String.self, forKey: .sourceWorkId)
-        sourceProjectName = try values.contains(.sourceProjectName)
-            ? values.decodeIfPresent(String.self, forKey: .sourceProjectName)
-            : decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(String.self, forKey: .sourceWorkName)
-        targetProjectId = try values.contains(.targetProjectId)
-            ? values.decodeIfPresent(String.self, forKey: .targetProjectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(String.self, forKey: .targetWorkId)
-        targetProjectName = try values.contains(.targetProjectName)
-            ? values.decodeIfPresent(String.self, forKey: .targetProjectName)
-            : decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(String.self, forKey: .targetWorkName)
+        sourceProjectId = try values.decodeIfPresent(String.self, forKey: .sourceProjectId)
+        sourceProjectName = try values.decodeIfPresent(String.self, forKey: .sourceProjectName)
+        targetProjectId = try values.decodeIfPresent(String.self, forKey: .targetProjectId)
+        targetProjectName = try values.decodeIfPresent(String.self, forKey: .targetProjectName)
         initiatorSessionId = try values.decodeIfPresent(String.self, forKey: .initiatorSessionId)
         initiatorSessionTitle = try values.decodeIfPresent(String.self, forKey: .initiatorSessionTitle)
         initiatorSessionKind = try values.decodeIfPresent(String.self, forKey: .initiatorSessionKind)
@@ -460,9 +425,6 @@ struct SessionWorkspace: Codable, Equatable, Sendable {
         case branchName, headOid, transitionStrategy, previousThreadId, continuationState
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case projectPath
-    }
 }
 
 extension SessionWorkspace {
@@ -470,9 +432,7 @@ extension SessionWorkspace {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decodeIfPresent(String.self, forKey: .id)
         repositoryId = try values.decodeIfPresent(String.self, forKey: .repositoryId)
-        repositoryPath = try values.contains(.repositoryPath)
-            ? values.decodeIfPresent(String.self, forKey: .repositoryPath)
-            : decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(String.self, forKey: .projectPath)
+        repositoryPath = try values.decodeIfPresent(String.self, forKey: .repositoryPath)
         path = try values.decodeIfPresent(String.self, forKey: .path)
         availability = try values.decodeIfPresent(String.self, forKey: .availability)
         branchName = try values.decodeIfPresent(String.self, forKey: .branchName)
@@ -558,17 +518,12 @@ struct RepositoryWorktreeStatusResponse: Decodable, Equatable, Sendable {
         case repository, toolset, service, gitHubPush
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case project
-    }
 }
 
 extension RepositoryWorktreeStatusResponse {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        repository = try values.contains(.repository)
-            ? values.decode(RepositoryGitStatus.self, forKey: .repository)
-            : decoder.container(keyedBy: LegacyKeys.self).decode(RepositoryGitStatus.self, forKey: .project)
+        repository = try values.decode(RepositoryGitStatus.self, forKey: .repository)
         toolset = try values.decode(RepositoryToolsetStatus.self, forKey: .toolset)
         service = try values.decode(RepositoryServiceStatus.self, forKey: .service)
         gitHubPush = try values.decodeIfPresent(GitHubPushStatus.self, forKey: .gitHubPush)
@@ -680,22 +635,13 @@ struct RepositoryIntegrationStatusResponse: Decodable, Equatable, Sendable {
         case eligibleAgents, latestRun
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case projectId, work
-    }
 }
 
 extension RepositoryIntegrationStatusResponse {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        if values.contains(.project) {
-            repositoryId = try values.decode(String.self, forKey: .repositoryId)
-            project = try values.decode(RepositoryIntegrationProject.self, forKey: .project)
-        } else {
-            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
-            repositoryId = try legacy.decode(String.self, forKey: .projectId)
-            project = try legacy.decode(RepositoryIntegrationProject.self, forKey: .work)
-        }
+        repositoryId = try values.decode(String.self, forKey: .repositoryId)
+        project = try values.decode(RepositoryIntegrationProject.self, forKey: .project)
         mainHeadOid = try values.decodeIfPresent(String.self, forKey: .mainHeadOid)
         eligibleWorktrees = try values.decode([RepositoryIntegrationCandidate].self, forKey: .eligibleWorktrees)
         excludedWorktrees = try values.decode([RepositoryIntegrationExcludedCandidate].self, forKey: .excludedWorktrees)
@@ -769,9 +715,6 @@ struct RepositoryIntegrationRun: Identifiable, Decodable, Equatable, Sendable {
         case updatedAt, completedAt
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case workId
-    }
 }
 
 extension RepositoryIntegrationRun {
@@ -779,9 +722,7 @@ extension RepositoryIntegrationRun {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
         repositoryId = try values.decode(String.self, forKey: .repositoryId)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         status = try values.decode(String.self, forKey: .status)
         mainHeadBefore = try values.decode(String.self, forKey: .mainHeadBefore)
         mainHeadAfter = try values.decodeIfPresent(String.self, forKey: .mainHeadAfter)
@@ -1200,9 +1141,6 @@ struct CollaborationRole: Identifiable, Decodable, Equatable {
         case updatedAt
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case currentWorkId, workIds
-    }
 }
 
 extension CollaborationRole {
@@ -1220,13 +1158,9 @@ extension CollaborationRole {
         roleKind = try values.decodeIfPresent(String.self, forKey: .roleKind)
         systemPrompt = try values.decodeIfPresent(String.self, forKey: .systemPrompt)
         currentSessionId = try values.decodeIfPresent(String.self, forKey: .currentSessionId)
-        currentProjectId = try values.contains(.currentProjectId)
-            ? values.decodeIfPresent(String.self, forKey: .currentProjectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(String.self, forKey: .currentWorkId)
+        currentProjectId = try values.decodeIfPresent(String.self, forKey: .currentProjectId)
         currentCorptieTaskId = try values.decodeIfPresent(String.self, forKey: .currentCorptieTaskId)
-        projectIds = try values.contains(.projectIds)
-            ? values.decodeIfPresent([String].self, forKey: .projectIds)
-            : decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent([String].self, forKey: .workIds)
+        projectIds = try values.decodeIfPresent([String].self, forKey: .projectIds)
         createdAt = try values.decode(String.self, forKey: .createdAt)
         updatedAt = try values.decode(String.self, forKey: .updatedAt)
     }

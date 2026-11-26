@@ -25,18 +25,13 @@ struct ManagedRepositoryDetail: Decodable, Sendable {
         case repository, inventory, latestJob
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case project
-    }
 }
 
 extension ManagedRepositoryDetail {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         repository = try values.decode(ManagedRepository.self, forKey: .repository)
-        inventory = try values.contains(.inventory)
-            ? values.decode(ManagedGitRepository.self, forKey: .inventory)
-            : decoder.container(keyedBy: LegacyKeys.self).decode(ManagedGitRepository.self, forKey: .project)
+        inventory = try values.decode(ManagedGitRepository.self, forKey: .inventory)
         latestJob = try values.decodeIfPresent(WorktreeIntegrationJob.self, forKey: .latestJob)
     }
 }
@@ -56,17 +51,12 @@ struct RepositoryDevelopmentServiceStatus: Decodable, Equatable, Sendable {
         case repositoryId, toolset, service
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case projectId
-    }
 }
 
 extension RepositoryDevelopmentServiceStatus {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        repositoryId = try values.contains(.repositoryId)
-            ? values.decode(String.self, forKey: .repositoryId)
-            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .projectId)
+        repositoryId = try values.decode(String.self, forKey: .repositoryId)
         toolset = try values.decode(RepositoryToolsetStatus.self, forKey: .toolset)
         service = try values.decode(RepositoryServiceStatus.self, forKey: .service)
     }
@@ -605,17 +595,12 @@ struct WorktreeCommitArtifactOwner: Identifiable, Decodable, Equatable, Sendable
         case projectId, title
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case workId
-    }
 }
 
 extension WorktreeCommitArtifactOwner {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyKeys.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         title = try values.decode(String.self, forKey: .title)
     }
 }

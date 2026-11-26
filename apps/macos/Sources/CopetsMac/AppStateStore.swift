@@ -21,9 +21,6 @@ struct ControlPlaneStatePayload: Decodable, Sendable {
         case integrationRuns
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case works
-    }
 }
 
 extension ControlPlaneStatePayload {
@@ -31,9 +28,7 @@ extension ControlPlaneStatePayload {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sessions = try values.decode([TaskSession].self, forKey: .sessions)
         tasks = try values.decode([CorptieTask].self, forKey: .tasks)
-        projects = try values.contains(.projects)
-            ? values.decode([Project].self, forKey: .projects)
-            : decoder.container(keyedBy: LegacyKeys.self).decode([Project].self, forKey: .works)
+        projects = try values.decode([Project].self, forKey: .projects)
         roles = try values.decode([Role].self, forKey: .roles)
         skills = try values.decode([Skill].self, forKey: .skills)
         repositories = try values.decode([GitRepository].self, forKey: .repositories)
@@ -65,9 +60,6 @@ struct StateEntityDeletes: Decodable, Sendable {
         case integrationRuns
     }
 
-    private enum LegacyKeys: String, CodingKey {
-        case works
-    }
 }
 
 extension StateEntityDeletes {
@@ -75,9 +67,7 @@ extension StateEntityDeletes {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sessions = try values.decode([String].self, forKey: .sessions)
         tasks = try values.decode([String].self, forKey: .tasks)
-        projects = try values.contains(.projects)
-            ? values.decode([String].self, forKey: .projects)
-            : decoder.container(keyedBy: LegacyKeys.self).decode([String].self, forKey: .works)
+        projects = try values.decode([String].self, forKey: .projects)
         roles = try values.decode([String].self, forKey: .roles)
         skills = try values.decode([String].self, forKey: .skills)
         repositories = try values.decode([String].self, forKey: .repositories)

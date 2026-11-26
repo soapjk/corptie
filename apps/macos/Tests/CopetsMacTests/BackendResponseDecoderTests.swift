@@ -40,8 +40,8 @@ final class BackendResponseDecoderTests: XCTestCase {
               "sessions": [{
                 "id": "codex:stable-ui",
                 "title": "Stable UI",
-                "workId": "work:existing",
-                "sessionKind": "workChat",
+                "projectId": "work:existing",
+                "sessionKind": "projectChat",
                 "agent": "Codex",
                 "status": "complete",
                 "progress": 1,
@@ -93,12 +93,10 @@ final class BackendResponseDecoderTests: XCTestCase {
             return try JSONDecoder().decode(RepositoryIntegrationStatusResponse.self,
                                             from: JSONSerialization.data(withJSONObject: object))
         }
-        for bindings in [["repositoryId": "repository:one", "project": project] as [String: Any],
-                         ["projectId": "repository:one", "work": project]] {
-            let result = try decode(bindings)
-            XCTAssertEqual(result.repositoryId, "repository:one")
-            XCTAssertEqual(result.project.id, "work:existing")
-        }
+        let result = try decode(["repositoryId": "repository:one", "project": project])
+        XCTAssertEqual(result.repositoryId, "repository:one")
+        XCTAssertEqual(result.project.id, "work:existing")
+        XCTAssertThrowsError(try decode(["projectId": "repository:one", "work": project]))
         XCTAssertThrowsError(try decode(["projectId": "work:existing", "project": project]))
     }
 

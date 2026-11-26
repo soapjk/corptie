@@ -35,12 +35,10 @@ struct StartupBindingReceiptTests {
         #expect(decoded.receipt.hasValidHash())
     }
 
-    @Test(arguments: ["projectId", "workId"])
-    func preservesExistingProjectIdentityAndSignedFieldName(_ field: String) throws {
+    @Test func preservesExistingProjectIdentityInSignedReceipt() throws {
         var envelope = try readyObject()
         var receipt = try #require(envelope["receipt"] as? [String: Any])
-        receipt.removeValue(forKey: "projectId")
-        receipt[field] = "work:existing"
+        receipt["projectId"] = "work:existing"
         receipt["receiptHash"] = try hash(receipt)
         envelope["receipt"] = receipt
 

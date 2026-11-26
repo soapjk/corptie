@@ -747,7 +747,7 @@ function canonicalToolDomainId(domainId) {
   // Product taxonomy renamed WorkItem to Task. Persisted Tool materialization
   // receipts from before that cutover remain valid intent, but must resolve to
   // the canonical catalog domain before lookup and replacement planning.
-  return domainId === "work-item-acceptance" ? "task-acceptance" : domainId === "work-chat" ? "project-chat" : domainId;
+  return domainId === "work-item-acceptance" ? "task-acceptance" : domainId;
 }
 
 function materializedDomains(catalog, context, snapshot, desiredDomainIds, surface) {

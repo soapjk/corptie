@@ -139,7 +139,7 @@ export function desiredToolDomainIds(materialization = null) {
     ...(materialization?.appliedDomains ?? [])
   ].map((domain) => typeof domain === "string" ? domain : domain?.domainId)
     .filter(Boolean)
-    .map((domainId) => domainId === "work-item-acceptance" ? "task-acceptance" : domainId === "work-chat" ? "project-chat" : domainId))].sort();
+    .map((domainId) => domainId === "work-item-acceptance" ? "task-acceptance" : domainId))].sort();
 }
 
 export function appliedToolDomainIds(materialization = null) {
