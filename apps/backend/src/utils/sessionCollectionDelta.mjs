@@ -9,6 +9,7 @@ function stableSessionFields(previous, next) {
   if (previous.summary !== next.summary) fields.push("summary");
   if (previous.status !== next.status
     || previous.executionStatus !== next.executionStatus
+    || JSON.stringify(previous.executionTurn) !== JSON.stringify(next.executionTurn)
     || previous.deliveryStatus !== next.deliveryStatus
     || previous.progress !== next.progress) fields.push("status");
   if (previous.activityStatus !== next.activityStatus || previous.updatedAt !== next.updatedAt) fields.push("activity");

@@ -12,6 +12,7 @@ struct ConversationNativeRowBuilder {
     let forkUnavailableReason: String?
     let imageURL: (String) -> URL?
     var replyQuestions: [String: String] = [:]
+    var executionTurn: ConversationExecutionTurn? = nil
     var replyIdentity: ConversationReplyIdentity? = nil
 
     func applyingReplyIdentity(to rows: [AppKitChatTimelineRow], entries: [ChatDisplayEntry]) -> [AppKitChatTimelineRow] {
@@ -248,14 +249,15 @@ struct ConversationNativeRowBuilder {
             processSubagentCount = ConversationExecutionProjection.subagentCount(for: items)
             processCount = ConversationExecutionProjection.displayedCount(for: items)
             processDuration = executionProcessDurationText(for: items)
-            processState = entry.processReplyState
+            let turn = ConversationExecutionTurn.resolve(entry, current: executionTurn)
+            processState = turn?.processState ?? entry.processReplyState
                 ?? (entry.processReplyCompleted ? .completed : projectedProcessState(for: items))
-            let replyStart = entry.replyStartedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:))
+            let replyStart = (turn?.startedAt ?? entry.replyStartedAt).flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:))
                 ?? ConversationProcessPresentation.startedAt(for: items)
             processStartedAt = processState == .running ? replyStart : nil
-            if entry.processReplyState != nil, let start = replyStart {
+            if turn != nil || entry.processReplyState != nil, let start = replyStart {
                 // Segment end times do not stop the aggregate reply clock.
-                let end = processState == .running ? Date() : items.flatMap { [$0.processEndedAt, $0.createdAt] }
+                let end = processState == .running ? Date() : turn?.endedAt.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)) ?? items.flatMap { [$0.processEndedAt, $0.createdAt] }
                     .compactMap { $0.flatMap(ISO8601DateFormatter.corptieThreadItemDate(from:)) }.max()
                 processDuration = end.flatMap { ConversationProcessPresentation.durationText(
                     startedAt: start, endingAt: $0, showSeconds: processState == .running) }
@@ -540,6 +542,7 @@ struct ConversationNativeRowBuilder {
             hasher.combine(expandedTurnIds.contains(CollaborationBodyPreview.expansionID(for: item.id)))
         case .process(let turnId, let items):
             let expanded = expandedTurnIds.contains(entry.processDisclosureID)
+            hasher.combine(ConversationExecutionTurn.resolve(entry, current: executionTurn))
             hasher.combine(entry.processReplyCompleted)
             hasher.combine(entry.processReplyState)
             hasher.combine(entry.replyStartedAt)

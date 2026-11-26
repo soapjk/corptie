@@ -72,6 +72,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let systemEventKind: String?
     public let systemEventReason: String?
     public let systemEventSource: String?
+    public var executionTurn: ConversationExecutionTurn? = nil
     public var processStartedAt: String?
     public var processEndedAt: String?
     /// Managed attachments (additive; older backends omit them). Bytes come from `ClientSessionAPI.image`.
@@ -104,7 +105,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         case messageOrigin, automationRunId, automationRunStatus, automationRunError
         case automationTriggerType, automationScheduleType, automationIntervalSeconds, automationConditionCheckIntervalSeconds, automationProcessPollIntervalSeconds
         case automationExpiresAt, systemEventKind, systemEventReason, systemEventSource
-        case subagentActivity, rawMetadataJSON, replyAssociation, coordinationEvent, coordinationProgress, processStartedAt, processEndedAt, images, executionPlan, toolExecution, changeSet, userInput, options
+        case executionTurn, subagentActivity, rawMetadataJSON, replyAssociation, coordinationEvent, coordinationProgress, processStartedAt, processEndedAt, images, executionPlan, toolExecution, changeSet, userInput, options
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -177,6 +178,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         systemEventKind = try container.decodeIfPresent(String.self, forKey: .systemEventKind)
         systemEventReason = try container.decodeIfPresent(String.self, forKey: .systemEventReason)
         systemEventSource = try container.decodeIfPresent(String.self, forKey: .systemEventSource)
+        executionTurn = try container.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
         processStartedAt = try container.decodeIfPresent(String.self, forKey: .processStartedAt)
         processEndedAt = try container.decodeIfPresent(String.self, forKey: .processEndedAt)
         images = try container.decodeIfPresent([ClientMessageImage].self, forKey: .images) ?? []

@@ -97,6 +97,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     var workId: String? = nil
     var taskId: String? = nil
     let status: TaskStatus
+    var executionTurn: ConversationExecutionTurn? = nil
     var executionStatus: String? = nil
     var deliveryStatus: String? = nil
     var hasPendingScheduledWake: Bool? = nil
@@ -220,6 +221,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
         case workId
         case taskId
         case status
+        case executionTurn
         case executionStatus
         case deliveryStatus
         case hasPendingScheduledWake
@@ -1439,6 +1441,7 @@ struct CodexThreadItem: Identifiable, Decodable, Equatable, Sendable {
     /// Presentation-only lifecycle bounds derived from the complete turn.
     /// Process cards contain only execution items, so their own timestamps are
     /// insufficient to measure a single-step turn accurately.
+    var executionTurn: ConversationExecutionTurn? = nil
     var processStartedAt: String? = nil
     var processEndedAt: String? = nil
     var executionBlock: ClientExecutionBlock? = nil

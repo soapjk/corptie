@@ -8,6 +8,9 @@ extension ConversationProcessPresentation {
 /// mode, which keeps it out of NSEventTrackingRunLoopMode during window drag
 /// and live resize. Never bring this back to a sub-second main-thread timer:
 /// a 100 Hz repeating timer in .common was the cause of the drag jank.
+public static func executionDate(_ value: String?) -> Date? {
+    value.flatMap(dateParser.date(from:))
+}
 public static let elapsedRefreshInterval: TimeInterval = 1.0
 public static func durationText<Item: ConversationTimelineItem>(
     for items: [Item],

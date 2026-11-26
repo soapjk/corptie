@@ -106,6 +106,7 @@ enum SessionCollectionDiffer {
         if previous.summary != next.summary { fields.insert(.summary) }
         if previous.status != next.status
             || previous.executionStatus != next.executionStatus
+            || previous.executionTurn != next.executionTurn
             || previous.deliveryStatus != next.deliveryStatus
             || previous.progress != next.progress {
             fields.insert(.status)

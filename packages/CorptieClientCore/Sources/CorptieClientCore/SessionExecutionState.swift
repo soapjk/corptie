@@ -25,3 +25,32 @@ public enum SessionExecutionState: String, Sendable, CaseIterable {
         }
     }
 }
+
+/// The same durable turn that supplies Session.executionStatus, also included on historical prompts.
+public struct ConversationExecutionTurn: Codable, Hashable, Sendable {
+    public let turnId: String
+    public let bindingId: String
+    public let status: String
+    public let startedAt: String?
+    public let endedAt: String?
+
+    public var processState: ConversationProcessState? {
+        switch SessionExecutionState(executionStatus: status) {
+        case .running: .running
+        case .blocked: .waiting
+        case .complete: .completed
+        case .failed: .failed
+        case .cancelled: .cancelled
+        case nil: nil
+        }
+    }
+
+    public static func resolve<Item>(_ entry: ConversationEntry<Item>, current: Self?) -> Self? {
+        guard case .process(let id, let items) = entry.kind else { return nil }
+        let historical = entry.executionTurn
+        guard let current, current.turnId == (items.first?.timelineTurnID ?? id),
+              historical == nil || historical?.bindingId == current.bindingId else { return historical }
+        if historical?.endedAt != nil && current.endedAt == nil { return historical }
+        return current
+    }
+}

@@ -100,6 +100,7 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
     }
 }
 public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
+    public var executionTurn: ConversationExecutionTurn? = nil
     public var verificationPause: ClientVerificationPause? = nil
     public let summary: String?
     public let id: String
@@ -119,10 +120,11 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, logicalSessionId, title, workId, taskId, sessionKind, executionStatus, activityStatus, summary
-        case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause
+        case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause, executionTurn
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        executionTurn = try container.decodeIfPresent(ConversationExecutionTurn.self, forKey: .executionTurn)
         verificationPause = try container.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
         id = try container.decode(String.self, forKey: .id)
         logicalSessionId = try container.decodeIfPresent(String.self, forKey: .logicalSessionId)

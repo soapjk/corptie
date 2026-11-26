@@ -3,6 +3,21 @@ import Testing
 @testable import CorptieClientCore
 
 struct ConversationTimelineTests {
+    @Test func terminalTurnControlsOnlyItsOwnCardAndSurvivesAnOlderRunningRecord() throws {
+        func turn(_ id: String, _ state: String, ended: Bool = false) throws -> ConversationExecutionTurn {
+            let payload: [String: String] = ["turnId": id, "bindingId": "b", "status": state,
+                "startedAt": "2026-11-26T06:35:05.254Z"].merging(ended ? ["endedAt": "2026-11-26T06:42:14.403Z"] : [:]) { $1 }
+            return try JSONDecoder().decode(ConversationExecutionTurn.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let complete = try turn("one", "completed", ended: true)
+        let card = ConversationEntry<ClientMessage>(kind: .process(turnId: "one", items: []), executionTurn: complete)
+        #expect(ConversationExecutionTurn.resolve(card, current: try turn("two", "running")) == complete)
+        #expect(ConversationExecutionTurn.resolve(card, current: try turn("one", "running")) == complete)
+        let stale = ConversationEntry<ClientMessage>(kind: .process(turnId: "one", items: []), processReplyState: .running)
+        #expect(ConversationExecutionTurn.resolve(stale, current: complete)?.processState == .completed)
+        #expect(ConversationExecutionTurn.resolve(stale, current: try turn("two", "failed")) == nil)
+    }
+
     @Test func withdrawnInputDoesNotInventAnExecutionButKeepsRealHistory() throws {
         for state in ["cancelled", "queued", "processing"] {
             let json: [String: Any] = ["id": "withdrawn", "turnId": "turn", "type": "userMessage",

@@ -126,6 +126,11 @@ function publicClientMessage(item) {
     id: item.id, turnId: item.turnId ?? null, type: item.type, replyAssociation, coordinationEvent,
     text: typeof item.text === "string" ? item.text : "", status: item.status ?? null,
     createdAt: item.createdAt ?? null,
+    executionTurn: item.executionTurn?.turnId === item.turnId && typeof item.executionTurn?.bindingId === "string"
+      && typeof item.executionTurn.status === "string" ? {
+        turnId: item.turnId, bindingId: item.executionTurn.bindingId, status: item.executionTurn.status,
+        startedAt: publicPresentationString(item.executionTurn.startedAt), endedAt: publicPresentationString(item.executionTurn.endedAt)
+      } : null,
     executionBlock:item.executionBlock && typeof item.executionBlock.code==='string'?Object.fromEntries(['code','kind','message','instructionId','sessionId'].map(key=>[key,typeof item.executionBlock[key]==='string'?item.executionBlock[key].slice(0,key==='message'?1200:512):null])):null,
     userMessageStatus: item.userMessageStatus ?? null, queuePosition: item.queuePosition ?? null,
     deletionAvailable: item.deletionAvailable === true,

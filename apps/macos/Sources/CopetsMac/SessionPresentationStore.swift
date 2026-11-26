@@ -28,6 +28,7 @@ struct PreparedRowsContext: Equatable {
     let workingDirectory: String?
     let allowsFork: Bool
     let forkUnavailableReason: String?
+    var executionTurn: ConversationExecutionTurn? = nil
     var replyIdentity: ConversationReplyIdentity? = nil
     var processReplyCompleted: [Bool] = []
     var processReplyStates: [ConversationProcessState?] = []

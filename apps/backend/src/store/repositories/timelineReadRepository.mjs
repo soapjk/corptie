@@ -56,9 +56,13 @@ export class TimelineReadRepository {
     // Input creation includes its queue wait. Resolve the execution clock using
     // the same binding and turn for history, snapshots and incremental reads.
     if (item.type === "userMessage" && item.bindingId && item.turnId) {
-      const turn = this.selectOne("SELECT started_at FROM session_turns WHERE session_id=? AND binding_id=? AND turn_id=?",
+      const turn = this.selectOne("SELECT started_at, ended_at, execution_status FROM session_turns WHERE session_id=? AND binding_id=? AND turn_id=?",
         [sessionId, item.bindingId, item.turnId]);
-      if (turn?.started_at) item.processStartedAt = turn.started_at;
+      if (turn) {
+        item.executionTurn = { turnId: item.turnId, bindingId: item.bindingId, status: turn.execution_status,
+          startedAt: turn.started_at, endedAt: turn.ended_at };
+        if (turn.started_at) item.processStartedAt = turn.started_at;
+      }
     }
     // Reconcile a completed reply's terminal status from the authoritative turn
     // so a late SSE drop does not leave a final answer rendered as in-flight.

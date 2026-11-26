@@ -103,7 +103,9 @@ test("device history preserves typed timeline presentation without leaking provi
     const presentation = { turnStatus: "running", title: "Read source", presentationRole: "commentary",
       presentationText: "检查代码", sourceType: "tool", localVisibility: "visible",
       processingError: "execution failed", processStartedAt: "2026-09-19T00:00:00Z",
-      processEndedAt: "2026-09-19T00:00:01Z" };
+      processEndedAt: "2026-09-19T00:00:01Z",
+      executionTurn: { turnId: "turn:1", bindingId: "binding:1", status: "completed",
+        startedAt: "2026-09-19T00:00:00Z", endedAt: "2026-09-19T00:00:01Z" } };
     const api = new ClientSessionAPI({ store: f.store, ...callbacks,
       readWindow: async () => ({ revision: 5, hasEarlier: false, items: [
         { id: "tool:1", turnId: "turn:1", type: "commandExecution", text: "output", ...presentation,
@@ -121,7 +123,7 @@ test("device history preserves typed timeline presentation without leaking provi
       ] }) });
     const { items } = await api.messages(identity, "session:test", new URLSearchParams());
     for (const [key, value] of Object.entries(presentation)) {
-      assert.equal(items[0][key], value);
+      assert.deepEqual(items[0][key], value);
       assert.equal(Object.hasOwn(items[1], key), false);
     }
     assert.equal(items[0].turnId, "turn:1");

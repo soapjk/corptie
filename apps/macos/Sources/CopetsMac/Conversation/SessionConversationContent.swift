@@ -398,6 +398,11 @@ struct SessionConversationSurface: View {
             guard event.object as? String == sessionId else { return }
             reconcileVisibleTimeline()
         }
+        .onChange(of: selectedSession?.executionTurn) { _, _ in
+            guard acceptsPresentationUpdates, cachedSessionId == sessionId else { return }
+            cachedAppKitRows = makeCachedAppKitRows(previousEntries: cachedDisplayEntries,
+                previousRows: cachedAppKitRows, nextEntries: cachedDisplayEntries)
+        }
         .onChange(of: replyIdentity) { _, _ in
             guard acceptsPresentationUpdates, cachedSessionId == sessionId else { return }
             cachedAppKitRows = preparedAppKitRows(cachedDisplayEntries, cache: cachedDisplayProjection)
@@ -1059,7 +1064,7 @@ struct SessionConversationSurface: View {
             isWorkspaceCard: presentation == .workspaceCard,
             sessionTitle: builder.sessionTitle, workingDirectory: builder.workingDirectory,
             allowsFork: builder.allowsFork, forkUnavailableReason: builder.forkUnavailableReason,
-            replyIdentity: builder.replyIdentity,
+            executionTurn: builder.executionTurn, replyIdentity: builder.replyIdentity,
             processReplyCompleted: entries.map(\.processReplyCompleted),
             processReplyStates: entries.map(\.processReplyState))
         if let rows = presentationCache.preparedRows(for: sessionId, context: context) { return rows }
@@ -1082,7 +1087,7 @@ struct SessionConversationSurface: View {
             forkUnavailableReason: forkUnavailableReason,
             imageURL: { [backendClient, sessionId] path in
                 backendClient.chatImageURL(sessionID: sessionId, managedPath: path)
-            }, replyIdentity: replyIdentity
+            }, executionTurn: selectedSession?.executionTurn, replyIdentity: replyIdentity
         )
     }
 
@@ -1493,7 +1498,7 @@ struct SessionConversationSurface: View {
             } onCancel: { worker.cancel() }
             guard request.isCurrent(
                 sessionID: sessionId,
-                sourceSignature: cache.sourceSignature,
+                sourceSignature: appKitDetailRevision,
                 generation: displayProjectionGeneration,
                 isCancelled: Task.isCancelled
             ) else {

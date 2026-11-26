@@ -12,6 +12,7 @@ struct PadNativeTimelineRowVersion: Equatable {
     var decoration: String = ""
     var expanded = false
     var canRespond = false
+    var executionTurn: ConversationExecutionTurn? = nil
     var replyState: ConversationProcessState? = nil
     var replyStartedAt: Date? = nil
     var replyEndedAt: Date? = nil

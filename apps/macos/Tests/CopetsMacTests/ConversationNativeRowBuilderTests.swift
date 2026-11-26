@@ -8,6 +8,21 @@ import CorptieConversation
 
 @MainActor
 final class ConversationNativeRowBuilderTests: XCTestCase {
+    func testRunningCardStopsFromSessionTurnBeforeTimelineDeltaArrives() throws {
+        let step = try item(["turnStatus": "inProgress", "type": "commandExecution", "status": "running"])
+        let entry = ChatDisplayEntry(kind: .process(turnId: step.turnId, items: [step]), processReplyState: .running)
+        var projection = builder()
+        let before = projection.nativeAppKitRow(entry, expandedTurnIds: [])
+        projection.executionTurn = try JSONDecoder().decode(ConversationExecutionTurn.self, from: Data(
+            #"{"turnId":"turn:one","bindingId":"b","status":"completed","startedAt":"2026-11-26T06:35:05.254Z","endedAt":"2026-11-26T06:42:14.403Z"}"#.utf8))
+        let after = projection.nativeAppKitRow(entry, expandedTurnIds: [])
+        XCTAssertEqual(before.processState, .running)
+        XCTAssertEqual(after.processState, .completed)
+        XCTAssertEqual(after.processDuration, "7m 9s")
+        XCTAssertNil(after.processStartedAt)
+        XCTAssertNotEqual(before.contentRevision, after.contentRevision)
+    }
+
     func testHistoricalCoordinationMessagesUseSpecialCardsWithoutReplyIdentityOrActions() throws {
         var projection = builder()
         projection.replyIdentity = .init(roleID: "role", name: "Engineer", avatarPath: nil)

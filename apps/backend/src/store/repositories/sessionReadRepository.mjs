@@ -297,6 +297,10 @@ export class SessionReadRepository {
       sessionKind,
       status: displayStatus,
       executionStatus,
+      executionTurn: row.projection_turn_id ? {
+        turnId: row.projection_turn_id, bindingId: row.projection_turn_binding, status: executionStatus,
+        startedAt: row.projection_turn_start, endedAt: row.projection_turn_end
+      } : null,
       deliveryStatus,
       providerConnectionStatus,
       syncHealth,
