@@ -3190,6 +3190,12 @@ export class WorktreeIntegrationJobService {
     }
     const updated = (await this.store.transitionWorktreeIntegrationJob(stored, { ...patch, details }));
     this.onEvent("WorktreeIntegrationJobChanged", { job: presentJob(updated) });
+    const priorNotice = ["conflict_waiting_for_user","conflict_resolution_blocked"].includes(stored.phase) && stored.details.conflictResolution?.decisionNotice;
+    const nextNotice = ["conflict_waiting_for_user","conflict_resolution_blocked"].includes(updated.phase) && updated.details.conflictResolution?.decisionNotice;
+    if (priorNotice?.id !== nextNotice?.id) {
+      if (priorNotice) this.onEvent("ChildTaskAttentionRequired",{notice:{...priorNotice,resolved:true,title:"",body:""}});
+      if (nextNotice) this.onEvent("ChildTaskAttentionRequired",{notice:nextNotice});
+    }
     const previousTarget = unresolvedMergeTarget(stored);
     if (previousTarget && !unresolvedMergeTarget(updated)) {
       // Cancellation and manual resolution can release the target outside #run.
@@ -3249,7 +3255,7 @@ export class WorktreeIntegrationJobService {
         auditData: { worktreeId: job.details.currentWorktreeId }
       }));
     }
-    if (resolution?.status === "failed" && resolution.failureCode) {
+    if (resolution?.status === "failed" && resolution.failureCode && resolution.failureCode !== "RESOLUTION_WORKTREE_DIRTY") {
       if (resolution.failureCode === "RESOLUTION_SOURCE_MISSING") {
         const failedInstruction = ((await this.store.listAgentTasksForSession?.(resolution.sessionId)) ?? [])
           .filter(operation => ["session-initialization", "worktree-integration"].includes(operation.source?.type)).at(-1);
@@ -3278,6 +3284,30 @@ export class WorktreeIntegrationJobService {
         message: instruction.lastError ?? "The conflict instruction failed before a verified result was produced."
       }));
     }
+    if (!["failed","cancelled"].includes(session.status) && (resolution.status === "running" ||
+        resolution.failureCode === "RESOLUTION_WORKTREE_DIRTY")) {
+      const wait = await this.store.readConflictDecisionWait?.(resolution.taskId, resolution.sessionId, resolution.instructionId);
+      const pending = resolution.decisionNotice;
+      if (wait?.question) {
+        const phase = wait.kind === "blocked" ? "conflict_resolution_blocked" : "conflict_waiting_for_user";
+        if (pending?.messageId && pending.stepId === wait.stepId && pending.body === wait.question && job.phase === phase) return job;
+        const occurredAt = new Date().toISOString();
+        const id = "conflict-decision:"+randomUUID();
+        const notice = {id,sessionId:resolution.sessionId,messageId:wait.messageId ?? id,stepId:wait.stepId,
+          title:wait.kind === "blocked" ? "合并冲突处理受阻" : "合并冲突需要你决定",body:wait.question,occurredAt};
+        return this.#update(job,{status:"paused",phase,error:null,
+          details:{...job.details,conflictResolution:{...resolution,status:"running",failureCode:null,failureReason:null,decisionNotice:notice},
+            conflictAutomation:{...job.details.conflictAutomation,status:"running",failureCode:null,failureReason:null}},
+          auditEvent:"conflict_user_decision_requested",auditData:{stepId:wait.stepId}});
+      }
+      if (pending) {
+        const {decisionNotice,...rest} = resolution;
+        const resumed = await this.#update(job,{phase:"conflict_resolution_running",details:{...job.details,conflictResolution:rest},
+          auditEvent:"conflict_user_decision_cleared"});
+        return this.#reconcileConflictResolution(resumed);
+      }
+    }
+    if (resolution.failureCode === "RESOLUTION_WORKTREE_DIRTY") return job;
     const delivery = instruction?.source?.deliveryId
       ? (await this.store.getMessageDelivery?.(instruction.source.deliveryId)) : null;
     const turn = instruction?.targetTurnId && delivery?.bindingId

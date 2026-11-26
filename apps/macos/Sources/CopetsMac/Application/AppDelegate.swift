@@ -173,6 +173,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             .receive(on: DispatchQueue.main)
             .sink { [weak self] notification in
                 guard let sessionId = notification.userInfo?["sessionId"] as? String else { return }
+                if let messageId = notification.userInfo?["messageId"] as? String {
+                    UnifiedSearchNavigation.shared.request(sessionID: sessionId, messageID: messageId)
+                }
                 self?.openSessionInMainWindow(sessionID: sessionId)
             }
             .store(in: &cancellables)

@@ -30,6 +30,27 @@ export function readSnapshotDeliveryReferences(store,p0,p1) { return store.selec
 export function readSnapshotStartupReferences(store,p0,p1) { return store.selectAll("SELECT startup_operation_id,worktree_base_context_json FROM work_session_startup_operations WHERE startup_operation_id<>? AND (worktree_id IS NULL OR worktree_id<>?)",[p0,p1]); }
 export function readSnapshotIntegrationReferences(store,p0) { return store.selectAll("SELECT details_json FROM worktree_integration_jobs WHERE repository_id=? AND status IN ('queued','running','paused','cancellation_requested','replanning')",[p0]); }
 export function readGitRepositoryForPath(store,p0,p1) { return store.selectOne("SELECT repository_id FROM git_worktrees WHERE path=? OR canonical_path=? LIMIT 1",[p0,p1]); }
+export function readConflictDecisionWait(store, taskId, sessionId, instructionId) {
+  if (!taskId || !sessionId || !instructionId) return null;
+  const request = store.selectOne("SELECT id,raw_metadata_json FROM session_items WHERE session_id=? AND type='userInput' AND status='pending' ORDER BY created_at DESC LIMIT 1",[sessionId]);
+  if (request) {
+    const questions = JSON.parse(request.raw_metadata_json ?? "{}").userInput?.questions ?? [];
+    const body = questions.map(q => q.isSecret ? "请打开冲突会话回答私密问题。" :
+      [q.question,...(q.options ?? []).map(option => option.label)].filter(Boolean).join("\n")).join("\n\n");
+    if (body) return {stepId:request.id,messageId:request.id,question:body.slice(0,2000)};
+  }
+  const row = store.selectOne("SELECT body_json FROM execution_checklists WHERE task_id=?", [taskId]);
+  if (!row) return null;
+  const plan = JSON.parse(row.body_json);
+  if (plan.closed || plan.instructionId !== instructionId ||
+      store.getLogicalSession(plan.logicalSessionId)?.legacySessionId !== sessionId) return null;
+  const step = plan.steps.find(step => step.status === "blocked" &&
+    (step.reason?.startsWith("需要用户决定：") || /等待用户(?:选择|决定)/u.test(step.reason ?? "")));
+  if (step) return {stepId:step.stepId, question:step.reason.replace(/^需要用户决定：/u,"").trim()};
+  const blocked = plan.steps.find(item => item.status === "blocked" && item.reason?.trim());
+  return blocked ? {kind:"blocked",stepId:blocked.stepId,question:blocked.reason} : null;
+}
+
 export function readApprovedChildDeliveryRow(store, operationId) {
   const row = store.selectOne("SELECT * FROM child_task_delivery_operations WHERE operation_id=?", [operationId]);
   return row && { ...row, nativeReclamation:Boolean(store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE operation_id=? AND native_user_id IS NOT NULL AND completed_at IS NULL',[operationId])), approval: row.approval_operation_id ? store.getTaskCompletionOperation(row.approval_operation_id) : null };

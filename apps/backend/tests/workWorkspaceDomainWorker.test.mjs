@@ -165,3 +165,21 @@ test('a tombstone cannot revive an older failed deletion or settle a task with n
   assert.equal((await f.store.claimTaskDeletionPass(current.operationId)).settled.state,'succeeded');
  }finally{await f.close();}
 });
+
+test('a conflict question survives a worker restart and its resolution clears the pending notice',async()=>{
+ const f=await fixture();
+ try{
+  const job=await f.store.createWorktreeIntegrationJob({id:'job:decision',repositoryId:'repository:one',
+   status:'paused',phase:'conflict',planFingerprint:'pin',details:{plan:{items:[]}}});
+  const notice={id:'conflict-decision:test',messageId:'conflict-decision:test',sessionId:'worker',title:'合并冲突需要你决定',body:'选择 A 或 B',occurredAt:new Date().toISOString()};
+  await f.store.transitionWorktreeIntegrationJob(job,{phase:'conflict_waiting_for_user',
+   details:{...job.details,conflictResolution:{decisionNotice:notice}}});
+  const store=await f.restart();
+  assert.ok((await store.readChildDiscardNotices()).some(row=>row.id===notice.id && row.body===notice.body && row.messageId===notice.messageId));
+  const waiting=await store.getWorktreeIntegrationJob(job.id);
+  await store.transitionWorktreeIntegrationJob(waiting,{phase:'conflict_resolution_running',
+   details:{...waiting.details,conflictResolution:{status:'running'}}});
+  const notices=await store.readChildDiscardNotices();
+  assert.deepEqual(notices.filter(row=>row.id===notice.id).map(row=>row.resolved),[true]);
+ }finally{await f.close();}
+});

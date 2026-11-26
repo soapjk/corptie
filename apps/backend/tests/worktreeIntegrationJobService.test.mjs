@@ -1780,6 +1780,29 @@ test("legacy child delivery persists the observed conflict base and finishes the
   assert.equal(completed.plan.items.find(entry => entry.worktreeId === item.worktreeId).mergeMainHead, saved.conflictTargetHead+":merge");
 });
 
+test("a conflict decision publishes one actionable notice and defers Git verification until answered",async()=>{
+  const {service,store,calls}=memoryFixture({conflictOnce:true});
+  const plan=await service.preflight("repository:1");
+  await service.confirm(plan.id,{confirmed:true,planFingerprint:plan.planFingerprint});
+  await waitForJob(service,plan.id,"paused");
+  const delegated=await service.resolveConflictWithAgent(plan.id);
+  const notices=[];
+  service.onEvent=(type,payload)=>{if(type==="ChildTaskAttentionRequired") notices.push(payload.notice);};
+  store.readConflictDecisionWait=()=>({stepId:"choice",question:"恢复原操作还是返回原页面？"});
+  const waiting=await service.get(plan.id);
+  assert.equal(waiting.phase,"conflict_waiting_for_user");
+  await service.get(plan.id);
+  assert.equal(notices.length,1);
+  assert.equal(notices[0].messageId,notices[0].id);
+  assert.equal(notices[0].sessionId,delegated.conflictResolution.sessionId);
+  assert.equal(calls.some(value=>value.startsWith("inspect-resolution:")),false);
+  store.readConflictDecisionWait=()=>null;
+  await service.reconcileConflictResolutionSession(notices[0].sessionId);
+  await waitForJob(service,plan.id,"completed");
+  assert.equal(notices[1].id,notices[0].id);
+  assert.equal(notices[1].resolved,true);
+});
+
 test("a completed Session with a queued conflict instruction remains running until delivery settles", async () => {
   const { service } = memoryFixture({ conflictOnce: true, conflictSessionHasQueuedWork: true });
   const plan = await service.preflight("repository:1");

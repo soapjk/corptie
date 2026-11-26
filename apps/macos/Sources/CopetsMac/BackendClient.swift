@@ -3,6 +3,14 @@ import Combine
 import CorptieClientCore
 import Foundation
 
+extension NotificationCenter {
+    func openConversation(sessionId: String, messageId: String?) {
+        var info = ["sessionId": sessionId]
+        info["messageId"] = messageId
+        post(name: .openSessionConversation, object: nil, userInfo: info)
+    }
+}
+
 extension Notification.Name {
     /// 请求在主悬浮窗（液态玻璃）打开某个 session 的对话，userInfo["sessionId"] 传 session id。
     /// 控制台 CorptieTask 详情「打开对话」用，桥接新版控制台与旧版 session 对话视图。

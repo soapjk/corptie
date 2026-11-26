@@ -2398,3 +2398,15 @@
 "合入代码" = "Integrating code";
 "文件交付受阻" = "File delivery blocked";
 "交付文件" = "Delivering files";
+
+"等待你决定" = "Waiting for your decision";
+"打开会话并答复" = "Open conversation and answer";
+"合并冲突待决定（%lld）" = "Merge decisions (%lld)";
+
+"冲突处理出错" = "Conflict resolution failed";
+"冲突处理受阻" = "Conflict resolution blocked";
+"冲突已解决" = "Conflict resolved";
+"正在核对合并结果" = "Verifying merge result";
+"合并冲突处理受阻" = "Merge conflict resolution blocked";
+"查看待处理消息" = "View pending message";
+"合并冲突待处理（%lld）" = "Merge conflicts requiring attention (%lld)";

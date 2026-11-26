@@ -370,6 +370,14 @@ export class ChildTaskDeliveryDatabaseService {
         void this.requestShadowDelivery(row.task_id);
       }
     }
+    if (["conflict_waiting_for_user","conflict_resolution_blocked"].includes(job?.phase) || job?.status === "completed") {
+      for (const row of this.store.selectAll(`SELECT operation_id FROM child_task_delivery_operations
+        WHERE state='blocked' AND phase='code' AND error_code='CHILD_DELIVERY_CONFLICT_FAILED'
+          AND json_extract(progress_json,'$.gitJobId')=?`, [job.id])) {
+        const op = this.repository.getOperation(row.operation_id);
+        if (matchesDeliveryJob(job,op.snapshot.git) && !this.unknownDelivery(op.operationId)) this.retry(op.operationId);
+      }
+    }
     const changedTarget = job?.status === "completed" ? job.plan?.targetWorktreeId
       : type === "GitWorktreeChanged" ? worktreeId : null;
     if (changedTarget || job?.status === "completed") {

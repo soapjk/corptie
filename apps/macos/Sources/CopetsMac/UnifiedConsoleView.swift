@@ -410,6 +410,7 @@ struct UnifiedConsoleView: View {
     /// Keep the first row aligned across panes; the sidebar alone grows for Create.
     private var consoleSidebarHeader: some View {
         VStack(spacing: MainWindowPageLayoutMetrics.sidebarHeaderRowSpacing) {
+            ConflictDecisionInboxView()
             HStack(spacing: 4) {
                 Spacer(minLength: 8)
                 searchToggleButton
@@ -1335,6 +1336,35 @@ private struct ConsoleTopEdgeEffectModifier: ViewModifier {
             content.scrollEdgeEffectHidden(true, for: .top)
         } else {
             content
+        }
+    }
+}
+
+private struct ConflictDecisionInboxView: View {
+    private let inbox = OperationNotificationManager.shared.conflictDecisions
+    @State private var showing = false
+
+    var body: some View {
+        if !inbox.pending.isEmpty {
+            Button { showing.toggle() } label: {
+                Label("合并冲突待处理（\(inbox.pending.count)）", systemImage: "questionmark.bubble")
+            }
+            .popover(isPresented: $showing) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(inbox.pending, id: \.id) { notice in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(L10n(notice.title)).font(.headline)
+                                Text(notice.body).fixedSize(horizontal: false, vertical: true)
+                                Button("查看待处理消息") {
+                                    showing = false
+                                    NotificationCenter.default.openConversation(sessionId: notice.sessionId, messageId: notice.messageId)
+                                }
+                            }
+                        }
+                    }.padding()
+                }.frame(width: 360, height: 240)
+            }
         }
     }
 }

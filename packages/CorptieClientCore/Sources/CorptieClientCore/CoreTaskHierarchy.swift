@@ -15,12 +15,21 @@ public struct TaskHierarchyAction: Codable, Sendable, Hashable {
     public let reason: String?
 }
 
+public enum ConflictSessionNavigation {
+    public static func isInternalTask(_ taskID: String?) -> Bool {
+        taskID?.hasPrefix("task:integration_conflicts:") == true
+    }
+}
+
 public struct ChildOutlineActivity: Codable, Sendable, Hashable {
     public let phase: String
     public let state: String
     public let reason: String
 
-    public var needsAttention: Bool { ["blocked", "needs_attention", "waiting_input"].contains(state) }
+    public var sessionId: String? = nil
+    public var messageId: String? = nil
+
+    public var needsAttention: Bool { ["blocked", "failed", "needs_attention", "waiting_input"].contains(state) }
     public var title: String {
         if state == "paused" { return "已暂停" }
         if state == "cancelled" { return "已取消" }
@@ -32,6 +41,11 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
         case ("reclamation_request", "queued"), ("reclamation_request", "preparing"): return "回收已排队"
         case ("reclamation_request", _): return needsAttention ? "回收审核受阻" : "回收审核中"
         case ("reclamation", _): return needsAttention ? "回收受阻" : "回收中"
+        case ("conflict_resolution", "waiting_input"): return "等待你决定"
+        case ("conflict_resolution", "failed"): return "冲突处理出错"
+        case ("conflict_resolution", "blocked"): return "冲突处理受阻"
+        case ("conflict_resolution", "completed"): return "冲突已解决"
+        case ("conflict_resolution", "verifying"): return "正在核对合并结果"
         case ("conflict_resolution", _): return "正在解决合并冲突"
         case ("code_delivery", "waiting_dependency"): return "等待代码合入"
         case ("code_delivery", _): return needsAttention ? "代码合入受阻" : "合入代码"
@@ -55,6 +69,8 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
     }
 
     public var symbol: String {
+        if state == "waiting_input" { return "questionmark.circle" }
+        if state == "completed" { return "checkmark.circle" }
         if needsAttention { return "exclamationmark.triangle" }
         if state == "paused" { return "pause.circle" }
         if ["accepted","delivered"].contains(state) { return "checkmark.circle" }

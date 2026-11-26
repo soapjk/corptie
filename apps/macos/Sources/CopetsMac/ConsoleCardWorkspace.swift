@@ -310,7 +310,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
         workOrder = workOrder.filter { existingWorks.contains($0) }
         let known = Set(workOrder)
         workOrder.append(contentsOf: works.filter { !known.contains($0.id) }.map(\.id))
-        let grouped = Dictionary(grouping: tasks, by: \.workId)
+        let grouped = Dictionary(grouping: tasks.filter { !ConflictSessionNavigation.isInternalTask($0.id) }, by: \.workId)
         tasksByWork = grouped
         residentTaskIDs = Set(tasks.map(\.id))
         var nextAttentionCount = 0
@@ -465,7 +465,7 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
     private func returnAfterDeferring(_ id: String) {
         let workIDs = Set(works.map(\.id))
         let candidates = Dictionary((tasks + pageTasks).filter { task in
-            task.id != id && task.archived != true && task.deletionStatus == nil
+            !ConflictSessionNavigation.isInternalTask(task.id) && task.id != id && task.archived != true && task.deletionStatus == nil
                 && workIDs.contains(task.workId) && !isDeferred(task)
                 && (query.isEmpty || task.title.localizedCaseInsensitiveContains(query)
                     || works.first(where: { $0.id == task.workId })?.name.localizedCaseInsensitiveContains(query) == true)
@@ -535,7 +535,8 @@ struct ConsoleCardWorkspace<TaskMenu: View>: View {
                 let page = try JSONDecoder().decode(CorptieTaskListEnvelope.self, from: data)
                 guard generation == browseGeneration else { return }
                 let known = Set(pageTasks.map(\.id))
-                pageTasks = reset ? page.tasks : pageTasks + page.tasks.filter { !known.contains($0.id) }
+                let visiblePage = page.tasks.filter { !ConflictSessionNavigation.isInternalTask($0.id) }
+                pageTasks = reset ? visiblePage : pageTasks + visiblePage.filter { !known.contains($0.id) }
                 cursor = page.nextCursor
                 hasMore = page.hasMore == true
             } catch {

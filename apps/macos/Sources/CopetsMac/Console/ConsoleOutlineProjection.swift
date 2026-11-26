@@ -105,7 +105,7 @@ struct ConsoleOutlineSnapshot: Sendable {
                     sessions: [TaskSession], archivedSessions: [TaskSession]) {
         self.key = key
         let searching = !key.search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        self.tasks = tasks.map {
+        self.tasks = tasks.lazy.filter { !ConflictSessionNavigation.isInternalTask($0.id) }.map {
             ConsoleOutlineTaskRecord(id: $0.id, workID: $0.workId, parentID: $0.parentTaskId,
                 title: searching || key.sort == .name ? $0.title : "",
                 updatedAt: key.sort == .updated ? $0.updatedAt : "", archived: $0.archived == true, done: $0.lifecycleState == "done",
@@ -113,7 +113,7 @@ struct ConsoleOutlineSnapshot: Sendable {
         }
         self.works = works.map { WorkRecord(id: $0.id) }
         self.sessions = key.sort == .updated ? sessions : []
-        self.archivedSessions = key.showsArchive ? archivedSessions : []
+        self.archivedSessions = key.showsArchive ? archivedSessions.filter { !ConflictSessionNavigation.isInternalTask($0.taskId) } : []
     }
 
     nonisolated func compute(previous: ConsoleOutlineComputation?) -> ConsoleOutlineComputation? {
