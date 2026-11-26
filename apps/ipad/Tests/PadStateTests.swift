@@ -718,11 +718,15 @@ struct PadStateTests {
         let unsupported = try JSONDecoder().decode(ClientSessionCapabilities.self, from: Data(#"{"schemaVersion":1,"sessionId":"session:a","readMessages":true,"send":{"available":true},"stop":{"available":true},"composer":false}"#.utf8))
         let configuration = try JSONDecoder().decode(ClientComposerConfiguration.self, from: Data(#"{"schemaVersion":1,"sessionId":"session:a","currentModel":"gpt-6.1-sol","currentReasoningLevel":"high","models":[{"id":"gpt-6.1-sol","name":"GPT-6.1 Sol","reasoningLevels":["high"],"defaultReasoningLevel":"high"}],"switchModel":{"available":true},"switchReasoning":{"available":true}}"#.utf8))
 
-        workspace.mergeComposerConfiguration(configuration, capabilities: supported)
-        workspace.mergeComposerConfiguration(nil, capabilities: supported)
+        workspace.selection = "session:a"
+        workspace.capabilities = supported
+        workspace.composerConfiguration = configuration
+        let legacy = try JSONDecoder().decode(ClientTimelineSnapshot.self, from: Data(#"{"schemaVersion":2,"kind":"snapshot","sessionId":"session:a","revision":1,"messages":{"schemaVersion":1,"sessionId":"session:a","items":[],"hasEarlier":false},"capabilities":{"schemaVersion":1,"sessionId":"session:a","composer":false}}"#.utf8))
+        workspace.applyRealtimeTimeline(legacy)
+        #expect(workspace.capabilities?.stop.available == true)
         #expect(workspace.composerConfiguration?.currentModel == "gpt-6.1-sol")
 
-        workspace.mergeComposerConfiguration(nil, capabilities: unsupported)
+        workspace.capabilities = unsupported
         #expect(workspace.composerConfiguration == nil)
     }
 

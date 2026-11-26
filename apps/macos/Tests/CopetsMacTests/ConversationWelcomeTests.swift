@@ -3,17 +3,14 @@ import XCTest
 
 @MainActor
 final class ConversationWelcomeTests: XCTestCase {
-    private func detail(items: [CodexThreadItem] = [], turns: Int = 0) -> CodexThreadDetail {
-        CodexThreadDetail(
-            id: "thread", title: "Assistant", status: .complete, source: nil,
-            connectionStatus: nil, currentModel: nil, currentReasoningLevel: nil,
-            activityStatus: nil, cwd: nil, createdAt: "", updatedAt: "",
-            canSend: true, sendUnavailableReason: nil, capabilities: nil,
+    private func detail(items: [CodexThreadItem] = [], turns: Int = 0) -> SessionTimelineSnapshot {
+        SessionTimelineSnapshot(
+            id: "thread", title: "Assistant", source: nil, cwd: nil, createdAt: "", updatedAt: "",
             turnCount: turns, items: items
         )
     }
 
-    private func welcome(_ detail: CodexThreadDetail?, assistant: Bool = true,
+    private func welcome(_ detail: SessionTimelineSnapshot?, assistant: Bool = true,
                          loading: Bool = false, error: Bool = false,
                          submitted: Bool = false) -> Bool {
         ConversationWelcomePolicy.showsWelcome(

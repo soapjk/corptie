@@ -238,12 +238,12 @@ struct SessionConversationSurface: View {
         timelineRestorationIntent.requestedAnchorRowID
     }
 
-    private var displayedDetail: CodexThreadDetail? {
-        if let renderInputs { return renderInputs.detail }
+    private var displayedTimelineSnapshot: SessionTimelineSnapshot? {
+        if let renderInputs { return renderInputs.timelineSnapshot }
         return timelineState.presentationDetail
     }
 
-    private func detailForTimelineAction() -> CodexThreadDetail? {
+    private func detailForTimelineAction() -> SessionTimelineSnapshot? {
         if let renderInputs { return renderInputs.detailForTimelineAction() }
         return timelineState.presentationDetail
     }
@@ -279,7 +279,7 @@ struct SessionConversationSurface: View {
 
     private var contentPhase: SessionDetailContentPhase {
         sessionDetailContentPhase(
-            hasLiveDetail: displayedDetail != nil,
+            hasLiveDetail: displayedTimelineSnapshot != nil,
             cachedSessionID: hasPreparedDisplayCacheForCurrentSession ? cachedSessionId : nil,
             selectedSessionID: sessionId,
             isLoading: renderInputs?.loading ?? displaysLoadingDetail,
@@ -290,7 +290,7 @@ struct SessionConversationSurface: View {
     private var showsWelcome: Bool {
         guard presentation == .standard, !compactComposer else { return false }
         return ConversationWelcomePolicy.showsWelcome(
-            detail: displayedDetail, sessionID: sessionId,
+            detail: displayedTimelineSnapshot, sessionID: sessionId,
             isAssistant: selectedSession?.resolvedSessionKind == .assistantChat,
             isLoading: renderInputs?.loading ?? displaysLoadingDetail,
             hasLoadError: displayedLoadError != nil,
@@ -325,10 +325,9 @@ struct SessionConversationSurface: View {
                 SessionMessageComposerSurface(sessionId: sessionId, draftRepository: composerDraftRepository,
                     modelCatalog: backendClient.modelCatalog, backendClient: backendClient,
                     allowsModelSwitch: allowsModelSwitch, compact: compactComposer,
-                    status: selectedSession?.executionTaskStatus ?? displayedDetail?.status,
-                    isReady: selectedSession?.isReady ?? displayedDetail?.isReady ?? true,
-                    notReadyReason: selectedSession?.notReadyReason ?? displayedDetail?.notReadyReason,
-                    activityStatus: (selectedSession?.activityStatus ?? displayedDetail?.activityStatus).map { L10n($0) },
+                    isReady: selectedSession?.isReady ?? false,
+                    notReadyReason: selectedSession?.notReadyReason,
+                    activityStatus: selectedSession?.activityStatus.map { L10n($0) },
                     onSubmissionStarted: { if acceptsPresentationUpdates { hasSubmittedMessage = true } },
                     onJumpToLatest: composerJumpToLatestAction, hasUnreadMessagesBelow: viewportState.hasNewMessagesBelow,
                     quickMessagePresentation: quickMessagePresentation, renderInputs: renderInputs)
@@ -340,10 +339,9 @@ struct SessionConversationSurface: View {
                 modelCatalog: backendClient.modelCatalog,
                 allowsModelSwitch: allowsModelSwitch,
                 compact: compactComposer,
-                status: selectedSession?.executionTaskStatus ?? displayedDetail?.status,
-                isReady: selectedSession?.isReady ?? displayedDetail?.isReady ?? true,
-                notReadyReason: selectedSession?.notReadyReason ?? displayedDetail?.notReadyReason,
-                activityStatus: (selectedSession?.activityStatus ?? displayedDetail?.activityStatus).map { L10n($0) },
+                isReady: selectedSession?.isReady ?? false,
+                notReadyReason: selectedSession?.notReadyReason,
+                activityStatus: selectedSession?.activityStatus.map { L10n($0) },
                 onSubmissionStarted: { hasSubmittedMessage = true },
                 onJumpToLatest: composerJumpToLatestAction, hasUnreadMessagesBelow: viewportState.hasNewMessagesBelow,
                 quickMessagePresentation: quickMessagePresentation
@@ -393,7 +391,7 @@ struct SessionConversationSurface: View {
         .onAppear {
             guard acceptsPresentationUpdates else { return }
             restoreCachedProjectionDisplayCacheIfNeeded()
-            if let detail = displayedDetail { updateCachedDisplayEntries(for: detail) }
+            if let detail = displayedTimelineSnapshot { updateCachedDisplayEntries(for: detail) }
             restoreMissingHistoryAnchorIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: .sessionTimelineBecameVisible).whilePresented(acceptsPresentationUpdates)) { event in
@@ -444,7 +442,7 @@ struct SessionConversationSurface: View {
         }
         .onChange(of: renderInputs?.activity.isActive ?? true) { _, active in
             if active {
-                if let detail = displayedDetail { updateCachedDisplayEntries(for: detail) }
+                if let detail = displayedTimelineSnapshot { updateCachedDisplayEntries(for: detail) }
                 restoreMissingHistoryAnchorIfNeeded()
             } else {
                 displayProjectionTask?.cancel(); displayProjectionTask = nil
@@ -465,7 +463,7 @@ struct SessionConversationSurface: View {
             historyAnchorRestoreTask = nil
         }
         .onChange(of: appKitDetailRevision) { _, _ in
-            if let detail = displayedDetail {
+            if let detail = displayedTimelineSnapshot {
                 updateCachedDisplayEntries(for: detail)
             }
             restoreMissingHistoryAnchorIfNeeded()
@@ -600,7 +598,7 @@ struct SessionConversationSurface: View {
             Group {
                 switch contentPhase {
                 case .live:
-                    if let detail = displayedDetail {
+                    if let detail = displayedTimelineSnapshot {
                         Group {
                             if showsWelcome {
                                 ConversationWelcomeView(
@@ -661,10 +659,10 @@ struct SessionConversationSurface: View {
                 if !compactComposer { WorkbenchStyle.canvas }
             }
             .overlay(alignment: .leading) {
-                if !compactComposer, !showsWelcome, displayedDetail != nil {
+                if !compactComposer, !showsWelcome, displayedTimelineSnapshot != nil {
                     UserMessageNavigationRail(baseURL: backendClient.baseURL, sessionID: sessionId,
                         active: acceptsPresentationUpdates, navigate: navigateToUserMessage)
-                        .id(sessionId + ":" + (displayedDetail?.id ?? ""))
+                        .id(sessionId + ":" + (displayedTimelineSnapshot?.id ?? ""))
                         .padding(.leading, 2)
                         .padding(.top, topChromeClearance)
                         .alert("无法定位消息", isPresented: Binding(get: { navigationError != nil },
@@ -818,13 +816,13 @@ struct SessionConversationSurface: View {
 
     @ViewBuilder private var conversationHeader: some View {
         if let renderInputs {
-            SessionConversationHeaderSurface(session: renderInputs.session, historicalWorkspacePath: displayedDetail?.cwd,
+            SessionConversationHeaderSurface(session: renderInputs.session, historicalWorkspacePath: displayedTimelineSnapshot?.cwd,
                 backendClient: backendClient, projectStatus: renderInputs.projectStatus,
                 showsHistoricalThread: renderInputs.historicalThreadID != nil,
                 hasPendingScheduledWake: renderInputs.tasks.first { $0.id == renderInputs.session.taskId }?.hasPendingScheduledWake == true,
                 providers: renderInputs.providers, renderInputs: renderInputs)
         } else {
-            DetailHeaderView(session: selectedSession, historicalWorkspacePath: displayedDetail?.cwd)
+            DetailHeaderView(session: selectedSession, historicalWorkspacePath: displayedTimelineSnapshot?.cwd)
         }
     }
 
@@ -856,14 +854,14 @@ struct SessionConversationSurface: View {
                 contentRevision: searchRowID == nil && cachedSessionId == sessionId && cachedAppKitRows.count == displayEntries.count ? cachedRowsRevision : nil,
                 memoryMarkerCounts: messageMemoryMarkers.counts(for: sessionId),
                 renderInputs: renderInputs,
-                baseDirectory: displayedDetail?.cwd,
+                baseDirectory: displayedTimelineSnapshot?.cwd,
                 canAdvanceProcessClock: displayedOnline && (renderInputs?.activity.isActive ?? true)
                     && selectedSession?.executionTaskStatus == .running,
                 followsLatest: followsLatestBinding,
                 onToggleExpansion: toggleNativeProcessExpansion,
                 onAction: performNativeTimelineAction,
                 onNearTop: loadEarlierMessagesIfNeeded,
-                hasMoreHistory: selectedSession != nil && displayedDetail?.hasMoreHistory == true,
+                hasMoreHistory: selectedSession != nil && displayedTimelineSnapshot?.hasMoreHistory == true,
                 onUnderfilledHistory: loadEarlierMessagesForUnderfilledViewport,
                 initialPosition: effectiveInitialTimelinePosition,
                 onPositionChange: { position in
@@ -912,7 +910,7 @@ struct SessionConversationSurface: View {
             }
             .onAppear {
                 timelineState.setProtectsHistoryWindow(!viewportState.followsLatest || requestedRestorationAnchorRowID != nil)
-                if let currentDetail = displayedDetail {
+                if let currentDetail = displayedTimelineSnapshot {
                     updateCachedDisplayEntries(for: currentDetail)
                 }
             }
@@ -969,7 +967,7 @@ struct SessionConversationSurface: View {
         timelineState.setProtectsHistoryWindow(false)
         timelineRestorationIntent.clearAnchor()
         viewportState.jumpToLatest()
-        if let currentDetail = displayedDetail {
+        if let currentDetail = displayedTimelineSnapshot {
             updateCachedDisplayEntries(for: currentDetail)
         }
         appKitScrollToBottomRevision &+= 1
@@ -1078,8 +1076,8 @@ struct SessionConversationSurface: View {
 
     private var nativeRowBuilder: ConversationNativeRowBuilder {
         ConversationNativeRowBuilder(
-            sessionTitle: displayedDetail?.title ?? selectedSession?.title,
-            workingDirectory: displayedDetail?.cwd,
+            sessionTitle: displayedTimelineSnapshot?.title ?? selectedSession?.title,
+            workingDirectory: displayedTimelineSnapshot?.cwd,
             allowsFork: selectedSession?.actions?.fork?.available == true,
             forkUnavailableReason: forkUnavailableReason,
             imageURL: { [backendClient, sessionId] path in
@@ -1250,7 +1248,7 @@ struct SessionConversationSurface: View {
     }
 
     private func loadEarlierMessages(preservingLatestFollow: Bool) {
-        guard let detail = displayedDetail,
+        guard let detail = displayedTimelineSnapshot,
               let session = selectedSession else { return }
         if preservingLatestFollow, detail.items.count >= ResidentTimelineWindow.itemBudget { return }
         let visibleWeight = cachedDisplayEntries.reduce(0) { $0 + $1.displayWeight }
@@ -1277,7 +1275,7 @@ struct SessionConversationSurface: View {
                 )
                 if case .failed = result {
                     visibleMessageLimit = previousVisibleMessageLimit
-                    if let current = displayedDetail {
+                    if let current = displayedTimelineSnapshot {
                         updateCachedDisplayEntries(for: current)
                     }
                 }
@@ -1322,7 +1320,7 @@ struct SessionConversationSurface: View {
         guard acceptsPresentationUpdates, let target = displayedSearchTarget, target.sessionID == sessionId,
               appliedSearchToken != target.token, loadingSearchToken == nil,
               let session = backendClient.selectedSession, session.id == sessionId,
-              displayedDetail != nil,
+              displayedTimelineSnapshot != nil,
               let generation = backendClient.selectionGenerationToken(for: sessionId) else { return }
         loadingSearchToken = target.token
         defer {
@@ -1359,7 +1357,7 @@ struct SessionConversationSurface: View {
         guard historyAnchorRestoreTask == nil,
               let anchorRowID = requestedRestorationAnchorRowID,
               !cachedDisplayEntries.contains(where: { $0.id == anchorRowID }),
-              let detail = displayedDetail else { return }
+              let detail = displayedTimelineSnapshot else { return }
 
         if timelineContains(rowID: anchorRowID, in: detail.items) {
             updateCachedDisplayEntries(for: detail)
@@ -1404,7 +1402,7 @@ struct SessionConversationSurface: View {
     private func refreshAfterRestorationAnchorRelinquished() {
         historyAnchorRestoreTask?.cancel()
         historyAnchorRestoreTask = nil
-        if let detail = displayedDetail {
+        if let detail = displayedTimelineSnapshot {
             updateCachedDisplayEntries(for: detail)
         }
     }
@@ -1424,11 +1422,11 @@ struct SessionConversationSurface: View {
     private func reconcileVisibleTimeline() {
         guard acceptsPresentationUpdates else { return }
         renderInputs?.reconcileVisibleTimeline()
-        if let detail = displayedDetail { updateCachedDisplayEntries(for: detail) }
+        if let detail = displayedTimelineSnapshot { updateCachedDisplayEntries(for: detail) }
         visibleTimelineCheck &+= 1
     }
 
-    private func updateCachedDisplayEntries(for detail: CodexThreadDetail) {
+    private func updateCachedDisplayEntries(for detail: SessionTimelineSnapshot) {
         guard acceptsPresentationUpdates else { return }
         let sourceSignature = detailSourceSignature(for: detail)
         guard cachedSessionId != sessionId || sourceSignature != cachedDetailSourceSignature else {
@@ -1456,7 +1454,7 @@ struct SessionConversationSurface: View {
     }
 
     private func scheduleFullDisplayProjection(
-        for detail: CodexThreadDetail,
+        for detail: SessionTimelineSnapshot,
         sourceSignature: String
     ) {
         // A canceled/finished task cannot own a pending version. Allow the same
@@ -1590,7 +1588,7 @@ struct SessionConversationSurface: View {
     }
 
     private func makeIncrementalTailDisplay(
-        for detail: CodexThreadDetail
+        for detail: SessionTimelineSnapshot
     ) -> (displayItems: [CodexThreadItem], visibleEntries: [ChatDisplayEntry], totalCount: Int, signature: String, sourceSignature: String)? {
         DetailIncrementalProjection(
             cachedSessionId: cachedSessionId,
@@ -1732,7 +1730,7 @@ struct SessionConversationSurface: View {
         cachedDetailSourceSignature = ""
     }
 
-    private func detailSourceSignature(for _: CodexThreadDetail) -> String {
+    private func detailSourceSignature(for _: SessionTimelineSnapshot) -> String {
         appKitDetailRevision
     }
 

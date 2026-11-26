@@ -62,7 +62,7 @@ struct SessionRestartInteractionTests {
         #expect(header.contains("return session.title"))
         #expect(!header.contains("backendClient.selectedSession?.title"))
         #expect(try contents(of: "Conversation/SessionConversationContent.swift")
-            .contains("DetailHeaderView(session: selectedSession, historicalWorkspacePath: displayedDetail?.cwd)"))
+            .contains("DetailHeaderView(session: selectedSession, historicalWorkspacePath: displayedTimelineSnapshot?.cwd)"))
         #expect(header.contains("Text(selectedTitle)"))
         #expect(header.contains("copySessionTitle(selectedTitle)"))
         #expect(header.contains("copyConfirmation(visible: didCopySessionTitle)"))

@@ -53,7 +53,6 @@ struct MessageComposer: View {
     let modelCatalog: ProviderCatalogStore
     var allowsModelSwitch = true
     var compact = false
-    let status: TaskStatus?
     let isReady: Bool
     let notReadyReason: SessionNotReadyReason?
     let activityStatus: String?
@@ -66,7 +65,7 @@ struct MessageComposer: View {
     var body: some View {
         SessionMessageComposerSurface(sessionId: sessionId, draftRepository: draftRepository,
             modelCatalog: modelCatalog, backendClient: backendClient,
-            allowsModelSwitch: allowsModelSwitch, compact: compact, status: status,
+            allowsModelSwitch: allowsModelSwitch, compact: compact,
             isReady: isReady, notReadyReason: notReadyReason, activityStatus: activityStatus,
             onSubmissionStarted: onSubmissionStarted, onJumpToLatest: onJumpToLatest,
             hasUnreadMessagesBelow: hasUnreadMessagesBelow, quickMessagePresentation: quickMessagePresentation, legacyRevision: revision,
@@ -108,7 +107,6 @@ struct SessionMessageComposerSurface: View {
     let draftRepository: ComposerDraftRepository
     let allowsModelSwitch: Bool
     let compact: Bool
-    let status: TaskStatus?
     let isReady: Bool
     let notReadyReason: SessionNotReadyReason?
     let activityStatus: String?
@@ -148,7 +146,6 @@ struct SessionMessageComposerSurface: View {
         backendClient: BackendClient,
         allowsModelSwitch: Bool = true,
         compact: Bool = false,
-        status: TaskStatus?,
         isReady: Bool,
         notReadyReason: SessionNotReadyReason?,
         activityStatus: String?,
@@ -167,7 +164,6 @@ struct SessionMessageComposerSurface: View {
         self.draftRepository = draftRepository
         self.allowsModelSwitch = allowsModelSwitch
         self.compact = compact
-        self.status = status
         self.isReady = isReady
         self.notReadyReason = notReadyReason
         self.activityStatus = activityStatus
@@ -340,7 +336,7 @@ struct SessionMessageComposerSurface: View {
 
     private func stopButton(compact: Bool) -> some View {
         SessionComposerStopSurface(session: session, online: online, compact: compact) {
-            guard allowsActions else { return }
+            guard allowsActions, !viewsHistoricalThread else { return }
             let target = renderInputs?.actionSession(generation: renderInputs?.activity.generation ?? 0) ?? session
             guard let target, target.executionTaskStatus == .running, target.canInterruptNow else { return }
             backendClient.interrupt(session: target, surface: .sessionDetailComposerControl)
@@ -368,7 +364,7 @@ struct SessionMessageComposerSurface: View {
     private var composerToolbar: some View {
         HStack(spacing: 8) {
             moreMenu
-            ComposerStatusSurface(sessionID: sessionId, status: status, isReady: isReady,
+            ComposerStatusSurface(sessionID: sessionId, status: session?.executionTaskStatus, isReady: isReady,
                 notReadyReason: notReadyReason, activityStatus: activityStatus, renderInputs: renderInputs,
                 compact: toolbarCompact)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -400,8 +396,13 @@ struct SessionMessageComposerSurface: View {
         .accessibilityIdentifier("conversation-composer-toolbar")
     }
 
+    private var viewsHistoricalThread: Bool {
+        if let renderInputs { return renderInputs.historicalThreadID != nil }
+        return backendClient.viewingHistoricalThreadId != nil
+    }
+
     private var showsStopControl: Bool {
-        session?.executionTaskStatus == .running && session?.canInterruptNow == true
+        !viewsHistoricalThread && session?.executionTaskStatus == .running && session?.canInterruptNow == true
     }
 
     private var compactEditorRow: some View {
@@ -420,8 +421,7 @@ struct SessionMessageComposerSurface: View {
                     .padding(.trailing, 2)
                     .layoutPriority(-1)
                 sendButton
-                if session?.executionTaskStatus == .running,
-                   session?.canInterruptNow == true {
+                if showsStopControl {
                     stopButton(compact: true)
                 }
                 moreMenu
@@ -726,7 +726,7 @@ struct SessionMessageComposerSurface: View {
 
     private var session: TaskSession? {
         if let renderInputs { return renderInputs.session }
-        return backendClient.sessions.first(where: { $0.id == sessionId })
+        return backendClient.appState.session(sessionId)
             ?? backendClient.archivedSessions.first(where: { $0.id == sessionId })
     }
 

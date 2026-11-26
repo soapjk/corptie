@@ -131,7 +131,7 @@ struct ConversationTimelineTests {
             #expect(projected([try input(authority, status: "processing")]).count == 1)
         }
         #expect(projected([try input(nil, status: "queued")]).count == 2)
-        #expect(projected([try input(nil, status: "processing", turnStatus: "completed")]).count == 2)
+        #expect(projected([try input(nil, status: "processing", turnStatus: "completed")]).map(\.id) == ["message:input"])
     }
 
     @Test func readOnlyExecutionOverridesQueuedMessageAndRetiresHistoricalNotice() throws {
@@ -212,7 +212,8 @@ struct ConversationTimelineTests {
         }
         // A late HTTP acknowledgement cannot replace authoritative execution.
         #expect(rows([executing, tool]).last?.processReplyState == .running)
-        for (state, presentation) in [("consumed", ConversationProcessState.completed), ("failed", .failed), ("cancelled", .cancelled)] {
+        #expect(rows([try input("consumed", turn: "provider:one")]).map(\.id) == ["message:stable"])
+        for (state, presentation) in [("failed", ConversationProcessState.failed), ("cancelled", .cancelled)] {
             let card = rows([try input(state, turn: "provider:one")]).last
             #expect(card?.id == "process:input:stable")
             #expect(card?.processReplyState == presentation)

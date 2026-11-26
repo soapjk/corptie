@@ -54,7 +54,7 @@ extension BackendClient {
     ) -> Bool {
         if !selectedCanSendNow {
             sendStatusMessage = selectedNotReadyReason?.message
-                ?? selectedDetail?.sendUnavailableReason
+                ?? selectedSession?.actions?.send.reason
                 ?? "This Session is not ready to accept messages."
             if let session = selectedSession {
                 sessionCommandController.setSendFailure(sendStatusMessage, sessionID: session.id)

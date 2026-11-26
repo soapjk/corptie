@@ -11,8 +11,8 @@ final class CollaborationConfirmationController: ObservableObject {
     private let urlSession: URLSession
     private let commands: SessionCommandController
     private let activeSessions: () -> [TaskSession]
-    private let cachedDetail: (String) -> CodexThreadDetail?
-    private let storeDetail: (CodexThreadDetail, String, Int?) -> Void
+    private let cachedDetail: (String) -> SessionTimelineSnapshot?
+    private let storeDetail: (SessionTimelineSnapshot, String, Int?) -> Void
     private let loadMessages: (TaskSession) async -> Void
     private let reportError: (String) -> Void
 
@@ -20,8 +20,8 @@ final class CollaborationConfirmationController: ObservableObject {
         baseURL: URL,
         commands: SessionCommandController,
         activeSessions: @escaping () -> [TaskSession],
-        cachedDetail: @escaping (String) -> CodexThreadDetail?,
-        storeDetail: @escaping (CodexThreadDetail, String, Int?) -> Void,
+        cachedDetail: @escaping (String) -> SessionTimelineSnapshot?,
+        storeDetail: @escaping (SessionTimelineSnapshot, String, Int?) -> Void,
         loadMessages: @escaping (TaskSession) async -> Void,
         reportError: @escaping (String) -> Void,
         urlSession: URLSession = .shared
@@ -40,7 +40,7 @@ final class CollaborationConfirmationController: ObservableObject {
         pendingBySessionID[sessionID]
     }
 
-    func updatePendingConfirmation(from detail: CodexThreadDetail, for sessionID: String) {
+    func updatePendingConfirmation(from detail: SessionTimelineSnapshot, for sessionID: String) {
         let pending = Self.pendingCollaborationConfirmation(in: detail)
         if pendingBySessionID[sessionID] != pending {
             pendingBySessionID[sessionID] = pending
@@ -54,7 +54,7 @@ final class CollaborationConfirmationController: ObservableObject {
 
     // Retain a local HTTP acknowledgement until the authoritative timeline
     // catches up. A delayed pending snapshot must not resurrect its buttons.
-    func reconcile(_ detail: CodexThreadDetail, for sessionID: String) -> CodexThreadDetail {
+    func reconcile(_ detail: SessionTimelineSnapshot, for sessionID: String) -> SessionTimelineSnapshot {
         guard let statuses = localStatuses[sessionID], !statuses.isEmpty else { return detail }
         let reconciled = SessionTimelineLocalOverlay.detailReplacingItems(detail) { item in
             guard let id = item.collaborationConfirmationId, let status = statuses[id] else { return item }
@@ -130,7 +130,7 @@ final class CollaborationConfirmationController: ObservableObject {
     }
 
     nonisolated static func pendingCollaborationConfirmation(
-        in detail: CodexThreadDetail
+        in detail: SessionTimelineSnapshot
     ) -> PendingCollaborationConfirmation? {
         let items = detail.items
         guard let index = items.indices.last(where: {

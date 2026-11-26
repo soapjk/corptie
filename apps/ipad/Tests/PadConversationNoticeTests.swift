@@ -58,7 +58,8 @@ import CorptieClientSecurity
             bytes: { _ in throw URLError(.timedOut) })
         let workspace = PadWorkspace()
         workspace.selection = "session:test"
-        workspace.capabilities = try snapshot().capabilities
+        workspace.capabilities = try JSONDecoder().decode(ClientSessionCapabilities.self, from: Data(
+            #"{"schemaVersion":1,"sessionId":"session:test","readMessages":true,"composer":true,"send":{"available":true},"stop":{"available":false}}"#.utf8))
         let connection = PadConnection(transportOverride: transport)
         await workspace.configureComposer(connection)
         #expect(workspace.conversationNotice.isEmpty)

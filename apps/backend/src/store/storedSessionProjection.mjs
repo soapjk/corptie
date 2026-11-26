@@ -31,7 +31,7 @@ export function sessionProjectionSelectSQL() {
       ) THEN (
         SELECT turns.execution_status FROM session_turns turns
         WHERE turns.session_id = sessions.id
-        ORDER BY turns.updated_at DESC, turns.rowid DESC
+        ORDER BY COALESCE(turns.ended_at, turns.started_at, turns.updated_at) DESC, turns.rowid DESC
         LIMIT 1
       )
       WHEN sessions.status = 'complete' THEN 'completed'

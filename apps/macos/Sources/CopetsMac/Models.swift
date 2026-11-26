@@ -1096,12 +1096,12 @@ struct FeishuSessionAssignment: Codable, Identifiable, Equatable {
     let lastEventSequence: Int
 }
 
-struct CodexThreadDetailResponse: Decodable, Sendable {
-    let thread: CodexThreadDetail
+struct ThreadTimelineSnapshotResponse: Decodable, Sendable {
+    let thread: SessionTimelineSnapshot
 }
 
 struct UnifiedSessionSnapshotResponse: Decodable, Sendable {
-    let session: CodexThreadDetail
+    let session: SessionTimelineSnapshot
 }
 
 struct SessionHistoryResponse: Decodable, Sendable {
@@ -1258,99 +1258,34 @@ struct CodexContextUsage: Decodable, Equatable {
     let usedPercent: Double?
 }
 
-struct CodexThreadDetail: Decodable, Equatable, Sendable {
+struct SessionTimelineSnapshot: Decodable, Equatable, Sendable {
     let id: String
     let title: String
-    let status: TaskStatus
     let source: String?
-    let connectionStatus: String?
-    let currentModel: String?
-    let currentReasoningLevel: String?
-    let activityStatus: String?
     let cwd: String?
     let createdAt: String
-    let updatedAt: String
-    let canSend: Bool?
-    let sendUnavailableReason: String?
-    var transitionState: String? = nil
-    var readiness: SessionReadiness? = nil
-    var notReadyReason: SessionNotReadyReason? = nil
-    let capabilities: SessionCapabilities?
+    var updatedAt: String
     let turnCount: Int
-    let items: [CodexThreadItem]
+    var items: [CodexThreadItem]
     var lastAgentMessageSequence: Int? = nil
     var hasMoreHistory: Bool? = nil
     var historyItemsCount: Int? = nil
-    var actions: SessionActions? = nil
 
-    var isConnected: Bool {
-        SessionConnectionPresentation.isConnected(
-            status: connectionStatus,
-            usesManualConnection: usesManualConnection
-        )
-    }
-
-    var isConnecting: Bool {
-        isConnectingStatus(connectionStatus, provider: source)
-    }
-
-    var usesManualConnection: Bool {
-        if let disconnect = actions?.disconnect {
-            return disconnect.available || disconnect.reason != "CAPABILITY_UNSUPPORTED"
-        }
-        return connectionStatus?.localizedCaseInsensitiveContains("pty") == true
-    }
-
-    var canInterruptNow: Bool {
-        actions?.interrupt.available ?? capabilities?.canInterrupt ?? false
-    }
-
-    var isReady: Bool {
-        readiness.map { $0 == .ready }
-            ?? actions?.send.available
-            ?? canSend
-            ?? capabilities?.canSend
-            ?? false
-    }
-
-    var canSwitchModelNow: Bool {
-        actions?.switchModel.available ?? capabilities?.canSwitchModel ?? false
-    }
-
-    var canSwitchReasoningNow: Bool {
-        actions?.switchReasoning.available ?? capabilities?.canSwitchReasoning ?? false
-    }
-
-    var connectionColor: Color {
-        isConnected ? CorptiePalette.connectedDot : CorptiePalette.disconnected
-    }
 
     // Compare revision-bearing metadata before the potentially large item
     // array. Streaming updates normally change updatedAt, so the common path
     // is O(1); unchanged metadata still retains strict Equatable semantics.
-    static func == (lhs: CodexThreadDetail, rhs: CodexThreadDetail) -> Bool {
+    static func == (lhs: SessionTimelineSnapshot, rhs: SessionTimelineSnapshot) -> Bool {
         guard lhs.id == rhs.id,
+              lhs.updatedAt == rhs.updatedAt,
               lhs.title == rhs.title,
-              lhs.status == rhs.status,
               lhs.source == rhs.source,
-              lhs.connectionStatus == rhs.connectionStatus,
-              lhs.currentModel == rhs.currentModel,
-              lhs.currentReasoningLevel == rhs.currentReasoningLevel,
-              lhs.activityStatus == rhs.activityStatus,
-              lhs.readiness == rhs.readiness,
-              lhs.notReadyReason == rhs.notReadyReason,
               lhs.cwd == rhs.cwd,
               lhs.createdAt == rhs.createdAt,
-              lhs.updatedAt == rhs.updatedAt,
-              lhs.canSend == rhs.canSend,
-              lhs.sendUnavailableReason == rhs.sendUnavailableReason,
-              lhs.transitionState == rhs.transitionState,
-              lhs.capabilities == rhs.capabilities,
               lhs.turnCount == rhs.turnCount,
               lhs.lastAgentMessageSequence == rhs.lastAgentMessageSequence,
               lhs.hasMoreHistory == rhs.hasMoreHistory,
-              lhs.historyItemsCount == rhs.historyItemsCount,
-              lhs.actions == rhs.actions else {
+              lhs.historyItemsCount == rhs.historyItemsCount else {
             return false
         }
         return lhs.items == rhs.items

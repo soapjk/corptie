@@ -666,7 +666,7 @@ private final class DetachedSessionWindowController: NSObject, NSWindowDelegate 
         Task { [weak self] in
             guard let self else { return }
             let detail = await client.fetchDetail(for: session)
-            let text = Self.latestFinalAgentPreviewText(from: detail, includeActiveTurn: includeActiveTurn) ?? (allowFallback ? fallbackSummary : "")
+            let text = Self.latestFinalAgentPreviewText(from: detail, includeActiveTurn: includeActiveTurn || session.executionTaskStatus != .running) ?? (allowFallback ? fallbackSummary : "")
             await MainActor.run {
                 guard let current = self.currentSession,
                       current.id == session.id,
@@ -704,7 +704,7 @@ private final class DetachedSessionWindowController: NSObject, NSWindowDelegate 
         client.selectedSession?.id == session.id
     }
 
-    private static func latestFinalAgentPreviewText(from detail: CodexThreadDetail?, includeActiveTurn: Bool) -> String? {
+    private static func latestFinalAgentPreviewText(from detail: SessionTimelineSnapshot?, includeActiveTurn: Bool) -> String? {
         guard let detail else {
             return nil
         }
@@ -719,7 +719,7 @@ private final class DetachedSessionWindowController: NSObject, NSWindowDelegate 
             itemsByTurnId[item.turnId]?.append(item)
         }
 
-        if detail.status == .running && !includeActiveTurn && !turnIds.isEmpty {
+        if !includeActiveTurn && !turnIds.isEmpty {
             turnIds.removeLast()
         }
 

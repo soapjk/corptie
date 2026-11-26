@@ -36,21 +36,13 @@ struct SessionSupplementaryProjectionTests {
         item.collaborationTaskTitle = "Migration review"
         item.collaborationAuthorizationKind = "session_channel"
 
-        let detail = CodexThreadDetail(
+        let detail = SessionTimelineSnapshot(
             id: "session:one",
             title: "Session",
-            status: .blocked,
             source: "provider:test",
-            connectionStatus: "connected",
-            currentModel: nil,
-            currentReasoningLevel: nil,
-            activityStatus: "Waiting for approval",
             cwd: nil,
             createdAt: "2026-08-26T10:00:00Z",
             updatedAt: "2026-08-26T10:00:00Z",
-            canSend: true,
-            sendUnavailableReason: nil,
-            capabilities: nil,
             turnCount: 1,
             items: [item]
         )
@@ -61,21 +53,13 @@ struct SessionSupplementaryProjectionTests {
         #expect(confirmation?.summary == "Review the migration")
 
         item.collaborationConfirmationStatus = "confirmed"
-        let resolved = CodexThreadDetail(
+        let resolved = SessionTimelineSnapshot(
             id: detail.id,
             title: detail.title,
-            status: .complete,
             source: detail.source,
-            connectionStatus: detail.connectionStatus,
-            currentModel: nil,
-            currentReasoningLevel: nil,
-            activityStatus: nil,
             cwd: nil,
             createdAt: detail.createdAt,
             updatedAt: detail.updatedAt,
-            canSend: true,
-            sendUnavailableReason: nil,
-            capabilities: nil,
             turnCount: 1,
             items: [item]
         )

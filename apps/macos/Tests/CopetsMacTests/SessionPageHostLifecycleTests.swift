@@ -107,7 +107,7 @@ import CorptieConversation
             entities: EntityAPIClient(appState: source), search: UnifiedSearchNavigation(), sourceState: source)
         return (inputs, source, client, timeline)
     }
-    private func detail(_ count: Int) -> CodexThreadDetail {
+    private func detail(_ count: Int) -> SessionTimelineSnapshot {
         ChatPerformanceFixture.make(configuration: .init(turnCount: count, rawItemCount: count * 3,
             longMessageCharacters: 32)).detail
     }
@@ -139,7 +139,7 @@ import CorptieConversation
         XCTAssertNotNil(inputs.actionSession(generation: inputs.activity.generation))
         let before = inputs.refreshCount
         inputs.setLiveResizing(false)
-        XCTAssertEqual(inputs.detail, timeline.presentationDetail)
+        XCTAssertEqual(inputs.timelineSnapshot, timeline.presentationDetail)
         XCTAssertEqual(inputs.detailPresentationRevision, timeline.presentationRevision)
         XCTAssertNotNil(inputs.displayCache)
         inputs.setLiveResizing(false)
@@ -153,11 +153,11 @@ import CorptieConversation
         inputs.freeze()
         timeline.apply(detail(8))
         inputs.resume()
-        XCTAssertEqual(inputs.detail, timeline.presentationDetail, "A returning page immediately reads the current snapshot")
+        XCTAssertEqual(inputs.timelineSnapshot, timeline.presentationDetail, "A returning page immediately reads the current snapshot")
         timeline.apply(detail(9)); await settle()
         inputs.retire()
         inputs.setLiveResizing(false)
-        XCTAssertNil(inputs.detail)
+        XCTAssertNil(inputs.timelineSnapshot)
     }
 
     func testResidentHostOnlyDefersItsOwnWindowAndDiscardsHeldWorkOnClose() async throws {
@@ -179,7 +179,7 @@ import CorptieConversation
         let center = NotificationCenter.default
         center.post(name: NSWindow.willStartLiveResizeNotification, object: other)
         timeline.apply(detail(2)); await settle()
-        XCTAssertEqual(inputs.detail, timeline.presentationDetail)
+        XCTAssertEqual(inputs.timelineSnapshot, timeline.presentationDetail)
         let first = inputs.detailPresentationRevision
         center.post(name: NSWindow.willStartLiveResizeNotification, object: window)
         timeline.apply(detail(3)); await settle()
@@ -201,7 +201,7 @@ import CorptieConversation
         defer { inputs.retire() }
         timeline.apply(detail(1), timelineRevision: 1)
         inputs.resume(); await settle()
-        let first = inputs.detail
+        let first = inputs.timelineSnapshot
         inputs.freeze(); let count = inputs.refreshCount
         XCTAssertEqual(inputs.subscriptionCount, 0)
         for revision in 2...6 { timeline.apply(detail(revision), timelineRevision: revision) }
@@ -209,10 +209,10 @@ import CorptieConversation
         client.sessionCommandController.setSendFailure("Original Session only", sessionID: inputs.scope.sessionID)
         await settle()
         XCTAssertEqual(inputs.refreshCount, count)
-        XCTAssertEqual(inputs.detail, first)
+        XCTAssertEqual(inputs.timelineSnapshot, first)
         XCTAssertNil(inputs.sendFailure)
         inputs.resume(); await settle()
-        XCTAssertEqual(inputs.detail, timeline.detail)
+        XCTAssertEqual(inputs.timelineSnapshot, timeline.detail)
         XCTAssertEqual(inputs.sendFailure, "Original Session only")
         let countAfterResume = inputs.subscriptionCount
         XCTAssertGreaterThan(countAfterResume, 0)
@@ -230,12 +230,12 @@ import CorptieConversation
         defer { inputs.retire() }
         timeline.apply(detail(1), timelineRevision: 249)
         inputs.resume()
-        let oldItems = inputs.detail?.items
+        let oldItems = inputs.timelineSnapshot?.items
         timeline.apply(detail(6), timelineRevision: 563)
-        XCTAssertEqual(inputs.detail?.items, oldItems)
+        XCTAssertEqual(inputs.timelineSnapshot?.items, oldItems)
         inputs.reconcileVisibleTimeline()
-        XCTAssertEqual(inputs.detail?.items, timeline.presentationDetail?.items)
-        XCTAssertNotEqual(inputs.detail?.items, oldItems)
+        XCTAssertEqual(inputs.timelineSnapshot?.items, timeline.presentationDetail?.items)
+        XCTAssertNotEqual(inputs.timelineSnapshot?.items, oldItems)
         XCTAssertEqual(inputs.detailPresentationRevision, timeline.presentationRevision)
     }
 
@@ -277,7 +277,7 @@ import CorptieConversation
         XCTAssertEqual(inputs.subscriptionCount, 0)
         inputs.resume()
         XCTAssertTrue(inputs.retired)
-        XCTAssertNil(inputs.detail)
+        XCTAssertNil(inputs.timelineSnapshot)
         XCTAssertFalse(inputs.activity.isActive)
     }
     func testNativeHostSkipsHiddenSourceChangesThenPresentsLatestOnResume() async {
@@ -355,7 +355,7 @@ import CorptieConversation
         }
         let host = NSHostingView(rootView: SessionMessageComposerSurface(sessionId: inputs.scope.sessionID,
             draftRepository: drafts, modelCatalog: client.modelCatalog, backendClient: client,
-            compact: true, status: .complete, isReady: true, notReadyReason: nil, activityStatus: nil,
+            compact: true, isReady: true, notReadyReason: nil, activityStatus: nil,
             renderInputs: inputs))
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 600, height: 120),
             styleMask: [.borderless], backing: .buffered, defer: false)
@@ -386,10 +386,8 @@ import CorptieConversation
         _ = NSApplication.shared
         let (inputs, _, client, timeline) = makeInputs()
         client.markBackendConnectedFromSessionStream()
-        let empty = CodexThreadDetail(id: "thread", title: "Welcome", status: .complete,
-            source: nil, connectionStatus: nil, currentModel: nil, currentReasoningLevel: nil,
-            activityStatus: nil, cwd: nil, createdAt: "", updatedAt: "", canSend: true,
-            sendUnavailableReason: nil, capabilities: nil, turnCount: 0, items: [])
+        let empty = SessionTimelineSnapshot(id: "thread", title: "Welcome",
+            source: nil, cwd: nil, createdAt: "", updatedAt: "", turnCount: 0, items: [])
         timeline.apply(empty)
         inputs.resume(); await settle()
         let drafts = ComposerDraftRepository()
@@ -611,10 +609,8 @@ import CorptieConversation
         let message = try JSONDecoder().decode(CodexThreadItem.self, from: JSONSerialization.data(withJSONObject: [
             "id": "short-reply", "turnId": "short-turn", "turnStatus": "completed",
             "type": "agentMessage", "title": "", "text": sentence, "status": "completed"]))
-        let detail = CodexThreadDetail(id: "short-thread", title: "Short history", status: .complete,
-            source: nil, connectionStatus: nil, currentModel: nil, currentReasoningLevel: nil,
-            activityStatus: nil, cwd: nil, createdAt: "", updatedAt: "", canSend: true,
-            sendUnavailableReason: nil, capabilities: nil, turnCount: 1, items: [message])
+        let detail = SessionTimelineSnapshot(id: "short-thread", title: "Short history",
+            source: nil, cwd: nil, createdAt: "", updatedAt: "", turnCount: 1, items: [message])
         timeline.apply(detail); inputs.resume(); await settle()
         let suite = "short-history-dock-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -701,10 +697,8 @@ import CorptieConversation
             text: "Command \($0)\nExecution detail", status: "inProgress") }
         let reply = item("collapse-reply", turn: "collapse-turn", type: "agentMessage",
             text: "我先查看实际消息和执行记录，确认连续输入的处理阶段。\n完整正文必须位于清单上方。", status: "inProgress")
-        timeline.apply(CodexThreadDetail(id: "collapse-thread", title: "Collapse", status: .running,
-            source: nil, connectionStatus: nil, currentModel: nil, currentReasoningLevel: nil,
-            activityStatus: nil, cwd: nil, createdAt: "", updatedAt: "", canSend: true,
-            sendUnavailableReason: nil, capabilities: nil, turnCount: 11, items: history + tools + [reply]))
+        timeline.apply(SessionTimelineSnapshot(id: "collapse-thread", title: "Collapse",
+            source: nil, cwd: nil, createdAt: "", updatedAt: "", turnCount: 11, items: history + tools + [reply]))
         inputs.resume(); await settle()
         let suite = "process-collapse-dock-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -792,10 +786,8 @@ import CorptieConversation
         }
         let submitted = CodexThreadItem(id: "gap-input", turnId: "gap-turn", turnStatus: "inProgress",
             type: "userMessage", title: "", text: "开始开发", options: nil, status: "processing", createdAt: nil)
-        timeline.apply(CodexThreadDetail(id: "gap-thread", title: "Gap", status: .running,
-            source: nil, connectionStatus: nil, currentModel: nil, currentReasoningLevel: nil,
-            activityStatus: nil, cwd: nil, createdAt: "", updatedAt: "", canSend: true,
-            sendUnavailableReason: nil, capabilities: nil, turnCount: 16, items: history + [submitted]))
+        timeline.apply(SessionTimelineSnapshot(id: "gap-thread", title: "Gap",
+            source: nil, cwd: nil, createdAt: "", updatedAt: "", turnCount: 16, items: history + [submitted]))
         inputs.resume(); await settle()
         let suite = "process-gap-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -1139,8 +1131,8 @@ import CorptieConversation
 
     func testRealResidentPagesWarmSwitchLatencyAndIncrementalMemory() async throws {
         _ = NSApplication.shared
-        let client = BackendClient(), drafts = ComposerDraftRepository()
-        let source = client.appState
+        let source = AppStateStore()
+        let client = BackendClient(appState: source), drafts = ComposerDraftRepository()
         let cache = SessionPresentationCache(), viewport = SessionViewportController(repository: nil)
         let detailPresentation = ConversationDetailPresentationRepository(), layout = PanelLayoutState()
         let fixture = ChatPerformanceFixture.make(configuration: .init(turnCount: 12, rawItemCount: 240, longMessageCharacters: 2000))
@@ -1180,7 +1172,8 @@ import CorptieConversation
         }
         func show(_ id: String) {
             XCTAssertTrue(controller.presentOpeningPage(sessionID: id, title: id) {
-                if let value = source.session(id) { client.select(session: value) }
+                // Measure page activation with resident data, without issuing network requests for fixture IDs.
+                _ = client.sessionSelectionController.select(id)
             })
             XCTAssertEqual(controller.visiblePage?.inputs.scope.sessionID, id)
         }
@@ -1258,7 +1251,7 @@ import CorptieConversation
         let inputs: SessionPageRenderInputs
         let counter: Counter
         var body: some View {
-            let _ = { counter.count += 1; counter.lastItemCount = inputs.detail?.items.count; counter.lastFailure = inputs.sendFailure }()
+            let _ = { counter.count += 1; counter.lastItemCount = inputs.timelineSnapshot?.items.count; counter.lastFailure = inputs.sendFailure }()
             Text(inputs.session.title + " / " + (inputs.sendFailure ?? ""))
         }
     }

@@ -1085,7 +1085,11 @@ final class PadWorkspace {
         if previous != messages { messageRevision += 1 }
     }
     var before: String?
-    var capabilities: ClientSessionCapabilities?
+    var capabilities: ClientSessionCapabilities? {
+        didSet {
+            if capabilities?.composer == false { composerConfiguration = nil }
+        }
+    }
     @ObservationIgnored var lastOpenedMobileTaskID: String?
     @ObservationIgnored var lastOpenedMobileTaskScope: String?
 
@@ -1656,38 +1660,21 @@ final class PadWorkspace {
             return
         }
         clearConversationReadNotice(.messages)
-        capabilities = snapshot.capabilities
         if let incoming = snapshot.usage { applyUsage(incoming) }
-        mergeComposerConfiguration(snapshot.composer, capabilities: snapshot.capabilities)
         applyLatestWindow(snapshot.messages.items, cursor: snapshot.messages.nextBefore, revision: snapshot.revision,
             authoritativeItemIDs: snapshot.messages.authoritativeItemIds,
             supplementalItemIDs: snapshot.messages.supplementalItemIds)
         // A fresh account and session context already arrived in this timeline window.
         if let usage = snapshot.usage, usage.accountFresh == true, usage.context != nil,
-           usage.account != nil, usage.sessionId == snapshot.capabilities.sessionId {
+           usage.account != nil, isSelectedTimeline(usage.sessionId) {
             usageRevision = messageRevision
         }
         if let connection {
-            markTimelineAuthoritative(connection, sessionIDs: [snapshot.sessionId, snapshot.capabilities.sessionId])
+            markTimelineAuthoritative(connection, sessionIDs: [snapshot.sessionId, snapshot.messages.sessionId])
         }
         if let selection { saveResidentState(for: selection) }
         isLoadingDetail = false
         liveStatus = "实时连接正常"
-    }
-
-    /// A timeline snapshot may omit composer data after a transient catalog
-    /// failure. Keep a separately loaded configuration unless the capability
-    /// is authoritatively unsupported.
-    func mergeComposerConfiguration(
-        _ incoming: ClientComposerConfiguration?,
-        capabilities: ClientSessionCapabilities
-    ) {
-        if capabilities.composer != true {
-            composerConfiguration = nil
-        } else if let incoming {
-            composerConfiguration = incoming
-            clearConversationReadNotice(.composer)
-        }
     }
 
     @discardableResult

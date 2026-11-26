@@ -18,15 +18,15 @@ final class SessionTimelineHistoryController: ObservableObject {
     private let baseURL: URL
     private let selection: SessionSelectionController
     private let sessionForID: (String) -> TaskSession?
-    private let detailForSession: (String) -> CodexThreadDetail?
-    private let publishSessionDetail: (CodexThreadDetail, String) -> Void
+    private let detailForSession: (String) -> SessionTimelineSnapshot?
+    private let publishSessionDetail: (SessionTimelineSnapshot, String) -> Void
     private let requestTimelineWindow: (URL) async throws -> SessionTimelineWindowResponse
     private let requestEarlierHistoryPage: (URL) async throws -> SessionHistoryResponse
 
     init(baseURL: URL, selection: SessionSelectionController,
          sessionForID: @escaping (String) -> TaskSession?,
-         detailForSession: @escaping (String) -> CodexThreadDetail?,
-         publishSessionDetail: @escaping (CodexThreadDetail, String) -> Void,
+         detailForSession: @escaping (String) -> SessionTimelineSnapshot?,
+         publishSessionDetail: @escaping (SessionTimelineSnapshot, String) -> Void,
          requestTimelineWindow: @escaping (URL) async throws -> SessionTimelineWindowResponse = { url in
              let (data, response) = try await URLSession.shared.data(from: url)
              guard let httpResponse = response as? HTTPURLResponse,
@@ -122,29 +122,20 @@ final class SessionTimelineHistoryController: ObservableObject {
                 window.items,
                 with: latest.items, retainedTailLimit: retainedTailLimit
             )
-            let merged = CodexThreadDetail(
+            let merged = SessionTimelineSnapshot(
                 id: latest.id,
                 title: latest.title,
-                status: latest.status,
                 source: latest.source,
-                connectionStatus: latest.connectionStatus,
-                currentModel: latest.currentModel,
-                currentReasoningLevel: latest.currentReasoningLevel,
-                activityStatus: latest.activityStatus,
                 cwd: latest.cwd,
                 createdAt: latest.createdAt,
                 updatedAt: latest.updatedAt,
-                canSend: latest.canSend,
-                sendUnavailableReason: latest.sendUnavailableReason,
-                capabilities: latest.capabilities,
                 turnCount: latest.turnCount,
                 items: mergedItems,
                 lastAgentMessageSequence: latest.lastAgentMessageSequence,
                 hasMoreHistory: window.hasEarlier || (window.hasLater && mergedItems.contains {
                     $0.supplementalHistoryContext == true
                 }),
-                historyItemsCount: latest.historyItemsCount,
-                actions: latest.actions
+                historyItemsCount: latest.historyItemsCount
             )
             publishSessionDetail(merged, session.id)
             return .found
@@ -244,27 +235,18 @@ final class SessionTimelineHistoryController: ObservableObject {
                SessionHistoryPageMerger.oldestHistoryItem(in: mergedItems)?.id == oldest.id {
                 throw BackendError.message(L10n("The history page did not advance."))
             }
-            let merged = CodexThreadDetail(
+            let merged = SessionTimelineSnapshot(
                 id: current.id,
                 title: current.title,
-                status: current.status,
                 source: current.source,
-                connectionStatus: current.connectionStatus,
-                currentModel: current.currentModel,
-                currentReasoningLevel: current.currentReasoningLevel,
-                activityStatus: current.activityStatus,
                 cwd: current.cwd,
                 createdAt: current.createdAt,
                 updatedAt: current.updatedAt,
-                canSend: current.canSend,
-                sendUnavailableReason: current.sendUnavailableReason,
-                capabilities: current.capabilities,
                 turnCount: current.turnCount,
                 items: mergedItems,
                 lastAgentMessageSequence: current.lastAgentMessageSequence,
                 hasMoreHistory: page.hasMoreHistory,
-                historyItemsCount: page.historyItemsCount,
-                actions: current.actions
+                historyItemsCount: page.historyItemsCount
             )
             publishSessionDetail(merged, session.id)
             let nextState: EarlierHistoryLoadState = page.hasMoreHistory == true ? .idle : .exhausted

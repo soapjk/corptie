@@ -10,7 +10,7 @@ struct ChatPerformanceFixture: Sendable {
     }
 
     let session: TaskSession
-    let detail: CodexThreadDetail
+    let detail: SessionTimelineSnapshot
 
     static func make(configuration: Configuration = .standard) -> ChatPerformanceFixture {
         precondition(configuration.turnCount > 0)
@@ -93,21 +93,13 @@ struct ChatPerformanceFixture: Sendable {
             }
         }
 
-        let detail = CodexThreadDetail(
+        let detail = SessionTimelineSnapshot(
             id: sessionId,
             title: session.title,
-            status: .complete,
             source: "fixture",
-            connectionStatus: "connected",
-            currentModel: "fixture-model",
-            currentReasoningLevel: nil,
-            activityStatus: nil,
             cwd: session.external?.cwd,
             createdAt: createdAt,
             updatedAt: createdAt,
-            canSend: false,
-            sendUnavailableReason: "Performance fixture is read-only.",
-            capabilities: nil,
             turnCount: configuration.turnCount,
             items: items
         )
@@ -116,9 +108,9 @@ struct ChatPerformanceFixture: Sendable {
 
     static func appendingStreamStep(
         _ step: Int,
-        to detail: CodexThreadDetail,
+        to detail: SessionTimelineSnapshot,
         finalStep: Int = 200
-    ) -> CodexThreadDetail {
+    ) -> SessionTimelineSnapshot {
         guard let lastIndex = detail.items.indices.last else { return detail }
         var items = detail.items
         let previous = items[lastIndex]
@@ -176,24 +168,15 @@ struct ChatPerformanceFixture: Sendable {
             fileChanges: previous.fileChanges,
             turnDiff: previous.turnDiff
         )
-        return CodexThreadDetail(
+        return SessionTimelineSnapshot(
             id: detail.id,
             title: detail.title,
-            status: step >= finalStep ? .complete : .running,
             source: detail.source,
-            connectionStatus: detail.connectionStatus,
-            currentModel: detail.currentModel,
-            currentReasoningLevel: detail.currentReasoningLevel,
-            activityStatus: step >= finalStep ? nil : "Streaming fixture",
             cwd: detail.cwd,
             createdAt: detail.createdAt,
             updatedAt: "2026-08-12T00:00:\(String(format: "%02d", step % 60)).000Z",
-            canSend: detail.canSend,
-            sendUnavailableReason: detail.sendUnavailableReason,
-            capabilities: detail.capabilities,
             turnCount: detail.turnCount,
-            items: items,
-            actions: detail.actions
+            items: items
         )
     }
 

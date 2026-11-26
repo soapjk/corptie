@@ -32,7 +32,7 @@ final class ChatTimelineRealHistoryAuditTests: XCTestCase {
 
         for provider in providers {
             let candidates = sessions.filter { $0.external?.provider == provider }
-            var snapshots: [(TaskSession, CodexThreadDetail)] = []
+            var snapshots: [(TaskSession, SessionTimelineSnapshot)] = []
             for session in candidates {
                 let data = try Data(contentsOf: baseURL.appending(path: "sessions/\(session.id)/stored-snapshot"))
                 snapshots.append((
