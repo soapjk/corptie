@@ -640,6 +640,12 @@ struct RepositoryWorktreeManagerView: View {
                     }
                 }
             }
+            ForEach(worktree.sessions, id: \.logicalSessionId) { association in
+                if let id = association.sessionId {
+                    Button(association.title ?? id) { openSession(association) }
+                        .font(.caption).buttonStyle(.link).lineLimit(1)
+                }
+            }
             Text(worktree.path)
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(CorptiePalette.mutedText)
@@ -694,7 +700,16 @@ struct RepositoryWorktreeManagerView: View {
                    push.pending {
                     mainPushBadge(worktree, push: push)
                 }
-                worktreeSessionsBadge(worktree)
+                if worktree.sessions.isEmpty {
+                    Button {
+                        newSessionPanel.show(backendClient: backendClient, workspacePath: worktree.path)
+                    } label: {
+                        Label(L10n("No associated sessions"), systemImage: "plus.bubble")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(CorptiePalette.amber)
+                    .help(L10n("Create a session in this Worktree"))
+                }
             }
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(CorptiePalette.secondaryText)
@@ -794,45 +809,9 @@ struct RepositoryWorktreeManagerView: View {
         }
     }
 
-    @ViewBuilder
-    private func worktreeSessionsBadge(_ worktree: RepositoryWorktreeStatus) -> some View {
-        if worktree.sessions.isEmpty {
-            Button {
-                newSessionPanel.show(backendClient: backendClient, workspacePath: worktree.path)
-            } label: {
-                Label(L10n("No associated sessions"), systemImage: "plus.bubble")
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(CorptiePalette.amber)
-            .help(L10n("Create a session in this Worktree"))
-        } else if worktree.sessions.count == 1, let association = worktree.sessions.first {
-            Button {
-                openSession(association)
-            } label: {
-                Label(L10nFormat("%d sessions", worktree.sessions.count), systemImage: "bubble.left.and.bubble.right")
-            }
-            .buttonStyle(.plain)
-            .help(association.title ?? L10n("Open associated session"))
-        } else {
-            Menu {
-                ForEach(worktree.sessions, id: \.logicalSessionId) { association in
-                    Button(association.title ?? association.sessionId ?? association.logicalSessionId) {
-                        openSession(association)
-                    }
-                }
-            } label: {
-                Label(L10nFormat("%d sessions", worktree.sessions.count), systemImage: "bubble.left.and.bubble.right")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help(L10n("Open associated session"))
-        }
-    }
-
     private func openSession(_ association: RepositoryWorktreeSession) {
-        guard let sessionId = association.sessionId,
-              let session = backendClient.sessions.first(where: { $0.id == sessionId }) else { return }
-        backendClient.select(session: session, focusComposer: true)
+        guard let sessionId = association.sessionId else { return }
+        AppTabRouter.shared.openSession(sessionId, source: .userSelection)
         RepositoryWorktreeWindowManager.shared.close()
     }
 

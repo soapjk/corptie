@@ -681,7 +681,7 @@
 "Re-preflight" = "Re-preflight";
 "Generate a reviewable local-only integration plan before anything is changed." = "Generate a reviewable local-only integration plan before anything is changed.";
 "Generate Integration Plan" = "Generate Integration Plan";
-"Merge All into main" = "Merge All into main";
+"Merge into Target Branch" = "Merge into Target Branch";
 "Clean Up Orphaned Worktrees" = "Clean Up Orphaned Worktrees";
 "Preparing Worktree merge…" = "Preparing Worktree merge…";
 "The integration state changed. Cancel this operation and start again." = "The integration state changed. Cancel this operation and start again.";
@@ -2415,3 +2415,26 @@
 "Retry loading Artifacts" = "Retry loading Artifacts";
 
 "This Artifact is read-only in this task." = "This Artifact is read-only in this task.";
+
+"Branches and Worktrees" = "Branches and Worktrees";
+"Search branches and Worktrees" = "Search branches and Worktrees";
+"No Worktree checked out" = "No Worktree checked out";
+"No matching branches or Worktrees" = "No matching branches or Worktrees";
+"Remote tracking" = "Remote tracking";
+"No upstream configured" = "No upstream configured";
+"%@ · upstream reference missing" = "%@ · upstream reference missing";
+"%@ · comparison unavailable" = "%@ · comparison unavailable";
+"%@ · up to date" = "%@ · up to date";
+"%@ · diverged ↑%d ↓%d" = "%@ · diverged ↑%d ↓%d";
+"%@ · %d ahead" = "%@ · %d ahead";
+"%@ · %d behind" = "%@ · %d behind";
+"Repository last fetched: %@" = "Repository last fetched: %@";
+"Repository fetch time unavailable" = "Repository fetch time unavailable";
+"Fetch" = "Fetch";
+"Pull (fast-forward)" = "Pull (fast-forward)";
+"Push" = "Push";
+"Publish to %@" = "Publish to %@";
+"Publish branch" = "Publish branch";
+"Set upstream" = "Set upstream";
+"Branch operation completed." = "Branch operation completed.";
+"Could not load branches: %@" = "Could not load branches: %@";
