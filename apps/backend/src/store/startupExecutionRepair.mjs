@@ -1,6 +1,8 @@
 import { awaitingDispatchReceipt } from '../utils/dispatchDecision.mjs';
 import { isDirectUserMessageSource } from "../application/directUserTaskCreationAuthorization.mjs";
 import { parseJson } from "./storedJson.mjs";
+import { ExecutionChecklistService } from "../application/executionChecklistService.mjs";
+import { ExecutionChecklistContinuationDatabaseService } from "./executionChecklistContinuationDatabaseService.mjs";
 import { isMainThread } from "node:worker_threads";
 
 export const RESTART_INTERRUPTION = "Execution interrupted by application restart; the message was not resent.";
@@ -10,9 +12,25 @@ export function reconcileStartupExecution(store, coordinationTurns) {
     code: "DATABASE_WORKER_REQUIRED"
   });
   const queued = new Map();
+  const continuations = new ExecutionChecklistContinuationDatabaseService({ store,
+    checklists: new ExecutionChecklistService({ store }), readOnly: true });
+  function retiredReason(operation, source) {
+    const row = store.selectOne("SELECT * FROM session_mailbox_messages WHERE message_id=? AND operation_id=?",
+      [source.mailboxMessageId, operation.task_id]);
+    const authorization = parseJson(row?.authorization_json, {});
+    if (!row || authorization?.purpose !== "checklist_continuation") return null;
+    try {
+      continuations.validate(row, authorization);
+      return null;
+    } catch (error) {
+      if (error.code === "CHECKLIST_OWNER_UNAVAILABLE") return null;
+      if (error.code !== "CHECKLIST_CONTINUATION_RETIRED") throw error;
+      return { code: error.code, kind: "rejected", message: error.message };
+    }
+  }
   const counts = store.runInTransaction(() => {
     coordinationTurns.recover((sessionId, operationId) => queued.set(operationId, sessionId));
-    const result = store.reconcileInterruptedSessionExecutionAtStartup(undefined, [...queued.keys()]);
+    const result = store.reconcileInterruptedSessionExecutionAtStartup(undefined, [...queued.keys()], retiredReason);
     // Register only operations whose durable state proves that Provider dispatch
     // never started. The original IDs preserve reliable-message deduplication.
     let cursor = "";
@@ -62,7 +80,7 @@ export function isReceiptMissingDelivery(delivery) {
 }
 
 
-export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selectAll, runInTransaction, db, scheduleSave }, timestamp = new Date().toISOString(), retainedQueuedIds = []) {
+export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selectAll, runInTransaction, db, scheduleSave }, timestamp = new Date().toISOString(), retainedQueuedIds = [], retiredReason = null) {
   const retained = new Set(retainedQueuedIds);
   const counts = { tasks: 0, deliveries: 0, collaborationDeliveries: 0, sessionCollaborationDeliveries: 0, turns: 0 };
   runInTransaction(() => {
@@ -146,6 +164,25 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
         const deliveryAttempted = delivery && (delivery.attempt_count > 0 || delivery.last_attempt_at
           || delivery.provider_turn_id || delivery.provider_acknowledged_at
           || ["dispatching", "accepted", "processing"].includes(delivery.status));
+        if (operation.status === "running" && source.checklistContinuation && source.mailboxMessageId
+            && !turnId && !source.runtimeDispatchAttempted && !source.mailboxDispatchAttempted && !source.batchId
+            && !deliveryAttempted && (!delivery || delivery.message_id === operation.task_id)) {
+          const reason = retiredReason?.(operation, source);
+          if (reason) {
+            db.run(`UPDATE agent_operations SET status='failed', completed_at=?, updated_at=?, last_error=?,
+              source_json=?, execution_evidence_json=? WHERE task_id=?`, [timestamp, timestamp, reason.message,
+              JSON.stringify({ ...source, dispatchBlock: reason }), JSON.stringify({ ...evidence, restartRecovery: {
+                state: "not_sent", code: reason.code, observedAt: timestamp } }), operation.task_id]);
+            counts.tasks += db.getRowsModified();
+            if (delivery) {
+              db.run("UPDATE message_deliveries SET status='failed', last_error=?, updated_at=? WHERE delivery_id=?",
+                [reason.message, timestamp, delivery.delivery_id]);
+              counts.deliveries += db.getRowsModified();
+            }
+            projectRecoveryState(operation, source, "failed", reason.message, reason);
+            continue;
+          }
+        }
         const awaitingReceipt = awaitingDispatchReceipt({executionEvidence: evidence});
         const externallyAttempted = Boolean(turnId || source.runtimeDispatchAttempted || source.mailboxDispatchAttempted || deliveryAttempted || awaitingReceipt);
         const ordinaryMessage = isDirectUserMessageSource(source.type)

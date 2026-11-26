@@ -115,7 +115,12 @@ export function createRuntimeAgentWorkQueue({
   async function drainAgentWork(sessionId) {
     if (draining.has(sessionId)) return;
     draining.add(sessionId);
-    try { await drain(sessionId); } finally { draining.delete(sessionId); }
+    try {
+      let result;
+      do {
+        result = await drain(sessionId);
+      } while (result === 'retired');
+    } finally { draining.delete(sessionId); }
   }
   async function drain(sessionId) {
     let state = await snapshot(sessionId);
@@ -191,6 +196,10 @@ export function createRuntimeAgentWorkQueue({
       const prepared = await store.prepareRuntimeQueueDispatch(claimed, { observedRun: state.runIdentity,
         reconciledIdle: idle, hostDecision: host, supportsNoTools: host.supportsNoTools === true });
       if (!prepared?.prepared) {
+        if (prepared?.task?.status === 'failed' && prepared.task.source?.dispatchBlock?.code === 'CHECKLIST_CONTINUATION_RETIRED') {
+          forgetRuntimeQueuedWork(sessionId, claimed.taskId);
+          return 'retired';
+        }
         if (prepared?.task?.status === 'queued') registerRuntimeQueuedWork(sessionId, prepared.task.taskId);
         return;
       }
