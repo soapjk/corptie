@@ -1,3 +1,4 @@
+import { inspectArtifactMarkdownCommit } from "./artifactMarkdownCommitGate.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ const FORBIDDEN_INTERNAL_PATHS = new Set(["corptie-artifact-hooks", "info/exclud
 // Stage into an isolated candidate index, validate the complete tree, then
 // atomically promote that index. The user's real index remains untouched when
 // validation rejects a path.
-export async function stageValidatedIntegrationTree({ cwd, execFile }) {
+export async function stageValidatedIntegrationTree({ cwd, execFile, verifyPromotion }) {
   const repositoryRoot = (await git(execFile, cwd, ["rev-parse", "--show-toplevel"])).trim();
   const rawIndexPath = (await git(execFile, cwd, ["rev-parse", "--git-path", "index"])).trim();
   const indexPath = isAbsolute(rawIndexPath) ? rawIndexPath : resolve(cwd, rawIndexPath);
@@ -55,6 +56,14 @@ export async function stageValidatedIntegrationTree({ cwd, execFile }) {
       error.recoverable = true;
       error.violations = violations;
       throw error;
+    }
+    if (verifyPromotion) {
+      const review = await inspectArtifactMarkdownCommit(cwd, {verifyPromotion, indexPath: candidateIndex});
+      if (!review.ok) {
+        const examples = review.violations.slice(0, 3).map(v => v.path ? `${v.path} (${v.code})` : v.code);
+        throw Object.assign(new Error(`有 ${review.violations.length} 项未通过 Worktree 提交检查：${examples.join("、")}。`),
+          {code: "GIT_ARTIFACT_POLICY_REJECTED", violations: review.violations, statusCode: 409});
+      }
     }
     if ((await fileFingerprint(indexPath)) !== originalFingerprint) {
       const error = new Error("The Git index changed while the integration candidate was being validated.");

@@ -300,7 +300,7 @@ export function createCoordinationDatabaseDomain(database, options = {}) {
       try {
         const row=dispatch.get(id);
         if(row?.parent_task_id!==parentId || JSON.parse(row.request_json).action!=="request_reclamation"
-          || row.status==="cancelled" || store.selectOne("SELECT 1 FROM task_coordination_dispatches newer WHERE newer.target_task_id=? AND newer.rowid>(SELECT rowid FROM task_coordination_dispatches WHERE dispatch_id=?) AND json_extract(newer.request_json,'$.action') IN ('send','create') LIMIT 1",[row.target_task_id,id]))fail("CHILD_REQUEST_SUPERSEDED");
+          || row.status==="cancelled")fail("CHILD_REQUEST_SUPERSEDED");
         dispatch.sourceContext(row);
         store.runInTransaction(()=>dispatch.handoffReclamation(row));
         dispatch.progress.scheduleDispatch(id);

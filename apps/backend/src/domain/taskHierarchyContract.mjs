@@ -25,5 +25,6 @@ worktreeHierarchySchema.properties.changeState = nullable(text);
 worktreeHierarchySchema.properties.integrationRequirement = nullable(text);
 
 const childActivity = object({phase:text,state:text,reason:text});
+taskHierarchySummarySchema.properties.reclamationBatch = object({completed:count,total:count});
 taskHierarchySummarySchema.properties.activity = childActivity;
 taskHierarchySummarySchema.properties.pendingChildren = { type:"array", items:object({id:text,title:text,activity:childActivity}) };

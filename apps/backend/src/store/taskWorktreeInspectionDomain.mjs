@@ -1,3 +1,4 @@
+import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 export function readTaskWorktreeOccupancy(store, taskId, repositoryId, worktreeId) {
   const routes = store.listLogicalSessionsByWorkspaceId(worktreeId);
@@ -11,7 +12,7 @@ export function readTaskWorktreeOccupancy(store, taskId, repositoryId, worktreeI
       || Boolean(store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }));
   }
   const job = store.listWorktreeIntegrationJobsForWorktree?.(repositoryId, worktreeId)
-    .find(job => ["queued", "running", "paused", "cancellation_requested", "replanning"].includes(job.status));
+    .find(job => integrationOccupiesWorktree(job, worktreeId));
   return { foreign, busy, job };
 }
 

@@ -40,6 +40,7 @@ export function migrateChildTaskDelivery({ db, selectOne, runDataMigrationOnce }
     db.run(`INSERT INTO child_reclamation_receipts(${columns}) SELECT ${columns} FROM child_reclamation_receipts_legacy`);
     db.run("DROP TABLE child_reclamation_receipts_legacy");
   }
+  db.run("CREATE INDEX IF NOT EXISTS reclamation_parent_dispatch ON child_reclamation_receipts(parent_task_id,dispatch_id,completed_at)");
   db.run(`CREATE TABLE IF NOT EXISTS child_task_delivery_operations (
     operation_id TEXT PRIMARY KEY, child_task_id TEXT NOT NULL REFERENCES tasks(id),
     parent_task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL,

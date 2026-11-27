@@ -1,3 +1,5 @@
+import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
+import { matchesDeliveryJob, waitingForDeliveryResource } from "../domain/childDeliveryJob.mjs";
 import { parkCoordinationEffect } from "./coordinationWaits.mjs";
 import { unresolvedMergeTarget } from "../application/worktreeExecutionBarrier.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
@@ -13,19 +15,6 @@ import {sessionHasActiveRun} from '../utils/sessionPresentation.mjs';
 import {assertChildAutomationAllowed,manualChildHold,MANUAL_CHILD_STOP} from '../application/manualChildStop.mjs';
 const COMMIT_WAIT = "REPOSITORY_COMMIT_IN_PROGRESS";
 const deliveryWaits = new Set([COMMIT_WAIT, "REPOSITORY_BUSY", "TASK_HIERARCHY_BUSY", MANUAL_CHILD_STOP]);
-
-function matchesDeliveryJob(job, git) {
-  if (!job || !git || job.repositoryId !== git.repositoryId || job.plan?.targetWorktreeId !== git.parentWorktreeId
-    || job.plan.sourceWorktreeIds?.length !== 1 || job.plan.sourceWorktreeIds[0] !== git.worktreeId) return false;
-  const source = job.plan.items?.find(item => item.worktreeId === git.worktreeId);
-  return Boolean(git.headOid) && (source?.commitHead ?? source?.sourceHeadBefore) === git.headOid;
-}
-
-function waitingForDeliveryResource(job, git) {
-  if (job?.status !== "paused" || !matchesDeliveryJob(job, git)) return false;
-  return job.phase === "awaiting_repository_commit"
-    || (job.phase === "awaiting_session_idle" && job.waitingForSession?.code === "TASK_HIERARCHY_BUSY");
-}
 
 export class ChildTaskDeliveryDatabaseService {
   constructor({store,onEvent=()=>{},effect}) {
@@ -71,8 +60,8 @@ export class ChildTaskDeliveryDatabaseService {
         if(effect?.phase==='rejected')coordinationEffectHandlers.retryRejectedCoordinationEffect(this.store,effect.effectId);
       }
       if (!existing.completed_at && (actor.type==='user' || dispatchId) && existing.dispatch_id) {
-        const original=this.store.selectOne("SELECT request_json FROM task_coordination_dispatches WHERE dispatch_id=?",[existing.dispatch_id]);
-        if(JSON.parse(original?.request_json??'{}').closeoutMode==='host_on_result' && existing.dispatch_id!==dispatchId){
+        const original=this.store.selectOne("SELECT request_json,runtime_json FROM task_coordination_dispatches WHERE dispatch_id=?",[existing.dispatch_id]);
+        if((JSON.parse(original?.request_json??'{}').closeoutMode ?? JSON.parse(original?.runtime_json??'{}').inheritedCloseoutMode)==='host_on_result' && existing.dispatch_id!==dispatchId){
           this.store.db.run('UPDATE child_reclamation_receipts SET dispatch_id=?,session_id=?,native_user_id=? WHERE task_id=?',
             [dispatchId,dispatchId?actor.id:null,dispatchId?null:actor.id,child.id]);
           const op=this.getOperation(existing.operation_id);
@@ -206,12 +195,35 @@ export class ChildTaskDeliveryDatabaseService {
     // Artifact transfer and cleanup once the original merge has finished.
     this.assertChildIdle(operation.taskId, !waitingForDeliveryResource(job, operation.snapshot.git));
   }
+  resumeChangedSource(operation, deletionId) {
+    return this.store.runInTransaction(() => {
+      const current = this.assertAuthority(operation.operationId);
+      const deletion = this.deletionService.getOperation(deletionId);
+      const task = this.store.getTask(current.taskId);
+      if (current.snapshot.version !== 3 || current.revision !== operation.revision || current.phase !== "cleanup"
+          || current.progress.deletionOperationId !== deletionId || deletion?.taskId !== current.taskId
+          || deletion.input.actor?.type !== "child_delivery" || deletion.input.actor.id !== current.operationId
+          || deletion.state !== "failed" || deletion.errorCode !== "CHILD_DELIVERY_NEW_CHANGES"
+          || task?.deletion_status !== "delete_failed" || task.deletion_worktree_removed_at || deletion.result?.cleanup?.worktreeRemoved) {
+        throw failure("CHILD_DELIVERY_CHANGED", "子树状态已改变，无法从本次清理回执恢复合入。");
+      }
+      this.store.updateTaskDeletionOperation(deletionId, {retryable:false});
+      this.store.markTaskDeletion(task.id, null);
+      this.store.db.run("DELETE FROM worktree_cleanup_claims WHERE operation_id=?", [current.operationId]);
+      const progress = {...current.progress, codeDelivered:false, cleanupAttempt:(current.progress.cleanupAttempt ?? 0)+1};
+      delete progress.deletionOperationId;
+      delete progress.gitJobId;
+      const next = this.advance(current,{state:"queued",phase:"code",progress,errorCode:null,errorMessage:null});
+      this.wake(next.operationId);
+      return next;
+    });
+  }
   claimCleanupResource(operation) {
     return this.store.runInTransaction(() => {
       const current = assertChildDeliveryAuthority(this.store,operation.operationId,{requiredPhase:"cleanup"});
       if (current.revision !== operation.revision) throw failure("CHILD_DELIVERY_CHANGED","清理作业已变化。");
       const git = current.snapshot.git;
-      if (this.integrationOwners(git.repositoryId,git.worktreeId).some(job => job.status !== "canceled")) return false;
+      if (this.integrationOwners(git.repositoryId,git.worktreeId).some(job => integrationOccupiesWorktree(job,git.worktreeId))) return false;
       this.store.db.run("INSERT OR IGNORE INTO worktree_cleanup_claims(repository_id,worktree_id,operation_id) VALUES(?,?,?)",
         [git.repositoryId,git.worktreeId,current.operationId]);
       const owner = this.store.selectOne("SELECT operation_id FROM worktree_cleanup_claims WHERE repository_id=? AND worktree_id=?",
@@ -236,7 +248,7 @@ export class ChildTaskDeliveryDatabaseService {
       const owners = this.integrationOwners(git.repositoryId, wait.resource);
       const owner = wait.condition === "merge_target"
         ? owners.find(job => job.id !== next.progress.gitJobId && unresolvedMergeTarget(job) === wait.resource)
-        : owners.find(job => job.status !== "canceled");
+        : owners.find(job => integrationOccupiesWorktree(job,wait.resource));
       subject = owner?.id;
     } else throw failure("CHILD_DELIVERY_WAIT_INVALID","无效的交付等待条件。");
     const input = {operationId:next.operationId, expectedRevision:next.revision};
@@ -310,13 +322,17 @@ export class ChildTaskDeliveryDatabaseService {
       const rows=this.store.selectAll(`SELECT operation_id FROM child_task_delivery_operations
         WHERE operation_id>? AND state='blocked' AND (json_extract(actor_json,'$.type')='shadow_session'
           OR (phase='cleanup' AND error_code='CHILD_DELIVERY_CLEANUP_FAILED' AND json_extract(progress_json,'$.deletionOperationId') IS NOT NULL)
-          OR (error_code IN ('CHILD_ARTIFACT_DELIVERABLE_MISSING','CHILD_DELIVERY_APPROVAL_INVALID') AND EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.operation_id=child_task_delivery_operations.operation_id AND r.completed_at IS NULL))
+          OR (error_code IN ('CHILD_ARTIFACT_DELIVERABLE_MISSING','CHILD_DELIVERY_APPROVAL_INVALID','COMMIT_REVIEW_CHANGED') AND EXISTS (SELECT 1 FROM child_reclamation_receipts r WHERE r.operation_id=child_task_delivery_operations.operation_id AND r.completed_at IS NULL))
           OR (phase='code' AND error_code IN ('REPOSITORY_BUSY','CHILD_DELIVERY_GIT_PAUSED','UNTRACKED_MERGE_DECISION_REQUIRED')))
         ORDER BY operation_id LIMIT 100`,[after]);
       for(const row of rows){
       const blocked = this.repository.getOperation(row.operation_id);
       if (this.unknownDelivery(blocked.operationId)) continue;
       if (blocked.errorCode === "CHILD_ARTIFACT_DELIVERABLE_MISSING" || (blocked.errorCode === "CHILD_DELIVERY_APPROVAL_INVALID" && this.store.selectOne("SELECT 1 FROM child_reclamation_receipts WHERE operation_id=? AND completed_at IS NULL",[blocked.operationId]))) {this.retry(blocked.operationId);continue;}
+      if (blocked.errorCode === "COMMIT_REVIEW_CHANGED") {
+        this.retry(blocked.operationId);
+        continue;
+      }
       if (blocked.phase === "cleanup" && blocked.errorCode === "CHILD_DELIVERY_CLEANUP_FAILED" &&
           blocked.progress.deletionOperationId) {
         const deletion = this.deletionService.getOperation(blocked.progress.deletionOperationId);

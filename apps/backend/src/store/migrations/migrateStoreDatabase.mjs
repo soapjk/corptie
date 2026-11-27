@@ -416,6 +416,17 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     db.run(artifactRetentionTriggers);
     migrateDispatchResponses({ db, selectAll, selectOne, runDataMigrationOnce });
     repairCompletedDispatchTurns({ db, selectAll, runDataMigrationOnce });
+    runDataMigrationOnce("settle-rejected-unattempted-deliveries-v1", () => {
+      db.run(`UPDATE message_deliveries AS d SET status='failed',last_error=(
+        SELECT op.last_error FROM agent_operations op WHERE op.session_id=d.session_id AND op.status='failed'
+          AND COALESCE(json_extract(op.source_json,'$.messageId'),op.task_id)=d.message_id LIMIT 1)
+        WHERE d.status='queued' AND d.attempt_count=0 AND d.provider_turn_id IS NULL AND d.provider_acknowledged_at IS NULL
+          AND d.message_id IN (SELECT COALESCE(json_extract(op.source_json,'$.messageId'),op.task_id) FROM agent_operations op
+            WHERE op.session_id=d.session_id AND op.status='failed' AND op.target_turn_id IS NULL
+              AND json_extract(op.source_json,'$.dispatchBlock.kind')='rejected')
+          AND NOT EXISTS (SELECT 1 FROM agent_operations live WHERE live.session_id=d.session_id AND live.status IN ('queued','running')
+            AND COALESCE(json_extract(live.source_json,'$.messageId'),live.task_id)=d.message_id)`);
+    });
     report(7); // finalize
 
 }

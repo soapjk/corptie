@@ -1,3 +1,4 @@
+import { integrationOccupiesWorktree } from "../domain/worktreeIntegrationOccupancy.mjs";
 import { matchesRecoveredMergeIndex } from "./integrationMergeRecovery.mjs";
 import { inspectCollision, applyCollision, gitWithLiteralPaths } from "./untrackedMergeDecision.mjs";
 import {isWorkspaceOutcomeUnknown,usesCurrentGitBranch} from "../application/projectWorkspaceOutcome.mjs";
@@ -715,26 +716,38 @@ export class GitWorkspaceManager {
       const assertScope=async()=>{ await input.revalidate(); return (await this.store.assertChildDeliveryCommitScope({reclaiming:input.reclaiming === true,taskId:input.taskId,parentTaskId:input.parentTaskId,worktreeId:input.worktreeId,repositoryId:input.repositoryId,bindingRevision:input.bindingRevision,path:input.path,operationId:input.operationId})); };
       await assertScope();
       if(await this.integrationOperationState(input.path)) throw integrationGitError("GIT_OPERATION_IN_PROGRESS","Finish the existing Git operation first.");
-      const before=await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
-      if (before.files.length || before.violations.length) {
-        const violations = [...before.files, ...before.violations];
-        const examples = violations.slice(0, 3).map(({ path, code }) => path ? `${path} (${code})` : code);
-        throw integrationGitError("GIT_ARTIFACT_POLICY_REJECTED",
-          `有 ${violations.length} 项未通过 Worktree 提交检查：${examples.join("、")}。请在子工作树处理后继续交付。`, { violations });
-      }
-      await input.prepareProtection(input.path);
-      const after=input.reclaiming ? before : await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
-      if(!input.reclaiming && after.state!==before.state) throw integrationGitError("COMMIT_REVIEW_CHANGED","The child files changed during preparation.");
-      await assertScope();
-      await stageValidatedIntegrationTree({cwd:input.path,execFile:this.execFile});
-      await assertScope();
-      const staged=await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
-      if(staged.files.length || staged.violations.length || (!input.reclaiming && staged.contentState!==before.contentState)) {
-        throw integrationGitError("COMMIT_REVIEW_CHANGED","Files changed while staging; review the child again. No commit was created.");
+      let before;
+      if (input.reclaiming) {
+        await input.prepareProtection(input.path);
+        await assertScope();
+        await stageValidatedIntegrationTree({
+          cwd: input.path, execFile: this.execFile, verifyPromotion: input.verifyPromotion ?? (async () => false)
+        });
+      } else {
+        before=await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
+        if (before.files.length || before.violations.length) {
+          const violations = [...before.files, ...before.violations];
+          const examples = violations.slice(0, 3).map(({ path, code }) => path ? `${path} (${code})` : code);
+          throw integrationGitError("GIT_ARTIFACT_POLICY_REJECTED",
+            `有 ${violations.length} 项未通过 Worktree 提交检查：${examples.join("、")}。请在子工作树处理后继续交付。`, { violations });
+        }
+        await input.prepareProtection(input.path);
+        const after=await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
+        if(after.state!==before.state) throw integrationGitError("COMMIT_REVIEW_CHANGED","The child files changed during preparation.");
+        await assertScope();
+        await stageValidatedIntegrationTree({cwd:input.path,execFile:this.execFile});
+        await assertScope();
+        const staged=await this.inspectWorktreeCommitPolicy({path:input.path,repositoryId:input.repositoryId,verifyPromotion:input.verifyPromotion});
+        if(staged.files.length || staged.violations.length || staged.contentState!==before.contentState) {
+          throw integrationGitError("COMMIT_REVIEW_CHANGED","Files changed while staging; review the child again. No commit was created.");
+        }
       }
       await input.prepareProtection(input.path);
       await assertScope();
       if(!input.reclaiming && (await this.gitOutput(input.path,["rev-parse","HEAD"])).trim()!==before.headOid) throw integrationGitError("WORKTREE_HEAD_CHANGED","The child HEAD changed during preparation.");
+      if (input.reclaiming && await this.gitSucceeds(input.path, ["diff", "--cached", "--quiet", "HEAD", "--"])) {
+        return {headOid: (await this.gitOutput(input.path, ["rev-parse", "HEAD"])).trim()};
+      }
       await this.runGit(input.path,["commit","-m",`Corptie: prepare accepted child ${input.taskId}`]);
       return {headOid:(await this.gitOutput(input.path,["rev-parse","HEAD"])).trim()};
     } finally { this.releaseDirectCommit(owner); }
@@ -2596,10 +2609,8 @@ export class GitWorkspaceManager {
       }
     }
     const activeJob = (await this.store.listWorktreeIntegrationJobsForWorktree?.(input.repositoryId,input.sourceWorktreeId))
-      ?.find(job=>["queued","running","paused","cancellation_requested","replanning"].includes(job.status));
-    const reserved = activeJob?.details?.plan?.reservedWorktreeIds ?? activeJob?.details?.plan?.items?.map(item => item.worktreeId) ?? [];
-    if (activeJob && ["queued", "running", "paused", "cancellation_requested", "replanning"].includes(activeJob.status)
-      && (reserved.includes(input.sourceWorktreeId) || (activeJob.details?.plan?.targetWorktreeId ?? activeJob.details?.plan?.mainWorktreeId) === input.sourceWorktreeId)) {
+      ?.find(job => integrationOccupiesWorktree(job, input.sourceWorktreeId));
+    if (activeJob) {
       throw deletionSafetyError("ACTIVE_WORKTREE_INTEGRATION_JOB", `工作树 ${input.sourceWorktreeId} 正由 Git 作业 ${activeJob.id} 使用（${activeJob.phase}）。`);
     }
     if (operation) {
@@ -2668,6 +2679,10 @@ export class GitWorkspaceManager {
       ]);
       discardedCommitCount = Number(counts.trim().split(/\s+/)[1]) || 0;
     }
+    const childDelivery = operation?.input.actor?.type === "child_delivery";
+    if (childDelivery && (dirty || !merged)) {
+      throw deletionSafetyError("CHILD_DELIVERY_NEW_CHANGES", "子工作树有新的改动需要合入父树，目录已保留。");
+    }
     const requiresForceConfirmation = !merged || dirty;
     if (input.safeOnly === true) {
       let error = null;
@@ -2687,7 +2702,14 @@ export class GitWorkspaceManager {
         sourcePath: currentSource.path, sourceBranch: currentSource.branchName,
         forced: requiresForceConfirmation, discardedCommitCount } }
     }));
-    await this.runGit(main.path, ["worktree", "remove", ...(cleanupJob ? [] : ["--force","--force"]), currentSource.path]);
+    try {
+      await this.runGit(main.path, ["worktree", "remove", ...(cleanupJob || childDelivery ? [] : ["--force","--force"]), currentSource.path]);
+    } catch (error) {
+      if (childDelivery && !isWorkspaceOutcomeUnknown(error) && /contains modified or untracked files/i.test(error.stderr ?? error.message)) {
+        throw deletionSafetyError("CHILD_DELIVERY_NEW_CHANGES", "Git 在删除前发现新增改动，已保留子工作树。");
+      }
+      throw error;
+    }
     if (operation) (await this.store.updateTaskDeletionOperation(operation.operationId, {
       stage: "branch_cleanup", result: { ...operation.result, cleanup: { worktreeRemoved: true, directoryIdentity, sourceHead: currentSource.headOid,
         sourceWorktreeId, sourcePath: currentSource.path, sourceBranch: currentSource.branchName,
@@ -2697,7 +2719,7 @@ export class GitWorkspaceManager {
     if (input.deleteBranch !== false && currentSource.branchName) {
       // Parent-delivered commits need not be on main. The service has already
       // verified the exact child ref, so -D here removes only that local ref.
-      if (cleanupJob) {
+      if (cleanupJob || childDelivery) {
         await this.runGit(main.path,["update-ref","-d","refs/heads/"+currentSource.branchName,currentSource.headOid]);
       } else {
         await this.runGit(main.path, ["branch", target ? "-D" : merged ? "-d" : "-D", currentSource.branchName]);

@@ -76,7 +76,7 @@ export const coordinationDomainServices = Object.freeze({
   reads:Object.freeze({prefix:"CoordinationRead",read:Object.freeze(['execute','scope','diagnostics','revisionFor','validateExternalRead']),write:Object.freeze([])}),
   childDelivery:Object.freeze({prefix:"ChildDelivery",
     read:Object.freeze(['getOperation','prepareCapture','artifactVersions','assertChildIdle','assertDeliveryIdle','reviewMatchesLatestDispatch','assertAuthority','authorizesCleanup','hold','automationAllowed','refreshScope','integrationOwners','read','listParentDeliveries','present']),
-    write:Object.freeze(['claimOperation','wake','requestShadowDelivery','prepareShadow','commitShadow','preparationFailed','refreshInputs','advance','claimCleanupResource','park','retry','onRepositoryCommitReleased','recover','onRuntimeEvent'])}),
+    write:Object.freeze(['claimOperation','wake','requestShadowDelivery','prepareShadow','commitShadow','preparationFailed','refreshInputs','resumeChangedSource','advance','claimCleanupResource','park','retry','onRepositoryCommitReleased','recover','onRuntimeEvent'])}),
   childReclamation:Object.freeze({prefix:"ChildReclamation",read:Object.freeze(['prepare']),write:Object.freeze(['schedule','failed','purge'])}),
 });
 

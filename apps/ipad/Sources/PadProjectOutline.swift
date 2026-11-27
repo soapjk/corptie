@@ -564,11 +564,14 @@ struct PadProjectOutline: View {
                     .buttonStyle(.plain)
                     .accessibilityHint("打开合并冲突处理会话")
                 }
-                if parent {
-                    Text("\(task.hierarchy?.completedChildCount ?? 0)/\(count)")
+                if parent || task.hierarchy?.reclamationBatch != nil {
+                    let batch = task.hierarchy?.reclamationBatch
+                    Text("\(batch?.completed ?? task.hierarchy?.completedChildCount ?? 0)/\(batch?.total ?? count)")
                         .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
-                        .accessibilityLabel("子任务已完成 \(task.hierarchy?.completedChildCount ?? 0) 个，共 \(count) 个")
+                        .accessibilityLabel(batch.map { "子任务已回收 \($0.completed) 个，共 \($0.total) 个" } ?? "子任务已完成 \(task.hierarchy?.completedChildCount ?? 0) 个，共 \(count) 个")
+                }
+                if parent {
                     Button {
                         if !expandedParentIDs.insert(task.id).inserted {
                             expandedParentIDs.remove(task.id)

@@ -12,7 +12,7 @@ import CorptieClientCore
         let end = try #require(contents.range(of: "@ViewBuilder private func childrenFooter("))
         let row = String(contents[start.lowerBound..<end.lowerBound])
         let title = try #require(row.range(of: "taskRow(task, sessionID: sessionID)"))
-        let progress = try #require(row.range(of: "Text(\"\\(task.hierarchy?.completedChildCount"))
+        let progress = try #require(row.range(of: "Text(\"\\(batch?.completed"))
         let disclosure = try #require(row.range(of: "Image(systemName: expanded ?"))
         #expect(title.lowerBound < progress.lowerBound)
         #expect(progress.lowerBound < disclosure.lowerBound)

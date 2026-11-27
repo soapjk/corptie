@@ -3858,6 +3858,10 @@ test("seven formal reclamation requests create host operations without a summary
   assert.equal(blocked.counts.blocked,1);
   assert.equal(blocked.counts.queued,6);
   assert.equal(blocked.items[0].reason,"Git 操作未结束");
+  assert.deepEqual(f.store.hierarchySummaries([f.parent.id]).get(f.parent.id).reclamationBatch,{completed:0,total:7});
+  f.store.db.run("UPDATE child_reclamation_receipts SET completed_at='test' WHERE operation_id=?",[pausedId]);
+  assert.deepEqual(f.store.hierarchySummaries([f.parent.id]).get(f.parent.id).reclamationBatch,{completed:1,total:7});
+  f.store.db.run("UPDATE child_reclamation_receipts SET completed_at=NULL WHERE operation_id=?",[pausedId]);
   const active=()=>f.store.selectAll("SELECT * FROM child_progress_attention WHERE owner_id=?",[batch.dispatches[0].reclamation.operationId]);
   assert.equal(active().length,1);
   const notice=active()[0].notice_id;
@@ -3899,12 +3903,28 @@ for(const provider of ["codex-app-server","claude-sdk"])test(`host closeout cons
   assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM coordination_shadow_reports").n,0);
 });
 
+test("follow-up work retains automatic host closeout until explicitly changed", async t => {
+  const f = await fixture(t);
+  const first = await f.coordinator.acceptDispatch(f.source,{items:[{...f.item("inherit"),closeoutMode:"host_on_result"}]});
+  const id = first.dispatches[0].dispatchId;
+  await f.coordinator.runDispatch(id);
+  const child = (await f.coordinator.get(id)).target_task_id;
+  const send = async (key, policy = {}) => {
+    const result = await f.coordinator.acceptDispatch(f.source, {items:[{action:"send",taskId:child,
+      text:"Amend implementation",idempotencyKey:key,...policy}]});
+    return f.coordinator.get(result.dispatches[0].dispatchId);
+  };
+  assert.equal(JSON.parse((await send("amend")).runtime_json).inheritedCloseoutMode,"host_on_result");
+  await send("manual",{closeoutMode:"user_signoff"});
+  assert.equal(JSON.parse((await send("manual-amend")).runtime_json).inheritedCloseoutMode,undefined);
+});
+
 test("history preview is read-only and reconciles only a still-authorized original request",async t=>{
   const f=await fixture(t);
   const child=f.child('HistoryChild'),other=f.child('OrdinaryChild');
   const store=projectWorkspaceTestStore(f.store);
   const now=new Date().toISOString();
-  for(const [id,task,action] of [['dispatch:history',child,'request_reclamation'],['dispatch:ordinary',other,'send']]){
+  for(const [id,task,action] of [['dispatch:history',child,'request_reclamation'],['dispatch:ordinary',other,'send'],['dispatch:later',child,'send']]){
     f.store.db.run(`INSERT INTO task_coordination_dispatches(dispatch_id,source_session_id,parent_task_id,source_role_id,
       idempotency_key,request_json,runtime_json,mode_at_admission,target_task_id,status,created_at,updated_at)
       VALUES(?,'logical:parent',?,?,?,?, '{}',0,?,'completed',?,?)`,[id,f.parent.id,f.role.agentId,id,JSON.stringify({action}),task.id,now,now]);
