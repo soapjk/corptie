@@ -1,3 +1,4 @@
+import CorptieConversation
 import AppKit
 import Combine
 import os
@@ -491,6 +492,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         window.level = MainWindowLevelPolicy.level(
             isPinned: MainWindowPresentationState.shared.isPinned
         )
+    }
+
+    func openProcessing(session: String, message: String?, title: String, reason: String, jobID: String? = nil) {
+        openSessionOverview()
+        AppTabRouter.shared.processingTarget = ConflictProcessingTarget(sessionID: session, messageID: message,
+            title: title, reason: reason, jobID: jobID)
     }
 
     private func openSessionOverview() {

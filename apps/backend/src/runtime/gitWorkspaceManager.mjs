@@ -19,9 +19,7 @@ import { stageValidatedIntegrationTree } from "./integrationStagedTreeValidator.
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
 import { ensureRepositoryLocalState } from "./repositoryLocalStateDirectory.mjs";
 import { withWorktreeOperationLock, withGitWriteResources } from "./worktreeOperationLock.mjs";
-import { mergeWorkspaceSnapshot, synchronizeWorkspaceSnapshot, prepareSnapshotConflictWorkspace, snapshotBaseForWorktree } from "./workspaceSnapshotIntegration.mjs";
 import { measureStartup } from "../utils/startupTiming.mjs";
-import { RepositoryWorkspaceSnapshotService } from "../application/repositoryWorkspaceSnapshotService.mjs";
 import { migrateRepositoryGitState, ownerStatePath, readRepositoryPrivateState, publishRepositoryPrivateState } from "./repositoryPrivateState.mjs";
 import { TaskWorktreeHierarchyService } from "../application/taskWorktreeHierarchyService.mjs";
 import { staleRegistrationAction } from "./staleWorktreeRegistration.mjs";
@@ -97,7 +95,8 @@ async function canonicalFuturePath(path) {
 export class GitWorkspaceManager {
   constructor(options) {
     this.store = options.store;
-    this.directCommitRepositories = new Set();
+    this.directCommits = new Set();
+    this.prepareCommitProtection = options.prepareCommitProtection;
     this.onDirectCommitReleased = options.onDirectCommitReleased;
     this.transitions = options.transitions;
     this.execFile = options.execFile ?? execFileAsync;
@@ -244,10 +243,7 @@ export class GitWorkspaceManager {
       throw deletionSafetyError("TASK_DELIVERY_BINDING_CHANGED", "无法确认子分支与父分支的交付关系，请先修复绑定。");
     }
     const parentHead = (await this.gitOutput(parentTree.path, ["rev-parse", "--verify", "HEAD"])).trim();
-    const snapshotBase=await snapshotBaseForWorktree(this.store,worktree.worktreeId);
-    const inheritedOnly = Boolean(binding.base_commit_oid && (worktree.headOid === binding.base_commit_oid
-      || snapshotBase && (await this.gitOutput(parentTree.path,["rev-parse",`${worktree.headOid}^{tree}`])).trim()===snapshotBase.baseTreeOid));
-    const delivered = inheritedOnly || await this.gitSucceeds(parentTree.path, ["merge-base", "--is-ancestor", worktree.headOid, parentHead]);
+    const delivered = await this.gitSucceeds(parentTree.path, ["merge-base", "--is-ancestor", worktree.headOid, parentHead]);
     const commitCount = delivered ? 0 : Number((await this.gitOutput(parentTree.path, ["rev-list", "--count", `${parentHead}..${worktree.headOid}`])).trim());
     return { target: "parent", parentTaskId: task.parent_task_id, parentHeadOid: parentHead, delivered, commitCount };
   }
@@ -646,16 +642,7 @@ export class GitWorkspaceManager {
   }
 
   async commitIntegrationChanges(input) {
-    (await this.store.assertStandaloneWorktreeMutation?.({...(input.snapshotOnly ? {readPaths:[input.path]} : {paths:[input.path]}),jobId:input.jobId}));
-    if(input.snapshotOnly===true) {
-      if(typeof input.prepare==="function") await input.prepare();
-      const currentHead=(await this.gitOutput(input.path,["rev-parse","HEAD"])).trim();
-      const captured=await new RepositoryWorkspaceSnapshotService().captureParentWorkspace({path:input.path,
-        operationId:`integration:${input.jobId}:${Buffer.from(input.path).toString("hex")}:${currentHead}`});
-      const head=captured.baseCommitOid;
-      await this.assertIntegrationTreePolicy(input.path,head,captured.parentHeadOid ?? head);
-      return {committed:captured.kind==="parent_workspace_snapshot",recovered:false,headOid:head};
-    }
+    await this.store.assertStandaloneWorktreeMutation?.({paths:[input.path],jobId:input.jobId});
     const legacyHookRepair = await this.repairLegacyArtifactHookPollution(input.path);
     const currentHead = (await this.gitOutput(input.path, ["rev-parse", "--verify", "HEAD"])).trim();
     const marker = `Corptie-Integration-Job: ${input.jobId}`;
@@ -692,15 +679,38 @@ export class GitWorkspaceManager {
     return { committed: true, recovered: false, headOid, legacyHookPollutionRepaired: legacyHookRepair.repaired };
   }
 
-  releaseDirectCommit(repositoryId, reviewedWorktreeId = null) {
-    if (this.directCommitRepositories.delete(repositoryId)) this.onDirectCommitReleased?.(repositoryId, reviewedWorktreeId);
+  directCommitOwner(repositoryId, treeIds, ref = null) {
+    const trees = new Set(treeIds);
+    for (const owner of this.directCommits.values()) {
+      if (owner.repositoryId === repositoryId && (trees.has(owner.worktreeId) || (ref && ref === owner.ref))) return owner;
+    }
+    return null;
+  }
+
+  assertDirectCommitAvailable(repositoryId, treeIds, ref = null) {
+    const owner = this.directCommitOwner(repositoryId, treeIds, ref);
+    if (owner) throw integrationGitError("REPOSITORY_BUSY",
+      `工作树 ${owner.worktreeId} 正在执行提交 ${owner.operationId}。`, {waitingForDirectCommit:true, blockingOperationId:owner.operationId, commitOwner:{...owner}});
+  }
+
+  acquireDirectCommit({repositoryId, worktreeId, ref, operationId, sessionId}) {
+    this.assertDirectCommitAvailable(repositoryId, [worktreeId], ref);
+    const integration = this.integrationExecutionOwner?.(worktreeId);
+    if (integration) throw integrationGitError("REPOSITORY_BUSY", `工作树 ${worktreeId} 由 Git 作业 ${integration} 占用。`);
+    const owner = {repositoryId, worktreeId, ref, operationId:operationId ?? randomUUID(), sessionId};
+    this.directCommits.add(owner);
+    return owner;
+  }
+
+  releaseDirectCommit(owner) {
+    if (this.directCommits.delete(owner)) this.onDirectCommitReleased?.(owner.repositoryId, owner.worktreeId);
   }
 
   // Native human acceptance prepares only its exact child. This is a separate
   // hierarchy operation, not an escape hatch in standalone Git mutation APIs.
   async prepareChildDeliveryCommit(input) {
-    if(this.directCommitRepositories.has(input.repositoryId)) throw integrationGitError("REPOSITORY_BUSY","Another commit is running.", { waitingForDirectCommit: true });
-    this.directCommitRepositories.add(input.repositoryId);
+    const ref = (await this.gitOutput(input.path, ["rev-parse","--symbolic-full-name","HEAD"])).trim();
+    const owner = this.acquireDirectCommit({...input, ref:ref.startsWith("refs/") ? ref : null});
     try {
       const assertScope=async()=>{ await input.revalidate(); return (await this.store.assertChildDeliveryCommitScope({reclaiming:input.reclaiming === true,taskId:input.taskId,parentTaskId:input.parentTaskId,worktreeId:input.worktreeId,repositoryId:input.repositoryId,bindingRevision:input.bindingRevision,path:input.path,operationId:input.operationId})); };
       await assertScope();
@@ -727,7 +737,7 @@ export class GitWorkspaceManager {
       if(!input.reclaiming && (await this.gitOutput(input.path,["rev-parse","HEAD"])).trim()!==before.headOid) throw integrationGitError("WORKTREE_HEAD_CHANGED","The child HEAD changed during preparation.");
       await this.runGit(input.path,["commit","-m",`Corptie: prepare accepted child ${input.taskId}`]);
       return {headOid:(await this.gitOutput(input.path,["rev-parse","HEAD"])).trim()};
-    } finally { this.releaseDirectCommit(input.repositoryId); }
+    } finally { this.releaseDirectCommit(owner); }
   }
 
   async repairLegacyArtifactHookPollution(path) {
@@ -1007,6 +1017,17 @@ export class GitWorkspaceManager {
   // Compare against the reviewed incoming tree before stashing any parent edits.
   // Stage only the pinned incoming blobs. Git still owns the worktree update
   // and its normal protection of local modifications during the merge.
+  async collisionFingerprint(path, review, head) {
+    if (!review.fingerprint || review.total > review.differentFiles.length) return null;
+    try {
+      const result = await inspectCollision(this, path, review.source, head, review.differentFiles);
+      return result?.fingerprint ?? "path-type-changed";
+    } catch (error) {
+      if (error.code === "ENOENT") return "path-removed";
+      throw error;
+    }
+  }
+
   async prepareUntrackedMergeFiles(path, source, targetHead, {resultTree = false} = {}) {
     const added = (await this.gitOutput(path, ["diff", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=A", "-z", targetHead, source])).split("\0");
     if (added.length < 2) return;
@@ -1063,16 +1084,13 @@ export class GitWorkspaceManager {
         if(error.code!=="UNTRACKED_MERGE_DECISION_REQUIRED" || !error.collisionReview?.fingerprint || !input.collisionDecision ||
            error.collisionReview.fingerprint!==input.collisionDecision.fingerprint) throw error;
         const sourceHead=await applyCollision(this,input,error.collisionReview,input.collisionDecision);
-        const result=await this.mergeIntegrationSourceLocked({...input,sourceHead});
-        if(result.snapshotReceipt) result.snapshotReceipt.childHead=input.sourceHead;
-        return result;
+        return this.mergeIntegrationSourceLocked({...input,sourceHead});
       }
     });
   }
 
   async mergeIntegrationSourceLocked(input) {
     (await this.store.assertStandaloneWorktreeMutation?.({paths:[input.mainPath],readPaths:[input.sourcePath],jobId:input.jobId}));
-    if (input.snapshotBase) return mergeWorkspaceSnapshot(this,input);
     if (input.strictExpectedMain) {
       const head = (await this.gitOutput(input.mainPath, ["rev-parse", "HEAD"])).trim();
       if (head !== input.expectedMainHead) {
@@ -1318,7 +1336,6 @@ export class GitWorkspaceManager {
 
   async rebaseIntegrationSourceLocked(input) {
     (await this.store.assertStandaloneWorktreeMutation?.({paths:[input.path],jobId:input.jobId}));
-    if (input.snapshotBase) return synchronizeWorkspaceSnapshot(this,input);
     if(input.syncStrategy==="merge") {
       try {
         const result=await this.mergeIntegrationSource({mainPath:input.path,sourceHead:input.targetHead,
@@ -1886,6 +1903,45 @@ export class GitWorkspaceManager {
     };
   }
 
+  async prepareParentForChild(input) {
+    if (!input?.parentTaskId) return;
+    const parent = await this.store.getTask(input.parentTaskId);
+    if (!parent || parent.project_id !== input.projectId) throw integrationGitError("TASK_PARENT_INVALID", "Invalid parent task.");
+    if (!(await this.store.getTaskWorkspaceContext(parent))?.repository) return;
+    const hierarchy = new TaskWorktreeHierarchyService({store: this.store});
+    const {binding, inventory} = await hierarchy.resolveTaskDelivery(parent.id);
+    return this.withCommittedParent(inventory.canonicalPath || inventory.path, binding, input.id ?? parent.id);
+  }
+
+  async withCommittedParent(parentPath, binding, operationId, createWorktree) {
+    return withWorktreeOperationLock(parentPath, async () => {
+      await this.store.assertTaskWorkspaceCaptureAllowed?.(binding.repository_id, binding.worktree_id);
+      const ref = (await this.gitOutput(parentPath, ["symbolic-ref", "--quiet", "HEAD"])).trim();
+      const owner = this.acquireDirectCommit({repositoryId: binding.repository_id, worktreeId: binding.worktree_id,
+        ref, operationId: operationId});
+      try {
+        if (await this.integrationOperationState(parentPath)) throw integrationGitError("GIT_OPERATION_IN_PROGRESS", "Finish the parent Git operation before creating a child.");
+        const statusArgs = ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"];
+        if ((await this.gitOutput(parentPath, statusArgs)).trim()) {
+          await this.prepareCommitProtection?.(parentPath);
+          await stageValidatedIntegrationTree({cwd: parentPath, execFile: this.execFile});
+          if (!await this.gitSucceeds(parentPath, ["diff", "--cached", "--quiet", "HEAD"])) {
+            await this.runGit(parentPath, ["commit", "-m", `Prepare parent worktree for child ${operationId}`]);
+          }
+        }
+        const head = (await this.gitOutput(parentPath, ["rev-parse", "HEAD"])).trim();
+        if ((await this.gitOutput(parentPath, statusArgs)).trim() ||
+            (await this.gitOutput(parentPath, ["symbolic-ref", "--quiet", "HEAD"])).trim() !== ref)
+          throw integrationGitError("WORKTREE_CHANGES_CHANGED", "The parent worktree changed before child creation.");
+        const tree = (await this.gitOutput(parentPath, ["rev-parse", head + "^{tree}"])).trim();
+        await createWorktree?.(head);
+        return {version: 1, kind: "parent", baseCommitOid: head, baseTreeOid: tree};
+      } finally {
+        this.releaseDirectCommit(owner);
+      }
+    });
+  }
+
   async ensureChildTaskWorktree(input, task) {
     // Restore legacy ownership through the same ready-startup proof resolver
     // used by integration. This does not scan or freeze the parent's Git tree.
@@ -1907,7 +1963,8 @@ export class GitWorkspaceManager {
     if(input.startupOperationId) await this.store.recordChildStartupWorktreeIntent({
       startupId:input.startupOperationId,taskId:task.id,repositoryId:binding.repository_id,targetPath,branchName,parentPath
     });
-    const base = await new RepositoryWorkspaceSnapshotService().createChildWorktree(parentPath, branchName, targetPath);
+    const base = await this.withCommittedParent(parentPath, binding, input.startupOperationId ?? task.id,
+      head => this.runGit(parentPath, ["worktree", "add", "-b", branchName, targetPath, head]));
     // Git has already created the worktree. Read its .git marker for registration only.
     const identity = await inspectListedGitWorktreeFromMarker({ path: targetPath }, {
       repositoryId: binding.repository_id, commonGitDirCanonicalPath: repository.commonGitDirCanonicalPath
@@ -2109,7 +2166,7 @@ export class GitWorkspaceManager {
     const mainHead = (await this.gitOutput(main.path, ["rev-parse", "--verify", "HEAD"])).trim();
     if (!operationState) {
       const status = (await this.gitOutput(main.path, ["status", "--porcelain=v1"])).trim();
-      if (status && !input.snapshotBase && !input.recoveredConflictBaseline) {
+      if (status && !input.recoveredConflictBaseline) {
         throw integrationGitError(
           "MAIN_DIRTY",
           "main no longer contains the task-owned merge and now has uncommitted changes."
@@ -2130,7 +2187,7 @@ export class GitWorkspaceManager {
         targetWorktreeId: main.worktreeId, targetPath: main.path, expectedTargetHead: input.expectedMainHead,
         runId: input.jobId
       });
-      return input.snapshotBase ? prepareSnapshotConflictWorkspace(this,input,workspace) : workspace;
+      return workspace;
     }
     const mergeHead = (await this.gitOutput(main.path, ["rev-parse", "--verify", "MERGE_HEAD"])).trim();
     if (mergeHead !== input.sourceHead) {
@@ -2539,12 +2596,11 @@ export class GitWorkspaceManager {
       }
     }
     const activeJob = (await this.store.listWorktreeIntegrationJobsForWorktree?.(input.repositoryId,input.sourceWorktreeId))
-      .find(job=>["queued","running","paused","cancellation_requested","replanning"].includes(job.status))
-      ?? (await this.store.getLatestWorktreeIntegrationJob?.(input.repositoryId));
+      ?.find(job=>["queued","running","paused","cancellation_requested","replanning"].includes(job.status));
     const reserved = activeJob?.details?.plan?.reservedWorktreeIds ?? activeJob?.details?.plan?.items?.map(item => item.worktreeId) ?? [];
     if (activeJob && ["queued", "running", "paused", "cancellation_requested", "replanning"].includes(activeJob.status)
-      && reserved.includes(input.sourceWorktreeId)) {
-      throw deletionSafetyError("ACTIVE_WORKTREE_INTEGRATION_JOB", "仓库正执行 Git 作业，请等待结束后重试。");
+      && (reserved.includes(input.sourceWorktreeId) || (activeJob.details?.plan?.targetWorktreeId ?? activeJob.details?.plan?.mainWorktreeId) === input.sourceWorktreeId)) {
+      throw deletionSafetyError("ACTIVE_WORKTREE_INTEGRATION_JOB", `工作树 ${input.sourceWorktreeId} 正由 Git 作业 ${activeJob.id} 使用（${activeJob.phase}）。`);
     }
     if (operation) {
       if ((await (this.taskDeletionProcessProbe ?? worktreeProcesses)(target.path)).length) {
@@ -2648,7 +2704,6 @@ export class GitWorkspaceManager {
       }
       branchDeleted = true;
     }
-    if (branchDeleted) await this.releaseRetiredWorktreeSnapshots(main.path, sourceWorktreeId, snapshot.repository.id);
 
     const updated = await this.operationSnapshot(main.path, input);
     (await this.store.upsertGitWorkspaceSnapshot(updated));
@@ -2663,23 +2718,6 @@ export class GitWorkspaceManager {
     };
   }
 
-  async releaseRetiredWorktreeSnapshots(mainPath, sourceWorktreeId, repositoryId) {
-    const operations = (await this.store.readRetiredWorktreeStartups(sourceWorktreeId));
-    for (const startup of operations) {
-      const base = startup.worktree_base_context_json && JSON.parse(startup.worktree_base_context_json);
-      await new RepositoryWorkspaceSnapshotService().releaseParentWorkspaceSnapshot({
-        path: mainPath, operationId: startup.startup_operation_id, base,
-        isReferenced: async oid => {
-          const deliveries = (await this.store.readSnapshotDeliveryReferences(oid,sourceWorktreeId));
-          if (deliveries.length) return true;
-          const startups = (await this.store.readSnapshotStartupReferences(startup.startup_operation_id,sourceWorktreeId));
-          if (startups.some(row => row.worktree_base_context_json && JSON.parse(row.worktree_base_context_json).baseCommitOid === oid)) return true;
-          const jobs = (await this.store.readSnapshotIntegrationReferences(repositoryId));
-          return jobs.some(row => row.details_json?.includes(oid));
-        }
-      });
-    }
-  }
 
   async removeMissingWorktreeRegistration(mainPath, target) {
     if (target.isMain || target.isLocked || !target.path || !target.branchName)

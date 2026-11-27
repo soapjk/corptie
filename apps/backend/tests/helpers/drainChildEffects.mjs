@@ -3,7 +3,7 @@ import {CoordinationEffectDispatcher} from "../../src/application/coordinationEf
 export async function drainChildEffects(service) {
   const failures=[];
   const dispatcher=new CoordinationEffectDispatcher({store:service.store,handlers:{
-    'child.delivery':async input=>(await service.executeDeliveryEffect(input)),
+    'child.delivery':(input,claim)=>service.executeDeliveryEffect(input,claim),
     'shadow.deliver_child':async input=>(await service.executeShadowDeliveryEffect(input))
   },onError:error=>failures.push(error)});
   await dispatcher.drain();await dispatcher.close();

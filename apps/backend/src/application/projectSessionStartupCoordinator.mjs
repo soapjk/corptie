@@ -341,7 +341,7 @@ export class ProjectSessionStartupCoordinator {
       ...this.#inputFor(operation),...this.#providerBindingInput(operation,binding,allocation),session,
       startupOperationId:operation.startup_operation_id,dispatchInitialTurn:operation.dispatch_initial_turn!==0,
       ...(startupTiming?{startupTiming}:{})
-    }),(proof,effect)=>this.#database("recordWorkSessionProviderActivation",operation,allocation,proof,effect));
+    }),(proof,effect)=>this.#database("recordProjectSessionProviderActivation",operation,allocation,proof,effect));
   }
   #verifiedActivationProof(binding, proof, allocation) {
     if (!proof || typeof proof !== "object" || Array.isArray(proof)
@@ -361,10 +361,10 @@ export class ProjectSessionStartupCoordinator {
 
   async #commitReady(operation, allocation) { return this.#database("commitProjectSessionStartupReady", operation, allocation); }
   async #recordWorktree(operation,allocation,effect) {
-    return this.#database("recordWorkSessionWorktreePrepared",operation,allocation,effect);
+    return this.#database("recordProjectSessionWorktreePrepared",operation,allocation,effect);
   }
   async #recordSession(operation,session,allocation,effect) {
-    return this.#database("recordWorkSessionSessionBound",operation,session.id,allocation,effect);
+    return this.#database("recordProjectSessionSessionBound",operation,session.id,allocation,effect);
   }
   #database(method, ...args) {
     return this.store[method]({now:this.clock(),leaseOwner:this.leaseOwner,leaseTtlMs:this.leaseTtlMs},...args);
@@ -426,7 +426,7 @@ export class ProjectSessionStartupCoordinator {
     await this.#database("completeProjectSessionCompensation",current,{status:manualRequired?'manual_required':'completed',completedSteps,failedStep},errorCode);
     this.onChanged("TaskChanged",{action:"startup-failed",entity:await this.store.getTask(current.task_id)});
   }
-  async #recordInitialTurnFailure(operation, error) { return this.#database("recordWorkSessionInitialTurnFailure", operation, errorDTO(error)); }
+  async #recordInitialTurnFailure(operation, error) { return this.#database("recordProjectSessionInitialTurnFailure", operation, errorDTO(error)); }
   async #takeLease(operation) { return this.#database("takeProjectSessionStartupLease", operation); }
   #leaseOwned(operation) {
     return operation.lease_owner === this.leaseOwner && (!operation.lease_expires_at || operation.lease_expires_at > this.clock());
@@ -460,13 +460,13 @@ export class ProjectSessionStartupCoordinator {
       await this.#runEffect(operation,"dispatch_initial_turn",()=>this.providerProjectSessionPort.activateSession({
         ...this.#inputFor(operation),session:ready.session,receipt:ready.receipt,startupOperationId:operation.startup_operation_id,
         activationProof:jsonObject(binding?.activation_proof_json),dispatchInitialTurn:true
-      }),(_,effect)=>this.#database("recordWorkSessionInitialTurnReceipt",operation,effect));
+      }),(_,effect)=>this.#database("recordProjectSessionInitialTurnReceipt",operation,effect));
       return {...ready,turnDispatch:{status:'accepted',errorCode:null}};
     } catch(cause) {
       if(cause.code==="START_EFFECT_PENDING") return {...ready,turnDispatch:{status:"pending",errorCode:null}};
       if(unknownOutcome(cause)) throw cause;
       const error=phaseFailure(cause,"START_INITIAL_TURN_FAILED","initial_turn");
-      await this.#database("recordWorkSessionInitialTurnFailure",operation,errorDTO(error));
+      await this.#database("recordProjectSessionInitialTurnFailure",operation,errorDTO(error));
       error.startup={...await this.#readyView(await this.#operation(operation.startup_operation_id),idempotentReplay),turnDispatch:{status:'failed',errorCode:error.code}};
       throw error;
     }

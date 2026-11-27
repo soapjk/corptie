@@ -95,6 +95,7 @@ public struct OperationResultCounts: Codable, Equatable, Sendable {
 }
 
 public struct OperationNotificationEvent: Codable, Equatable, Identifiable, Sendable {
+    public var decisionMessageID: String? = nil
     public let schemaVersion: Int
     public let id: String
     public let category: OperationNotificationCategory

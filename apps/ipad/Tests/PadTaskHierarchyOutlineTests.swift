@@ -19,16 +19,29 @@ import CorptieClientCore
         #expect(row.contains(".frame(width: 44, height: 44).contentShape(Rectangle())"))
         #expect(!row.contains("Color.clear"))
         #expect(row.contains(".disabled(hasSearch)"))
-        #expect(row.contains(".padding(.leading, task.parentTaskId == nil ? 0 : 44)"))
+        #expect(row.contains(".padding(.leading, CGFloat(min(hierarchyProjection.depthByTaskID[task.id] ?? 0, 6)) * 24)"))
         #expect(row.contains("workspace.loadTaskChildren(task, connection: connection)"))
     }
 
-    private func task(_ id: String = "parent", parent: String? = nil) throws -> ClientTask {
+    private func task(_ id: String = "parent", parent: String? = nil, archived: Bool = false, temporary: Bool = false) throws -> ClientTask {
         try JSONDecoder().decode(ClientTask.self, from: Data("""
         {"id":"\(id)","title":"\(id)","projectId":"project","lifecycleState":"in_progress",
-         "executionStatus":"completed","updatedAt":"now","resourceVersion":1,
+         "sessionPurpose":\(temporary ? "\"temporaryProcessing\"" : "null"),"archived":\(archived),"executionStatus":"completed","updatedAt":"now","resourceVersion":1,
          "parentTaskId":\(parent.map { "\"\($0)\"" } ?? "null")}
         """.utf8))
+    }
+
+    @Test func conflictHelpersStayOutOfActiveAndArchivedListsWhileRemainingAddressable() throws {
+        let workspace = PadWorkspace()
+        let helper = try task("opaque-helper", temporary: true)
+        let replacement = try task("task:integration_conflicts:old:replacement-1", archived: true, temporary: true)
+        let normal = try task("task:integration_conflicts:ordinary")
+        workspace.tasks = [helper, replacement, normal]
+        workspace.rebuildGroups()
+        #expect(PadOutlineSort.standard.tasks(workspace.tasks).map(\.id) == [normal.id])
+        #expect(PadOutlineSort.standard.tasks(workspace.tasks, showingArchived: true).isEmpty)
+        #expect(workspace.tasksByProject["project"]?.map(\.id) == [normal.id])
+        #expect(workspace.tasks.contains { $0.id == helper.id })
     }
 
     @Test func projectionKeepsChildrenAndFooterInsideTheParentSubtree() throws {

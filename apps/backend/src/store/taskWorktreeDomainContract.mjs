@@ -5,7 +5,5 @@ resolveTaskDeliveryProof:Object.freeze({method:"resolveTaskDeliveryProof",kind:"
 assertTaskWorktreesIdle:Object.freeze({method:"assertTaskWorktreesIdle",kind:"read"}),
 assertTaskStartupBaseBinding:Object.freeze({method:"assertTaskStartupBaseBinding",kind:"read"}),
 readTaskHierarchyDecoration:Object.freeze({method:"readTaskHierarchyDecoration",kind:"read"}),
-readTaskStartupBase:Object.freeze({method:"readTaskStartupBase",kind:"read"}),
 assertTaskWorkspaceCaptureAllowed:Object.freeze({method:"assertTaskWorkspaceCaptureAllowed",kind:"read"}),
-freezeTaskStartupBase:Object.freeze({method:"freezeTaskStartupBase",kind:"write"}),
 });

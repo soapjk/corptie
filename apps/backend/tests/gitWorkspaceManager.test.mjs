@@ -1266,8 +1266,8 @@ test("child Worktree starts from the parent's current files without a Git effect
     const child3=store.createTask({projectId:project.id,title:"Child_three",parentTaskId:parent.id},{},{expectedParentResourceVersion:store.getTask(parent.id).resource_version});
     const [second,third]=await Promise.all([child2,child3].map(task=>manager.ensureTaskWorktreeForRepository({taskId:task.id})));
     for(const next of [second,third]) {
-      assert.equal(next.baseContext.parentHeadOid,currentParentHead);
-      assert.equal(next.baseContext.kind,"parent_workspace_snapshot");
+      assert.equal(next.baseContext.baseCommitOid,await gitOutput(["rev-parse","HEAD"],workspace.path).then(s=>s.trim()));
+      assert.equal(next.baseContext.kind,"parent");
       assert.equal(next.headOid,(await gitOutput(["rev-parse","HEAD"],next.path)).trim());
       assert.equal(await readFile(join(next.path,"parent.txt"),"utf8"),"working copy\n");
       assert.equal(await readFile(join(next.path,"pending.txt"),"utf8"),"uncommitted parent change");
@@ -1275,8 +1275,9 @@ test("child Worktree starts from the parent's current files without a Git effect
       assert.equal(store.getGitWorktree(next.worktreeId).availability,"available");
     }
     assert.notEqual(second.path,third.path);
-    assert.equal((await gitOutput(["rev-parse","HEAD"],workspace.path)).trim(),currentParentHead);
-    assert.equal((await gitOutput(["show",":parent.txt"],workspace.path)).trim(),"staged");
+    assert.equal((await gitOutput(["rev-parse","HEAD^"],workspace.path)).trim(),currentParentHead);
+    assert.equal((await gitOutput(["status","--porcelain"],workspace.path)).trim(),"");
+    assert.equal((await gitOutput(["show",":parent.txt"],workspace.path)).trim(),"working copy");
     assert.equal(store.getGitWorktree(workspace.worktreeId).availability,"available");
     assert.equal(await readFile(join(workspace.path,"pending.txt"),"utf8"),"uncommitted parent change");
     await assert.rejects(manager.mergeWorktreeIntoMainForRepository({repositoryId:f.repositoryId,sourceWorktreeId:workspace.worktreeId,workingDirectory:f.repository}),{code:"TASK_HIERARCHY_SCOPE_REQUIRED"});

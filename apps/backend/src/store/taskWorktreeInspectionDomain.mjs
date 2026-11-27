@@ -11,8 +11,7 @@ export function readTaskWorktreeOccupancy(store, taskId, repositoryId, worktreeI
       || Boolean(store.getSessionRuntimeBlocker?.(session.id, { includeQueued: true }));
   }
   const job = store.listWorktreeIntegrationJobsForWorktree?.(repositoryId, worktreeId)
-    .find(job => ["queued", "running", "paused", "cancellation_requested", "replanning"].includes(job.status))
-    ?? store.getLatestWorktreeIntegrationJob?.(repositoryId);
+    .find(job => ["queued", "running", "paused", "cancellation_requested", "replanning"].includes(job.status));
   return { foreign, busy, job };
 }
 

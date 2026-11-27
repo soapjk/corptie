@@ -55,8 +55,8 @@ export class TaskRepository {
     this.runInTransaction(() => {
       this.hierarchy.assertParentForCreate({ ...normalized, ...constraints });
       this.db.run(
-        `INSERT INTO tasks (id, project_id, title, priority, lifecycle_state, main_agent_id, auto_title_enabled, created_at, updated_at, parent_task_id, creation_state)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tasks (id, project_id, title, priority, lifecycle_state, main_agent_id, auto_title_enabled, created_at, updated_at, parent_task_id, creation_state, processing_source, processing_job_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           normalized.projectId,
@@ -69,6 +69,7 @@ export class TaskRepository {
           now,
           normalized.parentTaskId ?? null,
           constraints.creationPending ? "pending" : "ready",
+          constraints.processingSource ?? null, constraints.processingJobId ?? null,
         ]
       );
       this.db.run(

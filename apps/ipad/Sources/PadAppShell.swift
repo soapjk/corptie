@@ -19,8 +19,10 @@ struct PadAppShell: View {
     @AppStorage("corptie.mobile.navigationRailExpanded") private var navigationRailExpanded = true
     private enum Sheet: Identifiable {
         case operation(OperationNotificationEvent)
+        case conflict(ConflictProcessingTarget)
         var id: String {
-            switch self { case .operation(let event): "operation:" + event.id }
+            switch self { case .operation(let event): "operation:" + event.id
+            case .conflict(let target): "conflict:" + target.id }
         }
     }
 
@@ -99,6 +101,7 @@ struct PadAppShell: View {
         .sheet(item: $sheet) { destination in
             switch destination {
             case .operation(let event): PadOperationResultView(event: event)
+            case .conflict(let target): PadConflictProcessingPanel(target: target, connection: connection)
             }
         }
         .environment(\.padKeyboardViewport, keyboardViewport)
@@ -261,6 +264,13 @@ struct PadAppShell: View {
     private func navigateFromNotification(_ userInfo: [AnyHashable: Any]) {
         if let scope = userInfo["operationScope"] as? String,
            scope != "\(connection.serverID)|\(connection.address)" { return }
+        if let id = userInfo["operationEventId"] as? String, id.hasPrefix("conflict-decision:"),
+           let session = userInfo["sessionId"] as? String {
+            let event = PadOperationNotifications.shared.result(id)
+            sheet = .conflict(.init(sessionID: session, messageID: userInfo["decisionMessageId"] as? String ?? event?.decisionMessageID ?? id,
+                                    title: event?.name ?? "合并冲突处理", reason: event?.summary ?? "", jobID: event?.jobID ?? userInfo["jobId"] as? String))
+            return
+        }
         if userInfo["destination"] as? String == "operation", let id = userInfo["operationEventId"] as? String,
            !id.hasPrefix("child-discard:"),
            let event = PadOperationNotifications.shared.result(id) { sheet = .operation(event) }

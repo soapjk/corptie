@@ -343,6 +343,28 @@ test("startup resumes original deletion after worktree removal and artifact clea
   assert.equal(f.store.getArtifact(retained.artifactId)?.boundTaskId, f.parent.id);
 });
 
+test("startup resumes the original delivery and deletion after integration occupancy clears", async t => {
+  const f = await fixture(t);
+  reply(f, "已交付");
+  const remove = f.deletion.delete.bind(f.deletion);
+  let occupied = true;
+  f.deletion.delete = async (...args) => {
+    if (occupied) throw Object.assign(new Error("旧集成作业占用工作树"), {code:"ACTIVE_WORKTREE_INTEGRATION_JOB"});
+    return remove(...args);
+  };
+  const {childDelivery} = await f.accept(await f.issue("integration-cleanup-recovery"));
+  const blocked = await settled(f, childDelivery.operationId);
+  assert.equal(blocked.errorCode, "CHILD_DELIVERY_CLEANUP_FAILED");
+  const deletion = await f.deletion.getOperation(blocked.progress.deletionOperationId);
+  assert.equal(deletion.errorCode, "ACTIVE_WORKTREE_INTEGRATION_JOB");
+  occupied = false;
+  await f.service.recover();
+  const completed = await settled(f, childDelivery.operationId);
+  assert.equal(completed.state, "completed", completed.errorMessage);
+  assert.equal(completed.progress.deletionOperationId, deletion.operationId);
+  assert.equal((await f.deletion.getOperation(deletion.operationId)).state, "succeeded");
+});
+
 test("cleanup recovery starts pending code delivery and does not delete until its job finishes", async t => {
   const f=await fixture(t);
   const wake=f.service.wake.bind(f.service);
@@ -438,7 +460,6 @@ test("a competing commit releases only deliveries waiting for its repository", a
   f.store.db.run(`INSERT INTO task_delivery_worktrees (task_id,repository_id,worktree_id,startup_operation_id,created_at,updated_at)
     VALUES (?,'repo:one','tree:child','startup', 'now','now')`, [f.child.id]);
   f.service.prepareVersion = async () => snapshot;
-  f.service.gitWorkspaces.directCommitRepositories = new Set(["repo:one"]);
   let attempts = 0;
   f.service.ensureCodeDelivered = async () => {
     if (++attempts === 1) throw Object.assign(new Error("commit in progress"), {code:"REPOSITORY_BUSY",waitingForDirectCommit:true});
@@ -452,7 +473,6 @@ test("a competing commit releases only deliveries waiting for its repository", a
   (await f.service.onRepositoryCommitReleased("repo:other"));
   (await f.service.onRuntimeEvent("SessionRunCompleted", {sessionId:"session:child"}));
   assert.equal(f.service.inFlight.size, 0);
-  f.service.gitWorkspaces.directCommitRepositories.delete("repo:one");
   (await f.service.onRepositoryCommitReleased("repo:one"));
   assert.equal((await settled(f, operationId)).errorCode, null);
   assert.equal(attempts, 2);
@@ -479,7 +499,7 @@ test("a snapshot child merged independently can finish its paused delivery", asy
   f.service.store = {getGitWorktree:async id => {
     assert.equal(id, git.parentWorktreeId);
     return {path:f.directory};
-  },readWorkspaceSnapshotBase:async () => ({baseTreeOid:"baseline"})};
+  }};
   let merged = false;
   f.service.gitWorkspaces = {gitOutput:async () => "changed-tree",gitSucceeds:async (path,args) => {
     assert.equal(path, f.directory);
@@ -552,10 +572,10 @@ test("resource release resumes only the bound Git job; queued child input surviv
   assert.equal(await f.service.ensureCodeDelivered(operation), false);
   job.phase = "awaiting_repository_commit";
   job.waitingForSession = null;
-  f.service.gitWorkspaces.directCommitRepositories = new Set([git.repositoryId]);
+  f.service.gitWorkspaces.assertDirectCommitAvailable = () => { throw Object.assign(new Error("commit in progress"), {code:"REPOSITORY_BUSY",waitingForDirectCommit:true}); };
   await assert.rejects((f.service.ensureCodeDelivered(operation)), {code:"REPOSITORY_BUSY",waitingForDirectCommit:true});
   assert.deepEqual(attempts, [job.id]);
-  f.service.gitWorkspaces.directCommitRepositories.delete(git.repositoryId);
+  f.service.gitWorkspaces.assertDirectCommitAvailable = () => {};
   assert.equal(await f.service.ensureCodeDelivered(operation), false);
   job.phase = "conflict"; job.error = "Resolve file.js";
   await assert.rejects((f.service.ensureCodeDelivered(operation)), error => error.code === "CHILD_DELIVERY_GIT_PAUSED" && error.message.includes("file.js"));
@@ -936,4 +956,92 @@ test('native cleanup of an unbound legacy startup retains every worktree and rej
   assert.equal(done.progress.preserveStartup.userId,actor.id);
   const deletion=f.store.getTaskDeletionOperation(done.progress.deletionOperationId);
   assert.equal(deletion.input.deleteWorktree,false);
+});
+
+test("a release commits exactly one continuation for the parked delivery across database reload", async t => {
+  const f = await fixture(t);
+  f.store.createWorkspace({workspaceId:"workspace:held",kind:"linkedLocal",ownership:"userManaged",rootPath:f.directory});
+  f.store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES(?,?,?,?,?)",
+    ["repo:held","workspace:held",join(f.directory,".git"),"now","now"]);
+  const owner = f.store.createWorktreeIntegrationJob({repositoryId:"repo:held",status:"running",phase:"merge",
+    planFingerprint:"integration",details:{plan:{items:[{worktreeId:"tree:held"}]}}});
+  const {childDelivery} = await f.accept(await f.issue("park"));
+  const id = childDelivery.operationId;
+  const accepted = await f.service.getOperation(id);
+  const running = await f.service.advance(accepted,{state:"running",phase:"cleanup",
+    snapshot:{...accepted.snapshot,git:{repositoryId:"repo:held",worktreeId:"tree:held"}}});
+  assert.equal(await f.service.claimCleanupResource(running),false);
+  const wait = {condition:"worktree_free",resource:"tree:held"};
+  const parked = await f.service.park(running,{errorCode:"ACTIVE_WORKTREE_INTEGRATION_JOB",errorMessage:"等待释放"},wait);
+  await f.store.save();
+  const restored = new CorptieStore(f.options);
+  await restored.initialize({initializeRuntimeIndexes:false});
+  t.after(()=>restored.close());
+  const phase = () => restored.selectOne(`SELECT json_extract(payload_json,'$.phase') AS phase FROM event_outbox
+    WHERE event_type='child.delivery' AND json_extract(payload_json,'$.input.operationId')=?
+      AND json_extract(payload_json,'$.input.expectedRevision')=?`,[id,parked.revision]).phase;
+  assert.equal(phase(),"waiting");
+  restored.updateWorktreeIntegrationJob(owner.id,{phase:"still_merging"});
+  assert.equal(phase(),"waiting");
+  assert.throws(()=>restored.runInTransaction(()=>{
+    restored.updateWorktreeIntegrationJob(owner.id,{status:"completed"});
+    throw new Error("rollback");
+  }),/rollback/);
+  assert.equal(phase(),"waiting");
+  restored.updateWorktreeIntegrationJob(owner.id,{status:"completed"});
+  assert.equal(phase(),"pending");
+  assert.equal(restored.selectOne("SELECT COUNT(*) n FROM coordination_waits WHERE owner=?",[id]).n,0);
+  const immediate = await f.service.park(parked,{errorCode:"ACTIVE_WORKTREE_INTEGRATION_JOB",errorMessage:"等待释放"},wait);
+  assert.equal(f.store.selectOne("SELECT COUNT(*) n FROM coordination_waits WHERE owner=?",[id]).n,0);
+  assert.equal(await f.service.claimCleanupResource(immediate),true);
+  assert.throws(()=>f.store.updateWorktreeIntegrationJob(owner.id,{status:"queued"}),{code:"WORKTREE_BEING_REMOVED"});
+});
+
+test("an answered merge question queues its original job once, including an answer before registration", async t => {
+  const f = await fixture(t);
+  f.store.createWorkspace({workspaceId:"workspace:answer",kind:"linkedLocal",ownership:"userManaged",rootPath:f.directory});
+  f.store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES(?,?,?,?,?)",
+    ["repo:answer","workspace:answer",join(f.directory,".git"),"now","now"]);
+  for (const early of [false,true]) {
+    const id = "question:"+early, sessionId = "session:child", noticeId = "notice:"+early;
+    const job = f.store.createWorktreeIntegrationJob({repositoryId:"repo:answer",status:"paused",phase:"conflict_waiting_for_user",
+      planFingerprint:id,details:{conflictResolution:{sessionId,decisionNotice:{id:noticeId,messageId:id}}}});
+    const card = {id,type:"userInput",status:"pending",turnId:id,turnStatus:"completed",createdAt:new Date().toISOString(),text:"A or B?"};
+    f.store.upsertTimelineItemProjection(sessionId,card);
+    const answer = () => f.store.upsertTimelineItemProjection(sessionId,{...card,status:"submitted"});
+    if (early) answer();
+    f.store.db.run("INSERT INTO child_progress_attention(owner_id,session_id,reason,state,notice_id,title,occurred_at) VALUES(?,?,?,'waiting_input',?,?,?)",
+      [job.id,sessionId,"question",noticeId,id,card.createdAt]);
+    answer();
+    answer();
+    const effects = f.store.selectAll("SELECT payload_json FROM event_outbox WHERE event_type='integration.answer' AND json_extract(payload_json,'$.input.jobId')=?",[job.id]);
+    assert.deepEqual(effects.map(row=>JSON.parse(row.payload_json).input),[{sessionId,jobId:job.id,noticeId}]);
+  }
+});
+
+test("dispatcher resumes a waiting delivery to completion without a restart, a manual retry, or a second approval", async t => {
+  const f = await fixture(t);
+  f.store.createWorkspace({workspaceId:"workspace:queue",kind:"linkedLocal",ownership:"userManaged",rootPath:f.directory});
+  f.store.db.run("INSERT INTO git_repositories(repository_id,workspace_id,common_git_dir,discovered_at,last_validated_at) VALUES(?,?,?,?,?)",
+    ["repo:queue","workspace:queue",join(f.directory,".git"),"now","now"]);
+  const job = f.store.createWorktreeIntegrationJob({repositoryId:"repo:queue",status:"running",phase:"merge",planFingerprint:"original"});
+  let attempts = 0;
+  f.service.ensureCodeDelivered = async () => {
+    attempts++;
+    const current = f.store.getWorktreeIntegrationJob(job.id);
+    if (current.status === "completed") return true;
+    throw Object.assign(new Error("等待 Git 合入"),{code:"CHILD_DELIVERY_GIT_RUNNING",
+      wait:{condition:"job_change",jobId:job.id,status:current.status,phase:current.phase,updatedAt:current.updatedAt}});
+  };
+  const {childDelivery} = await f.accept(await f.issue("wake-on-release"));
+  const parked = await settled(f,childDelivery.operationId);
+  assert.equal(parked.state,"waiting");
+  await f.service.recover();
+  await drainChildEffects(f.service);
+  assert.equal(attempts,1);
+  f.store.updateWorktreeIntegrationJob(job.id,{status:"completed",phase:"completed"});
+  const final = await settled(f,parked.operationId);
+  assert.equal(final.state,"completed",final.errorMessage);
+  assert.equal(final.approvalOperationId,parked.approvalOperationId);
+  assert.equal(attempts,2);
 });

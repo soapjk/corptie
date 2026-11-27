@@ -112,30 +112,12 @@ export const taskWorktreeDomainHandlers=Object.freeze({
   const participation=store.readTaskDeliveryParticipation({parentTaskIds:rows.map(t=>t.id)});
   return {rows,parents,byParentTaskId:[...participation.byParentTaskId],byTaskId:[...participation.byTaskId]};
  },
- readTaskStartupBase(store,startupOperationId,taskId,repositoryId){
-  const task=store.getTask(taskId),operation=store.selectOne("SELECT * FROM project_session_startup_operations WHERE startup_operation_id=?",[startupOperationId]);
-  if(!task?.parent_task_id)return {task,operation:null};
-  if(!operation||operation.task_id!==taskId||operation.repository_id!==repositoryId)throw error("START_REFERENCE_INVALID");
-  const base=operation.worktree_base_context_json?JSON.parse(operation.worktree_base_context_json):null;
-  if(base)new TaskWorktreeDatabase(store).assertBaseBinding(task,base);
-  return {task,operation,base};
- },
  assertTaskWorkspaceCaptureAllowed(store,repositoryId,worktreeId){
   const jobs=store.selectAll(`SELECT * FROM worktree_integration_jobs WHERE repository_id=? AND status IN ('queued','running','paused','cancellation_requested','replanning')`,[repositoryId]);
   const trees=store.listGitWorktrees(repositoryId);
   if(jobs.some(job=>integrationBlocksWorkspaceCapture(job,worktreeId,trees)))throw error("TASK_HIERARCHY_BUSY");
   return true;
  },
- freezeTaskStartupBase(store,startupOperationId,taskId,base){
-  const domain=new TaskWorktreeDatabase(store),task=store.getTask(taskId);
-  domain.assertBaseBinding(task,base);
-  const operation=store.selectOne("SELECT * FROM project_session_startup_operations WHERE startup_operation_id=?",[startupOperationId]);
-  if(!operation||operation.task_id!==taskId||operation.state!=='allocated')throw error("START_REFERENCE_INVALID");
-  if(operation.worktree_base_context_json){const prior=JSON.parse(operation.worktree_base_context_json);domain.assertBaseBinding(task,prior);return prior;}
-  const binding=store.getTaskDeliveryBinding(base.parentTaskId),parent=store.getTask(base.parentTaskId);
-  if(binding.binding_revision!==base.parentBindingRevision||binding.worktree_id!==base.parentWorktreeId||parent.hierarchy_revision!==base.hierarchyRevision)throw error("TASK_DELIVERY_BINDING_CHANGED");
-  store.db.run(`UPDATE project_session_startup_operations SET worktree_base_context_json=? WHERE startup_operation_id=? AND worktree_base_context_json IS NULL`,[JSON.stringify(base),startupOperationId]);
-  store.scheduleSave();return base;
- }
+
 });
 export function createTaskWorktreeDatabaseDomain(store){return new TaskWorktreeDatabase(store);}

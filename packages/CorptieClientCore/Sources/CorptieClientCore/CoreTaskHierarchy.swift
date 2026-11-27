@@ -15,10 +15,8 @@ public struct TaskHierarchyAction: Codable, Sendable, Hashable {
     public let reason: String?
 }
 
-public enum ConflictSessionNavigation {
-    public static func isInternalTask(_ taskID: String?) -> Bool {
-        taskID?.hasPrefix("task:integration_conflicts:") == true
-    }
+public enum SessionPurpose: String, Codable, Sendable {
+    case ordinary, temporaryProcessing, coordinationShadow
 }
 
 public struct ChildOutlineActivity: Codable, Sendable, Hashable {
@@ -26,6 +24,7 @@ public struct ChildOutlineActivity: Codable, Sendable, Hashable {
     public let state: String
     public let reason: String
 
+    public var jobId: String? = nil
     public var sessionId: String? = nil
     public var messageId: String? = nil
 

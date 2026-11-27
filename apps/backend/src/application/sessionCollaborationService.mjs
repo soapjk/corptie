@@ -11,7 +11,7 @@ const fault=(code,message,statusCode=409)=>Object.assign(new Error(message),{cod
 export class SessionCollaborationService extends AsyncCoordinationPort {
   constructor(options={}){
     super(options);this.projectSessionStartApplicationService=options.projectSessionStartApplicationService;
-    this.artifactService=options.artifactService;this.taskCreations=new Map();
+    this.projectService=options.projectService;this.artifactService=options.artifactService;this.taskCreations=new Map();
     this.revalidate=options.revalidate??(async()=>{});
     if(typeof this.projectSessionStartApplicationService?.start!=="function")throw new TypeError("Session collaboration requires ProjectSessionStartApplicationService.");
   }
@@ -31,6 +31,7 @@ export class SessionCollaborationService extends AsyncCoordinationPort {
       const preflight=await this.readTaskCreationPreflight(metadata,actorId,input);
       if(preflight.taskInput)await new TaskWorktreeHierarchyService({store:this.store}).validateCreate(preflight.taskInput);
       await this.revalidate(metadata,actorId);
+      if(preflight.taskInput?.parentTaskId) await this.projectService?.prepareParentForChild?.(preflight.taskInput);
       const prepared=await this.prepareTaskCreation(metadata,actorId,input,{runtimeConfiguration:options.runtimeConfiguration??null,fileEvidence});
       let started=null;
       if(!prepared.existingSessionId){

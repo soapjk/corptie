@@ -167,7 +167,11 @@ final class OperationNotificationManager {
         let prefersSession = category == OperationNotificationCategory.verification.rawValue
             || eventID?.hasPrefix("child-discard:") == true
 
-        if let session, prefersSession || repository == nil {
+        if let session, let id = eventID, id.hasPrefix("conflict-decision:") {
+            let notice = conflictDecisions.pending.first(where: { $0.id == id })
+            AppDelegate.shared?.openProcessing(session: session, message: notice?.messageId ?? info["messageId"] as? String ?? id,
+                title: notice?.title ?? event?.name ?? "合并冲突处理", reason: notice?.body ?? event?.summary ?? "", jobID: notice?.jobId ?? event?.jobID ?? info["jobId"] as? String)
+        } else if let session, prefersSession || repository == nil {
             NotificationCenter.default.openConversation(sessionId: session, messageId: info["messageId"] as? String)
         } else if repository != nil || category == OperationNotificationCategory.worktree.rawValue {
             AppDelegate.shared?.openWorktreeManagement(repositoryId: repository,
