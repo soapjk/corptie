@@ -509,3 +509,29 @@ test("applicable preferences honor Project and Task scope and delivery context",
     assert.equal(service.applicablePreferences(f.scope,{contexts:["fitness"]}),null);
   } finally { await f.store.close(); await rm(f.directory,{recursive:true,force:true}); }
 });
+
+test("recall pins the selected revision across edits and repeated references", async () => {
+  const f = await fixture();
+  try {
+    const original = memory(f.store, { content: "Original text", primaryTopic: "engineering" });
+    const edited = f.store.updateMemory(original.id, {primaryTopic: "planning"});
+    const cleared = f.store.updateMemory(original.id, {primaryTopic: null, content: "Revised text"});
+    f.store.touchMemory(original.id);
+    const restored = f.store.updateMemory(original.id, {content: original.content});
+    const service = new MemoryRecallService({store:f.store,hubService:new HubService({store:f.store})});
+    const decision = service.recordDecision({sessionId:f.scope.sessionId,phase:"turn",mode:"auto",reason:"race",
+      scope:f.scope,selected:[edited],candidates:[cleared]});
+    assert.equal(decision.memories[0].content,original.content);
+    assert.equal(restored.snapshot_revision,4);
+    const versions = f.store.selectAll("SELECT delta_json FROM memory_versions WHERE memory_id=? ORDER BY revision",[original.id]);
+    assert.deepEqual(versions.slice(1).map(row=>JSON.parse(row.delta_json)),[
+      {primaryTopic:"planning"},{content:"Revised text",primaryTopic:null},{content:original.content}
+    ]);
+    const [audit] = f.store.listMemoryRecallAudit({sessionId:f.scope.sessionId});
+    assert.equal(audit.diagnostics.selectedEntries[0].primaryTopic,"planning");
+    assert.equal(audit.diagnostics.candidateEntries[0].content,"Revised text");
+  } finally {
+    await f.store.close();
+    await rm(f.directory,{recursive:true,force:true});
+  }
+});

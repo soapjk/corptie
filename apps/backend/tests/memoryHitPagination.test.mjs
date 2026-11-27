@@ -3,6 +3,8 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { MemorySkillRepository } from "../src/store/repositories/memorySkillRepository.mjs";
 
+import { snapshotFields, versionTables } from "../src/store/memoryRecallVersions.mjs";
+
 const schemaSql = `
   CREATE TABLE memory_recall_audit (
     id TEXT PRIMARY KEY, session_id TEXT, phase TEXT NOT NULL, mode TEXT NOT NULL,
@@ -11,17 +13,14 @@ const schemaSql = `
     diagnostics_json TEXT NOT NULL DEFAULT '{}', injection_status TEXT,
     created_at TEXT NOT NULL
   );
-  CREATE TABLE memory_recall_audit_entries (
-    audit_id TEXT NOT NULL, memory_id TEXT NOT NULL, position INTEGER NOT NULL, entry_json TEXT,
-    PRIMARY KEY (audit_id, memory_id)
-  ) WITHOUT ROWID;
+  ${versionTables("memory_versions", "memory_recall_audit_entries")}
 `;
 
 function fixture(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   db.exec(schemaSql);
-  const entries = () => db.prepare("SELECT audit_id, memory_id, position, entry_json FROM memory_recall_audit_entries ORDER BY audit_id, position").all();
+  const entries = () => db.prepare("SELECT audit_id, memory_id, position, revision FROM memory_recall_audit_entries WHERE role='selected' ORDER BY audit_id, position").all();
   const audit = (id) => db.prepare("SELECT * FROM memory_recall_audit WHERE id = ?").get(id);
   const repo = new MemorySkillRepository({
     getDatabase: () => ({ run: (sql, params = []) => db.prepare(sql).run(...params) }),
@@ -39,8 +38,8 @@ function fixture(t) {
       .run(id, session, reason, JSON.stringify(ids), JSON.stringify(ids),
         JSON.stringify({ injection: { status }, candidateEntries: [{ id: "candidate" }] }), status, time);
     ids.forEach((memoryId, position) => {
-      db.prepare("INSERT OR IGNORE INTO memory_recall_audit_entries (audit_id, memory_id, position, entry_json) VALUES (?, ?, ?, ?)")
-        .run(id, memoryId, position, JSON.stringify(expectedEntry(memoryId)));
+      db.prepare("INSERT OR IGNORE INTO memory_versions VALUES(?,1,?,?)").run(memoryId, JSON.stringify(snapshotFields(expectedEntry(memoryId))),time);
+      db.prepare("INSERT OR IGNORE INTO memory_recall_audit_entries VALUES(?,'selected',?,?,1)").run(id,memoryId,position);
     });
     return id;
   };
@@ -118,7 +117,7 @@ test("Recording a recall stores each snapshot once and keeps the audit body smal
   assert.deepEqual(entries().map(row => [row.memory_id, row.position]), [["m1", 0], ["m2", 1], ["m3", 2]]);
   const stored = JSON.parse(audit("recall:new").diagnostics_json);
   assert.equal(stored.selectedEntries, undefined);
-  assert.deepEqual(stored.candidateEntries, [{ id: "m1" }]);
+  assert.equal(stored.candidateEntries, undefined);
   assert.equal(audit("recall:new").injection_status, "provider_accepted");
   // The list still rebuilds the snapshot array from the entries table.
   assert.deepEqual(
@@ -161,7 +160,7 @@ test("A recall with hundreds of snapshots is still a single write", (t) => {
 test("A recall recorded before snapshots existed still counts as a hit", (t) => {
   const { db, repo, add } = fixture(t);
   add("s", "01", ["legacy"], "old");
-  db.prepare("UPDATE memory_recall_audit_entries SET entry_json = NULL WHERE audit_id = ?").run("recall:s:01:old");
+  db.prepare("UPDATE memory_recall_audit_entries SET revision = NULL WHERE audit_id = ?").run("recall:s:01:old");
   db.prepare("UPDATE memory_recall_audit SET diagnostics_json = '{\"injection\":{\"status\":\"provider_accepted\"}}' WHERE id = ?")
     .run("recall:s:01:old");
   // No snapshot: the presentation falls back to the current memory, so the hit

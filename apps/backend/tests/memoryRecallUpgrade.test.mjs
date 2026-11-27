@@ -36,12 +36,15 @@ test("Schema upgrade moves stored recall snapshots into the entries table", asyn
   });
   // Rewind the audit to the pre-migration shape and step the schema back so the
   // next initialize() really runs the upgrade instead of skipping it.
-  store.db.run("DELETE FROM memory_recall_audit_entries");
+  store.db.run(`DROP TRIGGER memory_snapshot_insert;
+    DROP TRIGGER memory_snapshot_edit;
+    DROP TABLE memory_recall_audit_entries;
+    DROP TABLE memory_versions;`);
   store.db.run(`UPDATE memory_recall_audit SET injection_status = NULL, diagnostics_json = ?
     WHERE id = 'memory-recall:upgrade'`, [JSON.stringify({ injection: { status: "provider_accepted" },
     candidateEntries: [], selectedEntries: [{ id: "memory:m1", content: "snapshot m1", snapshotAtRecall: true },
       { id: "memory:m2", content: "snapshot m2", snapshotAtRecall: true }] })]);
-  store.db.run("DELETE FROM data_migrations WHERE migration_id = 'memory-recall-entries-v1'");
+  store.db.run("DELETE FROM data_migrations WHERE migration_id = 'memory-recall-deltas-v1'");
   store.db.run("PRAGMA user_version = 4");
   await store.close();
 
@@ -65,4 +68,37 @@ test("Schema upgrade moves stored recall snapshots into the entries table", asyn
     .diagnostics.selectedEntries.map(entry => entry.content), ["snapshot m1", "snapshot m2"]);
   assert.ok(progress.length > 0, "the upgrade must report progress while it rewrites the table");
   assert.equal(progress.at(-1).completed, progress.at(-1).total);
+});
+
+test("fingerprint references and an interrupted split preserve evidence when upgrading", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { migrateMemoryRecallVersions } = await import("../src/store/migrations/memoryRecallVersionMigrations.mjs");
+  const db = new DatabaseSync(":memory:");
+  const run = (sql,args=[]) => args.length ? db.prepare(sql).run(...args) : db.exec(sql);
+  const selectAll = (sql,args=[]) => db.prepare(sql).all(...args);
+  const selectOne = (sql,args=[]) => db.prepare(sql).get(...args);
+  try {
+    run(`CREATE TABLE data_migrations(migration_id,applied_at);
+      CREATE TABLE memories(id,content,kind,owner_type,owner_id,primary_topic,updated_at,snapshot_revision);
+      CREATE TABLE memory_recall_audit(id,created_at,selected_ids_json,diagnostics_json,injection_status);
+      CREATE TABLE memory_versions(memory_id,fingerprint,content,kind,owner_type,owner_id,primary_topic);
+      CREATE TABLE memory_recall_audit_entries(audit_id,role,memory_id,position,fingerprint);
+      CREATE TABLE memory_recall_audit_entries_legacy(audit_id,memory_id,position,entry_json);
+      INSERT INTO memory_recall_audit VALUES('a','01','["m","absent"]','{}',NULL),('b','02','["m"]','{}',NULL);
+      INSERT INTO memory_versions VALUES('m','f','old','fact','project','p','engineering');
+      INSERT INTO memory_recall_audit_entries VALUES('b','selected','m',0,'f');
+      INSERT INTO memory_recall_audit_entries_legacy VALUES('a','m',0,
+        '{"id":"m","content":"old","kind":"fact","ownerType":"work","ownerId":"p"}');`);
+    const options = { db:{run},selectAll,selectOne,runInTransaction(fn) {
+      run("BEGIN");
+      try {fn();run("COMMIT");} catch(error) {run("ROLLBACK");throw error;}
+    }};
+    assert.throws(()=>migrateMemoryRecallVersions({...options,onProgress() {
+      if (selectOne("SELECT count(*) n FROM memory_delta_cursor").n) throw Error("stop");
+    }}),/stop/);
+    migrateMemoryRecallVersions(options);
+    assert.deepEqual(selectAll("SELECT revision FROM memory_recall_audit_entries ORDER BY audit_id,position").map(r=>r.revision),[1,null,1]);
+    const [version] = selectAll("SELECT delta_json FROM memory_versions");
+    assert.deepEqual(JSON.parse(version.delta_json),{content:"old",kind:"fact",ownerType:"project",ownerId:"p",primaryTopic:"engineering"});
+  } finally { db.close(); }
 });

@@ -20,7 +20,7 @@ import { migrateTaskCreationState } from "./taskCreationStateMigrations.mjs";
 import { migrateSessionEventStorage } from "./sessionEventEvolutionMigrations.mjs";
 import { ensureMemoryFoundationTables, migrateMemoryMessageSources, quarantineLegacyExtractionNoise,
   quarantinePreModelExtractionCandidates, migrateLegacyMemoryTopics } from "./memoryFoundationMigrations.mjs";
-import { migrateMemoryRecallEntries } from "./memoryRecallEntryMigrations.mjs";
+import { migrateMemoryRecallVersions } from "./memoryRecallVersionMigrations.mjs";
 import { ensureCollaborationDirectoryTables, migrateServiceRoleReference } from "./collaborationDirectoryMigrations.mjs";
 import { ensureHubFoundationTables } from "./hubFoundationMigrations.mjs";
 import { migrateSessionAssociationGuards } from "./sessionAssociationMigrations.mjs";
@@ -109,8 +109,9 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     migrateLegacyMemoryTopics({ db, selectAll, runDataMigrationOnce });
     quarantineLegacyExtractionNoise({ db, selectAll, runDataMigrationOnce });
     quarantinePreModelExtractionCandidates({ db, selectAll, runDataMigrationOnce });
-    migrateMemoryRecallEntries({
-      db, selectOne, runInTransaction,
+    ensureColumn("memories", "snapshot_revision", "INTEGER");
+    migrateMemoryRecallVersions({
+      db, selectAll, selectOne, runInTransaction,
       // The rewrite touches every stored recall body, so report each batch:
       // a slow upgrade must look like progress, not like a hang.
       onProgress: () => onProgress?.({

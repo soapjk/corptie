@@ -155,9 +155,13 @@ export class MemoryRecallService {
       scope,
       candidateIds: candidates.map((memory) => memory.id),
       selectedIds: selected.map((memory) => memory.id),
+      revisions: {
+        selected: selected.map(memory => memory.snapshot_revision),
+        candidate: candidates.slice(0, AUDIT_CANDIDATE_PREVIEW_LIMIT).map(memory => memory.snapshot_revision)
+      },
       diagnostics: { ...diagnostics, selectedEntries, candidateEntries }
     });
-    return { ...record, memories: selected.map((memory) => this.store.getMemory(memory.id) ?? memory) };
+    return { ...record, memories: selected };
   }
 }
 
