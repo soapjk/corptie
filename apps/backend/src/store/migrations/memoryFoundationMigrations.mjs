@@ -141,20 +141,34 @@ export function ensureMemoryFoundationTables({ db, selectOne }) {
       );
       CREATE INDEX IF NOT EXISTS idx_memory_recall_session ON memory_recall_audit(session_id, created_at DESC);
 
-      -- One row per selected memory. The recall snapshot of that memory lives
-      -- here once, instead of once per (audit, selected id) pair inside the
-      -- audit diagnostics, and the Memory Hit list reads it without parsing the
-      -- whole audit body. entry_json stays NULL for audits recorded before
-      -- snapshots existed; readers then fall back to the current memory.
+      -- A recall snapshot is one distinct text of one memory. It is written
+      -- only when that text actually changes, never once per recall.
+      CREATE TABLE IF NOT EXISTS memory_versions (
+        memory_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        content TEXT,
+        kind TEXT,
+        owner_type TEXT,
+        owner_id TEXT,
+        primary_topic TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (memory_id, fingerprint)
+      ) WITHOUT ROWID;
+
+      -- Audits reference snapshots by fingerprint. `role` separates the
+      -- memories actually injected from the scored candidates kept as a
+      -- bounded audit preview. No snapshot text is stored here or in the
+      -- audit diagnostics body.
       CREATE TABLE IF NOT EXISTS memory_recall_audit_entries (
         audit_id TEXT NOT NULL,
         memory_id TEXT NOT NULL,
         position INTEGER NOT NULL,
-        entry_json TEXT,
-        PRIMARY KEY (audit_id, memory_id)
+        role TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        PRIMARY KEY (audit_id, role, memory_id)
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS idx_memory_recall_entries_memory
-        ON memory_recall_audit_entries(memory_id, audit_id);
+        ON memory_recall_audit_entries(memory_id, audit_id) WHERE role = 'selected';
       CREATE INDEX IF NOT EXISTS idx_memory_recall_startup_phase
         ON memory_recall_audit(session_id, phase) WHERE phase = 'startup';
 
