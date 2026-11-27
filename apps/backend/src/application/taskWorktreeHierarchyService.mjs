@@ -122,11 +122,12 @@ export class TaskWorktreeHierarchyService {
       syncStrategy=published.some(Boolean) ? "merge" : "rebase";
     }
     const reservedWorktreeIds=[...new Set(ids)];
+    const dirtySources = inspection.worktrees.filter(tree => tree.dirty === true && input.sourceWorktreeIds.includes(tree.worktreeId));
     if (!isSync) await this.assertIdle(reservedWorktreeIds,true);
     return {taskScope:{...scope,expectedHierarchyRevision:root.task.hierarchy_revision,expectedBindingRevision:root.binding.binding_revision},hierarchyDigest:hierarchyDigest([root.task.id,root.task.hierarchy_revision,root.binding,children]),
       baseHeadOid:inspection.worktrees.find(w=>w.worktreeId===targetId)?.headOid,
       syncStrategy:isSync ? syncStrategy : null,mergeStrategy:"merge",
-      reservedWorktreeIds,writeWorktreeIds:isSync ? [...input.sourceWorktreeIds] : [targetId]};
+      reservedWorktreeIds,writeWorktreeIds:isSync ? [...input.sourceWorktreeIds] : [targetId, ...dirtySources.map(tree => tree.worktreeId)]};
   }
 
   async assertIdle(ids,includeQueued=false) {

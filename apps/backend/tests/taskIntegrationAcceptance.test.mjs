@@ -85,7 +85,7 @@ async function fixture(t) {
     expectedHierarchyRevision: store.getTask(parent.id).hierarchy_revision, expectedBindingRevision: 1 });
   const inspect = async () => ({ repositoryId: "repository:integration", worktrees: [
     { worktreeId: "worktree:main", path: mainPath, branchName: "main", isMain: true, headOid: await git(mainPath, ["rev-parse", "HEAD"]) },
-    ...await Promise.all([...trees.values()].map(async tree => ({ ...tree, headOid: await git(tree.path, ["rev-parse", "HEAD"]) })))
+    ...await Promise.all([...trees.values()].map(async tree => ({ ...tree, dirty: Boolean(await git(tree.path, ["status", "--porcelain"])), headOid: await git(tree.path, ["rev-parse", "HEAD"]) })))
   ] });
   const commit = async (task, name, contents = name) => {
     const path = trees.get(task.id).path;
