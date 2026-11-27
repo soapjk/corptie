@@ -23,9 +23,9 @@ struct PadEntityCommandTests {
         #expect(restored.pending == nil)
         #expect(restored.outcome?.result?.sessionId == "session:new")
     }
-    @Test func pendingProjectCommandReadsOldTargetWithoutChangingItsRequestOrEntityID() throws {
-        let old = Data(#"{"requestID":"r","kind":"work_delete","target":{"work":{"_0":"work:original"}},"label":"删除项目"}"#.utf8)
-        let record = try JSONDecoder().decode(PadEntityCommandState.Pending.self, from: old)
+    @Test func pendingProjectCommandPreservesRequestAndEntityID() throws {
+        let data = Data(#"{"requestID":"r","kind":"project_delete","target":{"project":{"_0":"work:original"}},"label":"删除项目"}"#.utf8)
+        let record = try JSONDecoder().decode(PadEntityCommandState.Pending.self, from: data)
         #expect(record.requestID == "r")
         #expect(record.target == .project("work:original"))
         let canonical = try JSONEncoder().encode(record.target)

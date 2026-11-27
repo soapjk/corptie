@@ -26,6 +26,7 @@ class ProjectTaskDatabaseService {
   }
 
   emit(type, entity, action) {
+    this.onEntityChanged?.(type, { action, entity });
     return entity;
   }
 
@@ -330,12 +331,22 @@ function sortedStrings(values) {
 
 export function createProjectTaskDatabaseDomain(store) { return {projectService:new ProjectTaskDatabaseService({store})}; }
 export const projectTaskDomainHandlers=Object.freeze({
-  projectTaskCreateProject(store,...args) { return new ProjectTaskDatabaseService({store}).createProject(...args); },
+  projectTaskCreateProject(store, input, options = {}) {
+    let notify = false;
+    const service = new ProjectTaskDatabaseService({ store, onEntityChanged: () => { notify = true; } });
+    const entity = service.createProject(input);
+    return options.includeCreationStatus ? { entity, notify } : entity;
+  },
   projectTaskListProjects(store,...args) { return new ProjectTaskDatabaseService({store}).listProjects(...args); },
   projectTaskGetProject(store,...args) { return new ProjectTaskDatabaseService({store}).getProject(...args); },
   projectTaskUpdateProject(store,...args) { return new ProjectTaskDatabaseService({store}).updateProject(...args); },
   projectTaskDeleteProject(store,...args) { return new ProjectTaskDatabaseService({store}).deleteProject(...args); },
-  projectTaskCreateTask(store,...args) { return new ProjectTaskDatabaseService({store}).createTask(...args); },
+  projectTaskCreateTask(store, input, options = {}) {
+    let notify = false;
+    const service = new ProjectTaskDatabaseService({ store, onEntityChanged: () => { notify = true; } });
+    const entity = service.createTask(input, options);
+    return options.includeCreationStatus ? { entity, notify } : entity;
+  },
   projectTaskListTasks(store,...args) { return new ProjectTaskDatabaseService({store}).listTasks(...args); },
   projectTaskListTasksByProject(store,...args) { return new ProjectTaskDatabaseService({store}).listTasksByProject(...args); },
   projectTaskGetTask(store,...args) { return new ProjectTaskDatabaseService({store}).getTask(...args); },

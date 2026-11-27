@@ -13,28 +13,6 @@ final class PadEntityCommandState {
         case task(String)
         case project(String)
 
-        private enum LegacyKeys: String, CodingKey { case work }
-        private enum PayloadKeys: String, CodingKey { case _0 }
-        private enum CodingKeys: String, CodingKey { case chats, task, project }
-
-        init(from decoder: Decoder) throws {
-            let keys = try decoder.container(keyedBy: CodingKeys.self)
-            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
-            guard keys.allKeys.count + legacy.allKeys.count == 1 else {
-                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Ambiguous command target"))
-            }
-            switch keys.allKeys.first {
-            case .chats:
-                _ = try keys.nestedContainer(keyedBy: PayloadKeys.self, forKey: .chats)
-                self = .chats
-            case .task:
-                self = .task(try keys.nestedContainer(keyedBy: PayloadKeys.self, forKey: .task).decode(String.self, forKey: ._0))
-            case .project:
-                self = .project(try keys.nestedContainer(keyedBy: PayloadKeys.self, forKey: .project).decode(String.self, forKey: ._0))
-            case nil:
-                self = .project(try legacy.nestedContainer(keyedBy: PayloadKeys.self, forKey: .work).decode(String.self, forKey: ._0))
-            }
-        }
     }
     struct Pending: Codable, Equatable {
         let requestID: String
@@ -162,7 +140,7 @@ final class PadEntityCommandState {
     }
 
     private func accept(_ receipt: ClientCommandReceipt) {
-        guard let pending, receipt.requestId == pending.requestID, Self.canonicalKind(receipt.kind) == Self.canonicalKind(pending.kind) else {
+        guard let pending, receipt.requestId == pending.requestID, receipt.kind == pending.kind else {
             notice = "操作回执不匹配，已保留原请求。"; return
         }
         switch receipt.status {
@@ -187,20 +165,10 @@ final class PadEntityCommandState {
         }
     }
 
-    private static func canonicalKind(_ kind: String) -> String {
-        switch kind {
-        case "work_create": "project_create"
-        case "work_update": "project_update"
-        case "work_delete": "project_delete"
-        case "work_repair-local-state": "project_repair-local-state"
-        default: kind
-        }
-    }
-
     static func explain(_ failure: ClientServiceFailure, label: String) -> String {
         switch failure.code {
         case "TASK_DELETING": return "该 Task 正在删除，无法\(label)。"
-        case "PROJECT_TASK_DELETING", "WORK_TASK_DELETING": return "项目内有 Task 正在删除，请稍后再试。"
+        case "PROJECT_TASK_DELETING": return "项目内有 Task 正在删除，请稍后再试。"
         case "TASK_ARCHIVED": return "Task 已归档。"
         case "TASK_NOT_ARCHIVED": return "Task 未归档。"
         case "TASK_COMPLETED": return "已完成的 Task 不需要归档。"

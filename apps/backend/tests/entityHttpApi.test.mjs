@@ -110,11 +110,12 @@ async function createServices() {
   await store.initialize();
   const entityEvents = [];
   const onEntityChanged = (type, payload) => entityEvents.push({ type, payload });
-  const projectService = new ProjectApplicationService({ store, onEntityChanged });
-  const taskCompletionService = new TaskCompletionService({ store, onCompleted: (entity) => {
+  const port = projectWorkspaceTestStore(store);
+  const projectService = new ProjectApplicationService({ store: port, onEntityChanged });
+  const taskCompletionService = new TaskCompletionService({ store: port, onCompleted: (entity) => {
     onEntityChanged("TaskChanged", { action: "user-intent-completion", entity });
   } });
-  const hubService = new HubService({ store });
+  const hubService = new HubService({ store: port });
   return {
     store,
     directory,
@@ -123,11 +124,11 @@ async function createServices() {
     projectService,
     taskCompletionService,
     hubService,
-    memoryRecallService: new MemoryRecallService({ store, hubService }),
-    memoryLifecycleService: new MemoryLifecycleService({ store }),
-    router: new CollaborationRouter({ store }),
-    memoryExtractor: new MemoryExtractor({ store }),
-    assistantService: new AssistantService({ store, projectService, onEntityChanged }),
+    memoryRecallService: new MemoryRecallService({ store: port, hubService }),
+    memoryLifecycleService: new MemoryLifecycleService({ store: port }),
+    router: new CollaborationRouter({ store: port }),
+    memoryExtractor: new MemoryExtractor({ store: port }),
+    assistantService: new AssistantService({ store: port, projectService, onEntityChanged }),
     skillRegistryService: new SkillRegistryService({ store: projectWorkspaceTestStore(store), skillsDirs: {}, cacheRoot: join(directory, "skill-cache") })
   };
 }
@@ -167,8 +168,8 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
   const url = new URL(request.url);
   const startProjectSession = services.startProjectSession ?? (services.launchSession
     ? async (input) => {
-        const task = services.projectService.store.getTask(input.taskId);
-        const agent = services.projectService.store.getAgent(input.assigneeAgentId);
+        const task = services.store.getTask(input.taskId);
+        const agent = services.store.getAgent(input.assigneeAgentId);
         const session = await services.launchSession({
           task,
           agent,
@@ -176,10 +177,10 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
           title: input.title,
           observePerformance: () => {}
         });
-        const bound = services.projectService.store.bindSessionToTask(
+        const bound = services.store.bindSessionToTask(
           session.id, task.id, task.project_id
         );
-        services.projectService.store.updateTask(task.id, {
+        services.store.updateTask(task.id, {
           lifecycleState: "in_progress", mainAgentId: agent.agentId, executionStatus: "running"
         });
         return {
@@ -188,10 +189,10 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
         };
       }
     : async (input) => {
-        const task = services.projectService.store.getTask(input.taskId);
-        const agent = services.projectService.store.getAgent(input.assigneeAgentId);
+        const task = services.store.getTask(input.taskId);
+        const agent = services.store.getAgent(input.assigneeAgentId);
         const sessionId = `session:auto:${task.id}`;
-        services.projectService.store.upsertSession({
+        services.store.upsertSession({
           id: sessionId,
           title: task.title,
           agent: agent.name,
@@ -202,8 +203,8 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
           projectId: task.project_id,
           taskId: task.id
         });
-        const bound = services.projectService.store.bindSessionToTask(sessionId, task.id, task.project_id);
-        services.projectService.store.updateTask(task.id, {
+        const bound = services.store.bindSessionToTask(sessionId, task.id, task.project_id);
+        services.store.updateTask(task.id, {
           lifecycleState: "in_progress",
           mainAgentId: agent.agentId,
           executionStatus: "running"
@@ -220,13 +221,13 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
     return services.store.bindSessionToProject(sessionId, project.id);
   });
   const initializer = new ProjectInitializationService({
-    store: services.store, projectService: services.projectService, resolveProviderId: () => "test-provider",
+    store: services.projectService.store, projectService: services.projectService, resolveProviderId: () => "test-provider",
     discussionService: { open: async ({ projectId }) => {
-      const session = await ensureProjectChatSession(services.projectService.getProject(projectId));
+      const session = await ensureProjectChatSession(await services.projectService.getProject(projectId));
       if (!services.store.getLogicalSessionByLegacySessionId(session.id)) {
         services.store.createLogicalSessionRoute({ logicalSessionId: `logical:${session.id}`, legacySessionId: session.id,
           providerThreadId: session.id, providerSessionId: session.id, providerId: "test-provider",
-          boundCwd: services.store.resolveWorkspaceRoot(services.projectService.getProject(projectId).workspaceId), sessionName: session.title });
+          boundCwd: services.store.resolveWorkspaceRoot((await services.projectService.getProject(projectId)).workspaceId), sessionName: session.title });
       }
       return { session };
     } },
@@ -235,6 +236,7 @@ async function callApi({ method, pathname, search = "", body, headers, ...servic
   const handled = handleEntityHttpRequest({
     request,
     response,
+    ...services,
     url,
     projectService: services.projectService,
     createProject: Object.hasOwn(services, "createProject") ? services.createProject : (input, options) => initializer.createForClient(input, options),
@@ -541,12 +543,12 @@ test("Task restore endpoint delegates the atomic execution recovery flow", async
   const services = await createServices();
   try {
     const agent = services.store.createAgent({ name: "Recovery agent", role: "independentContributor" });
-    const task = services.projectService.createTask({
-      projectId: services.projectService.createProject({
+    const task = await services.projectService.createTask({
+      projectId: (await services.projectService.createProject({
         name: "Recovery_project",
 
         contributorAgentIds: [agent.agentId]
-      }).id,
+      })).id,
       title: "Recover_me",
       lifecycleState: "in_progress"
     });
@@ -1335,7 +1337,7 @@ test("Project, Task, and Agent HTTP writes reject names containing spaces or pun
     assert.equal(invalidProject.body.code, "INVALID_ENTITY_NAME");
 
     const contributor = services.store.createAgent({ name: "Contributor" });
-    const project = services.projectService.createProject({
+    const project = await services.projectService.createProject({
       name: "ValidProject",
       contributorAgentIds: [contributor.agentId]
     });
@@ -1370,7 +1372,7 @@ test("POST /projects/:id/sessions creates at most one Project Chat and rejects i
     const planner = services.store.createAgent({ name: "Planner", role: "independentContributor" });
     const builder = services.store.createAgent({ name: "Builder", role: "independentContributor" });
     const outsider = services.store.createAgent({ name: "Outsider", role: "independentContributor" });
-    const project = services.projectService.createProject({
+    const project = await services.projectService.createProject({
       name: "Work_Chat",
       contributorAgentIds: [planner.agentId, builder.agentId]
     });
@@ -1654,10 +1656,10 @@ test("Task revision HTTP atomically snapshots the previous problem definition", 
   const services = await createServices();
   try {
     const contributor = services.store.createAgent({ name: "Evolving agent", role: "independentContributor" });
-    const project = services.projectService.createProject({
+    const project = await services.projectService.createProject({
       name: "Evolving_project", contributorAgentIds: [contributor.agentId]
     });
-    const task = services.projectService.createTask({
+    const task = await services.projectService.createTask({
       projectId: project.id,
       title: "First_problem"});
     services.store.createSession({
@@ -1720,12 +1722,12 @@ test("binding a valid Workspace is persisted and immediately visible to Task sta
     const agent = services.store.createAgent({
       name: "Immediate starter", role: "independentContributor", status: "available"
     });
-    const project = services.projectService.createProject({
+    const project = await services.projectService.createProject({
       name: "Immediate_binding",
       workspaceId: services.store.getGitRepository(repositoryId).workspaceId,
       contributorAgentIds: [agent.agentId]
     });
-    const item = services.projectService.createTask({
+    const item = await services.projectService.createTask({
       projectId: project.id,
       title: "Bind_then_start",
       mainAgentId: agent.agentId
@@ -1785,7 +1787,7 @@ test("Task completion requires a passing evidence-backed acceptance assessment",
       provider: "codex-app-server",
       status: "complete"
     });
-    services.projectService.bindSession("acceptance-session", created.body.id);
+    await services.projectService.bindSession("acceptance-session", created.body.id);
 
     await callApi({
       method: "PATCH",
@@ -1890,7 +1892,7 @@ test("Task completion requires a passing evidence-backed acceptance assessment",
     assert.equal(reassessed.body.completionSuggestion.recommended, true);
 
     const completed = await completeThroughMacOSIntent(
-      services, services.projectService.getTask(created.body.id), "passing-assessment"
+      services, await services.projectService.getTask(created.body.id), "passing-assessment"
     );
     assert.equal(completed.statusCode, 200);
     assert.equal(completed.body.task.lifecycleState, "done");
@@ -1933,7 +1935,7 @@ test("explicit user confirmation completes an in-progress Task without automatic
     assert.equal(services.store.listTaskCompletionOperations(created.body.id).length, 0);
 
     const completed = await completeThroughMacOSIntent(
-      services, services.projectService.getTask(created.body.id), "without-assessment"
+      services, await services.projectService.getTask(created.body.id), "without-assessment"
     );
     assert.equal(completed.statusCode, 200);
     assert.equal(completed.body.task.lifecycleState, "done");
@@ -1978,7 +1980,7 @@ test("explicit user confirmation completes an in-progress Task after automated a
       provider: "codex-app-server",
       status: "complete"
     });
-    services.projectService.bindSession("failed-acceptance-session", created.body.id);
+    await services.projectService.bindSession("failed-acceptance-session", created.body.id);
     await callApi({
       method: "PATCH",
       pathname: `/tasks/${created.body.id}`,
@@ -2004,7 +2006,7 @@ test("explicit user confirmation completes an in-progress Task after automated a
     assert.equal(assessed.body.completionSuggestion, null);
 
     const completed = await completeThroughMacOSIntent(
-      services, services.projectService.getTask(created.body.id), "failed-assessment"
+      services, await services.projectService.getTask(created.body.id), "failed-assessment"
     );
     assert.equal(completed.statusCode, 200);
     assert.equal(completed.body.task.lifecycleState, "done");
@@ -2038,7 +2040,7 @@ test("multiple Sessions can contribute evidence without any Session lifecycle pr
         provider: "codex-app-server",
         status
       });
-      services.projectService.bindSession(id, created.body.id);
+      await services.projectService.bindSession(id, created.body.id);
     }
 
     const beforeAssessment = await callApi({
@@ -2831,7 +2833,7 @@ test("Task creation atomically persists the selected Agent and launches its Sess
       role: "independentContributor",
       status: "available"
     });
-    const project = services.projectService.createProject({
+    const project = await services.projectService.createProject({
       name: "Explicit_execution_mode",
       contributorAgentIds: [agent.agentId]
     });
@@ -2891,7 +2893,7 @@ test("execution failure is explicit and retrying the existing Task does not crea
   try {
     const performance = [];
     const agent = services.store.createAgent({ name: "Retry contributor" });
-    const project = services.projectService.createProject({
+    const project = await services.projectService.createProject({
       name: "Retry_without_duplicate",
       contributorAgentIds: [agent.agentId]
     });

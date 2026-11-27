@@ -10,10 +10,10 @@ export class ProjectApplicationService {
     try{return await this.store[method](...args);}catch(error){const ErrorType=projectErrors[error.name]??({TypeError,RangeError,TaskAcceptanceError})[error.name];if(typeof ErrorType==='function')Object.setPrototypeOf(error,ErrorType.prototype);throw error;}
   }
   emit(type,entity,action) { this.onEntityChanged?.(type,{action,entity});return entity; }
-  async createProject(...args) {
-    let result=await this.#call("projectTaskCreateProject",...args);
-    this.emit("ProjectChanged",result,"created");
-    return result;
+  async createProject(input, options = {}) {
+    const { entity, notify } = await this.#call("projectTaskCreateProject", input, { ...options, includeCreationStatus: true });
+    if (notify) this.emit("ProjectChanged", entity, "created");
+    return entity;
   }
   async listProjects(...args) {
     let result=await this.#call("projectTaskListProjects",...args);
@@ -33,10 +33,10 @@ export class ProjectApplicationService {
     this.emit("ProjectChanged",{id:args[0]},"deleted");
     return result;
   }
-  async createTask(...args) {
-    let result=await this.#call("projectTaskCreateTask",...args);
-    if(!args[1]?.creationPending) this.emit("TaskChanged",result,"created");
-    return result;
+  async createTask(input, options = {}) {
+    const { entity, notify } = await this.#call("projectTaskCreateTask", input, { ...options, includeCreationStatus: true });
+    if (notify) this.emit("TaskChanged", entity, "created");
+    return entity;
   }
   async listTasks(...args) {
     let result=await this.#call("projectTaskListTasks",...args);
