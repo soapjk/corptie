@@ -640,11 +640,19 @@ export class MemorySkillRepository {
   }
 
   listSessionMemoryHits(sessionId) {
-    // Only accepted context is a hit. Rank in SQLite so repeated Turns do not
-    // grow the Detail payload or hide older distinct memories behind a limit.
-    const rows = this.selectAll(`WITH hits AS (
-      SELECT CAST(selected.value AS TEXT) AS memory_id,
-        audit.diagnostics_json, audit.reason, audit.created_at,
+    return this.readLatestMemoryHitRows(sessionId).map(memoryHitFromRow);
+  }
+
+  readLatestMemoryHitRows(sessionId, position = null, limit = null) {
+    // The diagnostics body of one recall audit row can be megabytes and one
+    // audit row expands to many memory ids. Rank, filter, and page on
+    // (memory_id, rowid, created_at) only, then read the body from the winning
+    // audit rows; otherwise every sorter record carries a full copy of the body.
+    const params = [sessionId];
+    if (position) params.push(position[0], position[0], position[1]);
+    if (limit !== null) params.push(limit);
+    return this.selectAll(`WITH ranked AS (
+      SELECT CAST(selected.value AS TEXT) AS memory_id, audit.rowid AS audit_rowid, audit.created_at,
         ROW_NUMBER() OVER (PARTITION BY selected.value
           ORDER BY audit.created_at DESC, audit.rowid DESC) AS rank
       FROM memory_recall_audit AS audit
@@ -652,15 +660,14 @@ export class MemorySkillRepository {
       WHERE audit.session_id = ?
         AND json_extract(audit.diagnostics_json, '$.injection.status')
           = 'provider_accepted'
+    ), winners AS MATERIALIZED (
+      SELECT memory_id, audit_rowid, created_at FROM ranked WHERE rank = 1
+        ${position ? "AND (created_at < ? OR (created_at = ? AND memory_id > ?))" : ""}
+      ORDER BY created_at DESC, memory_id ${limit !== null ? "LIMIT ?" : ""}
     )
-    SELECT memory_id, diagnostics_json, reason, created_at FROM hits
-    WHERE rank = 1 ORDER BY created_at DESC, memory_id`, [sessionId]);
-    return rows.map((row) => ({
-      memoryId: row.memory_id,
-      diagnostics: safeJsonValue(row.diagnostics_json, {}),
-      reason: row.reason,
-      lastHitAt: row.created_at
-    }));
+    SELECT winners.memory_id, audit.diagnostics_json, audit.reason, winners.created_at
+    FROM winners JOIN memory_recall_audit AS audit ON audit.rowid = winners.audit_rowid
+    ORDER BY winners.created_at DESC, winners.memory_id`, params);
   }
 
   listSessionMemoryHitsPage(sessionId, { limit = 20, cursor = null } = {}) {
@@ -673,20 +680,10 @@ export class MemorySkillRepository {
       if (!Array.isArray(position) || position.length !== 2 || position.some(v => typeof v !== "string" || !v.length)
         || position[0].length > 64 || position[1].length > 256) throw invalid();
     }
-    const rows = this.selectAll(`WITH hits AS (
-      SELECT CAST(selected.value AS TEXT) AS memory_id, audit.diagnostics_json, audit.reason, audit.created_at,
-        ROW_NUMBER() OVER (PARTITION BY selected.value ORDER BY audit.created_at DESC, audit.rowid DESC) AS rank
-      FROM memory_recall_audit AS audit JOIN json_each(audit.selected_ids_json) AS selected
-      WHERE audit.session_id = ? AND json_extract(audit.diagnostics_json, '$.injection.status')
-        = 'provider_accepted'
-    ) SELECT memory_id, diagnostics_json, reason, created_at FROM hits WHERE rank = 1
-      ${position ? "AND (created_at < ? OR (created_at = ? AND memory_id > ?))" : ""}
-      ORDER BY created_at DESC, memory_id LIMIT ?`,
-      [sessionId, ...(position ? [position[0], position[0], position[1]] : []), limit + 1]);
-    const selected = rows.slice(0, limit), last = selected.at(-1), hasMore = rows.length > limit;
-    return { items: selected.map(row => ({ memoryId: row.memory_id,
-      diagnostics: safeJsonValue(row.diagnostics_json, {}), reason: row.reason, lastHitAt: row.created_at })),
-      hasMore, nextCursor: hasMore && last ? Buffer.from(JSON.stringify([last.created_at, last.memory_id])).toString("base64url") : null };
+    const rows = this.readLatestMemoryHitRows(sessionId, position, limit + 1);
+    const items = rows.slice(0, limit).map(memoryHitFromRow), last = items.at(-1), hasMore = rows.length > limit;
+    return { items, hasMore, nextCursor: hasMore
+      ? Buffer.from(JSON.stringify([last.lastHitAt, last.memoryId])).toString("base64url") : null };
   }
 
   hasMemoryStartupRecall(sessionId) {
@@ -938,4 +935,13 @@ function safeJsonValue(value, fallback) {
   } catch {
     return fallback;
   }
+}
+
+function memoryHitFromRow(row) {
+  return {
+    memoryId: row.memory_id,
+    diagnostics: safeJsonValue(row.diagnostics_json, {}),
+    reason: row.reason,
+    lastHitAt: row.created_at
+  };
 }
