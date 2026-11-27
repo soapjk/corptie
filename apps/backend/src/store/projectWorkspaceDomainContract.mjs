@@ -1,5 +1,5 @@
-import {workSessionStartupDomainOperations} from './workSessionStartupDomainContract.mjs';
-import {workTaskDomainOperations} from './workTaskDomainContract.mjs';
+import {projectSessionStartupDomainOperations} from './projectSessionStartupDomainContract.mjs';
+import {projectTaskDomainOperations} from './projectTaskDomainContract.mjs';
 import {taskCompletionDomainOperations} from './taskCompletionDomainContract.mjs';
 import {taskWorktreeDomainOperations} from './taskWorktreeDomainContract.mjs';
 import {taskIntegrationDomainOperations} from './taskIntegrationDomainContract.mjs';
@@ -72,12 +72,12 @@ const reads=[
   "readCommitPolicyArtifactBinding",
   "readConflictResolutionAgentContext",
   "readRecoverableIntegrationStartup",
-  "readIntegrationWorkChatAuthority", "canResumeUnstartedIntegrationTask",
+  "readIntegrationProjectChatAuthority", "canResumeUnstartedIntegrationTask",
   "readTaskCreationPair",
   "readTaskDeletionAutomations",
   "readWorktreeIntegrationAncestors",
   "assertChildDeliveryCommitScope",
-  "readWorkForWorkspace",
+  "readProjectForWorkspace",
   "readTaskIntegrationGroupOrder",
   "assertTaskIntegrationGraphFresh",
   "readTaskDeletionAuthorization"
@@ -101,9 +101,9 @@ const writes=[
   "recordConflictSessionCleanup",
   "createWorktreeIntegrationJob",
   "createWorktreeIntegrationJobIdempotently",
-  "createProjectIntegrationRun",
-  "updateProjectIntegrationItem",
-  "updateProjectIntegrationRun",
+  "createRepositoryIntegrationRun",
+  "updateRepositoryIntegrationItem",
+  "updateRepositoryIntegrationRun",
   "beginWorkspaceTransition",
   "updateWorkspaceTransition",
   "updateProviderHistoryDelivery", "commitWorkspaceTransition",
@@ -121,8 +121,8 @@ const writes=[
   "recordTaskCreationFailure",
   "cancelTaskDeletionWakeups",
   "recordTaskDeletionTarget",
-  "markWorkInitializationWorkspaceOwned",
-  "rollbackWorkInitializationResources",
+  "markProjectInitializationWorkspaceOwned",
+  "rollbackProjectInitializationResources",
   "recordStartupSessionCompensationFailure",
   "claimWorkspaceProviderEffect",
   "settleWorkspaceProviderEffect",
@@ -140,11 +140,11 @@ const writes=[
   "prepareTaskDeletionSessionStop",
   "commitTaskDeletionSessionStop"
 ];
-export const workWorkspaceDomainOperations=Object.freeze(Object.fromEntries([
+export const projectWorkspaceDomainOperations=Object.freeze(Object.fromEntries([
 ...reads.map(method=>[method,Object.freeze({method,kind:"read"})]),
 ...writes.map(method=>[method,Object.freeze({method,kind:"write"})]),
-...Object.entries(workSessionStartupDomainOperations),
-...Object.entries(workTaskDomainOperations),
+...Object.entries(projectSessionStartupDomainOperations),
+...Object.entries(projectTaskDomainOperations),
 ...Object.entries(taskCompletionDomainOperations),
 ...Object.entries(taskWorktreeDomainOperations),
 ...Object.entries(taskIntegrationDomainOperations),

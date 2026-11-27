@@ -387,7 +387,7 @@ test('real HTTP lost acknowledgement reconciles once during concurrent Artifact 
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   const base=`http://127.0.0.1:${server.address().port}`;
   try {
-    for(let i=0;i<100;i++) store.enqueueArtifactSearchDocument({artifactId:`artifact:bulk-${i}`,workId:'work:test',title:`Item ${i}`,body:'search words '.repeat(4096)});
+    for(let i=0;i<100;i++) store.enqueueArtifactSearchDocument({artifactId:`artifact:bulk-${i}`,projectId:'project:test',title:`Item ${i}`,body:'search words '.repeat(4096)});
     const indexing=store.flushArtifactIndex();
     const input={messageId:'message:http',deliveryId:'delivery:http',text:'exactly once'};
     await assert.rejects(fetch(base+'/sessions/session%3Aone/messages',{method:'POST',body:JSON.stringify(input)}));

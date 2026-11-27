@@ -44,7 +44,7 @@ export function ensureCollaborationDirectoryTables({ db }) {
       CREATE TABLE IF NOT EXISTS collaboration_sessions (
         id TEXT PRIMARY KEY,
         requester_session_id TEXT,
-        requester_work_id TEXT,
+        requester_project_id TEXT,
         requester_task_id TEXT,
         mode TEXT NOT NULL,
         request_json TEXT NOT NULL DEFAULT '{}',

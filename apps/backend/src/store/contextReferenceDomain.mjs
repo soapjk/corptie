@@ -13,7 +13,7 @@ export function createContextReferenceDomain(store) {
   const target = (ownerId, type, input) => {
     const session = owner(ownerId), id = input.targetId;
     if (typeof id !== "string" || !id.trim()) fail("INVALID_INPUT");
-    const getter = { work: "getWork", task: "getTask", agent: "getAgent", session: "getSession" }[type];
+    const getter = { project: "getProject", task: "getTask", agent: "getAgent", session: "getSession" }[type];
     if (!getter) fail("INVALID_CONTEXT_REFERENCE_TYPE");
     if (type === "session" && id === session.id) fail("CONTEXT_REFERENCE_CYCLE");
     const value = store[getter](id);
@@ -28,7 +28,7 @@ export function createContextReferenceDomain(store) {
     readContextReferenceTarget: target,
     readContextReferenceDocument: (ownerId, referenceId, revision) => {
       const current = checked(ownerId, referenceId, revision);
-      if (current.targetType === "work") return service.resolveWork(current);
+      if (current.targetType === "project") return service.resolveProject(current);
       if (current.targetType === "task") return service.resolveTask(current);
       if (current.targetType === "agent") return service.resolveAgent(current);
       if (current.targetType === "session") {
@@ -70,7 +70,7 @@ export function createContextReferenceDomain(store) {
   handlers.commitContextReferenceCreate = request => runKnowledgeCommand(store, "commitContextReferenceCreate", request, input => {
     const session = owner(input.ownerSessionId);
     const normalized = input.value;
-    if (["work", "task", "agent", "session"].includes(normalized.targetType)) target(session.id, normalized.targetType, normalized);
+    if (["project", "task", "agent", "session"].includes(normalized.targetType)) target(session.id, normalized.targetType, normalized);
     if (normalized.targetType === "localFile" && store.listSessionContextReferences(session.id).filter(ref => ref.targetType === "localFile").length >= 32) {
       fail("CONTEXT_REFERENCE_LIMIT", 400);
     }

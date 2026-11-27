@@ -9,26 +9,26 @@ import { validateMemoryClassification, parseMemoryClassification } from "../appl
 import { presentMemoryRecallAudit } from "../application/memoryRecallService.mjs";
 import { validateMemoryInput } from "../application/memoryUserValidation.mjs";
 
-function currentScope(store, { sessionId, taskId, workId, actorId }) {
+function currentScope(store, { sessionId, taskId, projectId, actorId }) {
   const session = store.getSession(sessionId);
   if (!session || session.archived) throw deviceError("SESSION_NOT_FOUND", 404);
   const task = session.taskId ? store.getTask(session.taskId) : null;
-  const currentWork = task?.work_id ?? session.workId ?? null;
-  if ((task?.id ?? null) !== taskId || currentWork !== workId) throw deviceError("DETAIL_SCOPE_CHANGED", 403);
-  return { session, task, workId, sessionId, actor: { id: actorId } };
+  const currentProjectId = task?.project_id ?? session.projectId ?? null;
+  if ((task?.id ?? null) !== taskId || currentProjectId !== projectId) throw deviceError("DETAIL_SCOPE_CHANGED", 403);
+  return { session, task, projectId, sessionId, actor: { id: actorId } };
 }
 
 function ownedMemory(store, scope, id) {
   const row = store.getMemory(id);
-  if (!row || row.owner_type !== (scope.task ? "task" : "work")
-      || row.owner_id !== (scope.task?.id ?? scope.workId)) throw deviceError("MEMORY_NOT_FOUND", 404);
+  if (!row || row.owner_type !== (scope.task ? "task" : "project")
+      || row.owner_id !== (scope.task?.id ?? scope.projectId)) throw deviceError("MEMORY_NOT_FOUND", 404);
   return row;
 }
 
 export function createClientInspectorDatabase(store, coordinationState) {
   function detailScope(input) {
-    const { session, task, workId } = currentScope(store, input);
-    return { session, task, work: workId ? { id: workId } : null };
+    const { session, task, projectId } = currentScope(store, input);
+    return { session, task, project: projectId ? { id: projectId } : null };
   }
   return {
     readDetailDocumentScope: id => readDetailDocumentScope(store, id, coordinationState),
@@ -44,14 +44,15 @@ export function createClientInspectorDatabase(store, coordinationState) {
         return {revision, reset:true};
       if (after === revision) return {revision, changes:[]};
       const rows = store.stateChangesAfter(after);
+      if (rows.some(row => row.entityType === "protocol")) return { revision, reset: true };
       const unique = new Map(rows.map(row => [JSON.stringify([row.entityType,row.entityId]), row]));
       const changes = [...unique.values()].map(({entityType, entityId}) => {
         if (entityType === "session") {
           const session = store.getSession(entityId);
           return {entityType,entityId, fingerprint:detailSessionMetadata(session),
-            session:session ? {taskId:session.taskId,workId:session.workId} : null};
+            session:session ? {taskId:session.taskId,projectId:session.projectId} : null};
         }
-        return {entityType,entityId, ...(entityType === "task" ? {workId:store.getTask(entityId)?.work_id} : {})};
+        return {entityType,entityId, ...(entityType === "task" ? {projectId:store.getTask(entityId)?.project_id} : {})};
       });
       return {revision, changes, reset:!rows.length};
     },
@@ -60,14 +61,14 @@ export function createClientInspectorDatabase(store, coordinationState) {
       if (!reference || reference.session.archived || reference.logical?.archived) throw deviceError("SESSION_NOT_FOUND", 404);
       const { session, logical, sessionId } = reference;
       const task = session.taskId ? store.getTask(session.taskId) : null;
-      const workId = task?.work_id ?? session.workId ?? null;
+      const projectId = task?.project_id ?? session.projectId ?? null;
       return {session, sessionId, logicalSessionId:logical?.logicalSessionId ?? sessionId,
-        routingVersion:logical?.routingVersion ?? null, task, workId, actor:{type:"user",id:actorId},
-        context:{kind:"local_user",actorId,workId}};
+        routingVersion:logical?.routingVersion ?? null, task, projectId, actor:{type:"user",id:actorId},
+        context:{kind:"local_user",actorId,projectId}};
     },
     readClientInspectorArtifact(input, id) {
       const scope = currentScope(store, input), artifact = store.getArtifact(id);
-      if (!artifact || artifact.workId !== scope.workId) throw deviceError("ARTIFACT_NOT_FOUND", 404);
+      if (!artifact || artifact.projectId !== scope.projectId) throw deviceError("ARTIFACT_NOT_FOUND", 404);
       return artifact;
     },
     readClientInspectorMemoryAudit(input, id) {
@@ -80,10 +81,10 @@ export function createClientInspectorDatabase(store, coordinationState) {
       return store.listMemoryRecallAudit({ sessionId, limit: 8 }).map(row => presentMemoryRecallAudit(store, row));
     },
     readClientInspectorMemoryPage(input, cursor) {
-      const { task, workId } = currentScope(store, input);
-      const ownerId = task?.id ?? workId;
+      const { task, projectId } = currentScope(store, input);
+      const ownerId = task?.id ?? projectId;
       if (!ownerId) return { items: [], hasMore: false };
-      const page = store.listMemoryPage({ ownerType: task ? "task" : "work", ownerId, includeRevoked: true, limit: 50, cursor });
+      const page = store.listMemoryPage({ ownerType: task ? "task" : "project", ownerId, includeRevoked: true, limit: 50, cursor });
       return { items: page.items.map(presentMemory), hasMore: page.hasMore, nextCursor: page.nextCursor ?? null };
     },
     changeClientInspectorMemory(input, action, fields) {
@@ -91,9 +92,9 @@ export function createClientInspectorDatabase(store, coordinationState) {
       const { sessionId, task } = scope;
       switch (action) {
       case "memory.create": {
-        const input = { ownerType: task ? "task" : "work", ownerId: task?.id ?? scope.workId,
+        const input = { ownerType: task ? "task" : "project", ownerId: task?.id ?? scope.projectId,
           kind: fields.kind, content: fields.content, tags: tags(fields.tags), sourceSessionId: sessionId,
-          ...validateMemoryClassification({ ...fields, ownerType: task ? "task" : "work" }) };
+          ...validateMemoryClassification({ ...fields, ownerType: task ? "task" : "project" }) };
         validateMemoryInput(input, store);
         return presentMemory(createUserMemory(store, input, scope.actor.id));
       }
@@ -141,10 +142,10 @@ export function createClientInspectorDatabase(store, coordinationState) {
   };
 }
 
-function overview(store, { workId, task }) {
+function overview(store, { projectId, task }) {
     const sections = {};
-    if (workId && !task) {
-      const focus = store.listTasksByWork(workId).filter(row => !row.archived && !row.deletion_status && row.lifecycle_state !== "done")
+    if (projectId && !task) {
+      const focus = store.listTasksByProject(projectId).filter(row => !row.archived && !row.deletion_status && row.lifecycle_state !== "done")
         .map(row => {
           const summary = parseSummary(row.user_summary_json);
           const current = summary?.state === "ready" && summary?.content?.schemaVersion === 1 && summary?.content?.basis?.taskRevision === row.revision;
@@ -154,7 +155,7 @@ function overview(store, { workId, task }) {
       sections.focusTasks = focus.slice(0, 3);
     }
     return { ...sections,
-      workId, taskId: task?.id ?? null, taskDefinition: task ? {
+      projectId, taskId: task?.id ?? null, taskDefinition: task ? {
 
          summary: parseSummary(task.user_summary_json),
         title: task.title, revision: task.revision, priority: task.priority, mainAgentId: task.main_agent_id, lifecycleState: task.lifecycle_state,
@@ -163,11 +164,11 @@ function overview(store, { workId, task }) {
         coordinationDispatches: store.listTaskCoordinationDispatches?.(task.id) ?? [],
         parentTaskId: task.parent_task_id ?? null,
         hierarchy: store.hierarchySummaries?.([task.id]).get(task.id) ?? null,
-        agents: (store.getWork(workId)?.contributorAgentIds ?? []).map(id => {
+        agents: (store.getProject(projectId)?.contributorAgentIds ?? []).map(id => {
           const agent = store.getAgent(id); return { id, name: agent?.name ?? id };
         })
       } : null,
-      workDescription: workId ? store.getWork(workId)?.description ?? "" : null };
+      projectDescription: projectId ? store.getProject(projectId)?.description ?? "" : null };
 }
 
 function tags(value) {

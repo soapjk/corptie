@@ -41,7 +41,7 @@ export function migrateChildTaskDelivery({ db, selectOne, runDataMigrationOnce }
   }
   db.run(`CREATE TABLE IF NOT EXISTS child_task_delivery_operations (
     operation_id TEXT PRIMARY KEY, child_task_id TEXT NOT NULL REFERENCES tasks(id),
-    parent_task_id TEXT NOT NULL REFERENCES tasks(id), work_id TEXT NOT NULL,
+    parent_task_id TEXT NOT NULL REFERENCES tasks(id), project_id TEXT NOT NULL,
     approval_operation_id TEXT NOT NULL UNIQUE, snapshot_json TEXT NOT NULL,
     actor_json TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', phase TEXT NOT NULL DEFAULT 'code',
     revision INTEGER NOT NULL DEFAULT 1, progress_json TEXT NOT NULL DEFAULT '{}',

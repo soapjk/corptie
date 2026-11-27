@@ -31,11 +31,11 @@ export function readMemoryMessageWindow(database, { sessionId, afterSequence = 0
   return { events, scannedThrough: hasMore ? page.at(-1).sequence : Math.max(afterSequence, upper), hasMore };
 }
 
-export function readExtractionCandidates(db, { workId, taskId, sessionId, itemIds, terms }) {
+export function readExtractionCandidates(db, { projectId, taskId, sessionId, itemIds, terms }) {
   return db.all(`SELECT m.* FROM memories m WHERE (m.owner_type = 'global' AND m.owner_id = 'user:local')
-    OR (m.owner_type = 'work' AND m.owner_id = ?) OR (m.owner_type = 'task' AND m.owner_id = ?)
+    OR (m.owner_type = 'project' AND m.owner_id = ?) OR (m.owner_type = 'task' AND m.owner_id = ?)
     ORDER BY EXISTS (SELECT 1 FROM memory_message_sources l WHERE l.memory_id = m.id AND l.session_id = ?
       AND l.item_id IN (SELECT value FROM json_each(?))) DESC,
       (SELECT COUNT(*) FROM json_each(?) t WHERE instr(LOWER(m.content || ' ' || m.keywords_json), t.value) > 0) DESC,
-      m.updated_at DESC, m.id LIMIT 80`, [workId ?? null, taskId ?? null, sessionId, JSON.stringify(itemIds), JSON.stringify(terms)]);
+      m.updated_at DESC, m.id LIMIT 80`, [projectId ?? null, taskId ?? null, sessionId, JSON.stringify(itemIds), JSON.stringify(terms)]);
 }

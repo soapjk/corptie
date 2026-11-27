@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { associationError, validateTaskInput } from "../../domain/workTaskValidation.mjs";
+import { associationError, validateTaskInput } from "../../domain/projectTaskValidation.mjs";
 import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 import { parseJson } from "../storedJson.mjs";
 import { requiredText, optionalStoredText, storeDomainError } from "../validation.mjs";
@@ -13,14 +13,14 @@ export class TaskRepository {
       FROM task_coordination_dispatches d LEFT JOIN tasks t ON t.id=d.target_task_id LEFT JOIN sessions s ON s.id=t.current_session_id
       WHERE d.parent_task_id=? ORDER BY d.created_at DESC,d.dispatch_id LIMIT ?`, [parentTaskId, Math.max(1, Math.min(20, limit))]);
   }
-  constructor({ hierarchy, getDatabase, selectOne, selectAll, runInTransaction, scheduleSave, getWork, getWorkspace, getGitRepositoryForWorkspace, listSessionsByTask, hasPendingScheduledWakeForTask, recordRejectedTaskCompletionBypass, getSession, getSessionEvent, assertAssignableAgent }) {
+  constructor({ hierarchy, getDatabase, selectOne, selectAll, runInTransaction, scheduleSave, getProject, getWorkspace, getGitRepositoryForWorkspace, listSessionsByTask, hasPendingScheduledWakeForTask, recordRejectedTaskCompletionBypass, getSession, getSessionEvent, assertAssignableAgent }) {
     this.hierarchy = hierarchy;
     this.getDatabase = getDatabase;
     this.selectOne = selectOne;
     this.selectAll = selectAll;
     this.runInTransaction = runInTransaction;
     this.scheduleSave = scheduleSave;
-    this.getWork = getWork;
+    this.getProject = getProject;
     this.getWorkspace = getWorkspace;
     this.getGitRepositoryForWorkspace = getGitRepositoryForWorkspace;
     this.listSessionsByTask = listSessionsByTask;
@@ -41,25 +41,25 @@ export class TaskRepository {
       error.statusCode = 403;
       throw error;
     }
-    const work = this.getWork(normalized.workId);
-    if (!work) {
+    const project = this.getProject(normalized.projectId);
+    if (!project) {
       throw associationError(
-        "WORK_NOT_FOUND", "workId", "existing Work ID", normalized.workId,
-        `Work not found: ${normalized.workId}`
+        "PROJECT_NOT_FOUND", "projectId", "existing Project ID", normalized.projectId,
+        `Project not found: ${normalized.projectId}`
       );
     }
-    this.assertTaskAssociations(normalized, work);
+    this.assertTaskAssociations(normalized, project);
     const id = normalized.id ?? `task:${randomUUID()}`;
     const now = createdAtFromOrNow();
     const origin = normalizeTaskCreationOrigin(creationOrigin);
     this.runInTransaction(() => {
       this.hierarchy.assertParentForCreate({ ...normalized, ...constraints });
       this.db.run(
-        `INSERT INTO tasks (id, work_id, title, priority, lifecycle_state, main_agent_id, auto_title_enabled, created_at, updated_at, parent_task_id, creation_state)
+        `INSERT INTO tasks (id, project_id, title, priority, lifecycle_state, main_agent_id, auto_title_enabled, created_at, updated_at, parent_task_id, creation_state)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
-          normalized.workId,
+          normalized.projectId,
           normalized.title,
           normalized.priority ?? "medium",
           normalized.lifecycleState ?? "todo",
@@ -108,7 +108,7 @@ export class TaskRepository {
       if (!task) throw storeDomainError("TASK_NOT_FOUND", "Task was not found.", 404);
       if (state === "ready") {
         const session = task.current_session_id ? this.getSession(task.current_session_id) : null;
-        if (!session || session.id !== task.current_session_id || session.taskId !== task.id || session.workId !== task.work_id
+        if (!session || session.id !== task.current_session_id || session.taskId !== task.id || session.projectId !== task.project_id
             || session.deletedAt || session.status === "deleted") {
           throw storeDomainError("TASK_SESSION_BINDING_INCOMPLETE", "Task cannot be published without its persisted companion Session.", 409);
         }
@@ -131,18 +131,18 @@ export class TaskRepository {
     );
   }
 
-  listTasksByWork(workId) {
+  listTasksByProject(projectId) {
     return this.selectAll(
       `SELECT * FROM tasks
-       WHERE work_id = ? AND COALESCE(deletion_status, '') <> 'deleted' AND creation_state='ready'
+       WHERE project_id = ? AND COALESCE(deletion_status, '') <> 'deleted' AND creation_state='ready'
        ORDER BY created_at ASC`,
-      [workId]
+      [projectId]
     );
   }
 
   listTaskPage(options = {}) {
-    const workId = typeof options.workId === "string" && options.workId
-      ? options.workId
+    const projectId = typeof options.projectId === "string" && options.projectId
+      ? options.projectId
       : null;
     const queryTerms = typeof options.query === "string"
       ? options.query.trim().split(/\s+/u).filter(Boolean).slice(0, 8)
@@ -159,7 +159,7 @@ export class TaskRepository {
       `SELECT tasks.*, ${completionRankSQL} AS completion_rank
        FROM tasks
        WHERE COALESCE(tasks.deletion_status, '') <> 'deleted' AND tasks.creation_state='ready'
-         ${workId ? "AND tasks.work_id = ?" : ""}
+         ${projectId ? "AND tasks.project_id = ?" : ""}
          ${queryTerms.length ? `AND (${queryTerms.map(() => "tasks.title LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
          ${includeCompleted ? "" : "AND tasks.lifecycle_state <> 'done'"}
          ${hasCursor ? `AND (
@@ -170,7 +170,7 @@ export class TaskRepository {
        ORDER BY completion_rank ASC, tasks.updated_at DESC, tasks.id DESC
        LIMIT ?`,
       [
-        ...(workId ? [workId] : []),
+        ...(projectId ? [projectId] : []),
         ...queryTerms,
         ...(hasCursor ? [
           cursor.completionRank,
@@ -205,11 +205,11 @@ export class TaskRepository {
   getTaskWorkspaceContext(taskOrId) {
     const task = typeof taskOrId === "string" ? this.getTask(taskOrId) : taskOrId;
     if (!task) return null;
-    const work = this.getWork(task.work_id ?? task.workId);
-    if (!work) return { task, work: null, workspace: null, repository: null };
-    const workspace = this.getWorkspace(work.workspaceId);
+    const project = this.getProject(task.project_id ?? task.projectId);
+    if (!project) return { task, project: null, workspace: null, repository: null };
+    const workspace = this.getWorkspace(project.workspaceId);
     const repository = workspace ? this.getGitRepositoryForWorkspace(workspace.workspaceId) : null;
-    return { task, work, workspace, repository };
+    return { task, project, workspace, repository };
   }
 
   getTaskBySessionId(sessionId) {
@@ -283,14 +283,14 @@ export class TaskRepository {
       error.statusCode = 403;
       throw error;
     }
-    const work = this.getWork(current.work_id);
-    if (!work) {
+    const project = this.getProject(current.project_id);
+    if (!project) {
       throw associationError(
-        "WORK_NOT_FOUND", "workId", "existing Work ID", current.work_id,
-        `Work not found: ${current.work_id}`
+        "PROJECT_NOT_FOUND", "projectId", "existing Project ID", current.project_id,
+        `Project not found: ${current.project_id}`
       );
     }
-    this.assertTaskAssociations(prospective, work);
+    this.assertTaskAssociations(prospective, project);
     const has = (key) => Object.prototype.hasOwnProperty.call(normalized, key);
     this.db.run(
       `UPDATE tasks SET title=?,
@@ -431,7 +431,7 @@ export class TaskRepository {
     });
   }
 
-  assertTaskAssociations(input, work) {
+  assertTaskAssociations(input, project) {
     if (input.mainAgentId) {
       this.assertAssignableAgent(input.mainAgentId, "mainAgentId");
 

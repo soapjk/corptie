@@ -3,7 +3,7 @@ import { childReclamationActive } from "./childReclamationActive.mjs";
 import { isMainThread } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { conversationWorktreeBlocker } from '../application/workChatReadOnlyTurnService.mjs';
+import { conversationWorktreeBlocker } from '../application/projectChatReadOnlyTurnService.mjs';
 import { sessionHasActiveRun } from '../utils/sessionPresentation.mjs';
 import { dispatchBlocked, dispatchReady } from '../utils/dispatchDecision.mjs';
 import { redactInlineSecrets } from '../utils/providerRawMetadata.mjs';

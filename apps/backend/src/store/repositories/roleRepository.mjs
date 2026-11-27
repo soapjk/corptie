@@ -361,13 +361,13 @@ export class RoleRepository {
         throw error;
       }
     }
-    const assignedWork = this.selectOne(
-      "SELECT work_id FROM work_contributors WHERE agent_id = ? LIMIT 1",
+    const assignedProject = this.selectOne(
+      "SELECT project_id FROM project_contributors WHERE agent_id = ? LIMIT 1",
       [agentId]
     );
-    if (assignedWork) {
-      const error = new Error(`Agent is still assigned to Work ${assignedWork.work_id}.`);
-      error.code = "AGENT_ASSIGNED_TO_WORK";
+    if (assignedProject) {
+      const error = new Error(`Agent is still assigned to Project ${assignedProject.project_id}.`);
+      error.code = "AGENT_ASSIGNED_TO_PROJECT";
       error.statusCode = 409;
       throw error;
     }

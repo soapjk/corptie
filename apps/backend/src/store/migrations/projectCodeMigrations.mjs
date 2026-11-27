@@ -4,7 +4,7 @@ export function ensureProjectCodeReceiptTables({ db }) {
       receipt_id TEXT PRIMARY KEY,
       receipt_type TEXT NOT NULL CHECK (receipt_type IN ('RepositorySourceSnapshotReceipt', 'SearchReceipt', 'ToolsetValidationReceipt')),
       logical_session_id TEXT NOT NULL,
-      work_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
       task_id TEXT NOT NULL,
       repository_id TEXT NOT NULL,
       worktree_id TEXT NOT NULL,

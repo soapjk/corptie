@@ -20,7 +20,7 @@ const outstandingConflictCleanup = `status='completed'
     WHERE d.task_id=json_extract(details_json,'$.conflictAutomation.taskId')
       AND d.idempotency_key='conflict-cleanup:'||worktree_integration_jobs.id)`;
 
-export class ProjectIntegrationRepository {
+export class RepositoryIntegrationRepository {
   constructor({ getDatabase, selectAll, selectOne, scheduleSave, runInTransaction }) {
     this.getDatabase = getDatabase;
     this.selectAll = selectAll;
@@ -33,20 +33,20 @@ export class ProjectIntegrationRepository {
     return this.getDatabase();
   }
 
-  createProjectIntegrationRun(input) {
+  createRepositoryIntegrationRun(input) {
     const id = input.id ?? `integration:${randomUUID()}`;
     const timestamp = createdAtFromOrNow();
     this.runInTransaction(() => {
       this.db.run(
-        `INSERT INTO project_integration_runs (
-           id, repository_id, work_id, status, main_head_before,
+        `INSERT INTO repository_integration_runs (
+           id, repository_id, project_id, status, main_head_before,
            main_head_after, error, created_at, updated_at, completed_at
          ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL)`,
-        [id, input.repositoryId, input.workId, input.status ?? "running", input.mainHeadBefore, timestamp, timestamp]
+        [id, input.repositoryId, input.projectId, input.status ?? "running", input.mainHeadBefore, timestamp, timestamp]
       );
       for (const [index, item] of (input.items ?? []).entries()) {
         this.db.run(
-          `INSERT INTO project_integration_items (
+          `INSERT INTO repository_integration_items (
              run_id, worktree_id, task_id, branch_name, source_head_oid,
              ordinal, status, conflict_files_json, merged_main_head, error, updated_at
            ) VALUES (?, ?, ?, ?, ?, ?, ?, '[]', NULL, NULL, ?)`,
@@ -64,45 +64,45 @@ export class ProjectIntegrationRepository {
       }
     });
     this.scheduleSave();
-    return this.getProjectIntegrationRun(id);
+    return this.getRepositoryIntegrationRun(id);
   }
 
-  getProjectIntegrationRun(id) {
-    const row = this.selectOne(`SELECT * FROM project_integration_runs WHERE id = ?`, [id]);
+  getRepositoryIntegrationRun(id) {
+    const row = this.selectOne(`SELECT * FROM repository_integration_runs WHERE id = ?`, [id]);
     if (!row) return null;
     const items = this.selectAll(
-      `SELECT * FROM project_integration_items WHERE run_id = ? ORDER BY ordinal ASC`,
+      `SELECT * FROM repository_integration_items WHERE run_id = ? ORDER BY ordinal ASC`,
       [id]
-    ).map(projectIntegrationItemFromRow);
-    return projectIntegrationRunFromRow(row, items);
+    ).map(repositoryIntegrationItemFromRow);
+    return repositoryIntegrationRunFromRow(row, items);
   }
 
-  listProjectIntegrationRuns(limit = null) {
+  listRepositoryIntegrationRuns(limit = null) {
     const boundedLimit = limit == null ? null : Math.max(1, Math.min(200, Number(limit) || 50));
     const rows = this.selectAll(
-      `SELECT id FROM project_integration_runs
+      `SELECT id FROM repository_integration_runs
        ORDER BY created_at ${boundedLimit == null ? "ASC" : "DESC LIMIT ?"}`,
       boundedLimit == null ? [] : [boundedLimit]
     );
-    return rows.map((row) => this.getProjectIntegrationRun(row.id));
+    return rows.map((row) => this.getRepositoryIntegrationRun(row.id));
   }
 
-  getLatestProjectIntegrationRun(repositoryId, workId) {
+  getLatestRepositoryIntegrationRun(repositoryId, projectId) {
     const row = this.selectOne(
-      `SELECT * FROM project_integration_runs
-       WHERE repository_id = ? AND work_id = ?
+      `SELECT * FROM repository_integration_runs
+       WHERE repository_id = ? AND project_id = ?
        ORDER BY created_at DESC LIMIT 1`,
-      [repositoryId, workId]
+      [repositoryId, projectId]
     );
-    return row ? this.getProjectIntegrationRun(row.id) : null;
+    return row ? this.getRepositoryIntegrationRun(row.id) : null;
   }
 
-  updateProjectIntegrationRun(id, patch = {}) {
-    const current = this.getProjectIntegrationRun(id);
+  updateRepositoryIntegrationRun(id, patch = {}) {
+    const current = this.getRepositoryIntegrationRun(id);
     if (!current) return null;
     const has = (key) => Object.prototype.hasOwnProperty.call(patch, key);
     this.db.run(
-      `UPDATE project_integration_runs SET
+      `UPDATE repository_integration_runs SET
          status=?, main_head_after=?, integration_worktree_id=?, integration_worktree_path=?,
          integration_branch=?, conflict_task_id=?, conflict_session_id=?, error=?,
          updated_at=?, completed_at=? WHERE id=?`,
@@ -121,18 +121,18 @@ export class ProjectIntegrationRepository {
       ]
     );
     this.scheduleSave();
-    return this.getProjectIntegrationRun(id);
+    return this.getRepositoryIntegrationRun(id);
   }
 
-  updateProjectIntegrationItem(runId, worktreeId, patch = {}) {
+  updateRepositoryIntegrationItem(runId, worktreeId, patch = {}) {
     const current = this.selectOne(
-      `SELECT * FROM project_integration_items WHERE run_id = ? AND worktree_id = ?`,
+      `SELECT * FROM repository_integration_items WHERE run_id = ? AND worktree_id = ?`,
       [runId, worktreeId]
     );
     if (!current) return null;
     const has = (key) => Object.prototype.hasOwnProperty.call(patch, key);
     this.db.run(
-      `UPDATE project_integration_items SET
+      `UPDATE repository_integration_items SET
          status=?, conflict_files_json=?, merged_main_head=?, error=?, updated_at=?
        WHERE run_id=? AND worktree_id=?`,
       [
@@ -146,8 +146,8 @@ export class ProjectIntegrationRepository {
       ]
     );
     this.scheduleSave();
-    return projectIntegrationItemFromRow(this.selectOne(
-      `SELECT * FROM project_integration_items WHERE run_id = ? AND worktree_id = ?`,
+    return repositoryIntegrationItemFromRow(this.selectOne(
+      `SELECT * FROM repository_integration_items WHERE run_id = ? AND worktree_id = ?`,
       [runId, worktreeId]
     ));
   }
@@ -342,11 +342,11 @@ export class ProjectIntegrationRepository {
   }
 }
 
-function projectIntegrationRunFromRow(row, items = []) {
+function repositoryIntegrationRunFromRow(row, items = []) {
   return {
     id: row.id,
     repositoryId: row.repository_id,
-    workId: row.work_id,
+    projectId: row.project_id,
     status: row.status,
     mainHeadBefore: row.main_head_before,
     mainHeadAfter: row.main_head_after ?? null,
@@ -363,7 +363,7 @@ function projectIntegrationRunFromRow(row, items = []) {
   };
 }
 
-function projectIntegrationItemFromRow(row) {
+function repositoryIntegrationItemFromRow(row) {
   if (!row) return null;
   return {
     runId: row.run_id,

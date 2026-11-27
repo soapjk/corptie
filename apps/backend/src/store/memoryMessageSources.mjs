@@ -11,7 +11,7 @@ const visibleItem = `(i.type = 'userMessage' OR (i.type = 'agentMessage' AND i.p
 const effectiveMemory = `m.promotion_status = 'active' AND m.revoked_at IS NULL AND m.trust_level = 'trusted'
   AND (m.expires_at IS NULL OR m.expires_at > ?)
   AND ((m.owner_type = 'global' AND m.owner_id = 'user:local') OR
-       (m.owner_type = 'work' AND m.owner_id = s.work_id) OR
+       (m.owner_type = 'project' AND m.owner_id = s.project_id) OR
        (m.owner_type = 'task' AND m.owner_id = s.task_id))`;
 
 export function activeMemoryIdsForSourceSql() {

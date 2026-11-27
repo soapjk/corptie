@@ -1,13 +1,13 @@
 import {CollaborationCore} from "../collaboration/collaborationCore.mjs";
-// 实体层应用服务：Work / Task / 依赖 DAG（15 Phase 1，净新增）
+// 实体层应用服务：Project / Task / 依赖 DAG（15 Phase 1，净新增）
 //
-// 职责：封装业务规则（字段校验、Work 存在性、依赖环检测），
+// 职责：封装业务规则（字段校验、Project 存在性、依赖环检测），
 // 数据访问全部委托给 store（corptieStore.mjs 的 CRUD 方法）。
 
 import {
-  validateWorkInput,
+  validateProjectInput,
   validateTaskInput
-} from "../domain/workTaskValidation.mjs";
+} from "../domain/projectTaskValidation.mjs";
 import {
   buildAcceptanceAssessment,
   completionSuggestionForTask,
@@ -17,11 +17,11 @@ import {
 import { bindIntegrationAssessment } from "./taskIntegrationDatabaseDomain.mjs";
 import { isMainThread } from "node:worker_threads";
 
-import { WorkNotFoundError, TaskNotFoundError, SessionNotFoundError, EntityCreationConflictError, DependencyCycleError } from "../application/workApplicationErrors.mjs";
-class WorkTaskDatabaseService {
+import { ProjectNotFoundError, TaskNotFoundError, SessionNotFoundError, EntityCreationConflictError, DependencyCycleError } from "../application/projectApplicationErrors.mjs";
+class ProjectTaskDatabaseService {
   constructor({ store, onEntityChanged = null }) {
     this.store = store;
-    if(isMainThread) throw new Error("Work/Task database reducers require the database Worker.");
+    if(isMainThread) throw new Error("Project/Task database reducers require the database Worker.");
     this.onEntityChanged = onEntityChanged;
   }
 
@@ -29,53 +29,53 @@ class WorkTaskDatabaseService {
     return entity;
   }
 
-  // ---- Work ----
+  // ---- Project ----
 
   // Internal metadata primitive for legacy fixtures/domain setup. Transports
-  // must use WorkInitializationService; this is not a product create command.
-  createWork(input = {}) {
-    const normalized = validateWorkInput(input, "create");
+  // must use ProjectInitializationService; this is not a product create command.
+  createProject(input = {}) {
+    const normalized = validateProjectInput(input, "create");
     const workspace = normalized.workspaceId ? this.store.getWorkspace(normalized.workspaceId) : null;
     if (workspace?.location?.transport === "ssh" && workspace.location.executionSupported !== true) {
-      const error = new Error("SSH Workspace execution has not been verified. Its configuration is saved, but a Work cannot execute in it yet.");
+      const error = new Error("SSH Workspace execution has not been verified. Its configuration is saved, but a Project cannot execute in it yet.");
       error.code = "SSH_EXECUTION_NOT_VERIFIED";
       error.statusCode = 409;
       throw error;
     }
     if (normalized.id) {
-      const existing = this.store.getWork(normalized.id);
+      const existing = this.store.getProject(normalized.id);
       if (existing) {
-        if (!workCreationMatches(existing, normalized)) {
-          throw new EntityCreationConflictError("Work", normalized.id);
+        if (!projectCreationMatches(existing, normalized)) {
+          throw new EntityCreationConflictError("Project", normalized.id);
         }
         return existing;
       }
     }
-    const work = this.store.runInTransaction(() => this.store.createWork(normalized));
-    return this.emit("WorkChanged", work, "created");
+    const project = this.store.runInTransaction(() => this.store.createProject(normalized));
+    return this.emit("ProjectChanged", project, "created");
   }
 
-  listWorks() {
-    return this.store.listWorks();
+  listProjects() {
+    return this.store.listProjects();
   }
 
-  getWork(id) {
-    const work = this.store.getWork(id);
-    if (!work) throw new WorkNotFoundError(id);
-    return work;
+  getProject(id) {
+    const project = this.store.getProject(id);
+    if (!project) throw new ProjectNotFoundError(id);
+    return project;
   }
 
-  updateWork(id, patch = {}) {
-    this.getWork(id);
-    const normalized = validateWorkInput(patch, "update");
-    const updated = this.store.runInTransaction(() => this.store.updateWork(id, normalized));
-    return this.emit("WorkChanged", updated, "updated");
+  updateProject(id, patch = {}) {
+    this.getProject(id);
+    const normalized = validateProjectInput(patch, "update");
+    const updated = this.store.runInTransaction(() => this.store.updateProject(id, normalized));
+    return this.emit("ProjectChanged", updated, "updated");
   }
 
-  deleteWork(id) {
-    this.getWork(id);
-    const deleted = this.store.deleteWork(id);
-    this.emit("WorkChanged", { id }, "deleted");
+  deleteProject(id) {
+    this.getProject(id);
+    const deleted = this.store.deleteProject(id);
+    this.emit("ProjectChanged", { id }, "deleted");
     return deleted;
   }
 
@@ -102,8 +102,8 @@ class WorkTaskDatabaseService {
     return this.store.listTasks();
   }
 
-  listTasksByWork(workId) {
-    return this.store.listTasksByWork(workId);
+  listTasksByProject(projectId) {
+    return this.store.listTasksByProject(projectId);
   }
 
   getTask(id) {
@@ -209,15 +209,15 @@ class WorkTaskDatabaseService {
     return deleted;
   }
 
-  // ---- Session 归属（打通 Work → Task → Session 最后一环）----
+  // ---- Session 归属（打通 Project → Task → Session 最后一环）----
 
-  // 把一个已存在的 Session 归属到某个 Task，自动带上其 Work。
-  // 返回更新后的 Session（含 workId / taskId）。
+  // 把一个已存在的 Session 归属到某个 Task，自动带上其 Project。
+  // 返回更新后的 Session（含 projectId / taskId）。
   bindSession(sessionId, taskId) {
     const task = this.getTask(taskId);
     const existingSession = this.store.getSession(sessionId);
     if (!existingSession) throw new SessionNotFoundError(sessionId);
-    const session = this.store.bindSessionToTask(sessionId, taskId, task.work_id);
+    const session = this.store.bindSessionToTask(sessionId, taskId, task.project_id);
     this.emit("TaskChanged", this.store.getTask(taskId), "session-bound");
     return session;
   }
@@ -276,7 +276,7 @@ class WorkTaskDatabaseService {
   }
 }
 
-export function workCreationMatches(existing, input) {
+export function projectCreationMatches(existing, input) {
   const expected = {
     name: input.name,
     description: input.description ?? "",
@@ -302,7 +302,7 @@ export function workCreationMatches(existing, input) {
 
 function taskCreationMatches(existing, input) {
   const expected = {
-    workId: input.workId,
+    projectId: input.projectId,
     title: input.title,
 
     priority: input.priority ?? "medium",
@@ -312,7 +312,7 @@ function taskCreationMatches(existing, input) {
     parentTaskId: input.parentTaskId ?? null
   };
   const actual = {
-    workId: existing.work_id,
+    projectId: existing.project_id,
     title: existing.title,
 
     priority: existing.priority ?? "medium",
@@ -328,32 +328,32 @@ function sortedStrings(values) {
   return [...values].sort((left, right) => left.localeCompare(right));
 }
 
-export function createWorkTaskDatabaseDomain(store) { return {workService:new WorkTaskDatabaseService({store})}; }
-export const workTaskDomainHandlers=Object.freeze({
-  workTaskCreateWork(store,...args) { return new WorkTaskDatabaseService({store}).createWork(...args); },
-  workTaskListWorks(store,...args) { return new WorkTaskDatabaseService({store}).listWorks(...args); },
-  workTaskGetWork(store,...args) { return new WorkTaskDatabaseService({store}).getWork(...args); },
-  workTaskUpdateWork(store,...args) { return new WorkTaskDatabaseService({store}).updateWork(...args); },
-  workTaskDeleteWork(store,...args) { return new WorkTaskDatabaseService({store}).deleteWork(...args); },
-  workTaskCreateTask(store,...args) { return new WorkTaskDatabaseService({store}).createTask(...args); },
-  workTaskListTasks(store,...args) { return new WorkTaskDatabaseService({store}).listTasks(...args); },
-  workTaskListTasksByWork(store,...args) { return new WorkTaskDatabaseService({store}).listTasksByWork(...args); },
-  workTaskGetTask(store,...args) { return new WorkTaskDatabaseService({store}).getTask(...args); },
-  workTaskUpdateTask(store,...args) {
-    try { return {value:new WorkTaskDatabaseService({store}).updateTask(...args)}; }
+export function createProjectTaskDatabaseDomain(store) { return {projectService:new ProjectTaskDatabaseService({store})}; }
+export const projectTaskDomainHandlers=Object.freeze({
+  projectTaskCreateProject(store,...args) { return new ProjectTaskDatabaseService({store}).createProject(...args); },
+  projectTaskListProjects(store,...args) { return new ProjectTaskDatabaseService({store}).listProjects(...args); },
+  projectTaskGetProject(store,...args) { return new ProjectTaskDatabaseService({store}).getProject(...args); },
+  projectTaskUpdateProject(store,...args) { return new ProjectTaskDatabaseService({store}).updateProject(...args); },
+  projectTaskDeleteProject(store,...args) { return new ProjectTaskDatabaseService({store}).deleteProject(...args); },
+  projectTaskCreateTask(store,...args) { return new ProjectTaskDatabaseService({store}).createTask(...args); },
+  projectTaskListTasks(store,...args) { return new ProjectTaskDatabaseService({store}).listTasks(...args); },
+  projectTaskListTasksByProject(store,...args) { return new ProjectTaskDatabaseService({store}).listTasksByProject(...args); },
+  projectTaskGetTask(store,...args) { return new ProjectTaskDatabaseService({store}).getTask(...args); },
+  projectTaskUpdateTask(store,...args) {
+    try { return {value:new ProjectTaskDatabaseService({store}).updateTask(...args)}; }
     catch(error) { if(error.code!=="TASK_COMPLETION_INTENT_REQUIRED") throw error;
       return {refusal:{code:error.code,message:error.message,statusCode:error.statusCode??403}}; }
   },
-  workTaskReviseTask(store,...args) { return new WorkTaskDatabaseService({store}).reviseTask(...args); },
-  workTaskListTaskSnapshots(store,...args) { return new WorkTaskDatabaseService({store}).listTaskSnapshots(...args); },
-  workTaskRejectTaskAcceptance(store,...args) { return new WorkTaskDatabaseService({store}).rejectTaskAcceptance(...args); },
-  workTaskRecordAcceptanceAssessment(store,...args) { return new WorkTaskDatabaseService({store}).recordAcceptanceAssessment(...args); },
-  workTaskDeleteTask(store,...args) { return new WorkTaskDatabaseService({store}).deleteTask(...args); },
-  workTaskBindSession(store,...args) { return new WorkTaskDatabaseService({store}).bindSession(...args); },
-  workTaskListSessionsByTask(store,...args) { return new WorkTaskDatabaseService({store}).listSessionsByTask(...args); },
-  workTaskAddDependency(store,...args) { return new WorkTaskDatabaseService({store}).addDependency(...args); },
-  workTaskRemoveDependency(store,...args) { return new WorkTaskDatabaseService({store}).removeDependency(...args); },
-  workTaskListDependencies(store,...args) { return new WorkTaskDatabaseService({store}).listDependencies(...args); },
-  workTaskListDependents(store,...args) { return new WorkTaskDatabaseService({store}).listDependents(...args); },
-  workTaskWouldCreateCycle(store,...args) { return new WorkTaskDatabaseService({store}).wouldCreateCycle(...args); },
+  projectTaskReviseTask(store,...args) { return new ProjectTaskDatabaseService({store}).reviseTask(...args); },
+  projectTaskListTaskSnapshots(store,...args) { return new ProjectTaskDatabaseService({store}).listTaskSnapshots(...args); },
+  projectTaskRejectTaskAcceptance(store,...args) { return new ProjectTaskDatabaseService({store}).rejectTaskAcceptance(...args); },
+  projectTaskRecordAcceptanceAssessment(store,...args) { return new ProjectTaskDatabaseService({store}).recordAcceptanceAssessment(...args); },
+  projectTaskDeleteTask(store,...args) { return new ProjectTaskDatabaseService({store}).deleteTask(...args); },
+  projectTaskBindSession(store,...args) { return new ProjectTaskDatabaseService({store}).bindSession(...args); },
+  projectTaskListSessionsByTask(store,...args) { return new ProjectTaskDatabaseService({store}).listSessionsByTask(...args); },
+  projectTaskAddDependency(store,...args) { return new ProjectTaskDatabaseService({store}).addDependency(...args); },
+  projectTaskRemoveDependency(store,...args) { return new ProjectTaskDatabaseService({store}).removeDependency(...args); },
+  projectTaskListDependencies(store,...args) { return new ProjectTaskDatabaseService({store}).listDependencies(...args); },
+  projectTaskListDependents(store,...args) { return new ProjectTaskDatabaseService({store}).listDependents(...args); },
+  projectTaskWouldCreateCycle(store,...args) { return new ProjectTaskDatabaseService({store}).wouldCreateCycle(...args); },
 });

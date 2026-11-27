@@ -40,10 +40,10 @@ export class TaskHierarchyRepository {
   constructor(ports) { Object.assign(this, ports); }
   get db() { return this.getDatabase(); }
 
-  assertParentForCreate({ workId, parentTaskId }) {
+  assertParentForCreate({ projectId, parentTaskId }) {
     if (!parentTaskId) return null;
     const parent = this.getTask(parentTaskId);
-    if (!parent || parent.work_id !== workId) throw taskHierarchyError("TASK_PARENT_UNAVAILABLE");
+    if (!parent || parent.project_id !== projectId) throw taskHierarchyError("TASK_PARENT_UNAVAILABLE");
     if (parent.archived || parent.lifecycle_state === "done" || parent.deletion_status || parent.creation_state !== "ready") {
       throw taskHierarchyError("TASK_PARENT_UNAVAILABLE");
     }
@@ -64,7 +64,7 @@ export class TaskHierarchyRepository {
       const ids=[...new Set(values.filter(Boolean))];
       for(let offset=0;offset<ids.length;offset+=400) {
         const batch=ids.slice(offset,offset+400);
-        const rows=this.selectAll(`SELECT t.id,t.parent_task_id,t.work_id,t.title,t.revision,t.creation_state,
+        const rows=this.selectAll(`SELECT t.id,t.parent_task_id,t.project_id,t.title,t.revision,t.creation_state,
           t.deletion_status,t.current_session_id,t.lifecycle_state,d.worktree_id,d.binding_revision,
           d.task_id IS NOT NULL AS has_delivery
           FROM tasks t LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
@@ -78,20 +78,20 @@ export class TaskHierarchyRepository {
           const pending=unresolved.slice(start,start+100),taskIds=pending.map(row=>row.id);
           const placeholders=taskIds.map(()=>"?").join(",");
           const evidence=this.selectAll(`SELECT task_id,'has_session' AS kind FROM sessions WHERE task_id IN (${placeholders})
-            UNION SELECT task_id,'has_startup' FROM work_session_startup_operations WHERE task_id IN (${placeholders})
-            UNION SELECT task_id,'has_startup_binding' FROM work_session_startup_bindings WHERE task_id IN (${placeholders})
-            UNION SELECT o.task_id,'has_receipt' FROM work_session_startup_receipts r JOIN work_session_startup_operations o
+            UNION SELECT task_id,'has_startup' FROM project_session_startup_operations WHERE task_id IN (${placeholders})
+            UNION SELECT task_id,'has_startup_binding' FROM project_session_startup_bindings WHERE task_id IN (${placeholders})
+            UNION SELECT o.task_id,'has_receipt' FROM project_session_startup_receipts r JOIN project_session_startup_operations o
               ON o.startup_operation_id=r.startup_operation_id WHERE o.task_id IN (${placeholders})
-            UNION SELECT task_id,'has_allocation' FROM work_session_startup_operations WHERE task_id IN (${placeholders})
+            UNION SELECT task_id,'has_allocation' FROM project_session_startup_operations WHERE task_id IN (${placeholders})
               AND (worktree_id IS NOT NULL OR logical_session_id IS NOT NULL OR legacy_session_id IS NOT NULL OR allocation_json IS NOT NULL)
-            UNION SELECT o.task_id,'has_allocation' FROM git_worktrees w JOIN work_session_startup_operations o
+            UNION SELECT o.task_id,'has_allocation' FROM git_worktrees w JOIN project_session_startup_operations o
               ON o.startup_operation_id=w.created_by_startup_operation_id WHERE o.task_id IN (${placeholders})
             UNION SELECT task_id,'has_allocation' FROM execution_spaces WHERE task_id IN (${placeholders})
             UNION SELECT task_id,'has_workspace_request' FROM workspace_creation_requests WHERE task_id IN (${placeholders})`,
           Array.from({length:8},()=>taskIds).flat());
           const byId=new Map(pending.map(row=>[row.id,row]));
           for(const item of evidence) byId.get(item.task_id)[item.kind]=true;
-          const operations=this.selectAll(`SELECT * FROM work_session_startup_operations WHERE task_id IN (${placeholders})`,taskIds);
+          const operations=this.selectAll(`SELECT * FROM project_session_startup_operations WHERE task_id IN (${placeholders})`,taskIds);
           for(const row of pending) row.startups_proven_empty=true;
           for(const operation of operations) {
             const row=byId.get(operation.task_id);
@@ -119,14 +119,14 @@ export class TaskHierarchyRepository {
     while(pending.length) {
       const scopes=new Map();
       for(const task of pending) if(task.parent_task_id && !visited.has(task.parent_task_id)) {
-        scopes.set(task.parent_task_id,task.work_id);visited.add(task.parent_task_id);
+        scopes.set(task.parent_task_id,task.project_id);visited.add(task.parent_task_id);
       }
       pending=[];
       const ids=[...scopes.keys()];
       for(let offset=0;offset<ids.length;offset+=400) {
         const batch=ids.slice(offset,offset+400);
         const rows=this.selectAll(`SELECT * FROM tasks WHERE id IN (${batch.map(()=>"?").join(",")}) AND COALESCE(deletion_status,'')<>'deleted'`,batch);
-        for(const parent of rows) if(parent.work_id===scopes.get(parent.id)) {
+        for(const parent of rows) if(parent.project_id===scopes.get(parent.id)) {
           pending.push(parent);
           if(!byId.has(parent.id)) {ancestors.push(parent);byId.set(parent.id,parent);}
         }
@@ -189,7 +189,7 @@ export class TaskHierarchyRepository {
             && group.bindings.every(item=>{
               const binding=this.getTaskDeliveryBinding(item.taskId),child=this.getTask(item.taskId);
               return binding?.worktree_id===item.worktreeId
-                && child?.work_id===task.work_id && (child.parent_task_id ?? null)===item.parentTaskId;
+                && child?.project_id===task.project_id && (child.parent_task_id ?? null)===item.parentTaskId;
             });
         });
         const covered=protectedMembers.every(row=>graph.groups.some(group=>group.bindings.some(item=>item.taskId===row.id)));
@@ -229,7 +229,7 @@ export class TaskHierarchyRepository {
       const childrenByParent=new Map([...this.readTaskDeliveryParticipation({parentTaskIds:batch}).byParentTaskId]
         .map(([id,children])=>[id,children.filter(child=>child.participates)]));
       const rows = this.selectAll(`SELECT t.*, p.hierarchy_revision AS root_revision,
-        p.work_id AS parent_work_id, p.parent_task_id AS grandparent_task_id,
+        p.project_id AS parent_project_id, p.parent_task_id AS grandparent_task_id,
         d.worktree_id AS delivery_worktree_id, d.binding_revision
         FROM tasks t LEFT JOIN tasks p ON p.id=t.parent_task_id
         LEFT JOIN task_delivery_worktrees d ON d.task_id=t.id
@@ -254,7 +254,7 @@ export class TaskHierarchyRepository {
           acceptance={state:stale ? "stale" : "not_proven",receiptId:receipt.receipt_id,testedHeadOid:snapshot?.parentHeadOid ?? null,
             reason:stale ? "INTEGRATION_ACCEPTANCE_STALE" : "INTEGRATION_ACCEPTANCE_RECHECK_REQUIRED"};
         }
-        const valid = !row.parent_task_id || (row.root_revision && row.parent_work_id === row.work_id);
+        const valid = !row.parent_task_id || (row.root_revision && row.parent_project_id === row.project_id);
         const unavailable = !valid ? "TASK_PARENT_INVALID"
           : row.archived || row.lifecycle_state === "done" || row.deletion_status || row.creation_state !== "ready" ? "TASK_PARENT_UNAVAILABLE" : null;
         output.set(row.id, {
@@ -277,7 +277,7 @@ export class TaskHierarchyRepository {
       const seen=new Set([task.id]);
       while(root.parent_task_id) {
         const parent=family.get(root.parent_task_id);
-        if(!parent || seen.has(parent.id) || parent.work_id!==task.work_id) break;
+        if(!parent || seen.has(parent.id) || parent.project_id!==task.project_id) break;
         seen.add(parent.id);root=parent;depth++;
       }
       Object.assign(output.get(task.id),{rootTaskId:root.id,depth,revision:task.hierarchy_revision});
@@ -285,15 +285,15 @@ export class TaskHierarchyRepository {
     return output;
   }
 
-  listTaskHierarchyPage({ workId, parentTaskId = null, query = "", includeCompleted = true, includeArchived = false, limit = 50, cursor = null }) {
+  listTaskHierarchyPage({ projectId, parentTaskId = null, query = "", includeCompleted = true, includeArchived = false, limit = 50, cursor = null }) {
     const text = String(query).trim().slice(0, 512);
     const mode = text ? "search" : parentTaskId ? "children" : "roots";
-    if (!this.getWork(workId)) throw taskHierarchyError("WORK_NOT_FOUND", "Work not found", 404);
+    if (!this.getProject(projectId)) throw taskHierarchyError("PROJECT_NOT_FOUND", "Project not found", 404);
     if (parentTaskId) {
       const parent = this.getTask(parentTaskId);
-      if (!parent || parent.work_id !== workId) throw taskHierarchyError("TASK_PARENT_UNAVAILABLE");
+      if (!parent || parent.project_id !== projectId) throw taskHierarchyError("TASK_PARENT_UNAVAILABLE");
     }
-    const queryHash = createHash("sha256").update(JSON.stringify([workId,mode,parentTaskId,text,includeCompleted,includeArchived])).digest("hex");
+    const queryHash = createHash("sha256").update(JSON.stringify([projectId,mode,parentTaskId,text,includeCompleted,includeArchived])).digest("hex");
     let after = null;
     if (cursor) {
       try { after = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")); } catch { /* reject below */ }
@@ -306,20 +306,20 @@ export class TaskHierarchyRepository {
     const rank = "CASE WHEN lifecycle_state='done' THEN 1 ELSE 0 END";
     const terms = text.split(/\s+/u).filter(Boolean).slice(0,8).map(term => `%${term.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`);
     const rows = this.selectAll(`SELECT *,${rank} AS completion_rank FROM tasks
-      WHERE work_id=? AND ${active}
+      WHERE project_id=? AND ${active}
       ${mode === "roots" ? "AND parent_task_id IS NULL" : mode === "children" ? "AND parent_task_id=?" : ""}
       ${!includeCompleted ? "AND lifecycle_state<>'done'" : ""}
       ${!includeArchived ? "AND archived=0" : ""}
       ${terms.length ? `AND (${terms.map(() => "title LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
       ${after ? `AND (${rank}>? OR (${rank}=? AND updated_at<?) OR (${rank}=? AND updated_at=? AND id<?))` : ""}
       ORDER BY completion_rank ASC,updated_at DESC,id DESC LIMIT ?`,
-    [workId,...(mode === "children" ? [parentTaskId] : []),...terms,
+    [projectId,...(mode === "children" ? [parentTaskId] : []),...terms,
       ...(after ? [after.rank,after.rank,after.updatedAt,after.rank,after.updatedAt,after.id] : []),count+1]);
     const items = rows.slice(0,count).map(({ completion_rank: _,...row }) => row);
     const parentIDs = [...new Set([...(parentTaskId ? [parentTaskId] : []),...items.map(t=>t.parent_task_id).filter(Boolean)])];
-    const ancestors = parentIDs.length ? this.selectAll(`SELECT * FROM tasks WHERE work_id=? AND ${active} AND id IN (${parentIDs.map(()=>"?").join(",")})`, [workId,...parentIDs]) : [];
+    const ancestors = parentIDs.length ? this.selectAll(`SELECT * FROM tasks WHERE project_id=? AND ${active} AND id IN (${parentIDs.map(()=>"?").join(",")})`, [projectId,...parentIDs]) : [];
     const tail = rows[count-1];
-    return { schemaVersion:1,scope:{workId,mode,parentTaskId,queryHash},items,ancestors,
+    return { schemaVersion:1,scope:{projectId,mode,parentTaskId,queryHash},items,ancestors,
       hasMore:rows.length>count,nextCursor:rows.length>count ? Buffer.from(JSON.stringify({queryHash,rank:tail.completion_rank,updatedAt:tail.updated_at,id:tail.id})).toString("base64url") : null };
   }
 
@@ -333,8 +333,8 @@ export class TaskHierarchyRepository {
       if (existing.worktree_id !== worktreeId || existing.repository_id !== repositoryId) throw taskHierarchyError("TASK_DELIVERY_BINDING_CHANGED");
       return existing;
     }
-    const proof = this.selectOne(`SELECT o.task_id,o.repository_id,o.worktree_id FROM work_session_startup_operations o
-      JOIN work_session_startup_receipts r ON r.startup_operation_id=o.startup_operation_id
+    const proof = this.selectOne(`SELECT o.task_id,o.repository_id,o.worktree_id FROM project_session_startup_operations o
+      JOIN project_session_startup_receipts r ON r.startup_operation_id=o.startup_operation_id
       WHERE o.startup_operation_id=? AND o.state='ready'`, [startupOperationId]);
     if (!proof || proof.task_id !== taskId || proof.repository_id !== repositoryId || proof.worktree_id !== worktreeId) {
       throw taskHierarchyError("TASK_DELIVERY_BINDING_UNPROVEN");

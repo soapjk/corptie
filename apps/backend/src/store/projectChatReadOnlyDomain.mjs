@@ -1,11 +1,11 @@
 import { isMainThread } from "node:worker_threads";
 import { randomUUID } from "node:crypto";
-import { workChatReadOnlyRestriction } from "../application/workChatReadOnlyTurnService.mjs";
+import { projectChatReadOnlyRestriction } from "../application/projectChatReadOnlyTurnService.mjs";
 
 const fail = code => { throw Object.assign(new Error(code), { code, dispatchState: "not_sent", statusCode: 409 }); };
 const terminalStatuses = new Set(["completed", "failed", "cancelled"]);
 
-export function createWorkChatReadOnlyDomain(store, { terminal }) {
+export function createProjectChatReadOnlyDomain(store, { terminal }) {
   if (isMainThread) throw new Error("Read-only discussion persistence requires a database Worker.");
   function current(reference) {
     const logical = store.getLogicalSessionByLegacySessionId(reference.sessionId);
@@ -36,21 +36,21 @@ export function createWorkChatReadOnlyDomain(store, { terminal }) {
     return item;
   }
   return {
-    readWorkChatDiscussionContext: (sessionId, beforeId) => readWorkspaceDiscussionHandoff(store, store.getSession(sessionId), beforeId),
-    readWorkChatReadOnlyRequirement(reference, operation, includeBlocker = false, inspectOwnedConflict = false) {
+    readProjectChatDiscussionContext: (sessionId, beforeId) => readWorkspaceDiscussionHandoff(store, store.getSession(sessionId), beforeId),
+    readProjectChatReadOnlyRequirement(reference, operation, includeBlocker = false, inspectOwnedConflict = false) {
       current(reference);
-      const blocker = workChatReadOnlyRestriction(store, reference, operation, {inspectOwnedConflict});
+      const blocker = projectChatReadOnlyRestriction(store, reference, operation, {inspectOwnedConflict});
       return includeBlocker ? blocker : Boolean(blocker);
     },
-    beginWorkChatReadOnlyTurn({ reference, turnId, taskId = null, operationClaim = null, deliveryId = null, operation = null, beforeId = null }) {
+    beginProjectChatReadOnlyTurn({ reference, turnId, taskId = null, operationClaim = null, deliveryId = null, operation = null, beforeId = null }) {
       const session = current(reference);
       const previous = store.getSessionTurn(reference.sessionId, reference.bindingId, turnId);
       if (terminalStatuses.has(previous?.execution_status)) return { replay: true };
-      const restriction = workChatReadOnlyRestriction(store, reference, operation);
-      if (!restriction) fail("WORK_CHAT_POLICY_CHANGED");
+      const restriction = projectChatReadOnlyRestriction(store, reference, operation);
+      if (!restriction) fail("PROJECT_CHAT_POLICY_CHANGED");
       if (previous || store.listUnsettledSessionTurns(reference.sessionId).length) fail("SESSION_BUSY");
       const claimId = randomUUID(), startedAt = new Date().toISOString();
-      const receiptKey = `workchat-readonly:${reference.bindingId}:${turnId}`;
+      const receiptKey = `projectchat-readonly:${reference.bindingId}:${turnId}`;
       store.setRuntimeState(receiptKey, { claimId, phase: "running", startedAt, sessionId: session.id });
       save(reference, turnId, "running", startedAt);
       if (taskId) {
@@ -77,15 +77,15 @@ export function createWorkChatReadOnlyDomain(store, { terminal }) {
         .map(item => ({ role: item.type === "userMessage" ? "user" : "assistant", text: String(item.text ?? "").slice(0, 4000) }));
       return { session, history, workspace, claimId, startedAt, item };
     },
-    finishWorkChatReadOnlyTurn({ reference, turnId, claimId, status, text, error = null }) {
+    finishProjectChatReadOnlyTurn({ reference, turnId, claimId, status, text, error = null }) {
       current(reference);
-      if (!terminalStatuses.has(status)) fail("WORK_CHAT_TERMINAL_INVALID");
-      const key = `workchat-readonly:${reference.bindingId}:${turnId}`;
+      if (!terminalStatuses.has(status)) fail("PROJECT_CHAT_TERMINAL_INVALID");
+      const key = `projectchat-readonly:${reference.bindingId}:${turnId}`;
       const receipt = store.getRuntimeState(key);
-      if (receipt?.claimId !== claimId) fail("WORK_CHAT_CLAIM_CHANGED");
+      if (receipt?.claimId !== claimId) fail("PROJECT_CHAT_CLAIM_CHANGED");
       if (receipt.phase !== "running") return { replay: true, status: receipt.phase };
       const running = store.getSessionTurn(reference.sessionId, reference.bindingId, turnId);
-      if (running?.execution_status !== "running") fail("WORK_CHAT_EXECUTION_CHANGED");
+      if (running?.execution_status !== "running") fail("PROJECT_CHAT_EXECUTION_CHANGED");
       save(reference, turnId, status, receipt.startedAt, error);
       if (status === "completed") store.removeItem(reference.sessionId, `${turnId}:system`);
       const item = publish(reference, turnId, status, text, status === "completed" ? "agentMessage" : "system", receipt.startedAt);
@@ -100,9 +100,9 @@ export function createWorkChatReadOnlyDomain(store, { terminal }) {
 
 export function readWorkspaceDiscussionHandoff(store, session, beforeId) {
   if (isMainThread) throw new Error("Discussion context requires a database Worker.");
-  if (!session?.external?.lastSettledTurnId?.startsWith("workchat-readonly:")) return null;
+  if (!session?.external?.lastSettledTurnId?.startsWith("projectchat-readonly:")) return null;
   const { items } = store.getSessionTimelineHistoryPage(session.id, { beforeId, limit: 40 });
-  const lastNative = items.findLastIndex(item => item.type === "agentMessage" && !item.turnId?.startsWith("workchat-readonly:"));
+  const lastNative = items.findLastIndex(item => item.type === "agentMessage" && !item.turnId?.startsWith("projectchat-readonly:"));
   const discussion = items.slice(lastNative + 1).filter(item => ["userMessage", "agentMessage"].includes(item.type)
     && !item.withdrawnMessage && !["queued", "cancelled", "failed"].includes(item.status));
   if (!discussion.some(item => item.type === "agentMessage")) return null;

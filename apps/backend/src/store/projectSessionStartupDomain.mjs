@@ -1,7 +1,7 @@
 import { childReclamationActive } from "./childReclamationActive.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { decodeWorkSessionStartCommand, DESKTOP_TASK_CREATOR } from "../contracts/workSessionStartCommand.mjs";
+import { decodeProjectSessionStartCommand, DESKTOP_TASK_CREATOR } from "../contracts/projectSessionStartCommand.mjs";
 import { isMainThread } from "node:worker_threads";
 
 const ACTIVE_STATES = new Set([
@@ -15,10 +15,10 @@ const PHASE_TIMESTAMP = Object.freeze({
   ready: "ready_at"
 });
 
-import { startContractError } from "../contracts/workSessionStartCommand.mjs";
+import { startContractError } from "../contracts/projectSessionStartCommand.mjs";
 
 // Only pure database state transitions live here. The central writer owns every command transaction.
-class WorkSessionStartupDatabase {
+class ProjectSessionStartupDatabase {
   constructor(store,{now,leaseOwner,leaseTtlMs=30000}) {
     if(isMainThread) throw new Error("Startup database commands require the central database Worker.");
     this.store=store; this.clock=()=>now; this.leaseOwner=leaseOwner; this.leaseTtlMs=leaseTtlMs;
@@ -51,8 +51,8 @@ class WorkSessionStartupDatabase {
     if(result.accepted) this.resolveEffect(effect,{providerBindingId:proof.providerBindingId});
     return result;
   }
-  listActive(taskId) { return this.store.selectAll("SELECT startup_operation_id FROM work_session_startup_operations WHERE task_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating')",[taskId]); }
-  listRecoverable() { return this.store.selectAll(`SELECT startup_operation_id,lease_expires_at FROM work_session_startup_operations WHERE state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') OR (state='ready' AND dispatch_initial_turn=1 AND initial_turn_state='pending') ORDER BY allocated_at`,[]); }
+  listActive(taskId) { return this.store.selectAll("SELECT startup_operation_id FROM project_session_startup_operations WHERE task_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating')",[taskId]); }
+  listRecoverable() { return this.store.selectAll(`SELECT startup_operation_id,lease_expires_at FROM project_session_startup_operations WHERE state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') OR (state='ready' AND dispatch_initial_turn=1 AND initial_turn_state='pending') ORDER BY allocated_at`,[]); }
   #current(expected) {
     const current=this.#operation(expected?.startup_operation_id);
     if(!current || current.resource_version!==expected.resource_version || current.state!==expected.state)
@@ -60,7 +60,7 @@ class WorkSessionStartupDatabase {
     return current;
   }
   pendingEffect(operation) {
-    const pending=this.store.selectOne(`SELECT details_json FROM work_session_startup_audit claim WHERE startup_operation_id=? AND event='startup.effect_claimed' AND NOT EXISTS (SELECT 1 FROM work_session_startup_audit result WHERE result.startup_operation_id=claim.startup_operation_id AND result.event='startup.effect_resolved' AND json_extract(result.details_json,'$.claimId')=json_extract(claim.details_json,'$.claimId')) LIMIT 1`,[operation.startup_operation_id]);
+    const pending=this.store.selectOne(`SELECT details_json FROM project_session_startup_audit claim WHERE startup_operation_id=? AND event='startup.effect_claimed' AND NOT EXISTS (SELECT 1 FROM project_session_startup_audit result WHERE result.startup_operation_id=claim.startup_operation_id AND result.event='startup.effect_resolved' AND json_extract(result.details_json,'$.claimId')=json_extract(claim.details_json,'$.claimId')) LIMIT 1`,[operation.startup_operation_id]);
     return pending ? JSON.parse(pending.details_json) : null;
   }
   reconcileAbandoned(operation,effect,allocation) {
@@ -97,7 +97,7 @@ class WorkSessionStartupDatabase {
   }
   resolveEffect(effect,evidence={}) {
     if(!effect) return;
-    const row=this.store.selectOne(`SELECT details_json FROM work_session_startup_audit WHERE startup_operation_id=? AND event='startup.effect_claimed' AND json_extract(details_json,'$.claimId')=?`,[effect.startupOperationId,effect.claimId]);
+    const row=this.store.selectOne(`SELECT details_json FROM project_session_startup_audit WHERE startup_operation_id=? AND event='startup.effect_claimed' AND json_extract(details_json,'$.claimId')=?`,[effect.startupOperationId,effect.claimId]);
     if(!row || JSON.parse(row.details_json).owner!==effect.owner) throw coded("START_EFFECT_CLAIM_INVALID","Startup effect claim does not match.",409,false);
     const operation=this.#operation(effect.startupOperationId);
     this.#insertAudit(operation,'startup.effect_resolved',operation.resource_version,operation.resource_version,{...effect,evidence});
@@ -108,10 +108,10 @@ class WorkSessionStartupDatabase {
     const verified=this.#verifiedActivationProof(binding,proof,allocation);
     const now=this.clock(), nextVersion=operation.resource_version+1;
     if(!binding.activation_proof_json) {
-      this.store.db.run(`UPDATE work_session_startup_bindings SET tool_contract_hash=?,instruction_sources_hash=?,activation_proof_json=?,resource_version=resource_version+1 WHERE provider_binding_id=? AND status='binding' AND activation_proof_json IS NULL`,[verified.toolContractHash,verified.instructionSourcesHash,canonicalJson(verified),binding.provider_binding_id]);
+      this.store.db.run(`UPDATE project_session_startup_bindings SET tool_contract_hash=?,instruction_sources_hash=?,activation_proof_json=?,resource_version=resource_version+1 WHERE provider_binding_id=? AND status='binding' AND activation_proof_json IS NULL`,[verified.toolContractHash,verified.instructionSourcesHash,canonicalJson(verified),binding.provider_binding_id]);
       requireSingleRowChange(this.store,"Provider activation proof lost its binding claim.");
     }
-    this.store.db.run(`UPDATE work_session_startup_operations SET resource_version=?,initial_turn_state=CASE WHEN dispatch_initial_turn=1 THEN 'accepted' ELSE initial_turn_state END,initial_turn_error_code=NULL,updated_at=? WHERE startup_operation_id=? AND state='provider_bound' AND resource_version=?`,[nextVersion,now,operation.startup_operation_id,operation.resource_version]);
+    this.store.db.run(`UPDATE project_session_startup_operations SET resource_version=?,initial_turn_state=CASE WHEN dispatch_initial_turn=1 THEN 'accepted' ELSE initial_turn_state END,initial_turn_error_code=NULL,updated_at=? WHERE startup_operation_id=? AND state='provider_bound' AND resource_version=?`,[nextVersion,now,operation.startup_operation_id,operation.resource_version]);
     requireSingleRowChange(this.store,"Provider activation proof lost its startup claim.");
     this.#insertAudit(operation,'startup.provider_activated',operation.resource_version,nextVersion,{toolContractHash:verified.toolContractHash,instructionSourcesHash:verified.instructionSourcesHash,initialTurnAccepted:operation.dispatch_initial_turn!==0});
     this.resolveEffect(effect,{providerResourceId:verified.providerResourceId});
@@ -119,7 +119,7 @@ class WorkSessionStartupDatabase {
   }
   recordInitialTurn(operation,effect) {
     operation=this.#current(operation);
-    this.store.db.run(`UPDATE work_session_startup_operations SET initial_turn_state='accepted',initial_turn_error_code=NULL,resource_version=resource_version+1,updated_at=? WHERE startup_operation_id=? AND state='ready' AND resource_version=?`,[this.clock(),operation.startup_operation_id,operation.resource_version]);
+    this.store.db.run(`UPDATE project_session_startup_operations SET initial_turn_state='accepted',initial_turn_error_code=NULL,resource_version=resource_version+1,updated_at=? WHERE startup_operation_id=? AND state='ready' AND resource_version=?`,[this.clock(),operation.startup_operation_id,operation.resource_version]);
     requireSingleRowChange(this.store,"Initial Turn receipt lost its startup claim.");
     this.resolveEffect(effect,{accepted:true});
     return this.#operation(operation.startup_operation_id);
@@ -128,7 +128,7 @@ class WorkSessionStartupDatabase {
     operation=this.#current(operation);
     if(operation.state==='provider_bound') this.#recordInitialTurnFailure(operation,error);
     else if(operation.state==='ready') {
-      this.store.db.run(`UPDATE work_session_startup_operations SET initial_turn_state='failed',initial_turn_error_code='START_INITIAL_TURN_FAILED',resource_version=resource_version+1,updated_at=? WHERE startup_operation_id=? AND state='ready' AND resource_version=?`,[this.clock(),operation.startup_operation_id,operation.resource_version]);
+      this.store.db.run(`UPDATE project_session_startup_operations SET initial_turn_state='failed',initial_turn_error_code='START_INITIAL_TURN_FAILED',resource_version=resource_version+1,updated_at=? WHERE startup_operation_id=? AND state='ready' AND resource_version=?`,[this.clock(),operation.startup_operation_id,operation.resource_version]);
       requireSingleRowChange(this.store,"Initial Turn failure lost its startup claim.");
       this.#audit(operation.startup_operation_id,'startup.initial_turn_dispatch_failed',{errorCode:error.code});
     }
@@ -140,7 +140,7 @@ class WorkSessionStartupDatabase {
     if(this.pendingEffect(operation)) throw coded("START_EFFECT_PENDING","Startup effect is still pending.",409,true);
     const now=this.clock();
     if(operation.state!=='compensating') {
-      this.store.db.run(`UPDATE work_session_startup_operations SET state='compensating',error_code=?,error_message_redacted=?,error_retryable=?,error_stage=?,compensation_state='pending',resource_version=resource_version+1,lease_expires_at=?,updated_at=? WHERE startup_operation_id=? AND resource_version=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound')`,[stableErrorCode(error),safeSummary(error.message),error.retryable===true||error.statusCode>=500?1:0,error.stage??phaseForState(operation.state),expiresAt(now,this.leaseTtlMs),now,operation.startup_operation_id,operation.resource_version]);
+      this.store.db.run(`UPDATE project_session_startup_operations SET state='compensating',error_code=?,error_message_redacted=?,error_retryable=?,error_stage=?,compensation_state='pending',resource_version=resource_version+1,lease_expires_at=?,updated_at=? WHERE startup_operation_id=? AND resource_version=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound')`,[stableErrorCode(error),safeSummary(error.message),error.retryable===true||error.statusCode>=500?1:0,error.stage??phaseForState(operation.state),expiresAt(now,this.leaseTtlMs),now,operation.startup_operation_id,operation.resource_version]);
       requireSingleRowChange(this.store,"Startup compensation lost its claim.");
       this.#insertAudit(operation,'startup.failed',operation.resource_version,operation.resource_version+1,{errorCode:error.code,causeCode:error.causeCode??null});
     }
@@ -150,8 +150,8 @@ class WorkSessionStartupDatabase {
     operation=this.#current(operation);
     if(operation.state!=='compensating') throw coded('START_EFFECT_PHASE_INVALID','Startup is not compensating.',409,false);
     const binding=this.#binding(operation.startup_operation_id);
-    if(binding) this.store.db.run(`UPDATE work_session_startup_bindings SET status='failed',failure_code=?,retired_at=?,resource_version=resource_version+1 WHERE provider_binding_id=? AND status<>'ready'`,[operation.error_code,this.clock(),binding.provider_binding_id]);
-    this.store.db.run(`UPDATE work_session_startup_operations SET logical_session_id=NULL,legacy_session_id=NULL,updated_at=? WHERE startup_operation_id=? AND state='compensating'`,[this.clock(),operation.startup_operation_id]);
+    if(binding) this.store.db.run(`UPDATE project_session_startup_bindings SET status='failed',failure_code=?,retired_at=?,resource_version=resource_version+1 WHERE provider_binding_id=? AND status<>'ready'`,[operation.error_code,this.clock(),binding.provider_binding_id]);
+    this.store.db.run(`UPDATE project_session_startup_operations SET logical_session_id=NULL,legacy_session_id=NULL,updated_at=? WHERE startup_operation_id=? AND state='compensating'`,[this.clock(),operation.startup_operation_id]);
     return {binding,operation};
   }
   completeCompensation(operation,result,errorCode) {
@@ -159,7 +159,7 @@ class WorkSessionStartupDatabase {
     if(latest.state!=='compensating') throw coded('START_READY_COMMIT_CONFLICT','Startup compensation no longer owns the operation.',409,false);
     const now=this.clock(),nextVersion=latest.resource_version+1;
     const manualRequired=result.status==='manual_required';
-    this.store.db.run(`UPDATE work_session_startup_operations SET state=?,error_code=?,compensation_state=?,compensation_result_json=?,failed_at=?,resource_version=?,lease_owner=NULL,lease_expires_at=NULL,updated_at=? WHERE startup_operation_id=? AND state='compensating' AND resource_version=?`,[manualRequired?'failed_manual_cleanup':'failed_compensated',errorCode,result.status,canonicalJson(result),now,nextVersion,now,operation.startup_operation_id,latest.resource_version]);
+    this.store.db.run(`UPDATE project_session_startup_operations SET state=?,error_code=?,compensation_state=?,compensation_result_json=?,failed_at=?,resource_version=?,lease_owner=NULL,lease_expires_at=NULL,updated_at=? WHERE startup_operation_id=? AND state='compensating' AND resource_version=?`,[manualRequired?'failed_manual_cleanup':'failed_compensated',errorCode,result.status,canonicalJson(result),now,nextVersion,now,operation.startup_operation_id,latest.resource_version]);
     requireSingleRowChange(this.store,"Startup compensation result lost its claim.");
     this.store.db.run(`UPDATE tasks SET creation_error_code=CASE WHEN creation_state='pending' THEN ? ELSE creation_error_code END,creation_state=CASE WHEN creation_state='pending' THEN 'failed' ELSE creation_state END,execution_status=CASE WHEN current_session_id=? THEN 'idle' ELSE execution_status END,lifecycle_state=CASE WHEN current_session_id=? THEN 'todo' ELSE lifecycle_state END,updated_at=?,current_session_id=CASE WHEN current_session_id=? THEN NULL ELSE current_session_id END,main_agent_id=CASE WHEN current_session_id=? THEN NULL ELSE main_agent_id END WHERE id=?`,[errorCode,operation.legacy_session_id,operation.legacy_session_id,now,operation.legacy_session_id,operation.legacy_session_id,operation.task_id]);
     this.#insertAudit(latest,manualRequired?'startup.compensation_failed':'startup.compensation_completed',latest.resource_version,nextVersion,result);
@@ -186,8 +186,8 @@ class WorkSessionStartupDatabase {
       throw coded("START_REFERENCE_INVALID", "logicalSessionId must use the session: namespace.", 400, false);
     }
     const operation = this.store.selectOne(
-      `SELECT op.* FROM work_session_startup_operations op
-       JOIN work_session_startup_bindings binding
+      `SELECT op.* FROM project_session_startup_operations op
+       JOIN project_session_startup_bindings binding
          ON binding.startup_operation_id=op.startup_operation_id
        WHERE binding.logical_session_id=? AND binding.status='ready'
        ORDER BY binding.binding_generation DESC LIMIT 1`,
@@ -200,7 +200,7 @@ class WorkSessionStartupDatabase {
   acceptProviderProof(proof) {
     const providerBindingId = requiredText(proof?.providerBindingId, "providerBindingId");
     const binding = this.store.selectOne(
-      "SELECT * FROM work_session_startup_bindings WHERE provider_binding_id=?",
+      "SELECT * FROM project_session_startup_bindings WHERE provider_binding_id=?",
       [providerBindingId]
     );
     if (!binding) throw coded("START_REFERENCE_INVALID", "Provider binding is not registered.", 404, false);
@@ -247,11 +247,11 @@ class WorkSessionStartupDatabase {
   }
 
   #allocate(input) {
-    const command = decodeWorkSessionStartCommand(input);
+    const command = decodeProjectSessionStartCommand(input);
     const { taskId, assigneeAgentId, expectedTaskVersion, idempotencyKey, sourceSessionId } = command;
     const task = this.store.getTask(taskId);
     if (!task) throw coded("START_REFERENCE_INVALID", "Task was not found.", 404, false);
-    const workId = namespaced(task.work_id, "work:", "workId");
+    const projectId = namespaced(task.project_id, "project:", "projectId");
     const repositoryId = namespaced(
       this.store.getTaskWorkspaceContext(task)?.repository?.id,
       "repository:",
@@ -262,7 +262,7 @@ class WorkSessionStartupDatabase {
     const initialPrompt = optionalText(command.initialPrompt);
     const normalized = {
       sourceSessionId,
-      workId,
+      projectId,
       taskId,
       assigneeAgentId,
       expectedTaskVersion,
@@ -295,11 +295,13 @@ class WorkSessionStartupDatabase {
         );
       }
       const existing = this.store.selectOne(
-        "SELECT * FROM work_session_startup_operations WHERE task_id=? AND idempotency_key=?",
+        "SELECT * FROM project_session_startup_operations WHERE task_id=? AND idempotency_key=?",
         [taskId, idempotencyKey]
       );
       if (existing) {
-        if (existing.request_fingerprint !== fingerprint) {
+        const { projectId: legacyId, ...fields } = normalized;
+        if (existing.request_fingerprint !== fingerprint
+          && existing.request_fingerprint !== sha256(canonicalJson({ ...fields, workId: legacyId }))) {
           throw coded("START_IDEMPOTENCY_CONFLICT", "The startup idempotency key is already associated with different input.", 409, false);
         }
         result = existing;
@@ -312,7 +314,7 @@ class WorkSessionStartupDatabase {
         [currentTask.current_session_id, taskId]
       );
       const readyStartup = this.store.selectOne(
-        `SELECT legacy_session_id FROM work_session_startup_operations
+        `SELECT legacy_session_id FROM project_session_startup_operations
          WHERE task_id=? AND state='ready' LIMIT 1`,
         [taskId]
       );
@@ -326,7 +328,7 @@ class WorkSessionStartupDatabase {
         );
       }
       const active = this.store.selectOne(
-        `SELECT startup_operation_id FROM work_session_startup_operations
+        `SELECT startup_operation_id FROM project_session_startup_operations
          WHERE task_id=? AND state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating') LIMIT 1`,
         [taskId]
       );
@@ -338,21 +340,21 @@ class WorkSessionStartupDatabase {
       const now = this.clock();
       const correlationId = `startup-correlation:${randomUUID()}`;
       this.store.db.run(
-        `INSERT INTO work_session_startup_operations (
-          startup_operation_id, work_id, task_id, assignee_agent_id, expected_task_version, provider_id,
+        `INSERT INTO project_session_startup_operations (
+          startup_operation_id, project_id, task_id, assignee_agent_id, expected_task_version, provider_id,
           repository_id, source_session_id,
           idempotency_key, request_fingerprint, source, requested_title, requested_model, requested_reasoning_level,
           initial_prompt, dispatch_initial_turn, state,
           lease_owner, lease_expires_at, correlation_id, allocated_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'application', ?, ?, ?, ?, ?, 'allocated', ?, ?, ?, ?, ?)`,
-        [operationId, workId, taskId, assigneeAgentId, expectedTaskVersion, providerId,
+        [operationId, projectId, taskId, assigneeAgentId, expectedTaskVersion, providerId,
           repositoryId, sourceSessionId, idempotencyKey, fingerprint,
           normalized.title, command.model ?? null, command.reasoningLevel ?? null,
           initialPrompt, dispatchInitialTurn ? 1 : 0, this.leaseOwner,
           expiresAt(now, this.leaseTtlMs), correlationId, now, now]
       );
       result = this.store.selectOne(
-        "SELECT * FROM work_session_startup_operations WHERE startup_operation_id=?", [operationId]
+        "SELECT * FROM project_session_startup_operations WHERE startup_operation_id=?", [operationId]
       );
       this.#insertAudit(result, "startup.allocated", null, 1, {});
     });
@@ -365,7 +367,7 @@ class WorkSessionStartupDatabase {
     const persisted = this.store.getSession(session.id);
     const logical = this.store.getLogicalSessionByLegacySessionId(session.id);
     const boundCwd = logical?.activeBinding?.boundCwd ? canonicalPath(logical.activeBinding.boundCwd) : null;
-    if (!persisted || persisted.workId !== operation.work_id
+    if (!persisted || persisted.projectId !== operation.project_id
       || persisted.taskId !== operation.task_id || persisted.sessionKind !== "worker"
       || !logical?.logicalSessionId || boundCwd !== allocation.canonicalWorktreePath) {
       throw coded("START_SESSION_BIND_FAILED", "Persisted logical Session does not match the authoritative Task/Worktree identity.", 409, true);
@@ -381,7 +383,7 @@ class WorkSessionStartupDatabase {
         throw coded("START_READY_COMMIT_CONFLICT", "Startup state changed while allocating Provider binding.", 409, true);
       }
       const generation = Number(this.store.selectOne(
-        "SELECT MAX(binding_generation) AS generation FROM work_session_startup_bindings WHERE logical_session_id=?",
+        "SELECT MAX(binding_generation) AS generation FROM project_session_startup_bindings WHERE logical_session_id=?",
         [operation.logical_session_id]
       )?.generation ?? 0) + 1;
       const providerBindingId = `startup-binding:${sha256(`${operation.startup_operation_id}\0${generation}`).slice(0, 32)}`;
@@ -389,14 +391,14 @@ class WorkSessionStartupDatabase {
       const contextHash = sha256(canonicalJson(trustedContext));
       const now = this.clock();
       this.store.db.run(
-        `INSERT INTO work_session_startup_bindings (
-          provider_binding_id, startup_operation_id, work_id, task_id, logical_session_id,
+        `INSERT INTO project_session_startup_bindings (
+          provider_binding_id, startup_operation_id, project_id, task_id, logical_session_id,
           repository_id, worktree_id, canonical_worktree_path, head_kind, branch,
           detached_commit_oid, base_ref, source_commit_oid, source_tree_oid,
           repository_inventory_version, workspace_resource_version, binding_generation, status,
           provider_id, provider_context_hash, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'binding', ?, ?, ?)`,
-        [providerBindingId, operation.startup_operation_id, operation.work_id, operation.task_id,
+        [providerBindingId, operation.startup_operation_id, operation.project_id, operation.task_id,
           operation.logical_session_id, allocation.repositoryId, allocation.worktreeId,
           allocation.canonicalWorktreePath, allocation.headIdentity.kind,
           allocation.headIdentity.kind === "branch" ? allocation.headIdentity.branch : null,
@@ -406,7 +408,7 @@ class WorkSessionStartupDatabase {
           operation.provider_id, contextHash, now]
       );
       this.store.db.run(
-        `UPDATE work_session_startup_operations SET provider_binding_id=?, binding_generation=?,
+        `UPDATE project_session_startup_operations SET provider_binding_id=?, binding_generation=?,
          resource_version=resource_version+1, lease_expires_at=?, updated_at=?
          WHERE startup_operation_id=? AND resource_version=? AND state='session_bound'`,
         [providerBindingId, generation, expiresAt(now, this.leaseTtlMs), now,
@@ -446,7 +448,7 @@ class WorkSessionStartupDatabase {
     return {
       schemaVersion: 2,
       startupOperationId: operation.startup_operation_id,
-      workId: operation.work_id,
+      projectId: operation.project_id,
       taskId: operation.task_id,
       logicalSessionId: operation.logical_session_id ?? null,
       repositoryId: allocation.repositoryId,
@@ -483,7 +485,7 @@ class WorkSessionStartupDatabase {
     const logical = this.#verifiedLogicalSession(operation, session, allocation);
     const task = this.store.getTask(operation.task_id);
     const inventory = this.store.getGitWorktree(allocation.worktreeId);
-    if (!task || task.work_id !== operation.work_id
+    if (!task || task.project_id !== operation.project_id
       || this.store.getTaskWorkspaceContext(task)?.repository?.id !== allocation.repositoryId
       || !inventory || inventory.repositoryId !== allocation.repositoryId
       || canonicalPath(inventory.canonicalPath || inventory.path) !== allocation.canonicalWorktreePath
@@ -500,7 +502,7 @@ class WorkSessionStartupDatabase {
       schemaVersion: 2,
       status: "ready",
       startupOperationId: operation.startup_operation_id,
-      workId: operation.work_id,
+      projectId: operation.project_id,
       taskId: operation.task_id,
       logicalSessionId: logical.logicalSessionId,
       repositoryId: allocation.repositoryId,
@@ -535,7 +537,7 @@ class WorkSessionStartupDatabase {
         throw coded("START_READY_COMMIT_CONFLICT", "Startup state changed before ready receipt commit.", 409, true);
       }
       this.store.db.run(
-        `INSERT INTO work_session_startup_receipts (
+        `INSERT INTO project_session_startup_receipts (
           startup_operation_id, provider_binding_id, binding_generation, receipt_schema_version,
           receipt_hash, receipt_json, created_at, resource_version
         ) VALUES (?, ?, ?, 2, ?, ?, ?, ?)`,
@@ -543,13 +545,13 @@ class WorkSessionStartupDatabase {
           receipt.receiptHash, canonicalJson(receipt), now, nextVersion]
       );
       this.store.db.run(
-        `UPDATE work_session_startup_bindings SET status='ready', ready_at=?,
+        `UPDATE project_session_startup_bindings SET status='ready', ready_at=?,
          resource_version=resource_version+1 WHERE provider_binding_id=? AND status='binding'`,
         [now, binding.provider_binding_id]
       );
       requireSingleRowChange(this.store, "Provider binding changed before ready commit.");
       this.store.db.run(
-        `UPDATE work_session_startup_operations SET state='ready', ready_at=?, resource_version=?,
+        `UPDATE project_session_startup_operations SET state='ready', ready_at=?, resource_version=?,
          lease_owner=NULL, lease_expires_at=NULL, updated_at=?
          WHERE startup_operation_id=? AND resource_version=? AND state='provider_bound'`,
         [now, nextVersion, now, operation.startup_operation_id, operation.resource_version]
@@ -600,7 +602,7 @@ class WorkSessionStartupDatabase {
       }
       if (details.allocation) {
         this.store.db.run(
-          `UPDATE work_session_startup_operations SET state=?, worktree_id=?, allocation_json=?,
+          `UPDATE project_session_startup_operations SET state=?, worktree_id=?, allocation_json=?,
            ${timestampColumn}=?, resource_version=?, lease_expires_at=?, updated_at=?
            WHERE startup_operation_id=? AND state=? AND resource_version=?`,
           [state, details.allocation.worktreeId, canonicalJson(details.allocation), now, nextVersion,
@@ -610,7 +612,7 @@ class WorkSessionStartupDatabase {
         requireSingleRowChange(this.store, "Startup allocation transition lost its CAS claim.");
       } else if (details.logicalSessionId) {
         this.store.db.run(
-          `UPDATE work_session_startup_operations SET state=?, logical_session_id=?, legacy_session_id=?,
+          `UPDATE project_session_startup_operations SET state=?, logical_session_id=?, legacy_session_id=?,
            ${timestampColumn}=?, resource_version=?, lease_expires_at=?, updated_at=?
            WHERE startup_operation_id=? AND state=? AND resource_version=?`,
           [state, details.logicalSessionId, details.legacySessionId, now, nextVersion,
@@ -621,13 +623,13 @@ class WorkSessionStartupDatabase {
       } else {
         const binding = details.bindingUpdate;
         this.store.db.run(
-          `UPDATE work_session_startup_bindings SET provider_resource_id=?, provider_cwd_proof=?,
+          `UPDATE project_session_startup_bindings SET provider_resource_id=?, provider_cwd_proof=?,
            resource_version=resource_version+1 WHERE provider_binding_id=? AND status='binding'`,
           [binding.provider_resource_id, binding.provider_cwd_proof, operation.provider_binding_id]
         );
         requireSingleRowChange(this.store, "Provider binding proof no longer targets an active binding.");
         this.store.db.run(
-          `UPDATE work_session_startup_operations SET state=?, ${timestampColumn}=?, resource_version=?,
+          `UPDATE project_session_startup_operations SET state=?, ${timestampColumn}=?, resource_version=?,
            lease_expires_at=?, updated_at=? WHERE startup_operation_id=? AND state=? AND resource_version=?`,
           [state, now, nextVersion, expiresAt(now, this.leaseTtlMs), now,
             operation.startup_operation_id, operation.state, operation.resource_version]
@@ -645,7 +647,7 @@ class WorkSessionStartupDatabase {
     const nextVersion = operation.resource_version + 1;
     this.store.runInTransaction(() => {
       this.store.db.run(
-        `UPDATE work_session_startup_operations SET initial_turn_state='failed',
+        `UPDATE project_session_startup_operations SET initial_turn_state='failed',
          initial_turn_error_code='START_INITIAL_TURN_FAILED', error_code='START_INITIAL_TURN_FAILED',
          error_stage='initial_turn', error_message_redacted=?, error_retryable=1,
          resource_version=?, lease_owner=NULL, lease_expires_at=NULL, updated_at=?
@@ -668,7 +670,7 @@ class WorkSessionStartupDatabase {
       if (!current || !ACTIVE_STATES.has(current.state)) return;
       if (current.lease_expires_at && current.lease_expires_at > now && current.lease_owner !== this.leaseOwner) return;
       this.store.db.run(
-        `UPDATE work_session_startup_operations SET lease_owner=?, lease_expires_at=?, attempt=attempt+1,
+        `UPDATE project_session_startup_operations SET lease_owner=?, lease_expires_at=?, attempt=attempt+1,
          resource_version=resource_version+1, updated_at=? WHERE startup_operation_id=? AND resource_version=?`,
         [this.leaseOwner, expiresAt(now, this.leaseTtlMs), now,
           current.startup_operation_id, current.resource_version]
@@ -690,7 +692,7 @@ class WorkSessionStartupDatabase {
 
   #readyView(operation, idempotentReplay) {
     const row = this.store.selectOne(
-      "SELECT receipt_json FROM work_session_startup_receipts WHERE startup_operation_id=?",
+      "SELECT receipt_json FROM project_session_startup_receipts WHERE startup_operation_id=?",
       [operation.startup_operation_id]
     );
     if (!row) throw coded("START_READY_COMMIT_CONFLICT", "Ready startup has no persisted receipt.", 500, true);
@@ -732,7 +734,7 @@ class WorkSessionStartupDatabase {
         stage: operation.error_stage ?? phaseForState(operation.state),
         retryable: Boolean(operation.error_retryable),
         correlationId: operation.correlation_id,
-        message: operation.error_message_redacted ?? "Work Session startup failed."
+        message: operation.error_message_redacted ?? "Project Session startup failed."
       },
       compensation
     };
@@ -766,13 +768,13 @@ class WorkSessionStartupDatabase {
 
   #operation(operationId) {
     return this.store.selectOne(
-      "SELECT * FROM work_session_startup_operations WHERE startup_operation_id=?", [operationId]
+      "SELECT * FROM project_session_startup_operations WHERE startup_operation_id=?", [operationId]
     );
   }
 
   #binding(operationId) {
     return this.store.selectOne(
-      "SELECT * FROM work_session_startup_bindings WHERE startup_operation_id=?", [operationId]
+      "SELECT * FROM project_session_startup_bindings WHERE startup_operation_id=?", [operationId]
     );
   }
 
@@ -787,7 +789,7 @@ class WorkSessionStartupDatabase {
 
   #insertAudit(operation, event, previousResourceVersion, resourceVersion, details) {
     this.store.db.run(
-      `INSERT INTO work_session_startup_audit (
+      `INSERT INTO project_session_startup_audit (
         audit_id, startup_operation_id, event, actor_logical_session_id, correlation_id,
         previous_resource_version, resource_version, binding_generation, details_json, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -905,7 +907,7 @@ function fullOid(value, field) {
 
 function namespaced(value, prefix, field) {
   const text = requiredText(value, field);
-  if (!text.startsWith(prefix)) throw coded("START_REFERENCE_INVALID", `${field} must use the ${prefix} namespace.`, 400, false);
+  if (!text.startsWith(prefix) && !(prefix === "project:" && text.startsWith("work:"))) throw coded("START_REFERENCE_INVALID", `${field} must use the ${prefix} namespace.`, 400, false);
   return text;
 }
 
@@ -941,7 +943,7 @@ function stableErrorCode(error) {
 }
 
 function safeSummary(message) {
-  return String(message ?? "Work Session startup failed.")
+  return String(message ?? "Project Session startup failed.")
     .replace(/(token|secret|password|authorization)\s*[=:]\s*\S+/gi, "$1=[redacted]")
     .replace(/\s+/g, " ").trim().slice(0, 1000);
 }
@@ -960,44 +962,44 @@ function requireSingleRowChange(store, message) {
   throw coded("START_READY_COMMIT_CONFLICT", message, 409, true);
 }
 
-export const workSessionStartupDomainHandlers = Object.freeze({
-  readWorkSessionStartupOperation(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).readOperation(...args); },
-  readWorkSessionStartupBinding(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).readBinding(...args); },
-  readWorkSessionStartupReceipt(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).getReceipt(...args); },
-  readWorkSessionStartupSessionBinding(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).getSessionBinding(...args); },
-  readWorkSessionStartupReady(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).readyView(...args); },
-  listActiveTaskStartups(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).listActive(...args); },
-  listRecoverableWorkSessionStartups(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).listRecoverable(...args); },
-  assertWorkSessionStartupActive(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).assertActive(...args); },
-  verifyWorkSessionStartupSession(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).verifiedSession(...args); },
-  allocateWorkSessionStartup(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).allocate(...args); },
-  allocateWorkSessionProviderBinding(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).allocateBinding(...args); },
-  recordWorkSessionWorktreePrepared(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).recordWorktree(...args); },
-  recordWorkSessionSessionBound(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).recordSession(...args); },
-  acceptWorkSessionProviderProof(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).recordProof(...args); },
-  recordWorkSessionProviderActivation(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).recordActivation(...args); },
-  commitWorkSessionStartupReady(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).commitReady(...args); },
-  takeWorkSessionStartupLease(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).takeLease(...args); },
-  readPendingWorkSessionStartupEffect(store,context,operation){return new WorkSessionStartupDatabase(store,context).pendingEffect(operation);},
-  reconcileAbandonedStartupEffect(store,context,...args){return new WorkSessionStartupDatabase(store,context).reconcileAbandoned(...args);},
-  claimWorkSessionStartupEffect(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).claimEffect(...args); },
-  resolveWorkSessionStartupEffect(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).resolveEffect(...args); },
-  recordWorkSessionInitialTurnReceipt(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).recordInitialTurn(...args); },
-  recordWorkSessionInitialTurnFailure(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).recordKnownFailure(...args); },
-  beginWorkSessionCompensation(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).beginCompensation(...args); },
-  releaseWorkSessionCompensationSession(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).releaseCompensationSession(...args); },
-  completeWorkSessionCompensation(store, context, ...args) { return new WorkSessionStartupDatabase(store, context).completeCompensation(...args); },
-  authorizeWorkSessionStartup: (store, input) => authorizeStartupDatabase(store,input),
+export const projectSessionStartupDomainHandlers = Object.freeze({
+  readProjectSessionStartupOperation(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).readOperation(...args); },
+  readProjectSessionStartupBinding(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).readBinding(...args); },
+  readProjectSessionStartupReceipt(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).getReceipt(...args); },
+  readProjectSessionStartupSessionBinding(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).getSessionBinding(...args); },
+  readProjectSessionStartupReady(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).readyView(...args); },
+  listActiveTaskStartups(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).listActive(...args); },
+  listRecoverableProjectSessionStartups(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).listRecoverable(...args); },
+  assertProjectSessionStartupActive(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).assertActive(...args); },
+  verifyProjectSessionStartupSession(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).verifiedSession(...args); },
+  allocateProjectSessionStartup(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).allocate(...args); },
+  allocateProjectSessionProviderBinding(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).allocateBinding(...args); },
+  recordProjectSessionWorktreePrepared(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).recordWorktree(...args); },
+  recordProjectSessionSessionBound(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).recordSession(...args); },
+  acceptProjectSessionProviderProof(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).recordProof(...args); },
+  recordProjectSessionProviderActivation(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).recordActivation(...args); },
+  commitProjectSessionStartupReady(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).commitReady(...args); },
+  takeProjectSessionStartupLease(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).takeLease(...args); },
+  readPendingProjectSessionStartupEffect(store,context,operation){return new ProjectSessionStartupDatabase(store,context).pendingEffect(operation);},
+  reconcileAbandonedStartupEffect(store,context,...args){return new ProjectSessionStartupDatabase(store,context).reconcileAbandoned(...args);},
+  claimProjectSessionStartupEffect(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).claimEffect(...args); },
+  resolveProjectSessionStartupEffect(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).resolveEffect(...args); },
+  recordProjectSessionInitialTurnReceipt(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).recordInitialTurn(...args); },
+  recordProjectSessionInitialTurnFailure(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).recordKnownFailure(...args); },
+  beginProjectSessionCompensation(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).beginCompensation(...args); },
+  releaseProjectSessionCompensationSession(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).releaseCompensationSession(...args); },
+  completeProjectSessionCompensation(store, context, ...args) { return new ProjectSessionStartupDatabase(store, context).completeCompensation(...args); },
+  authorizeProjectSessionStartup: (store, input) => authorizeStartupDatabase(store,input),
   readTaskStartupRecoveryScope: (store, taskId, sourceSessionId) => readRecoveryScope(store,taskId,sourceSessionId)
 });
 
 export function authorizeStartupDatabase(store,input) {
-    const command = decodeWorkSessionStartCommand(input);
+    const command = decodeProjectSessionStartCommand(input);
     const task = store.getTask(command.taskId);
     if (!task) throw startContractError("TASK_NOT_FOUND", "Task was not found.");
     authorizeTaskSource(store, task, command.sourceSessionId);
     const existing = store.selectOne(
-      `SELECT expected_task_version FROM work_session_startup_operations
+      `SELECT expected_task_version FROM project_session_startup_operations
        WHERE task_id=? AND idempotency_key=?`,
       [command.taskId, command.idempotencyKey]
     );
@@ -1015,15 +1017,15 @@ export function authorizeStartupDatabase(store,input) {
         `Expected Task version ${command.expectedTaskVersion}, current version is ${task.resource_version ?? 1}.`
       );
     }
-    const work = store.getWork(task.work_id);
-    if (!work) throw startContractError("TASK_OUTSIDE_WORK", "Task Work was not found.");
+    const project = store.getProject(task.project_id);
+    if (!project) throw startContractError("TASK_OUTSIDE_PROJECT", "Task Project was not found.");
     const agent = store.getAgent(command.assigneeAgentId);
     if (!agent) throw startContractError("AGENT_NOT_FOUND", "Assignee Agent was not found.");
-    if(!(work.contributorAgentIds??[]).includes(command.assigneeAgentId))throw startContractError('AGENT_OUTSIDE_WORK','Assignee Agent is not a contributor to this Work.');
+    if(!(project.contributorAgentIds??[]).includes(command.assigneeAgentId))throw startContractError('AGENT_OUTSIDE_PROJECT','Assignee Agent is not a contributor to this Project.');
     const workspaceContext = store.getTaskWorkspaceContext(task);
     const repositoryId = workspaceContext?.repository?.id;
     if (!workspaceContext?.workspace) {
-      throw startContractError("WORKSPACE_NOT_FOUND", "Work Workspace was not found.");
+      throw startContractError("WORKSPACE_NOT_FOUND", "Project Workspace was not found.");
     }
     const workspaceRootPath = workspaceContext.workspace.canonicalRootPath
       ?? workspaceContext.workspace.rootPath
@@ -1032,7 +1034,7 @@ export function authorizeStartupDatabase(store,input) {
     if (!repositoryId && (!workspaceRootPath || workspaceContext.workspace.status !== "ready")) {
       throw startContractError("WORKSPACE_UNAVAILABLE", "Non-Git Workspace is not ready for managed Sandbox execution.");
     }
-    return { ...command, workId:task.work_id, repositoryId, workspaceId:workspaceContext.workspace.workspaceId,
+    return { ...command, projectId:task.project_id, repositoryId, workspaceId:workspaceContext.workspace.workspaceId,
       workspaceRootPath, workspaceUpdatedAt:workspaceContext.workspace.updatedAt, executionStrategy, taskTitle:task.title };
 }
 function resolveSourceSession(store, sourceSessionId) {
@@ -1051,9 +1053,9 @@ function authorizeTaskSource(store, task, sourceSessionId) {
     if (!source || source.logical.archived || source.logical.activeBinding?.state !== "active") {
       throw startContractError("SOURCE_SESSION_NOT_FOUND", "The source Session is not active.");
     }
-    if (task.work_id !== source.session.workId
+    if (task.project_id !== source.session.projectId
       || source.session.sessionKind === "worker" && ![task.id, task.parent_task_id].includes(source.session.taskId)) {
-      throw startContractError("TASK_OUTSIDE_WORK", "Task is outside the source Session scope.");
+      throw startContractError("TASK_OUTSIDE_PROJECT", "Task is outside the source Session scope.");
     }
 }
 
@@ -1061,7 +1063,7 @@ function readRecoveryScope(store, taskId, sourceSessionId) {
     const task = store.getTask(taskId);
     if (!task) throw startContractError("TASK_NOT_FOUND", "Task was not found.");
     authorizeTaskSource(store, task, sourceSessionId);
-    const operation = store.selectOne(`SELECT * FROM work_session_startup_operations
+    const operation = store.selectOne(`SELECT * FROM project_session_startup_operations
       WHERE task_id=? ORDER BY rowid DESC LIMIT 1`, [taskId]);
     return { task, operation };
   }

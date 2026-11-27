@@ -1,10 +1,10 @@
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import {isDeepStrictEqual} from 'node:util';
 import {sessionHasActiveRun} from "../utils/sessionPresentation.mjs";
-import * as queries from './workWorkspaceDataQueries.mjs';
+import * as queries from './projectWorkspaceDataQueries.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 const fail=(code,message=code)=>{throw Object.assign(new Error(message),{code,statusCode:409});};
-const topic='work-workspace-effects';
+const topic='project-workspace-effects';
 const presentEffect=row=>row?{effectId:row.outbox_id,status:row.status,...JSON.parse(row.payload_json)}:null;
 // Apply the caller's detail changes to the current job inside the writer transaction.
 function mergeJobDetails(previous, proposed, current) {
@@ -25,7 +25,7 @@ function mergeJobDetails(previous, proposed, current) {
   }
   return merged;
 }
-export const workWorkspaceDataHandlers={
+export const projectWorkspaceDataHandlers={
  ...queries,
  claimWorkspacePathEffect(store,scope,phase){
   if(!['settings','resume'].includes(phase))fail('WORKSPACE_EFFECT_KIND_INVALID');
@@ -52,7 +52,7 @@ export const workWorkspaceDataHandlers={
   if(patch.phase!=='failed'&&(phases.indexOf(patch.phase)<phases.indexOf(current.phase)||!phases.includes(patch.phase)))fail('WORKSPACE_TRANSITION_PHASE_INVALID');
   const logical=store.getLogicalSession(current.logicalSessionId);
   if(current.phase!=='committed'&&(logical?.routingVersion!==current.sourceRoutingVersion||logical.activeThreadId!==current.sourceThreadId))fail('WORKSPACE_ROUTE_CHANGED');
-  if(patch.phase==='failed'&&workWorkspaceDataHandlers.readWorkspaceProviderEffects(store,current.transitionId).some(effect=>['executing','unknown'].includes(effect.outcome)))throw Object.assign(new Error('Provider outcome remains unconfirmed.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
+  if(patch.phase==='failed'&&projectWorkspaceDataHandlers.readWorkspaceProviderEffects(store,current.transitionId).some(effect=>['executing','unknown'].includes(effect.outcome)))throw Object.assign(new Error('Provider outcome remains unconfirmed.'),{code:'WORKSPACE_EFFECT_OUTCOME_UNKNOWN',outcome:'unknown',statusCode:409});
   return store.updateWorkspaceTransition(current.transitionId,patch);
  },
  prepareSessionRuntimeRestore(store,sessionId){
@@ -93,13 +93,13 @@ export const workWorkspaceDataHandlers={
  assertMarkdownCommitWritable,
  readCommitPolicyArtifactBinding,
  readConflictResolutionAgentContext(store,items){for(const item of items){const value=resolveConflictResolutionAgentContext(item,store);if(value)return value;}return null;},
- readIntegrationWorkChatAuthority(store, workId) {
-   const session = store.getWorkChatSession(workId);
+ readIntegrationProjectChatAuthority(store, projectId) {
+   const session = store.getProjectChatSession(projectId);
    const logical = session && store.getLogicalSessionByLegacySessionId(session.id);
-   if (!session || session.workId !== workId || session.sessionKind !== "workChat" || session.archived
+   if (!session || session.projectId !== projectId || session.sessionKind !== "projectChat" || session.archived
        || session.deletedAt || !logical || logical.archived || logical.activeBinding?.state !== "active") {
-     throw Object.assign(new Error("请先打开此 Work 的讨论会话，待连接就绪后重试冲突处理。"), {
-       code: "INTEGRATION_WORK_CHAT_REQUIRED", statusCode: 409
+     throw Object.assign(new Error("请先打开此项目的讨论会话，待连接就绪后重试冲突处理。"), {
+       code: "INTEGRATION_PROJECT_CHAT_REQUIRED", statusCode: 409
      });
    }
    return logical.logicalSessionId;
@@ -107,30 +107,30 @@ export const workWorkspaceDataHandlers={
  canResumeUnstartedIntegrationTask(store, taskId) {
    const task = store.getTask(taskId);
    if (!task || task.archived || task.deletion_status || task.current_session_id
-       || !(task.creation_state === "pending" || task.creation_state === "failed" && task.creation_error_code === "TASK_OUTSIDE_WORK")) return false;
-   return !store.selectOne("SELECT 1 FROM work_session_startup_operations WHERE task_id=? LIMIT 1", [taskId])
+       || !(task.creation_state === "pending" || task.creation_state === "failed" && task.creation_error_code === "TASK_OUTSIDE_PROJECT")) return false;
+   return !store.selectOne("SELECT 1 FROM project_session_startup_operations WHERE task_id=? LIMIT 1", [taskId])
      && !store.selectOne("SELECT 1 FROM sessions WHERE task_id=? LIMIT 1", [taskId]);
  },
- readRecoverableIntegrationStartup(store,taskId,key){return store.selectOne("SELECT source_session_id,provider_id FROM work_session_startup_operations WHERE task_id=? AND idempotency_key=? AND state='provider_bound' LIMIT 1",[taskId,key]);},
+ readRecoverableIntegrationStartup(store,taskId,key){return store.selectOne("SELECT source_session_id,provider_id FROM project_session_startup_operations WHERE task_id=? AND idempotency_key=? AND state='provider_bound' LIMIT 1",[taskId,key]);},
  readTaskCreationPair:verifiedTaskCreationPair,
  markTaskCreationPending(store,taskId,target){
   const task=store.getTask(taskId);
   if(!task)fail('TASK_NOT_FOUND');
-  if(task.current_session_id || task.deletion_status || task.work_id!==target.workId
+  if(task.current_session_id || task.deletion_status || task.project_id!==target.projectId
     || (task.parent_task_id??null)!==target.parentTaskId || task.main_agent_id!==target.agentId)fail('TASK_SESSION_BINDING_CHANGED');
   return store.setTaskCreationState(taskId,'pending');
  },
  commitTaskCreationReady(store,taskId,sessionId){const pair=verifiedTaskCreationPair(store,taskId,sessionId);const changed=pair.task.creation_state!=='ready';const task=store.setTaskCreationState(taskId,'ready');return {...pair,task,changed};},
  recordTaskCreationFailure(store,taskId,{code,pending}){const task=store.getTask(taskId);if(!task)return {task:null,status:'missing'};try{const pair=verifiedTaskCreationPair(store,taskId,task.current_session_id);return {...pair,status:'binding_ready'};}catch(error){if(error.code!=='TASK_SESSION_BINDING_INCOMPLETE')throw error;}return {task:store.setTaskCreationState(taskId,pending?'pending':'failed',code),status:pending?'pending':'failed'};},
  readTaskDeletionAutomations(store,taskId){return store.listSessionsByTask(taskId).flatMap(session=>{const logical=store.getLogicalSessionByLegacySessionId(session.id);return logical?store.listScheduledSessionTasks({environment:store.environmentName,logicalSessionId:logical.logicalSessionId}):[];});},
- cancelTaskDeletionWakeups(store,taskId){let count=0;for(const task of workWorkspaceDataHandlers.readTaskDeletionAutomations(store,taskId)){if(!['active','paused','error'].includes(task.status))continue;store.updateScheduledSessionTask(task.taskId,{status:'cancelled',cancelledAt:new Date().toISOString(),nextRunAt:null,pendingScheduledFor:null},task.resourceVersion);count++;}return {count};},
+ cancelTaskDeletionWakeups(store,taskId){let count=0;for(const task of projectWorkspaceDataHandlers.readTaskDeletionAutomations(store,taskId)){if(!['active','paused','error'].includes(task.status))continue;store.updateScheduledSessionTask(task.taskId,{status:'cancelled',cancelledAt:new Date().toISOString(),nextRunAt:null,pendingScheduledFor:null},task.resourceVersion);count++;}return {count};},
 
  readWorktreeIntegrationAncestors(store,ids){if(!Array.isArray(ids)||ids.length>500)fail('INVALID_WORKTREE_IDS');if(!ids.length)return[];
   return store.selectAll(`WITH RECURSIVE ancestors(id,parent_task_id) AS (SELECT t.id,t.parent_task_id FROM tasks t JOIN task_delivery_worktrees d ON d.task_id=t.id WHERE d.worktree_id IN (${ids.map(()=>'?').join(',')}) UNION SELECT t.id,t.parent_task_id FROM tasks t JOIN ancestors a ON t.id=a.parent_task_id) SELECT d.worktree_id FROM ancestors a JOIN task_delivery_worktrees d ON d.task_id=a.id`,ids);
  },
  assertChildDeliveryCommitScope(store,input){
   const task=store.getTask(input.taskId),parent=store.getTask(input.parentTaskId),binding=store.getTaskDeliveryBinding(input.taskId),tree=store.getGitWorktree(input.worktreeId);
-  if(!task||!parent||task.deletion_status||task.archived||parent.deletion_status||parent.archived||task.parent_task_id!==parent.id||task.work_id!==parent.work_id||tree?.isMain||binding?.repository_id!==input.repositoryId||binding.worktree_id!==input.worktreeId||binding.binding_revision!==input.bindingRevision||(tree?.canonicalPath||tree?.path)!==input.path)fail('TASK_DELIVERY_BINDING_CHANGED');
+  if(!task||!parent||task.deletion_status||task.archived||parent.deletion_status||parent.archived||task.parent_task_id!==parent.id||task.project_id!==parent.project_id||tree?.isMain||binding?.repository_id!==input.repositoryId||binding.worktree_id!==input.worktreeId||binding.binding_revision!==input.bindingRevision||(tree?.canonicalPath||tree?.path)!==input.path)fail('TASK_DELIVERY_BINDING_CHANGED');
   if(queries.readOtherTaskWorktreeOwner(store,input.worktreeId,task.id)||queries.readCompetingChildDelivery(store,task.id,input.operationId??'')||queries.readActiveRepositoryIntegrationJobs(store,input.repositoryId).some(job=>{const plan=JSON.parse(job.details_json).plan;return(plan.writeWorktreeIds??plan.items?.map(item=>item.worktreeId)??[]).includes(input.worktreeId);}))fail('REPOSITORY_BUSY');
   for(const logical of store.listLogicalSessionsByWorkspaceId(input.worktreeId))if((logical.taskId??store.getSession(logical.legacySessionId)?.taskId)!==task.id)fail('WORKTREE_IN_USE');
   return {taskVersion:task.resource_version,parentVersion:parent.resource_version,bindingRevision:binding.binding_revision};
@@ -143,19 +143,19 @@ export const workWorkspaceDataHandlers={
   store.db.run('UPDATE task_deletion_operations SET input_json=? WHERE operation_id=? AND task_id=?',[JSON.stringify(input),operationId,taskId]);
   return store.getTaskDeletionOperation(operationId);
  },
- markWorkInitializationWorkspaceOwned(store,workspaceId,root){
-  const workspace=store.getWorkspace(workspaceId);if(workspace?.canonicalRootPath!==root)fail('WORK_DIRECTORY_CHANGED');
+ markProjectInitializationWorkspaceOwned(store,workspaceId,root){
+  const workspace=store.getWorkspace(workspaceId);if(workspace?.canonicalRootPath!==root)fail('PROJECT_DIRECTORY_CHANGED');
   store.db.run("UPDATE workspaces SET kind='managedLocal',ownership='corptieManaged' WHERE workspace_id=?",[workspaceId]);return store.getWorkspace(workspaceId);
  },
- readWorkForWorkspace:(store,id)=>store.selectOne('SELECT id FROM works WHERE workspace_id=?',[id]),
- rollbackWorkInitializationResources(store,{workId,repositoryId,repositoryOwned,workspaceId,workspaceOwned,root}){
-  if(store.listSessionsByWork(workId).some(session=>!session.deletedAt))fail('ROLLBACK_CONCURRENT_SESSION');
-  const work=store.getWork(workId);
-  if(work&&work.workspaceId!==workspaceId)fail('WORK_DIRECTORY_CHANGED');
-  if(workspaceId && store.getWorkspace(workspaceId)?.canonicalRootPath!==root)fail('WORK_DIRECTORY_CHANGED');
-  store.db.run('DELETE FROM works WHERE id=?',[workId]);store.setRuntimeState(`work-local-state:${workId}`,null);
-  if(repositoryId&&repositoryOwned){const repo=store.getGitRepository(repositoryId);if(repo?.workspaceId!==workspaceId)fail('WORK_REPOSITORY_CHANGED');store.db.run('DELETE FROM git_repositories WHERE repository_id=?',[repositoryId]);}
-  if(workspaceId&&workspaceOwned){if(store.selectOne('SELECT id FROM works WHERE workspace_id=?',[workspaceId]))fail('WORKSPACE_ALREADY_BOUND');store.db.run('DELETE FROM workspaces WHERE workspace_id=?',[workspaceId]);}
+ readProjectForWorkspace:(store,id)=>store.selectOne('SELECT id FROM projects WHERE workspace_id=?',[id]),
+ rollbackProjectInitializationResources(store,{projectId,repositoryId,repositoryOwned,workspaceId,workspaceOwned,root}){
+  if(store.listSessionsByProject(projectId).some(session=>!session.deletedAt))fail('ROLLBACK_CONCURRENT_SESSION');
+  const project=store.getProject(projectId);
+  if(project&&project.workspaceId!==workspaceId)fail('PROJECT_DIRECTORY_CHANGED');
+  if(workspaceId && store.getWorkspace(workspaceId)?.canonicalRootPath!==root)fail('PROJECT_DIRECTORY_CHANGED');
+  store.db.run('DELETE FROM projects WHERE id=?',[projectId]);store.setRuntimeState(`project-local-state:${projectId}`,null);
+  if(repositoryId&&repositoryOwned){const repo=store.getGitRepository(repositoryId);if(repo?.workspaceId!==workspaceId)fail('PROJECT_REPOSITORY_CHANGED');store.db.run('DELETE FROM git_repositories WHERE repository_id=?',[repositoryId]);}
+  if(workspaceId&&workspaceOwned){if(store.selectOne('SELECT id FROM projects WHERE workspace_id=?',[workspaceId]))fail('WORKSPACE_ALREADY_BOUND');store.db.run('DELETE FROM workspaces WHERE workspace_id=?',[workspaceId]);}
   store.scheduleSave();return {rolledBack:true};
  },
  readTaskIntegrationGroupOrder(store,groups){
@@ -170,7 +170,7 @@ export const workWorkspaceDataHandlers={
       for(const item of group.bindings) {
         const binding=store.getTaskDeliveryBinding(item.taskId),task=store.getTask(item.taskId);
         if(!binding || !task || binding.worktree_id!==item.worktreeId
-          || (task.parent_task_id ?? null)!==item.parentTaskId || task.work_id!==root.work_id)
+          || (task.parent_task_id ?? null)!==item.parentTaskId || task.project_id!==root.project_id)
           throw fail("TASK_DELIVERY_BINDING_CHANGED","A delivery target is no longer owned by this Task.");
       }
     }
@@ -200,14 +200,14 @@ export const workWorkspaceDataHandlers={
  },
 
  recordChildStartupWorktreeIntent(store,{startupId,taskId,repositoryId,targetPath,branchName,parentPath}){
-  const startup=store.selectOne('SELECT state,task_id,repository_id FROM work_session_startup_operations WHERE startup_operation_id=?',[startupId]);
+  const startup=store.selectOne('SELECT state,task_id,repository_id FROM project_session_startup_operations WHERE startup_operation_id=?',[startupId]);
   if(startup?.state!=='allocated'||startup.task_id!==taskId||startup.repository_id!==repositoryId)fail('START_READY_COMMIT_CONFLICT');
   if(store.selectOne('SELECT 1 FROM child_reclamation_receipts WHERE task_id=?',[taskId]))fail('CHILD_RECLAMATION_ACTIVE');
   store.db.run('INSERT INTO child_startup_worktree_intents VALUES(?,?,?,?,?)',[startupId,targetPath,branchName,parentPath,repositoryId]);
   return true;
  },
  claimWorktreeForStartup(store,operationId,worktreeId,repositoryId){
-  const operation=store.selectOne('SELECT * FROM work_session_startup_operations WHERE startup_operation_id=?',[operationId]);
+  const operation=store.selectOne('SELECT * FROM project_session_startup_operations WHERE startup_operation_id=?',[operationId]);
   const task=operation&&store.getTask(operation.task_id),tree=store.getGitWorktree(worktreeId);
   if(!operation||operation.state!=='allocated'||operation.repository_id!==repositoryId||!task||task.deletion_status||Number(task.resource_version)!==operation.expected_task_version||store.getTaskWorkspaceContext(task)?.repository?.id!==repositoryId||tree?.repositoryId!==repositoryId||tree.isMain)fail('START_READY_COMMIT_CONFLICT');
   if(tree.createdByStartupOperationId&&tree.createdByStartupOperationId!==operationId)fail('START_WORKTREE_COLLISION');
@@ -231,7 +231,7 @@ export const workWorkspaceDataHandlers={
   const canceling = stopping || reviewingRollback || patch.auditEvent === 'rollback_confirmed' || current.status === 'cancellation_requested' || patch.status === 'canceled'
     || patch.auditEvent === 'execution_canceled' || patch.phase === 'cancellation_cleanup_failed';
   const plan=canceling ? null : (patch.details?.plan??current.details?.plan);
-  if(plan?.orchestration)workWorkspaceDataHandlers.assertTaskIntegrationGraphFresh(store,plan.orchestration);
+  if(plan?.orchestration)projectWorkspaceDataHandlers.assertTaskIntegrationGraphFresh(store,plan.orchestration);
   if(plan?.taskScope){const root=store.getTask(plan.taskScope.rootTaskId),binding=root&&store.getTaskDeliveryBinding(root.id);
    if(!root||root.deletion_status||root.archived||binding?.repository_id!==current.repositoryId)fail('TASK_DELIVERY_BINDING_CHANGED');
   }
@@ -368,7 +368,7 @@ export const workWorkspaceDataHandlers={
   return false;
  },
  beginAuthorizedTaskDeletion(store,taskId,input,key,options={}){
-  if(!workWorkspaceDataHandlers.readTaskDeletionAuthorization(store,input.actor,taskId))fail('TASK_DELETE_FORBIDDEN');
+  if(!projectWorkspaceDataHandlers.readTaskDeletionAuthorization(store,input.actor,taskId))fail('TASK_DELETE_FORBIDDEN');
   const task=store.getTask(taskId);
   if (input.actor?.type==='child_delivery') {
     const row=store.selectOne('SELECT progress_json FROM child_task_delivery_operations WHERE operation_id=?',[input.actor.id]);
@@ -426,12 +426,12 @@ function authorizesParentDeletion(store, logicalSessionId, child) {
   }
   return Boolean(logical?.activeBinding?.state === "active" && !logical.archived && session && !session.archived && !session.deletedAt
     && session.sessionKind === "worker" && parent && !parent.parent_task_id && !parent.archived && !parent.deletion_status
-    && parent.lifecycle_state !== "done" && withinParent && child.work_id === parent.work_id);
+    && parent.lifecycle_state !== "done" && withinParent && child.project_id === parent.project_id);
 }
 
 function readCommitPolicyArtifactBinding(store, item) {
   const taskIds = new Set();
-  const workIds = new Set();
+  const projectIds = new Set();
   for (const association of item.associations ?? []) {
     const session = association.sessionId ? store.getSession(association.sessionId) : null;
     const logical = association.logicalSessionId && store.getLogicalSession
@@ -440,27 +440,27 @@ function readCommitPolicyArtifactBinding(store, item) {
     const taskId = association.taskId ?? session?.taskId ?? session?.task_id
       ?? logical?.taskId ?? logical?.task_id ?? null;
     const task = taskId ? store.getTask(taskId) : null;
-    const workId = task?.work_id ?? task?.workId ?? session?.workId ?? session?.work_id
-      ?? logical?.workId ?? logical?.work_id ?? null;
+    const projectId = task?.project_id ?? task?.projectId ?? session?.projectId ?? session?.project_id
+      ?? logical?.projectId ?? logical?.project_id ?? null;
     if (taskId && task) taskIds.add(taskId);
-    if (workId) workIds.add(workId);
+    if (projectId) projectIds.add(projectId);
   }
-  if (workIds.size !== 1) {
+  if (projectIds.size !== 1) {
     const error = new Error(
-      "The blocked Worktree must be associated with exactly one Work before its Markdown can become an Artifact."
+      "The blocked Worktree must be associated with exactly one Project before its Markdown can become an Artifact."
     );
     error.code = "COMMIT_POLICY_ARTIFACT_OWNER_AMBIGUOUS";
     error.statusCode = 409;
     throw error;
   }
-  const workId = [...workIds][0];
+  const projectId = [...projectIds][0];
   const taskId = taskIds.size === 1
     ? [...taskIds].find((id) => {
       const task = store.getTask(id);
-      return (task?.work_id ?? task?.workId) === workId;
+      return (task?.project_id ?? task?.projectId) === projectId;
     }) ?? null
     : null;
-  return { workId, taskId };
+  return { projectId, taskId };
 }
 
 function resolveConflictResolutionAgentContext(item, store) {
@@ -476,10 +476,10 @@ function resolveConflictResolutionAgentContext(item, store) {
   }
   for (const taskId of new Set(taskIds)) {
     const sourceTask = store.getTask(taskId);
-    const work = sourceTask?.work_id ? store.getWork(sourceTask.work_id) : null;
+    const project = sourceTask?.project_id ? store.getProject(sourceTask.project_id) : null;
     const agent = sourceTask?.main_agent_id ? store.getAgent(sourceTask.main_agent_id) : null;
-    if (sourceTask && work && agent) {
-      return { sourceTask, work, agent };
+    if (sourceTask && project && agent) {
+      return { sourceTask, project, agent };
     }
   }
   return null;
@@ -487,14 +487,14 @@ function resolveConflictResolutionAgentContext(item, store) {
 
 function verifiedTaskCreationPair(store,taskId,sessionId){
  const task=store.getTask(taskId),session=sessionId?store.getSession(sessionId):null;
- if(!task||!session||(task.current_session_id??task.currentSessionId)!==session.id||(session.taskId??session.task_id)!==task.id||(session.workId??session.work_id)!==(task.work_id??task.workId)||session.deletedAt||session.deleted_at||session.status==='deleted'||session.sessionKind&&session.sessionKind!=='worker')fail('TASK_SESSION_BINDING_INCOMPLETE','The persisted companion Session is not bound to the same Task and Work.');
+ if(!task||!session||(task.current_session_id??task.currentSessionId)!==session.id||(session.taskId??session.task_id)!==task.id||(session.projectId??session.project_id)!==(task.project_id??task.projectId)||session.deletedAt||session.deleted_at||session.status==='deleted'||session.sessionKind&&session.sessionKind!=='worker')fail('TASK_SESSION_BINDING_INCOMPLETE','The persisted companion Session is not bound to the same Task and Project.');
  return {task,session};
 }
 
 function readMarkdownCommitOwners(store,repositoryId) {
     const repository=store.getGitRepository(repositoryId);
     if(!repository?.workspaceId) return [];
-    return store.selectAll("SELECT id AS workId,name AS title FROM works WHERE workspace_id=? AND status='active' ORDER BY id",[repository.workspaceId]);
+    return store.selectAll("SELECT id AS projectId,name AS title FROM projects WHERE workspace_id=? AND status='active' ORDER BY id",[repository.workspaceId]);
   }
 
 function assertMarkdownCommitWritable(store,context) {
@@ -505,7 +505,7 @@ function assertMarkdownCommitWritable(store,context) {
     }
     const jobs=store.selectAll(`SELECT id,status,phase,details_json FROM worktree_integration_jobs WHERE repository_id=?
       AND status IN ('queued','running','paused','cancellation_requested','replanning')
-      AND NOT (status='paused' AND phase='rollback_review')`,[context.project.id]);
+      AND NOT (status='paused' AND phase='rollback_review')`,[context.repository.id]);
     const busy=jobs.find(row=>{
       let details;try {details=JSON.parse(row.details_json);} catch {return true;}
       const ids=details?.plan?.reservedWorktreeIds ?? details?.plan?.items?.map(item=>item.worktreeId);
@@ -517,7 +517,7 @@ function assertMarkdownCommitWritable(store,context) {
 function readWorkspaceSnapshotBase(store, worktreeId) {
   if (!worktreeId) return null;
   const row=store.selectOne(`SELECT d.*,o.worktree_base_context_json FROM task_delivery_worktrees d
-    JOIN work_session_startup_operations o ON o.startup_operation_id=d.startup_operation_id
+    JOIN project_session_startup_operations o ON o.startup_operation_id=d.startup_operation_id
     WHERE d.worktree_id=?`,[worktreeId]);
   const original=row?.worktree_base_context_json && JSON.parse(row.worktree_base_context_json);
   return original?.kind==="parent_workspace_snapshot" ? {taskId:row.task_id,parentWorktreeId:row.base_worktree_id,

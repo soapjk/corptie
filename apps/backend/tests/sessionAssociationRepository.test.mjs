@@ -7,8 +7,8 @@ test("binding a Session and Task rolls back both projections before a successful
   try {
     await store.initialize({ resolveDataPath: false });
     const agent = store.createAgent({ name: "Worker" });
-    const work = store.createWork({ name: "Work", contributorAgentIds: [agent.agentId] });
-    const task = store.createTask({ title: "Task", workId: work.id });
+    const project = store.createProject({ name: "Project", contributorAgentIds: [agent.agentId] });
+    const task = store.createTask({ title: "Task", projectId: project.id });
     const session = store.createSession({ id: "session:binding", title: "Unbound", provider: "test" });
     const revision = store.stateRevision();
     let notifications = 0;
@@ -20,7 +20,7 @@ test("binding a Session and Task rolls back both projections before a successful
       return run.call(this, sql, ...args);
     };
     try {
-      assert.throws(() => store.bindSessionToTask(session.id, task.id, work.id), error => error === failure);
+      assert.throws(() => store.bindSessionToTask(session.id, task.id, project.id), error => error === failure);
     } finally {
       store.db.run = run;
     }
@@ -28,7 +28,7 @@ test("binding a Session and Task rolls back both projections before a successful
     assert.deepEqual(store.getTask(task.id), task);
     assert.equal(store.stateRevision(), revision);
     assert.equal(notifications, 0);
-    assert.equal(store.bindSessionToTask(session.id, task.id, work.id).taskId, task.id);
+    assert.equal(store.bindSessionToTask(session.id, task.id, project.id).taskId, task.id);
     assert.equal(store.getTask(task.id).current_session_id, session.id);
     assert.equal(notifications, 1);
     assert.deepEqual(store.sessionAssociationIssues(), []);

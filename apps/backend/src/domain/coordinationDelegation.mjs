@@ -14,22 +14,22 @@ export function coordinationDelegation(store, logicalSessionId, { includeRetired
     || owner.archived || owner.deletedAt || session.archived || session.deletedAt
     || main.archived || target.archived || main.activeBinding?.state !== "active" || target.activeBinding?.state !== "active"
     || task.current_session_id !== owner.id || owner.taskId !== task.id || session.taskId !== task.id
-    || owner.workId !== task.work_id || session.workId !== task.work_id) return null;
+    || owner.projectId !== task.project_id || session.projectId !== task.project_id) return null;
   return { kind: request ? "request-shadow" : "summary-shadow", mainSessionId: main.logicalSessionId,
     requestId: request?.request_id ?? null, executionPolicy: "delegated-session", taskId: task.id };
 }
 
 export function relatedTaskWorktrees(store, task) {
   return store.selectAll(`WITH RECURSIVE family(id) AS (
-    SELECT id FROM tasks WHERE id=? AND work_id=?
+    SELECT id FROM tasks WHERE id=? AND project_id=?
     UNION SELECT t.id FROM tasks t JOIN family f ON t.parent_task_id=f.id
-      WHERE t.work_id=? AND t.archived=0 AND COALESCE(t.deletion_status,'')=''
+      WHERE t.project_id=? AND t.archived=0 AND COALESCE(t.deletion_status,'')=''
   ), related(worktree_id) AS (
     SELECT d.worktree_id FROM family f JOIN task_delivery_worktrees d ON d.task_id=f.id
     UNION SELECT l.active_workspace_id FROM family f JOIN tasks t ON t.id=f.id
       JOIN logical_sessions l ON l.legacy_session_id=t.current_session_id
   ) SELECT DISTINCT w.worktree_id AS id, w.path FROM related JOIN git_worktrees w USING(worktree_id) WHERE w.availability='available' ORDER BY w.worktree_id`,
-    [task.id, task.work_id, task.work_id]);
+    [task.id, task.project_id, task.project_id]);
 }
 
 export function delegatedWorktreePaths(store, task, cwd) {
@@ -52,7 +52,7 @@ export function coordinationCreationPolicy(store, context) {
   if (!record || !task || record.main_session_id !== main?.logicalSessionId || record.parent_task_id !== task.id
     || (record.shadow_session_id && !replacing) || owner.archived || owner.deletedAt || main.archived || main.activeBinding?.state !== "active"
     || task.archived || task.deletion_status || task.current_session_id !== owner.id
-    || task.id !== context.taskId || task.work_id !== context.workId || owner.agentId !== context.actorId
+    || task.id !== context.taskId || task.project_id !== context.projectId || owner.agentId !== context.actorId
     || ["completed", "failed", "cancelled"].includes(record.status)) {
     throw Object.assign(new Error("The coordination Session reservation is no longer valid."), { code: "COORDINATION_RESERVATION_INVALID" });
   }

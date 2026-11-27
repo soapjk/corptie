@@ -5,7 +5,7 @@ export function ensureHubFoundationTables({ db }) {
         id TEXT PRIMARY KEY,
         session_id TEXT,
         task_id TEXT,
-        work_id TEXT,
+        project_id TEXT,
         agent_id TEXT,
         intent_hash TEXT NOT NULL,
         result_json TEXT NOT NULL DEFAULT '{}',

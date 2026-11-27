@@ -212,7 +212,7 @@ export class CoordinationShadowDatabaseService {
     const { task, session: main } = this.owner(row.main_session_id);
     const logical = this.store.getLogicalSession(shadowId), session = logical && this.store.getSession(logical.legacySessionId);
     if (!coordinationDelegation(this.store, shadowId) || !session || logical.archived || session.archived || session.deletedAt || logical.activeBinding?.state !== "active"
-      || session.taskId !== task.id || session.workId !== task.work_id
+      || session.taskId !== task.id || session.projectId !== task.project_id
       || capability && !JSON.parse(row.scope_json).includes(capability)) fail("SHADOW_DELEGATION_INVALID");
     return row;
   }

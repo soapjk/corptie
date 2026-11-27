@@ -1,25 +1,25 @@
 import { ENTITY_TITLE_RULE, isValidEntityTitle } from "./entityTitlePolicy.mjs";
 
-const WORK_CREATE_FIELDS = [
+const PROJECT_CREATE_FIELDS = [
   "id", "name", "description", "avatarPath", "status", "profile", "tags",
   "workspaceId", "contributorAgentIds", "primaryAgentId"
 ];
 
-const WORK_UPDATE_FIELDS = WORK_CREATE_FIELDS.filter(
+const PROJECT_UPDATE_FIELDS = PROJECT_CREATE_FIELDS.filter(
   (field) => field !== "id" && field !== "workspaceId"
 );
 
 const TASK_CREATE_FIELDS = [
-  "id", "workId", "title", "priority", "lifecycleState", "mainAgentId", "autoTitleEnabled", "parentTaskId"
+  "id", "projectId", "title", "priority", "lifecycleState", "mainAgentId", "autoTitleEnabled", "parentTaskId"
 ];
 
 const TASK_UPDATE_FIELDS = [...TASK_CREATE_FIELDS.filter(
-  (field) => field !== "id" && field !== "workId" && field !== "parentTaskId"
+  (field) => field !== "id" && field !== "projectId" && field !== "parentTaskId"
 ), "coordinationEnabled"];
 
 export const ENTITY_FIELD_ALLOWLISTS = Object.freeze({
-  workCreate: Object.freeze(WORK_CREATE_FIELDS),
-  workUpdate: Object.freeze(WORK_UPDATE_FIELDS),
+  projectCreate: Object.freeze(PROJECT_CREATE_FIELDS),
+  projectUpdate: Object.freeze(PROJECT_UPDATE_FIELDS),
   taskCreate: Object.freeze(TASK_CREATE_FIELDS),
   taskUpdate: Object.freeze(TASK_UPDATE_FIELDS)
 });
@@ -35,16 +35,16 @@ export class EntityValidationError extends TypeError {
   }
 }
 
-export function validateWorkInput(input, operation = "create") {
+export function validateProjectInput(input, operation = "create") {
   const allowed = operation === "update"
-    ? ENTITY_FIELD_ALLOWLISTS.workUpdate
-    : ENTITY_FIELD_ALLOWLISTS.workCreate;
+    ? ENTITY_FIELD_ALLOWLISTS.projectUpdate
+    : ENTITY_FIELD_ALLOWLISTS.projectCreate;
   assertRecord(input, operation === "update" ? "patch" : "input");
   assertKnownFields(input, allowed, operation);
 
   const normalized = { ...input };
   if (has(input, "id")) normalized.id = string(input.id, "id", { nonEmpty: true });
-  if (has(input, "name")) normalized.name = validateEntityName(input.name, "name", "Work");
+  if (has(input, "name")) normalized.name = validateEntityName(input.name, "name", "Project");
   if (has(input, "description")) normalized.description = string(input.description, "description");
   if (has(input, "avatarPath")) normalized.avatarPath = optionalString(input.avatarPath, "avatarPath");
   if (has(input, "status")) normalized.status = string(input.status, "status", { nonEmpty: true, trim: true });
@@ -55,30 +55,30 @@ export function validateWorkInput(input, operation = "create") {
   if (has(input, "primaryAgentId")) normalized.primaryAgentId = optionalString(input.primaryAgentId, "primaryAgentId", { trim: true });
 
   if (has(input, "status") && !["active", "archived"].includes(normalized.status)) {
-    throw new EntityValidationError("INVALID_WORK_STATUS", "status", "active | archived", input.status);
+    throw new EntityValidationError("INVALID_PROJECT_STATUS", "status", "active | archived", input.status);
   }
   if (has(input, "profile") && !["general", "software", "office", "data", "design"].includes(normalized.profile)) {
     throw new EntityValidationError(
-      "INVALID_WORK_PROFILE", "profile", "general | software | office | data | design", input.profile
+      "INVALID_PROJECT_PROFILE", "profile", "general | software | office | data | design", input.profile
     );
   }
 
   if (operation === "create" && !has(input, "name")) {
-    throw new EntityValidationError("INVALID_FIELD_TYPE", "name", "non-empty string", undefined, "Work name is required.");
+    throw new EntityValidationError("INVALID_FIELD_TYPE", "name", "non-empty string", undefined, "Project name is required.");
   }
   if (operation === "create" && (!has(input, "contributorAgentIds") || normalized.contributorAgentIds.length === 0)) {
     throw new EntityValidationError(
-      "WORK_CONTRIBUTOR_REQUIRED",
+      "PROJECT_CONTRIBUTOR_REQUIRED",
       "contributorAgentIds",
       "at least one assignable Agent ID",
       input.contributorAgentIds,
-      "A Work requires at least one contributor Agent."
+      "A Project requires at least one contributor Agent."
     );
   }
   if (normalized.primaryAgentId && has(input, "contributorAgentIds")
     && !normalized.contributorAgentIds.includes(normalized.primaryAgentId)) {
     throw new EntityValidationError(
-      "PRIMARY_AGENT_OUTSIDE_WORK",
+      "PRIMARY_AGENT_OUTSIDE_PROJECT",
       "primaryAgentId",
       "Agent ID included in contributorAgentIds",
       normalized.primaryAgentId
@@ -88,6 +88,13 @@ export function validateWorkInput(input, operation = "create") {
 }
 
 export function validateTaskInput(input, operation = "create") {
+  if (operation === "create" && input && Object.hasOwn(input, "workId")) {
+    const { workId, ...fields } = input;
+    if (Object.hasOwn(fields, "projectId") && fields.projectId !== workId) {
+      throw new EntityValidationError("PROJECT_SCOPE_CONFLICT", "projectId", "consistent project identity", fields.projectId);
+    }
+    input = { ...fields, projectId: workId };
+  }
   if (operation === "update" && input && has(input, "parentTaskId")) {
     throw new EntityValidationError("TASK_REPARENT_UNSUPPORTED", "parentTaskId", "immutable parent", input.parentTaskId);
   }
@@ -99,7 +106,7 @@ export function validateTaskInput(input, operation = "create") {
 
   const normalized = { ...input };
   if (has(input, "id")) normalized.id = string(input.id, "id", { nonEmpty: true });
-  if (has(input, "workId")) normalized.workId = string(input.workId, "workId", { nonEmpty: true, trim: true });
+  if (has(input, "projectId")) normalized.projectId = string(input.projectId, "projectId", { nonEmpty: true, trim: true });
   if (has(input, "parentTaskId")) {
     normalized.parentTaskId = optionalString(input.parentTaskId, "parentTaskId", { trim: true });
     if (normalized.parentTaskId && !/^task:[^\s]+$/u.test(normalized.parentTaskId)) {
@@ -127,8 +134,8 @@ export function validateTaskInput(input, operation = "create") {
     normalized.coordinationEnabled = input.coordinationEnabled;
   }
 
-  if (operation === "create" && !has(input, "workId")) {
-    throw new EntityValidationError("INVALID_FIELD_TYPE", "workId", "non-empty string", undefined, "Task workId is required.");
+  if (operation === "create" && !has(input, "projectId")) {
+    throw new EntityValidationError("INVALID_FIELD_TYPE", "projectId", "non-empty string", undefined, "Task projectId is required.");
   }
   if (operation === "create" && !has(input, "title")) {
     throw new EntityValidationError("INVALID_FIELD_TYPE", "title", "non-empty string", undefined, "Task title is required.");

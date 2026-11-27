@@ -49,7 +49,7 @@ export function assertChildDeliveryAuthority(store,id,{expectedSnapshot=null,req
       &&deletion.input?.actor?.type==='child_delivery'&&deletion.input.actor.id===operation.operationId)
       child=store.selectOne("SELECT * FROM tasks WHERE id=? AND deletion_status='deleted'",[operation.taskId]);
   }
-  if(!child||!parent||child.parent_task_id!==parent.id||child.work_id!==operation.workId||parent.work_id!==operation.workId||parent.archived||parent.deletion_status)
+  if(!child||!parent||child.parent_task_id!==parent.id||child.project_id!==operation.projectId||parent.project_id!==operation.projectId||parent.archived||parent.deletion_status)
     fail("CHILD_DELIVERY_SCOPE_INVALID","父子任务已不在当前交付范围。");
   const retained = operation.progress.preserveStartup;
   if (retained && child.deletion_status !== 'deleted' && unboundStartupId(store,child) !== retained.startupId)

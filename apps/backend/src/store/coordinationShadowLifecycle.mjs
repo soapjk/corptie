@@ -28,7 +28,7 @@ export function createCoordinationShadowLifecycle(store, shadow) {
           cwd, runtimeWorkspaceRoots: delegatedWorktreePaths(store, owner.task, cwd), model: owner.session.external?.currentModel ?? null,
           reasoningLevel: owner.session.external?.currentReasoningLevel ?? null, sessionKind: "worker" },
         sourceContext: { deferToolHostFinalization: true, source: "coordination-shadow", shadowOwnerSessionId: mainId, expectedOwnerBindingId:identity.bindingId, expectedRequirementRevision:identity.requirementRevision,
-          actorId: owner.session.agentId, workId: owner.task.work_id, taskId: owner.task.id } }, identity);
+          actorId: owner.session.agentId, projectId: owner.task.project_id, taskId: owner.task.id } }, identity);
       if (mode === "create" && effect.phase === "pending") {
         store.db.run("UPDATE coordination_shadow_sessions SET state='pending',last_error=NULL,updated_at=? WHERE main_session_id=?",
           [new Date().toISOString(), mainId]);
@@ -48,7 +48,7 @@ export function createCoordinationShadowLifecycle(store, shadow) {
         : created && store.getLogicalSessionByLegacySessionId(created.id);
       const session = logical?.legacySessionId && store.getSession(logical.legacySessionId);
       if (!logical || !session || logical.activeBinding?.state !== "active" || session.deletedAt || session.archived
-        || session.taskId !== owner.task.id || session.workId !== owner.task.work_id) fail("SHADOW_BINDING_UNAVAILABLE");
+        || session.taskId !== owner.task.id || session.projectId !== owner.task.project_id) fail("SHADOW_BINDING_UNAVAILABLE");
       const ownerChanged = (input.reservationCreatedAt != null && input.reservationCreatedAt !== current?.created_at)
         || owner.logical.activeBinding.bindingId !== input.bindingId
         || current?.requirement_revision !== input.requirementRevision;

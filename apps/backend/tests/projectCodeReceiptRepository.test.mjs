@@ -10,7 +10,7 @@ test("project-code receipts retain Session scoping, immutable hashes and outer t
       bindingId: "binding:test", providerSessionId: "thread:test", providerId: "provider:test",
       boundCwd: "/repo", sessionName: "Receipt test" });
     const record = { receiptId: "receipt:test", receiptType: "RepositorySourceSnapshotReceipt",
-      logicalSessionId: "logical:test", workId: "work:test", taskId: "task:test",
+      logicalSessionId: "logical:test", projectId: "project:test", taskId: "task:test",
       repositoryId: "repo:test", worktreeId: "tree:test", sourceFingerprint: "fingerprint",
       receiptHash: "hash", receipt: { receiptId: "receipt:test", receiptHash: "hash" },
       createdAt: "2026-09-27T00:00:00.000Z" };
