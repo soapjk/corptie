@@ -4,25 +4,21 @@ import Testing
 
 struct SessionAPITests {
     @Test func projectBindingsPreserveLegacyIDsAndEncodeOnlyCanonicalFields() throws {
-        let data = Data(#"{"requestId":"r","workId":"work:old","title":"T","mainAgentId":"agent:a","providerId":"p"}"#.utf8)
+        let data = Data(#"{"requestId":"r","projectId":"work:old","title":"T","mainAgentId":"agent:a","providerId":"p"}"#.utf8)
         let input = try JSONDecoder().decode(ClientTaskCreation.self, from: data)
         let encoded = try JSONEncoder().encode(input)
         let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: String])
         #expect(fields["projectId"] == "work:old")
         #expect(fields["workId"] == nil)
 
-        for payload in [
-            #"{"attached":true,"workId":"work:old","projectId":"repo:distinct"}"#,
-            #"{"attached":true,"projectId":"work:old","repositoryId":"repo:distinct"}"#
-        ] {
-            let binding = try JSONDecoder().decode(ClientSessionWorktreeDetail.self, from: Data(payload.utf8))
-            #expect(binding.projectId == "work:old")
-            #expect(binding.repositoryId == "repo:distinct")
-        }
+        let payload = #"{"attached":true,"projectId":"work:old","repositoryId":"repo:distinct"}"#
+        let binding = try JSONDecoder().decode(ClientSessionWorktreeDetail.self, from: Data(payload.utf8))
+        #expect(binding.projectId == "work:old")
+        #expect(binding.repositoryId == "repo:distinct")
     }
 
-    @Test func legacyStateSnapshotKeepsProjectChatAndItsIndependentID() throws {
-        let data = Data(#"{"schemaVersion":1,"revision":2,"works":[{"id":"work:old","name":"X","status":"active","updatedAt":"now"}],"tasks":[],"sessions":[{"id":"s","title":"Chat","workId":"work:old","sessionKind":"workChat","executionStatus":"idle","updatedAt":"now"}]}"#.utf8)
+    @Test func stateSnapshotKeepsProjectChatAndItsIndependentID() throws {
+        let data = Data(#"{"schemaVersion":1,"revision":2,"projects":[{"id":"work:old","name":"X","status":"active","updatedAt":"now"}],"tasks":[],"sessions":[{"id":"s","title":"Chat","projectId":"work:old","sessionKind":"projectChat","executionStatus":"idle","updatedAt":"now"}]}"#.utf8)
         let snapshot = try JSONDecoder().decode(ClientStateSnapshot.self, from: data)
         #expect(snapshot.projects.first?.id == "work:old")
         #expect(snapshot.sessions.first?.projectId == "work:old")

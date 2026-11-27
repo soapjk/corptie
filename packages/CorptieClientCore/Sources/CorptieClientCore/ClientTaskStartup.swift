@@ -92,9 +92,7 @@ extension ClientTaskStartup {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         taskId = try values.decode(String.self, forKey: .taskId)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
         status = try values.decode(String.self, forKey: .status)
         phase = try values.decodeIfPresent(String.self, forKey: .phase)

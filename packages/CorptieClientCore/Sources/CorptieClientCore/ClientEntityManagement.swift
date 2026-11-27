@@ -304,9 +304,7 @@ extension ClientTaskManagement.TaskDetail {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         title = try values.decode(String.self, forKey: .title)
         priority = try values.decode(String.self, forKey: .priority)
         lifecycleState = try values.decode(String.self, forKey: .lifecycleState)
@@ -324,9 +322,7 @@ extension ClientProjectManagement {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
-        project = try values.contains(.project)
-            ? values.decode(ProjectDetail.self, forKey: .project)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(ProjectDetail.self, forKey: .work)
+        project = try values.decode(ProjectDetail.self, forKey: .project)
         actions = try values.decode(Actions.self, forKey: .actions)
     }
 }
@@ -341,9 +337,7 @@ extension ClientEntityCommandResult {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
         taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
-        projectId = try values.contains(.projectId)
-            ? values.decodeIfPresent(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decodeIfPresent(String.self, forKey: .workId)
+        projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
         title = try values.decodeIfPresent(String.self, forKey: .title)
         name = try values.decodeIfPresent(String.self, forKey: .name)
         archived = try values.decodeIfPresent(Bool.self, forKey: .archived)

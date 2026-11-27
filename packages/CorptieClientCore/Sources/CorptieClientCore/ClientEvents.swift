@@ -226,9 +226,7 @@ extension ClientStateSnapshot {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
         revision = try values.decode(Int.self, forKey: .revision)
-        projects = try values.contains(.projects)
-            ? values.decode([ClientProject].self, forKey: .projects)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode([ClientProject].self, forKey: .works)
+        projects = try values.decode([ClientProject].self, forKey: .projects)
         tasks = try values.decode([ClientTask].self, forKey: .tasks)
         sessions = try values.decode([ClientSession].self, forKey: .sessions)
     }

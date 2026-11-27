@@ -756,9 +756,7 @@ extension ClientManagedRepositoryDetail {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         repository = try values.decode(ClientManagedRepository.self, forKey: .repository)
-        inventory = try values.contains(.inventory)
-            ? values.decode(ClientManagedGitRepository.self, forKey: .inventory)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(ClientManagedGitRepository.self, forKey: .project)
+        inventory = try values.decode(ClientManagedGitRepository.self, forKey: .inventory)
         latestJob = try values.decodeIfPresent(ClientWorktreeJob.self, forKey: .latestJob)
     }
 }
@@ -770,9 +768,7 @@ extension ClientDevelopmentServiceStatus {
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        repositoryId = try values.contains(.repositoryId)
-            ? values.decode(String.self, forKey: .repositoryId)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .projectId)
+        repositoryId = try values.decode(String.self, forKey: .repositoryId)
         toolset = try values.decode(ClientRepositoryToolsetStatus.self, forKey: .toolset)
         service = try values.decode(ClientRepositoryServiceStatus.self, forKey: .service)
     }

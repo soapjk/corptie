@@ -1,14 +1,5 @@
 import Foundation
 
-// Used only at typed decoding boundaries. Entity identifiers themselves are opaque.
-enum LegacyProjectKey: String, CodingKey {
-    case collaborationSourceWorkId
-    case collaborationSourceWorkName
-    case collaborationTargetWorkId
-    case collaborationTargetWorkName
-    case workId, workName, workTitle, workDescription, work, works, project, projectId
-}
-
 public struct ClientInventoryPage<Item: Decodable & Sendable>: Decodable, Sendable {
     public let schemaVersion: Int
     public let items: [Item]
@@ -98,9 +89,7 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
         autoTitleEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoTitleEnabled) ?? true
         coordinationEnabled = try container.decodeIfPresent(Bool.self, forKey: .coordinationEnabled) ?? false
         coordinationDispatches = try container.decodeIfPresent([ClientTaskCoordinationDispatch].self, forKey: .coordinationDispatches) ?? []
-        projectId = try container.contains(.projectId)
-            ? container.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workId)
+        projectId = try container.decode(String.self, forKey: .projectId)
         lifecycleState = try container.decode(String.self, forKey: .lifecycleState)
         executionStatus = try container.decode(String.self, forKey: .executionStatus)
         currentSessionId = try container.decodeIfPresent(String.self, forKey: .currentSessionId)
@@ -140,12 +129,10 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
         id = try container.decode(String.self, forKey: .id)
         logicalSessionId = try container.decodeIfPresent(String.self, forKey: .logicalSessionId)
         title = try container.decode(String.self, forKey: .title)
-        projectId = try container.contains(.projectId)
-            ? container.decodeIfPresent(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decodeIfPresent(String.self, forKey: .workId)
+        projectId = try container.decodeIfPresent(String.self, forKey: .projectId)
         taskId = try container.decodeIfPresent(String.self, forKey: .taskId)
         let kind = try container.decodeIfPresent(String.self, forKey: .sessionKind)
-        sessionKind = kind == "workChat" ? "projectChat" : kind
+        sessionKind = kind
         summary = try container.decodeIfPresent(String.self, forKey: .summary)
         executionStatus = try container.decode(String.self, forKey: .executionStatus)
         activityStatus = try container.decodeIfPresent(String.self, forKey: .activityStatus)

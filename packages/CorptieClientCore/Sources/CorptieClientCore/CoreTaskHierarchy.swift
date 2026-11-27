@@ -239,9 +239,7 @@ extension ClientTaskHierarchyPage.Scope {
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         mode = try values.decode(String.self, forKey: .mode)
         parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
         queryHash = try values.decode(String.self, forKey: .queryHash)

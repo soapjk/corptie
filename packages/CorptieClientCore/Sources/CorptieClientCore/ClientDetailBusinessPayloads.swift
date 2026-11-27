@@ -60,9 +60,7 @@ extension ClientDetailBusinessSession {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         sessionId = try values.decode(String.self, forKey: .sessionId)
-        projectName = try values.contains(.projectName)
-            ? values.decode(String.self, forKey: .projectName)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workName)
+        projectName = try values.decode(String.self, forKey: .projectName)
     }
 }
 
@@ -73,9 +71,7 @@ extension ClientDetailBusinessProject {
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         name = try values.decode(String.self, forKey: .name)
         description = try values.decode(String.self, forKey: .description)
     }

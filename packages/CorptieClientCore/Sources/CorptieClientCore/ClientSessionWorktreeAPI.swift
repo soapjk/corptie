@@ -328,16 +328,8 @@ extension ClientSessionWorktreeDetail {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         attached = try values.decode(Bool.self, forKey: .attached)
-        let legacy = try decoder.container(keyedBy: LegacyProjectKey.self)
-        if legacy.contains(.workId), !values.contains(.repositoryId) {
-            projectId = try legacy.decodeIfPresent(String.self, forKey: .workId)
-            repositoryId = try values.decodeIfPresent(String.self, forKey: .projectId)
-        } else {
-            projectId = try values.contains(.projectId)
-                ? values.decodeIfPresent(String.self, forKey: .projectId)
-                : legacy.decodeIfPresent(String.self, forKey: .workId)
-            repositoryId = try values.decodeIfPresent(String.self, forKey: .repositoryId)
-        }
+        projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
+        repositoryId = try values.decodeIfPresent(String.self, forKey: .repositoryId)
         mainWorktreeId = try values.decodeIfPresent(String.self, forKey: .mainWorktreeId)
         mainBranch = try values.decodeIfPresent(String.self, forKey: .mainBranch)
         blockedReason = try values.decodeIfPresent(String.self, forKey: .blockedReason)

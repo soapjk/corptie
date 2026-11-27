@@ -105,9 +105,7 @@ extension ClientTaskCreation {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         requestId = try values.decode(String.self, forKey: .requestId)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         title = try values.decode(String.self, forKey: .title)
         mainRoleId = try values.decode(String.self, forKey: .mainRoleId)
         providerId = try values.decode(String.self, forKey: .providerId)
@@ -128,9 +126,7 @@ extension ClientTaskCreationResult {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         taskId = try values.decode(String.self, forKey: .taskId)
         sessionId = try values.decode(String.self, forKey: .sessionId)
-        projectId = try values.contains(.projectId)
-            ? values.decode(String.self, forKey: .projectId)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workId)
+        projectId = try values.decode(String.self, forKey: .projectId)
         startupOperationId = try values.decodeIfPresent(String.self, forKey: .startupOperationId)
     }
 }
@@ -140,9 +136,7 @@ extension ClientTaskCreationOptions {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
         sourceSessionId = try values.decode(String.self, forKey: .sourceSessionId)
-        project = try values.contains(.project)
-            ? values.decode(Resource.self, forKey: .project)
-            : decoder.container(keyedBy: LegacyProjectKey.self).decode(Resource.self, forKey: .work)
+        project = try values.decode(Resource.self, forKey: .project)
         roles = try values.decode([Resource].self, forKey: .roles)
         providers = try values.decode([Provider].self, forKey: .providers)
         providerId = try values.decodeIfPresent(String.self, forKey: .providerId)
