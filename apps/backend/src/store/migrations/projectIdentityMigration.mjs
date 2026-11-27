@@ -27,6 +27,21 @@ const envelopeFields = new Set(("context scope metadata authorization source req
   "actor session task tasks work works project projects artifact artifacts logicalSession startupCommand " +
   "resourceContext plan details target input binding operation items creation origin").split(" "));
 
+// Single-pass inverse of `jsonFields`. A row was renamed exactly once, so one
+// reverse lookup per key is exact. `repositoryId` is deliberately not reversed
+// here: some receipts were already written with the newer `repositoryId` key and
+// only had `workId` renamed, so the caller must not assume which shape it held.
+const invertJsonFields = new Map(Object.entries({
+  projectId: "workId", project_id: "work_id",
+  targetProjectId: "targetWorkId", requesterProjectId: "requesterWorkId", projects: "works"
+}));
+
+// Only receipts old enough to predate `repositoryId` hold the repository under
+// `projectId`; that spelling is restored only when the signature proves it.
+const invertRepositoryFields = new Map(Object.entries({
+  repositoryId: "projectId", repository_id: "project_id", repositories: "projects"
+}));
+
 function convertEnvelope(value) {
   if (Array.isArray(value)) return value.map(convertEnvelope);
   if (!value || typeof value !== "object") return value;
@@ -53,6 +68,34 @@ function convertEnvelope(value) {
   return result;
 }
 
+// Exact inverse of convertEnvelope. A signed envelope (a receipt whose sha256
+// covers its own body) cannot be renamed in place without invalidating the
+// signature, so the repair restores the original spelling instead of rewriting
+// the hash every downstream reference already points at. Returns `null` when the
+// rename would collide, which the caller must treat as "leave this row alone".
+export function invertEnvelope(value, { restoreRepositoryKey = false } = {}) {
+  if (Array.isArray(value)) return value.map(item => invertEnvelope(item, { restoreRepositoryKey }));
+  if (!value || typeof value !== "object") return value;
+  const result = Object.create(null);
+  for (const [key, original] of Object.entries(value)) {
+    let field = (restoreRepositoryKey ? invertRepositoryFields.get(key) : undefined) ?? invertJsonFields.get(key) ?? key;
+    if (key === "repository") field = "project";
+    if (key === "project" && !original?.taskId) field = "work";
+    let item = envelopeFields.has(key) ? invertEnvelope(original, { restoreRepositoryKey }) : original;
+    if (["sessionKind", "session_kind"].includes(key) && item === "projectChat") item = "workChat";
+    if (["ownerType", "targetType", "entityType", "scope", "artifactDisposition"].includes(key) && item === "project") item = "work";
+    if (["type", "eventType"].includes(key)) {
+      if (item === "ProjectChanged") item = "WorkChanged";
+      if (item === "RepositoryWorkspaceChanged") item = "ProjectWorkspaceChanged";
+      if (item === "RepositoryDevelopmentServiceChanged") item = "ProjectDevelopmentServiceChanged";
+    }
+    if (key === "visibility" && item === "project_private") item = "work_private";
+    if (Object.hasOwn(result, field) && JSON.stringify(result[field]) !== JSON.stringify(item)) return null;
+    result[field] = item;
+  }
+  return result;
+}
+
 // Only host-owned envelopes are mutable. Provider transcripts, arbitrary user JSON,
 // signed evidence, storage paths and opaque ID strings retain their original bytes.
 const envelopeColumns = {
@@ -60,7 +103,12 @@ const envelopeColumns = {
   task_coordination_dispatches: ["request_json"],
   project_session_startup_operations: ["worktree_base_context_json", "allocation_json", "request_json", "result_json"],
   project_session_startup_bindings: ["activation_proof_json"],
-  project_session_startup_receipts: ["receipt_json"],
+  // project_session_startup_receipts.receipt_json is deliberately absent: the
+  // receipt carries a sha256 over its own body, so renaming a key inside it
+  // invalidates the signature every Worker Session validates at startup and the
+  // Session can never start again. Signed blobs keep their original bytes; the
+  // reader still accepts the legacy `workId` spelling.
+
   worktree_integration_jobs: ["details_json"],
   artifact_index_jobs: ["input_json"],
   artifact_ownership_operations: ["receipt_json"],

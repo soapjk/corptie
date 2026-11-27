@@ -1,4 +1,5 @@
 import { migrateProjectIdentity } from "./projectIdentityMigration.mjs";
+import { repairStartupReceiptHashes } from "./startupReceiptRepair.mjs";
 import { migrateAutomationSources } from "./automationMigrations.mjs";
 import { repairDeliveredUserInputCards } from "./deliveredUserInputCards.mjs";
 import { artifactRetentionTriggers } from "./artifactSchemaSql.mjs";
@@ -340,6 +341,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       ON agent_operations(session_id, status, priority DESC, created_at ASC)`);
 
     report(6); // repair
+    runDataMigrationOnce("startup-receipt-signature-v1", () => repairStartupReceiptHashes({ db }));
     runDataMigrationOnce("retire-task-collaboration-delivery-v1", () => {
       db.run(`UPDATE agent_operations SET status='cancelled', completed_at=CURRENT_TIMESTAMP,
         updated_at=CURRENT_TIMESTAMP, last_error='DELIVERY_TYPE_RETIRED'
