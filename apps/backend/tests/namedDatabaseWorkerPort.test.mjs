@@ -79,6 +79,30 @@ test("synchronous Worker construction failures consume the bounded restart budge
   } finally { await queue.close(); }
 });
 
+test("an exhausted restart budget reopens after the cooldown window", async () => {
+  // A transient Worker death (external-disk I/O error, startup timeout under
+  // load) must not disable the queue for the rest of the process lifetime: the
+  // old budget had no expiry, so the only recovery was restarting the backend.
+  let attempts = 0;
+  const queue = new NamedDatabaseQueue({ kind: "write", size: 1, capacity: 1, metadata: {},
+    maxWorkerRestarts: 1, restartCooldownMs: 40,
+    createWorker() { attempts++; throw new Error("injected permanent constructor failure"); }
+  });
+  try {
+    await assert.rejects(queue.request("create", ["first"]), { code: "STORE_WORKER_STARTUP_FAILED" });
+    await assert.rejects(queue.request("create", ["second"]), { code: "STORE_WORKER_STARTUP_FAILED" });
+    await assert.rejects(queue.request("create", ["blocked"]), {
+      code: "STORE_WORKER_UNAVAILABLE", outcome: "not_submitted"
+    });
+    assert.equal(attempts, 2);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    // The window elapsed, so the next request may try once more instead of being
+    // refused without ever reaching the database.
+    await assert.rejects(queue.request("create", ["after-cooldown"]), { code: "STORE_WORKER_STARTUP_FAILED" });
+    assert.equal(attempts, 3);
+  } finally { await queue.close(); }
+});
+
 test("a mixed serial database queue treats read interruption as a read failure and replaces its Worker", async () => {
   const queue = new NamedDatabaseQueue({ kind: "write", size: 1, capacity: 2, createWorker: testWorkerAt(faultWorker),
     metadata: {}, readTimeoutMs: 50, operationKind: method => method === "getSession" ? "read" : "write" });

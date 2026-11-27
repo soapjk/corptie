@@ -21,6 +21,7 @@ export class NamedDatabaseQueue {
     this.queue = [];
     this.slots = Array.from({ length: options.size }, () => null);
     this.failures = this.slots.map(() => 0);
+    this.lastFailureAt = this.slots.map(() => 0);
     this.retiring = new Set();
     this.closed = false;
     this.initializing = null;
@@ -68,6 +69,7 @@ export class NamedDatabaseQueue {
       worker = this.options.createWorker(workerData);
     } catch {
       this.failures[index]++;
+      this.lastFailureAt[index] = Date.now();
       throw notSubmitted("STORE_WORKER_STARTUP_FAILED", "The database Worker could not be created.");
     }
     let readyResolve, readyReject;
@@ -183,7 +185,18 @@ export class NamedDatabaseQueue {
     }
   }
 
-  exhausted(index) { return this.failures[index] > bounded(this.options.maxWorkerRestarts, 2, 0, 10); }
+  // A bounded restart budget stops a Worker that dies on every request from
+  // burning the host. It must not outlive its own cause: a transient I/O failure
+  // on an external volume used to disable the whole queue until the process
+  // restarted, and the product could never recover on its own. After the
+  // cooldown exactly one more attempt is allowed, so a permanent crash loop
+  // stays bounded to one restart per window instead of running forever.
+  exhausted(index) {
+    if (this.failures[index] <= bounded(this.options.maxWorkerRestarts, 2, 0, 10)) return false;
+    const cooldown = bounded(this.options.restartCooldownMs, 60000, 0, 3600000);
+    if (cooldown === 0) return true;
+    return Date.now() - (this.lastFailureAt[index] ?? 0) < cooldown;
+  }
 
   rejectQueued(error) {
     for (const request of this.queue.splice(0)) request.finish(notSubmitted(error.code ?? "STORE_WORKER_UNAVAILABLE", error.message));
@@ -333,12 +346,29 @@ export class NamedDatabaseQueue {
   retire(slot, error, options = {}) {
     if (this.slots[slot.index] !== slot || slot.retiring) return;
     slot.retiring = true;
-    if (options.countFailure !== false && !this.closed
-      && !["STORE_READ_TIMEOUT", "STORE_CANCELLED"].includes(error.code)) this.failures[slot.index]++;
+    const counted = options.countFailure !== false && !this.closed
+      && !["STORE_READ_TIMEOUT", "STORE_CANCELLED"].includes(error.code);
+    if (counted) {
+      this.failures[slot.index]++;
+      this.lastFailureAt[slot.index] = Date.now();
+    }
     clearTimeout(slot.startupTimer);
     slot.readyReject(error);
     const request = slot.current;
     slot.current = null;
+    // A Worker death is the root cause of every downstream "Store unavailable"
+    // the product reports, and it used to leave no trace at all: three silent
+    // deaths exhausted the restart budget and the only visible symptom was a
+    // write path that failed for the rest of the process lifetime.
+    if (!this.closed) {
+      console.warn(`[store-worker-retire] ${JSON.stringify({
+        timestamp: new Date().toISOString(), kind: this.kind, slot: slot.index,
+        code: error?.code ?? null, message: error?.message ?? null,
+        method: request?.method ?? null, ready: slot.ready === true,
+        counted, failures: this.failures[slot.index],
+        exhausted: this.exhausted(slot.index)
+      })}`);
+    }
     // A write whose writer died is settled from its durable receipt, never from
     // a guess. Closing the port skips reconciliation: shutdown cannot wait on a
     // replacement Worker, and the receipt stays on disk for the next boot.
