@@ -5,7 +5,7 @@ export {ProjectNotFoundError,TaskNotFoundError,SessionNotFoundError,EntityCreati
 export {projectCreationMatches} from "./projectCreationIdentity.mjs";
 
 export class ProjectApplicationService {
-  constructor({store,onEntityChanged=null}) { this.store=store;this.onEntityChanged=onEntityChanged;this.integrationAcceptance=new TaskIntegrationAcceptanceService({store}); }
+  constructor({store,onEntityChanged=null,prepareParentForChild=null}) { this.prepareParentForChild=prepareParentForChild; this.store=store;this.onEntityChanged=onEntityChanged;this.integrationAcceptance=new TaskIntegrationAcceptanceService({store}); }
   async #call(method,...args){
     try{return await this.store[method](...args);}catch(error){const ErrorType=projectErrors[error.name]??({TypeError,RangeError,TaskAcceptanceError})[error.name];if(typeof ErrorType==='function')Object.setPrototypeOf(error,ErrorType.prototype);throw error;}
   }

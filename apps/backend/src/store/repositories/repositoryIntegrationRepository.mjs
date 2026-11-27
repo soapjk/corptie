@@ -14,11 +14,9 @@ const overlapsIntegrationScope = `EXISTS (
 // A deletion operation has its own durable recovery. Never queue Git execution
 // for a completed job, even across the completion -> cleanup admission crash window.
 const outstandingConflictCleanup = `status='completed'
+  AND COALESCE(json_extract(details_json,'$.conflictAutomation.cleanup.state'),'')<>'completed'
   AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=json_extract(details_json,'$.conflictAutomation.taskId')
-    AND t.id GLOB 'task:integration_conflicts:*' AND COALESCE(t.deletion_status,'')='')
-  AND NOT EXISTS (SELECT 1 FROM task_deletion_operations d
-    WHERE d.task_id=json_extract(details_json,'$.conflictAutomation.taskId')
-      AND d.idempotency_key='conflict-cleanup:'||worktree_integration_jobs.id)`;
+    AND t.processing_job_id=worktree_integration_jobs.id)`;
 
 export class RepositoryIntegrationRepository {
   constructor({ getDatabase, selectAll, selectOne, scheduleSave, runInTransaction }) {
@@ -152,7 +150,23 @@ export class RepositoryIntegrationRepository {
     ));
   }
 
+  assertIntegrationResources(repositoryId, status, details) {
+    if (!["running","queued","paused","cancellation_requested","replanning"].includes(status)) return;
+    const {plan = {}, dispatchSafety} = details ?? {};
+    const ids = [plan.targetWorktreeId ?? plan.mainWorktreeId,...(plan.reservedWorktreeIds ?? []),
+      ...(plan.items ?? []).map(item => item.worktreeId),...(dispatchSafety?.blockedWorktreeIds ?? [])].filter(Boolean);
+    const claim = this.selectOne(`SELECT worktree_id,operation_id FROM worktree_cleanup_claims WHERE repository_id=?
+      AND worktree_id IN (SELECT value FROM json_each(?)) LIMIT 1`,[repositoryId,JSON.stringify(ids)]);
+    if (claim) throw Object.assign(new Error(`工作树 ${claim.worktree_id} 正由回收作业 ${claim.operation_id} 移除。`),
+      {code:"WORKTREE_BEING_REMOVED",statusCode:409});
+  }
+
   createWorktreeIntegrationJob(input) {
+    return this.runInTransaction(() => this.insertIntegrationJob(input));
+  }
+
+  insertIntegrationJob(input) {
+    this.assertIntegrationResources(input.repositoryId,input.status,input.details);
     const id = input.id ?? `worktree_integration:${randomUUID()}`;
     const timestamp = createdAtFromOrNow();
     this.db.run(
@@ -281,10 +295,11 @@ export class RepositoryIntegrationRepository {
     return this.selectAll(`SELECT j.* FROM worktree_integration_jobs j WHERE repository_id=?
       AND (status IN ('queued','running','paused','cancellation_requested','replanning')
         OR status='canceled' AND phase='canceled_conflict_preserved')
-      AND (EXISTS(SELECT 1 FROM json_each(j.details_json,'$.plan.reservedWorktreeIds') WHERE value=?)
+      AND (COALESCE(json_extract(j.details_json,'$.plan.targetWorktreeId'),json_extract(j.details_json,'$.plan.mainWorktreeId'))=?
+        OR EXISTS(SELECT 1 FROM json_each(j.details_json,'$.plan.reservedWorktreeIds') WHERE value=?)
         OR EXISTS(SELECT 1 FROM json_each(j.details_json,'$.plan.items') WHERE json_extract(value,'$.worktreeId')=?)
         OR EXISTS(SELECT 1 FROM json_each(j.details_json,'$.dispatchSafety.blockedWorktreeIds') WHERE value=?))
-      ORDER BY created_at`,[repositoryId,worktreeId,worktreeId,worktreeId]).map(worktreeIntegrationJobFromRow);
+      ORDER BY created_at`,[repositoryId,worktreeId,worktreeId,worktreeId,worktreeId]).map(worktreeIntegrationJobFromRow);
   }
 
   getLatestWorktreeIntegrationJob(repositoryId) {
@@ -319,9 +334,14 @@ export class RepositoryIntegrationRepository {
   }
 
   updateWorktreeIntegrationJob(id, patch = {}) {
+    return this.runInTransaction(() => this.applyIntegrationJobUpdate(id,patch));
+  }
+
+  applyIntegrationJobUpdate(id, patch) {
     const current = this.getWorktreeIntegrationJob(id);
     if (!current) return null;
     const has = (key) => Object.prototype.hasOwnProperty.call(patch, key);
+    this.assertIntegrationResources(current.repositoryId,patch.status ?? current.status,patch.details ?? current.details);
     this.db.run(
       `UPDATE worktree_integration_jobs SET
          status=?, phase=?, details_json=?, error=?, updated_at=?, confirmed_at=?, completed_at=?

@@ -94,6 +94,7 @@ struct SessionAttention: Codable, Equatable, Sendable {
 }
 
 struct TaskSession: Identifiable, Codable, Equatable, Sendable {
+    var sessionPurpose: SessionPurpose? = nil
     var verificationPause: ClientVerificationPause? = nil
     let id: String
     let title: String
@@ -218,6 +219,7 @@ struct TaskSession: Identifiable, Codable, Equatable, Sendable {
     }
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
+        case sessionPurpose
         case verificationPause
         case id
         case title

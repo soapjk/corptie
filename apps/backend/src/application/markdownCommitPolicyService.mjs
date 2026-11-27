@@ -120,14 +120,15 @@ export class MarkdownCommitPolicyService {
     if((review.requestKey && review.requestKey!==requestKey) || (review.inFlightKey && review.inFlightKey!==requestKey)) throw fail("COMMIT_REQUEST_CHANGED","A commit attempt already used this review. Review again to change its decisions.");
     if(review.result) return review.result;
     if(this.inFlight.has(review.id)) return this.inFlight.get(review.id);
-    if(this.gitWorkspaces.directCommitRepositories.has(context.repository.id)) throw fail("REPOSITORY_BUSY","Another commit is already running.");
+    const owner = this.gitWorkspaces.acquireDirectCommit({repositoryId:review.repositoryId, worktreeId:review.worktreeId,
+      ref:review.inspection.headRef, operationId:review.id, sessionId:context.sessionId});
     review.inFlightKey=requestKey;
     const promise=withWorktreeOperationLock(review.path, () => this.execute(context,review,input,prepareProtection)).finally(()=>{
       this.inFlight.delete(review.id);
       delete review.inFlightKey;
-      this.gitWorkspaces.releaseDirectCommit(context.repository.id, review.result ? review.worktreeId : null);
+      this.gitWorkspaces.releaseDirectCommit(owner);
     });
-    this.inFlight.set(review.id,promise);this.gitWorkspaces.directCommitRepositories.add(context.repository.id);
+    this.inFlight.set(review.id,promise);
     return promise;
   }
   async execute(context,review,input,prepareProtection) {

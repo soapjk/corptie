@@ -30,7 +30,6 @@ function workspaceGitFakePort(seed){
  if(!seed)return seed;
  const release=new Map();
  seed.readGitRepositoryForPath??=async()=>null;
- seed.readWorkspaceSnapshotBase??=async()=>null;
  if(seed.updateWorktreeIntegrationJob){
    seed.transitionWorktreeIntegrationJob??=async(expected,patch)=>{const current=seed.getWorktreeIntegrationJob(expected.id);if(JSON.stringify(current)!==JSON.stringify(expected))throw Object.assign(new Error('Integration fixture changed'),{code:'INTEGRATION_JOB_STATE_CHANGED'});return seed.updateWorktreeIntegrationJob(expected.id,patch);};
    seed.holdWorktreeIntegrationOutcome??=async id=>projectWorkspaceDataHandlers.holdWorktreeIntegrationOutcome(seed,id);

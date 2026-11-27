@@ -131,3 +131,96 @@ public struct ConversationInlineUserInput: View {
         }
     }
 }
+
+/// The host binds a decision to a specific timeline item. Opening this sheet
+/// does not change the selected conversation or attach its timeline.
+public struct ConflictProcessingTarget: Identifiable, Sendable {
+    public let sessionID: String
+    public let jobID: String?
+    public let messageID: String?
+    public let title: String
+    public let reason: String
+    public var id: String { sessionID + "/" + (messageID ?? "") }
+
+    public init(sessionID: String, messageID: String?, title: String, reason: String, jobID: String? = nil) {
+        self.jobID = jobID
+        self.sessionID = sessionID
+        self.messageID = messageID
+        self.title = title
+        self.reason = reason
+    }
+}
+
+public struct ConflictProcessingPanel: View {
+    public typealias Question = (request: ConversationUserInput?, status: String?)
+    let target: ConflictProcessingTarget
+    let recovery: (String, Bool) async throws -> Bool
+    let load: (String) async throws -> Question
+    let respond: (String, [String: [String]], String) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var question: Question?
+    @State private var failure: String?
+    @State private var attempt = 0
+    @State private var canRetry = false
+    @State private var retrying = false
+    @State private var retryResult: String?
+
+    public init(target: ConflictProcessingTarget, recovery: @escaping (String, Bool) async throws -> Bool, load: @escaping (String) async throws -> Question,
+                respond: @escaping (String, [String: [String]], String) async throws -> Void) {
+        self.target = target
+        self.recovery = recovery
+        self.load = load
+        self.respond = respond
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text(target.title).font(.headline)
+                Spacer()
+                Button("关闭") { dismiss() }
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let request = question?.request, let id = target.messageID {
+                        ConversationInlineUserInput(request: request, status: question?.status) { answers, action in
+                            try await respond(id, answers, action)
+                        }
+                    } else {
+                        Text(target.reason).textSelection(.enabled)
+                        if let failure {
+                            Text(failure).foregroundStyle(.secondary)
+                            Button("重新加载") { attempt += 1 }
+                        } else if target.messageID != nil && question == nil {
+                            ProgressView()
+                        }
+                    }
+                    if let id = target.jobID, canRetry, question?.request == nil {
+                        Button("重试此合并作业") {
+                            retrying = true
+                            Task {
+                                defer { retrying = false }
+                                do {
+                                    canRetry = try await recovery(id, true)
+                                    retryResult = "已请求重试，请查看子任务的最新进度。"
+                                } catch { retryResult = error.localizedDescription }
+                            }
+                        }.disabled(retrying)
+                    }
+                    if let retryResult { Text(retryResult).font(.callout) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.padding()
+        .task(id: target.jobID) {
+            guard let id = target.jobID else { return }
+            do { canRetry = try await recovery(id, false) }
+            catch { if !Task.isCancelled { retryResult = error.localizedDescription } }
+        }
+        .task(id: attempt) {
+            guard let id = target.messageID else { return }
+            failure = nil
+            do { question = try await load(id) }
+            catch { if !Task.isCancelled { failure = error.localizedDescription } }
+        }
+    }
+}

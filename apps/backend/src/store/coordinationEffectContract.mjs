@@ -25,6 +25,7 @@ export const COORDINATION_EFFECT_KINDS = Object.freeze({
   "verification.interrupt": { replay: false },
   "verification.cancel_process": { replay: true },
   "verification.resume": { replay: true },
+  "integration.answer": { replay: true },
   "child.delivery": { replay: false },
   "child.shadow_blocked": { replay: true },
   "child.purge_page": { replay: true },

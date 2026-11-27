@@ -99,6 +99,7 @@ func repositoryIDs(for project: Project?, in repositories: [GitRepository]) -> [
 }
 
 struct CorptieTask: Identifiable, Codable, Hashable {
+    var sessionPurpose: SessionPurpose? = nil
     let id: String
     var projectId: String
     var parentTaskId: String? = nil
@@ -128,6 +129,7 @@ struct CorptieTask: Identifiable, Codable, Hashable {
     var updatedAt: String
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
+        case sessionPurpose
         case id
         case projectId
         case parentTaskId

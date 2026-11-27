@@ -287,6 +287,7 @@ struct WorktreeManagementView: View {
     @State private var isBackendOnline = BackendClient.shared.isOnline
     @State private var pendingNavigationID = AppTabRouter.shared.pendingWorktreeNavigation?.id
     @StateObject private var client: WorktreeManagementClient
+    @State private var processingTarget: ConflictProcessingTarget?
     @State private var showingPlan = false
     @State private var showingSynchronizationConfirmation = false
     @State private var pendingOperation: ManagedWorktree?
@@ -348,6 +349,7 @@ struct WorktreeManagementView: View {
         .onReceive(backendClient.$isOnline.removeDuplicates()) { isBackendOnline = $0 }
         .onReceive(router.$pendingWorktreeNavigation.map { $0?.id }.removeDuplicates()) { pendingNavigationID = $0 }
         .toolbar(removing: .sidebarToggle)
+        .sheet(item: $processingTarget) { MacConflictProcessingPanel(target: $0) }
         .sheet(isPresented: $showingRepositoryPicker) {
             VStack(spacing: 0) {
                 HStack {
@@ -1390,7 +1392,8 @@ struct WorktreeManagementView: View {
                           let resolution = job.currentConflictResolution,
                           let sessionId = resolution.sessionId {
                     Button(L10n("View Resolution Session")) {
-                        openConflictSession(sessionId: sessionId, taskId: resolution.taskId)
+                        processingTarget = .init(sessionID: sessionId, messageID: job.currentConflictResolution?.decisionNotice?.messageId,
+                            title: "Worktree 合并处理", reason: job.currentConflictResolution?.decisionNotice?.body ?? job.error ?? job.phase, jobID: job.id)
                     }
                         .controlSize(.small)
                         .accessibilityIdentifier("worktree.integrate.open-conflict-agent")
@@ -1424,7 +1427,8 @@ struct WorktreeManagementView: View {
                 } else if job.hasMergeConflict, job.supports("resolve_conflict_with_agent") {
                     if let sessionId = job.conflictAutomation?.sessionId {
                         Button(L10n("View Resolution Session")) {
-                            openConflictSession(sessionId: sessionId, taskId: job.conflictAutomation?.taskId)
+                            processingTarget = .init(sessionID: sessionId, messageID: job.currentConflictResolution?.decisionNotice?.messageId,
+                            title: "Worktree 合并处理", reason: job.currentConflictResolution?.decisionNotice?.body ?? job.error ?? job.phase, jobID: job.id)
                         }
                             .controlSize(.small)
                             .accessibilityIdentifier("worktree.integrate.open-plan-conflict-agent")
@@ -1450,7 +1454,8 @@ struct WorktreeManagementView: View {
                 if job.supports("repreflight"), let resolution = job.currentConflictResolution,
                    let sessionId = resolution.sessionId {
                     Button(L10n("View Resolution Session")) {
-                        openConflictSession(sessionId: sessionId, taskId: resolution.taskId)
+                        processingTarget = .init(sessionID: sessionId, messageID: job.currentConflictResolution?.decisionNotice?.messageId,
+                            title: "Worktree 合并处理", reason: job.currentConflictResolution?.decisionNotice?.body ?? job.error ?? job.phase, jobID: job.id)
                     }.controlSize(.small)
                 }
                 if job.supports("resume") {

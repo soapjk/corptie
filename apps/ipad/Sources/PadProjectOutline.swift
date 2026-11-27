@@ -34,6 +34,7 @@ struct PadProjectOutline: View {
     @State private var searchText = ""
     @State private var showingArchived = false
     @State private var selectedArchivedTask: ClientTask?
+    @State private var processingTarget: ConflictProcessingTarget?
     @State private var startupRecoveryTask: ClientTask?
     @State private var fullyExpandedProjectIDs = Set<String>()
     @FocusState private var searchFocused: Bool
@@ -117,6 +118,9 @@ struct PadProjectOutline: View {
         .scrollIndicators(.automatic)
         .safeAreaInset(edge: .top, spacing: 0) { outlineToolbar }
         .background(WorkbenchCanvasSurface.color)
+        .sheet(item: $processingTarget) { target in
+            PadConflictProcessingPanel(target: target, connection: connection)
+        }
         .sheet(item: $startupRecoveryTask) { task in
             ConversationTaskStartupRecovery(taskId: task.id, api: {
                 guard let source = workspace.sessions.first(where: { $0.projectId == task.projectId && $0.sessionKind == "projectChat" })
@@ -548,6 +552,18 @@ struct PadProjectOutline: View {
                 }
                 taskRow(task, sessionID: sessionID)
                     .frame(minHeight: 44)
+                if !showingArchived, let activity = task.hierarchy?.activity,
+                   activity.phase == "conflict_resolution", let target = activity.sessionId {
+                    Button {
+                        processingTarget = .init(sessionID: target, messageID: activity.messageId,
+                                                 title: activity.title, reason: activity.reason, jobID: activity.jobId)
+                    } label: {
+                        Label(activity.title, systemImage: activity.symbol)
+                            .font(.caption).frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("打开合并冲突处理会话")
+                }
                 if parent {
                     Text("\(task.hierarchy?.completedChildCount ?? 0)/\(count)")
                         .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)

@@ -54,7 +54,9 @@ async function createTaskAndSessionOnce({
   };
   let persisted;
   if (normalizedTaskInput.parentTaskId && !(await projectService.store.getTask(normalizedTaskInput.id))) {
+    await revalidate();
     await new TaskWorktreeHierarchyService({ store: projectService.store }).validateCreate(normalizedTaskInput)
+      .then(() => projectService.prepareParentForChild?.(normalizedTaskInput))
       .catch(error => { error.taskCreationRejectedBeforePersistence = true; throw error; });
   }
   if (persistTask) {

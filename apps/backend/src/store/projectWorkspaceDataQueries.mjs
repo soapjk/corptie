@@ -1,3 +1,4 @@
+import { conflictStepAnswered } from "./conflictDecisionState.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 
 export function readParentDeliveryWorktree(store, worktreeId) {
@@ -25,10 +26,6 @@ export function readGitArtifactPromotionReceipts(store,p0,p1,p2) { return store.
         WHERE p.repository_path=? AND p.target_path=? AND p.content_hash=?`,[p0,p1,p2]); }
 export function readWorktreeDeliveryOwner(store,p0) { return store.selectOne("SELECT 1 FROM task_delivery_worktrees WHERE worktree_id=? LIMIT 1",[p0]); }
 export function readWorktreeDeliveryOwnerForRemoval(store,p0) { return store.selectOne("SELECT 1 FROM task_delivery_worktrees WHERE worktree_id=? LIMIT 1",[p0]); }
-export function readRetiredWorktreeStartups(store,p0) { return store.selectAll("SELECT startup_operation_id,worktree_base_context_json FROM project_session_startup_operations WHERE worktree_id=?",[p0]); }
-export function readSnapshotDeliveryReferences(store,p0,p1) { return store.selectAll("SELECT task_id FROM task_delivery_worktrees WHERE base_commit_oid=? AND worktree_id<>?",[p0,p1]); }
-export function readSnapshotStartupReferences(store,p0,p1) { return store.selectAll("SELECT startup_operation_id,worktree_base_context_json FROM project_session_startup_operations WHERE startup_operation_id<>? AND (worktree_id IS NULL OR worktree_id<>?)",[p0,p1]); }
-export function readSnapshotIntegrationReferences(store,p0) { return store.selectAll("SELECT details_json FROM worktree_integration_jobs WHERE repository_id=? AND status IN ('queued','running','paused','cancellation_requested','replanning')",[p0]); }
 export function readGitRepositoryForPath(store,p0,p1) { return store.selectOne("SELECT repository_id FROM git_worktrees WHERE path=? OR canonical_path=? LIMIT 1",[p0,p1]); }
 export function readConflictDecisionWait(store, taskId, sessionId, instructionId) {
   if (!taskId || !sessionId || !instructionId) return null;
@@ -40,7 +37,7 @@ export function readConflictDecisionWait(store, taskId, sessionId, instructionId
   // An asynchronous question can remain pending when the user replies in chat.
   // Only supersede questions within the completed instruction and binding.
   const request = store.selectOne(`SELECT id,raw_metadata_json FROM session_items WHERE session_id=?
-    AND type='userInput' AND status='pending' AND NOT (
+    AND type='userInput' AND status='pending' AND json_extract(raw_metadata_json,'$.conflictStepId') IS NULL AND NOT (
       binding_id IS ? AND created_at BETWEEN COALESCE(?,'') AND COALESCE(?,'')
       AND COALESCE(json_extract(raw_metadata_json,'$.userInput.responseMode'),'')='message')
     ORDER BY created_at DESC LIMIT 1`,[sessionId,completed?.anchorBindingId ?? null,
@@ -55,6 +52,7 @@ export function readConflictDecisionWait(store, taskId, sessionId, instructionId
   if (!plan || plan.closed) return null;
   const step = plan.steps.find(step => step.status === "blocked" &&
     (step.reason?.startsWith("需要用户决定：") || /等待用户(?:选择|决定)/u.test(step.reason ?? "")));
+  if (step && conflictStepAnswered(store, sessionId, plan, step)) return {answered:true};
   if (step) return {stepId:step.stepId, question:step.reason.replace(/^需要用户决定：/u,"").trim()};
   const blocked = plan.steps.find(item => item.status === "blocked" && item.reason?.trim());
   return blocked ? {kind:"blocked",stepId:blocked.stepId,question:blocked.reason} : {inProgress:plan.steps.some(item => item.status === "inProgress")};

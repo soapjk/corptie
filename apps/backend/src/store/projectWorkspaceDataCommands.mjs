@@ -1,3 +1,4 @@
+import { conflictStepAnswered } from "./conflictDecisionState.mjs";
 import { unboundStartupId } from "./unboundStartupCleanup.mjs";
 import {isDeepStrictEqual} from 'node:util';
 import {sessionHasActiveRun} from "../utils/sessionPresentation.mjs";
@@ -70,15 +71,6 @@ export const projectWorkspaceDataHandlers={
   store.setRuntimeState(key,outcome==='completed'?null:{...old,outcome:'rejected'});return {outcome};
  },
 
- readWorkspaceSnapshotBase,
- commitWorkspaceSnapshotBase(store,input){
-  const current=store.getTaskDeliveryBinding(input.taskId),before=input.bindingBefore;
-  if(!current||!before||current.worktree_id!==before.worktree_id||current.binding_revision!==before.binding_revision||current.repository_id!==before.repository_id)fail('TASK_DELIVERY_BINDING_CHANGED');
-  if(current.base_commit_oid===input.targetHead&&current.base_tree_oid===input.targetTree)return current;
-  if(current.base_commit_oid!==input.base.baseCommitOid||current.base_tree_oid!==input.base.baseTreeOid)fail('TASK_DELIVERY_BINDING_CHANGED');
-  store.db.run('UPDATE task_delivery_worktrees SET base_commit_oid=?,base_tree_oid=?,updated_at=? WHERE task_id=?',[input.targetHead,input.targetTree,new Date().toISOString(),input.taskId]);
-  return store.getTaskDeliveryBinding(input.taskId);
- },
  readTaskDeletionRecoveryScope(store,target){
   const task=store.getTask(target.taskId),binding=store.getTaskDeliveryBinding(target.taskId),source=store.getGitWorktree(target.worktreeId);
   if(!task||source?.isMain||source&&(source.path!==target.path||source.repositoryId!==target.repositoryId)||binding&&(binding.worktree_id!==target.worktreeId||binding.binding_revision!==target.bindingRevision))fail('TASK_DELETE_SCOPE_INVALID','The persisted deletion target binding changed.');
@@ -221,6 +213,7 @@ export const projectWorkspaceDataHandlers={
 
  transitionWorktreeIntegrationJob(store,expected,patch){
   const current=store.getWorktreeIntegrationJob(expected.id);
+  if (current?.phase === "superseded") fail("INTEGRATION_JOB_SUPERSEDED", `该作业已由交付 ${current.details.supersededByDeliveryId} 接替。`);
   const reviewingRollback = ['rollback_stop_requested','rollback_review_opened','rollback_interrupted'].includes(patch.auditEvent);
   const stopping = (patch.status === 'cancellation_requested' && patch.phase !== 'rollback_running')
     || patch.auditEvent === 'cancellation_requested';
@@ -263,12 +256,21 @@ export const projectWorkspaceDataHandlers={
     const next = ["conflict_waiting_for_user","conflict_resolution_blocked"].includes(updated.phase) && updated.details.conflictResolution?.decisionNotice;
     if (previous?.id !== next?.id) {
       if (previous) {
+        if (previous.messageId === previous.id) {
+          const card = store.getSessionItem(previous.sessionId,previous.id);
+          if (card?.type === "userInput" && card.status === "pending")
+            store.upsertTimelineItemProjection(previous.sessionId,{...card,status:"cancelled"});
+        }
         store.db.run("DELETE FROM child_progress_attention WHERE owner_id=? AND notice_id=?",[current.id,previous.id]);
         store.db.run("INSERT OR IGNORE INTO child_progress_resolved_notices VALUES(?,?,?)",[previous.id,previous.sessionId,new Date().toISOString()]);
       }
       if (next?.messageId === next?.id && next) {
-        store.upsertTimelineItemProjection(next.sessionId,{id:next.id,turnId:next.id,type:"agentMessage",
-          status:"completed",turnStatus:"completed",presentationRole:"final_answer",createdAt:next.occurredAt,text:next.body});
+        const question = updated.phase === "conflict_waiting_for_user";
+        const userInput = question && {schemaVersion:1,kind:"question",responseMode:"message",isBlocking:false,canCancel:false,
+          questions:[{id:"decision",header:"",question:next.body,isOther:true,isSecret:false,selectionMode:"single"}]};
+        store.upsertTimelineItemProjection(next.sessionId,{id:next.id,turnId:next.id,type:question ? "userInput" : "agentMessage",
+          status:question ? "pending" : "completed",turnStatus:"completed",createdAt:next.occurredAt,text:next.body,
+          ...(question && {rawMetadataJSON:JSON.stringify({userInput,conflictStepId:next.stepId})})});
       }
       if (next) store.db.run("INSERT OR REPLACE INTO child_progress_attention(owner_id,session_id,reason,state,notice_id,title,occurred_at) VALUES(?,?,?,?,?,?,?)",
         [current.id,next.sessionId,next.body,updated.phase === "conflict_resolution_blocked" ? "blocked" : "waiting_input",next.id,next.title,next.occurredAt]);
@@ -334,7 +336,7 @@ export const projectWorkspaceDataHandlers={
  recordConflictSessionCleanup(store,id,receipt){
   const job=store.getWorktreeIntegrationJob(id);
   if(job?.status!=="completed" || !job.details.conflictAutomation?.taskId)return null;
-  if(isDeepStrictEqual(job.details.conflictAutomation.cleanup,receipt))return null;
+  if(job.details.conflictAutomation.cleanup?.state === "completed" || isDeepStrictEqual(job.details.conflictAutomation.cleanup,receipt))return null;
   const audit=[...(job.details.audit ?? []),{at:new Date().toISOString(),event:"conflict_cleanup_"+receipt.state,
     ...(receipt.code && {code:receipt.code}),...(receipt.reason && {message:receipt.reason})}];
   return store.updateWorktreeIntegrationJob(id,{details:{...job.details,audit,
@@ -345,19 +347,19 @@ export const projectWorkspaceDataHandlers={
   if(actor?.type==='user')return actor.id==='user:local-macos'||/^user:paired-device:[A-Za-z0-9_:-]{1,128}$/.test(String(actor.id??''));
   if (actor?.type === "conflict_cleanup") {
     const job = store.getWorktreeIntegrationJob(actor.id), owner = job?.details.conflictAutomation;
-    const base = "task:integration_conflicts:"+actor.id.replace(/^worktree_integration:/,"");
     if (job?.status !== "completed" || owner?.taskId !== taskId || !owner.sessionId || !owner.workspaceId ||
-        !(taskId === base || (taskId.startsWith(base+":replacement-") && /^[1-9]\d*$/.test(taskId.slice(base.length+13))))) return false;
+        !task.processing_source || task.processing_job_id !== job.id) return false;
     const sessions = store.listSessionsByTask(taskId);
     if ((!task.deletion_status && task.current_session_id !== owner.sessionId) || sessions.some(session => session.id !== owner.sessionId) ||
         store.selectOne("SELECT 1 FROM tasks WHERE parent_task_id=? AND COALESCE(deletion_status,'')!='deleted' LIMIT 1",[taskId])) return false;
     const checklist = store.selectOne("SELECT body_json FROM execution_checklists WHERE task_id=?",[taskId]);
     const plan = checklist && JSON.parse(checklist.body_json);
     if (plan && !plan.closed && plan.lifecycle !== "completed" &&
-        plan.steps.some(step => step.status === "blocked" && /需要用户决定|等待用户(?:选择|决定)/u.test(step.reason ?? ""))) {
+        plan.steps.some(step => step.status === "blocked" && /需要用户决定|等待用户(?:选择|决定)/u.test(step.reason ?? "")
+          && !conflictStepAnswered(store, owner.sessionId, plan, step))) {
       fail("CONFLICT_CLEANUP_WAITING_INPUT","冲突会话还有待答问题，答复后继续清理。");
     }
-    if (store.selectOne("SELECT 1 FROM session_items WHERE session_id=? AND type IN ('userInput','approval','choice') AND status='pending' LIMIT 1",[owner.sessionId]) ||
+    if (store.selectOne("SELECT 1 FROM session_items WHERE session_id=? AND type IN ('userInput','approval','choice') AND status IN ('pending','dispatching') LIMIT 1",[owner.sessionId]) ||
         store.selectOne("SELECT 1 FROM child_progress_attention WHERE session_id=? LIMIT 1",[owner.sessionId]))
       fail("CONFLICT_CLEANUP_WAITING_INPUT","冲突会话还有待答问题，答复后继续清理。");
     return true;
@@ -516,13 +518,3 @@ function assertMarkdownCommitWritable(store,context) {
     });
     if(busy) fail("REPOSITORY_BUSY",`此工作树由集成任务 ${busy.id} 占用（${busy.phase}）。请在执行记录中查看该任务。`);
   }
-
-function readWorkspaceSnapshotBase(store, worktreeId) {
-  if (!worktreeId) return null;
-  const row=store.selectOne(`SELECT d.*,o.worktree_base_context_json FROM task_delivery_worktrees d
-    JOIN project_session_startup_operations o ON o.startup_operation_id=d.startup_operation_id
-    WHERE d.worktree_id=?`,[worktreeId]);
-  const original=row?.worktree_base_context_json && JSON.parse(row.worktree_base_context_json);
-  return original?.kind==="parent_workspace_snapshot" ? {taskId:row.task_id,parentWorktreeId:row.base_worktree_id,
-    baseCommitOid:row.base_commit_oid,baseTreeOid:row.base_tree_oid} : null;
-}

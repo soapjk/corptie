@@ -592,16 +592,37 @@ test("a grandchild publishes through each immediate parent and leaves unrelated 
   assert.ok(!(await git(f.mainPath,["ls-tree","--name-only","HEAD"])).includes("sibling-pending.js"));
 });
 
-test("dirty merge source is captured without moving its branch or index, and dirty target changes survive",async t=>{
+test("a child from a historical snapshot merges its full branch into the parent", async t => {
+  const f = await fixture(t);
+  const child = f.children[0];
+  const source = f.trees.get(child.id);
+  const snapshotCommit = await f.commit(child, "discarded.txt", "historical parent edit");
+  const sourceHead = await f.commit(child, "delivered.js");
+  const targetHead = await f.commit(f.parent, "parent-only.js");
+  const manager = new GitWorkspaceManager({store: projectWorkspaceTestStore(f.store)});
+  const plan = await f.hierarchy.resolveOperationScope("repository:integration", {
+    operationType: "merge", sourceWorktreeIds: [source.worktreeId],
+    targetWorktreeId: f.parentTree.worktreeId, taskScope: f.scope("merge_children")
+  }, await f.inspect());
+  const job = f.store.createWorktreeIntegrationJob({repositoryId: "repository:integration",
+    status: "running", planFingerprint: "historical-child", details: {plan}});
+  await manager.mergeIntegrationSource({mainPath: f.parentTree.path, sourcePath: source.path,
+    sourceHead, expectedMainHead: targetHead, snapshotBase: {baseCommitOid: snapshotCommit}, jobId: job.id});
+  await git(f.parentTree.path, ["merge-base", "--is-ancestor", sourceHead, "HEAD"]);
+  assert.equal(await git(f.parentTree.path, ["show", "HEAD:discarded.txt"]), "historical parent edit");
+});
+
+test("dirty merge source is committed on its own branch, and dirty target changes survive",async t=>{
   const f=await fixture(t),child=f.children[0],source=f.trees.get(child.id),manager=new GitWorkspaceManager({store:projectWorkspaceTestStore(f.store)});
   await writeFile(join(source.path,"unsaved.js"),"export const unsaved = true;\n");
   await writeFile(join(f.parentTree.path,"base.txt"),"local parent edit\n");
   const plan=await f.hierarchy.resolveOperationScope("repository:integration",{operationType:"merge",sourceWorktreeIds:[source.worktreeId],targetWorktreeId:f.parentTree.worktreeId,taskScope:f.scope("merge_children")},await f.inspect());
   const job=f.store.createWorktreeIntegrationJob({repositoryId:"repository:integration",status:"running",planFingerprint:"dirty-snapshot",details:{plan}});
-  const originalHead=await git(source.path,["rev-parse","HEAD"]),originalIndex=await git(source.path,["ls-files","--stage"]);
-  const snapshot=await manager.commitIntegrationChanges({path:source.path,snapshotOnly:true,jobId:job.id});
-  assert.equal(await git(source.path,["rev-parse","HEAD"]),originalHead);assert.equal(await git(source.path,["ls-files","--stage"]),originalIndex);
-  const merged=await manager.mergeIntegrationSource({mainPath:f.parentTree.path,sourcePath:source.path,sourceHead:snapshot.headOid,expectedMainHead:f.baseHead,jobId:job.id});
+  const originalHead=await git(source.path,["rev-parse","HEAD"]);
+  const commit=await manager.commitIntegrationChanges({path:source.path,expectedHead:originalHead,commitMessage:"Prepare child",jobId:job.id});
+  assert.equal(await git(source.path,["rev-parse","HEAD^"]),originalHead);
+  assert.equal(await git(source.path,["status","--porcelain"]),"");
+  const merged=await manager.mergeIntegrationSource({mainPath:f.parentTree.path,sourcePath:source.path,sourceHead:commit.headOid,expectedMainHead:f.baseHead,jobId:job.id});
   assert.equal(merged.merged,true);assert.equal(await git(f.parentTree.path,["show","HEAD:unsaved.js"]),"export const unsaved = true;");
   assert.equal(await readFile(join(f.parentTree.path,"base.txt"),"utf8"),"local parent edit\n");
   assert.ok((await git(f.parentTree.path,["status","--porcelain=v1"])).includes("base.txt"));
@@ -617,7 +638,7 @@ test("one-click graph commits dirty children to their branches before any merge"
     for (const source of sources) assert.equal(await git(source.path, ["status", "--porcelain=v1"]), "");
   } });
   jobs.inspectCommitProtection = async () => ({ privateFiles: [], localSymlinkPaths: [] });
-  jobs.commitChanges = input => manager.commitIntegrationChanges({ ...input, snapshotOnly: false });
+  jobs.commitChanges = input => manager.commitIntegrationChanges(input);
   const { job } = await startGraph(f, jobs, sources.map(source => source.worktreeId));
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {

@@ -413,7 +413,7 @@ extension ProjectOutlineSort {
     }
     func tasks(_ items: [ClientTask], latestSessionActivity: [String: String] = [:],
                showingArchived: Bool = false) -> [ClientTask] {
-        let visible = items.filter { $0.archived == showingArchived }
+        let visible = items.filter { $0.archived == showingArchived && ($0.sessionPurpose ?? .ordinary) == .ordinary }
         return ordered(visible, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updatedAt },
                        activityAt: { latestSessionActivity[$0.id] }, prioritizesActivity: true)
     }
@@ -546,7 +546,7 @@ struct PadTaskOutlineHierarchy {
         var seen = Set(filtered.map(\.id))
         var offset = 0
         while offset < candidates.count {
-            if let id = candidates[offset].parentTaskId, seen.insert(id).inserted, let parent = inventoryByID[id] { candidates.append(parent) }
+            if let id = candidates[offset].parentTaskId, seen.insert(id).inserted, let parent = inventoryByID[id], (parent.sessionPurpose ?? .ordinary) == .ordinary { candidates.append(parent) }
             offset += 1
         }
         taskByID = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
@@ -1319,7 +1319,7 @@ final class PadWorkspace {
                 latestSessionActivityByProject[task.projectId] = max(latestSessionActivityByProject[task.projectId] ?? "", timestamp)
             }
         }
-        let updatedIndependent = sortIndependentSessions(sessions.filter { $0.projectId == nil })
+        let updatedIndependent = sortIndependentSessions(sessions.filter { $0.projectId == nil && ($0.sessionPurpose ?? .ordinary) == .ordinary })
         if independentSessions != updatedIndependent {
             independentSessions = updatedIndependent
         }
@@ -1752,7 +1752,7 @@ final class PadWorkspace {
         sessionsByID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         logicalSessionAliases = ClientDetailNavigationPolicy.sessionAliases(sessions.map { (id: $0.id, logicalID: $0.logicalSessionId) })
         tasksByProject = Dictionary(grouping: tasks.filter { task in
-            guard !task.archived && task.lifecycleState != "done" else { return false }
+            guard (task.sessionPurpose ?? .ordinary) == .ordinary, !task.archived && task.lifecycleState != "done" else { return false }
             if let sessionID = task.currentSessionId, !sessionID.isEmpty,
                sessionCursor == nil && detailSession(sessionID) == nil {
                 return false
@@ -1760,7 +1760,7 @@ final class PadWorkspace {
             return true
         }, by: \.projectId)
         discussionsByProject = Dictionary(grouping: sessions.filter { $0.sessionKind == "projectChat" && $0.projectId != nil }, by: { $0.projectId! })
-        let independent = sortIndependentSessions(sessions.filter { $0.projectId == nil })
+        let independent = sortIndependentSessions(sessions.filter { $0.projectId == nil && ($0.sessionPurpose ?? .ordinary) == .ordinary })
         if independentSessions != independent { independentSessions = independent }
         var execution: [String: String] = [:]
         var activity: [String: TaskSessionActivity] = [:]

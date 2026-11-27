@@ -1,3 +1,4 @@
+import {initializeCoordinationWaits,initializeConflictAnswerQueue} from "../coordinationWaits.mjs";
 export function migrateChildTaskDelivery({ db, selectOne, runDataMigrationOnce }) {
   runDataMigrationOnce("completion-native-user-source-v1",()=>{
     const definition=selectOne("SELECT sql FROM sqlite_master WHERE type='table' AND name='task_completion_intents'")?.sql;
@@ -52,4 +53,6 @@ export function migrateChildTaskDelivery({ db, selectOne, runDataMigrationOnce }
     WHERE state IN ('queued','running','waiting');
   CREATE INDEX IF NOT EXISTS child_delivery_recoverable ON child_task_delivery_operations(state)
     WHERE state IN ('queued','running','waiting');`);
+  initializeCoordinationWaits(db);
+  initializeConflictAnswerQueue(db,runDataMigrationOnce);
 }

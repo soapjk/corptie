@@ -6,7 +6,6 @@ import { realpath } from "node:fs/promises";
 import { taskHierarchyError as error } from "../store/repositories/taskHierarchyRepository.mjs";
 import { TaskIntegrationAcceptanceService, hierarchyDigest } from "./taskIntegrationAcceptanceService.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
-import { RepositoryWorkspaceSnapshotService } from "./repositoryWorkspaceSnapshotService.mjs";
 import { gitScalarOutput } from "../utils/gitScalarOutput.mjs";
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -239,25 +238,5 @@ export class TaskWorktreeHierarchyService {
     }
   }
 
-  async freezeBaseForStartup({ startupOperationId, taskId, repositoryId, startupTiming = null }) {
-    const {task,operation,base:existing}=await this.store.readTaskStartupBase(startupOperationId,taskId,repositoryId);
-    if(!task?.parent_task_id)return null;
-    if(existing)return existing;
-    const { task:parent, binding, inventory } = (await this.resolveTaskDelivery(task.parent_task_id));
-    if (parent.project_id !== task.project_id || binding.repository_id !== repositoryId) throw error("TASK_PARENT_INVALID");
-    if (parent.archived || parent.lifecycle_state === "done" || parent.deletion_status) throw error("TASK_PARENT_UNAVAILABLE");
-    const path = inventory.canonicalPath || inventory.path;
-    const snapshot = await new RepositoryWorkspaceSnapshotService().captureParentWorkspace({path,operationId:startupOperationId,
-      bindingContext:{parentTaskId:parent.id,parentWorktreeId:binding.worktree_id,parentBindingRevision:binding.binding_revision},
-      startupTiming,
-      validate:async()=>{
-        await this.store.assertTaskWorkspaceCaptureAllowed(repositoryId,inventory.worktreeId);
-        await this.assertSnapshotSource(inventory);
-      }});
-    const base = {...snapshot,rootTaskId:parent.id,parentTaskId:parent.id,
-      parentWorktreeId:binding.worktree_id,parentBindingRevision:binding.binding_revision,
-      hierarchyRevision:parent.hierarchy_revision};
-    return (await this.store.freezeTaskStartupBase(startupOperationId,taskId,base));
-  }
 
   async assertBaseBinding(task,base) { return (await this.store.assertTaskStartupBaseBinding(task,base)); }}

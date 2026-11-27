@@ -87,13 +87,14 @@ class ProjectTaskDatabaseService {
     if (normalized.id) {
       const existing = this.store.getTask(normalized.id);
       if (existing) {
-        if (!taskCreationMatches(existing, normalized)) {
+        if (!taskCreationMatches(existing, normalized) || (existing.processing_job_id ?? null) !== (options.processingJobId ?? null)) {
           throw new EntityCreationConflictError("Task", normalized.id);
         }
         return existing;
       }
     }
     const task = this.store.createTask(normalized, options.creationOrigin ?? {}, {
+      processingSource: options.processingSource, processingJobId: options.processingJobId,
       creationPending: options.creationPending === true
     });
     return options.creationPending ? task : this.emit("TaskChanged", task, "created");
