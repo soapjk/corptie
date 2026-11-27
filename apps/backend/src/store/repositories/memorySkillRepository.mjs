@@ -1,3 +1,4 @@
+import { readSnapshotEntries, snapshotFields } from "../memoryRecallVersions.mjs";
 import { readMemoryMessageWindow, readExtractionCandidates } from "../dispatchReadQueries.mjs";
 import { activeMemoryIdsForSourceSql, memoryMessageEventPredicate, resolveMemoryMessageRows, readMessageMemoryMarkers, readProvenMemorySources } from "../memoryMessageSources.mjs";
 import { randomUUID } from "node:crypto";
@@ -22,6 +23,7 @@ export class MemorySkillRepository {
   }
 
   createMemory(input = {}) {
+    if (input.ownerType === "work") input = { ...input, ownerType: "project" };
     const association = this.validateMemoryAssociation(input);
     const id = input.id ?? `memory:${randomUUID()}`;
     const now = createdAtFromOrNow();
@@ -607,8 +609,7 @@ export class MemorySkillRepository {
     // Snapshots live in memory_recall_audit_entries. Keeping a second copy in
     // the audit body is what made one recall rewrite megabytes of identical
     // memory text, so the body only keeps the small scoring/injection fields.
-    const { selectedEntries, ...retainedDiagnostics } = diagnostics;
-    const entries = Array.isArray(selectedEntries) ? selectedEntries : [];
+    const { selectedEntries = [], candidateEntries = [], ...retainedDiagnostics } = diagnostics;
     const write = () => {
       this.db.run(
         `INSERT INTO memory_recall_audit (
@@ -620,16 +621,29 @@ export class MemorySkillRepository {
           JSON.stringify(input.selectedIds ?? []), JSON.stringify(retainedDiagnostics),
           retainedDiagnostics.injection?.status ?? null, createdAt]
       );
-      if (entries.length === 0) return;
-      // One statement for the whole batch: json_each expands the snapshots in
-      // order, so a recall with hundreds of memories is still a single write.
-      this.db.run(
-        `INSERT OR IGNORE INTO memory_recall_audit_entries (audit_id, memory_id, position, entry_json)
-         SELECT ?, json_extract(entry.value, '$.id'), entry.key, entry.value
-         FROM json_each(?) AS entry
-         WHERE json_extract(entry.value, '$.id') IS NOT NULL`,
-        [id, JSON.stringify(entries)]
-      );
+      const refs = [];
+      for (const [role, entries] of [["selected", selectedEntries], ["candidate", candidateEntries]]) {
+        const byId = new Map(entries.map(entry => [entry.id, entry]));
+        const ids = role === "selected" ? input.selectedIds ?? [...byId.keys()] : [...byId.keys()];
+        for (const [position, memoryId] of ids.entries()) {
+          const entry = byId.get(memoryId);
+          let revision = input.revisions?.[role]?.[position] ?? null;
+          // Older direct callers supply a captured entry without a revision.
+          // Preserve its own evidence independently of the live version chain.
+          if (revision === null && entry?.content != null && entry.snapshotAtRecall !== false) {
+            const delta = JSON.stringify(snapshotFields(entry));
+            revision = this.selectOne(`SELECT revision FROM memory_versions WHERE memory_id=? AND revision<0
+              AND delta_json=? LIMIT 1`, [memoryId, delta])?.revision;
+            if (revision == null) {
+              revision = this.selectOne("SELECT min(coalesce(min(revision),0),0)-1 AS rev FROM memory_versions WHERE memory_id=?", [memoryId]).rev;
+              this.db.run("INSERT INTO memory_versions VALUES(?,?,?,?)", [memoryId, revision, delta, createdAt]);
+            }
+          }
+          refs.push([id, role, memoryId, position, revision]);
+        }
+      }
+      this.db.run(`INSERT OR IGNORE INTO memory_recall_audit_entries(audit_id,role,memory_id,position,revision)
+        SELECT value->>0,value->>1,value->>2,value->>3,value->>4 FROM json_each(?)`, [JSON.stringify(refs)]);
     };
     if (this.runInTransaction) this.runInTransaction(write); else write();
     this.scheduleSave();
@@ -645,7 +659,7 @@ export class MemorySkillRepository {
     const params = [];
     if (sessionId) { conditions.push("session_id = ?"); params.push(sessionId); }
     if (memoryId) {
-      conditions.push(`id IN (SELECT audit_id FROM memory_recall_audit_entries WHERE memory_id = ?)`);
+      conditions.push(`id IN (SELECT audit_id FROM memory_recall_audit_entries WHERE memory_id = ? AND role='selected')`);
       params.push(memoryId);
     }
     const rows = this.selectAll(`SELECT * FROM memory_recall_audit
@@ -654,12 +668,12 @@ export class MemorySkillRepository {
     const snapshots = this.#recallSnapshots(rows.map((row) => row.id));
     return rows.map((row) => {
       const diagnostics = safeJsonValue(row.diagnostics_json, {});
-      const selectedEntries = snapshots.get(row.id) ?? [];
+      const entries = snapshots.get(row.id) ?? {};
       return {
         id: row.id, sessionId: row.session_id, phase: row.phase, mode: row.mode, reason: row.reason,
         scope: safeJsonValue(row.scope_json, {}), candidateIds: safeJsonValue(row.candidate_ids_json, []),
         selectedIds: safeJsonValue(row.selected_ids_json, []),
-        diagnostics: selectedEntries.length ? { ...diagnostics, selectedEntries } : diagnostics,
+        diagnostics: { ...diagnostics, ...entries },
         createdAt: row.created_at
       };
     });
@@ -671,22 +685,30 @@ export class MemorySkillRepository {
   #recallSnapshots(auditIds) {
     const byAudit = new Map();
     if (auditIds.length === 0) return byAudit;
-    const rows = this.selectAll(
-      `SELECT audit_id, entry_json FROM memory_recall_audit_entries
-       WHERE audit_id IN (${auditIds.map(() => "?").join(",")}) AND entry_json IS NOT NULL
-       ORDER BY audit_id, position`, auditIds);
+    const rows = this.selectAll(`SELECT audit_id,role,memory_id,revision FROM memory_recall_audit_entries
+      WHERE audit_id IN (SELECT value FROM json_each(?)) ORDER BY audit_id,role,position`, [JSON.stringify(auditIds)]);
+    const snapshots = readSnapshotEntries(this.selectAll, rows);
     for (const row of rows) {
-      const entry = safeJsonValue(row.entry_json, null);
-      if (!entry) continue;
-      const list = byAudit.get(row.audit_id) ?? [];
-      list.push(entry);
-      byAudit.set(row.audit_id, list);
+      const entry = snapshots.get(row.memory_id)?.get(row.revision);
+      if (!entry && row.role === "selected") continue;
+      if (!byAudit.has(row.audit_id)) byAudit.set(row.audit_id, {});
+      const roles = byAudit.get(row.audit_id);
+      (roles[row.role + "Entries"] ??= []).push(entry ?? {id:row.memory_id, snapshotAtRecall:false});
     }
     return byAudit;
   }
 
   listSessionMemoryHits(sessionId) {
-    return this.readLatestMemoryHitRows(sessionId).map(memoryHitFromRow);
+    return this.presentMemoryHitRows(this.readLatestMemoryHitRows(sessionId));
+  }
+
+  presentMemoryHitRows(rows) {
+    const snapshots = readSnapshotEntries(this.selectAll, rows);
+    return rows.map(row => {
+      const entry = snapshots.get(row.memory_id)?.get(row.revision);
+      return { memoryId: row.memory_id, diagnostics: entry ? {selectedEntries: [entry]} : {},
+        reason: row.reason, lastHitAt: row.created_at };
+    });
   }
 
   readLatestMemoryHitRows(sessionId, position = null, limit = null) {
@@ -702,17 +724,17 @@ export class MemorySkillRepository {
         ROW_NUMBER() OVER (PARTITION BY entries.memory_id
           ORDER BY audit.created_at DESC, audit.rowid DESC) AS rank
       FROM memory_recall_audit AS audit
-      JOIN memory_recall_audit_entries AS entries ON entries.audit_id = audit.id
+      JOIN memory_recall_audit_entries AS entries ON entries.audit_id = audit.id AND entries.role = 'selected'
       WHERE audit.session_id = ? AND audit.injection_status = 'provider_accepted'
     ), winners AS MATERIALIZED (
       SELECT memory_id, audit_id, audit_rowid, created_at FROM ranked WHERE rank = 1
         ${position ? "AND (created_at < ? OR (created_at = ? AND memory_id > ?))" : ""}
       ORDER BY created_at DESC, memory_id ${limit !== null ? "LIMIT ?" : ""}
     )
-    SELECT winners.memory_id, entries.entry_json, audit.reason, winners.created_at
+    SELECT winners.memory_id, entries.revision, audit.reason, winners.created_at
     FROM winners
     JOIN memory_recall_audit_entries AS entries
-      ON entries.audit_id = winners.audit_id AND entries.memory_id = winners.memory_id
+      ON entries.role = 'selected' AND entries.audit_id = winners.audit_id AND entries.memory_id = winners.memory_id
     JOIN memory_recall_audit AS audit ON audit.rowid = winners.audit_rowid
     ORDER BY winners.created_at DESC, winners.memory_id`, params);
   }
@@ -728,7 +750,7 @@ export class MemorySkillRepository {
         || position[0].length > 64 || position[1].length > 256) throw invalid();
     }
     const rows = this.readLatestMemoryHitRows(sessionId, position, limit + 1);
-    const items = rows.slice(0, limit).map(memoryHitFromRow), last = items.at(-1), hasMore = rows.length > limit;
+    const items = this.presentMemoryHitRows(rows.slice(0, limit)), last = items.at(-1), hasMore = rows.length > limit;
     return { items, hasMore, nextCursor: hasMore
       ? Buffer.from(JSON.stringify([last.lastHitAt, last.memoryId])).toString("base64url") : null };
   }
@@ -986,17 +1008,4 @@ function safeJsonValue(value, fallback) {
   } catch {
     return fallback;
   }
-}
-
-function memoryHitFromRow(row) {
-  const entry = safeJsonValue(row.entry_json, null);
-  // The hit contract still carries a diagnostics object; it now holds only the
-  // snapshot of this memory. Without one (an audit recorded before snapshots
-  // existed) the caller falls back to the memory itself, exactly as before.
-  return {
-    memoryId: row.memory_id,
-    diagnostics: entry ? { selectedEntries: [entry] } : {},
-    reason: row.reason,
-    lastHitAt: row.created_at
-  };
 }

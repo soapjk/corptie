@@ -1,176 +1,132 @@
-// Consolidates recall snapshots into one row per distinct memory text.
-//
-// A recall audit used to copy the full text of every memory it selected into
-// its diagnostics body; the previous split moved those copies into one row per
-// (audit, memory), which fixed the sorter blow-up but still wrote the same
-// 660 distinct texts 191,540 times. This pass replaces both shapes with a
-// single one: `memory_versions` holds one row per distinct text and audits
-// reference it by fingerprint. It also moves the candidate preview out of the
-// diagnostics body, which was another ~60 MB of duplicated snapshots.
-//
-// Sources are unioned, not branched on: a database may still hold the original
-// diagnostics arrays (never split), the split `entry_json` rows, or both. All
-// of them produce the same version rows and references, so this is the only
-// place that knows any historical shape. After it runs, every reader has a
-// single format and no fallback path.
-//
-// Batched by audit rowid and idempotent: every statement is INSERT OR IGNORE
-// and json_remove on an already stripped body is a no-op, so an interrupted
-// upgrade resumes from the start. The legacy table is dropped only after every
-// batch has committed.
-import { memorySnapshotFingerprint, memoryVersionEntryFromMemory,
-  memoryVersionRef, memoryVersionRow } from "../memoryRecallVersions.mjs";
+import { applyDelta, changedFields, installVersionTriggers, snapshotFields, versionTables } from "../memoryRecallVersions.mjs";
 
-const MIGRATION_ID = "memory-recall-versions-v1";
-const BATCH_ROWS = 500;
-const LEGACY_TABLE = "memory_recall_audit_entries_legacy";
-
-const insertVersionsSql = `
-  INSERT OR IGNORE INTO memory_versions
-    (memory_id, fingerprint, content, kind, owner_type, owner_id, primary_topic, created_at)
-  SELECT json_extract(v.value, '$.memory_id'), json_extract(v.value, '$.fingerprint'),
-    json_extract(v.value, '$.content'), json_extract(v.value, '$.kind'),
-    json_extract(v.value, '$.owner_type'), json_extract(v.value, '$.owner_id'),
-    json_extract(v.value, '$.primary_topic'), json_extract(v.value, '$.created_at')
-  FROM json_each(?) AS v
-  WHERE json_extract(v.value, '$.memory_id') IS NOT NULL`;
-
-const insertRefsSql = `
-  INSERT OR IGNORE INTO memory_recall_audit_entries
-    (audit_id, memory_id, position, role, fingerprint)
-  SELECT json_extract(r.value, '$.audit_id'), json_extract(r.value, '$.memory_id'),
-    CAST(json_extract(r.value, '$.position') AS INTEGER), json_extract(r.value, '$.role'),
-    json_extract(r.value, '$.fingerprint')
-  FROM json_each(?) AS r
-  WHERE json_extract(r.value, '$.memory_id') IS NOT NULL`;
-
-const stripBodiesSql = `
-  UPDATE memory_recall_audit
-  SET diagnostics_json = json_remove(diagnostics_json, '$.selectedEntries', '$.candidateEntries'),
-      injection_status = COALESCE(injection_status,
-        json_extract(diagnostics_json, '$.injection.status'))
-  WHERE rowid BETWEEN ? AND ?`;
-
-function parseArray(value) {
-  return Array.isArray(value) ? value : [];
-}
-
-function parseJson(value, fallback) {
-  if (value == null) return fallback;
-  try { return JSON.parse(value); } catch { return fallback; }
-}
-
-function tableHasColumn(selectAll, table, column) {
-  return selectAll(`PRAGMA table_info(${table})`).some(row => row.name === column);
-}
+const migration = "memory-recall-deltas-v1";
+const versions = "memory_versions_upgrade";
+const refs = "memory_refs_upgrade";
 
 export function migrateMemoryRecallVersions({ db, selectAll, selectOne, runInTransaction, onProgress }) {
-  if (selectOne("SELECT 1 AS applied FROM data_migrations WHERE migration_id = ?", [MIGRATION_ID])) return false;
+  if (selectOne("SELECT 1 FROM data_migrations WHERE migration_id=?", [migration])) return false;
+  const columns = table => selectAll(`PRAGMA table_info(${table})`).map(row => row.name);
+  const shape = columns("memory_recall_audit_entries");
+  const legacy = columns("memory_recall_audit_entries_legacy").includes("entry_json");
+  db.run(versionTables(versions, refs));
+  db.run(`CREATE TABLE IF NOT EXISTS memory_delta_cursor(time TEXT, audit_row INTEGER);
+    CREATE INDEX IF NOT EXISTS memory_delta_audit_order ON memory_recall_audit(created_at);`);
 
-  const hasLegacyShape = tableHasColumn(selectAll, "memory_recall_audit_entries", "entry_json");
-  if (hasLegacyShape) db.run(`ALTER TABLE memory_recall_audit_entries RENAME TO ${LEGACY_TABLE}`);
-
-  db.run(`CREATE TABLE IF NOT EXISTS memory_versions (
-    memory_id TEXT NOT NULL,
-    fingerprint TEXT NOT NULL,
-    content TEXT,
-    kind TEXT,
-    owner_type TEXT,
-    owner_id TEXT,
-    primary_topic TEXT,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (memory_id, fingerprint)
-  ) WITHOUT ROWID`);
-  db.run(`CREATE TABLE IF NOT EXISTS memory_recall_audit_entries (
-    audit_id TEXT NOT NULL,
-    memory_id TEXT NOT NULL,
-    position INTEGER NOT NULL,
-    role TEXT NOT NULL,
-    fingerprint TEXT NOT NULL,
-    PRIMARY KEY (audit_id, role, memory_id)
-  ) WITHOUT ROWID`);
-
-  // The whole memory table is ~1,100 rows / 70 KB on the production store.
-  // Loading it once lets audits recorded before snapshots existed acquire a
-  // real version instead of a NULL reference, so readers never need a branch.
-  const memoriesById = new Map(selectAll(
-    `SELECT id, kind, content, owner_type, owner_id, primary_topic FROM memories`
-  ).map(row => [row.id, memoryVersionEntryFromMemory(row)]));
-
-  const bounds = selectOne(
-    "SELECT coalesce(min(rowid), 0) AS low, coalesce(max(rowid), 0) AS high FROM memory_recall_audit");
-  const low = Number(bounds?.low ?? 0);
-  const high = Number(bounds?.high ?? 0);
-  const legacyByAudit = new Map();
-
-  for (let from = low; from <= high; from += BATCH_ROWS) {
-    const to = from + BATCH_ROWS - 1;
-    const audits = selectAll(
-      `SELECT rowid, id, selected_ids_json, diagnostics_json FROM memory_recall_audit
-       WHERE rowid BETWEEN ? AND ?`, [from, to]);
-    legacyByAudit.clear();
-    if (hasLegacyShape) {
-      for (const row of selectAll(
-        `SELECT audit_id, memory_id, position, entry_json FROM ${LEGACY_TABLE}
-         WHERE audit_id IN (SELECT id FROM memory_recall_audit WHERE rowid BETWEEN ? AND ?)`,
-        [from, to])) {
-        const list = legacyByAudit.get(row.audit_id) ?? [];
-        list.push(row);
-        legacyByAudit.set(row.audit_id, list);
+  function readBatch(cursor) {
+    const audits = selectAll(`SELECT rowid,id,created_at,selected_ids_json,diagnostics_json FROM memory_recall_audit
+      ${cursor ? "WHERE (created_at,rowid)>(?,?)" : ""} ORDER BY created_at,rowid LIMIT 64`,
+      cursor ? [cursor.time,cursor.audit_row] : []);
+    if (!audits.length) return [];
+    const ids = [JSON.stringify(audits.map(a => a.id))];
+    const byAudit = new Map();
+    for (const a of audits) {
+      const diag = JSON.parse(a.diagnostics_json);
+      const selected = new Map(JSON.parse(a.selected_ids_json).map((id,i) => [id,{id,position:i}]));
+      const candidate = new Map();
+      for (const [role, map] of [["selected",selected],["candidate",candidate]]) {
+        for (const [i, entry] of (diag[role+"Entries"] ?? []).entries()) {
+          if (entry?.id) map.set(entry.id,{id:entry.id,position:i,entry});
+        }
+      }
+      byAudit.set(a.id,{selected,candidate});
+    }
+    function merge(rows) {
+      for (const row of rows) {
+        const map = byAudit.get(row.audit_id)[row.role];
+        const prior = map.get(row.memory_id);
+        if (!prior?.entry) map.set(row.memory_id,{id:row.memory_id,position:row.position,entry:row.entry_json && JSON.parse(row.entry_json)});
       }
     }
-
-    const versions = [];
-    const refs = [];
-    const createdAt = new Date().toISOString();
-    for (const audit of audits) {
-      const diagnostics = parseJson(audit.diagnostics_json, {});
-      // Prefer the original diagnostics array, then the split entry_json row:
-      // either one is the text that was injected at recall time.
-      const selected = new Map();
-      for (const [position, entry] of parseArray(diagnostics.selectedEntries).entries()) {
-        if (entry?.id && !selected.has(entry.id)) selected.set(entry.id, { entry, position });
-      }
-      for (const row of legacyByAudit.get(audit.id) ?? []) {
-        if (!row.memory_id || selected.has(row.memory_id)) continue;
-        selected.set(row.memory_id, {
-          entry: parseJson(row.entry_json, null) ?? memoriesById.get(row.memory_id)
-            ?? { id: row.memory_id },
-          position: row.position
-        });
-      }
-      for (const [position, id] of parseArray(parseJson(audit.selected_ids_json, [])).entries()) {
-        const key = String(id);
-        if (selected.has(key)) continue;
-        selected.set(key, { entry: memoriesById.get(key) ?? { id: key }, position });
-      }
-
-      for (const { entry, position } of selected.values()) {
-        versions.push(memoryVersionRow(entry, createdAt));
-        refs.push(memoryVersionRef(entry, audit.id, position, "selected"));
-      }
-      for (const [position, entry] of parseArray(diagnostics.candidateEntries).entries()) {
-        if (!entry?.id) continue;
-        versions.push(memoryVersionRow(entry, createdAt));
-        refs.push(memoryVersionRef(entry, audit.id, position, "candidate"));
-      }
+    for (const table of [legacy && "memory_recall_audit_entries_legacy",shape.includes("entry_json") && "memory_recall_audit_entries"].filter(Boolean)) {
+      merge(selectAll(`SELECT *, 'selected' AS role FROM ${table} WHERE audit_id IN (SELECT value FROM json_each(?))`,ids));
     }
-
-    runInTransaction(() => {
-      if (versions.length) db.run(insertVersionsSql, [JSON.stringify(versions)]);
-      if (refs.length) db.run(insertRefsSql, [JSON.stringify(refs)]);
-      db.run(stripBodiesSql, [from, to]);
-    });
-    onProgress?.(from);
+    if (shape.includes("fingerprint")) {
+      merge(selectAll(`SELECT e.*, CASE WHEN v.content IS NOT NULL THEN json_object('id',e.memory_id,'content',v.content,
+        'kind',v.kind,'ownerType',v.owner_type,'ownerId',v.owner_id,'primaryTopic',v.primary_topic) END AS entry_json
+        FROM memory_recall_audit_entries e LEFT JOIN memory_versions v USING(memory_id,fingerprint)
+        WHERE audit_id IN (SELECT value FROM json_each(?))`,ids));
+    }
+    return audits.map(a=>({...a,roles:byAudit.get(a.id)}));
   }
 
+  function scan(cursor,visit) {
+    for (;;) {
+      const batch = readBatch(cursor);
+      if (!batch.length) return;
+      const last = batch.at(-1);
+      cursor = {time:last.created_at,audit_row:last.rowid};
+      visit(batch,cursor);
+      onProgress?.(last.rowid);
+    }
+  }
+
+  // Only a unique observed topic may fill a missing legacy label.
+  const topics = new Map();
+  const topicKey = (id,content) => JSON.stringify([id,content]);
+  scan(null,batch => {
+    for (const a of batch) for (const map of Object.values(a.roles)) for (const {entry} of map.values()) {
+      if (!entry?.primaryTopic) continue;
+      const key = topicKey(entry.id,entry.content);
+      if (!topics.has(key)) topics.set(key,entry.primaryTopic);
+      else if (topics.get(key)!==entry.primaryTopic) topics.set(key,null);
+    }
+  });
+
+  const heads = new Map();
+  for (const row of selectAll(`SELECT * FROM ${versions} ORDER BY memory_id,revision`)) {
+    const state = heads.get(row.memory_id)?.state ?? {};
+    applyDelta(state,JSON.parse(row.delta_json));
+    heads.set(row.memory_id,{state,revision:row.revision});
+  }
+  function observe(id,state,time) {
+    const prev = heads.get(id);
+    const delta = changedFields(prev?.state ?? {},state);
+    if (prev && !Object.keys(delta).length) return prev.revision;
+    const revision = (prev?.revision ?? 0)+1;
+    db.run(`INSERT INTO ${versions} VALUES(?,?,?,?)`,[id,revision,JSON.stringify(delta),time]);
+    heads.set(id,{revision,state});
+    return revision;
+  }
+  scan(selectOne("SELECT * FROM memory_delta_cursor"),(batch,cursor) => runInTransaction(() => {
+    const rows = [];
+    for (const audit of batch) for (const [role,map] of Object.entries(audit.roles)) {
+      for (const {id,position,entry} of map.values()) {
+        let revision = null;
+        if (entry?.content != null && entry.snapshotAtRecall !== false) {
+          const state = snapshotFields(entry);
+          const topic = topics.get(topicKey(id,state.content));
+          if (!state.primaryTopic && topic) state.primaryTopic=topic;
+          revision = observe(id,state,audit.created_at);
+        }
+        rows.push([audit.id,role,id,position,revision]);
+      }
+    }
+    db.run(`INSERT INTO ${refs} SELECT value->>0,value->>1,value->>2,value->>3,value->>4 FROM json_each(?)`,[JSON.stringify(rows)]);
+    db.run("DELETE FROM memory_delta_cursor");
+    db.run("INSERT INTO memory_delta_cursor VALUES(?,?)",[cursor.time,cursor.audit_row]);
+  }));
+
   runInTransaction(() => {
-    if (hasLegacyShape) db.run(`DROP TABLE IF EXISTS ${LEGACY_TABLE}`);
-    db.run("DROP INDEX IF EXISTS idx_memory_recall_entries_memory");
-    db.run(`CREATE INDEX IF NOT EXISTS idx_memory_recall_entries_memory
-      ON memory_recall_audit_entries(memory_id, audit_id) WHERE role = 'selected'`);
-    db.run("INSERT INTO data_migrations (migration_id, applied_at) VALUES (?, ?)",
-      [MIGRATION_ID, new Date().toISOString()]);
+    db.run("UPDATE memories SET owner_type='project' WHERE owner_type='work'");
+    for (const memory of selectAll("SELECT id,content,kind,owner_type,owner_id,primary_topic,updated_at FROM memories")) {
+      const revision = observe(memory.id,snapshotFields(memory),memory.updated_at);
+      db.run("UPDATE memories SET snapshot_revision=? WHERE id=?",[revision,memory.id]);
+    }
+    db.run(`UPDATE memory_recall_audit SET injection_status=coalesce(injection_status,diagnostics_json->>'$.injection.status'),
+      diagnostics_json=json_remove(diagnostics_json,'$.selectedEntries','$.candidateEntries')
+      WHERE injection_status IS NULL OR json_type(diagnostics_json,'$.selectedEntries') IS NOT NULL
+      OR json_type(diagnostics_json,'$.candidateEntries') IS NOT NULL;
+      DROP TABLE IF EXISTS memory_recall_audit_entries;
+      DROP TABLE IF EXISTS memory_recall_audit_entries_legacy;
+      DROP TABLE IF EXISTS memory_versions;
+      ALTER TABLE ${versions} RENAME TO memory_versions;
+      ALTER TABLE ${refs} RENAME TO memory_recall_audit_entries;
+      CREATE INDEX idx_memory_recall_entries_memory ON memory_recall_audit_entries(memory_id,audit_id) WHERE role='selected';
+      DROP TABLE memory_delta_cursor;
+      DROP INDEX memory_delta_audit_order;`);
+    installVersionTriggers(db);
+    db.run("INSERT INTO data_migrations(migration_id,applied_at) VALUES(?,?)",[migration,new Date().toISOString()]);
   });
   return true;
 }
