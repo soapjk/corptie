@@ -668,6 +668,7 @@ enum WorktreeIntegrationRecoveryPolicy {
 }
 
 struct WorktreeConflictResolution: Decodable, Equatable, Sendable {
+    var decisionNotice: ClientUserDecisionNotice?
     let status: String
     let worktreeId: String?
     let conflictKey: String?
@@ -682,6 +683,7 @@ struct WorktreeConflictResolution: Decodable, Equatable, Sendable {
         case status
         case worktreeId
         case conflictKey
+        case decisionNotice
         case workspace
         case taskId
         case sessionId

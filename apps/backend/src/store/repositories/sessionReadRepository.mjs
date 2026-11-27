@@ -295,6 +295,8 @@ export class SessionReadRepository {
       agent: row.agent,
       agentId: row.agent_id ?? agentIdentity?.agent_id ?? null,
       sessionKind,
+      sessionPurpose: row.projection_is_shadow ? "coordinationShadow" : row.processing_source ? "temporaryProcessing" : "ordinary",
+      processingSource: row.processing_source ?? null,
       status: displayStatus,
       executionStatus,
       deliveryStatus,

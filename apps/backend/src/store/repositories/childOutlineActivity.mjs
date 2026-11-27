@@ -10,7 +10,7 @@ export function readChildOutlineActivity(selectAll, ids) {
   const rows = selectAll(`SELECT t.id,t.title,t.parent_task_id,t.creation_state,t.creation_error_code,t.lifecycle_state,
       t.deletion_status,t.deletion_error,CASE WHEN cr.task_id IS NOT NULL THEN NULLIF(cr.phase,'completed') ELSE r.phase END AS recovery_phase,
       CASE WHEN cr.task_id IS NOT NULL THEN cr.error_message ELSE r.last_error END AS last_error,
-      j.status job_status,j.phase job_phase,j.error job_error,
+      j.id job_id,j.status job_status,j.phase job_phase,j.error job_error,
       json_extract(j.details_json,'$.conflictResolution.sessionId') conflict_session,
       json_extract(j.details_json,'$.conflictResolution.status') conflict_status,
       json_extract(j.details_json,'$.conflictResolution.failureReason') conflict_error,
@@ -21,7 +21,7 @@ export function readChildOutlineActivity(selectAll, ids) {
       json_extract(a.state_json,'$.reclamationRequested') AS reclaim_requested,substr(json_extract(a.state_json,'$.reason'),1,512) AS assignment_reason
     FROM tasks t LEFT JOIN child_reclamation_receipts cr ON cr.task_id=t.id LEFT JOIN coordination_shadow_reclamation r ON r.task_id=t.id
     LEFT JOIN child_task_delivery_operations op ON op.rowid=(SELECT rowid FROM child_task_delivery_operations
-      WHERE child_task_id=t.id ORDER BY created_at DESC,rowid DESC LIMIT 1)
+      WHERE child_task_id=t.id AND state<>'superseded' ORDER BY created_at DESC,rowid DESC LIMIT 1)
     LEFT JOIN worktree_integration_jobs j ON op.phase='code' AND j.id=json_extract(op.progress_json,'$.gitJobId')
     LEFT JOIN coordination_progress_assignments a ON a.rowid=(SELECT rowid FROM coordination_progress_assignments
       WHERE task_id=t.id AND state_json IS NOT NULL ORDER BY created_at DESC,rowid DESC LIMIT 1)
@@ -39,7 +39,7 @@ export function readChildOutlineActivity(selectAll, ids) {
       phase = row.recovery_phase === "purge" || row.deletion_status || row.delivery_phase === "cleanup" ? "reclamation" : "delivery";
       if (phase === "delivery" && row.delivery_phase === "code") phase = "code_delivery";
       if (phase === "delivery" && row.delivery_phase === "artifacts") phase = "artifact_delivery";
-      reason = row.last_error || row.deletion_error || row.delivery_error;
+      reason = row.deletion_error || row.delivery_error || (row.delivery_state ? null : row.last_error);
       if (phase === "code_delivery" && row.delivery_state === "waiting" && row.delivery_error_code === "CHILD_DELIVERY_CONFLICT_DECISION") {
         phase = "conflict_resolution";
         state = "waiting_input";
@@ -51,7 +51,7 @@ export function readChildOutlineActivity(selectAll, ids) {
       } else if (row.delivery_state === "waiting" && row.delivery_error_code === "CHILD_PAUSED_BY_USER" && !row.deletion_error) {
         state = "paused";
         reason = row.delivery_error;
-      } else if (row.delivery_state === "waiting" && !row.last_error && !row.deletion_error) state = "waiting_dependency";
+      } else if (row.delivery_state === "waiting" && !row.deletion_error) state = "waiting_dependency";
       else if (reason || ["blocked","failed"].includes(row.delivery_state) || row.deletion_status === "delete_failed") state = "blocked";
       else state = row.delivery_state === "queued" ? "queued" : "running";
     } else if (row.assignment_state) {
@@ -67,6 +67,7 @@ export function readChildOutlineActivity(selectAll, ids) {
       if (row.conflict_session) {
         activity.phase = "conflict_resolution";
         activity.sessionId = row.conflict_session;
+        activity.jobId = row.job_id;
         if (["conflict_waiting_for_user","conflict_resolution_blocked"].includes(row.job_phase)) {
           activity.state = row.job_phase === "conflict_waiting_for_user" ? "waiting_input" : "blocked";
           activity.messageId = row.message_id;

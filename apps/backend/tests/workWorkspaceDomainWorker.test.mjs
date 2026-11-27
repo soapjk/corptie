@@ -177,23 +177,30 @@ test('a conflict question survives a worker restart and its resolution clears th
    details:{...job.details,conflictResolution:{decisionNotice:notice}}});
   const store=await f.restart();
   assert.ok((await store.readChildDiscardNotices()).some(row=>row.id===notice.id && row.body===notice.body && row.messageId===notice.messageId));
+  const card = await store.getSessionItem(notice.sessionId, notice.messageId);
+  assert.equal(card.type, "userInput");
+  assert.equal(card.status, "pending");
+  assert.equal(card.userInput.questions[0].question, notice.body);
   const waiting=await store.getWorktreeIntegrationJob(job.id);
   await store.transitionWorktreeIntegrationJob(waiting,{phase:'conflict_resolution_running',
    details:{...waiting.details,conflictResolution:{status:'running'}}});
+  assert.equal((await store.getSessionItem(notice.sessionId, notice.messageId)).status, "cancelled");
   const notices=await store.readChildDiscardNotices();
   assert.deepEqual(notices.filter(row=>row.id===notice.id).map(row=>row.resolved),[true]);
  }finally{await f.close();}
 });
 
 test('cleanup rejects other tasks and records failure independently of the completed merge',async()=>{
- const id='worktree_integration:cleanup', taskId='task:integration_conflicts:cleanup';
+ const id='worktree_integration:cleanup', taskId='task:opaque-cleanup-helper';
  const f=await fixture(null,taskId,seed=>{
-   seed.db.run("UPDATE tasks SET current_session_id='worker' WHERE id=?",[taskId]);
+   seed.db.run("UPDATE tasks SET current_session_id='worker', processing_source='child_reclamation', processing_job_id=? WHERE id=?",[id,taskId]);
  });
  try{
   const actor={type:'conflict_cleanup',id};
   const job=await f.store.createWorktreeIntegrationJob({id,repositoryId:'repository:one',status:'completed',
     phase:'completed',planFingerprint:'pin',details:{plan:{items:[]},conflictAutomation:{taskId,sessionId:'worker',workspaceId:'wt:one'}}});
+  assert.equal((await f.store.getSession('worker')).sessionPurpose, 'temporaryProcessing');
+  assert.equal((await f.store.getSession('source')).sessionPurpose, 'ordinary');
   assert.equal(await f.store.readTaskDeletionAuthorization(actor,'task:one'),false);
   assert.equal(await f.store.readTaskDeletionAuthorization(actor,taskId),true);
   assert.ok((await f.store.listIntegrationRecoveryIds('')).includes(id));
@@ -208,7 +215,7 @@ test('cleanup rejects other tasks and records failure independently of the compl
 test('pending question survives restart and excludes the conflict task from deletion',async()=>{
  const id='worktree_integration:wait',taskId='task:integration_conflicts:wait';
  const f=await fixture(null,taskId,seed=>{
-   seed.db.run("UPDATE tasks SET current_session_id='worker' WHERE id=?",[taskId]);
+   seed.db.run("UPDATE tasks SET current_session_id='worker', processing_source='child_reclamation', processing_job_id=? WHERE id=?",[id,taskId]);
    seed.upsertTimelineItemProjection('worker',{id:'question',turnId:'turn',type:'userInput',status:'pending'});
  });
  try{

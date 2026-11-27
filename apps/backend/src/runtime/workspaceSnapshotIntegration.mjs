@@ -6,6 +6,14 @@ export async function snapshotBaseForWorktree(store, worktreeId) { return store.
 
 async function scalar(manager,path,args) {return (await manager.gitOutput(path,args)).trim();}
 
+export async function verifiesSnapshotReceipt(manager, path, git, base, receipt, parentHead = "HEAD") {
+  if (!base || !receipt || receipt.childHead !== git.headOid || receipt.baseCommitOid !== base.baseCommitOid
+      || !receipt.parentAfter || !(receipt.resultTree || receipt.resolvedHead)) return false;
+  if (!await manager.gitSucceeds(path, ["merge-base","--is-ancestor",receipt.parentAfter,parentHead])) return false;
+  const result = receipt.resultTree ?? await scalar(manager,path,["rev-parse",receipt.resolvedHead+"^{tree}"]);
+  return await scalar(manager,path,["rev-parse",receipt.parentAfter+"^{tree}"]) === result;
+}
+
 // A temporary commit with an explicit parent selects S as the merge base on
 // Git versions supporting merge-tree --write-tree, without touching any index.
 export async function computeSnapshotMerge(manager,{path,base,ours,theirs}) {

@@ -69,7 +69,7 @@ export function createWorktreeIntegrationServices({
         title,
         priority: "high",
         mainAgentId: agent.agentId
-      }, { creationPending: true });
+      }, { creationPending: true, processingSource: "worktree_management", processingJobId: integrationRunId });
       let session;
       try {
         session = await startPreparedWorkSession({
@@ -130,9 +130,7 @@ export function createWorktreeIntegrationServices({
       return gitWorkspaces.integrationInspectionForProject(path, repositoryId, options);
     },
     inspectCommitProtection: (path) => gitCommitProtection.inspect(path),
-    assertRepositoryWritable:repositoryId=>{
-      if(gitWorkspaces.directCommitRepositories?.has(repositoryId)) throw Object.assign(new Error("A standalone commit is running. Wait for it to finish before integrating."),{code:"REPOSITORY_BUSY",statusCode:409,waitingForDirectCommit:true});
-    },
+    assertRepositoryWritable:(repositoryId, trees) => gitWorkspaces.assertDirectCommitAvailable(repositoryId, trees),
     inspectCommitPolicyFiles: (input) => gitWorkspaces.inspectIntegrationMarkdownFiles(input),
     ignoreCommitPolicyFile: (input) => gitWorkspaces.ignoreIntegrationMarkdownFile(input),
     deleteCommitPolicyFile: (input) => gitWorkspaces.deleteIntegrationMarkdownFile(input),
@@ -230,7 +228,7 @@ export function createWorktreeIntegrationServices({
         const generation = Number(suffix);
         return /^[1-9]\d*$/.test(suffix) && Number.isSafeInteger(generation) ? generation : null;
       };
-      const planTasks = (await store.listTasks()).filter(candidate => planGeneration(candidate) !== null);
+      const planTasks = (await store.listTasks()).filter(candidate => candidate.processing_job_id === job.id && planGeneration(candidate) !== null);
       const existingAutomation = job.conflictAutomation ?? null;
       const recordedTask = existingAutomation?.taskId
         ? (await store.getTask(existingAutomation.taskId))
@@ -327,7 +325,7 @@ export function createWorktreeIntegrationServices({
           `1. 确认仍在本计划的专用 Integration Worktree，基线 HEAD 应为 ${expectedMainHead}。`,
         `2. 在当前 Integration 分支合并来源提交 ${sourceHead}，逐文件分析并解决冲突；不得简单全选 ours 或 theirs。`
         ]),
-        "若双方修改代表互斥的产品行为，且原任务要求无法决定取舍，用执行清单工具将当前步骤标为 blocked，reason 以“需要用户决定：”开头，写明问题、可选行为和影响。宿主以此生成用户通知。收到回答后先将同一步骤改为 inProgress，再继续合并。",
+        "若双方修改代表互斥的产品行为，且原任务要求无法决定取舍，使用结构化用户提问，给出可选行为和影响。若当前工具不支持提问，将清单步骤标为 blocked，reason 以“需要用户决定：”开头。收到回答后先将同一步骤改为 inProgress，再继续合并。",
         "3. 确认没有冲突标记或未合并文件后创建清晰的本地提交。",
         "4. 按当前仓库的约定运行与冲突改动相关的测试和构建。",
         `5. 验证来源提交 ${sourceHead} 已成为当前 Integration HEAD 的祖先，并确认 Integration Worktree 干净。`,
@@ -413,7 +411,8 @@ export function createWorktreeIntegrationServices({
         autoTitleEnabled: false,
         priority: "high",
         mainAgentId: agent.agentId
-      }, { creationPending: true });
+      }, { creationPending: true, processingSource: /^child-delivery:(.+):merge:([a-f0-9]+)$/.test(job.idempotencyKey ?? "")
+        ? "child_reclamation" : "worktree_management", processingJobId: job.id });
       let session;
       try {
         const providerId = settings().newSessionDefaults?.taskCreation?.providerId
@@ -462,5 +461,6 @@ export function createWorktreeIntegrationServices({
     },
     onEvent: emitEvent
   });
+  gitWorkspaces.integrationExecutionOwner = tree => worktreeIntegrationJobService.executionOwner(tree);
   return { projectWorktreeIntegrationService, worktreeIntegrationJobService };
 }

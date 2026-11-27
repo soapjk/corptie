@@ -61,7 +61,8 @@ export class TaskDeletionService {
     const actor = {type:"conflict_cleanup",id:job.id};
     const accepted = await this.request(owner.taskId,{idempotencyKey:"conflict-cleanup:"+job.id,
       deleteWorktree:true,artifactDisposition:"delete",stopRunning:true},actor);
-    const operation = await this.#schedule(accepted.operation.operationId);
+    const operation = ["queued","running"].includes(accepted.operation.state)
+      ? await this.#schedule(accepted.operation.operationId) : accepted.operation;
     if (operation.state !== "succeeded") throw coded(operation.errorCode ?? "TASK_DELETE_INCOMPLETE",
       operation.errorMessage ?? "专用冲突会话清理尚未完成。",409);
     return operation;
@@ -183,8 +184,7 @@ export class TaskDeletionService {
     if (operation.input?.actor?.type !== "child_delivery" || operation.input.actor.id !== deliveryId) {
       throw coded("TASK_DELETE_FORBIDDEN", "Deletion is not owned by this delivery.", 403);
     }
-    if (operation.state === "failed" && operation.retryable && operation.stage === "artifact_cleanup" &&
-        operation.errorCode === "CHILD_DELIVERY_PHASE_CHANGED" && operation.input.artifactDisposition === "retain") {
+    if (operation.state === "failed" && operation.retryable) {
       const replay = await this.#admit(operation.taskId, {...operation.input, idempotencyKey:operation.idempotencyKey}, operation.input.actor);
       if (replay.operation.operationId !== operationId) throw coded("TASK_DELETE_STATE_CONFLICT", "清理作业已变化。", 409);
     }

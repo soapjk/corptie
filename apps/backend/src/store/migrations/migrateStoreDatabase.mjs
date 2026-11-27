@@ -333,6 +333,30 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
       db.run(`UPDATE worktree_integration_jobs SET details_json=json_remove(details_json,'$.operationOutcome')
         WHERE json_valid(details_json) AND json_type(details_json,'$.operationOutcome') IS NOT NULL`);
     });
+    ensureColumn("tasks", "processing_source", "TEXT CHECK(processing_source IN ('child_reclamation','worktree_management'))");
+    ensureColumn("tasks", "processing_job_id", "TEXT");
+    runDataMigrationOnce("integration-processing-purpose-v1", () => {
+      db.run(`UPDATE tasks SET processing_source='worktree_management', processing_job_id=r.id
+        FROM project_integration_runs r WHERE tasks.id=r.conflict_task_id`);
+      for (const binding of ["conflictResolution", "conflictAutomation"]) {
+        db.run(`UPDATE tasks SET processing_source=CASE WHEN j.idempotency_key GLOB 'child-delivery:*:merge:*'
+          THEN 'child_reclamation' ELSE 'worktree_management' END, processing_job_id=j.id
+          FROM worktree_integration_jobs j WHERE json_valid(j.details_json)
+          AND tasks.id=json_extract(j.details_json,'$.${binding}.taskId')`);
+      }
+    });
+    runDataMigrationOnce("pending-conflict-question-cards-v1", () => {
+      const notices = selectAll(`SELECT json_extract(details_json,'$.conflictResolution.decisionNotice') AS notice
+        FROM worktree_integration_jobs WHERE phase='conflict_waiting_for_user' AND status='paused'`);
+      for (const row of notices) {
+        const n = JSON.parse(row.notice);
+        if (!n?.id || n.id !== n.messageId || !n.body) continue;
+        const userInput = {schemaVersion:1,kind:"question",responseMode:"message",isBlocking:false,canCancel:false,
+          questions:[{id:"decision",header:"",question:n.body,isOther:true,isSecret:false,selectionMode:"single"}]};
+        db.run(`UPDATE session_items SET type='userInput',status='pending',raw_metadata_json=?
+          WHERE session_id=? AND id=? AND type='agentMessage'`,[JSON.stringify({userInput,conflictStepId:n.stepId}),n.sessionId,n.id]);
+      }
+    });
     migrateDispatchReadIndexes(db);
     migrateChildOutlineActivity(db);
     migrateMemoryMessageSources({ db, ensureColumn, runDataMigrationOnce });

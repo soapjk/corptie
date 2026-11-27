@@ -169,3 +169,18 @@ test("decision validation rejects duplicate, incomplete, unknown and changed app
     assert.throws(()=>validateDecisions(files,entries),{code:"COMMIT_POLICY_DECISION_INCOMPLETE"});
   assert.throws(()=>validateDecisions([{...files[0],appliedAction:"ignore"}],[{path:"one.md",action:"delete"}]),{code:"COMMIT_POLICY_DECISION_CHANGED"});
 });
+
+test("direct commit ownership follows checkout and ref and release matches the original acquisition", async t => {
+  const {manager} = await fixture(t);
+  const owner = manager.acquireDirectCommit({repositoryId:"repo",worktreeId:"a",ref:"refs/heads/a",operationId:"first"});
+  const other = manager.acquireDirectCommit({repositoryId:"repo",worktreeId:"b",ref:"refs/heads/b",operationId:"second"});
+  assert.throws(() => manager.assertDirectCommitAvailable("repo", ["a"]), {blockingOperationId:"first"});
+  assert.throws(() => manager.assertDirectCommitAvailable("repo", ["c"], "refs/heads/a"), {blockingOperationId:"first"});
+  manager.releaseDirectCommit(owner);
+  const replacement = manager.acquireDirectCommit({...owner,operationId:"third"});
+  manager.releaseDirectCommit(owner);
+  assert.equal(manager.directCommitOwner("repo", ["a"]), replacement);
+  assert.equal(manager.directCommitOwner("repo", ["b"]), other);
+  manager.releaseDirectCommit(replacement);
+  manager.releaseDirectCommit(other);
+});

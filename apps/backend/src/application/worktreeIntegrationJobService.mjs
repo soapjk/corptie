@@ -39,6 +39,7 @@ export class WorktreeIntegrationJobService {
   constructor(options = {}) {
     this.store = options.store;
     this.reclaimConflictTask = options.reclaimConflictTask;
+    this.conflictCleanupRuns = new Map();
     this.assertRepositoryWritable=options.assertRepositoryWritable ?? (()=>{});
     this.hierarchy = new TaskWorktreeHierarchyService({store:this.store});
     this.integrationGraph = new WorktreeIntegrationGraph({ store: this.store, hierarchy: this.hierarchy });
@@ -377,8 +378,8 @@ export class WorktreeIntegrationJobService {
 
   async preflight(repositoryId, options = {}) {
     const repository = (await this.#requireRepository(repositoryId));
-    this.#assertNoActiveJob(repository.id, options.ignoreJobId, true);
     const built = await this.#buildPlan(repository, options);
+    await this.assertRepositoryWritable(repository.id, this.#writeScope({details:built}));
     if (options.automaticFollow && !await this.authorizeAutomaticFollow({ repositoryId: repository.id,
       details: { plan: built.plan, automaticFollow: options.automaticFollow } })) {
       throw new WorktreeIntegrationJobError("AUTO_FOLLOW_NOT_AUTHORIZED", "Automatic follow is disabled or its binding changed.", 409);
@@ -655,6 +656,37 @@ export class WorktreeIntegrationJobService {
     });
   }
 
+  async retireDeliveredJobs(operation, containsSource) {
+    const git = operation.snapshot.git;
+    const jobs = await this.store.listWorktreeIntegrationJobsForWorktree(git.repositoryId, git.worktreeId);
+    for (const job of jobs) {
+      if (job.status !== "paused" || this.activeJobs.has(job.id)) continue;
+      const match = /^child-delivery:(.+):merge:([a-f0-9]+)$/.exec(job.idempotencyKey ?? "");
+      const plan = job.details.plan;
+      if (!match || plan.targetWorktreeId !== git.parentWorktreeId || plan.sourceWorktreeIds?.length !== 1
+          || plan.sourceWorktreeIds[0] !== git.worktreeId) continue;
+      const row = await this.store.readApprovedChildDeliveryRow(match[1]);
+      if (row?.child_task_id !== operation.taskId || row.parent_task_id !== operation.parentTaskId
+          || (row.operation_id !== operation.operationId && row.state !== "superseded")) continue;
+      // Only retire pre-write contention and collisions rejected by Git. A
+      // preserved merge, rollback, or unresolved external effect has its own recovery.
+      const diagnostic = job.details.failureDiagnostic;
+      const contention = job.phase === "awaiting_repository_commit" || diagnostic?.code === "REPOSITORY_BUSY"
+        || diagnostic?.rootCauseCode === "REPOSITORY_BUSY"
+        || diagnostic?.causes?.some(cause => cause.code === "REPOSITORY_BUSY")
+        || /a standalone commit is running/i.test(job.error ?? "");
+      const collision = diagnostic?.code === "UNTRACKED_MERGE_DECISION_REQUIRED"
+        || /untracked working tree files would be overwritten by merge/i.test(job.error ?? "");
+      if ((!contention && !collision) || job.details.conflictResolution?.sessionId || job.details.conflictAutomation?.taskId
+          || job.details.operationOutcome || job.phase.startsWith("rollback_")) continue;
+      if (match[2] !== git.headOid && !await containsSource(match[2])) continue;
+      if (this.activeJobs.has(job.id)) continue;
+      await this.#update(job, {status:"canceled", phase:"superseded", completedAt:new Date().toISOString(),
+        details:{...job.details, supersededByDeliveryId:operation.operationId},
+        auditEvent:"superseded_by_delivered_source", auditData:{deliveryOperationId:operation.operationId, sourceHead:match[2]}});
+    }
+  }
+
   async createCandidate(repositoryId, options = {}) {
     const repository = (await this.#requireRepository(repositoryId));
     const input = requestObject(options);
@@ -729,7 +761,7 @@ export class WorktreeIntegrationJobService {
       candidateFingerprint
     );
     assertCommitProtectionDecisions(built.plan, boundCommitProtectionDecisions);
-    this.#assertNoActiveJob(repository.id, null, false, built.plan);
+    await this.assertRepositoryWritable(repository.id, this.#writeScope({details:built}));
     // No await between this check and admission of the queued job. A message
     // claimed before admission must finish; later messages wait behind the job.
     if (built.plan.operationType !== "sync") await this.hierarchy.assertIdle(built.plan.reservedWorktreeIds ?? built.plan.items.map(item => item.worktreeId), true);
@@ -869,15 +901,15 @@ export class WorktreeIntegrationJobService {
     }
   }
 
-  #assertNoActiveJob(repositoryId) {
-    this.assertRepositoryWritable(repositoryId);
-    // Admission is durable and nonblocking. #run serializes only overlapping
-    // Worktrees, and wakes queued jobs when a predecessor releases its scope.
+  #writeScope(job) {
+    const plan = job.details.plan;
+    return new Set([...(plan.reservedWorktreeIds ?? plan.items.map(item => item.worktreeId)),
+      plan.targetWorktreeId ?? plan.mainWorktreeId].filter(Boolean));
   }
 
-  #writeScope(job) {
-    const plan=job.details.plan;
-    return new Set(plan.reservedWorktreeIds ?? plan.items.map(item=>item.worktreeId));
+  executionOwner(worktreeId) {
+    for (const [jobId, trees] of this.activeJobs) if (trees.has(worktreeId)) return jobId;
+    return null;
   }
 
   #claimExecution(job,scope) {
@@ -944,7 +976,6 @@ export class WorktreeIntegrationJobService {
     );
     assertCommitProtectionDecisions(job.details.plan, boundCommitProtectionDecisions);
     await this.#assertIntegrationScopeFresh(job);
-    this.#assertNoActiveJob(job.repositoryId, job.id, false, job.details.plan);
     if (job.details.plan.operationType !== "sync") await this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds ?? job.details.plan.items.map(item => item.worktreeId), true);
     let updated;
     try {
@@ -979,6 +1010,19 @@ export class WorktreeIntegrationJobService {
       job = await this.#requireJob(jobId);
     }
     return presentJob(job);
+  }
+
+  async resumeConflictAnswer({jobId,sessionId,noticeId}) {
+    const job = await this.store.getWorktreeIntegrationJob(jobId);
+    const current = job?.details.conflictResolution;
+    if (job?.phase !== "conflict_waiting_for_user" || current?.sessionId !== sessionId || current.decisionNotice?.id !== noticeId) return;
+    try {
+      await this.#reconcileConflictResolution(job,true);
+    } catch (error) {
+      if (error.code !== "INTEGRATION_JOB_STATE_CHANGED") throw error;
+      const latest = await this.#requireJob(jobId);
+      if (latest.details.conflictResolution?.decisionNotice?.id === noticeId) throw error;
+    }
   }
 
   async reconcileConflictResolutionSession(sessionId) {
@@ -1323,7 +1367,7 @@ export class WorktreeIntegrationJobService {
 
   async decideCollision(jobId,input) {
     const job=await this.#requireJob(jobId);
-    await this.assertRepositoryWritable(job.repositoryId);
+    await this.assertRepositoryWritable(job.repositoryId, this.#writeScope(job));
     const review=job.details.failureDiagnostic?.collisionReview;
     if(job.status!=="paused" || job.details.conflictResolution?.status==="running" || !review?.fingerprint || review.fingerprint!==input?.fingerprint)
       throw new WorktreeIntegrationJobError("COLLISION_DECISION_STALE","请刷新作业，重新核对当前差异。",409);
@@ -1370,10 +1414,14 @@ export class WorktreeIntegrationJobService {
   }
 
   async retry(jobId) {
-    return this.#withDeliveryTarget(await this.#requireJob(jobId), () => this.#retryJob(jobId));
+    const job = await this.#requireJob(jobId);
+    if (job.phase === "superseded") return presentJob(job);
+    return this.#withDeliveryTarget(job, () => this.#retryJob(jobId));
   }
   async #retryJob(jobId) {
-    let job = await this.#reconcileConflictResolution(await this.#requireJob(jobId));
+    let job = await this.#requireJob(jobId);
+    if (job.phase === "superseded") return presentJob(job);
+    job = await this.#reconcileConflictResolution(job);
     if (job.phase.startsWith("rollback_")) throw new WorktreeIntegrationJobError(
       "JOB_ACTION_UNAVAILABLE", "Review the rollback or explicitly return to integration before retrying.", 409);
     if (job.status !== "paused") {
@@ -2697,7 +2745,7 @@ export class WorktreeIntegrationJobService {
   }
 
   async #assertIntegrationScopeFresh(job) {
-    this.assertRepositoryWritable(job.repositoryId);
+    await this.assertRepositoryWritable(job.repositoryId, this.#writeScope(job));
     const graph = job.details.plan.orchestration;
     if (!graph) {
       if (job.details.plan.operationType !== "sync") await this.hierarchy.assertIdle(job.details.plan.reservedWorktreeIds ?? job.details.plan.items.map(item => item.worktreeId),
@@ -2821,17 +2869,32 @@ export class WorktreeIntegrationJobService {
 
   async #cleanupConflictSession(job) {
     const owner = job.details.conflictAutomation;
-    if (job.status !== "completed" || !owner?.taskId || !owner.sessionId || !this.reclaimConflictTask) return job;
+    if (owner?.cleanup?.state === "completed" || job.status !== "completed" || !owner?.taskId || !owner.sessionId || !this.reclaimConflictTask) return job;
+    const pending = this.conflictCleanupRuns.get(job.id);
+    if (pending) return pending;
+    const run = this.#recordConflictCleanup(job);
+    this.conflictCleanupRuns.set(job.id, run);
+    try { return await run; } finally { this.conflictCleanupRuns.delete(job.id); }
+  }
+
+  async #recordConflictCleanup(job) {
     // This is a terminal side effect. A cleanup failure must never pause or replay the merge.
     try {
       const receipt = await this.reclaimConflictTask(job);
-      await this.store.recordConflictSessionCleanup?.(job.id,{state:"completed",operationId:receipt?.operationId ?? null});
+      const updated = await this.store.recordConflictSessionCleanup?.(job.id,{state:"completed",operationId:receipt?.operationId ?? null});
+      if (updated) {
+        this.onEvent("WorktreeIntegrationJobChanged",{job:presentJob(updated)});
+        return updated;
+      }
     } catch (error) {
       console.warn("[conflict-session-cleanup]",job.id,error.code,redactInlineSecrets(error.message));
       try {
         const updated = await this.store.recordConflictSessionCleanup?.(job.id,{state:"blocked",
           reason:redactInlineSecrets(error.message),code:error.code ?? "CONFLICT_CLEANUP_FAILED"});
-        if (updated) this.onEvent("WorktreeIntegrationJobChanged",{job:presentJob(updated)});
+        if (updated) {
+          this.onEvent("WorktreeIntegrationJobChanged",{job:presentJob(updated)});
+          return updated;
+        }
       } catch (storeError) {
         console.warn("[conflict-cleanup-receipt]",job.id,storeError.code ?? storeError.message);
       }
@@ -3229,7 +3292,7 @@ export class WorktreeIntegrationJobService {
       const ids=await this.store.listOverlappingQueuedJobIds(updated.repositoryId,job.id,[previousTarget],true);
       for(const id of ids) this.#schedule(id);
     }
-    if (["paused", "canceled"].includes(patch.status)) {
+    if (["paused", "canceled"].includes(patch.status) && updated.phase !== "superseded") {
       setImmediate(() => this.reconcileDispatchSafety(updated.id).catch(error => {
         console.warn(`[worktree-integration] dispatch safety check failed job=${updated.id}: ${error.message}`);
       }));
@@ -3328,7 +3391,7 @@ export class WorktreeIntegrationJobService {
         if (pending?.messageId && pending.stepId === wait.stepId && pending.body === wait.question && job.phase === phase) return job;
         const occurredAt = new Date().toISOString();
         const id = "conflict-decision:"+randomUUID();
-        const notice = {id,sessionId:resolution.sessionId,messageId:wait.messageId ?? id,stepId:wait.stepId,
+        const notice = {id,jobId:job.id,sessionId:resolution.sessionId,messageId:wait.messageId ?? id,stepId:wait.stepId,
           title:wait.kind === "blocked" ? "合并冲突处理受阻" : "合并冲突需要你决定",body:wait.question,occurredAt};
         return this.#update(job,{status:"paused",phase,error:null,
           details:{...job.details,conflictResolution:{...resolution,status:"running",failureCode:null,failureReason:null,decisionNotice:notice},
@@ -4159,6 +4222,7 @@ function integrationFailureDiagnostic(job, error) {
   return { schemaVersion: 1, at: new Date().toISOString(),
     code: normalizedErrorCode(error?.code, "INTEGRATION_FAILED"),
     rootCauseCode: normalizedErrorCode(error?.rootCauseCode ?? error?.cause?.code ?? error?.code, "INTEGRATION_FAILED"),
+    ...(error.commitOwner && {commitOwner:error.commitOwner}),
     ...(error.collisionReview && {collisionReview:error.collisionReview}),
     message: text(error?.message ?? "Integration failed."), stdout: text(error?.stdout), stderr: text(error?.stderr), causes,
     stage: error?.failureStage ?? error?.stage ?? job.phase,
@@ -4249,6 +4313,7 @@ function presentCollisionPage(job, collisionOffset) {
 
 function integrationJobAvailableActions(job) {
   if (job.status === "completed") return [];
+  if (job.phase === "superseded") return [];
   if (job.status === "canceled") return ["repreflight"];
   if (job.status === "awaiting_confirmation") return ["confirm", "cancel"];
   if (["queued", "running", "cancellation_requested", "replanning"].includes(job.status)) {

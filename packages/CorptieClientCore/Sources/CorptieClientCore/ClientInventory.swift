@@ -75,12 +75,16 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
     public let archived: Bool
     public let updatedAt: String
 
+    public let sessionPurpose: SessionPurpose?
+
     enum CodingKeys: String, CodingKey {
+        case sessionPurpose
         case parentTaskId, hierarchy, resourceVersion, coordinationEnabled, coordinationDispatches
         case id, title, autoTitleEnabled, workId, lifecycleState, executionStatus, currentSessionId, hasPendingScheduledWake, deletionStatus, archived, updatedAt
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        sessionPurpose = try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
         parentTaskId = try container.decodeIfPresent(String.self, forKey: .parentTaskId)
         hierarchy = try container.decodeIfPresent(TaskHierarchySummary.self, forKey: .hierarchy)
         resourceVersion = try container.decodeIfPresent(Int.self, forKey: .resourceVersion)
@@ -117,12 +121,16 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     public let lastMessageAt: String?
     public let updatedAt: String
 
+    public let sessionPurpose: SessionPurpose?
+
     enum CodingKeys: String, CodingKey {
+        case sessionPurpose
         case id, logicalSessionId, title, workId, taskId, sessionKind, executionStatus, activityStatus, summary
         case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        sessionPurpose = try container.decodeIfPresent(SessionPurpose.self, forKey: .sessionPurpose)
         verificationPause = try container.decodeIfPresent(ClientVerificationPause.self, forKey: .verificationPause)
         id = try container.decode(String.self, forKey: .id)
         logicalSessionId = try container.decodeIfPresent(String.self, forKey: .logicalSessionId)

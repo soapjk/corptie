@@ -369,7 +369,7 @@ extension UnifiedConsoleView {
         guard let selectedWorkId else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return entityClient.tasks
-            .filter { !ConflictSessionNavigation.isInternalTask($0.id) && $0.workId == selectedWorkId && $0.lifecycleState != "done" && $0.archived != true }
+            .filter { ($0.sessionPurpose ?? .ordinary) == .ordinary && $0.workId == selectedWorkId && $0.lifecycleState != "done" && $0.archived != true }
             .filter { task in
                 query.isEmpty
                     || task.title.localizedCaseInsensitiveContains(query)

@@ -247,6 +247,7 @@ struct UnifiedConsoleView: View {
                 restoreConsoleContentIfNeeded()
             }
         }
+        .sheet(item: $router.processingTarget) { MacConflictProcessingPanel(target: $0) }
         .sheet(item: $workPendingEdit) { work in
             WorkDetailView(work: work)
         }
@@ -1370,7 +1371,7 @@ private struct ConflictDecisionInboxView: View {
                                 Text(notice.body).fixedSize(horizontal: false, vertical: true)
                                 Button("查看待处理消息") {
                                     showing = false
-                                    NotificationCenter.default.openConversation(sessionId: notice.sessionId, messageId: notice.messageId)
+                                    AppDelegate.shared?.openProcessing(session: notice.sessionId, message: notice.messageId, title: notice.title, reason: notice.body, jobID: notice.jobId)
                                 }
                             }
                         }
@@ -1378,5 +1379,48 @@ private struct ConflictDecisionInboxView: View {
                 }.frame(width: 360, height: 240)
             }
         }
+    }
+}
+
+struct MacConflictProcessingPanel: View {
+    let target: ConflictProcessingTarget
+
+    var body: some View {
+        ConflictProcessingPanel(target: target, recovery: { id, retry in
+            let url = BackendClient.shared.baseURL.appending(path: "worktree-management/jobs").appending(path: id)
+            @MainActor func request(_ request: URLRequest) async throws -> WorktreeIntegrationJob {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    throw BackendError.message(BackendClient.errorMessage(from: data) ?? "合并作业请求失败。")
+                }
+                return try JSONDecoder().decode(WorktreeIntegrationJobEnvelope.self, from: data).job
+            }
+            let job = try await request(URLRequest(url: url))
+            guard job.supports("retry"), job.phase != "conflict_waiting_for_user" else {
+                if retry { throw NSError(domain: "CorptieIntegration", code: 409, userInfo: [NSLocalizedDescriptionKey: "作业状态已变化，当前无法重试。"]) }
+                return false
+            }
+            if retry {
+                var command = URLRequest(url: url.appending(path: "retry"))
+                command.httpMethod = "POST"
+                command.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                command.httpBody = Data("{}".utf8)
+                _ = try await request(command)
+            }
+            return !retry
+        }) { id in
+            let base = BackendClient.shared.baseURL.appending(path: "sessions").appending(path: target.sessionID)
+            var url = URLComponents(url: base.appending(path: "timeline/window"), resolvingAgainstBaseURL: false)
+            url?.queryItems = [URLQueryItem(name: "anchorKind", value: "item"), URLQueryItem(name: "anchor", value: id),
+                URLQueryItem(name: "before", value: "1"), URLQueryItem(name: "after", value: "1")]
+            guard let endpoint = url?.url else { throw URLError(.badURL) }
+            let page = try await BackendClient.requestEarlierHistoryPage(at: endpoint)
+            guard let item = page.items.first(where: { $0.id == id }) else {
+                throw BackendError.message("该问题已移除。请查看子任务的最新状态。")
+            }
+            return (item.userInput, item.status)
+        } respond: { id, answers, action in
+            try await BackendClient.shared.respondToUserInput(sessionID: target.sessionID, itemID: id, answers: answers, action: action)
+        }.frame(width: 520, height: 410)
     }
 }

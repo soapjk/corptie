@@ -65,7 +65,7 @@ const reads=[
   "readDeletionWorktreeTasks",
   "readWorktreeOwnedByStartup",
   "readWorkspaceProviderEffects",
-  "readWorkspaceSnapshotBase",
+  "readWorkspaceSnapshotBase", "readDeliveredSnapshotReceipt",
   "readTaskDeletionRecoveryScope",
   "readMarkdownCommitOwners",
   "assertMarkdownCommitWritable",

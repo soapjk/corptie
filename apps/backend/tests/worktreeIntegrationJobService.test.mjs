@@ -2934,3 +2934,33 @@ test("collision pages retain partial decisions and reject concurrent stale edits
   await assert.rejects(decide({mode:"save",draftRevision:0,files:[]}),{code:"COLLISION_DRAFT_CHANGED"});
   await assert.rejects(decide({mode:"apply",draftRevision:1,files:[]}),{code:"COLLISION_DECISIONS_REQUIRED"});
 });
+
+test("asynchronous checkout contention prevents integration admission", async () => {
+  const {service} = memoryFixture();
+  service.assertRepositoryWritable = async (repositoryId, trees) => {
+    assert.equal(repositoryId, "repository:1");
+    assert.ok(trees.has("wt:feature"));
+    await Promise.resolve();
+    throw Object.assign(new Error("direct commit"), {code:"REPOSITORY_BUSY"});
+  };
+  await assert.rejects(service.preflight("repository:1"), {code:"REPOSITORY_BUSY"});
+});
+
+test("cleanup retires only bound inactive deliveries whose source was preserved", async () => {
+  const {service,store} = memoryFixture();
+  const git = {repositoryId:"repository:1",worktreeId:"wt:feature",parentWorktreeId:"wt:main",headOid:"bbbb"};
+  const operation = {operationId:"delivery:current",taskId:"child",parentTaskId:"parent",snapshot:{git}};
+  const plan = {items:[],targetWorktreeId:git.parentWorktreeId,sourceWorktreeIds:[git.worktreeId]};
+  const paused = (head,details = {}) => store.createWorktreeIntegrationJob({repositoryId:git.repositoryId,
+    status:"paused",phase:"awaiting_repository_commit",idempotencyKey:"child-delivery:delivery:old:merge:"+head,
+    details:{plan,...details}});
+  const old = paused("aaaa"), unrelated = paused("cccc"), live = paused("dddd",{conflictResolution:{sessionId:"live"}});
+  store.listWorktreeIntegrationJobsForWorktree = () => store.listWorktreeIntegrationJobs();
+  store.readApprovedChildDeliveryRow = () => ({operation_id:"delivery:old",child_task_id:"child",parent_task_id:"parent",state:"superseded"});
+  await service.retireDeliveredJobs(operation, async head => head === "aaaa");
+  assert.equal(store.getWorktreeIntegrationJob(old.id).phase, "superseded");
+  assert.equal(store.getWorktreeIntegrationJob(unrelated.id).status, "paused");
+  assert.equal(store.getWorktreeIntegrationJob(live.id).status, "paused");
+  await service.retireDeliveredJobs(operation, async head => head === "aaaa");
+  assert.deepEqual((await service.retry(old.id)).availableActions, []);
+});

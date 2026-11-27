@@ -1,3 +1,4 @@
+import { conflictStepAnswered } from "./conflictDecisionState.mjs";
 import { sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 
 export function readParentDeliveryWorktree(store, worktreeId) {
@@ -40,7 +41,7 @@ export function readConflictDecisionWait(store, taskId, sessionId, instructionId
   // An asynchronous question can remain pending when the user replies in chat.
   // Only supersede questions within the completed instruction and binding.
   const request = store.selectOne(`SELECT id,raw_metadata_json FROM session_items WHERE session_id=?
-    AND type='userInput' AND status='pending' AND NOT (
+    AND type='userInput' AND status='pending' AND json_extract(raw_metadata_json,'$.conflictStepId') IS NULL AND NOT (
       binding_id IS ? AND created_at BETWEEN COALESCE(?,'') AND COALESCE(?,'')
       AND COALESCE(json_extract(raw_metadata_json,'$.userInput.responseMode'),'')='message')
     ORDER BY created_at DESC LIMIT 1`,[sessionId,completed?.anchorBindingId ?? null,
@@ -55,6 +56,7 @@ export function readConflictDecisionWait(store, taskId, sessionId, instructionId
   if (!plan || plan.closed) return null;
   const step = plan.steps.find(step => step.status === "blocked" &&
     (step.reason?.startsWith("需要用户决定：") || /等待用户(?:选择|决定)/u.test(step.reason ?? "")));
+  if (step && conflictStepAnswered(store, sessionId, plan, step)) return {answered:true};
   if (step) return {stepId:step.stepId, question:step.reason.replace(/^需要用户决定：/u,"").trim()};
   const blocked = plan.steps.find(item => item.status === "blocked" && item.reason?.trim());
   return blocked ? {kind:"blocked",stepId:blocked.stepId,question:blocked.reason} : {inProgress:plan.steps.some(item => item.status === "inProgress")};

@@ -1962,7 +1962,8 @@ function makeCoordinationEffectDispatcher() {
       "verification.interrupt": input => verificationBudgetService.executeInterruptEffect(input),
       "verification.cancel_process": ({ instructionId }) => verificationBudgetService.cancelProcess(instructionId),
       "verification.resume": ({ instructionId }) => verificationBudgetService.resumeBudget(instructionId),
-      "child.delivery": input => childTaskDeliveryService.executeDeliveryEffect(input),
+      "child.delivery": (input, claim) => childTaskDeliveryService.executeDeliveryEffect(input, claim),
+      "integration.answer": input => worktreeIntegrationJobService.resumeConflictAnswer(input),
       "child.shadow_blocked": async ({ operationId, revision }) => {
         const operation = await childTaskDeliveryService.repository.getOperation(operationId);
         if (operation?.state === "blocked" && operation.revision === revision) await shadowSessionService.deliveryBlocked(operation, sessionMailbox);

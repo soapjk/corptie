@@ -259,7 +259,7 @@ struct ConsoleTaskRowContent: View {
             }
             if let activity = outlineActivity, let sessionId = activity.sessionId {
                 Button {
-                    NotificationCenter.default.openConversation(sessionId: sessionId, messageId: activity.messageId)
+                    AppDelegate.shared?.openProcessing(session: sessionId, message: activity.messageId, title: activity.title, reason: activity.reason, jobID: activity.jobId)
                 } label: {
                     OutlineActivityLabel(activity: activity).padding(.vertical, 4)
                 }

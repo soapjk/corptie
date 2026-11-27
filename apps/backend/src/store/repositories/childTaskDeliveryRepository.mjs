@@ -9,12 +9,14 @@ export class ChildTaskDeliveryRepository {
     if (existing) return this.getOperation(existing.operation_id);
     const active = this.store.selectOne("SELECT state FROM child_task_delivery_operations WHERE child_task_id=? AND (state IN ('queued','running','waiting') OR (state='blocked' AND error_code=?)) LIMIT 1", [snapshot.taskId, DELIVERY_RECEIPT_MISSING]);
     if (active) throw failure("CHILD_DELIVERY_ACTIVE", "该子任务已有收尾作业。");
-    this.store.db.run("UPDATE child_task_delivery_operations SET state='superseded',revision=revision+1 WHERE child_task_id=? AND state='blocked'",[snapshot.taskId]);
     const id = `child-delivery:${randomUUID()}`, now = new Date().toISOString();
-    this.store.db.run(`INSERT INTO child_task_delivery_operations
+    this.store.runInTransaction(() => {
+      this.store.db.run("UPDATE child_task_delivery_operations SET state='superseded',progress_json=json_set(progress_json,'$.supersededByOperationId',?),updated_at=?,revision=revision+1 WHERE child_task_id=? AND state='blocked'",[id,now,snapshot.taskId]);
+      this.store.db.run(`INSERT INTO child_task_delivery_operations
       (operation_id,child_task_id,parent_task_id,work_id,approval_operation_id,snapshot_json,actor_json,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?)`, [id,snapshot.taskId,snapshot.parentTaskId,snapshot.workId,approval.operationId,
       JSON.stringify(snapshot),JSON.stringify(actor),now,now]);
+    });
     this.store.scheduleSave();
     return this.getOperation(id);
   }
@@ -41,7 +43,7 @@ export class ChildTaskDeliveryRepository {
   }
   claimOperation(operation) { return this.advanceOperation(operation, { state: "running", errorCode: null, errorMessage: null }); }
   listRecoverableOperations() {
-    return this.store.selectAll("SELECT operation_id FROM child_task_delivery_operations WHERE state IN ('queued','running','waiting') ORDER BY created_at")
+    return this.store.selectAll("SELECT operation_id FROM child_task_delivery_operations d WHERE state IN ('queued','running','waiting') AND NOT EXISTS (SELECT 1 FROM coordination_waits w WHERE w.owner=d.operation_id) ORDER BY created_at")
       .map(row => this.getOperation(row.operation_id));
   }
   listParentDeliveries(parentTaskId, cursor = null, limit = 5) {

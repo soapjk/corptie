@@ -645,6 +645,7 @@ final class AppTabRouter: ObservableObject {
     /// 角色与记忆是设置内的分类。它们仍需从会话/任务详情直达，
     /// 因此跳转请求以「目标设置分类」表达，而不是新增一级页面。
     @Published var pendingSettingsTab: SettingsTab?
+    @Published var processingTarget: ConflictProcessingTarget?
     @Published private(set) var pendingWorktreeNavigation: WorktreeNavigationRequest?
     @Published var navigationError: String?
     @Published var resourceFocus: ClientResourceFocus?

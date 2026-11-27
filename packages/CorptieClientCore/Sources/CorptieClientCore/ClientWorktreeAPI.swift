@@ -438,6 +438,7 @@ public struct ClientWorktreeProgress: Decodable, Equatable, Sendable {
 }
 
 public struct ClientWorktreeConflictResolution: Decodable, Equatable, Sendable {
+    public var decisionNotice: ClientUserDecisionNotice?
     public let status: String
     public let worktreeId: String?
     public let taskId: String?
@@ -447,6 +448,7 @@ public struct ClientWorktreeConflictResolution: Decodable, Equatable, Sendable {
     public let sessionStatus: String?
     // Legacy transport names remain stable; business code uses Role.
     enum CodingKeys: String, CodingKey {
+        case decisionNotice
         case status
         case worktreeId
         case taskId

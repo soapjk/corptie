@@ -1,7 +1,7 @@
 import { lstat } from "node:fs/promises";
 import { DELIVERY_RECEIPT_MISSING, missingDeliveryReceipt } from "../domain/childDeliveryReceipt.mjs";
 import { redactInlineSecrets } from "../utils/providerRawMetadata.mjs";
-import { snapshotBaseForWorktree } from "../runtime/workspaceSnapshotIntegration.mjs";
+import { snapshotBaseForWorktree, verifiesSnapshotReceipt } from "../runtime/workspaceSnapshotIntegration.mjs";
 import {AsyncCoordinationPort,installCoordinationMethods} from "./asyncCoordinationServices.mjs";
 import { TaskWorktreeHierarchyService } from "./taskWorktreeHierarchyService.mjs";
 import {MANUAL_CHILD_STOP} from "./manualChildStop.mjs";
@@ -31,7 +31,13 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     this.hierarchy=new TaskWorktreeHierarchyService({store});this.inFlight=new Map();this.preparing=new Map();this.pending=new Set();
     this.deletionService.stageChildArtifacts=operation=>this.artifactService.childCleanup.stage(operation);
     this.deletionService.preservesUnboundStartup=async (taskId,id)=>{const op=await this.assertAuthority(id);return op.taskId===taskId && op.phase==="cleanup" && Boolean(op.progress.preserveStartup);};
-    this.deletionService.prepareChildDelivery=id=>this.prepareCleanup(id);
+    this.deletionService.prepareChildDelivery=async id=>{
+      try { return await this.prepareCleanup(id); }
+      catch (error) {
+        if (!error.wait) throw error;
+        return this.park(await this.getOperation(id),{errorCode:error.code,errorMessage:error.message},error.wait);
+      }
+    };
   }
   async recover(){
     let cursor={},processed=0;
@@ -156,9 +162,14 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       throw error;
     }
   }
-  executeDeliveryEffect({operationId}) {
+  async executeDeliveryEffect({operationId,expectedRevision},claim = null) {
+    if (expectedRevision != null) {
+      await this.inFlight.get(operationId);
+      const current = await this.repository.getOperation(operationId);
+      if (current?.revision !== expectedRevision || current.state !== "waiting") return;
+    }
     if(this.inFlight.has(operationId))return this.inFlight.get(operationId);
-    const flight=this.drive(operationId).finally(async()=>{this.inFlight.delete(operationId);if(this.pending.delete(operationId))await this.wake(operationId);});
+    const flight=this.drive(operationId,claim).finally(async()=>{this.inFlight.delete(operationId);if(this.pending.delete(operationId))await this.wake(operationId);});
     this.inFlight.set(operationId,flight);return flight;
   }
   async assertVersion(operation){await this.assertAuthority(operation.operationId);return this.refreshDeliveryInputs(operation);}
@@ -173,27 +184,26 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     const current=await this.prepareVersion(operation.taskId,{operationId:operation.operationId,preserveStartup:operation.progress.preserveStartup,revalidate:async()=>(await this.assertAuthority(operation.operationId)),policyVersion:scope.reclaim ? 3 : operation.snapshot.version});
     return this.refreshInputs(operation,current);
   }
+  async sourceDelivered(git, path, job = null) {
+    if (await this.gitWorkspaces.gitSucceeds(path, ["merge-base","--is-ancestor",git.headOid,"HEAD"])) return true;
+    const base = await snapshotBaseForWorktree(this.store, git.worktreeId);
+    if (!base) return false;
+    const treeOf = async oid => (await this.gitWorkspaces.gitOutput(path, ["rev-parse",oid+"^{tree}"])).trim();
+    if (await treeOf(git.headOid) === base.baseTreeOid) return true;
+    if (!matchesDeliveryJob(job, git) || job.status !== "completed") return false;
+    const receipt = job.plan.items.find(item => item.worktreeId === git.worktreeId)?.snapshotReceipt;
+    return verifiesSnapshotReceipt(this.gitWorkspaces, path, git, base, receipt);
+  }
+
   async ensureCodeDelivered(operation) {
     if(!operation.snapshot.git) return true;
     const git=operation.snapshot.git;
     const parent=(await this.store.getGitWorktree(git.parentWorktreeId)), path=parent?.canonicalPath || parent?.path;
     if(!path) throw failure("TASK_DELIVERY_BINDING_CHANGED","父工作区不可用。");
-    const snapshotBase=(await snapshotBaseForWorktree(this.store,git.worktreeId));
-    if(snapshotBase && (await this.gitWorkspaces.gitOutput(path,["rev-parse",`${git.headOid}^{tree}`])).trim()===snapshotBase.baseTreeOid) return true;
-    const verifyReceipt=async job=>{
-      const receipt=job?.plan?.items?.find(item=>item.worktreeId===git.worktreeId)?.snapshotReceipt;
-      if(!receipt || receipt.childHead!==git.headOid || receipt.baseCommitOid!==snapshotBase.baseCommitOid) return false;
-      if(!await this.gitWorkspaces.gitSucceeds(path,["merge-base","--is-ancestor",receipt.parentAfter,"HEAD"])) return false;
-      const tree=(await this.gitWorkspaces.gitOutput(path,["rev-parse",`${receipt.parentAfter}^{tree}`])).trim();
-      return receipt.resultTree ? tree===receipt.resultTree : receipt.resolvedHead
-        && tree===(await this.gitWorkspaces.gitOutput(path,["rev-parse",`${receipt.resolvedHead}^{tree}`])).trim();
-    };
-    // A merge performed outside the original job also delivers the pinned commit,
-    // including when the child was created from a workspace snapshot.
-    if(await this.gitWorkspaces.gitSucceeds(path,["merge-base","--is-ancestor",git.headOid,"HEAD"])) return true;
+    if (await this.sourceDelivered(git, path)) return true;
 
     let job=operation.progress.gitJobId && (await this.jobs.get(operation.progress.gitJobId));
-    if(job && ["running","cancellation_requested","replanning"].includes(job.status)) return false;
+    if(job && ["running","cancellation_requested","replanning"].includes(job.status)) throw waitForJob(job);
     if(job?.status==="completed") {
       const source=job.plan?.items?.find(item=>item.worktreeId===git.worktreeId);
       if((source?.commitHead ?? source?.sourceHeadBefore)!==git.headOid) job=null;
@@ -201,9 +211,9 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     if (!job || job.status === "queued" || waitingForDeliveryResource(job, git)) {
       const owner = (await this.integrationOwners(git.repositoryId, git.parentWorktreeId))
         .find(other => other.id !== job?.id && unresolvedMergeTarget(other) === git.parentWorktreeId);
-      if (owner) throw failure("REPOSITORY_BUSY", `父工作树正在处理合并冲突（作业 ${owner.id}）。该作业释放工作树后自动继续交付。`);
+      if (owner) throw waiting({condition:"merge_target",resource:git.parentWorktreeId},"REPOSITORY_BUSY", `父工作树正在处理合并冲突（作业 ${owner.id}）。该作业释放工作树后自动继续交付。`);
     }
-    if(job?.status === "queued") return false;
+    if(job?.status === "queued") throw waitForJob(job);
     if(!job) {
       (await this.assertAuthority(operation.operationId));
       (await this.hierarchy.assertIdle([git.worktreeId],true));
@@ -211,19 +221,19 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       operation=(await this.advance(operation,{progress:{...operation.progress,gitJobId:job.id}}));
       job=(await this.jobs.get(job.id));
     }
-    if (job?.status==="paused" && matchesDeliveryJob(job,git) && !operation.progress.collisionRechecked
+    if (job?.status==="paused" && matchesDeliveryJob(job,git) && operation.progress.collisionRetryGeneration !== (operation.progress.retryGeneration ?? 0)
         && job.failureDiagnostic?.code==="CONFLICT_FALLBACK_RETRY_EXHAUSTED"
         && /untracked working tree files would be overwritten by merge/i.test(job.error ?? "")) {
       await this.assertAuthority(operation.operationId);
-      await this.advance(operation,{progress:{...operation.progress,collisionRechecked:true}});
+      await this.advance(operation,{progress:{...operation.progress,collisionRetryGeneration:operation.progress.retryGeneration ?? 0}});
       await this.jobs.retry(job.id);
       return false;
     }
     if (job?.status === "paused" && matchesDeliveryJob(job, git)) {
       if (job.phase === "conflict_resolution_blocked" && job.conflictResolution?.decisionNotice)
-        throw failure("CHILD_DELIVERY_CONFLICT_BLOCKED",job.conflictResolution.decisionNotice.body);
+        throw waitForJob(job,"CHILD_DELIVERY_CONFLICT_BLOCKED",job.conflictResolution.decisionNotice.body);
       if (job.phase === "conflict_waiting_for_user" && job.conflictResolution?.decisionNotice)
-        throw failure("CHILD_DELIVERY_CONFLICT_DECISION",job.conflictResolution.decisionNotice.body);
+        throw waitForJob(job,"CHILD_DELIVERY_CONFLICT_DECISION",job.conflictResolution.decisionNotice.body);
       const item = job.plan.items.find(entry => entry.worktreeId === git.worktreeId);
       if (["conflict","conflict_resolution_preparing","conflict_resolution_running"].includes(job.phase) && item.mergeStatus === "conflict"
           && job.failureDiagnostic?.code !== "UNTRACKED_MERGE_DECISION_REQUIRED") {
@@ -249,26 +259,28 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
         if (job.status !== "paused") return false;
         const session = job.conflictResolution?.sessionId ?? job.conflictAutomation?.sessionId;
         const progress = session ? `处理会话 ${session}` : "正在准备冲突工作区";
-        throw failure("CHILD_DELIVERY_RESOLVING_CONFLICT", `Git 作业 ${job.id} 有 ${item.conflictFiles?.length ?? 0} 个冲突文件，${progress}。`);
+        throw waitForJob(job,"CHILD_DELIVERY_RESOLVING_CONFLICT", `Git 作业 ${job.id} 有 ${item.conflictFiles?.length ?? 0} 个冲突文件，${progress}。`);
       }
       const review = job.failureDiagnostic?.collisionReview;
       if (job.failureDiagnostic?.code === "UNTRACKED_MERGE_DECISION_REQUIRED" && review) {
         const head = (await this.gitWorkspaces.gitOutput(path, ["rev-parse","HEAD"])).trim();
-        if (head !== (review.targetHead ?? job.failureDiagnostic.expectedHead) && head !== operation.progress.collisionRecheckedHead) {
+        const changed = head !== (review.targetHead ?? job.failureDiagnostic.expectedHead);
+        const fullReview = review.total > review.differentFiles.length
+          ? (await this.store.getWorktreeIntegrationJob(job.id))?.details.failureDiagnostic?.collisionReview : review;
+        const fingerprint = changed ? head : fullReview && await this.gitWorkspaces.collisionFingerprint?.(path, fullReview, head);
+        if (fingerprint && fingerprint !== review.fingerprint && fingerprint !== operation.progress.collisionRecheckedFingerprint) {
           const owner = (await this.integrationOwners(git.repositoryId, git.parentWorktreeId))
             .find(other => other.id !== job.id && unresolvedMergeTarget(other) === git.parentWorktreeId);
-          if (owner) throw failure("REPOSITORY_BUSY", `等待冲突作业 ${owner.id} 释放父工作树后重新比较文件。`);
+          if (owner) throw waiting({condition:"merge_target",resource:git.parentWorktreeId},"REPOSITORY_BUSY", `等待冲突作业 ${owner.id} 释放父工作树后重新比较文件。`);
           await this.assertAuthority(operation.operationId);
-          await this.advance(operation,{progress:{...operation.progress,collisionRecheckedHead:head}});
+          await this.advance(operation,{progress:{...operation.progress,collisionRecheckedFingerprint:fingerprint}});
           await this.jobs.retry(job.id);
           return false;
         }
       }
     }
     if (waitingForDeliveryResource(job, git)) {
-      if (this.gitWorkspaces.directCommitRepositories?.has(git.repositoryId)) {
-        throw Object.assign(failure("REPOSITORY_BUSY", "仓库正在提交，提交结束后会继续原有合并作业。"), {waitingForDirectCommit:true});
-      }
+      this.gitWorkspaces.assertDirectCommitAvailable?.(git.repositoryId, [git.worktreeId, git.parentWorktreeId]);
       (await this.hierarchy.assertIdle([git.worktreeId], false));
       (await this.assertAuthority(operation.operationId));
       (await this.jobs.retry(job.id));
@@ -281,10 +293,10 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       throw failure(code, `Git 作业 ${job.id} 暂停交付：${detail}`);
     }
     if(job.status==="completed") {
-      if(snapshotBase ? !await verifyReceipt(job) : !await this.gitWorkspaces.gitSucceeds(path,["merge-base","--is-ancestor",git.headOid,"HEAD"])) throw failure("CHILD_DELIVERY_GIT_UNPROVEN","Git 作业未证明子版本已进入父分支。");
+      if(!await this.sourceDelivered(git,path,job)) throw failure("CHILD_DELIVERY_GIT_UNPROVEN","Git 作业未证明子版本已进入父分支。");
       return true;
     }
-    return false;
+    throw waitForJob(job);
   }
   async ensureArtifactsDelivered(operation) {
     for(const pin of operation.snapshot.artifacts) {
@@ -327,7 +339,23 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     await this.assertAuthority(operation.operationId);
     const existing=operation.progress.deletionOperationId && (await this.deletionService.getOperation(operation.progress.deletionOperationId));
     if(existing?.state==="succeeded") return operation;
-    if(existing?.state==="failed" && existing.operationId !== operation.progress.retryArtifactDeletionId) throw failure("CHILD_DELIVERY_CLEANUP_FAILED",existing.errorMessage || "资源清理失败。");
+    if(existing?.state==="failed" && !existing.retryable) throw failure("CHILD_DELIVERY_CLEANUP_FAILED",existing.errorMessage || "资源清理失败。");
+    const git = operation.snapshot.git;
+    if (git && !existing?.result?.cleanup?.removalStarted && !existing?.result?.cleanup?.worktreeRemoved) {
+      const parent = await this.store.getGitWorktree(git.parentWorktreeId);
+      const path = parent?.canonicalPath || parent?.path;
+      if (!path) throw failure("TASK_DELIVERY_BINDING_CHANGED","清理前无法定位交付目标工作树。");
+      const job = operation.progress.gitJobId && await this.store.getWorktreeIntegrationJob(operation.progress.gitJobId);
+      if (!await this.sourceDelivered(git, path, job && {...job, ...job.details})) {
+        throw failure("CHILD_DELIVERY_GIT_UNPROVEN", `父工作树 ${git.parentWorktreeId} 缺少子版本 ${git.headOid} 的合入证据，已保留工作树。`);
+      }
+      await this.jobs.retireDeliveredJobs(operation, head =>
+        this.gitWorkspaces.gitSucceeds(path, ["merge-base","--is-ancestor",head,git.headOid]));
+    }
+    if (git && !await this.claimCleanupResource(operation)) {
+      throw waiting({condition:"worktree_free",resource:git.worktreeId},"ACTIVE_WORKTREE_INTEGRATION_JOB",
+        `清理等待工作树 ${git.worktreeId} 释放，释放后自动继续。`);
+    }
     const accepted=existing ? {operation:existing} : await this.deletionService.requestAfterChildDelivery(operation);
     if (accepted.pendingDelivery) return null;
     if(!existing) {
@@ -338,10 +366,12 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     const result=(await this.deletionService.getOperation(accepted.operation.operationId));
     if(result.stage==='outcome_unknown'||/OUTCOME_UNKNOWN/.test(result.errorCode??''))throw Object.assign(
       failure(DELIVERY_RECEIPT_MISSING,`清理作业 ${result.operationId}：${result.errorMessage || '缺少资源清理完成回执'}`),{outcome:'unknown'});
+    if (result.errorCode === "ACTIVE_WORKTREE_INTEGRATION_JOB" && git && result.retryable)
+      throw waiting({condition:"worktree_free",resource:git.worktreeId},result.errorCode,result.errorMessage);
     if(result.state!=="succeeded") throw failure("CHILD_DELIVERY_CLEANUP_FAILED",result.errorMessage || "资源清理尚未完成。");
     return operation;
   }
-  async drive(id) {
+  async drive(id,claim = null) {
     let operation=(await this.repository.getOperation(id));
     if(!operation || ["completed","blocked","superseded"].includes(operation.state)) return operation;
     operation=(await this.repository.claimOperation(operation));
@@ -398,8 +428,12 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
       operation=(await this.repository.getOperation(id));
       if (operation?.state === "superseded") return operation;
       const errorCode = error.waitingForDirectCommit ? COMMIT_WAIT : error.code ?? "CHILD_DELIVERY_FAILED";
+      if (error.wait) return this.park(operation,{errorCode,errorMessage:String(error.message).slice(0,1000)},error.wait,claim);
       const failed = (await this.advance(operation,{state:deliveryWaits.has(errorCode) ? "waiting" : "blocked",
+        ...(error.commitOwner && {progress:{...operation.progress,lastCommitWait:error.commitOwner}}),
         errorCode,errorMessage:String(error.message).slice(0,1000)}));
+      const owner = error.commitOwner;
+      if (owner && !this.gitWorkspaces.directCommitOwner(owner.repositoryId, [owner.worktreeId], owner.ref)) this.pending.add(id);
       if (failed.state === "blocked" && failed.actor.type === "shadow_session") {
         await this.notifyShadowBlocked(failed);
       }
@@ -410,3 +444,10 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
 }
 installCoordinationMethods(ChildTaskDeliveryService,'childDelivery');
 function failure(code,message){return Object.assign(new Error(message),{code,statusCode:409});}
+
+function waiting(wait, code, message) {
+  return Object.assign(failure(code,message), {wait});
+}
+function waitForJob(job, code = "CHILD_DELIVERY_GIT_RUNNING", message = `等待 Git 合入作业 ${job.id}（${job.phase}）。`) {
+  return waiting({condition:"job_change",jobId:job.id,status:job.status,phase:job.phase,updatedAt:job.updatedAt},code,message);
+}

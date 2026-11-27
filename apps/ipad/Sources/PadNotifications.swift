@@ -643,6 +643,7 @@ final class PadNotificationManager {
             if let id = event.worktreeID { info["worktreeId"] = id }
             if let id = event.sessionID { info["sessionId"] = id }
             if let id = event.jobID { info["jobId"] = id }
+            if let id = event.decisionMessageID { info["decisionMessageId"] = id }
             content.userInfo = info
             try? await self.center.add(UNNotificationRequest(identifier: "operation:\(PadNotificationIdentity.stableDigest(eventScope)):\(event.id)", content: content, trigger: nil))
         }
