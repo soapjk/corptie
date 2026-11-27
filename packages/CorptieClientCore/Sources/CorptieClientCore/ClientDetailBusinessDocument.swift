@@ -132,7 +132,7 @@ public struct ClientDetailBusinessCard: Decodable, Equatable, Identifiable, Send
     public enum Payload: Equatable, Sendable {
         case coordinationProgress(ClientCoordinationProgress)
         case task(ClientDetailBusinessTask), artifacts(ClientDetailBusinessArtifacts), unsupported
-        case session(ClientDetailBusinessSession), summary(ClientDetailBusinessSummary), work(ClientDetailBusinessWork)
+        case session(ClientDetailBusinessSession), summary(ClientDetailBusinessSummary), project(ClientDetailBusinessProject)
         case focus(ClientDetailBusinessList<ClientDetailBusinessFocus>), references(ClientDetailBusinessList<ClientDetailBusinessReference>)
         case memories(ClientDetailBusinessList<ClientDetailBusinessMemory>), hits(ClientDetailBusinessList<ClientDetailBusinessMemory>)
         case schedules(ClientDetailBusinessList<ClientDetailBusinessSchedule>), provider(ClientDetailBusinessProvider)
@@ -149,7 +149,9 @@ public struct ClientDetailBusinessCard: Decodable, Equatable, Identifiable, Send
     private enum CodingKeys: String, CodingKey { case id, kind, version, revision, loadState, data, actions, nextCursor }
     public init(from decoder: Decoder) throws {
         let value = try decoder.container(keyedBy: CodingKeys.self)
-        id = try value.decode(String.self, forKey: .id); kind = try value.decode(String.self, forKey: .kind)
+        id = try value.decode(String.self, forKey: .id)
+        let wireKind = try value.decode(String.self, forKey: .kind)
+        kind = wireKind == "workOverview" ? "projectOverview" : wireKind
         version = try value.decode(Int.self, forKey: .version); revision = try value.decode(String.self, forKey: .revision)
         loadState = try value.decode(String.self, forKey: .loadState)
         nextCursor = try value.decodeIfPresent(String.self, forKey: .nextCursor)
@@ -163,7 +165,7 @@ public struct ClientDetailBusinessCard: Decodable, Equatable, Identifiable, Send
             switch kind {
             case "sessionInfo": payload = .session(try value.decode(ClientDetailBusinessSession.self, forKey: .data))
             case "chatSummary": payload = .summary(try value.decode(ClientDetailBusinessSummary.self, forKey: .data))
-            case "workOverview": payload = .work(try value.decode(ClientDetailBusinessWork.self, forKey: .data))
+            case "projectOverview": payload = .project(try value.decode(ClientDetailBusinessProject.self, forKey: .data))
             case "focusTasks": payload = .focus(try value.decode(ClientDetailBusinessList<ClientDetailBusinessFocus>.self, forKey: .data))
             case "contextReferences": payload = .references(try value.decode(ClientDetailBusinessList<ClientDetailBusinessReference>.self, forKey: .data))
             case "memoryResources": payload = .memories(try value.decode(ClientDetailBusinessList<ClientDetailBusinessMemory>.self, forKey: .data))
@@ -243,7 +245,7 @@ public struct ClientDetailBusinessCard: Decodable, Equatable, Identifiable, Send
         case .provider(let value): try validateRows(value.providers.map(\.id))
         case .turn(let value):
             guard [value.wall, value.wallPartition, value.inclusive].allSatisfy({ $0.count <= 20 && $0.values.allSatisfy({ Double($0).map { $0.isFinite && $0 >= 0 } == true }) }) else { throw ClientDetailFailure.invalidGraph }
-        case .session, .summary, .work, .worktree, .unsupported: break
+        case .session, .summary, .project, .worktree, .unsupported: break
         }
     }
     private func validateRows(_ ids: [String]) throws {
@@ -262,9 +264,9 @@ public struct ClientDetailBusinessCard: Decodable, Equatable, Identifiable, Send
             + (value.coordinationExecution?.requests ?? []).reduce(0) {
                 $0 + 1024 + texts([$1.question ?? "", $1.errorMessage ?? ""])
             }
-        case .session(let value): return base + texts([value.sessionId, value.workName])
+        case .session(let value): return base + texts([value.sessionId, value.projectName])
         case .summary(let value): return base + texts([value.text])
-        case .work(let value): return base + texts([value.name, value.description])
+        case .project(let value): return base + texts([value.name, value.description])
         case .artifacts(let list): return base + list.items.reduce(0) { $0 + 2048 + texts([$1.title, $1.summary]) }
         case .memories(let list), .hits(let list): return base + list.items.reduce(0) { $0 + 2048 + texts([$1.content]) }
         case .references(let list): return base + list.items.reduce(0) { $0 + 2048 + texts([$1.title]) }

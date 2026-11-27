@@ -293,7 +293,7 @@ export class VerificationBudgetDatabaseService {
     if (budget.taskId === taskId) return true;
     const owner = this.store.getTask(budget.taskId), seen = new Set();
     let task = this.store.getTask(taskId);
-    while(task && owner && task.work_id === owner.work_id && !seen.has(task.id)) {
+    while(task && owner && task.project_id === owner.project_id && !seen.has(task.id)) {
       if(task.id === owner.id)return true;
       seen.add(task.id);task=task.parent_task_id && this.store.getTask(task.parent_task_id);
     }

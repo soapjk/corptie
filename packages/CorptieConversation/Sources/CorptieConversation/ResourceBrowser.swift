@@ -14,14 +14,14 @@ final class ResourceBrowserStore {
     var canCreate = false
     var canFilterRetention = false
     private var generation = UUID()
-    func load(api: ClientResourceAPI, query: String, work: String, status: String, sort: String, more: Bool = false) async {
+    func load(api: ClientResourceAPI, query: String, project: String, status: String, sort: String, more: Bool = false) async {
         if more && (loading || cursor == nil || items.count >= 1000) { return }
         let token = more ? generation : UUID()
         if !more { generation = token }
         loading = true; error = nil
         defer { if generation == token { loading = false } }
         do {
-            let page = try await api.list(query: query, workId: work.isEmpty ? nil : work, status: status, sort: sort, cursor: more ? cursor : nil)
+            let page = try await api.list(query: query, projectId: project.isEmpty ? nil : project, status: status, sort: sort, cursor: more ? cursor : nil)
             try Task.checkCancellation()
             guard generation == token else { return }
             if more {
@@ -83,8 +83,8 @@ public struct ResourceBrowser: View {
     @Binding private var focus: ClientResourceFocus?
     let active: Bool
     let connected: Bool
-    let works: [(id: String, name: String)]
-    let currentWorkId: String?
+    let projects: [(id: String, name: String)]
+    let currentProjectId: String?
     let api: @MainActor () async throws -> ClientResourceAPI
     let openSession: (String) -> Void
     let revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)?
@@ -92,35 +92,35 @@ public struct ResourceBrowser: View {
     let columnLayout: ResourceBrowserColumnLayout?
     @State private var store = ResourceBrowserStore()
     @State private var query = ""
-    @State private var work = ""
+    @State private var project = ""
     @State private var status = "all"
     @State private var sort = "updated"
     @State private var refreshID = 0
     @State private var listWidth: CGFloat = 300
     @State private var dragStart: CGFloat?
     @State private var showCreate = false
-    @State private var catalogWorks: [ClientResourceAPI.Work] = []
-    @State private var worksCursor: String?
-    @State private var worksLoading = false
-    @State private var worksError: String?
-    private var availableWorks: [(id: String, name: String)] {
+    @State private var catalogProjects: [ClientResourceAPI.Project] = []
+    @State private var projectsCursor: String?
+    @State private var projectsLoading = false
+    @State private var projectsError: String?
+    private var availableProjects: [(id: String, name: String)] {
         var ids = Set<String>()
-        return (catalogWorks.map { ($0.id, $0.name) } + works).filter { ids.insert($0.id).inserted }
+        return (catalogProjects.map { ($0.id, $0.name) } + projects).filter { ids.insert($0.id).inserted }
     }
     public init(focus: Binding<ClientResourceFocus?>, active: Bool, connected: Bool = true,
-                works: [(id: String, name: String)], currentWorkId: String? = nil,
+                projects: [(id: String, name: String)], currentProjectId: String? = nil,
                 api: @escaping @MainActor () async throws -> ClientResourceAPI, openSession: @escaping (String) -> Void,
                 revealFile: (@MainActor (ClientResourceFocus) async throws -> Void)? = nil,
                 openFile: (@MainActor (ClientResourceFocus) async throws -> Void)? = nil,
                 columnLayout: ResourceBrowserColumnLayout? = nil) {
-        _focus = focus; self.active = active; self.connected = connected; self.works = works
-        self.currentWorkId = currentWorkId; self.api = api; self.openSession = openSession
+        _focus = focus; self.active = active; self.connected = connected; self.projects = projects
+        self.currentProjectId = currentProjectId; self.api = api; self.openSession = openSession
         self.revealFile = revealFile
         self.openFile = openFile
         self.columnLayout = columnLayout
-        _work = State(initialValue: focus.wrappedValue?.workId ?? "")
+        _project = State(initialValue: focus.wrappedValue?.projectId ?? "")
     }
-    private var requestKey: String { "\(active):\(connected):\(query):\(work):\(status):\(sort):\(refreshID)" }
+    private var requestKey: String { "\(active):\(connected):\(query):\(project):\(status):\(sort):\(refreshID)" }
     public var body: some View {
         GeometryReader { geometry in
             if geometry.size.width >= 700 {
@@ -152,12 +152,12 @@ public struct ResourceBrowser: View {
             do { try await Task.sleep(for: .milliseconds(250)); try Task.checkCancellation(); await load() }
             catch { }
         }
-        .task(id: active && connected) { if active && connected && catalogWorks.isEmpty { await loadWorks() } }
-        .onChange(of: connected) { _, value in if !value { store.reset(); focus = nil; catalogWorks = []; worksCursor = nil } }
-        .onChange(of: focus) { _, value in if let workId = value?.workId { work = workId; query = ""; status = "all" } }
+        .task(id: active && connected) { if active && connected && catalogProjects.isEmpty { await loadProjects() } }
+        .onChange(of: connected) { _, value in if !value { store.reset(); focus = nil; catalogProjects = []; projectsCursor = nil } }
+        .onChange(of: focus) { _, value in if let projectId = value?.projectId { project = projectId; query = ""; status = "all" } }
         .onReceive(NotificationCenter.default.publisher(for: .corptieResourceCatalogChanged)) { _ in if active { refreshID &+= 1 } }
         .sheet(isPresented: $showCreate) {
-            ResourceCreateForm(works: availableWorks, initialWork: work, api: api) { resource in
+            ResourceCreateForm(projects: availableProjects, initialProject: project, api: api) { resource in
                 focus = .init(id: resource.id); refreshID &+= 1
             }
         }
@@ -184,16 +184,16 @@ public struct ResourceBrowser: View {
                 Button { refreshID &+= 1 } label: { Image(systemName: "arrow.clockwise") }.help("刷新资源").accessibilityLabel("刷新资源")
             }
             TextField("搜索标题、摘要、标签", text: $query).textFieldStyle(.roundedBorder)
-            Picker("Project", selection: $work) {
+            Picker("Project", selection: $project) {
                 Text("全部项目").tag("")
-                if let currentWorkId { Text("当前项目").tag(currentWorkId) }
-                ForEach(availableWorks.filter { $0.id != currentWorkId }, id: \.id) { value in Text(value.name).tag(value.id) }
+                if let currentProjectId { Text("当前项目").tag(currentProjectId) }
+                ForEach(availableProjects.filter { $0.id != currentProjectId }, id: \.id) { value in Text(value.name).tag(value.id) }
             }
-            if worksCursor != nil {
-                if catalogWorks.count >= 1000 { Text("项目较多，可从工作台选中当前项目后筛选").font(.caption).foregroundStyle(.secondary) }
-                else { Button("加载更多项目") { Task { await loadWorks(more: true) } }.font(.caption).disabled(worksLoading) }
+            if projectsCursor != nil {
+                if catalogProjects.count >= 1000 { Text("项目较多，可从工作台选中当前项目后筛选").font(.caption).foregroundStyle(.secondary) }
+                else { Button("加载更多项目") { Task { await loadProjects(more: true) } }.font(.caption).disabled(projectsLoading) }
             }
-            if let worksError { Text(worksError).font(.caption).foregroundStyle(.secondary); Button("重试项目列表") { Task { await loadWorks() } } }
+            if let projectsError { Text(projectsError).font(.caption).foregroundStyle(.secondary); Button("重试项目列表") { Task { await loadProjects() } } }
             HStack {
                 Picker("状态", selection: $status) {
                     Text("全部状态").tag("all"); Text("草稿").tag("draft"); Text("已批准").tag("approved")
@@ -210,8 +210,8 @@ public struct ResourceBrowser: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if store.items.isEmpty && !store.loading && store.error == nil && connected {
-                        Text(query.isEmpty && work.isEmpty && status == "all" ? "尚无资源" : "没有匹配的资源").foregroundStyle(.secondary).padding(.vertical)
-                        if !query.isEmpty || !work.isEmpty || status != "all" { Button("清除筛选") { query = ""; work = ""; status = "all" } }
+                        Text(query.isEmpty && project.isEmpty && status == "all" ? "尚无资源" : "没有匹配的资源").foregroundStyle(.secondary).padding(.vertical)
+                        if !query.isEmpty || !project.isEmpty || status != "all" { Button("清除筛选") { query = ""; project = ""; status = "all" } }
                     }
                     ForEach(store.items) { item in
                         Button { focus = .init(id: item.id, version: item.matchedVersion, hash: item.matchedHash) } label: {
@@ -219,7 +219,7 @@ public struct ResourceBrowser: View {
                                 Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(2)
                                 if !item.summary.isEmpty { Text(item.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                                 HStack {
-                                    Text(item.workName.isEmpty ? "会话资源" : item.workName); Spacer()
+                                    Text(item.projectName.isEmpty ? "会话资源" : item.projectName); Spacer()
                                     if let version = item.matchedVersion { Text("v\(version)") }
                                     else { Text(item.previewState == "draft" ? "草稿" : "v\(item.currentVersion)") }
                                 }.font(.caption2).foregroundStyle(.secondary)
@@ -253,18 +253,18 @@ public struct ResourceBrowser: View {
         }
     }
     private func load(more: Bool = false) async {
-        do { await store.load(api: try await api(), query: query, work: work, status: status, sort: sort, more: more) }
+        do { await store.load(api: try await api(), query: query, project: project, status: status, sort: sort, more: more) }
         catch { store.error = ResourceBrowserStore.message(error) }
     }
-    private func loadWorks(more: Bool = false) async {
-        guard !worksLoading, !more || catalogWorks.count < 1000 else { return }; worksLoading = true; defer { worksLoading = false }
+    private func loadProjects(more: Bool = false) async {
+        guard !projectsLoading, !more || catalogProjects.count < 1000 else { return }; projectsLoading = true; defer { projectsLoading = false }
         do {
-            let page = try await api().works(cursor: more ? worksCursor : nil); try Task.checkCancellation()
+            let page = try await api().projects(cursor: more ? projectsCursor : nil); try Task.checkCancellation()
             guard connected else { return }
-            if more { var ids = Set(catalogWorks.map(\.id)); catalogWorks += page.items.filter { ids.insert($0.id).inserted } }
-            else { catalogWorks = page.items }
-            worksCursor = page.nextCursor; worksError = nil
-        } catch is CancellationError { } catch { worksError = "项目列表未完整载入，可重试" }
+            if more { var ids = Set(catalogProjects.map(\.id)); catalogProjects += page.items.filter { ids.insert($0.id).inserted } }
+            else { catalogProjects = page.items }
+            projectsCursor = page.nextCursor; projectsError = nil
+        } catch is CancellationError { } catch { projectsError = "项目列表未完整载入，可重试" }
     }
 }
 
@@ -320,7 +320,7 @@ private struct ResourceDetail: View {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if let detail {
                     Text(detail.resource.title).font(.title2).textSelection(.enabled)
-                    Text(detail.resource.workName.isEmpty ? "会话资源" : detail.resource.workName).font(.caption).foregroundStyle(.secondary)
+                    Text(detail.resource.projectName.isEmpty ? "会话资源" : detail.resource.projectName).font(.caption).foregroundStyle(.secondary)
                     ResourceToolbarLayout {
                         Picker("版本", selection: $version) {
                             ForEach(detail.versions) { value in
@@ -527,7 +527,7 @@ private struct ResourceDetail: View {
         guard !busy, active, let openFile, let selectedVersion,
               let resource = detail?.resource, resource.capabilities.contains("read") else { return }
         let requested = ClientResourceFocus(id: resource.id, version: selectedVersion.version,
-            hash: selectedVersion.contentHash, workId: resource.workId)
+            hash: selectedVersion.contentHash, projectId: resource.projectId)
         busy = true
         defer { busy = false }
         do { try await openFile(requested) }
@@ -537,7 +537,7 @@ private struct ResourceDetail: View {
         guard !busy, active, let revealFile, let selectedVersion,
               let resource = detail?.resource, resource.capabilities.contains("read") else { return }
         let requested = ClientResourceFocus(id: resource.id, version: selectedVersion.version,
-            hash: selectedVersion.contentHash, workId: resource.workId)
+            hash: selectedVersion.contentHash, projectId: resource.projectId)
         busy = true
         defer { busy = false }
         do { try await revealFile(requested) }
@@ -572,12 +572,12 @@ private struct ResourceExportDocument: FileDocument {
 }
 
 private struct ResourceCreateForm: View {
-    let works: [(id: String, name: String)]
-    let initialWork: String
+    let projects: [(id: String, name: String)]
+    let initialProject: String
     let api: @MainActor () async throws -> ClientResourceAPI
     let saved: (ClientResourceSummary) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var work = ""
+    @State private var project = ""
     @State private var title = ""
     @State private var summary = ""
     @State private var content = ""
@@ -591,7 +591,7 @@ private struct ResourceCreateForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("创建 Artifact").font(.headline)
-            Picker("所属项目", selection: $work) { ForEach(works, id: \.id) { Text($0.name).tag($0.id) } }
+            Picker("所属项目", selection: $project) { ForEach(projects, id: \.id) { Text($0.name).tag($0.id) } }
             TextField("标题", text: $title)
             TextField("摘要", text: $summary)
             if let importedBytes {
@@ -602,18 +602,18 @@ private struct ResourceCreateForm: View {
             Text("保存为草稿，上限 128 KiB。导入会复制内容，原文件不变；普通文件引用不需要导入。").font(.caption).foregroundStyle(.secondary)
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             HStack { Button("取消") { dismiss() }; Spacer(); Button(busy ? "保存中…" : "保存") { Task { await save() } }
-                    .disabled(busy || work.isEmpty || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || content.utf8.count > 128 * 1024) }
+                    .disabled(busy || project.isEmpty || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || content.utf8.count > 128 * 1024) }
         }.padding(24).frame(minWidth: 280, idealWidth: 520)
         .fileImporter(isPresented: $fileImporter, allowedContentTypes: [.data]) { result in
             if case .success(let url) = result { Task { await importFile(url) } }
             else if case .failure = result { error = "文件选择未完成" }
         }
-        .onAppear { work = works.contains(where: { $0.id == initialWork }) ? initialWork : works.first?.id ?? "" }
+        .onAppear { project = projects.contains(where: { $0.id == initialProject }) ? initialProject : projects.first?.id ?? "" }
     }
     private func save() async {
         guard !busy else { return }; busy = true; error = nil; defer { busy = false }
         do {
-            let value = try await api().create(workId: work, title: title, summary: summary, content: content, requestId: requestID, importedBytes: importedBytes, mimeType: importedType)
+            let value = try await api().create(projectId: project, title: title, summary: summary, content: content, requestId: requestID, importedBytes: importedBytes, mimeType: importedType)
             try Task.checkCancellation(); saved(value.resource); dismiss()
             NotificationCenter.default.post(name: .corptieResourceCatalogChanged, object: nil)
         } catch is CancellationError { } catch { self.error = ResourceBrowserStore.message(error) }

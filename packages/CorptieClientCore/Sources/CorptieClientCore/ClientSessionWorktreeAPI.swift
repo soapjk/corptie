@@ -24,7 +24,7 @@ public struct ClientSessionWorktreeDetail: Decodable, Equatable, Sendable {
         public let conflictFiles: [String]
     }
     public let attached: Bool
-    public var workId: String? = nil
+    public var projectId: String? = nil
     public let repositoryId: String?
     public let mainWorktreeId: String?
     public let mainBranch: String?
@@ -80,7 +80,7 @@ public struct ClientGitWorkspaceEffect: Decodable, Equatable, Sendable {
 }
 
 /// Closed desktop/paired routes, not a generic HTTP proxy. All mutations reuse
-/// the project-level plan service and its revision/approval/idle guards.
+/// the repository-level plan service and its revision/approval/idle guards.
 public struct ClientSessionWorktreeAPI: Sendable {
     public enum Route: Sendable { case desktop, pairedDevice }
     private let transport: BackendTransport
@@ -98,7 +98,7 @@ public struct ClientSessionWorktreeAPI: Sendable {
     public func prepareHierarchy(sessionID: String, action: String, receiptId: String? = nil) async throws -> ClientWorktreeJob {
         let current=try await detail(sessionID:sessionID)
         guard let h=current.worktree?.hierarchy,let source=current.worktree?.worktreeId,let repository=current.repositoryId,
-              let main=current.mainWorktreeId, let workID=current.workId, current.blockedReason == nil else {
+              let main=current.mainWorktreeId, let projectID=current.projectId, current.blockedReason == nil else {
             throw ClientServiceFailure(statusCode:409,code:current.blockedReason ?? "WORKTREE_BINDING_CHANGED")
         }
         var sources=[source]
@@ -106,7 +106,7 @@ public struct ClientSessionWorktreeAPI: Sendable {
             sources=[]
             var cursor:String?
             repeat {
-                let page=try await hierarchyAPI.page(workID:workID,parentTaskID:h.rootTaskId,cursor:cursor,includeArchived:true)
+                let page=try await hierarchyAPI.page(projectID:projectID,parentTaskID:h.rootTaskId,cursor:cursor,includeArchived:true)
                 for task in page.tasks {
                     guard let id=task.hierarchy?.deliveryWorktreeId else { throw ClientServiceFailure(statusCode:409,code:"PARENT_WORKTREE_REQUIRED") }
                     sources.append(id)
@@ -184,7 +184,7 @@ public struct ClientSessionWorktreeAPI: Sendable {
         let current = try await commitDetail(sessionID: sessionID, worktreeID: worktreeID)
         switch route {
         case .desktop:
-            return try await request(["sessions", sessionID, "project-worktrees", worktreeID, "commit-prepare"], body: Data("{}".utf8))
+            return try await request(["sessions", sessionID, "repository-worktrees", worktreeID, "commit-prepare"], body: Data("{}".utf8))
         case .pairedDevice:
             return try await ClientWorktreeAPI(transport: transport).commitPreparation(repositoryId: current.repositoryId!, worktreeId: worktreeID)
         }
@@ -198,7 +198,7 @@ public struct ClientSessionWorktreeAPI: Sendable {
         switch route {
         case .desktop:
             struct Body: Encodable { let commitMessage: String; let privateFilesDecision: String? }
-            let _: ClientInspectorValue = try await request(["sessions", sessionID, "project-worktrees", worktreeID, "commit"],
+            let _: ClientInspectorValue = try await request(["sessions", sessionID, "repository-worktrees", worktreeID, "commit"],
                 body: JSONEncoder().encode(Body(commitMessage: message, privateFilesDecision: privateFilesDecision)))
         case .pairedDevice:
             try await ClientWorktreeAPI(transport: transport).workspaceAction(repositoryId: current.repositoryId!, worktreeId: worktreeID,
@@ -216,7 +216,7 @@ public struct ClientSessionWorktreeAPI: Sendable {
         case .desktop:
             struct Body: Encodable { let worktreeId: String }
             struct Envelope: Decodable { let effects: [ClientGitWorkspaceEffect] }
-            let envelope: Envelope = try await request(["sessions", sessionID, "project-worktrees", worktreeID, "git-effects"],
+            let envelope: Envelope = try await request(["sessions", sessionID, "repository-worktrees", worktreeID, "git-effects"],
                 body: JSONEncoder().encode(Body(worktreeId: worktreeID)))
             return envelope.effects
         case .pairedDevice:
@@ -238,7 +238,7 @@ public struct ClientSessionWorktreeAPI: Sendable {
         case .desktop:
             struct Body: Encodable { let worktreeId: String; let effectId: String; let decision: String; let observedHead: String?; let reason: String? }
             struct Envelope: Decodable { let effects: [ClientGitWorkspaceEffect] }
-            let envelope: Envelope = try await request(["sessions", sessionID, "project-worktrees", worktreeID, "git-effect-resolve"],
+            let envelope: Envelope = try await request(["sessions", sessionID, "repository-worktrees", worktreeID, "git-effect-resolve"],
                 body: JSONEncoder().encode(Body(worktreeId: worktreeID, effectId: effectID, decision: decision, observedHead: observedHead, reason: reason)))
             return envelope.effects
         case .pairedDevice:
@@ -316,5 +316,25 @@ public struct ClientSessionWorktreeAPI: Sendable {
         }
         let (data, _) = try await transport.data(for: request)
         return try JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+extension ClientSessionWorktreeDetail {
+    private enum CodingKeys: String, CodingKey {
+        case attached, projectId, repositoryId, mainWorktreeId, mainBranch, blockedReason
+        case worktree, job, autoFollow
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        attached = try values.decode(Bool.self, forKey: .attached)
+        projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
+        repositoryId = try values.decodeIfPresent(String.self, forKey: .repositoryId)
+        mainWorktreeId = try values.decodeIfPresent(String.self, forKey: .mainWorktreeId)
+        mainBranch = try values.decodeIfPresent(String.self, forKey: .mainBranch)
+        blockedReason = try values.decodeIfPresent(String.self, forKey: .blockedReason)
+        worktree = try values.decodeIfPresent(Worktree.self, forKey: .worktree)
+        job = try values.decodeIfPresent(ClientWorktreeJob.self, forKey: .job)
+        autoFollow = try values.decodeIfPresent(AutoFollow.self, forKey: .autoFollow)
     }
 }

@@ -60,6 +60,7 @@ function text(value) {
 export function platformAssistantProtectionError(message = "The built-in Corptie Assistant is protected.") {
   const error = new Error(message);
   error.code = "SYSTEM_AGENT_PROTECTED";
+  error.statusCode = 403;
   return error;
 }
 

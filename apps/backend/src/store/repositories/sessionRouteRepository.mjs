@@ -519,35 +519,35 @@ export class SessionRouteRepository {
     return this.getLogicalSession(logicalSessionId);
   }
 
-  // A Work Session keeps one stable product Session identity while its Provider
+  // A Project Session keeps one stable product Session identity while its Provider
   // binding is replaced during a workspace transition. The Task ownership
   // must therefore remain intact before and after every route commit.
-  assertLogicalWorkSessionBinding(logicalSessionId) {
+  assertLogicalProjectSessionBinding(logicalSessionId) {
     const logical = this.getLogicalSession(logicalSessionId);
     if (!logical?.legacySessionId) {
       // Provider-only routes can exist during migration/recovery. They are not
-      // Work Sessions and therefore have no Task ownership to preserve.
+      // Project Sessions and therefore have no Task ownership to preserve.
       return { logicalSessionId, sessionId: null, taskId: null, agentId: null };
     }
     const session = this.getSession(logical.legacySessionId);
     if (!session) {
       const error = new Error(`Product Session not found: ${logical.legacySessionId}`);
-      error.code = "WORK_SESSION_BINDING_INVALID";
+      error.code = "PROJECT_SESSION_BINDING_INVALID";
       throw error;
     }
-    const isWorkSession = session.sessionKind === SESSION_KIND.worker || Boolean(session.taskId);
-    if (!isWorkSession) {
+    const isProjectSession = session.sessionKind === SESSION_KIND.worker || Boolean(session.taskId);
+    if (!isProjectSession) {
       return { logicalSessionId, sessionId: session.id, taskId: null };
     }
     if (!session.taskId) {
       const error = new Error(`Worker Session ${session.id} is not bound to a Task.`);
-      error.code = "WORK_SESSION_BINDING_INVALID";
+      error.code = "PROJECT_SESSION_BINDING_INVALID";
       throw error;
     }
     const task = this.getTask(session.taskId);
     if (!task) {
       const error = new Error(`Task not found for Worker Session ${session.id}: ${session.taskId}`);
-      error.code = "WORK_SESSION_BINDING_INVALID";
+      error.code = "PROJECT_SESSION_BINDING_INVALID";
       throw error;
     }
     const delegation = task.current_session_id !== session.id
@@ -556,24 +556,24 @@ export class SessionRouteRepository {
       const error = new Error(
         `Task ${task.id} points to ${task.current_session_id ?? "no Session"}, not active Worker Session ${session.id}.`
       );
-      error.code = "WORK_SESSION_BINDING_STALE";
+      error.code = "PROJECT_SESSION_BINDING_STALE";
       throw error;
     }
-    if (session.workId !== task.work_id) {
-      const error = new Error(`Worker Session ${session.id} and Task ${task.id} have different Works.`);
-      error.code = "WORK_SESSION_BINDING_INVALID";
+    if (session.projectId !== task.project_id) {
+      const error = new Error(`Worker Session ${session.id} and Task ${task.id} have different Projects.`);
+      error.code = "PROJECT_SESSION_BINDING_INVALID";
       throw error;
     }
     if (task.main_agent_id && session.agentId !== task.main_agent_id) {
       const error = new Error(`Worker Session ${session.id} and Task ${task.id} have different Agents.`);
-      error.code = "WORK_SESSION_BINDING_INVALID";
+      error.code = "PROJECT_SESSION_BINDING_INVALID";
       throw error;
     }
     return {
       logicalSessionId,
       sessionId: session.id,
       taskId: task.id,
-      workId: task.work_id,
+      projectId: task.project_id,
       agentId: task.main_agent_id ?? session.agentId ?? null
     };
   }

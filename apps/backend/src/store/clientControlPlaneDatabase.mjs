@@ -24,7 +24,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
     const timelineRevisions = store.listSessionTimelineRevisions(residentSessionIds);
     const residentTasks = store.listTasks({ includeCompleted: false });
     // A completed root is context for its still-active children, not an orphan
-    // row or a reason to warm every completed Task in this Work.
+    // row or a reason to warm every completed Task in this Project.
     residentTasks.push(...(store.taskHierarchyAncestors?.(residentTasks) ?? []));
     const pendingScheduledWakeTaskIds = new Set(store.listTaskIdsWithPendingScheduledWake({
       environment: environmentName
@@ -48,17 +48,17 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
     const hierarchySummaries = store.hierarchySummaries?.(residentTasks.map(task => task.id));
     return {
       sessions: sortSessionsForList([...sessionsById.values()]),
-      // Completed Work Items are cold history. The Work Room loads them through
+      // Completed Project Items are cold history. The Project Room loads them through
       // the explicit 50-row Task cursor API only when the user opens that view.
       tasks: residentTasks.map((task) => presentTaskForClient(task, pendingScheduledWakeTaskIds, hierarchySummaries)),
-      works: store.listWorks(),
+      projects: store.listProjects(),
       agents: store.listAgents().map((agent) => ({
         ...agent,
         skillIds: store.listRegistrySkillIdsForAgent(agent.agentId)
       })),
       skills: store.listRegistrySkills(),
       repositories: store.listGitRepositories(),
-      integrationRuns: store.listProjectIntegrationRuns(50).map((run) => (
+      integrationRuns: store.listRepositoryIntegrationRuns(50).map((run) => (
         presentRepositoryIntegrationRun(run, {
           resolveTask: (taskId) => store.getTask(taskId)
         })
@@ -96,7 +96,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
         const task = store.getTask(entityId);
         return task && task.deletion_status !== "deleted" && (task.creation_state ?? "ready") === "ready" && task.lifecycle_state !== "done" ? presentTaskForClient(task) : null;
       }
-      case "work": return store.getWork(entityId);
+      case "project": return store.getProject(entityId);
       case "agent": {
         const agent = store.getAgent(entityId);
         return agent ? { ...agent, skillIds: store.listRegistrySkillIdsForAgent(agent.agentId) } : null;
@@ -104,7 +104,7 @@ export function createClientControlPlaneDatabase({ store, environmentName, decor
       case "skill": return store.getRegistrySkill(entityId);
       case "repository": return store.getGitRepository(entityId);
       case "integrationRun": {
-        const run = store.getProjectIntegrationRun(entityId);
+        const run = store.getRepositoryIntegrationRun(entityId);
         return run ? presentRepositoryIntegrationRun(run, {
           resolveTask: (taskId) => store.getTask(taskId)
         }) : null;

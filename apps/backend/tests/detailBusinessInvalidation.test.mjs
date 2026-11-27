@@ -27,18 +27,18 @@ test("durable token changes invalidate session display but not metadata reads; b
   received.length = 0; await router.publishStateChanges(); assert.equal(received.length, 0);
   revision += 100; oldest = revision; await router.publishStateChanges(); assert.deepEqual(received, [undefined]);
 });
-test("Task changes invalidate Work focus lists in other Sessions without touching other Works", async () => {
+test("Task changes invalidate Project focus lists in other Sessions without touching other Projects", async () => {
   const reads = [];
-  const cache = new DetailBusinessReadCache({ focus: { dependencies: ["task"], read: scope => { reads.push(scope.work.id); return { title: "task" }; } } });
-  const a = { session: { id: "work-chat-a" }, work: { id: "work-a" } }, b = { session: { id: "work-chat-b" }, work: { id: "work-b" } };
+  const cache = new DetailBusinessReadCache({ focus: { dependencies: ["task"], read: scope => { reads.push(scope.project.id); return { title: "task" }; } } });
+  const a = { session: { id: "project-chat-a" }, project: { id: "project-a" } }, b = { session: { id: "project-chat-b" }, project: { id: "project-b" } };
   await cache.read(a, "focus", { sessionId: a.session.id }); await cache.read(b, "focus", { sessionId: b.session.id });
   let revision = 0;
-  const router = invalidationRouter({ stateRevision: () => revision, getTask: () => ({ work_id: "work-a" }),
+  const router = invalidationRouter({ stateRevision: () => revision, getTask: () => ({ project_id: "project-a" }),
     stateChangesAfter: () => [{ revision, entityType: "task", entityId: "task-a" }] }, change => cache.invalidate(change));
   revision++; await router.publishStateChanges();
   await cache.read(a, "focus", { sessionId: a.session.id }, { force: false });
   await cache.read(b, "focus", { sessionId: b.session.id }, { force: false });
-  assert.deepEqual(reads, ["work-a", "work-b", "work-a"]);
+  assert.deepEqual(reads, ["project-a", "project-b", "project-a"]);
 });
 test("reading another identity before publication does not erase pending metadata changes", async () => {
   let revision = 0; const session = { id: "s", cwd: "/old" }, received = [];

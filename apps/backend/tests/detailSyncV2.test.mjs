@@ -25,7 +25,7 @@ test("shared snapshot and commit converge; data-only update has no UI or unrelat
   const after = applyDetailV2(before, commit);
   assert.equal(after.stateHash, fixture.resultStateHash);
   assert.deepEqual(commit.templates, {}); assert.equal(commit.manifestChange, null);
-  assert.deepEqual(commit.instanceChanges[0].fields.set, { projectName: "更新后的项目" });
+  assert.deepEqual(commit.instanceChanges[0].fields.set, { projectName: "更新后的 Project" });
   assert.doesNotMatch(JSON.stringify(commit), /rootNodeId|semanticKind|fallback|Sample Project/);
   assert.strictEqual(applyDetailV2(after, commit), after);
   assert.deepEqual(before, fixture.snapshot);

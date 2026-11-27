@@ -416,7 +416,7 @@ public static func entriesForTurn<Item: ConversationTimelineItem>(
     let taskChecklists = items.filter { $0.type == "executionChecklist" }
     for (index, item) in items.enumerated() {
         // Older backends left the running notice in otherwise completed read-only turns.
-        if isTerminalTurn && item.type == "system" && item.timelineTurnID.hasPrefix("workchat-readonly:")
+        if isTerminalTurn && item.type == "system" && (item.timelineTurnID.hasPrefix("projectchat-readonly:") || item.timelineTurnID.hasPrefix("workchat-readonly:"))
             && item.id == item.timelineTurnID + ":system" && item.timelineTurnStatus == "running" { continue }
         if item.type == "executionChecklist" { continue }
         if isProcessItem(item) {

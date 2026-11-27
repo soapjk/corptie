@@ -58,7 +58,7 @@ export class ChildTaskDeliveryDatabaseService {
   admitReclamation({taskId,parentId,actor,dispatchId=null}) {
     const child = this.store.selectOne('SELECT * FROM tasks WHERE id=?',[taskId]);
     const parent = this.store.getTask(parentId);
-    if (!parent || parent.archived || parent.deletion_status || child?.parent_task_id !== parent.id || child.work_id !== parent.work_id)
+    if (!parent || parent.archived || parent.deletion_status || child?.parent_task_id !== parent.id || child.project_id !== parent.project_id)
       throw failure('TASK_PARENT_OUTSIDE_SCOPE','回收目标已离开父任务。');
     const existing = this.store.selectOne('SELECT * FROM child_reclamation_receipts WHERE task_id=?',[child.id]);
     if (existing) {
@@ -86,7 +86,7 @@ export class ChildTaskDeliveryDatabaseService {
     if (!op && child.deletion_status !== 'deleted') {
       // The driver captures and validates the live inputs before any Git or Artifact mutation.
       op = this.repository.createFromApproval({operationId:dispatchId ?? `native-reclamation:${taskId}`},{
-        version:2,taskId:child.id,parentTaskId:parent.id,workId:child.work_id,title:child.title,
+        version:2,taskId:child.id,parentTaskId:parent.id,projectId:child.project_id,title:child.title,
         taskRevision:child.revision,sessionIds:[],git:null,artifacts:[]
       },actor);
     }
@@ -112,17 +112,17 @@ export class ChildTaskDeliveryDatabaseService {
   onShadowBlocked(operation){return this.effect('child.shadow_blocked',{operationId:operation.operationId,revision:operation.revision},{operationId:operation.operationId,revision:operation.revision});}
   prepareCapture(taskId){
     const task=this.store.getTask(taskId),parent=task?.parent_task_id&&this.store.getTask(task.parent_task_id);
-    if(!task||!parent||parent.archived||parent.deletion_status||task.archived||task.deletion_status)throw failure('CHILD_DELIVERY_SCOPE_INVALID','子任务或父任务已不可用。');
+    if(!task||!parent||parent.project_id!==task.project_id||parent.archived||parent.deletion_status||task.archived||task.deletion_status)throw failure('CHILD_DELIVERY_SCOPE_INVALID','子任务或父任务已不可用。');
     const sessions=this.store.listSessionsByTask(taskId),sessionIds=sessions.flatMap(session=>[session.id,this.store.getLogicalSessionByLegacySessionId(session.id)?.logicalSessionId]).filter(Boolean);
     const binding=this.store.getTaskDeliveryBinding(taskId),parentBinding=this.store.getTaskDeliveryBinding(parent.id);
     let failedStartup=null;
     if(!binding && task.creation_state==='failed' && !sessions.length){
-      const startups=this.store.selectAll('SELECT startup_operation_id,state,worktree_id,error_code FROM work_session_startup_operations WHERE task_id=?',[taskId]);
+      const startups=this.store.selectAll('SELECT startup_operation_id,state,worktree_id,error_code FROM project_session_startup_operations WHERE task_id=?',[taskId]);
       const claims=this.store.selectAll(`SELECT a.startup_operation_id,json_extract(a.details_json,'$.allocationIntentVersion') AS format
-        FROM work_session_startup_audit a JOIN work_session_startup_operations s USING(startup_operation_id)
+        FROM project_session_startup_audit a JOIN project_session_startup_operations s USING(startup_operation_id)
         WHERE s.task_id=? AND a.event='startup.effect_claimed' AND json_extract(a.details_json,'$.phase')='prepare_worktree'`,[taskId]);
       const intents=this.store.selectAll(`SELECT i.* FROM child_startup_worktree_intents i
-        JOIN work_session_startup_operations s ON s.startup_operation_id=i.startup_id WHERE s.task_id=?`,[taskId]);
+        JOIN project_session_startup_operations s ON s.startup_operation_id=i.startup_id WHERE s.task_id=?`,[taskId]);
       failedStartup={startups,claims,intents,unboundStartupId:unboundStartupId(this.store,task)};
     }
     return {task,parent,sessionIds,binding,parentBinding,failedStartup,tree:binding&&this.store.getGitWorktree(binding.worktree_id),workspace:this.store.getTaskWorkspaceContext(task)};
@@ -211,7 +211,7 @@ export class ChildTaskDeliveryDatabaseService {
       if(this.store.db.getRowsModified() || next.actor?.type==='shadow_session') this.reclaimChild(next.taskId);
     }
     this.onEvent("TaskChanged",{action:"child-delivery-state",entity:this.store.getTask(operation.taskId)
-      ?? {id:operation.taskId,parentTaskId:operation.parentTaskId,workId:operation.workId},delivery:this.present(next)});
+      ?? {id:operation.taskId,parentTaskId:operation.parentTaskId,projectId:operation.projectId},delivery:this.present(next)});
     return next;
   }
   reviewMatchesLatestDispatch(review) {

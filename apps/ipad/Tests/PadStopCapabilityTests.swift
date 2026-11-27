@@ -101,7 +101,7 @@ import CorptieClientCore
     @Test func taskFallbackNeverEnablesStopForAnotherSession() throws {
         let workspace = PadWorkspace()
         workspace.selection = "history"
-        let data = Data(#"{"id":"task","title":"task","workId":"work","lifecycleState":"active","executionStatus":"running","currentSessionId":"current","updatedAt":"now"}"#.utf8)
+        let data = Data(#"{"id":"task","title":"task","projectId":"project","lifecycleState":"active","executionStatus":"running","currentSessionId":"current","updatedAt":"now"}"#.utf8)
         workspace.tasks = [try JSONDecoder().decode(ClientTask.self, from: data)]
         #expect(!workspace.selectedSessionIsRunning)
         workspace.selection = "current"

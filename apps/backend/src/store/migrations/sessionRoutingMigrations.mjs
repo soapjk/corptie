@@ -1,14 +1,14 @@
 export function migrateCanonicalSessionNames({ selectAll, db }) {
   const columns = new Set(selectAll("PRAGMA table_info(logical_sessions)").map(row => row.name));
-  // Preserve the title previously shown to the user, including Task and Work chats.
+  // Preserve the title previously shown to the user, including Task and Project chats.
   const chatTitle = columns.has("session_name")
     ? "COALESCE((SELECT NULLIF(session_name,'') FROM logical_sessions WHERE legacy_session_id=sessions.id),title)"
     : "title";
   db.run(`UPDATE sessions SET title=CASE
     WHEN session_kind='worker' OR (session_kind='legacy' AND task_id IS NOT NULL)
       THEN COALESCE((SELECT title FROM tasks WHERE id=sessions.task_id),${chatTitle})
-    WHEN session_kind='workChat' OR (session_kind='legacy' AND work_id IS NOT NULL)
-      THEN COALESCE((SELECT name || ' · 讨论' FROM works WHERE id=sessions.work_id),${chatTitle})
+    WHEN session_kind='projectChat' OR (session_kind='legacy' AND project_id IS NOT NULL)
+      THEN COALESCE((SELECT name || ' · 讨论' FROM projects WHERE id=sessions.project_id),${chatTitle})
     ELSE ${chatTitle} END WHERE deleted_at IS NULL`);
   db.run("DROP INDEX IF EXISTS idx_logical_sessions_session_name");
   db.run("DROP TABLE IF EXISTS session_name_aliases");

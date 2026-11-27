@@ -125,7 +125,7 @@ struct PadRealtimeTests {
 
         #expect(workspace.sessions.first?.id == "session:recovered")
         #expect(!workspace.hasReceivedRealtimeState)
-        #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/works") }.count == 1)
+        #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/projects") }.count == 1)
         #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/tasks") }.count == 1)
         #expect(ReadyOnlyRealtimeProtocol.requests.filter { $0.hasSuffix("/sessions") }.count == 1)
 
@@ -371,7 +371,7 @@ private final class PushRealtimeProtocol: URLProtocol, @unchecked Sendable {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/event-stream"])!, cacheStoragePolicy: .notAllowed)
         Self.stream = self
         send("stream-ready", #"{"schemaVersion":2,"pushPayloads":true,"eventRecovery":"snapshot"}"#)
-        send("state-snapshot", #"{"schemaVersion":2,"revision":7,"works":[],"tasks":[],"sessions":[{"id":"session:test","title":"Test","executionStatus":"running","updatedAt":"now"}]}"#)
+        send("state-snapshot", #"{"schemaVersion":2,"revision":7,"projects":[],"tasks":[],"sessions":[{"id":"session:test","title":"Test","executionStatus":"running","updatedAt":"now"}]}"#)
         send("control-snapshot", #"{"schemaVersion":2,"automations":[],"repositories":[],"agents":[],"skills":[]}"#)
         send("timeline-snapshot", #"{"schemaVersion":2,"kind":"snapshot","sessionId":"session:test","revision":3,"messages":{"schemaVersion":1,"sessionId":"session:test","items":[{"id":"item:1","type":"agentMessage","text":"pushed response"}],"hasEarlier":true,"nextBefore":"item:1","revision":3},"capabilities":{"schemaVersion":1,"sessionId":"session:test","readMessages":true,"send":{"available":true},"stop":{"available":true}},"usage":null,"composer":null}"#)
     }

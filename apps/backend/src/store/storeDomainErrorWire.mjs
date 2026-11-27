@@ -12,7 +12,7 @@ function fields(error) {
   if (outcomes.has(error?.outcome)) result.outcome = error.outcome;
   if (dispatchStates.has(error?.dispatchState)) result.dispatchState = error.dispatchState;
   if (typeof error?.name === "string" && /^[A-Za-z][A-Za-z0-9]{0,79}$/.test(error.name)) result.name = error.name;
-  for (const key of ["stage", "field"]) {
+  for (const key of ["stage", "field", "expected"]) {
     if (typeof error?.[key] === "string" && error[key].length <= 256) result[key] = error[key];
   }
   if (error?.outcome === "unknown") result.retryable = false;
@@ -20,7 +20,7 @@ function fields(error) {
   // A committed write can still fail to return its result. That fact must reach
   // the caller so it does not treat a committed mutation as a rejected one.
   if (typeof error?.committed === "boolean") result.committed = error.committed;
-  for (const key of ["details", "value", "busyContext"]) {
+  for (const key of ["details", "value", "busyContext", "received"]) {
     if (!error || !Object.hasOwn(error, key) || error[key] === undefined) continue;
     try {
       validateStoreDomainArguments([error[key]], 64 * 1024);

@@ -59,13 +59,13 @@ struct PadControlTests {
         #expect(control.contains("proxy.scrollTo(route, anchor: .center)"))
     }
 
-    @Test func workOutlineUsesTheSharedPlatformToolbar() throws {
+    @Test func projectOutlineUsesTheSharedPlatformToolbar() throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources/PadWorkOutline.swift")
+            .deletingLastPathComponent().appendingPathComponent("Sources/PadProjectOutline.swift")
         let source = try String(contentsOf: url, encoding: .utf8)
-        #expect(source.contains("PlatformWorkOutlineToolbar("))
-        #expect(source.contains("PlatformWorkOutlineToolbarGlyph("))
-        #expect(source.contains(".platformWorkOutlineToolbarControl()"))
+        #expect(source.contains("PlatformProjectOutlineToolbar("))
+        #expect(source.contains("PlatformProjectOutlineToolbarGlyph("))
+        #expect(source.contains(".platformProjectOutlineToolbarControl()"))
         #expect(!source.contains("PadOutlineToolbarControlStyle"))
     }
 
@@ -124,51 +124,51 @@ struct PadControlTests {
         let unavailable = PadMentionMenuPlacement(moduleTop: 10, moduleWidth: 280, preferredHeight: 326)
         #expect(unavailable.height == 0)
     }
-    @Test func workActivitySortTracksAllSessionsAndFallsBackOnlyWithoutSessions() throws {
+    @Test func projectActivitySortTracksAllSessionsAndFallsBackOnlyWithoutSessions() throws {
         let workspace = PadWorkspace()
-        workspace.works = try JSONDecoder().decode([ClientWork].self, from: Data("""
+        workspace.projects = try JSONDecoder().decode([ClientProject].self, from: Data("""
         [{"id":"a","name":"A","status":"active","updatedAt":"2026-09-30"},
          {"id":"b","name":"B","status":"active","updatedAt":"2026-09-01"},
          {"id":"c","name":"C","status":"active","updatedAt":"2026-09-03"}]
         """.utf8))
         func sessions(_ latest: String, progressUpdate: String = "2026-10-01") throws -> [ClientSession] {
             try JSONDecoder().decode([ClientSession].self, from: Data("""
-            [{"id":"a1","title":"A","workId":"a","taskId":"task:a","executionStatus":"complete","lastMessageAt":"2026-09-02","updatedAt":"\(progressUpdate)"},
-             {"id":"b1","title":"B","workId":"b","taskId":"task:b","executionStatus":"complete","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
-             {"id":"b2","title":"Discussion","workId":"b","sessionKind":"workChat","executionStatus":"complete","lastMessageAt":"\(latest)","updatedAt":"2026-10-01"},
+            [{"id":"a1","title":"A","projectId":"a","taskId":"task:a","executionStatus":"complete","lastMessageAt":"2026-09-02","updatedAt":"\(progressUpdate)"},
+             {"id":"b1","title":"B","projectId":"b","taskId":"task:b","executionStatus":"complete","lastMessageAt":"2026-09-01","updatedAt":"2026-09-01"},
+             {"id":"b2","title":"Discussion","projectId":"b","sessionKind":"projectChat","executionStatus":"complete","lastMessageAt":"\(latest)","updatedAt":"2026-10-01"},
              {"id":"chat","title":"Chat","executionStatus":"complete","updatedAt":"2026-10-01"}]
             """.utf8))
         }
         workspace.sessions = try sessions("2026-09-04")
         workspace.rebuildGroups()
-        #expect(workspace.latestSessionActivityByWork == ["a": "2026-09-02", "b": "2026-09-04"])
+        #expect(workspace.latestSessionActivityByProject == ["a": "2026-09-02", "b": "2026-09-04"])
         #expect(workspace.latestSessionActivityByTask == ["task:a": "2026-09-02", "task:b": "2026-09-01"])
-        #expect(PadOutlineSort.updated.works(workspace.works,
-            latestSessionActivity: workspace.latestSessionActivityByWork).map(\.id) == ["b", "c", "a"])
+        #expect(PadOutlineSort.updated.projects(workspace.projects,
+            latestSessionActivity: workspace.latestSessionActivityByProject).map(\.id) == ["b", "c", "a"])
         workspace.sessions = try sessions("2026-09-04", progressUpdate: "2026-10-08")
         workspace.rebuildGroups()
-        #expect(workspace.latestSessionActivityByWork == ["a": "2026-09-02", "b": "2026-09-04"])
+        #expect(workspace.latestSessionActivityByProject == ["a": "2026-09-02", "b": "2026-09-04"])
         workspace.sessions = try sessions("2026-09-01")
         workspace.rebuildGroups()
-        #expect(PadOutlineSort.updated.works(workspace.works,
-            latestSessionActivity: workspace.latestSessionActivityByWork).map(\.id) == ["c", "a", "b"])
+        #expect(PadOutlineSort.updated.projects(workspace.projects,
+            latestSessionActivity: workspace.latestSessionActivityByProject).map(\.id) == ["c", "a", "b"])
         workspace.sessions = []
         workspace.rebuildGroups()
-        #expect(workspace.latestSessionActivityByWork.isEmpty)
+        #expect(workspace.latestSessionActivityByProject.isEmpty)
     }
     @Test func outlineSortPreservesDefaultAndUsesStableTies() throws {
-        let works = try JSONDecoder().decode([ClientWork].self, from: Data("""
+        let projects = try JSONDecoder().decode([ClientProject].self, from: Data("""
         [{"id":"b","name":"B","status":"active","updatedAt":"2026-01-02"},
          {"id":"a","name":"A","status":"active","updatedAt":"2026-01-02"},
          {"id":"c","name":"C","status":"active","updatedAt":"2026-01-03"}]
         """.utf8))
-        #expect(PadOutlineSort.standard.works(works).map(\.id) == ["b", "a", "c"])
-        #expect(PadOutlineSort.updated.works(works).map(\.id) == ["c", "a", "b"])
-        #expect(PadOutlineSort.name.works(works).map(\.id) == ["a", "b", "c"])
+        #expect(PadOutlineSort.standard.projects(projects).map(\.id) == ["b", "a", "c"])
+        #expect(PadOutlineSort.updated.projects(projects).map(\.id) == ["c", "a", "b"])
+        #expect(PadOutlineSort.name.projects(projects).map(\.id) == ["a", "b", "c"])
         let tasks = try JSONDecoder().decode([ClientTask].self, from: Data("""
-        [{"id":"b","title":"B","workId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-01"},
-         {"id":"a","title":"A","workId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-02"},
-         {"id":"c","title":"C","workId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-03","archived":true}]
+        [{"id":"b","title":"B","projectId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-01"},
+         {"id":"a","title":"A","projectId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-02"},
+         {"id":"c","title":"C","projectId":"w","lifecycleState":"todo","executionStatus":"idle","updatedAt":"2026-01-03","archived":true}]
         """.utf8))
         #expect(PadOutlineSort.standard.tasks(tasks).map(\.id) == ["b", "a"])
         #expect(PadOutlineSort.updated.tasks(tasks).map(\.id) == ["a", "b"])

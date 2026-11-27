@@ -1282,7 +1282,7 @@ final class EntityAPIClient: ObservableObject {
     }
 
     // 删除 Project：DELETE /projects/:id → { ok }
-    func projectLocalState(projectId: String, repair: Bool = false) async throws -> ClientWorkLocalState {
+    func projectLocalState(projectId: String, repair: Bool = false) async throws -> ClientProjectLocalState {
         var request = URLRequest(url: baseURL.appending(path: "projects/\(projectId)/local-state"))
         if repair {
             request.httpMethod = "POST"
@@ -1294,7 +1294,7 @@ final class EntityAPIClient: ObservableObject {
             let envelope = try? decoder.decode(EntityErrorEnvelope.self, from: data)
             throw BackendError.message(envelope?.displayMessage ?? L10n("本地目录需要检查"))
         }
-        return try decoder.decode(ClientWorkLocalState.self, from: data)
+        return try decoder.decode(ClientProjectLocalState.self, from: data)
     }
 
     func deleteProject(projectId: String) async -> Bool {

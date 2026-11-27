@@ -4,13 +4,13 @@ import Testing
 
 @Suite struct ClientResourceTests {
     static let item = """
-    {"id":"artifact:one","type":"artifact","title":"SDK","summary":"plan","owner":{"type":"session","id":"session:one"},"workId":null,"workName":"","sourceSessionId":"session:one","sourceTitle":"Source","updatedAt":"2026-10-18T00:00:00Z","createdAt":"2026-10-18T00:00:00Z","revision":1,"status":"active","currentVersion":1,"approvedVersion":null,"previewHash":null,"previewState":"draft","capabilities":["read"]}
+    {"id":"artifact:one","type":"artifact","title":"SDK","summary":"plan","owner":{"type":"session","id":"session:one"},"projectId":null,"projectName":"","sourceSessionId":"session:one","sourceTitle":"Source","updatedAt":"2026-10-18T00:00:00Z","createdAt":"2026-10-18T00:00:00Z","revision":1,"status":"active","currentVersion":1,"approvedVersion":null,"previewHash":null,"previewState":"draft","capabilities":["read"]}
     """
     @Test func legalSessionOwnershipAndPartialMalformedRowsDoNotEraseThePage() throws {
         let data = Data("{\"schemaVersion\":1,\"items\":[\(Self.item),{\"id\":\"bad\"}],\"hasMore\":false,\"nextCursor\":null}".utf8)
         let page = try JSONDecoder().decode(ClientResourcePage.self, from: data)
         #expect(page.items.count == 1); #expect(page.invalidItemCount == 1)
-        #expect(page.items[0].workId == nil); #expect(page.items[0].owner.id == "session:one")
+        #expect(page.items[0].projectId == nil); #expect(page.items[0].owner.id == "session:one")
         #expect(page.items[0].approvedVersion == nil)
     }
     @Test func invalidSchemaAndCursorContractsFailInsteadOfBecomingEmpty() {

@@ -55,13 +55,13 @@ export function initializeUnifiedSearch(store) {
 }
 
 export function unifiedSearch(store, input) {
-  const allowed = ['q','scope','workId','archived','cursor','limit'];
+  const allowed = ['q','scope','projectId','archived','cursor','limit'];
   if ([...input.keys()].some(k=>!allowed.includes(k) || input.getAll(k).length!==1)) throw invalid();
   const q=(input.get('q')??'').trim();
-  const scope=input.get('scope')??'all', workId=input.get('workId')??null, archived=input.get('archived')??'include';
+  const scope=input.get('scope')??'all', projectId=input.get('projectId')??null, archived=input.get('archived')??'include';
   const limit=Number(input.get('limit')??30);
-  if (!q || q.length>200 || !['all','titles','messages'].includes(scope) || !['include','exclude'].includes(archived) || !Number.isInteger(limit) || limit<1 || limit>30 || (workId?.length??0)>512) throw invalid();
-  const fingerprint=createHash('sha256').update(JSON.stringify([q,scope,workId,archived])).digest('hex');
+  if (!q || q.length>200 || !['all','titles','messages'].includes(scope) || !['include','exclude'].includes(archived) || !Number.isInteger(limit) || limit<1 || limit>30 || (projectId?.length??0)>512) throw invalid();
+  const fingerprint=createHash('sha256').update(JSON.stringify([q,scope,projectId,archived])).digest('hex');
   let anchor=null;
   if(input.has('cursor')) {
     try { const value=JSON.parse(Buffer.from(input.get('cursor'),'base64url')); if(value.key!==fingerprint || !Number.isInteger(value.rank) || value.rank<0 || value.rank>3 || typeof value.date!=='string' || value.date.length>80 || typeof value.id!=='string' || value.id.length>1024)throw invalid();anchor=value; } catch {throw invalid();}
@@ -72,14 +72,14 @@ export function unifiedSearch(store, input) {
   const pattern='%'+q.replaceAll('\\','\\\\').replaceAll('%','\\%').replaceAll('_','\\_')+'%';
   const sources=[], params=[];
   const titleRank=(field)=>`CASE WHEN lower(${field})=lower(?) THEN 0 WHEN lower(${field}) LIKE lower(?) ESCAPE '\\' THEN 1 ELSE 2 END`;
-  const addTitles=(kind,table,title,work,session,task,archive)=>{
-    sources.push(`SELECT '${kind}' AS kind, '${kind}:'||x.id AS id,x.id AS resourceId,${title} AS title,'' AS snippet,x.updated_at AS createdAt,${work} AS workId,${session} AS sessionId,${task} AS taskId,NULL AS messageId,${archive} AS archived,${titleRank(title)} AS rank FROM ${table} x WHERE ${title} LIKE ? ESCAPE '\\' ${workId?'AND '+work+'=?':''} ${archived==='exclude'?'AND NOT ('+archive+')':''}`);
-    params.push(q,pattern.slice(1),pattern,...(workId?[workId]:[]));
+  const addTitles=(kind,table,title,projectColumn,session,task,archive)=>{
+    sources.push(`SELECT '${kind}' AS kind, '${kind}:'||x.id AS id,x.id AS resourceId,${title} AS title,'' AS snippet,x.updated_at AS createdAt,${projectColumn} AS projectId,${session} AS sessionId,${task} AS taskId,NULL AS messageId,${archive} AS archived,${titleRank(title)} AS rank FROM ${table} x WHERE ${title} LIKE ? ESCAPE '\\' ${projectId?'AND '+projectColumn+'=?':''} ${archived==='exclude'?'AND NOT ('+archive+')':''}`);
+    params.push(q,pattern.slice(1),pattern,...(projectId?[projectId]:[]));
   };
   if(scope!=='messages') {
-    addTitles('work','works','x.name','x.id','NULL','NULL',"x.status='archived'");
-    addTitles('task','tasks','x.title','x.work_id','x.current_session_id','x.id','COALESCE(x.archived,0)');
-    addTitles('session','sessions','x.title','x.work_id','x.id','x.task_id','x.archived');
+    addTitles('project','projects','x.name','x.id','NULL','NULL',"x.status='archived'");
+    addTitles('task','tasks','x.title','x.project_id','x.current_session_id','x.id','COALESCE(x.archived,0)');
+    addTitles('session','sessions','x.title','x.project_id','x.id','x.task_id','x.archived');
   }
   if(scope!=='titles') {
     // Until backfill completes, read the projection to avoid incomplete history
@@ -87,10 +87,10 @@ export function unifiedSearch(store, input) {
     const searchableIndex=indexed && ready;
     const match=searchableIndex && [...q].length>=3;
     const content=searchableIndex?'f.text':text('i');
-    sources.push(`SELECT 'message' AS kind,'message:'||i.id AS id,i.id AS resourceId,s.title AS title,substr(${content},max(1,instr(lower(${content}),lower(?))-60),240) AS snippet,i.created_at AS createdAt,COALESCE(s.work_id,t.work_id) AS workId,s.id AS sessionId,s.task_id AS taskId,i.id AS messageId,s.archived AS archived,3 AS rank FROM session_items i JOIN sessions s ON s.id=i.session_id LEFT JOIN tasks t ON t.id=s.task_id ${searchableIndex?'JOIN conversation_search_v1 f ON f.rowid=i.rowid':''} WHERE ${eligible('i')} AND ${match?'conversation_search_v1 MATCH ?':content+" LIKE ? ESCAPE '\\'"} ${workId?'AND COALESCE(s.work_id,t.work_id)=?':''} ${archived==='exclude'?'AND s.archived=0':''}`);
-    params.push(q,match?'"'+q.replaceAll('"','""')+'"':pattern,...(workId?[workId]:[]));
+    sources.push(`SELECT 'message' AS kind,'message:'||i.id AS id,i.id AS resourceId,s.title AS title,substr(${content},max(1,instr(lower(${content}),lower(?))-60),240) AS snippet,i.created_at AS createdAt,COALESCE(s.project_id,t.project_id) AS projectId,s.id AS sessionId,s.task_id AS taskId,i.id AS messageId,s.archived AS archived,3 AS rank FROM session_items i JOIN sessions s ON s.id=i.session_id LEFT JOIN tasks t ON t.id=s.task_id ${searchableIndex?'JOIN conversation_search_v1 f ON f.rowid=i.rowid':''} WHERE ${eligible('i')} AND ${match?'conversation_search_v1 MATCH ?':content+" LIKE ? ESCAPE '\\'"} ${projectId?'AND COALESCE(s.project_id,t.project_id)=?':''} ${archived==='exclude'?'AND s.archived=0':''}`);
+    params.push(q,match?'"'+q.replaceAll('"','""')+'"':pattern,...(projectId?[projectId]:[]));
   }
-  const rows=db.all(`SELECT r.*,w.name AS workTitle,t.title AS taskTitle FROM (SELECT * FROM (${sources.join(' UNION ALL ')}) ${anchor?'WHERE rank>? OR (rank=? AND createdAt<?) OR (rank=? AND createdAt=? AND id>?)':''} ORDER BY rank,createdAt DESC,id LIMIT ?) r LEFT JOIN works w ON w.id=r.workId LEFT JOIN tasks t ON t.id=r.taskId ORDER BY r.rank,r.createdAt DESC,r.id`,[...params,...(anchor?[anchor.rank,anchor.rank,anchor.date,anchor.rank,anchor.date,anchor.id]:[]),limit+1]);
+  const rows=db.all(`SELECT r.*,w.name AS projectTitle,t.title AS taskTitle FROM (SELECT * FROM (${sources.join(' UNION ALL ')}) ${anchor?'WHERE rank>? OR (rank=? AND createdAt<?) OR (rank=? AND createdAt=? AND id>?)':''} ORDER BY rank,createdAt DESC,id LIMIT ?) r LEFT JOIN projects w ON w.id=r.projectId LEFT JOIN tasks t ON t.id=r.taskId ORDER BY r.rank,r.createdAt DESC,r.id`,[...params,...(anchor?[anchor.rank,anchor.rank,anchor.date,anchor.rank,anchor.date,anchor.id]:[]),limit+1]);
   return {schemaVersion:1,query:q,indexState:indexed?(ready?'ready':'building'):'unavailable',items:rows.slice(0,limit).map(({rank,...row})=>({...row,title:row.title.slice(0,160),archived:Boolean(row.archived)})),nextCursor:rows.length>limit?Buffer.from(JSON.stringify({key:fingerprint,rank:rows[limit-1].rank,date:rows[limit-1].createdAt,id:rows[limit-1].id})).toString('base64url'):null};
 }
 function invalid(){return Object.assign(new Error('Invalid search query or cursor.'),{statusCode:400,code:'SEARCH_INVALID_QUERY'});}

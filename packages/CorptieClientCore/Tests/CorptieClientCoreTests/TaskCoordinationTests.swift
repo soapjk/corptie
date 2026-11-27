@@ -20,7 +20,7 @@ struct TaskCoordinationTests {
         #expect(execution.shadow?.reports.first?.id == "report:1")
     }
     @Test func modeDefaultsOffAndDispatchStateDecodesWithoutChangingAcceptance() throws {
-        let legacy = #"{"id":"task:1","title":"T","workId":"work:1","lifecycleState":"active","executionStatus":"idle","updatedAt":"now"}"#
+        let legacy = #"{"id":"task:1","title":"T","projectId":"project:1","lifecycleState":"active","executionStatus":"idle","updatedAt":"now"}"#
         let previous = try JSONDecoder().decode(ClientTask.self, from: Data(legacy.utf8))
         #expect(!previous.coordinationEnabled)
         #expect(previous.coordinationDispatches.isEmpty)

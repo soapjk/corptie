@@ -96,7 +96,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
         ...(selection ? { disposition: item.disposition, ...(item.deliveryVersions ? { deliveryVersions: item.deliveryVersions } : {}),
           ...(item.referenceOnly ? { referenceOnly: true } : {}) } : {}) });
     }
-    return { version:policyVersion,taskId,parentTaskId:parent.id,projectId:task.project_id ?? task.work_id,title:task.title,taskRevision:task.revision,
+    return { version:policyVersion,taskId,parentTaskId:parent.id,projectId:task.project_id,title:task.title,taskRevision:task.revision,
       git,artifacts,sessionIds };
   }
   async checkFailedStartupResources({startups,claims,intents}) {
@@ -121,7 +121,7 @@ export class ChildTaskDeliveryService extends AsyncCoordinationPort {
     return this.readArtifacts(task, { preview });
   }
   async readArtifacts(task,options) {
-    const expected = { projectId: task.project_id ?? task.work_id, parentTaskId: task.parent_task_id };
+    const expected = { projectId: task.project_id, parentTaskId: task.parent_task_id };
     return this.readChildArtifacts({ taskId: task.id, ...options, expected });
   }
   async previewArtifacts(task) {

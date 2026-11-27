@@ -1,7 +1,7 @@
-import {workWorkspaceDataHandlers} from "../src/store/workWorkspaceDataCommands.mjs";
+import {projectWorkspaceDataHandlers} from "../src/store/projectWorkspaceDataCommands.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { validateEntityName } from "../src/domain/workTaskValidation.mjs";
+import { validateEntityName } from "../src/domain/projectTaskValidation.mjs";
 import { createWorktreeIntegrationServices } from "../src/application/worktreeIntegrationComposition.mjs";
 
 function fixture(overrides = {}) {
@@ -26,7 +26,7 @@ function fixture(overrides = {}) {
   store.readWorkspaceSnapshotBase=async()=>null;
   store.readTaskHierarchyDecoration=async()=>({rows:[],parents:[],byTaskId:[],byParentTaskId:[]});
   store.readRecoverableIntegrationStartup=async(...args)=>store.selectOne(...args);
-  store.readConflictResolutionAgentContext=async items=>workWorkspaceDataHandlers.readConflictResolutionAgentContext(store,items);
+  store.readConflictResolutionAgentContext=async items=>projectWorkspaceDataHandlers.readConflictResolutionAgentContext(store,items);
   const dependencies = {
     store, settings:()=>store.settings?.()??{},
     repositoryApplicationService: { requireRepository: async () => ({ id: "repository", mainPath: "/main" }) },

@@ -43,7 +43,7 @@ struct PadConversationInspector: View {
         return inspector.snapshot?.residentDetailResource(kind: kind, id: id) != nil
     }
     private var kind: ConversationInspectorKind {
-        .resolve(sessionKind: session?.sessionKind, taskID: session?.taskId, workID: session?.workId)
+        .resolve(sessionKind: session?.sessionKind, taskID: session?.taskId, projectID: session?.projectId)
     }
     var body: some View {
         ConversationDetailDashboard {
@@ -51,11 +51,11 @@ struct PadConversationInspector: View {
                 PadInspectorResources(store: inspector, connection: connection, sessionID: sessionID, workspace: workspace,
                     kind: kind, onOpenAutomation: onOpenAutomation, richPresentation: richDetailReady != false) { references in
                     ConversationServerDetail(scope: resourceScope,
-                        sessionID: sessionID, context: ClientDetailContext(sessionKind: session.sessionKind, taskID: session.taskId, workID: session.workId), actions: nativeDetailNavigation,
+                        sessionID: sessionID, context: ClientDetailContext(sessionKind: session.sessionKind, taskID: session.taskId, projectID: session.projectId), actions: nativeDetailNavigation,
                         coordinator: { selected, canonical in try await detailCoordinator(selected: selected, canonicalSessionID: canonical) },
                         onPresentationChanged: { richDetailReady = $0 },
                         repository: connection.detailBusinessRepository,
-                        displayScope: connection.businessDisplayScope(sessionID: sessionID, taskID: session.taskId, workID: session.workId),
+                        displayScope: connection.businessDisplayScope(sessionID: sessionID, taskID: session.taskId, projectID: session.projectId),
                         presentationRepository: detailPresentation,
                         adapters: detailAdapters(session, references: references), api: {
                             ClientDetailAPI(transport: try await connection.transport(), route: .pairedDevice)
@@ -113,7 +113,7 @@ struct PadConversationInspector: View {
         }
         .onChange(of: inspector.connected) { _, connected in if !connected { detailDocument = nil; detailTaskEditor = nil } }
         .onChange(of: inspector.snapshot?.taskId) { _, _ in detailDocument = nil; detailTaskEditor = nil }
-        .onChange(of: inspector.snapshot?.workId) { _, _ in detailDocument = nil; detailTaskEditor = nil }
+        .onChange(of: inspector.snapshot?.projectId) { _, _ in detailDocument = nil; detailTaskEditor = nil }
         .onChange(of: activeDetailDocumentIsCurrent) { _, current in if !current { detailDocument = nil } }
         .task(id: resourceScope) {
             richDetailReady = nil
@@ -125,14 +125,14 @@ struct PadConversationInspector: View {
         .onChange(of: inspector.connected) { _, value in if !value { retireNativeManagement() } }
         .onChange(of: inspector.snapshot?.environment["provider"].text) { _, _ in retireNativeManagement() }
         .onChange(of: inspector.snapshot?.taskId) { _, _ in retireNativeManagement() }
-        .onChange(of: inspector.snapshot?.workId) { _, _ in retireNativeManagement() }
+        .onChange(of: inspector.snapshot?.projectId) { _, _ in retireNativeManagement() }
         .onDisappear { retireNativeManagement() }
     }
     private func detailAdapters(_ session: ClientSession, references: ConversationReferenceManagement) -> ConversationDetailAdapters {
         let config = PadDetailConfigurationAdapter(store: inspector, workspace: workspace, connection: connection, sessionID: sessionID)
         let authority = try? connection.detailActionScope(sessionID: sessionID, negotiation: .legacy)
         let task = workspace.tasks.first { $0.id == session.taskId }
-        let work = workspace.works.first { $0.id == session.workId }
+        let project = workspace.projects.first { $0.id == session.projectId }
         let turn = PadDetailTurnAdapter(store: inspector, workspace: workspace, connection: connection, sessionID: sessionID)
         return ConversationDetailAdapters(configuration: config.configuration, selectConfiguration: config.select, reloadConfiguration: config.reload,
             readTurnSummary: turn.summary, readTurnTrace: turn.trace,
@@ -141,7 +141,7 @@ struct PadConversationInspector: View {
                     PadOperationNotifications.shared.track(job.id, resourceName: "Worktree")
                     if let notification = job.notification { PadOperationNotifications.shared.observe(notification) }
                 }
-            }, resident: .init(taskTitle: task?.title ?? "", workName: work?.name ?? "", workDescription: work?.description ?? ""), turnSnapshot: turn.snapshot,
+            }, resident: .init(taskTitle: task?.title ?? "", projectName: project?.name ?? "", projectDescription: project?.description ?? ""), turnSnapshot: turn.snapshot,
             referenceManagement: references,
             openArtifact: { NotificationCenter.default.post(name: .corptieOpenResource, object: $0) },
             openSession: { id in if let target=permittedDetailSession(id) { workspace.selection=target } })
@@ -196,7 +196,7 @@ struct PadConversationInspector: View {
                 if let artifact = detailArtifact(target.id) {
                     let parameters = artifactReadParameters(artifact, taskID: inspector.snapshot?.taskId)
                     NotificationCenter.default.post(name: .corptieOpenResource, object: ClientResourceFocus(id: target.id,
-                        version: parameters["version"]?.number.map(Int.init), hash: parameters["contentHash"]?.text, workId: artifact["workId"].text ?? ""))
+                        version: parameters["version"]?.number.map(Int.init), hash: parameters["contentHash"]?.text, projectId: artifact["projectId"].text ?? ""))
                 }
             case "reference": if let url = detailReferenceURL(target.id) { openURL(url) }
             case "memory":
@@ -228,9 +228,9 @@ struct PadConversationInspector: View {
               let destination = workspace.detailSession(id) else { return nil }
         let task = destination.taskId.flatMap { taskID in workspace.tasks.first { $0.id == taskID } }
         let bound = task?.currentSessionId.flatMap { workspace.detailSession($0)?.id }
-        guard ClientDetailNavigationPolicy.permitsSession(targetID: destination.id, sourceWorkID: session?.workId,
-            destinationWorkID: destination.workId ?? task?.workId, destinationTaskID: destination.taskId,
-            taskID: task?.id, taskWorkID: task?.workId, taskCurrentSessionID: bound,
+        guard ClientDetailNavigationPolicy.permitsSession(targetID: destination.id, sourceProjectID: session?.projectId,
+            destinationProjectID: destination.projectId ?? task?.projectId, destinationTaskID: destination.taskId,
+            taskID: task?.id, taskProjectID: task?.projectId, taskCurrentSessionID: bound,
             retired: task?.archived == true || task?.deletionStatus != nil, expectedTaskID: expectedTaskID) else { return nil }
         return destination.id
     }
@@ -273,8 +273,8 @@ struct PadConversationInspector: View {
             navigation: .init(registrations: ["resource.open": ["session", "task", "schedule"]]))
     }
     @ViewBuilder private func primaryDetail(for session: ClientSession) -> some View {
-        if kind == .work, let work = workspace.works.first(where: { $0.id == session.workId }) {
-            ConversationWorkOverviewCard(description: inspector.snapshot?.workDescription ?? work.description)
+        if kind == .project, let project = workspace.projects.first(where: { $0.id == session.projectId }) {
+            ConversationProjectOverviewCard(description: inspector.snapshot?.projectDescription ?? project.description)
             let tasks = (inspector.sections["focusTasks"]?.items ?? []).compactMap { value -> ConversationFocusTask? in
                 let resident = workspace.tasks.first { $0.id == value["id"].text }
                 return ConversationFocusTask(inspectorValue: value, sessionID: resident?.currentSessionId)

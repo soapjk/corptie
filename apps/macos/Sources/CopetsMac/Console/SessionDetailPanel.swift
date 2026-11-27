@@ -199,14 +199,14 @@ struct SessionDetailPanel: View {
     private var sessionDetailContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             ConversationServerDetail(scope: "\(CorptieAppEnvironment.backendBaseURL):\(session.id)", sessionID: session.id,
-                context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue, taskID: session.taskId, workID: session.projectId),
+                context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue, taskID: session.taskId, projectID: session.projectId),
                 actions: nativeDetailNavigation,
                 coordinator: { selected, canonical in try await detailCoordinator(selected: selected, canonicalSessionID: canonical) },
                 onPresentationChanged: { richDetailReady = $0 },
                 repository: backendClient.detailBusinessRepository,
                 displayScope: ClientDetailBusinessScope(serverID: CorptieAppEnvironment.backendBaseURL.absoluteString,
                     ownerID: backendClient.detailBusinessOwnerID, principalID: "local-user", sessionID: session.id,
-                    taskID: session.taskId, workID: session.projectId),
+                    taskID: session.taskId, projectID: session.projectId),
                 presentationRepository: detailPresentation,
                 adapters: detailAdapters, activity: activity,
                 api: { [baseURL = CorptieAppEnvironment.backendBaseURL] in
@@ -243,7 +243,7 @@ struct SessionDetailPanel: View {
                     OperationNotificationManager.shared.track(jobID: job.id, resourceName: "Worktree")
                     if let notification = job.notification { OperationNotificationManager.shared.observe(notification) }
                 }
-            }, resident: .init(taskTitle: task?.title ?? "", workName: project?.name ?? "", workDescription: project?.description ?? ""),
+            }, resident: .init(taskTitle: task?.title ?? "", projectName: project?.name ?? "", projectDescription: project?.description ?? ""),
             referenceManagement: .init(addKinds: ConversationReferenceAddKind.allCases, canAdd: canManageReferences,
                 add: beginAddingReference, operations: referenceOperations, perform: performReferenceOperation),
             openArtifact: { guard isPresentationActive else { return }; AppTabRouter.shared.openResource($0) },
@@ -261,7 +261,7 @@ struct SessionDetailPanel: View {
     private func beginAddingReference(_ kind: ConversationReferenceAddKind) {
         guard canManageReferences else { return }
         if kind == .localFile { chooseLocalFile(); return }
-        contextReferenceAddMode = ContextReferenceAddMode(rawValue: kind == .work ? "project" : kind.rawValue)
+        contextReferenceAddMode = ContextReferenceAddMode(rawValue: kind.rawValue)
     }
     private func ownedReference(_ id: String) -> SessionContextReference? {
         guard canManageReferences else { return nil }
@@ -425,7 +425,7 @@ struct SessionDetailPanel: View {
                         let detail = try await ClientResourceAPI(transport: CorptieAppEnvironment.backendTransport, route: .desktop).detail(target.id)
                         guard isPresentationActive, token == detailOpeningGeneration else { return }
                         let pin = detail.references.first { ($0.taskId != nil && $0.taskId == session.taskId) || $0.sessionId == session.id }
-                        AppTabRouter.shared.openResource(.init(id: target.id, version: pin?.version, hash: pin?.hash, workId: detail.resource.workId ?? ""))
+                        AppTabRouter.shared.openResource(.init(id: target.id, version: pin?.version, hash: pin?.hash, projectId: detail.resource.projectId ?? ""))
                     } catch { if isPresentationActive && token == detailOpeningGeneration { AppTabRouter.shared.navigationError = "资源打开失败，请在资源管理中重试" } }
                 }
             case "reference": if let url = detailReferenceURL(target.id) { NSWorkspace.shared.open(url) }
@@ -448,9 +448,9 @@ struct SessionDetailPanel: View {
         guard let destination = backendClient.appState.session(id) else { return nil }
         let task = destination.taskId.flatMap { backendClient.appState.task($0) }
         let bound = task?.currentSessionId.flatMap { backendClient.appState.session($0)?.id }
-        guard ClientDetailNavigationPolicy.permitsSession(targetID: destination.id, sourceWorkID: session.projectId,
-            destinationWorkID: destination.projectId ?? task?.projectId, destinationTaskID: destination.taskId,
-            taskID: task?.id, taskWorkID: task?.projectId, taskCurrentSessionID: bound,
+        guard ClientDetailNavigationPolicy.permitsSession(targetID: destination.id, sourceProjectID: session.projectId,
+            destinationProjectID: destination.projectId ?? task?.projectId, destinationTaskID: destination.taskId,
+            taskID: task?.id, taskProjectID: task?.projectId, taskCurrentSessionID: bound,
             retired: destination.archived == true || task?.archived == true || task?.deletionStatus != nil,
             expectedTaskID: expectedTaskID) else { return nil }
         return destination.id
@@ -496,7 +496,7 @@ struct SessionDetailPanel: View {
     @ViewBuilder
     private var projectDetailContent: some View {
         if let project = displayValues.projects.first(where: { $0.id == session.projectId }) {
-            ConversationWorkOverviewCard(description: project.description)
+            ConversationProjectOverviewCard(description: project.description)
             ConversationFocusTasksCard(tasks: focusTasks) { taskID, sessionID in
                 AppTabRouter.shared.openTaskSession(taskId: taskID, sessionId: sessionID, source: .userSelection)
             }

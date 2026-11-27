@@ -292,12 +292,12 @@ struct WorkspaceView: View {
     let onOpenWorktrees: () -> Void
     let onOpenAutomation: (String) -> Void
     var navigationGesturesEnabled = true
-    @State private var expandedWorkIDs = PadWorkExpansionStore().load()
-    @State private var isChatExpanded = PadWorkExpansionStore().loadChat()
+    @State private var expandedProjectIDs = PadProjectExpansionStore().load()
+    @State private var isChatExpanded = PadProjectExpansionStore().loadChat()
     @State private var taskCreationRoute: PadTaskCreationRoute?
     @State private var taskCreationStates: [String: PadTaskCreationState] = [:]
     @State private var compactPath: [CompactWorkspacePage] = []
-    @State private var workAvatars = PadWorkAvatarStore()
+    @State private var projectAvatars = PadProjectAvatarStore()
     @State private var messageImages = PadMessageImageStore()
     @State private var entityCommands: PadEntityCommandState?
     @State private var entityRoute: PadEntityRoute?
@@ -314,14 +314,14 @@ struct WorkspaceView: View {
     var body: some View {
         let commands = activeEntityCommands
         GeometryReader { geometry in
-            // 312 Work + 440 conversation + 320 Detail. Narrower windows
+            // 312 Project + 440 conversation + 320 Detail. Narrower windows
             // present the same pages one at a time instead of squeezing cards.
             if PadWorkspaceLayoutPolicy.showsPersistentOutlineSelection(
                 isRegularWidth: horizontalSizeClass == .regular,
                 width: geometry.size.width
             ) {
                 HStack(spacing: 0) {
-                    workColumn(
+                    projectColumn(
                         commands,
                         showsPersistentSelection: true,
                         onOpenSession: { workspace.selection = $0 }
@@ -354,10 +354,10 @@ struct WorkspaceView: View {
             switch route {
             case .createChat:
                 PadCreateChatSheet(connection: connection, commands: commands)
-            case .createWork:
-                PadCreateWorkSheet(connection: connection, commands: commands)
-            case .editWork(let work):
-                PadEditWorkSheet(connection: connection, commands: commands, work: work) { }
+            case .createProject:
+                PadCreateProjectSheet(connection: connection, commands: commands)
+            case .editProject(let project):
+                PadEditProjectSheet(connection: connection, commands: commands, project: project) { }
             case .renameTask(let task):
                 PadRenameTaskSheet(connection: connection, commands: commands, task: task) { }
             case .editTask(let task):
@@ -369,21 +369,21 @@ struct WorkspaceView: View {
                         workspace.selection = nil
                     }
                 }
-            case .deleteWork(let work):
-                PadDeleteWorkSheet(connection: connection, commands: commands, work: work) {
-                    expandedWorkIDs.remove(work.id)
+            case .deleteProject(let project):
+                PadDeleteProjectSheet(connection: connection, commands: commands, project: project) {
+                    expandedProjectIDs.remove(project.id)
                     if let selected = workspace.selection,
-                       workspace.sessionsByID[selected]?.workId == work.id {
+                       workspace.sessionsByID[selected]?.projectId == project.id {
                         workspace.selection = nil
                     }
                 }
             }
         }
-        .onChange(of: expandedWorkIDs) { _, workIDs in
-            PadWorkExpansionStore().save(workIDs)
+        .onChange(of: expandedProjectIDs) { _, projectIDs in
+            PadProjectExpansionStore().save(projectIDs)
         }
         .onChange(of: isChatExpanded) { _, expanded in
-            PadWorkExpansionStore().saveChat(expanded)
+            PadProjectExpansionStore().saveChat(expanded)
         }
         .task(id: "\(commands.pending?.requestID ?? ""):active=\(scenePhase == .active)") {
             guard scenePhase == .active, commands.pending != nil else { return }
@@ -409,7 +409,7 @@ struct WorkspaceView: View {
 
     private func compactWorkspace(_ commands: PadEntityCommandState) -> some View {
         NavigationStack(path: $compactPath) {
-            workColumn(commands, showsPersistentSelection: false, onOpenSession: { id in
+            projectColumn(commands, showsPersistentSelection: false, onOpenSession: { id in
                 // A Button release can arrive after the drag's end callback.
                 guard !outlineDragActive, Date() >= suppressOutlineTapUntil else { return }
                 openCompactSession(id)
@@ -422,7 +422,7 @@ struct WorkspaceView: View {
                         .onEnded { value in
                             outlineDragActive = false
                             suppressOutlineTapUntil = Date().addingTimeInterval(0.15)
-                            guard compactPath.isEmpty, PadWorkReturnSwipePolicy.opensPreviousTask(
+                            guard compactPath.isEmpty, PadProjectReturnSwipePolicy.opensPreviousTask(
                                 horizontal: value.translation.width, vertical: value.translation.height),
                                 let id = workspace.previousMobileTaskSession(connection) else { return }
                             openCompactSession(id)
@@ -508,15 +508,15 @@ struct WorkspaceView: View {
         .padding(.bottom, 8)
     }
 
-    private func workColumn(_ commands: PadEntityCommandState,
+    private func projectColumn(_ commands: PadEntityCommandState,
                             showsPersistentSelection: Bool,
                             onOpenSession: @escaping (String) -> Void) -> some View {
-        PadWorkOutline(connection: connection, workspace: workspace, workAvatars: workAvatars,
-            entityCommands: commands, isActive: scenePhase == .active, expandedWorkIDs: $expandedWorkIDs,
+        PadProjectOutline(connection: connection, workspace: workspace, projectAvatars: projectAvatars,
+            entityCommands: commands, isActive: scenePhase == .active, expandedProjectIDs: $expandedProjectIDs,
             isChatExpanded: $isChatExpanded, showsPersistentSelection: showsPersistentSelection,
             onOpenSession: onOpenSession,
             createTask: {openTaskCreation($0)}, createChild:{task in
-                if let work=workspace.works.first(where:{$0.id == task.workId}) {openTaskCreation(work,parent:task)}
+                if let project=workspace.projects.first(where:{$0.id == task.projectId}) {openTaskCreation(project,parent:task)}
             }, onEntityRoute: { route in
                 entityRoute = route
         })
@@ -566,24 +566,24 @@ struct WorkspaceView: View {
             lastAgentMessageSequence: session?.lastAgentMessageSequence ?? 0, isActive: scenePhase == .active)
     }
 
-    private func openTaskCreation(_ work: ClientWork, parent: ClientTask? = nil) {
-        let candidates = workspace.sessions.filter { $0.workId == work.id }
-        if let existing = taskCreationStates[work.id], existing.matches(connection),
+    private func openTaskCreation(_ project: ClientProject, parent: ClientTask? = nil) {
+        let candidates = workspace.sessions.filter { $0.projectId == project.id }
+        if let existing = taskCreationStates[project.id], existing.matches(connection),
            existing.pending != nil || candidates.contains(where: { $0.id == existing.sourceSessionID }) {
             if existing.pending == nil {existing.selectParent(parent)}
-            taskCreationRoute = PadTaskCreationRoute(workName: work.name, state: existing)
+            taskCreationRoute = PadTaskCreationRoute(projectName: project.name, state: existing)
             return
         }
-        taskCreationStates[work.id]?.flush()
+        taskCreationStates[project.id]?.flush()
         guard let source = candidates.first(where: { $0.id == workspace.selection })
-            ?? candidates.first(where: { $0.sessionKind == "workChat" }) ?? candidates.first else {
+            ?? candidates.first(where: { $0.sessionKind == "projectChat" }) ?? candidates.first else {
             connection.notice = "此项目尚无来源会话，暂时无法创建 Task。请先在 Mac 上建立项目讨论。"
             return
         }
-        let state = PadTaskCreationState(workID: work.id, sourceSessionID: source.id, connection: connection)
+        let state = PadTaskCreationState(projectID: project.id, sourceSessionID: source.id, connection: connection)
         if state.pending == nil {state.selectParent(parent)}
-        taskCreationStates[work.id] = state
-        taskCreationRoute = PadTaskCreationRoute(workName: work.name, state: state)
+        taskCreationStates[project.id] = state
+        taskCreationRoute = PadTaskCreationRoute(projectName: project.name, state: state)
     }
 }
 
@@ -2206,8 +2206,8 @@ private struct PadCollaborationCard: View {
             if hasDetails {
                 DisclosureGroup(isExpanded: $isExpanded) {
                     VStack(alignment: .leading, spacing: 6) {
-                        detail("来源项目", presentation?.sourceWork)
-                        detail("目标项目", presentation?.targetWork)
+                        detail("来源项目", presentation?.sourceProject)
+                        detail("目标项目", presentation?.targetProject)
                         detail("来源 Task", presentation?.sourceTaskID)
                         detail("目标 Task", presentation?.targetTaskID)
                         detail("Channel", presentation?.channelID)
@@ -2255,7 +2255,7 @@ private struct PadCollaborationCard: View {
     }
 
     private var hasDetails: Bool {
-        [presentation?.sourceWork, presentation?.targetWork, presentation?.sourceTaskID,
+        [presentation?.sourceProject, presentation?.targetProject, presentation?.sourceTaskID,
          presentation?.targetTaskID, presentation?.channelID].contains { $0 != nil }
     }
 

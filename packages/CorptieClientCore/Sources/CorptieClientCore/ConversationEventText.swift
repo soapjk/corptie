@@ -88,8 +88,8 @@ public struct ConversationEventText: Sendable {
         case "envelope_not_found", "CHANNEL_DELIVERY_ENVELOPE_MISSING": text("缺少可验证的消息信息。", "Verifiable message information is missing.")
         case "missing_sender_session_id": text("缺少发送会话信息。", "Sender session information is missing.")
         case "missing_recipient_session_id": text("缺少接收会话信息。", "Recipient session information is missing.")
-        case "missing_source_work_id": text("缺少来源项目信息。", "Source Project information is missing.")
-        case "missing_target_work_id": text("缺少目标项目信息。", "Target Project information is missing.")
+        case "missing_source_project_id", "missing_source_work_id": text("缺少来源项目信息。", "Source Project information is missing.")
+        case "missing_target_project_id", "missing_target_work_id": text("缺少目标项目信息。", "Target Project information is missing.")
         case "missing_message_body": text("缺少消息正文。", "The message body is missing.")
         default: text("暂无法识别此事件的具体原因。", "The specific reason for this event is unavailable.")
         }

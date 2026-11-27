@@ -2,44 +2,44 @@ import { createdAtFromOrNow } from "../../utils/timestamps.mjs";
 
 // Shared connection and transaction ownership remain with Store.
 export class AssociationAuditRepository {
-  constructor({ getDatabase, selectAll, runInTransaction, listWorks, getWorkspace, getAgent, listTasks, getWork }) {
+  constructor({ getDatabase, selectAll, runInTransaction, listProjects, getWorkspace, getAgent, listTasks, getProject }) {
     this.getDatabase = getDatabase;
     this.selectAll = selectAll;
     this.runInTransaction = runInTransaction;
-    this.listWorks = listWorks;
+    this.listProjects = listProjects;
     this.getWorkspace = getWorkspace;
     this.getAgent = getAgent;
     this.listTasks = listTasks;
-    this.getWork = getWork;
+    this.getProject = getProject;
   }
 
   get db() { return this.getDatabase(); }
 
-  auditWorkTaskAssociations() {
+  auditProjectTaskAssociations() {
     const auditedAt = createdAtFromOrNow();
     this.runInTransaction(() => {
-      this.db.run("DELETE FROM work_task_association_audit WHERE status = 'unresolved'");
+      this.db.run("DELETE FROM project_task_association_audit WHERE status = 'unresolved'");
 
-      for (const work of this.listWorks()) {
-        if (!this.getWorkspace(work.workspaceId)) {
+      for (const project of this.listProjects()) {
+        if (!this.getWorkspace(project.workspaceId)) {
           this.recordAssociationAudit({
-            entityType: "work", entityId: work.id, field: "workspaceId",
-            receivedValue: work.workspaceId, status: "unresolved",
+            entityType: "project", entityId: project.id, field: "workspaceId",
+            receivedValue: project.workspaceId, status: "unresolved",
             reason: "workspace_not_found", auditedAt
           });
         }
-        if (work.contributorAgentIds.length === 0) {
+        if (project.contributorAgentIds.length === 0) {
           this.recordAssociationAudit({
-            entityType: "work", entityId: work.id, field: "contributorAgentIds",
+            entityType: "project", entityId: project.id, field: "contributorAgentIds",
             receivedValue: null, status: "unresolved",
             reason: "contributor_required", auditedAt
           });
         }
-        for (const agentId of work.contributorAgentIds) {
+        for (const agentId of project.contributorAgentIds) {
           const agent = this.getAgent(agentId);
           if (!agent || agent.status !== "available") {
             this.recordAssociationAudit({
-              entityType: "work", entityId: work.id, field: "contributorAgentIds",
+              entityType: "project", entityId: project.id, field: "contributorAgentIds",
               receivedValue: agentId, status: "unresolved",
               reason: !agent ? "agent_not_found" : "agent_not_assignable", auditedAt
             });
@@ -48,25 +48,25 @@ export class AssociationAuditRepository {
       }
 
       for (const task of this.listTasks()) {
-        const work = this.getWork(task.work_id);
-        if (!work) {
+        const project = this.getProject(task.project_id);
+        if (!project) {
           this.recordAssociationAudit({
-            entityType: "task", entityId: task.id, field: "workId",
-            receivedValue: task.work_id, status: "unresolved",
-            reason: "work_not_found", auditedAt
+            entityType: "task", entityId: task.id, field: "projectId",
+            receivedValue: task.project_id, status: "unresolved",
+            reason: "project_not_found", auditedAt
           });
           continue;
         }
-        if (task.main_agent_id && !work.contributorAgentIds.includes(task.main_agent_id)) {
+        if (task.main_agent_id && !project.contributorAgentIds.includes(task.main_agent_id)) {
           this.recordAssociationAudit({
             entityType: "task", entityId: task.id, field: "mainAgentId",
             receivedValue: task.main_agent_id, status: "unresolved",
-            reason: "agent_outside_work_scope", auditedAt
+            reason: "agent_outside_project_scope", auditedAt
           });
         }
       }
     });
-    return this.listWorkTaskAssociationAudit();
+    return this.listProjectTaskAssociationAudit();
   }
 
   recordAssociationAudit(input) {
@@ -75,7 +75,7 @@ export class AssociationAuditRepository {
       : typeof input.receivedValue === "string" ? input.receivedValue : JSON.stringify(input.receivedValue);
     const auditId = [input.entityType, input.entityId, input.field, receivedValue ?? "<null>"].join("|");
     this.db.run(
-      `INSERT INTO work_task_association_audit (
+      `INSERT INTO project_task_association_audit (
          audit_id, entity_type, entity_id, field, received_value, status, reason,
          migrated_value, first_audited_at, last_audited_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -91,15 +91,15 @@ export class AssociationAuditRepository {
     );
   }
 
-  listWorkTaskAssociationAudit(options = {}) {
+  listProjectTaskAssociationAudit(options = {}) {
     const rows = options.status
       ? this.selectAll(
-        `SELECT * FROM work_task_association_audit WHERE status = ?
+        `SELECT * FROM project_task_association_audit WHERE status = ?
          ORDER BY entity_type, entity_id, field, received_value`,
         [options.status]
       )
       : this.selectAll(
-        `SELECT * FROM work_task_association_audit
+        `SELECT * FROM project_task_association_audit
          ORDER BY status, entity_type, entity_id, field, received_value`
       );
     return rows.map((row) => ({

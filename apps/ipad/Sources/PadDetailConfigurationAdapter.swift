@@ -78,13 +78,13 @@ import CorptieConversation
     }
     func trace(_ execution: String, _ cursor: String?) async throws -> ClientTurnTrace {
         guard store.connected, store.snapshot?.sessionId == sessionID else { throw ClientDetailConfigurationFailure.unavailable }
-        let owner = connection.businessDisplayScope(sessionID: sessionID, taskID: session?.taskId, workID: session?.workId)
+        let owner = connection.businessDisplayScope(sessionID: sessionID, taskID: session?.taskId, projectID: session?.projectId)
         let provider = store.snapshot?.environment["provider"].text
         var parameters: [String: ClientInspectorValue] = ["id": .string(execution)]
         if let cursor { parameters["cursor"] = .string(cursor) }
         let value = try await ClientInspectorAPI(transport: connection.transport()).read(sessionID: sessionID, resource: "trace", parameters: parameters)
         guard store.connected, store.snapshot?.sessionId == sessionID, store.snapshot?.environment["provider"].text == provider,
-              connection.businessDisplayScope(sessionID: sessionID, taskID: session?.taskId, workID: session?.workId) == owner else { throw ClientDetailConfigurationFailure.unavailable }
+              connection.businessDisplayScope(sessionID: sessionID, taskID: session?.taskId, projectID: session?.projectId) == owner else { throw ClientDetailConfigurationFailure.unavailable }
         return try ClientTurnTrace(inspectorValue: value)
     }
 }

@@ -25,7 +25,7 @@ import AppKit
         init() throws {
             _ = NSApplication.shared
             let scope = ClientDetailBusinessScope(serverID: "fixture", ownerID: "test", principalID: "test",
-                sessionID: "session:current", taskID: "task:current", workID: "work:current")
+                sessionID: "session:current", taskID: "task:current", projectID: "project:current")
             handle = repository.entry(for: scope)
             let selection = ClientDetailConfiguration.Selection(id: "fixture", title: "Fixture", choices: [], canSelect: false)
             let adapters = ConversationDetailAdapters(configuration: .init(provider: selection, model: selection, reasoning: selection),
@@ -37,7 +37,7 @@ import AppKit
             let handle = handle, commands = commands
             host = NSHostingView(rootView: AnyView(ConversationDetailDashboard {
                 ConversationNativeBusinessDetail(store: handle.store, api: nil, actions: nil,
-                    context: .init(sessionKind: "worker", taskID: scope.taskID, workID: scope.workID),
+                    context: .init(sessionKind: "worker", taskID: scope.taskID, projectID: scope.projectID),
                     adapters: adapters, handle: handle, arrangement: retained.arrangement, refresh: {},
                     canCommand: { _, action in handle.store.isCurrent && action.available && !commands.busy },
                     perform: { _, action, fields in
@@ -48,6 +48,7 @@ import AppKit
             }))
             window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 324, height: 650),
                 styleMask: [.borderless], backing: .buffered, defer: false)
+            host.sizingOptions = []
             window.isReleasedWhenClosed = false; window.contentView = host; window.orderBack(nil)
         }
 
@@ -70,7 +71,7 @@ import AppKit
                 "target": ["resourceType": "task", "id": "task:current"]]
             let cards: [[String: Any]] = [
                 ["id": "session", "kind": "sessionInfo", "version": 1, "revision": "1", "loadState": "ready",
-                 "actions": [], "data": ["sessionId": "session:current", "workName": "REMOVED_WORK"]],
+                 "actions": [], "data": ["sessionId": "session:current", "projectName": "REMOVED_PROJECT"]],
                 ["id": "task", "kind": "taskInfo", "version": 1, "revision": "\(revision)", "loadState": "ready",
                  "actions": [command, edit], "data": data]]
             try handle.store.receive(.decode(JSONSerialization.data(withJSONObject: ["protocolVersion": 1,

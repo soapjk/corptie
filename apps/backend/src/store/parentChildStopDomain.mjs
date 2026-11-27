@@ -15,7 +15,7 @@ function getActive(store, session) {
   return work || turnId || sessionHasActiveRun(session) ? { work, turnId } : null;
 }
 function availableChild(child, parent) {
-  return child?.parent_task_id === parent.id && child.work_id === parent.work_id
+  return child?.parent_task_id === parent.id && child.project_id === parent.project_id
     && !child.archived && !child.deletion_status && child.lifecycle_state !== "done";
 }
 function requireOperation(store, scope) {

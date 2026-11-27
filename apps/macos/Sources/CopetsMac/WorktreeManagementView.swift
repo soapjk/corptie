@@ -14,7 +14,7 @@ private struct WorktreeLocalStateSheet: View {
     let worktree: ManagedWorktree
     @ObservedObject var client: WorktreeManagementClient
     @Environment(\.dismiss) private var dismiss
-    @State private var state: ClientWorkLocalState?
+    @State private var state: ClientProjectLocalState?
     @State private var error: String?
 
     var body: some View {

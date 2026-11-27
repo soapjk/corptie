@@ -13,16 +13,16 @@ export class HubRepository {
     return this.getDatabase();
   }
 
-  cacheHubIntent({ sessionId, taskId, workId, agentId, intentHash, result }) {
+  cacheHubIntent({ sessionId, taskId, projectId, agentId, intentHash, result }) {
     const id = `hub_cache:${randomUUID()}`;
     this.db.run(
-      `INSERT INTO hub_intent_cache (id, session_id, task_id, work_id, agent_id, intent_hash, result_json, created_at)
+      `INSERT INTO hub_intent_cache (id, session_id, task_id, project_id, agent_id, intent_hash, result_json, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         sessionId ?? null,
         taskId ?? null,
-        workId ?? null,
+        projectId ?? null,
         agentId ?? null,
         intentHash,
         JSON.stringify(result ?? {}),

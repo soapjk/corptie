@@ -36,28 +36,28 @@ export class SessionMutationRepository {
 
   upsertSession(session) {
     const persistedAssociation = this.selectOne(
-      "SELECT work_id, task_id, session_kind, deleted_at FROM sessions WHERE id = ?",
+      "SELECT project_id, task_id, session_kind, deleted_at FROM sessions WHERE id = ?",
       [session.id]
     );
     // Provider discovery can race with, or arrive late after, local deletion.
     // A Provider projection must never resurrect a deliberately deleted actor.
     if (persistedAssociation?.deleted_at) return false;
     const suppliedSessionKind = session.sessionKind == null
-      ? inferSessionKind({ workId: session.workId, taskId: session.taskId })
+      ? inferSessionKind({ projectId: session.projectId, taskId: session.taskId })
       : assertExplicitSessionKind(session.sessionKind, { allowLegacy: true });
     const effectiveSessionKind = suppliedSessionKind === "legacy"
       ? persistedAssociation?.session_kind ?? "legacy"
       : suppliedSessionKind;
-    const effectiveWorkId = effectiveSessionKind === "worker"
-      ? session.workId ?? persistedAssociation?.work_id ?? null
-      : session.workId ?? null;
+    const effectiveProjectId = effectiveSessionKind === "worker"
+      ? session.projectId ?? persistedAssociation?.project_id ?? null
+      : session.projectId ?? null;
     const effectiveTaskId = effectiveSessionKind === "worker"
       ? session.taskId ?? persistedAssociation?.task_id ?? null
       : session.taskId ?? null;
     this.assertSessionAssociation({
       sessionId: session.id,
       sessionKind: effectiveSessionKind,
-      workId: effectiveWorkId,
+      projectId: effectiveProjectId,
       taskId: effectiveTaskId
     });
     const summary = toSessionSummary(session);
@@ -80,7 +80,7 @@ export class SessionMutationRepository {
       Number.isFinite(session.sortOrder) ? session.sortOrder : this.nextTopSortOrder(session.archived === true),
       serializeActiveChoicePrompt(summary.suggestedOptions, summary.summary, session.activeChoicePrompt),
       JSON.stringify(toRawStatus(session)),
-      effectiveWorkId,
+      effectiveProjectId,
       effectiveTaskId,
       effectiveSessionKind,
       session.agentId ?? null
@@ -93,7 +93,7 @@ export class SessionMutationRepository {
     const existing = this.selectOne(
       `SELECT title, agent, provider, command, args_json, cwd, status, progress,
               summary, accent, created_at, updated_at, archived, pinned, sort_order,
-              active_choice_json, raw_json, work_id, task_id, session_kind, agent_id
+              active_choice_json, raw_json, project_id, task_id, session_kind, agent_id
        FROM sessions WHERE id = ?`,
       [session.id]
     );
@@ -104,14 +104,14 @@ export class SessionMutationRepository {
       values[1] = existing.title;
       values[11] = existing.created_at;
       if (!Number.isFinite(session.sortOrder)) values[15] = existing.sort_order;
-      if (session.workId == null) values[18] = existing.work_id;
+      if (session.projectId == null) values[18] = existing.project_id;
       if (session.taskId == null) values[19] = existing.task_id;
       if (values[20] === SESSION_KIND.legacy) values[20] = existing.session_kind;
       if (session.agentId == null) values[21] = existing.agent_id;
       const columns = [
         "title", "agent", "provider", "command", "args_json", "cwd", "status", "progress",
         "summary", "accent", "created_at", "updated_at", "archived", "pinned", "sort_order",
-        "active_choice_json", "raw_json", "work_id", "task_id", "session_kind", "agent_id"
+        "active_choice_json", "raw_json", "project_id", "task_id", "session_kind", "agent_id"
       ];
       let changed = false;
       for (let i = 0; i < columns.length; i++) {
@@ -135,7 +135,7 @@ export class SessionMutationRepository {
 
     this.db.run(
       `INSERT INTO sessions (
-        id, title, agent, provider, command, args_json, cwd, status, progress, summary, accent, created_at, updated_at, archived, pinned, sort_order, active_choice_json, raw_json, work_id, task_id, session_kind, agent_id
+        id, title, agent, provider, command, args_json, cwd, status, progress, summary, accent, created_at, updated_at, archived, pinned, sort_order, active_choice_json, raw_json, project_id, task_id, session_kind, agent_id
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         agent=excluded.agent,
@@ -153,7 +153,7 @@ export class SessionMutationRepository {
         sort_order=excluded.sort_order,
         active_choice_json=excluded.active_choice_json,
         raw_json=excluded.raw_json,
-        work_id=COALESCE(excluded.work_id, sessions.work_id),
+        project_id=COALESCE(excluded.project_id, sessions.project_id),
         task_id=COALESCE(excluded.task_id, sessions.task_id),
         agent_id=COALESCE(excluded.agent_id, sessions.agent_id),
         session_kind=CASE
@@ -173,13 +173,13 @@ export class SessionMutationRepository {
     const id = input.id ?? `session:${randomUUID()}`;
     const now = createdAtFromOrNow();
     const sessionKind = input.sessionKind == null
-      ? inferSessionKind({ workId: input.workId, taskId: input.taskId })
+      ? inferSessionKind({ projectId: input.projectId, taskId: input.taskId })
       : assertExplicitSessionKind(input.sessionKind);
     this.db.run(
       `INSERT INTO sessions (
         id, title, agent, provider, command, args_json, cwd, status, progress, summary, accent,
         created_at, updated_at, archived, pinned, sort_order, active_choice_json, raw_json,
-        work_id, task_id, session_kind, agent_id
+        project_id, task_id, session_kind, agent_id
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
@@ -200,7 +200,7 @@ export class SessionMutationRepository {
         input.sortOrder ?? null,
         input.activeChoiceJson ?? null,
         JSON.stringify(input.raw ?? {}),
-        input.workId ?? null,
+        input.projectId ?? null,
         input.taskId ?? null,
         input.taskId ? SESSION_KIND.worker : sessionKind,
         input.agentId ?? null

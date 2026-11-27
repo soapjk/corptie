@@ -1,6 +1,6 @@
 import {drainCoordinationTestEffects,committedProductEvents} from './helpers/coordinationEffectsTest.mjs';
 import {CoordinationEffectDispatcher} from "../src/application/coordinationEffectDispatcher.mjs";
-import {workWorkspaceTestStore as projectWorkspaceTestStore} from "./helpers/workWorkspaceTestStore.mjs";
+import {projectWorkspaceTestStore} from "./helpers/projectWorkspaceTestStore.mjs";
 import {seedCoordinationStartupReceipt} from "./helpers/coordinationStartupTestReceipt.mjs";
 import {AsyncSessionMailboxService} from "../src/application/asyncCoordinationServices.mjs";
 import { createTaskExecutionComposition } from "../src/application/taskExecutionComposition.mjs";
@@ -211,7 +211,7 @@ test("shadow delegation rejects an unrelated child and preserves original channe
   const envelope = { message: { recipientSessionId: "logical:parent", senderSessionId: "logical:delegated_child" } };
   assert.equal((await shadows.channelRecipient(envelope)), delegate.shadow_session_id);
   assert.equal(envelope.message.recipientSessionId, "logical:parent");
-  const other = f.store.createTask({ workId: f.project.id, title: "Independent", mainAgentId: f.role.agentId });
+  const other = f.store.createTask({ projectId: f.project.id, title: "Independent", mainAgentId: f.role.agentId });
   f.open("independent", other.id);
   assert.equal((await shadows.channelRecipient({ message: { ...envelope.message, senderSessionId: "logical:independent" } })), null);
   const report = (await shadows.publish({ shadowId: delegate.shadow_session_id, turnId: "review", revision: 0, body: "核对结果" }));
@@ -294,10 +294,10 @@ async function fixture(t, providerId = "codex-app-server", durable = false) {
   const core = new CollaborationCore(store), projectService = new ProjectApplicationService({ store:projectWorkspaceTestStore(store) });
   const role = store.createAgent({ name: "Worker", role: "independentContributor" });
   const project = await projectService.createProject({ name: "Coordination", contributorAgentIds: [role.agentId] });
-  const parent = store.createTask({ workId: project.id, title: "Parent", mainAgentId: role.agentId });
+  const parent = store.createTask({ projectId: project.id, title: "Parent", mainAgentId: role.agentId });
   const open = (name, taskId, options = {}) => {
     const id = `provider:${name}`;
-    store.createSession({ id, agentId: role.agentId, title: name, provider: providerId, workId: project.id, taskId, sessionKind: "worker", ...options });
+    store.createSession({ id, agentId: role.agentId, title: name, provider: providerId, projectId: project.id, taskId, sessionKind: "worker", ...options });
     store.createLogicalSessionRoute({ logicalSessionId: `logical:${name}`, legacySessionId: id,
       providerThreadId: name, providerSessionId: id, providerId, boundCwd: "/tmp", sessionName: name });
     core.bindSession({ agentId: role.agentId, sessionId: id });
@@ -330,7 +330,7 @@ async function fixture(t, providerId = "codex-app-server", durable = false) {
   collaboration.taskCoordinationService = coordinator;
   const item = (key = "one") => ({ action: "create", text: "Execute this isolated instruction", idempotencyKey: key,
     creation: { title: `Child_${key}`, roleId: role.agentId } });
-  const child = title => store.createTask({ workId: project.id, title, mainAgentId: role.agentId, parentTaskId: parent.id }, {},
+  const child = title => store.createTask({ projectId: project.id, title, mainAgentId: role.agentId, parentTaskId: parent.id }, {},
     { expectedParentResourceVersion: store.getTask(parent.id).resource_version });
   let eventCursor=0;
   const drainEvents=async()=>{
@@ -1219,7 +1219,7 @@ test('ordinary child mailbox failures retain their state without generating pare
  const reports=f.store.selectAll("SELECT * FROM session_mailbox_messages WHERE recipient_session_id='logical:parent'");
  assert.equal(reports.length,0);
  assert.equal(f.store.getAgentTask(project.taskId).source.dispatchBlock.reportMessageId,undefined);
- const other=f.store.createTask({workId:f.project.id,title:'Unrelated_parent',mainAgentId:f.role.agentId});f.open('unrelated-origin',other.id);
+ const other=f.store.createTask({projectId:f.project.id,title:'Unrelated_parent',mainAgentId:f.role.agentId});f.open('unrelated-origin',other.id);
  const wrong=(await f.mailbox.receiveEvent({recipientSessionId:logical,sourceType:'background',sourceId:'wrong-origin',intent:'action_required',body:'Another instruction',
   idempotencyKey:'wrong-origin',authorization:{ownerLogicalSessionId:logical,sourceId:'wrong-origin',sourceSessionId:'logical:unrelated-origin'}}));
  const wrongProject=f.store.getAgentTask((await f.mailbox.raw(logical,wrong.messageId)).operation_id);
@@ -1296,7 +1296,7 @@ test('read port scopes historical Sessions, searches long messages and preserves
   const next = await execute(readQuery('read_message', { sessionId: old.sessionId, messageId: 'long-history', offset: chunk.nextOffset }));
   assert.equal(next.nextOffset, 3200); assert.equal(Array.from(next.item.text).length, 1600);
   assert.equal((await execute(readQuery('read_messages', { sessionId: old.sessionId, query: '10%_\\path' }))).items.length, 1);
-  const other = f.store.createTask({ workId: f.project.id, title: '其他父任务', mainAgentId: f.role.agentId });
+  const other = f.store.createTask({ projectId: f.project.id, title: '其他父任务', mainAgentId: f.role.agentId });
   const outside = f.open('outside-history', other.id), sibling = f.child('另一个子任务'), siblingSession = f.open('sibling-history', sibling.id);
   for (const query of [readQuery('read_task', { taskId: other.id }), readQuery('read_messages', { sessionId: outside.sessionId }),
     readQuery('read_messages', { taskId: child.id, sessionId: siblingSession.sessionId })]) {
@@ -1482,7 +1482,7 @@ test('progress batch persists one stable card across dispatch updates and coales
   {sourceTurnId:'parent-turn:two',batchId:accepted.batchId}));
  assert.equal((await service.refresh(accepted.batchId)).total,1);assert.equal(sent.batchId,accepted.batchId);
  assert.equal((await service.page('logical:parent',accepted.batchId)).items.length,1);
- const other=f.store.createTask({workId:f.project.id,title:'Other',mainAgentId:f.role.agentId}),meta=f.open('foreign-progress',other.id);
+ const other=f.store.createTask({projectId:f.project.id,title:'Other',mainAgentId:f.role.agentId}),meta=f.open('foreign-progress',other.id);
  await assert.rejects(()=>service.page(meta.sessionId,accepted.batchId),{code:'COORDINATION_PROGRESS_NOT_FOUND'});
 });
 

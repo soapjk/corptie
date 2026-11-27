@@ -6,7 +6,7 @@ import CorptieClientCore
 @MainActor struct PadTaskHierarchyOutlineTests {
     @Test func disclosureTrailsTheTaskAndProgressWithoutLeadingPlaceholder() throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources/PadWorkOutline.swift")
+            .deletingLastPathComponent().appendingPathComponent("Sources/PadProjectOutline.swift")
         let contents = try String(contentsOf: source, encoding: .utf8)
         let start = try #require(contents.range(of: "private func hierarchyTaskRow("))
         let end = try #require(contents.range(of: "@ViewBuilder private func childrenFooter("))
@@ -25,7 +25,7 @@ import CorptieClientCore
 
     private func task(_ id: String = "parent", parent: String? = nil) throws -> ClientTask {
         try JSONDecoder().decode(ClientTask.self, from: Data("""
-        {"id":"\(id)","title":"\(id)","workId":"work","lifecycleState":"in_progress",
+        {"id":"\(id)","title":"\(id)","projectId":"project","lifecycleState":"in_progress",
          "executionStatus":"completed","updatedAt":"now","resourceVersion":1,
          "parentTaskId":\(parent.map { "\"\($0)\"" } ?? "null")}
         """.utf8))
@@ -150,8 +150,8 @@ private actor HierarchyOutlineProbe {
         let child = more ? "child2" : "child1"
         let cursor = more ? "null" : "\"next\""
         let body = """
-        {"schemaVersion":1,"scope":{"workId":"work","mode":"children","parentTaskId":"parent","queryHash":"q"},
-        "tasks":[{"id":"\(child)","title":"\(child)","parentTaskId":"parent","workId":"work",
+        {"schemaVersion":1,"scope":{"projectId":"project","mode":"children","parentTaskId":"parent","queryHash":"q"},
+        "tasks":[{"id":"\(child)","title":"\(child)","parentTaskId":"parent","projectId":"project",
         "lifecycleState":"in_progress","executionStatus":"completed","updatedAt":"now"}],
         "ancestors":[],"hasMore":\(!more),"nextCursor":\(cursor)}
         """

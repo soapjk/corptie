@@ -371,7 +371,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
         var tasks = base
         tasks[0].title = "Zulu"; tasks[1].title = "Alpha"
         tasks[0].updatedAt = "2026-01-02"; tasks[1].updatedAt = "2026-01-01"
-        func prepare(_ revision: UInt64, _ sort: WorkOutlineSort, _ projects: [Project], sessions: [TaskSession] = []) async {
+        func prepare(_ revision: UInt64, _ sort: ProjectOutlineSort, _ projects: [Project], sessions: [TaskSession] = []) async {
             await store.prepare(key: .init(entityRevision: revision, sessionRevision: revision, search: "", sort: sort),
                 tasks: tasks, projects: projects, sessions: sessions)
         }
@@ -402,7 +402,7 @@ final class ConsoleProjectOutlineDisclosureTests: XCTestCase {
              priority: "medium", lifecycleState: "todo", mainRoleId: nil,
             currentSessionId: nil, executionStatus: nil, createdAt: "", updatedAt: "")
         tasks.append(other)
-        func key(_ revision: UInt64, sort: WorkOutlineSort = .standard) -> ConsoleOutlineProjectionKey {
+        func key(_ revision: UInt64, sort: ProjectOutlineSort = .standard) -> ConsoleOutlineProjectionKey {
             .init(entityRevision: revision, sessionRevision: 0, search: "", sort: sort)
         }
         await store.prepare(key: key(1), tasks: tasks, projects: [], sessions: [])

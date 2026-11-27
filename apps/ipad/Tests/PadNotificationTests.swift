@@ -116,9 +116,9 @@ struct PadNotificationTests {
         #expect(!reloaded.waitingSoundEnabled)
     }
 
-    @Test func notificationBodiesIdentifyOwningWorkAndTask() {
+    @Test func notificationBodiesIdentifyOwningProjectAndTask() {
         let context = NotificationResourceContext(
-            workName: "BTC 五分钟反转策略",
+            projectName: "BTC 五分钟反转策略",
             taskTitle: "实盘全链路本地开发"
         )
         let session = PadSessionNotificationSnapshot(

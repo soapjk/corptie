@@ -106,9 +106,9 @@ enum ConsoleNavigationMode: String, CaseIterable {
     }
 }
 
-typealias ConsoleProjectOutlineMetrics = CorptieConversation.ConsoleWorkOutlineMetrics
+typealias ConsoleProjectOutlineMetrics = CorptieConversation.ConsoleProjectOutlineMetrics
 
-typealias ConsoleProjectFlowingGradientPolicy = CorptieConversation.ConsoleWorkFlowingGradientPolicy
+typealias ConsoleProjectFlowingGradientPolicy = CorptieConversation.ConsoleProjectFlowingGradientPolicy
 
 enum ConsoleProjectActivityPolicy {
     static func processingProjectIDs(
@@ -135,10 +135,10 @@ final class ConsoleOutlineExpansionPreferences {
         init(isExpanded: Bool) { self.isExpanded = isExpanded }
     }
     private(set) var isAssistantCollapsed: Bool
-    private let store: WorkOutlineExpansionStore
+    private let store: ProjectOutlineExpansionStore
 
     init(defaults: UserDefaults = CorptieAppEnvironment.userDefaults) {
-        store = WorkOutlineExpansionStore(defaults: defaults)
+        store = ProjectOutlineExpansionStore(defaults: defaults)
         expandedProjectIDs = store.load()
         isAssistantCollapsed = !store.loadChat()
     }
@@ -183,7 +183,7 @@ final class ConsoleOutlineExpansionPreferences {
     }
 }
 
-typealias ConsoleProjectTitle = CorptieConversation.ConsoleWorkTitle
+typealias ConsoleProjectTitle = CorptieConversation.ConsoleProjectTitle
 
 /// Read the Chat expansion in its own observation scope, not the Console root.
 struct ConsoleAssistantExpansionScope<Content: View>: View {
@@ -284,7 +284,7 @@ struct ConsoleProjectOutlineHeader: View {
             selected: isSelected, working: isWorking, unread: hasUnread,
             chatSelected: false, chatRunning: false,
             unreadChat: false, active: isActive))
-        WorkOutlineHeaderRow(toggleExpanded: toggleExpanded) {
+        ProjectOutlineHeaderRow(toggleExpanded: toggleExpanded) {
             Button(action: toggleExpanded) {
                 HStack(spacing: 7) {
                     ProjectOutlineFolderIcon(isExpanded: isExpanded)

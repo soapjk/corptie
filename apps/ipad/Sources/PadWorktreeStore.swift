@@ -74,7 +74,7 @@ final class PadWorktreeStore {
     private var rollbackReview: ClientWorktreeRollbackPreview?
 
     var selectedWorktree: ClientManagedWorktree? {
-        detail?.project.worktrees.first { $0.worktreeId == selectedWorktreeID }
+        detail?.inventory.worktrees.first { $0.worktreeId == selectedWorktreeID }
     }
 
     func reset() {
@@ -124,9 +124,9 @@ final class PadWorktreeStore {
             guard connection.automationNotificationScope == owner else { return }
             async let loadedService = try? api.developmentService(repositoryID)
             guard token == generation, !Task.isCancelled else { return }
-            if selectedWorktreeID == nil || !next.project.worktrees.contains(where: { $0.worktreeId == selectedWorktreeID }) {
-                selectedWorktreeID = next.project.worktrees.first(where: \.isMain)?.worktreeId
-                    ?? next.project.worktrees.first?.worktreeId
+            if selectedWorktreeID == nil || !next.inventory.worktrees.contains(where: { $0.worktreeId == selectedWorktreeID }) {
+                selectedWorktreeID = next.inventory.worktrees.first(where: \.isMain)?.worktreeId
+                    ?? next.inventory.worktrees.first?.worktreeId
             }
             detail = next
             job = next.latestJob
@@ -145,7 +145,7 @@ final class PadWorktreeStore {
                 pendingNotificationJobID = nil
             }
             if let id = pendingNotificationWorktreeID {
-                if next.project.worktrees.contains(where: { $0.worktreeId == id }) { selectedWorktreeID = id }
+                if next.inventory.worktrees.contains(where: { $0.worktreeId == id }) { selectedWorktreeID = id }
                 pendingNotificationWorktreeID = nil
             }
             if !navigatingToJob, let savedID = UserDefaults.standard.string(forKey: recoveryKey), savedID != nextJob?.id,
@@ -284,7 +284,7 @@ final class PadWorktreeStore {
         }
         for worktree in worktrees where !Task.isCancelled {
             guard scope == operationScope else { return }
-            guard let current = detail?.project.worktrees.first(where: { $0.worktreeId == worktree.worktreeId }),
+            guard let current = detail?.inventory.worktrees.first(where: { $0.worktreeId == worktree.worktreeId }),
                   !current.isMain, current.isStaleRegistration == worktree.isStaleRegistration,
                   current.isStaleRegistration ? current.cleanupAction?.available == true
                     : (current.availability == "available" && !current.isLocked && current.operationState == nil
@@ -378,12 +378,12 @@ final class PadWorktreeStore {
     }
 
     func prepareHierarchy(_ tree: ClientManagedWorktree, action: String, receiptID: String? = nil, connection: PadConnection) async {
-        guard let h=tree.hierarchy, let project=detail?.project else { return }
+        guard let h=tree.hierarchy, let inventory=detail?.inventory else { return }
         let own = action == "merge_own_children" || action == "sync_own_children"
         let normalized = action.replacingOccurrences(of: "_own_", with: "_")
-        let children=project.worktrees.filter { $0.hierarchy?.parentTaskId == (own ? h.taskId : h.rootTaskId) }.map(\.worktreeId)
+        let children=inventory.worktrees.filter { $0.hierarchy?.parentTaskId == (own ? h.taskId : h.rootTaskId) }.map(\.worktreeId)
         let sources=["merge_children","sync_children"].contains(normalized) ? (!own && h.role == "child" ? [tree.worktreeId] : children) : [tree.worktreeId]
-        let target=["merge_children","sync_children"].contains(normalized) ? (own ? tree.worktreeId : h.parentWorktreeId ?? tree.worktreeId) : project.mainWorktreeId
+        let target=["merge_children","sync_children"].contains(normalized) ? (own ? tree.worktreeId : h.parentWorktreeId ?? tree.worktreeId) : inventory.mainWorktreeId
         await preparePlan(operation:["sync_children","sync_main"].contains(normalized) ? .synchronize : .merge,
             sources:sources,target:target,taskScope:h.scope(action,receiptId:receiptID),syncStrategy:action == "sync_main" ? "merge" : nil,
             replacingDraft:true,connection:connection)
@@ -595,7 +595,7 @@ final class PadWorktreeStore {
                         category: OperationNotificationCategory = .worktree,
                         operation: (ClientWorktreeAPI, String) async throws -> String) async {
         guard let repositoryID = detail?.repository.id, !busyWorktreeIDs.contains(worktree.worktreeId) else { return }
-        guard detail?.project.worktrees.contains(where: { $0.worktreeId == worktree.worktreeId }) == true else { return }
+        guard detail?.inventory.worktrees.contains(where: { $0.worktreeId == worktree.worktreeId }) == true else { return }
         busyWorktreeIDs.insert(worktree.worktreeId); errorMessage = nil
         let token = operationScope
         let notificationScope = "\(connection.serverID)|\(connection.address)"

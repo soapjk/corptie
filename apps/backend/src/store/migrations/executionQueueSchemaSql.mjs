@@ -57,7 +57,7 @@ export const executionQueueSchemaSql = `      CREATE TABLE IF NOT EXISTS agent_o
         process_state_json TEXT,
         creator_type TEXT NOT NULL,
         creator_id TEXT NOT NULL,
-        work_id TEXT,
+        project_id TEXT,
         environment TEXT NOT NULL,
         pending_scheduled_for TEXT,
         lease_owner TEXT,
@@ -75,7 +75,7 @@ export const executionQueueSchemaSql = `      CREATE TABLE IF NOT EXISTS agent_o
         paused_at TEXT,
         cancelled_at TEXT,
         completed_at TEXT,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE SET NULL
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
       );
 
       CREATE INDEX IF NOT EXISTS idx_scheduled_session_tasks_due

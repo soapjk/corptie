@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 export function ensureMemoryFoundationTables({ db, selectOne }) {
-    // --- 三层记忆（13：Work/Task 工作记忆 + Agent 进化记忆） ---
+    // --- 三层记忆（13：Project/Task 工作记忆 + Agent 进化记忆） ---
     db.run(`
       CREATE TABLE IF NOT EXISTS memories (
         id TEXT PRIMARY KEY,
@@ -99,18 +99,18 @@ export function ensureMemoryFoundationTables({ db, selectOne }) {
         session_id TEXT NOT NULL,
         idempotency_key TEXT NOT NULL,
         request_fingerprint TEXT NOT NULL,
-        work_id TEXT,
+        project_id TEXT,
         memory_id TEXT NOT NULL,
         created_at TEXT NOT NULL,
         PRIMARY KEY (session_id, idempotency_key),
         UNIQUE (memory_id),
         FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
         FOREIGN KEY (memory_id) REFERENCES memories(id) ON DELETE CASCADE
       );
 
-      CREATE INDEX IF NOT EXISTS idx_memory_remember_operations_work
-      ON memory_remember_operations(work_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_memory_remember_operations_project
+      ON memory_remember_operations(project_id, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS memory_audit (
         id TEXT PRIMARY KEY,

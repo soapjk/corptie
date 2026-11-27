@@ -32,13 +32,13 @@ export class StateSyncRepository {
 
   stateConsistencyIssues() {
     return this.selectAll(`
-      SELECT 'worker_session_work_missing' AS code, s.id AS entity_id,
+      SELECT 'worker_session_project_missing' AS code, s.id AS entity_id,
              s.task_id AS reference_id
       FROM sessions s
       WHERE s.deleted_at IS NULL AND s.session_kind='worker'
-        AND (s.work_id IS NULL OR TRIM(s.work_id)='')
+        AND (s.project_id IS NULL OR TRIM(s.project_id)='')
       UNION ALL
-      SELECT 'worker_session_task_missing', s.id, s.work_id
+      SELECT 'worker_session_task_missing', s.id, s.project_id
       FROM sessions s
       WHERE s.deleted_at IS NULL AND s.session_kind='worker'
         AND (s.task_id IS NULL OR TRIM(s.task_id)='')
@@ -53,17 +53,17 @@ export class StateSyncRepository {
       FROM tasks wi
       JOIN sessions s ON s.id = wi.current_session_id
       WHERE s.deleted_at IS NOT NULL
-        OR s.task_id IS NOT wi.id OR s.work_id IS NOT wi.work_id
+        OR s.task_id IS NOT wi.id OR s.project_id IS NOT wi.project_id
       UNION ALL
       SELECT 'session_task_missing', s.id, s.task_id
       FROM sessions s
       LEFT JOIN tasks wi ON wi.id = s.task_id
       WHERE s.deleted_at IS NULL AND s.task_id IS NOT NULL AND wi.id IS NULL
       UNION ALL
-      SELECT 'session_work_mismatch', s.id, s.task_id
+      SELECT 'session_project_mismatch', s.id, s.task_id
       FROM sessions s
       JOIN tasks wi ON wi.id = s.task_id
-      WHERE s.deleted_at IS NULL AND s.work_id IS NOT wi.work_id
+      WHERE s.deleted_at IS NULL AND s.project_id IS NOT wi.project_id
       UNION ALL
       SELECT 'memory_task_association_mismatch', m.id, m.task_id
       FROM memories m
@@ -76,20 +76,20 @@ export class StateSyncRepository {
       LEFT JOIN sessions s ON s.id = m.source_session_id
       LEFT JOIN tasks wi ON wi.id = m.task_id
       WHERE m.owner_type = 'task'
-        AND (s.id IS NULL OR s.task_id IS NOT wi.id OR s.work_id IS NOT wi.work_id)
+        AND (s.id IS NULL OR s.task_id IS NOT wi.id OR s.project_id IS NOT wi.project_id)
       UNION ALL
       SELECT 'integration_conflict_task_missing', r.id, r.conflict_task_id
-      FROM project_integration_runs r
+      FROM repository_integration_runs r
       LEFT JOIN tasks wi ON wi.id = r.conflict_task_id
       WHERE r.conflict_task_id IS NOT NULL AND wi.id IS NULL
       UNION ALL
       SELECT 'integration_conflict_session_missing', r.id, r.conflict_session_id
-      FROM project_integration_runs r
+      FROM repository_integration_runs r
       LEFT JOIN sessions s ON s.id = r.conflict_session_id
       WHERE r.conflict_session_id IS NOT NULL AND s.id IS NULL
       UNION ALL
       SELECT 'integration_conflict_binding_mismatch', r.id, r.conflict_session_id
-      FROM project_integration_runs r
+      FROM repository_integration_runs r
       JOIN sessions s ON s.id = r.conflict_session_id
       WHERE r.conflict_task_id IS NULL OR s.task_id IS NOT r.conflict_task_id
     `).map((row) => ({

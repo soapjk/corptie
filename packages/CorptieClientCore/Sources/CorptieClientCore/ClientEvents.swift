@@ -150,7 +150,7 @@ public struct ClientRealtimeReady: Decodable, Sendable {
 public struct ClientStateSnapshot: Decodable, Sendable {
     public let schemaVersion: Int
     public let revision: Int
-    public let works: [ClientWork]
+    public let projects: [ClientProject]
     public let tasks: [ClientTask]
     public let sessions: [ClientSession]
 }
@@ -215,4 +215,19 @@ public enum ClientRealtimeUpdate: Sendable {
     case receipt(ClientCommandReceipt)
     case quickMessagesChanged(ClientQuickMessageInvalidation)
     case heartbeat
+}
+
+extension ClientStateSnapshot {
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, revision, projects, tasks, sessions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        revision = try values.decode(Int.self, forKey: .revision)
+        projects = try values.decode([ClientProject].self, forKey: .projects)
+        tasks = try values.decode([ClientTask].self, forKey: .tasks)
+        sessions = try values.decode([ClientSession].self, forKey: .sessions)
+    }
 }

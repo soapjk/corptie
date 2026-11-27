@@ -33,7 +33,7 @@ struct ConversationNativeBusinessDetail: View {
     }
     private var reorderScope: [String] {
         let scope = handle.scope
-        return [scope.serverID, scope.ownerID, scope.principalID, scope.sessionID, scope.taskID ?? "", scope.workID ?? ""]
+        return [scope.serverID, scope.ownerID, scope.principalID, scope.sessionID, scope.taskID ?? "", scope.projectID ?? ""]
     }
     var body: some View {
         let snapshot = cards
@@ -66,7 +66,7 @@ struct ConversationNativeBusinessDetail: View {
             ForEach(snapshot, id: \.id) { state in
                 Group {
                     if state.card.loadState == "error" {
-                        NativeBusinessCard(state: state, api: api, store: store, commandStore: operationStore, activity: activity, actions: actions, references: adapters.referenceManagement, openArtifact: adapters.openArtifact, workID: context.workID,
+                        NativeBusinessCard(state: state, api: api, store: store, commandStore: operationStore, activity: activity, actions: actions, references: adapters.referenceManagement, openArtifact: adapters.openArtifact, projectID: context.projectID,
                             canCommand: { canCommand(state.id, $0) }, perform: { perform(state.id, $0, $1) }, retry: { Task { await refresh() } })
                             .environment(\.detailSectionPrefix, state.id)
                     } else {
@@ -124,7 +124,7 @@ struct ConversationNativeBusinessDetail: View {
                 presentationState: renderState?.worktree, activity: activity, openParent: adapters.openSession)
                 .disabled(!store.isCurrent)
         default:
-            NativeBusinessCard(state: state, api: api, store: store, commandStore: operationStore, activity: activity, actions: actions, references: adapters.referenceManagement, openArtifact: adapters.openArtifact, workID: context.workID,
+            NativeBusinessCard(state: state, api: api, store: store, commandStore: operationStore, activity: activity, actions: actions, references: adapters.referenceManagement, openArtifact: adapters.openArtifact, projectID: context.projectID,
                 canCommand: { canCommand(state.id, $0) }, perform: { perform(state.id, $0, $1) }, retry: { Task { await refresh() } })
         }
     }
@@ -162,7 +162,7 @@ private struct NativeBusinessCard: View {
     let actions: ConversationDetailActions?
     let references: ConversationReferenceManagement?
     let openArtifact: ((ClientResourceFocus) -> Void)?
-    let workID: String?
+    let projectID: String?
     let canCommand: (ClientDetailAction) -> Bool
     let perform: (ClientDetailAction, [String: ClientInspectorValue]) -> Void
     let retry: () -> Void
@@ -252,7 +252,7 @@ private struct NativeBusinessCard: View {
             ConversationNativeArtifactReader(title: selection.row.title, artifactID: selection.row.id,
                 version: selection.row.version ?? 0, hash: selection.row.contentHash, action: selection.action,
                 cardID: card.id, documentID: store.documentID ?? "", sessionID: store.sessionID ?? "", api: api,
-                openInResources: openArtifact, workID: workID)
+                openInResources: openArtifact, projectID: projectID)
             }
         }
         .onChange(of: store.generation) { _, _ in artifactSelection = nil }
@@ -308,7 +308,7 @@ private struct NativeBusinessCard: View {
         case .coordinationProgress: EmptyView()
         case .session: EmptyView() // Retained wire compatibility; removed by the shared card policy.
         case .summary(let value): NativeBusinessTextSection(title: "会话摘要", text: value.text)
-        case .work(let value):
+        case .project(let value):
             Text(value.name).font(.system(size: 12, weight: .medium))
             NativeBusinessTextSection(title: "项目概述", text: value.description)
         case .task(let value):
@@ -518,7 +518,7 @@ private struct NativeBusinessCard: View {
         case "sessionInfo": "会话信息"
         case "chatSummary": "会话摘要"
         case "taskInfo": "Task 信息"
-        case "workOverview": "项目概述"
+        case "projectOverview": "项目概述"
         case "focusTasks": "待关注 Task"
         case "contextReferences": "引用"
         case "artifacts": "Artifact"

@@ -11,7 +11,7 @@ import AppKit
 @MainActor struct ConversationDetailRenderStateTests {
     private func entry(_ repository: ClientDetailBusinessRepository, _ id: String = "a") -> ClientDetailBusinessHandle {
         repository.entry(for: .init(serverID: "fixture", ownerID: "window", principalID: "user",
-            sessionID: id, taskID: nil, workID: nil))
+            sessionID: id, taskID: nil, projectID: nil))
     }
     private func document(_ revision: Int, title: String = "Retained") throws -> ClientDetailBusinessDocument {
         try .decode(JSONSerialization.data(withJSONObject: [
@@ -19,7 +19,7 @@ import AppKit
             "generation": "binding", "revision": "\(revision)", "order": ["session", "summary"],
             "cards": [
                 ["id": "session", "kind": "sessionInfo", "version": 1, "revision": "fixed", "loadState": "ready",
-                 "data": ["sessionId": "a", "workName": "Project"], "actions": []],
+                 "data": ["sessionId": "a", "projectName": "Project"], "actions": []],
                 ["id": "summary", "kind": "chatSummary", "version": 1, "revision": "\(revision)", "loadState": "ready",
                  "data": ["text": title], "actions": []]
             ]

@@ -32,22 +32,22 @@ struct PadTimelineProjectionTests {
         #expect(card.components(separatedBy: ".summary(languageCode: languageCode)").count - 1 == 3)
     }
 
-    @Test func workExpansionStartsCollapsedAndRestoresOnlySavedWorkIDs() {
-        let name = "pad-work-expansion-\(UUID().uuidString)"
+    @Test func projectExpansionStartsCollapsedAndRestoresOnlySavedProjectIDs() {
+        let name = "pad-project-expansion-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
-        let store = PadWorkExpansionStore(defaults: defaults)
+        let store = PadProjectExpansionStore(defaults: defaults)
 
         #expect(store.load().isEmpty)
         #expect(!store.loadChat())
         store.saveChat(true)
-        #expect(PadWorkExpansionStore(defaults: defaults).loadChat())
+        #expect(PadProjectExpansionStore(defaults: defaults).loadChat())
         store.saveChat(false)
-        #expect(!PadWorkExpansionStore(defaults: defaults).loadChat())
-        store.save(["work:b", "work:a"])
-        #expect(store.load() == ["work:a", "work:b"])
-        store.save(["work:b"])
-        #expect(store.load() == ["work:b"])
+        #expect(!PadProjectExpansionStore(defaults: defaults).loadChat())
+        store.save(["project:b", "project:a"])
+        #expect(store.load() == ["project:a", "project:b"])
+        store.save(["project:b"])
+        #expect(store.load() == ["project:b"])
         store.save([])
         #expect(store.load().isEmpty)
     }

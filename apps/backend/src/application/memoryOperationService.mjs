@@ -519,6 +519,7 @@ function safeJson(value, fallback) {
 function operationError(code, message, stage = null) {
   const error = new Error(message);
   error.code = code;
+  if (code === "MEMORY_VERSION_CONFLICT" || code === "MEMORY_REVIEW_CONFLICT") error.statusCode = 409;
   if (stage) error.stage = stage;
   return error;
 }

@@ -35,7 +35,7 @@ export function createMessageResourceDomain(store){
       if(!['agentMessage','userMessage','imageView'].includes(item.type))fail(code);
       const requested=absolute(path,session.cwd,code),links=item.type==='imageView'?[String(item.text??'').trim()]:messageResourceLinks(item.text);
       if(!links.some(link=>{try{return absolute(link,session.cwd,code)===requested;}catch{return false;}}))fail(code);
-      return checked({requested,cwd:session.cwd??null,session:{id:session.id,taskId:session.taskId??null,workId:session.workId??null},route,
+      return checked({requested,cwd:session.cwd??null,session:{id:session.id,taskId:session.taskId??null,projectId:session.projectId??null},route,
         messageDigest:digest([item.type,item.text,item.createdAt]),reference:identity(reference)},expected,code);
     },
     readDeliveredImageAuthority(reference,itemId,destination,expected=null){
@@ -43,7 +43,7 @@ export function createMessageResourceDomain(store){
       if(typeof destination!=='string'||!destination||destination.length>4096)fail(code);
       const {session,item,route}=authority(store,reference,itemId,code);
       if(!['agentMessage','userMessage'].includes(item.type)||!messageResourceLinks(item.text).includes(destination))fail(code);
-      const base={session:{id:session.id,workId:session.workId??null,taskId:session.taskId??null,sessionKind:session.sessionKind??null,agentId:session.agentId??null,cwd:session.cwd??null},sessionId:session.id,route,messageCreatedAt:item.createdAt??null,messageDigest:digest([item.type,item.text,item.createdAt]),reference:identity(reference)};
+      const base={session:{id:session.id,projectId:session.projectId??null,taskId:session.taskId??null,sessionKind:session.sessionKind??null,agentId:session.agentId??null,cwd:session.cwd??null},sessionId:session.id,route,messageCreatedAt:item.createdAt??null,messageDigest:digest([item.type,item.text,item.createdAt]),reference:identity(reference)};
       if(destination.startsWith('corptie-image:')){
         const source=store.getSessionItem(session.id,destination.slice('corptie-image:'.length));let metadata;
         try{metadata=JSON.parse(source?.rawMetadataJSON??'{}');}catch{fail(code);}

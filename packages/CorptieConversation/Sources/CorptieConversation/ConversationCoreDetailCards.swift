@@ -15,7 +15,7 @@ public struct ConversationChatSummaryCard: View {
     }
 }
 
-public struct ConversationWorkOverviewCard: View {
+public struct ConversationProjectOverviewCard: View {
     public let description: String?
 
     public init(description: String?) { self.description = description }

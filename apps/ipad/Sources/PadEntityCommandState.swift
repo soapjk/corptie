@@ -3,7 +3,7 @@ import CryptoKit
 import Observation
 import CorptieClientCore
 
-/// One Work / Task management command at a time (the macOS outline context menus).
+/// One Project / Task management command at a time (the macOS outline context menus).
 /// The request id is persisted before the POST so a lost response is reconciled by
 /// reading the receipt; the POST itself is never replayed (§10.2).
 @MainActor @Observable
@@ -11,7 +11,8 @@ final class PadEntityCommandState {
     enum Target: Codable, Equatable {
         case chats
         case task(String)
-        case work(String)
+        case project(String)
+
     }
     struct Pending: Codable, Equatable {
         let requestID: String
@@ -28,7 +29,8 @@ final class PadEntityCommandState {
     }
     /// Codes the host guarantees are raised before any receipt is journaled.
     static let preDispatchCodes: Set<String> = ["INVALID_CREDENTIAL", "INVALID_TASK_COMMAND",
-        "INVALID_WORK_COMMAND", "INVALID_CHAT_CREATION", "INVALID_TASK_ID", "INVALID_WORK_ID", "TASK_NOT_FOUND", "WORK_NOT_FOUND", "AGENT_OUTSIDE_WORK",
+        "INVALID_WORK_COMMAND", "INVALID_WORK_ID", "WORK_NOT_FOUND", "AGENT_OUTSIDE_WORK",
+        "INVALID_PROJECT_COMMAND", "INVALID_CHAT_CREATION", "INVALID_TASK_ID", "INVALID_PROJECT_ID", "TASK_NOT_FOUND", "PROJECT_NOT_FOUND", "AGENT_OUTSIDE_PROJECT",
         "AGENT_NOT_FOUND", "IDEMPOTENCY_CONFLICT", "CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE", "COMMAND_JOURNAL_FULL"]
 
     private let serverID: String
@@ -166,7 +168,7 @@ final class PadEntityCommandState {
     static func explain(_ failure: ClientServiceFailure, label: String) -> String {
         switch failure.code {
         case "TASK_DELETING": return "该 Task 正在删除，无法\(label)。"
-        case "WORK_TASK_DELETING": return "项目内有 Task 正在删除，请稍后再试。"
+        case "PROJECT_TASK_DELETING": return "项目内有 Task 正在删除，请稍后再试。"
         case "TASK_ARCHIVED": return "Task 已归档。"
         case "TASK_NOT_ARCHIVED": return "Task 未归档。"
         case "TASK_COMPLETED": return "已完成的 Task 不需要归档。"
@@ -175,7 +177,7 @@ final class PadEntityCommandState {
         case "TASK_SESSION_NOT_FOUND", "SESSION_NOT_AVAILABLE": return "该 Task 没有可重启的会话。"
         case "TASK_DELETE_FORBIDDEN": return "Mac 端拒绝了此设备的删除请求。"
         case "IDEMPOTENCY_CONFLICT": return "请求与已有记录冲突，未执行；请刷新后重试。"
-        case "INVALID_TASK_COMMAND", "INVALID_WORK_COMMAND": return "输入不符合要求，未执行。"
+        case "INVALID_TASK_COMMAND", "INVALID_PROJECT_COMMAND", "INVALID_WORK_COMMAND": return "输入不符合要求，未执行。"
         default: return PadConnection.explain(failure)
         }
     }

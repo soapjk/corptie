@@ -12,7 +12,7 @@ export const workspaceSchemaSql = `      CREATE TABLE IF NOT EXISTS workspaces (
 
       CREATE TABLE IF NOT EXISTS execution_spaces (
         execution_space_id TEXT PRIMARY KEY,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         task_id TEXT NOT NULL,
         session_id TEXT,
         logical_session_id TEXT,
@@ -37,7 +37,7 @@ export const workspaceSchemaSql = `      CREATE TABLE IF NOT EXISTS workspaces (
         ready_at TEXT,
         released_at TEXT,
         UNIQUE (task_id, idempotency_key),
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE CASCADE,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
         FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
         FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE SET NULL,
         FOREIGN KEY (logical_session_id) REFERENCES logical_sessions(logical_session_id) ON DELETE SET NULL,
@@ -116,7 +116,7 @@ export const workspaceSchemaSql = `      CREATE TABLE IF NOT EXISTS workspaces (
         source_role_id TEXT,
         source_session_id TEXT NOT NULL,
         logical_session_id TEXT NOT NULL,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         task_id TEXT,
         repository_id TEXT NOT NULL,
         target_path TEXT NOT NULL,
@@ -132,7 +132,7 @@ export const workspaceSchemaSql = `      CREATE TABLE IF NOT EXISTS workspaces (
       );
 
       CREATE INDEX IF NOT EXISTS idx_workspace_creation_requests_context
-      ON workspace_creation_requests(work_id, source_session_id, created_at DESC);
+      ON workspace_creation_requests(project_id, source_session_id, created_at DESC);
 
       CREATE TABLE IF NOT EXISTS provider_thread_bindings (
         provider_thread_id TEXT PRIMARY KEY,

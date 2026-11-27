@@ -12,8 +12,8 @@ export class ChildTaskDeliveryRepository {
     this.store.db.run("UPDATE child_task_delivery_operations SET state='superseded',revision=revision+1 WHERE child_task_id=? AND state='blocked'",[snapshot.taskId]);
     const id = `child-delivery:${randomUUID()}`, now = new Date().toISOString();
     this.store.db.run(`INSERT INTO child_task_delivery_operations
-      (operation_id,child_task_id,parent_task_id,work_id,approval_operation_id,snapshot_json,actor_json,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?)`, [id,snapshot.taskId,snapshot.parentTaskId,(snapshot.projectId ?? snapshot.workId),approval.operationId,
+      (operation_id,child_task_id,parent_task_id,project_id,approval_operation_id,snapshot_json,actor_json,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?)`, [id,snapshot.taskId,snapshot.parentTaskId,snapshot.projectId,approval.operationId,
       JSON.stringify(snapshot),JSON.stringify(actor),now,now]);
     this.store.scheduleSave();
     return this.getOperation(id);
@@ -21,7 +21,7 @@ export class ChildTaskDeliveryRepository {
   getOperation(id) {
     const row = this.store.selectOne("SELECT * FROM child_task_delivery_operations WHERE operation_id=?", [id]);
     return row ? { operationId: row.operation_id, taskId: row.child_task_id, parentTaskId: row.parent_task_id,
-      workId: row.work_id, approvalOperationId: row.approval_operation_id, snapshot: JSON.parse(row.snapshot_json),
+      projectId: row.project_id, approvalOperationId: row.approval_operation_id, snapshot: JSON.parse(row.snapshot_json),
       actor: JSON.parse(row.actor_json), state: row.state, phase: row.phase, revision: row.revision,
       progress: JSON.parse(row.progress_json), errorCode: row.error_code, errorMessage: row.error_message,
       createdAt: row.created_at, updatedAt: row.updated_at } : null;

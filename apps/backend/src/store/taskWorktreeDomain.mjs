@@ -55,7 +55,7 @@ class TaskWorktreeDatabase {
       // Legacy adoption requires exactly one proven ready allocation. Never
       // infer ownership from a Session's latest cwd or Git association order.
       const proofs = this.store.selectAll(`SELECT o.startup_operation_id,o.repository_id,o.worktree_id
-        FROM work_session_startup_operations o JOIN work_session_startup_receipts r
+        FROM project_session_startup_operations o JOIN project_session_startup_receipts r
           ON r.startup_operation_id=o.startup_operation_id
         WHERE o.task_id=? AND o.state='ready'`, [taskId]);
       if (proofs.length !== 1) throw this.deliveryFailure(task,binding,"STARTUP_PROOF_MISSING_OR_AMBIGUOUS");
@@ -74,8 +74,8 @@ class TaskWorktreeDatabase {
   validateDeliveryProof(task, binding) {
     const taskId = task.id;
     const inventory = this.store.getGitWorktree(binding.worktree_id);
-    const proof = this.store.selectOne(`SELECT o.task_id,o.repository_id,o.worktree_id FROM work_session_startup_operations o
-      JOIN work_session_startup_receipts r ON r.startup_operation_id=o.startup_operation_id
+    const proof = this.store.selectOne(`SELECT o.task_id,o.repository_id,o.worktree_id FROM project_session_startup_operations o
+      JOIN project_session_startup_receipts r ON r.startup_operation_id=o.startup_operation_id
       WHERE o.startup_operation_id=? AND o.state='ready'`, [binding.startup_operation_id]);
     if (!inventory || inventory.availability !== "available" || inventory.isMain || inventory.isDetached
       || inventory.repositoryId !== binding.repository_id || !proof || proof.task_id !== taskId
@@ -91,7 +91,7 @@ class TaskWorktreeDatabase {
     const parent = this.store.getTask(base.parentTaskId);
     const binding = this.store.getTaskDeliveryBinding(base.parentTaskId);
     if (!task || task.parent_task_id !== base.parentTaskId || !parent
-      || parent.work_id !== task.work_id || !binding
+      || parent.project_id !== task.project_id || !binding
       || binding.worktree_id!==base.parentWorktreeId || binding.binding_revision!==base.parentBindingRevision
       || binding.repository_id!==this.store.getTaskWorkspaceContext(task)?.repository?.id) throw error("TASK_DELIVERY_BINDING_CHANGED");
     // Sibling creation and subsequent parent commits intentionally do not
@@ -113,7 +113,7 @@ export const taskWorktreeDomainHandlers=Object.freeze({
   return {rows,parents,byParentTaskId:[...participation.byParentTaskId],byTaskId:[...participation.byTaskId]};
  },
  readTaskStartupBase(store,startupOperationId,taskId,repositoryId){
-  const task=store.getTask(taskId),operation=store.selectOne("SELECT * FROM work_session_startup_operations WHERE startup_operation_id=?",[startupOperationId]);
+  const task=store.getTask(taskId),operation=store.selectOne("SELECT * FROM project_session_startup_operations WHERE startup_operation_id=?",[startupOperationId]);
   if(!task?.parent_task_id)return {task,operation:null};
   if(!operation||operation.task_id!==taskId||operation.repository_id!==repositoryId)throw error("START_REFERENCE_INVALID");
   const base=operation.worktree_base_context_json?JSON.parse(operation.worktree_base_context_json):null;
@@ -129,12 +129,12 @@ export const taskWorktreeDomainHandlers=Object.freeze({
  freezeTaskStartupBase(store,startupOperationId,taskId,base){
   const domain=new TaskWorktreeDatabase(store),task=store.getTask(taskId);
   domain.assertBaseBinding(task,base);
-  const operation=store.selectOne("SELECT * FROM work_session_startup_operations WHERE startup_operation_id=?",[startupOperationId]);
+  const operation=store.selectOne("SELECT * FROM project_session_startup_operations WHERE startup_operation_id=?",[startupOperationId]);
   if(!operation||operation.task_id!==taskId||operation.state!=='allocated')throw error("START_REFERENCE_INVALID");
   if(operation.worktree_base_context_json){const prior=JSON.parse(operation.worktree_base_context_json);domain.assertBaseBinding(task,prior);return prior;}
   const binding=store.getTaskDeliveryBinding(base.parentTaskId),parent=store.getTask(base.parentTaskId);
   if(binding.binding_revision!==base.parentBindingRevision||binding.worktree_id!==base.parentWorktreeId||parent.hierarchy_revision!==base.hierarchyRevision)throw error("TASK_DELIVERY_BINDING_CHANGED");
-  store.db.run(`UPDATE work_session_startup_operations SET worktree_base_context_json=? WHERE startup_operation_id=? AND worktree_base_context_json IS NULL`,[JSON.stringify(base),startupOperationId]);
+  store.db.run(`UPDATE project_session_startup_operations SET worktree_base_context_json=? WHERE startup_operation_id=? AND worktree_base_context_json IS NULL`,[JSON.stringify(base),startupOperationId]);
   store.scheduleSave();return base;
  }
 });

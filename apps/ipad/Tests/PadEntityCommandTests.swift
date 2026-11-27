@@ -3,7 +3,7 @@ import Testing
 import CorptieClientCore
 @testable import CorptieMobileState
 
-/// Work / Task management commands: one persisted request id, no replay, receipt-driven outcome.
+/// Project / Task management commands: one persisted request id, no replay, receipt-driven outcome.
 @MainActor @Suite(.serialized)
 struct PadEntityCommandTests {
     @Test func chatCreationUsesSharedCommandJournalAndRecoversWithoutReposting() async throws {
@@ -23,6 +23,16 @@ struct PadEntityCommandTests {
         #expect(restored.pending == nil)
         #expect(restored.outcome?.result?.sessionId == "session:new")
     }
+    @Test func pendingProjectCommandPreservesRequestAndEntityID() throws {
+        let data = Data(#"{"requestID":"r","kind":"project_delete","target":{"project":{"_0":"work:original"}},"label":"删除项目"}"#.utf8)
+        let record = try JSONDecoder().decode(PadEntityCommandState.Pending.self, from: data)
+        #expect(record.requestID == "r")
+        #expect(record.target == .project("work:original"))
+        let canonical = try JSONEncoder().encode(record.target)
+        let target = try #require(JSONSerialization.jsonObject(with: canonical) as? [String: [String: String]])
+        #expect(target == ["project": ["_0": "work:original"]])
+    }
+
     private func fixture() throws -> (PadEntityCommandState, PadConnection, UserDefaults, String) {
         EntityProtocol.reset()
         let name = "pad-entity-\(UUID().uuidString)"
@@ -133,8 +143,8 @@ struct PadEntityCommandTests {
         let other = PadConnection(transportOverride: try await connection.transport())
         other.serverID = "server:b"; other.address = connection.address
         #expect(!state.matches(other))
-        _ = await state.run(other, target: .work("work:a"), kind: "work_delete", label: "删除项目") { api, requestID in
-            try await api.workCommand(workId: "work:a", command: .delete, body: ClientEntityRequest(requestId: requestID))
+        _ = await state.run(other, target: .project("project:a"), kind: "project_delete", label: "删除项目") { api, requestID in
+            try await api.projectCommand(projectId: "project:a", command: .delete, body: ClientEntityRequest(requestId: requestID))
         }
         #expect(EntityProtocol.posts == 0 && state.pending == nil)
     }

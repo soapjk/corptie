@@ -1,8 +1,8 @@
 // Additive migration: historical relationships are retained, never guessed.
 export function migrateTaskHierarchy({ db, ensureColumn }) {
   ensureColumn("tasks", "hierarchy_revision", "INTEGER NOT NULL DEFAULT 1");
-  ensureColumn("work_session_startup_operations", "worktree_base_context_json", "TEXT");
-  db.run(`CREATE INDEX IF NOT EXISTS idx_tasks_hierarchy ON tasks(work_id, parent_task_id, archived, lifecycle_state, updated_at, id);
+  ensureColumn("project_session_startup_operations", "worktree_base_context_json", "TEXT");
+  db.run(`CREATE INDEX IF NOT EXISTS idx_tasks_hierarchy ON tasks(project_id, parent_task_id, archived, lifecycle_state, updated_at, id);
     CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_task_id);
     CREATE TABLE IF NOT EXISTS task_delivery_worktrees (
       task_id TEXT PRIMARY KEY REFERENCES tasks(id), repository_id TEXT NOT NULL,
@@ -27,7 +27,7 @@ export function migrateTaskHierarchy({ db, ensureColumn }) {
     CREATE TRIGGER task_parent_insert_guard BEFORE INSERT ON tasks
       WHEN NEW.parent_task_id IS NOT NULL AND (
         NEW.id=NEW.parent_task_id OR NOT EXISTS (
-          SELECT 1 FROM tasks p WHERE p.id=NEW.parent_task_id AND p.work_id=NEW.work_id
+          SELECT 1 FROM tasks p WHERE p.id=NEW.parent_task_id AND p.project_id=NEW.project_id
             AND COALESCE(p.deletion_status,'')=''
         )
       ) BEGIN SELECT RAISE(ABORT, 'TASK_PARENT_INVALID'); END;

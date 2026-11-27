@@ -51,11 +51,11 @@ final class PadConnection {
         let server = cloudTargetMacID.map { "cloud-mac:\($0.uuidString)" } ?? serverID
         return "\(server)|\(principal ?? "unavailable")"
     }
-    func businessDisplayScope(sessionID: String, taskID: String?, workID: String?) -> ClientDetailBusinessScope {
+    func businessDisplayScope(sessionID: String, taskID: String?, projectID: String?) -> ClientDetailBusinessScope {
         let principal = cloudTargetMacID != nil ? cloudCredential?.identity.id.uuidString : credentials?.deviceId
         let server = cloudTargetMacID.map { "cloud-mac:\($0.uuidString)" } ?? "\(serverID):\(address)"
         return .init(serverID: server, ownerID: detailBusinessOwnerID, principalID: principal ?? "unavailable",
-            sessionID: sessionID, taskID: taskID, workID: workID)
+            sessionID: sessionID, taskID: taskID, projectID: projectID)
     }
     enum CloudAccountState: Equatable {
         case signedOut, restoring, authenticated, temporarilyUnavailable
@@ -338,8 +338,8 @@ final class PadConnection {
             case "INVALID_COMMAND": return "请求格式不正确，未执行。"
             case "INVALID_COMMAND_ARGUMENTS": return "命令参数不正确，未执行。请查看该命令的用法。"
             case "INVALID_ENTITY_NAME": return EntityTitlePolicy.guidance + "草稿已保留。"
-            case "TASK_OUTSIDE_WORK", "SOURCE_SESSION_CHANGED": return "来源会话与项目不匹配，请关闭表单后重新打开。草稿已保留。"
-            case "AGENT_OUTSIDE_WORK", "AGENT_NOT_FOUND": return "所选角色已不可用于此项目，请重新加载执行选项。"
+            case "TASK_OUTSIDE_PROJECT", "TASK_OUTSIDE_WORK", "SOURCE_SESSION_CHANGED": return "来源会话与项目不匹配，请关闭表单后重新打开。草稿已保留。"
+            case "AGENT_OUTSIDE_PROJECT", "AGENT_OUTSIDE_WORK", "AGENT_NOT_FOUND": return "所选角色已不可用于此项目，请重新加载执行选项。"
             case "SOURCE_SESSION_NOT_FOUND": return "来源会话尚未就绪，请先在 Mac 上恢复该会话。草稿已保留。"
             case "PROVIDER_CAPABILITY_UNAVAILABLE": return "所选 Provider 不支持创建此工作会话，请选择其他可用 Provider。"
             case "PROVIDER_COMMAND_UNSUPPORTED": return "当前会话不支持此命令。请使用 /help 查看可用命令。"

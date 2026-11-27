@@ -130,7 +130,7 @@ public struct TaskHierarchySummary: Codable, Sendable, Hashable {
 
 public struct ClientTaskHierarchyPage: Decodable, Sendable {
     public struct Scope: Decodable, Sendable, Equatable {
-        public let workId: String
+        public let projectId: String
         public let mode: String
         public let parentTaskId: String?
         public let queryHash: String
@@ -230,4 +230,18 @@ public struct TaskIntegrationUserApproval: Decodable, Sendable, Identifiable {
     public let parentTaskTitle: String
     public let parentHeadOid: String
     public let automatedVerification: String
+}
+
+extension ClientTaskHierarchyPage.Scope {
+    private enum CodingKeys: String, CodingKey {
+        case projectId, mode, parentTaskId, queryHash
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        projectId = try values.decode(String.self, forKey: .projectId)
+        mode = try values.decode(String.self, forKey: .mode)
+        parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
+        queryHash = try values.decode(String.self, forKey: .queryHash)
+    }
 }

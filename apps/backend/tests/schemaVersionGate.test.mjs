@@ -47,8 +47,17 @@ test("a stale schema version re-runs the migration pass", async () => {
   try {
     const store = new CorptieStore({ dbPath, configPath, dataRoot: root });
     await store.initialize();
+    const agent = store.createAgent({ name: "Owner", provider: "codex-app-server" });
+    const project = store.createProject({ name: "Migration", contributorAgentIds: [agent.agentId] });
+    const session = store.createSession({ id: "session:migration", title: "Migration", provider: "codex-app-server",
+      sessionKind: "projectChat", projectId: project.id, agentId: agent.agentId });
+    store.db.run("DROP TRIGGER reject_work_chat_update");
+    store.db.run("UPDATE sessions SET session_kind='workChat' WHERE id=?", [session.id]);
     store.db.run(`PRAGMA user_version = ${EXPECTED_SCHEMA_VERSION - 1}`);
     assert.equal(store.migrate(), true, "a stale database must re-run the migration pass");
+    assert.equal(store.getSession(session.id).sessionKind, "projectChat");
+    assert.equal(store.getSession(session.id).projectId, project.id);
+    assert.throws(() => store.db.run("UPDATE sessions SET session_kind='workChat' WHERE id=?", [session.id]), /SESSION_KIND_INVALID/);
     assert.equal(Number(store.selectOne("PRAGMA user_version").user_version), EXPECTED_SCHEMA_VERSION);
     await store.close();
   } finally {

@@ -33,9 +33,9 @@ export class TimelineMutationRepository {
     return this.runInTransaction(() => {
       const changed = this.writeProjection(sessionId, item);
       if (changed) {
-        const row = this.selectOne(`SELECT i.text,i.presentation_text,i.raw_metadata_json,s.work_id FROM session_items i
+        const row = this.selectOne(`SELECT i.text,i.presentation_text,i.raw_metadata_json,s.project_id FROM session_items i
           JOIN sessions s ON s.id=i.session_id WHERE i.session_id=? AND i.id=?`, [sessionId, item.id]);
-        if (row) replaceMessagePins(this, sessionId, item.id, row.work_id,
+        if (row) replaceMessagePins(this, sessionId, item.id, row.project_id,
           messageArtifactPins(row.text, row.presentation_text, parseJson(row.raw_metadata_json, null)));
       }
       if (changed) notifyArtifactRetention(this.db);

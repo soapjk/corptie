@@ -62,15 +62,15 @@ final class ComposerMentionSearch {
             let index: ComposerMentionCatalog.Index
             if let retainedDirectory { index = retainedDirectory }
             else {
-                let sourceProjects = projects.map { ComposerMentionCatalog.Work(id: $0.id, name: $0.name) }
+                let sourceProjects = projects.map { ComposerMentionCatalog.Project(id: $0.id, name: $0.name) }
                 let sourceSessions = sessions.filter { $0.archived != true }.map {
-                    ComposerMentionCatalog.Session(id: $0.id, title: $0.title, workId: $0.projectId)
+                    ComposerMentionCatalog.Session(id: $0.id, title: $0.title, projectId: $0.projectId)
                 }
-                index = try ComposerMentionCatalog.Index(works: sourceProjects, sessions: sourceSessions, workLabel: projectLabel, abilities: abilities)
+                index = try ComposerMentionCatalog.Index(projects: sourceProjects, sessions: sourceSessions, projectLabel: projectLabel, abilities: abilities)
             }
             let excluded = Set(request.selectedMentions.filter {
                 draft.contains("@\($0.displayName)")
-            }.map { $0.targetType == .project ? "work:" + $0.targetId : $0.id })
+            }.map(\.id))
             return Result(directory: index, matches: try index.matches(query: query,
                 currentSessionID: sessionID, activeMentionIDs: excluded))
         }
@@ -103,12 +103,12 @@ final class ComposerMentionSearch {
 
     func candidate(for match: ComposerMentionCatalog.Index.Match) -> ComposerMentionCandidate? {
         guard let value = directory?.suggestion(for: match),
-              let targetType = ConversationMention.TargetType(rawValue: value.kind == .work ? "project" : value.kind.rawValue) else { return nil }
+              let targetType = ConversationMention.TargetType(rawValue: value.kind.rawValue) else { return nil }
         candidateResolutionCount &+= 1
         return ComposerMentionCandidate(mention: ConversationMention(
             targetType: targetType,
             targetId: value.targetId, displayName: value.displayName),
-            detail: value.kind == .work ? L10n("Project") : value.detail, symbol: value.symbol)
+            detail: value.kind == .project ? L10n("Project") : value.detail, symbol: value.symbol)
     }
 
     func move(_ delta: Int) {

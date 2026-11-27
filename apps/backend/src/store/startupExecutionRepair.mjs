@@ -87,8 +87,8 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
     // Older hosts ran these turns entirely in the host process. Only an exact
     // local claim proves that an interrupted turn has no Provider to resume.
     const abandoned = selectAll(`SELECT t.session_id, t.binding_id, t.turn_id, r.key
-      FROM session_turns t JOIN runtime_state r ON r.key='workchat-readonly:' || t.binding_id || ':' || t.turn_id
-      WHERE t.execution_status IN ('idle','running','blocked') AND t.turn_id GLOB 'workchat-readonly:*'
+      FROM session_turns t JOIN runtime_state r ON r.key='projectchat-readonly:' || t.binding_id || ':' || t.turn_id
+      WHERE t.execution_status IN ('idle','running','blocked') AND t.turn_id GLOB 'projectchat-readonly:*'
         AND json_extract(r.value_json,'$.phase')='running' AND json_extract(r.value_json,'$.sessionId')=t.session_id`);
     for (const turn of abandoned) {
       db.run(`UPDATE session_turns SET execution_status='failed', ended_at=?, updated_at=?, failure_json=?
@@ -194,7 +194,7 @@ export function reconcileInterruptedSessionExecutionAtStartup({ selectOne, selec
           // Keep the original message and operation identity. A claim which
           // never reached the durable dispatch boundary can be released safely.
           if (["WORKTREE_CONFLICT_OR_RECOVERY", "WORKTREE_INTEGRATION_IN_PROGRESS", "WORKTREE_MUTATION_IN_PROGRESS",
-            "WORKTREE_AUTO_FOLLOW_IN_PROGRESS", "WORK_CHAT_READ_ONLY_UNSUPPORTED", "COORDINATION_ISOLATION_UNSUPPORTED"].includes(source.dispatchBlock?.code)) {
+            "WORKTREE_AUTO_FOLLOW_IN_PROGRESS", "PROJECT_CHAT_READ_ONLY_UNSUPPORTED", "COORDINATION_ISOLATION_UNSUPPORTED"].includes(source.dispatchBlock?.code)) {
             db.run(`UPDATE agent_operations SET source_json=json_remove(source_json,'$.dispatchBlock'),
               last_error=CASE WHEN last_error=? OR last_error=? THEN NULL ELSE last_error END, updated_at=? WHERE task_id=?`,
               [source.dispatchBlock.message ?? null, source.dispatchBlock.code, timestamp, operation.task_id]);

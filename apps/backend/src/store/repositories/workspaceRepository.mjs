@@ -115,7 +115,7 @@ export class WorkspaceRepository {
             dedicated=CASE
               WHEN git_worktrees.availability<>'available' AND excluded.availability='available'
                 AND EXISTS (
-                  SELECT 1 FROM work_session_startup_operations startup
+                  SELECT 1 FROM project_session_startup_operations startup
                   WHERE startup.startup_operation_id=git_worktrees.created_by_startup_operation_id
                     AND startup.state IN ('failed_compensated','failed_manual_cleanup')
                 )
@@ -123,7 +123,7 @@ export class WorkspaceRepository {
             created_by_startup_operation_id=CASE
               WHEN git_worktrees.availability<>'available' AND excluded.availability='available'
                 AND EXISTS (
-                  SELECT 1 FROM work_session_startup_operations startup
+                  SELECT 1 FROM project_session_startup_operations startup
                   WHERE startup.startup_operation_id=git_worktrees.created_by_startup_operation_id
                     AND startup.state IN ('failed_compensated','failed_manual_cleanup')
                 )

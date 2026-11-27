@@ -7,9 +7,9 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct PlatformNavigationRailTests {
-    @Test func workToolbarFeedbackPreservesRepeatedActionsAndFixedLayout() throws {
+    @Test func projectToolbarFeedbackPreservesRepeatedActionsAndFixedLayout() throws {
         let driver = TabRailDriver()
-        let window = tabTestWindow(WorkToolbarHarness(driver: driver), width: 220)
+        let window = tabTestWindow(ProjectToolbarHarness(driver: driver), width: 220)
         defer { window.orderOut(nil); window.contentView = nil }
         let host = try #require(window.contentView)
         pumpTabs(0.08)
@@ -36,7 +36,7 @@ struct PlatformNavigationRailTests {
         let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
         #expect(sorted.first ?? -1 >= 0)
         #expect(p95 < 16.7)
-        print("WORK_TOOLBAR_PERF samples=\(sorted.count) activation_p95_ms=\(p95) warm_layers=\(layers) final_layers=\(finalLayers)")
+        print("PROJECT_TOOLBAR_PERF samples=\(sorted.count) activation_p95_ms=\(p95) warm_layers=\(layers) final_layers=\(finalLayers)")
     }
 
     @Test func macOSSelectionHasNoGlassBackdropEvenWhileMoving() throws {
@@ -130,10 +130,10 @@ struct PlatformNavigationRailTests {
     }
 }
 
-private struct WorkToolbarHarness: View {
+private struct ProjectToolbarHarness: View {
     @ObservedObject var driver: TabRailDriver
     var body: some View {
-        PlatformWorkOutlineToolbar(density: .compact) {
+        PlatformProjectOutlineToolbar(density: .compact) {
             ForEach(0..<4) { index in
                 toolbarButton(index)
             }
@@ -143,9 +143,9 @@ private struct WorkToolbarHarness: View {
     }
     private func toolbarButton(_ index: Int) -> some View {
         Button { driver.activate(String(index)) } label: {
-            PlatformWorkOutlineToolbarGlyph(symbol: "star", selected: driver.selection == String(index))
+            PlatformProjectOutlineToolbarGlyph(symbol: "star", selected: driver.selection == String(index))
         }
-        .platformWorkOutlineToolbarControl()
+        .platformProjectOutlineToolbarControl()
     }
 }
 

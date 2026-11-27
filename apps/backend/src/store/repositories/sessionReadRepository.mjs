@@ -118,7 +118,7 @@ export class SessionReadRepository {
     const sessionId = typeof options.sessionId === "string" && options.sessionId
       ? options.sessionId
       : null;
-    const workId = typeof options.workId === "string" && options.workId ? options.workId : null;
+    const projectId = typeof options.projectId === "string" && options.projectId ? options.projectId : null;
     const taskId = typeof options.taskId === "string" && options.taskId ? options.taskId : null;
     const includeArchived = options.includeArchived === true;
     const queryTerms = typeof options.query === "string"
@@ -132,7 +132,7 @@ export class SessionReadRepository {
       AND NOT EXISTS (SELECT 1 FROM coordination_requests rq JOIN logical_sessions rl ON rl.logical_session_id=rq.shadow_session_id WHERE rl.legacy_session_id=sessions.id)
          ${includeArchived ? "" : `AND ${effectiveSessionArchivedSQL()} = ?`}
          ${sessionId ? "AND sessions.id = ?" : ""}
-         ${workId ? "AND sessions.work_id = ?" : ""}
+         ${projectId ? "AND sessions.project_id = ?" : ""}
          ${taskId ? "AND sessions.task_id = ?" : ""}
          ${queryTerms.length ? `AND (${queryTerms.map(() => "sessions.title LIKE ? ESCAPE '\\' OR sessions.summary LIKE ? ESCAPE '\\'").join(" OR ")})` : ""}
          ${sessionKind ? "AND sessions.session_kind = ?" : ""}
@@ -145,7 +145,7 @@ export class SessionReadRepository {
       [
         ...(includeArchived ? [] : [archived]),
         ...(sessionId ? [sessionId] : []),
-        ...(workId ? [workId] : []),
+        ...(projectId ? [projectId] : []),
         ...(taskId ? [taskId] : []),
         ...queryTerms.flatMap((term) => [term, term]),
         ...(sessionKind ? [sessionKind] : []),
@@ -181,20 +181,20 @@ export class SessionReadRepository {
     return rows.map((row) => this.rowToSession(row));
   }
 
-  listSessionsByWork(workId) {
+  listSessionsByProject(projectId) {
     const rows = this.selectAll(
-      `${sessionProjectionSelectSQL()} WHERE sessions.work_id = ? AND sessions.deleted_at IS NULL ORDER BY sessions.created_at ASC`,
-      [workId]
+      `${sessionProjectionSelectSQL()} WHERE sessions.project_id = ? AND sessions.deleted_at IS NULL ORDER BY sessions.created_at ASC`,
+      [projectId]
     );
     return rows.map((row) => this.rowToSession(row));
   }
 
-  getWorkChatSession(workId) {
+  getProjectChatSession(projectId) {
     const row = this.selectOne(
       `${sessionProjectionSelectSQL()}
-       WHERE sessions.work_id = ? AND sessions.session_kind = 'workChat' AND sessions.deleted_at IS NULL
+       WHERE sessions.project_id = ? AND sessions.session_kind = 'projectChat' AND sessions.deleted_at IS NULL
        ORDER BY sessions.created_at ASC, sessions.id ASC LIMIT 1`,
-      [workId]
+      [projectId]
     );
     return row ? this.rowToSession(row) : null;
   }
@@ -279,7 +279,7 @@ export class SessionReadRepository {
       );
     const sessionKind = inferSessionKind({
       sessionKind: row.session_kind,
-      workId: row.work_id,
+      projectId: row.project_id,
       taskId: row.task_id
     });
     const archiveState = resolveSessionArchiveState(
@@ -323,7 +323,7 @@ export class SessionReadRepository {
       archiveReason: archiveState.reason,
       pinned: Boolean(row.pinned),
       sortOrder: Number(row.sort_order ?? 0),
-      workId: row.work_id ?? null,
+      projectId: row.project_id ?? null,
       taskId: row.task_id ?? null,
       capabilities: {
         ...normalizedStoredProviderCapabilities(projectedProvider, displayStatus, rawStatus.capabilities),

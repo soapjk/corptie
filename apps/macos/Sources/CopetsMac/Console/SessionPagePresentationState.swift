@@ -263,7 +263,7 @@ final class SessionPageRenderInputs {
               scope.serverID == backend.baseURL.absoluteString, scope.ownerID == backend.detailBusinessOwnerID,
               backend.sessionSelectionController.selectedSessionID == scope.sessionID,
               let current = latestSession(), current.archived != true,
-              current.taskId == scope.taskID, current.projectId == scope.workID else { return nil }
+              current.taskId == scope.taskID, current.projectId == scope.projectID else { return nil }
         return current
     }
     private func latestSession() -> TaskSession? {
@@ -271,7 +271,7 @@ final class SessionPageRenderInputs {
     }
     private func validBinding() -> Bool {
         guard !businessHandle.retired, let current = latestSession(), current.hasValidProductClassification else { return false }
-        return current.id == scope.sessionID && current.taskId == scope.taskID && current.projectId == scope.workID
+        return current.id == scope.sessionID && current.taskId == scope.taskID && current.projectId == scope.projectID
             && scope.serverID == backend.baseURL.absoluteString && scope.ownerID == backend.detailBusinessOwnerID
             && Binding(current) == binding
     }

@@ -32,7 +32,7 @@ struct ClientDetailTests {
     @Test func sharedFixtureDecodesAndBinds() throws {
         let document = try ClientDetailDocument.decode(fixture())
         #expect(document.sessionId == "logical:sample")
-        #expect(document.cards[0].value(for: document.cards[0].nodes[2]) == "Sample Work")
+        #expect(document.cards[0].value(for: document.cards[0].nodes[2]) == "Sample Project")
     }
     @Test func rejectsUnknownMajorAndDuplicateOrder() throws {
         #expect(throws: ClientDetailFailure.unsupportedSchema) { try altered { $0["schemaVersion"] = 2 } }
@@ -63,11 +63,11 @@ struct ClientDetailTests {
         let changed = try altered { json in
             var cards = json["cards"] as! [[String: Any]]
             cards[0]["dataRevision"] = "changed"
-            cards[0]["data"] = ["sessionId": "logical:sample", "workName": "Other"]
+            cards[0]["data"] = ["sessionId": "logical:sample", "projectName": "Other"]
             json["cards"] = cards
         }
         #expect(throws: ClientDetailFailure.revisionConflict) { try store.apply(.snapshot(changed)) }
-        #expect(store.orderedCards[0].card.data["workName"]?.text == "Sample Work")
+        #expect(store.orderedCards[0].card.data["projectName"]?.text == "Sample Project")
     }
     @Test func cardVersionStampsMustCoverStructureAndData() throws {
         let original = try ClientDetailDocument.decode(fixture())
@@ -75,7 +75,7 @@ struct ClientDetailTests {
             let changed = try altered { json in
                 json["revision"] = 2
                 var cards = json["cards"] as! [[String: Any]]
-                cards[0][field] = field == "data" ? ["workName": "Changed"] : ["fallback": "Changed"]
+                cards[0][field] = field == "data" ? ["projectName": "Changed"] : ["fallback": "Changed"]
                 json["cards"] = cards
             }
             #expect(throws: ClientDetailFailure.revisionConflict) { try original.accepting(changed) }
@@ -101,7 +101,7 @@ struct ClientDetailTests {
                     if change == 0 { json["revision"] = 9_007_199_254_740_992; return }
                     var cards = json["cards"] as! [[String: Any]], nodes = cards[0]["nodes"] as! [[String: Any]]
                     if change == 1 { nodes.append(["id": "orphan", "kind": "text", "props": [:], "children": []]) }
-                    else { nodes[1]["children"] = ["work"] }
+                    else { nodes[1]["children"] = ["project"] }
                     cards[0]["nodes"] = nodes; json["cards"] = cards
                 }
             }
