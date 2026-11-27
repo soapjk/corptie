@@ -44,10 +44,9 @@ export class ClientResourceDatabase {
       capabilities: ["read", ...(this.writesAllowed ? ["metadata", "reference", "revoke", "keep", ...(row.visibility !== "repository_tracked" ? ["publish", "export"] : [])] : [])] };
   }
   list(params) {
-    const allowed = ["projectId", "workId", "query", "status", "sort", "cursor", "limit", "sourceSessionId"];
+    const allowed = ["projectId", "query", "status", "sort", "cursor", "limit", "sourceSessionId"];
     if ([...params.keys()].some(key => !allowed.includes(key) || params.getAll(key).length !== 1)) throw deviceError("INVALID_QUERY", 400);
-    if (params.has("projectId") && params.has("workId") && params.get("projectId") !== params.get("workId")) throw deviceError("INVALID_QUERY", 400);
-    const projectId = (params.get("projectId") ?? params.get("workId")) || null, query = params.get("query") ?? "", status = params.get("status") ?? "all", sort = params.get("sort") ?? "updated";
+    const projectId = params.get("projectId") || null, query = params.get("query") ?? "", status = params.get("status") ?? "all", sort = params.get("sort") ?? "updated";
     const limit = Number(params.get("limit") ?? 50);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || query.length > 256 || !["all", "draft", "approved", "delivered", "kept"].includes(status) || !["updated", "created"].includes(sort)) throw deviceError("INVALID_QUERY", 400);
     const sourceSessionId = params.get("sourceSessionId") || null;

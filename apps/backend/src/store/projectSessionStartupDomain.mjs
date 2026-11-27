@@ -299,9 +299,7 @@ class ProjectSessionStartupDatabase {
         [taskId, idempotencyKey]
       );
       if (existing) {
-        const { projectId: legacyId, ...fields } = normalized;
-        if (existing.request_fingerprint !== fingerprint
-          && existing.request_fingerprint !== sha256(canonicalJson({ ...fields, workId: legacyId }))) {
+        if (existing.request_fingerprint !== fingerprint) {
           throw coded("START_IDEMPOTENCY_CONFLICT", "The startup idempotency key is already associated with different input.", 409, false);
         }
         result = existing;

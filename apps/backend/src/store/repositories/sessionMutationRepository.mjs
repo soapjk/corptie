@@ -35,14 +35,6 @@ export class SessionMutationRepository {
   }
 
   upsertSession(session) {
-    if (Object.hasOwn(session, "workId")) {
-      const { workId, ...fields } = session;
-      if (Object.hasOwn(fields, "projectId") && fields.projectId !== workId) {
-        throw Object.assign(new Error("Conflicting Session project IDs."), { code: "PROJECT_SCOPE_CONFLICT" });
-      }
-      session = { ...fields, projectId: workId };
-    }
-    if (session.sessionKind === "workChat") session = { ...session, sessionKind: "projectChat" };
     const persistedAssociation = this.selectOne(
       "SELECT project_id, task_id, session_kind, deleted_at FROM sessions WHERE id = ?",
       [session.id]

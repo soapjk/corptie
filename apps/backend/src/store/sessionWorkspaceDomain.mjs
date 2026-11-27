@@ -82,7 +82,7 @@ class SessionWorkspaceDatabase {
       );
     }
     const projectId = required(
-      metadata?.projectId ?? metadata?.workId,
+      metadata?.projectId,
       "x-corptie-project-id",
       "WORKSPACE_PROJECT_CONTEXT_REQUIRED",
       "context_validation"

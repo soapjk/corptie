@@ -9,17 +9,17 @@
       "cards": {
         "session-info": {
           "templateId": "native:information:session-info",
-          "templateHash": "sha256:04e327e235b2bf2db9c2fab0619611b50f14bcfe1ef3967a293343607efb477f"
+          "templateHash": "sha256:11b1735d6257279cd7395fcfcecd42e6c30b9225348cf9637851986e60752ab7"
         }
       },
       "order": [
         "session-info"
       ],
-      "hash": "sha256:0b4a6d896345165eec0dbeeb71b3b28df6e71703c7d317d8db9b247a44ac7458",
+      "hash": "sha256:bccc07e6bfdb2dc5367db9263d44a6d00044cc57cfba00e429e35aa6edff4c6f",
       "revision": 1
     },
     "templates": {
-      "sha256:04e327e235b2bf2db9c2fab0619611b50f14bcfe1ef3967a293343607efb477f": {
+      "sha256:11b1735d6257279cd7395fcfcecd42e6c30b9225348cf9637851986e60752ab7": {
         "templateId": "native:information:session-info",
         "templateVersion": 1,
         "card": {
@@ -80,11 +80,11 @@
             "available": true
           }
         },
-        "hash": "sha256:34118263d9ef60823f4f2bc4b08a8dc635eb744175469412bd9b5d13c16bba84",
+        "hash": "sha256:c0efc9aae579d3c6008fa3177fc56ecc88a90b70f3327a346ab6cf6b399e730f",
         "revision": 1
       }
     },
-    "stateHash": "sha256:816da79f11cb619564b93005fda593baf2c51a5da66787867a6f145b0d49aca8"
+    "stateHash": "sha256:8eabdc3b6e3f36d6591d2f8166df602d7c42c8fd660bfe889e4d0267720982b4"
   },
   "commit": {
     "protocolVersion": 2,
@@ -93,8 +93,8 @@
     "generation": "fixture-generation",
     "baseRevision": 1,
     "revision": 2,
-    "baseStateHash": "sha256:816da79f11cb619564b93005fda593baf2c51a5da66787867a6f145b0d49aca8",
-    "resultStateHash": "sha256:811e2bf951a602e4d20b2717a591e6a6269b0e25667763c73250690c606db7ae",
+    "baseStateHash": "sha256:8eabdc3b6e3f36d6591d2f8166df602d7c42c8fd660bfe889e4d0267720982b4",
+    "resultStateHash": "sha256:78c7b7f1014e48f003ec70db2ff26b105f2d645d3dbe5b7f1bd6216680c60223",
     "templates": {},
     "manifestChange": null,
     "instanceChanges": [
@@ -102,8 +102,8 @@
         "cardId": "session-info",
         "baseRevision": 1,
         "revision": 2,
-        "baseHash": "sha256:34118263d9ef60823f4f2bc4b08a8dc635eb744175469412bd9b5d13c16bba84",
-        "resultHash": "sha256:2a18b065f6e2a1eee1d3bd8d83f1ca65575cac83dc53a60b463e9213433fadd3",
+        "baseHash": "sha256:c0efc9aae579d3c6008fa3177fc56ecc88a90b70f3327a346ab6cf6b399e730f",
+        "resultHash": "sha256:18651a11cbb99835073ccea6448f169ca1852c10fc5c77f7fa673286cd553f62",
         "fields": {
           "set": {
             "projectName": "更新后的 Project"
@@ -118,7 +118,7 @@
     ],
     "removeInstanceIds": []
   },
-  "resultStateHash": "sha256:811e2bf951a602e4d20b2717a591e6a6269b0e25667763c73250690c606db7ae",
+  "resultStateHash": "sha256:78c7b7f1014e48f003ec70db2ff26b105f2d645d3dbe5b7f1bd6216680c60223",
   "vectors": [
     {
       "value": null,

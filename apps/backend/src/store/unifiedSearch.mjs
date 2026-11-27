@@ -55,11 +55,10 @@ export function initializeUnifiedSearch(store) {
 }
 
 export function unifiedSearch(store, input) {
-  const allowed = ['q','scope','projectId','workId','archived','cursor','limit'];
+  const allowed = ['q','scope','projectId','archived','cursor','limit'];
   if ([...input.keys()].some(k=>!allowed.includes(k) || input.getAll(k).length!==1)) throw invalid();
-  if (input.has('projectId') && input.has('workId') && input.get('projectId') !== input.get('workId')) throw invalid();
   const q=(input.get('q')??'').trim();
-  const scope=input.get('scope')??'all', projectId=input.get('projectId')??input.get('workId')??null, archived=input.get('archived')??'include';
+  const scope=input.get('scope')??'all', projectId=input.get('projectId')??null, archived=input.get('archived')??'include';
   const limit=Number(input.get('limit')??30);
   if (!q || q.length>200 || !['all','titles','messages'].includes(scope) || !['include','exclude'].includes(archived) || !Number.isInteger(limit) || limit<1 || limit>30 || (projectId?.length??0)>512) throw invalid();
   const fingerprint=createHash('sha256').update(JSON.stringify([q,scope,projectId,archived])).digest('hex');
