@@ -28,8 +28,8 @@ function memory(row, { fullContent = false } = {}) {
 }
 
 export function focusTasks(store, scope) {
-  if (scope.session.sessionKind !== "workChat" || !scope.work) return page([]);
-  const rows = store.listTasksByWork(scope.work.id).filter(row => !row.archived && !row.deletion_status && row.lifecycle_state !== "done")
+  if (scope.session.sessionKind !== "projectChat" || !scope.project) return page([]);
+  const rows = store.listTasksByProject(scope.project.id).filter(row => !row.archived && !row.deletion_status && row.lifecycle_state !== "done")
     .map(row => ({ row, summary: summary(row) })).sort((a, b) =>
       Number(b.summary.intervention === "required") - Number(a.summary.intervention === "required")
       || String(b.row.updated_at).localeCompare(String(a.row.updated_at)) || a.row.id.localeCompare(b.row.id));
@@ -61,7 +61,7 @@ export function memoryHits(store, scope, cursor, limit) {
 }
 
 export function memoryPage(store, scope, cursor, limit, options) {
-  const ownerType = scope.task ? "task" : "work", ownerId = scope.task?.id ?? scope.work?.id;
+  const ownerType = scope.task ? "task" : "project", ownerId = scope.task?.id ?? scope.project?.id;
   if (!ownerId) return { items: [], hasMore: false, sourceCursor: null };
   const continuation = decodeMemoryContinuation(cursor);
   const result = store.listMemoryPage({ ownerType, ownerId, includeRevoked: true, limit, ...(continuation !== null ? { cursor: continuation } : {}) });

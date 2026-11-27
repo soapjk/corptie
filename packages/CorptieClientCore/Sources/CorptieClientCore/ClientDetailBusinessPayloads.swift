@@ -4,9 +4,9 @@ public struct ClientDetailBusinessList<Row: Decodable & Equatable & Sendable>: D
     public let items: [Row]
     public let hasMore: Bool
 }
-public struct ClientDetailBusinessSession: Decodable, Equatable, Sendable { public let sessionId: String; public let workName: String }
+public struct ClientDetailBusinessSession: Decodable, Equatable, Sendable { public let sessionId: String; public let projectName: String }
 public struct ClientDetailBusinessSummary: Decodable, Equatable, Sendable { public let text: String }
-public struct ClientDetailBusinessWork: Decodable, Equatable, Sendable { public let workId: String; public let name: String; public let description: String }
+public struct ClientDetailBusinessProject: Decodable, Equatable, Sendable { public let projectId: String; public let name: String; public let description: String }
 public struct ClientDetailBusinessTaskSummary: Decodable, Equatable, Sendable {
     public let state: String; public let focus: String; public let progress: String; public let intervention: String
     public let reason: String; public let nextAction: String; public let current: Bool?
@@ -50,4 +50,29 @@ public struct ClientDetailBusinessTurn: Decodable, Equatable, Sendable {
     public var verification: ClientVerificationPerformance? = nil
     public let turnId: String?; public let completeness: String
     public let wall: [String: String]; public let wallPartition: [String: String]; public let inclusive: [String: String]
+}
+
+extension ClientDetailBusinessSession {
+    private enum CodingKeys: String, CodingKey {
+        case sessionId, projectName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = try values.decode(String.self, forKey: .sessionId)
+        projectName = try values.decode(String.self, forKey: .projectName)
+    }
+}
+
+extension ClientDetailBusinessProject {
+    private enum CodingKeys: String, CodingKey {
+        case projectId, name, description
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        projectId = try values.decode(String.self, forKey: .projectId)
+        name = try values.decode(String.self, forKey: .name)
+        description = try values.decode(String.self, forKey: .description)
+    }
 }

@@ -14,13 +14,13 @@ extension ComposerMentionCatalog {
             let targetID: String
             let name: String
             let kind: ComposerMentionSuggestion.Kind
-            let workName: String?
-            let workLabel: String
+            let projectName: String?
+            let projectLabel: String
 
             var detail: String {
                 switch kind {
-                case .work: workLabel
-                case .session: workName.map { "Session · Project: \($0)" } ?? "Session"
+                case .project: projectLabel
+                case .session: projectName.map { "Session · Project: \($0)" } ?? "Session"
                 case .skill: "Skill"
                 case .mcp: "MCP"
                 }
@@ -29,29 +29,29 @@ extension ComposerMentionCatalog {
 
         private let entries: [Entry]
 
-        public init(works: [Work], sessions: [Session], workLabel: String = "Project", abilities: [Ability] = []) throws {
-            let groups = Dictionary(grouping: sessions, by: { $0.workId ?? "" })
-            let workIDs = Set(works.map(\.id))
+        public init(projects: [Project], sessions: [Session], projectLabel: String = "Project", abilities: [Ability] = []) throws {
+            let groups = Dictionary(grouping: sessions, by: { $0.projectId ?? "" })
+            let projectIDs = Set(projects.map(\.id))
             var entries: [Entry] = []
-            entries.reserveCapacity(works.count + sessions.count)
-            func append(_ session: Session, workName: String?) {
+            entries.reserveCapacity(projects.count + sessions.count)
+            func append(_ session: Session, projectName: String?) {
                 entries.append(Entry(id: "session:" + session.id, targetID: session.id,
-                    name: session.title, kind: .session, workName: workName, workLabel: workLabel))
+                    name: session.title, kind: .session, projectName: projectName, projectLabel: projectLabel))
             }
-            for work in works {
+            for project in projects {
                 try Task.checkCancellation()
-                entries.append(Entry(id: "work:" + work.id, targetID: work.id,
-                    name: work.name, kind: .work, workName: nil, workLabel: workLabel))
-                for session in groups[work.id] ?? [] { append(session, workName: work.name) }
+                entries.append(Entry(id: "project:" + project.id, targetID: project.id,
+                    name: project.name, kind: .project, projectName: nil, projectLabel: projectLabel))
+                for session in groups[project.id] ?? [] { append(session, projectName: project.name) }
             }
             for (offset, session) in sessions.enumerated() {
                 if offset.isMultiple(of: 128) { try Task.checkCancellation() }
-                if !workIDs.contains(session.workId ?? "") { append(session, workName: nil) }
+                if !projectIDs.contains(session.projectId ?? "") { append(session, projectName: nil) }
             }
             for ability in abilities where ability.kind == .skill || ability.kind == .mcp {
                 try Task.checkCancellation()
                 entries.append(Entry(id: ability.kind.rawValue + ":" + ability.id, targetID: ability.id,
-                    name: ability.name, kind: ability.kind, workName: nil, workLabel: workLabel))
+                    name: ability.name, kind: ability.kind, projectName: nil, projectLabel: projectLabel))
             }
             self.entries = entries
         }

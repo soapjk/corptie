@@ -84,20 +84,20 @@ struct UnifiedConsoleControlSurfaceTests {
     func taskDisclosureTrailsContentWithoutAddingLeadingIndentOnBothClients() throws {
         let mobileURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("../ipad/Sources/PadWorkOutline.swift")
+            .appendingPathComponent("../ipad/Sources/PadProjectOutline.swift")
         let mobile = try String(contentsOf: mobileURL, encoding: .utf8)
         let desktop = try source(named: "Console/UnifiedConsoleWorkTaskList.swift")
         // iPad uses 44pt touch geometry and a separate pagination footer.
-        for (text, rowCall, childIndent, completionLabel, collapseLabel) in [
-            (desktop, "taskRow(task, showsHoverFeedback: showsHoverFeedback)", 24, "子任务完成进度", "收起子任务"),
-            (mobile, "taskRow(task, sessionID: sessionID)", 44, "子任务已完成", "的子任务")
+        for (text, rowCall, indentExpression, completionLabel, collapseLabel) in [
+            (desktop, "taskRow(task, showsHoverFeedback: showsHoverFeedback)", "nativeDisclosure ? 0 : CGFloat(min(task.hierarchy?.depth", "子任务完成进度", "收起子任务"),
+            (mobile, "taskRow(task, sessionID: sessionID)", "CGFloat(min(hierarchyProjection.depthByTaskID[task.id] ?? 0, 6)) * 24", "子任务已完成", "的子任务")
         ] {
             let start = try #require(text.range(of: "func hierarchyTaskRow("))
             let tail = String(text[start.lowerBound...])
             let content = try #require(tail.range(of: rowCall))
             let disclosure = try #require(tail.range(of: "Button {"))
             #expect(content.lowerBound < disclosure.lowerBound)
-            let rowEnd = try #require(tail.range(of: "task.parentTaskId == nil ? 0 : \(childIndent)"))
+            let rowEnd = try #require(tail.range(of: indentExpression))
             let row = String(tail[..<rowEnd.upperBound])
             #expect(!row.contains("Color.clear"))
             #expect(text.contains("加载更多子任务"))
@@ -110,17 +110,17 @@ struct UnifiedConsoleControlSurfaceTests {
     func primaryProjectOutlineUsesTheSameCollapsibleTaskRowsAsTaskSidebar() throws {
         let outline = try source(named: "Console/UnifiedConsoleOutline.swift")
         let rows = try source(named: "Console/UnifiedConsoleWorkTaskList.swift")
-        #expect(outline.contains("let projectRows = projectRowsByProjectID[project.id] ?? .empty"))
-        #expect(outline.contains("ForEach(visibleTasks)"))
-        #expect(outline.contains("hierarchyTaskRow(task, showsHoverFeedback: false)"))
-        #expect(outline.contains("ForEach(orderedTasks)"))
+        #expect(outline.contains("let projectRows = outlineProjection.projectRowsByProjectID[project.id] ?? .empty"))
+        #expect(outline.contains("projectRows.nativePreviewRoots"))
+        #expect(outline.contains("hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)"))
+        #expect(outline.contains("projectRows.nativeChildren[task.id]"))
         // Limit root groups, not flattened rows: expanding a parent must never
         // truncate its children at the Project's initial Task limit.
         #expect(outline.contains("totalCount: projectRows.rootCount"))
-        #expect(outline.contains("projectRows.rows(showsAll:"))
+        #expect(outline.contains("rowExpansionChanged:"))
         #expect(!outline.contains("ForEach(tasks.prefix(visibleTaskCount))"))
-        #expect(rows.contains("func hierarchyTaskRow(_ task: CorptieTask, showsHoverFeedback: Bool = true)"))
-        #expect(rows.contains("task.parentTaskId == nil ? 0 : 24"))
+        #expect(rows.contains("func hierarchyTaskRow(_ task: CorptieTask, showsHoverFeedback: Bool = true, nativeDisclosure: Bool = false)"))
+        #expect(rows.contains("nativeDisclosure ? 0 : CGFloat(min(task.hierarchy?.depth"))
         #expect(rows.contains("收起子任务"))
     }
 
@@ -134,8 +134,8 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!workspace.contains("rebuild(reset:"))
         #expect(workspace.contains(".onChange(of: ProjectCanvasDataRebuildInput("))
         #expect(workspace.contains("if previous.active && next.active { rebuild() }"))
-        #expect(workspace.contains("ProjectTaskCardGrid(itemCount: roots.count, availableWidth: availableWidth)"))
-        #expect(workspace.contains("ForEach(roots)"))
+        #expect(workspace.contains("ProjectTaskCardGrid(itemCount: hierarchy.roots.count, availableWidth: availableWidth)"))
+        #expect(workspace.contains("ForEach(hierarchy.roots,"))
         #expect(workspace.contains("groupInteraction(for: project.id, availableWidth: availableWidth)"))
         #expect(!workspace.contains("ContentSizedTaskCardLayout { card(task) }"))
     }
@@ -185,11 +185,11 @@ struct UnifiedConsoleControlSurfaceTests {
         let headerEnd = try #require(desktop.range(of: "enum ConsoleTaskSelectionPolicy", range: headerStart.upperBound..<desktop.endIndex))
         let header = String(desktop[headerStart.lowerBound..<headerEnd.lowerBound])
         #expect(header.components(separatedBy: "Button(action: toggleExpanded)").count == 2)
-        #expect(header.contains("WorkOutlineHeaderRow(toggleExpanded: toggleExpanded)"))
+        #expect(header.contains("ProjectOutlineHeaderRow(toggleExpanded: toggleExpanded)"))
         #expect(!header.contains("project-header-empty-"))
-        #expect(header.contains(".opacity(isHovering || isCreateTaskFocused ? 1 : 0.45)"))
+        #expect(header.contains(".opacity(isHovering || isCreateTaskFocused ? 1 : 0)"))
         #expect(header.contains(".contentShape(Rectangle())"))
-        #expect(header.contains("action: openChat"))
+        #expect(header.contains("ConsoleGroupStatusIndicators(isExpanded: isExpanded"))
         #expect(header.contains("Button(action: createTask)"))
         #expect(!header.contains(".onTapGesture"))
         #expect(!header.contains(".highPriorityGesture"))
@@ -197,14 +197,14 @@ struct UnifiedConsoleControlSurfaceTests {
         let mobileURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("ipad/Sources/PadWorkOutline.swift")
+            .appendingPathComponent("ipad/Sources/PadProjectOutline.swift")
         let mobile = try String(contentsOf: mobileURL, encoding: .utf8)
-        #expect(mobile.contains("WorkOutlineHeaderRow(minimumHeight: 44, toggleExpanded: toggle)"))
+        #expect(mobile.contains("ProjectOutlineHeaderRow(minimumHeight: 44, toggleExpanded: toggle)"))
         #expect(!mobile.contains("project-header-empty-"))
         #expect(mobile.contains("ViewThatFits(in: .horizontal)"))
         #expect(mobile.contains("minimumHitHeight: 44"))
         #expect(mobile.contains(".lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)"))
-        let shared = try sharedSource(named: "WorkOutlineHeaderRow.swift")
+        let shared = try sharedSource(named: "ProjectOutlineHeaderRow.swift")
         #expect(shared.contains("title.layoutPriority(1)"))
         #expect(shared.contains("Spacer(minLength: 4).layoutPriority(-1)"))
         #expect(shared.contains(".background {"))
@@ -215,20 +215,26 @@ struct UnifiedConsoleControlSurfaceTests {
 
     @Test
     func quickMessagesRestoreTaskSnapshotsAndDiscardCancelledOrWrongTaskResponsesOnBothClients() throws {
-        let desktop = try source(named: "Conversation/Composer/MessageComposer.swift")
+        let desktop = try source(named: "Conversation/Composer/MacComposerQuickMessages.swift")
         let mobileURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("ipad/Sources/PadComposer.swift")
         let mobile = try String(contentsOf: mobileURL, encoding: .utf8)
+        #expect(desktop.contains("items = cache.items(for: next.scope)"))
+        #expect(desktop.contains("generation == requestGeneration, identity == next"))
+        #expect(desktop.contains("next.taskID == nil || result.taskId == next.taskID"))
+        #expect(desktop.contains("cache.remember(result.items, for: resolved)"))
+        #expect(desktop.contains("try Task.checkCancellation()"))
+        #expect(desktop.contains("cache.readRefreshing(scope: next.scope"))
+        #expect(mobile.contains(".readRefreshing(scope: scope)"))
+        #expect(mobile.contains(".items(for: scope)"))
+        #expect(mobile.contains(".remember(result.items, for: resolvedScope)"))
+        #expect(mobile.contains("!Task.isCancelled, quickMessageScope == scope"))
+        #expect(mobile.contains("taskID == nil || result.taskId == taskID"))
         for contents in [desktop, mobile] {
-            #expect(contents.contains(".items(for: scope)"))
-            #expect(contents.contains(".remember(result.items, for: resolvedScope)"))
-            #expect(contents.contains("!Task.isCancelled, quickMessageScope == scope"))
-            #expect(contents.contains("taskID == nil || result.taskId == taskID"))
             #expect(!contents.contains("quickMessages = result.items"))
             #expect(!contents.contains("\n                quickMessages = ClientQuickMessage.defaults\n"))
-            #expect(contents.contains(".read(scope: scope)"))
             #expect(contents.contains("try await Task.sleep(for: .milliseconds(600))"))
             #expect(contents.contains("ClientQuickMessageDiagnostics.failure(error)"))
         }
@@ -264,7 +270,7 @@ struct UnifiedConsoleControlSurfaceTests {
 
         let source = try source(named: "UnifiedConsoleView.swift")
         #expect(!source.contains("recoverSelectionIfNeeded"))
-        #expect(source.contains("CorptieTaskCreateView(initialProjectId: target.projectID)"))
+        #expect(source.contains("projectID: target.projectID), parentTaskID: target.parentTaskId)"))
         #expect(source.contains("selectedTaskId = task.id"))
     }
 
@@ -278,10 +284,10 @@ struct UnifiedConsoleControlSurfaceTests {
             at: Date(timeIntervalSinceReferenceDate: ConsoleProjectOutlineMetrics.workingGradientDuration / 2)
         ) == 0.5)
 
-        let source = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/WorkActivity.swift")
+        let source = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectActivity.swift")
         #expect(source.contains("TimelineView(.animation("))
-        #expect(source.contains("proxy.size.width * (progress - 1)"))
-        #expect(source.contains(".mask(Text(title))"))
+        #expect(source.contains("gradient.add(flow, forKey: Key.flow)"))
+        #expect(source.contains("masked.mask = textMask"))
         #expect(source.contains("accessibilityReduceMotion"))
         #expect(!source.contains("hasAdvancedGradient"))
     }
@@ -299,7 +305,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!source.contains(".padding(.vertical, MainWindowPageLayoutMetrics.outerPadding)"))
         #expect(source.components(
             separatedBy: "HStack(spacing: MainWindowPageLayoutMetrics.columnSpacing)"
-        ).count - 1 == 2)
+        ).count - 1 == 1)
         #expect(source.components(
             separatedBy: ".padding(MainWindowPageLayoutMetrics.outerPadding)"
         ).count - 1 == 2)
@@ -338,27 +344,27 @@ struct UnifiedConsoleControlSurfaceTests {
         let menuStart = try #require(source.range(of: "var outlineSortMenu:"))
         let menuEnd = try #require(source.range(of: "var cardWorkspaceSidebar:", range: menuStart.upperBound..<source.endIndex))
         let menuContent = source[menuStart.lowerBound..<menuEnd.lowerBound]
-        #expect(!menuContent.contains("PlatformWorkOutlineToolbarGlyph"))
-        #expect(!menuContent.contains("platformWorkOutlineToolbarControl"))
+        #expect(!menuContent.contains("PlatformProjectOutlineToolbarGlyph"))
+        #expect(!menuContent.contains("platformProjectOutlineToolbarControl"))
         #expect(source.contains(".modifier(ConsoleTopEdgeEffectModifier())"))
-        #expect(controls.contains(".platformWorkOutlineToolbarDensity(.titlebar)"))
+        #expect(controls.contains(".platformProjectOutlineToolbarDensity(.titlebar)"))
         #expect(!controls.contains(".padding(.top, 2)"))
         #expect(!controls.contains("MainWindowLayoutMetrics.titlebarHeight + 10"))
         #expect(!controls.contains(".padding(.top, 3)"))
-        #expect(PlatformWorkOutlineLayout.controlSize == 44)
-        #expect(PlatformWorkOutlineLayout.controlSurfaceDiameter == 36)
-        #expect(PlatformWorkOutlineLayout.symbolSize == 16)
-        #expect(PlatformWorkOutlineLayout.toolbarHeight == 56)
-        #expect(PlatformWorkOutlineLayout.minimumToolbarWidth == 276)
-        #expect(PlatformWorkOutlineLayout.columnWidth == 312)
-        #expect(PlatformWorkOutlineToolbarDensity.compact.controlSize == 36)
-        #expect(PlatformWorkOutlineToolbarDensity.compact.controlSurfaceDiameter == 30)
-        #expect(PlatformWorkOutlineToolbarDensity.compact.symbolSize == 14)
+        #expect(PlatformProjectOutlineLayout.controlSize == 44)
+        #expect(PlatformProjectOutlineLayout.controlSurfaceDiameter == 36)
+        #expect(PlatformProjectOutlineLayout.symbolSize == 16)
+        #expect(PlatformProjectOutlineLayout.toolbarHeight == 56)
+        #expect(PlatformProjectOutlineLayout.minimumToolbarWidth == 276)
+        #expect(PlatformProjectOutlineLayout.columnWidth == 312)
+        #expect(PlatformProjectOutlineToolbarDensity.compact.controlSize == 36)
+        #expect(PlatformProjectOutlineToolbarDensity.compact.controlSurfaceDiameter == 30)
+        #expect(PlatformProjectOutlineToolbarDensity.compact.symbolSize == 14)
         #expect(!source.contains("ConsoleSidebarTitlebarControls("))
-        let mobile = try self.source(named: "../../../../apps/ipad/Sources/PadWorkOutline.swift")
-        #expect(mobile.contains("PlatformWorkOutlineToolbar("))
-        #expect(mobile.contains(".platformWorkOutlineToolbarControl()"))
-        #expect(source.contains(".platformWorkOutlineToolbarControl()"))
+        let mobile = try self.source(named: "../../../../apps/ipad/Sources/PadProjectOutline.swift")
+        #expect(mobile.contains("PlatformProjectOutlineToolbar("))
+        #expect(mobile.contains(".platformProjectOutlineToolbarControl()"))
+        #expect(source.contains(".platformProjectOutlineToolbarControl()"))
     }
 
     @Test
@@ -373,20 +379,20 @@ struct UnifiedConsoleControlSurfaceTests {
 
     @Test @MainActor
     func projectToolbarFitsNarrowSidebarWithoutShrinkingButtons() {
-        let host = NSHostingView(rootView: PlatformWorkOutlineToolbar {
+        let host = NSHostingView(rootView: PlatformProjectOutlineToolbar {
             ForEach(["arrow.up.arrow.down", "rectangle.3.group", "magnifyingglass", "archivebox"], id: \.self) { symbol in
-                Button {} label: { PlatformWorkOutlineToolbarGlyph(symbol: symbol) }
-                    .platformWorkOutlineToolbarControl()
+                Button {} label: { PlatformProjectOutlineToolbarGlyph(symbol: symbol) }
+                    .platformProjectOutlineToolbarControl()
             }
         } trailing: {
-            Menu {} label: { PlatformWorkOutlineToolbarGlyph(symbol: "plus") }
-                .platformWorkOutlineToolbarControl()
+            Menu {} label: { PlatformProjectOutlineToolbarGlyph(symbol: "plus") }
+                .platformProjectOutlineToolbarControl()
                 .menuIndicator(.hidden)
         })
         for width in [276.0, 312.0, 420.0] {
-            host.frame = NSRect(x: 0, y: 0, width: width, height: PlatformWorkOutlineLayout.toolbarHeight)
+            host.frame = NSRect(x: 0, y: 0, width: width, height: PlatformProjectOutlineLayout.toolbarHeight)
             host.layoutSubtreeIfNeeded()
-            #expect(host.fittingSize.height == PlatformWorkOutlineLayout.toolbarHeight)
+            #expect(host.fittingSize.height == PlatformProjectOutlineLayout.toolbarHeight)
             #expect(host.fittingSize.width <= width)
         }
     }
@@ -395,14 +401,14 @@ struct UnifiedConsoleControlSurfaceTests {
     func flatProjectToolbarAlignsWithNativeTrafficLightsAtEverySidebarWidth() throws {
         let marker = NSView()
         let host = NSHostingView(rootView: VStack(spacing: 0) {
-            PlatformWorkOutlineToolbar(density: .titlebar) {
+            PlatformProjectOutlineToolbar(density: .titlebar) {
                 ForEach(["arrow.up.arrow.down", "rectangle.3.group", "magnifyingglass", "archivebox"], id: \.self) { symbol in
-                    Button {} label: { PlatformWorkOutlineToolbarGlyph(symbol: symbol) }
-                        .platformWorkOutlineToolbarControl()
+                    Button {} label: { PlatformProjectOutlineToolbarGlyph(symbol: symbol) }
+                        .platformProjectOutlineToolbarControl()
                 }
             } trailing: {
-                Menu {} label: { PlatformWorkOutlineToolbarGlyph(symbol: "plus") }
-                    .platformWorkOutlineToolbarControl()
+                Menu {} label: { PlatformProjectOutlineToolbarGlyph(symbol: "plus") }
+                    .platformProjectOutlineToolbarControl()
                     .menuIndicator(.hidden)
             }
             .background(ProjectToolbarFrameProbe(view: marker))
@@ -436,15 +442,15 @@ struct UnifiedConsoleControlSurfaceTests {
 
     @Test @MainActor
     func compactMacProjectToolbarFitsFiveControlsWithoutChangingIPadSizing() {
-        let density = PlatformWorkOutlineToolbarDensity.compact
-        let host = NSHostingView(rootView: PlatformWorkOutlineToolbar(density: density) {
+        let density = PlatformProjectOutlineToolbarDensity.compact
+        let host = NSHostingView(rootView: PlatformProjectOutlineToolbar(density: density) {
             ForEach(["arrow.up.arrow.down", "rectangle.3.group", "magnifyingglass", "archivebox"], id: \.self) { symbol in
-                Button {} label: { PlatformWorkOutlineToolbarGlyph(symbol: symbol) }
-                    .platformWorkOutlineToolbarControl()
+                Button {} label: { PlatformProjectOutlineToolbarGlyph(symbol: symbol) }
+                    .platformProjectOutlineToolbarControl()
             }
         } trailing: {
-            Menu {} label: { PlatformWorkOutlineToolbarGlyph(symbol: "plus") }
-                .platformWorkOutlineToolbarControl()
+            Menu {} label: { PlatformProjectOutlineToolbarGlyph(symbol: "plus") }
+                .platformProjectOutlineToolbarControl()
                 .menuIndicator(.hidden)
         })
         let expectedHeight = density.controlSize + density.verticalInset * 2
@@ -454,13 +460,13 @@ struct UnifiedConsoleControlSurfaceTests {
             #expect(host.fittingSize.height == expectedHeight)
             #expect(host.fittingSize.width <= width)
         }
-        #expect(PlatformWorkOutlineToolbarDensity.regular.controlSize == 44)
+        #expect(PlatformProjectOutlineToolbarDensity.regular.controlSize == 44)
     }
 
     @Test
     func projectOutlineUsesNativeSidebarScrollerPlacement() throws {
         let source = try source(named: "Console/UnifiedConsoleOutline.swift")
-        #expect(source.contains(".listStyle(.sidebar)"))
+        #expect(source.contains("ConsoleNativeOutline(groups:"))
         #expect(!source.contains(".background(ConsoleOverlayScroller())"))
         #expect(!source.contains("ConsoleOverlayScroller(placeOnLeadingEdge: true)"))
         #expect(!source.contains(".contentMargins(.leading"))
@@ -478,7 +484,7 @@ struct UnifiedConsoleControlSurfaceTests {
         // The Mac wrapper keeps localization + tooltip; the animated body is shared with iPad.
         #expect(icon.contains("ScheduledWakeIcon(isActive: isActive, label: L10n(\"存在等待执行的计划任务\"))"))
         #expect(icon.contains(".help(L10n(\"存在等待执行的计划任务\"))"))
-        let shared = try sharedSource(named: "WorkOutlineParts.swift")
+        let shared = try sharedSource(named: "ProjectOutlineParts.swift")
         let sharedStart = try #require(shared.range(of: "public struct ScheduledWakeIcon: View"))
         let sharedIcon = shared[sharedStart.lowerBound...]
         #expect(sharedIcon.contains("Image(systemName: \"alarm\")"))
@@ -512,8 +518,8 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(!sessionComposer.contains("else if !sessionIsReady"))
         #expect(!sessionComposer.contains("ReadOnlyComposer(\n                reason: composerUnavailableReason"))
         #expect(composer.contains("ConversationComposerChrome"))
-        #expect(composer.contains("ComposerEditorRowLayout(minimumEditorWidth: 100)"))
-        #expect(composer.contains("ThreadMetaView("))
+        #expect(composer.contains("ComposerEditorSurface(sessionId: sessionId"))
+        #expect(composer.contains("ComposerStatusSurface(sessionID: sessionId"))
         #expect(composer.contains("|| sendingMessage"))
         #expect(composer.contains("!sendingMessage else"))
         #expect(!composer.contains(".opacity(!backendClient.selectedCanSendNow"))
@@ -619,8 +625,10 @@ struct UnifiedConsoleControlSurfaceTests {
         let composer = source[start.lowerBound..<end.lowerBound]
 
         #expect(source.contains("Mention a Project or Session"))
-        #expect(composer.contains("targetType: .project"))
-        #expect(composer.contains("targetType: .session"))
+        let search = try self.source(named: "Conversation/Composer/ComposerMentionSearch.swift")
+        let editor = try self.source(named: "Conversation/Composer/ComposerEditorSurface.swift")
+        #expect(search.contains("ComposerMentionCatalog.Project("))
+        #expect(search.contains("ComposerMentionCatalog.Session("))
         #expect(composer.contains("mentions: submittedMentions"))
         #expect(!composer.contains("Button(action: beginMention)"))
         #expect(source.contains("onMentionCommand?(.move(1))"))
@@ -628,14 +636,14 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(source.contains("onMentionCommand?(.dismiss)"))
         #expect(source.contains("LazyVStack(spacing: 2)"))
         #expect(composer.contains(".popover("))
-        #expect(composer.contains("attachmentAnchor: .point(mentionAnchorPoint)"))
-        #expect(composer.contains("onMentionAnchorChange: { mentionAnchorPoint = $0 }"))
+        #expect(editor.contains("attachmentAnchor: .point(mentions.anchorPoint)"))
+        #expect(editor.contains("mentions.anchorPoint = $0"))
         #expect(source.contains("layoutManager.boundingRect("))
-        #expect(composer.contains("arrowEdge: .bottom"))
-        #expect(composer.contains("mentionMenuPresented"))
+        #expect(editor.contains("arrowEdge: .bottom"))
+        #expect(editor.contains(".popover(isPresented: $presentation.isPresented"))
         #expect(source.contains("ScrollViewReader { proxy in"))
-        #expect(source.contains("proxy.scrollTo(candidates[index].id, anchor: .center)"))
-        #expect(source.contains(".accessibilityAddTraits(index == selectedIndex ? .isSelected : [])"))
+        #expect(source.contains("proxy.scrollTo(search.matches[index].id, anchor: .center)"))
+        #expect(source.contains(".accessibilityAddTraits(isSelected ? .isSelected : [])"))
         #expect(!composer.contains(".offset(x: 8, y:"))
     }
 
@@ -644,20 +652,16 @@ struct UnifiedConsoleControlSurfaceTests {
         let unifiedSource = try source(named: "UnifiedConsoleView.swift")
 
         #expect(unifiedSource.contains("outlineCreationMenu"))
-        #expect(unifiedSource.contains("isCreatingProject = true"))
+        #expect(unifiedSource.contains("beginCreation(.resolve(session: backendClient.selectedSession, projectID: selectedProjectId, chatSpace: selectedCategory == .assistant))"))
+        #expect(unifiedSource.contains("UnifiedConversationCreateView(draft: draft)"))
         #expect(unifiedSource.contains("ProjectCreateView()"))
-        #expect(unifiedSource.contains("presentTaskCreation(for: selectedProjectId)"))
-        #expect(unifiedSource.contains("CorptieTaskCreateView("))
-        #expect(unifiedSource.contains("Button(L10n(\"New Assistant Session\")"))
-        #expect(unifiedSource.contains("Button(L10n(\"New Task\")"))
-        #expect(unifiedSource.contains("Button(L10n(\"New Project\")"))
         #expect(unifiedSource.contains("presentTaskCreation(for: project.id)"))
         #expect(unifiedSource.contains("struct HoverRevealHeaderAction<Header: View>: View"))
         #expect(unifiedSource.contains(".opacity(isHovering || isFocused ? 1 : 0)"))
         #expect(unifiedSource.contains(".focused($isFocused)"))
         #expect(unifiedSource.contains(".onHover { isHovering = $0 }"))
-        #expect(unifiedSource.contains("accessibilityLabel: L10n(\"New Assistant Session\")"))
-        #expect(unifiedSource.contains("action: { showNewSessionCreation = true }"))
+        #expect(unifiedSource.contains(".accessibilityLabel(L10n(\"新建会话\"))"))
+        #expect(unifiedSource.contains("createChat: { beginCreation(.resolve(session: backendClient.selectedSession, projectID: nil, chatSpace: true)) }"))
         #expect(unifiedSource.contains("Create Task in %@"))
         #expect(!unifiedSource.contains(".overlay(alignment: .bottomTrailing)"))
         #expect(unifiedSource.contains("FloatingCreationButtonGlassModifier"))
@@ -714,7 +718,7 @@ struct UnifiedConsoleControlSurfaceTests {
         let detailStart = try #require(source.range(of: "private var sessionDetailContent:", range: cardStart.upperBound..<source.endIndex))
         let combined = source[cardStart.lowerBound..<detailStart.lowerBound]
 
-        #expect(combined.contains("ConversationDetailDashboard {"))
+        #expect(combined.contains("ConversationDetailDashboard(fixedContentWidth: railWidth - 24) {"))
         #expect(!combined.contains("link.badge.plus"))
         #expect(!combined.contains("ScrollView {"))
         #expect(!source.contains("Text(session.title)"))
@@ -769,7 +773,7 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(sessionSource.contains("ConversationDetailModuleCard(title: L10n(\"引用内容\"), systemImage: \"link\", headerActions:"))
         #expect(!sessionSource.contains("detailSection(title: \"执行状态\""))
-        #expect(sessionSource.contains("ConversationSessionInformationCard(sessionID: session.id"))
+        #expect(sessionSource.contains("context: ClientDetailContext(sessionKind: session.resolvedSessionKind.rawValue"))
         #expect(artifactSource.contains("taskId == nil ? L10n(\"Artifacts\") : L10n(\"Artifact 引用\")"))
         #expect(!sessionSource.contains("添加文件、网页或 Corptie 对象，作为这个会话的持续上下文。"))
         #expect(!artifactSource.contains("Text(L10n(\"No private Artifacts are referenced.\"))"))
@@ -787,7 +791,7 @@ struct UnifiedConsoleControlSurfaceTests {
             range: detailCardStart.upperBound..<warRoomSource.endIndex
         ))
         let detailCard = warRoomSource[detailCardStart.lowerBound..<detailCardEnd.lowerBound]
-        #expect(conversationHeaderSource.contains(".platformGlassSurface(in: Capsule())"))
+        #expect(conversationHeaderSource.contains("GlassEffectContainer(spacing: 6) { headerControlRow }"))
         #expect(detailCard.contains(".modifier(ConversationDetailCardSurface())"))
         #expect(!detailCard.contains(".shadow("))
         #expect(!detailCard.contains("Material"))
@@ -868,16 +872,16 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test
     func projectOutlineUsesNativeSidebarDisclosureWithoutCustomAnimationLayout() throws {
         let source = try source(named: "UnifiedConsoleView.swift")
-        let surface = try self.source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/WorkDiscussionButton.swift")
+        let surface = try self.source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectDiscussionButton.swift")
         #expect(!surface.contains("Color.primary.opacity(0.065)"))
         #expect(surface.contains(".modifier(ConversationContentSurface(cornerRadius: 8, isPanel: true, role: .project))"))
         #expect(source.contains("outlineGroupEmptyRow"))
         #expect(source.contains(".consoleOutlineRowSurface(isSelected:"))
         #expect(source.contains("horizontalInset: 8"))
         #expect(source.contains(".padding(.trailing, 16)"))
-        #expect(source.contains("hierarchyTaskRow(task, showsHoverFeedback: false)"))
+        #expect(source.contains("hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)"))
         #expect(!source.contains("outlineChildSelectionBackground"))
-        #expect(source.contains("ConsoleNativeOutline(groups: { nativeOutlineGroups })"))
+        #expect(source.contains("ConsoleNativeOutline(groups: { nativeOutlineGroups }, presentation:"))
         #expect(source.contains("outline.animator()"))
         #expect(source.contains("target.expandItem(node)"))
         #expect(source.contains("target.collapseItem(node)"))
@@ -906,19 +910,19 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test
     func activeProjectGroupsLimitTasksUntilExplicitRevealOnBothClients() throws {
         let desktop = try source(named: "UnifiedConsoleView.swift")
-        #expect(desktop.contains("WorkOutlineTaskDisclosurePolicy.visibleCount("))
-        #expect(desktop.contains("projectRows.rows(showsAll: showsAll || queryIsActive)"))
+        #expect(desktop.contains("ProjectOutlineTaskDisclosurePolicy.visibleCount("))
+        #expect(desktop.contains("showsAll || queryIsActive ? projectRows.nativeRoots : projectRows.nativePreviewRoots"))
         #expect(desktop.contains("totalCount: projectRows.rootCount"))
         #expect(desktop.contains("outlineShowAllTasksButton("))
         #expect(desktop.contains("outlineFullyExpandedProjectIDs.remove(projectID)"))
         #expect(desktop.contains("accessibilityLabel(\"展开全部 Task，还剩 \\(hiddenCount) 个\")"))
 
-        let mobile = try source(named: "../../../ipad/Sources/PadWorkOutline.swift")
-        #expect(mobile.contains("WorkOutlineTaskDisclosurePolicy.visibleCount("))
+        let mobile = try source(named: "../../../ipad/Sources/PadProjectOutline.swift")
+        #expect(mobile.contains("ProjectOutlineTaskDisclosurePolicy.visibleCount("))
         #expect(mobile.contains("ForEach(visibleTasks)"))
         #expect(mobile.contains("totalCount: roots.count"))
-        #expect(mobile.contains("visibleRootIDs.contains($0.parentTaskId ?? $0.id)"))
-        #expect(mobile.contains(".padding(.leading, task.parentTaskId == nil ? 0 :"))
+        #expect(mobile.contains("visibleRootIDs.contains(hierarchyProjection.rootByTaskID[$0.id] ?? $0.id)"))
+        #expect(mobile.contains(".padding(.leading, CGFloat(min(hierarchyProjection.depthByTaskID"))
         #expect(mobile.contains("showAllTasksButton(projectID:"))
         #expect(mobile.contains("fullyExpandedProjectIDs.remove(id)"))
         #expect(mobile.contains("accessibilityLabel(\"展开全部 Task，还剩 \\(hiddenCount) 个\")"))
@@ -929,7 +933,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(ConsoleProjectOutlineMetrics.workingGradientDuration == 2.6)
 
         let host = try source(named: "UnifiedConsoleView.swift")
-        let source = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/WorkActivity.swift")
+        let source = try source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/ProjectActivity.swift")
         #expect(source.contains("public struct ConsoleProjectTitle: View"))
         #expect(source.contains("@Environment(\\.accessibilityReduceMotion)"))
         #expect(source.contains("private struct ConsoleFlowingGradientProjectTitle: View"))
@@ -965,7 +969,7 @@ struct UnifiedConsoleControlSurfaceTests {
         ))
         let outline = source[outlineStart.lowerBound..<outlineEnd.lowerBound]
 
-        #expect(outline.contains("hierarchyTaskRow(task, showsHoverFeedback: false)"))
+        #expect(outline.contains("hierarchyTaskRow(task, showsHoverFeedback: false, nativeDisclosure: !isShowingWorkerArchive)"))
         let taskRows = try self.source(named: "Console/UnifiedConsoleWorkTaskList.swift")
         #expect(taskRows.contains("taskRow(task, showsHoverFeedback: showsHoverFeedback)"))
         #expect(!outline.contains("projectChatRow(row)"))
@@ -984,9 +988,9 @@ struct UnifiedConsoleControlSurfaceTests {
     @Test
     func chatCardCreatesOnlyAssistantChat() throws {
         let console = try source(named: "UnifiedConsoleView.swift")
-        #expect(console.components(
-            separatedBy: "NewSessionCreationSheet(fixedKind: .assistantChat)"
-        ).count - 1 >= 2)
+        #expect(console.contains("createChat: { beginCreation(.resolve(session: backendClient.selectedSession, projectID: nil, chatSpace: true)) }"))
+        let creation = try source(named: "UnifiedConversationCreateView.swift")
+        #expect(creation.contains("let targetProject = chatSpace ? nil : (projectID ?? session?.projectId)"))
         #expect(!console.contains("NewSessionCreationSheet()"))
 
         let sheet = try source(named: "NewChatPickerSheet.swift")
@@ -997,39 +1001,14 @@ struct UnifiedConsoleControlSurfaceTests {
     }
 
     @Test
-    func projectChatIsAnIndependentActionBesideTheProjectTitle() throws {
-        let source = try source(named: "UnifiedConsoleView.swift")
-        let headerStart = try #require(source.range(of: "struct ConsoleProjectOutlineHeader: View"))
-        let headerEnd = try #require(source.range(
-            of: "enum ConsoleTaskSelectionPolicy",
-            range: headerStart.upperBound..<source.endIndex
-        ))
-        let header = source[headerStart.lowerBound..<headerEnd.lowerBound]
-
-        #expect(header.contains("Button(action: toggleExpanded)"))
-        let button = try self.source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/WorkDiscussionButton.swift")
-        #expect(header.contains("ProjectDiscussionButton(isSelected: isChatSelected, isRunning: isChatRunning"))
-        #expect(header.contains("action: openChat"))
-        #expect(button.contains("Button(action: action)"))
-        #expect(header.contains("Button(action: createTask)"))
-        #expect(header.contains(".padding(.leading, 6)"))
-        #expect(header.contains("title: L10n(\"讨论\")"))
-        #expect(button.contains("bubble.left.fill"))
-        #expect(button.contains(".fixedSize()"))
-        #expect(button.contains("isHovering ? 0.13 : 0.07"))
-        #expect(!header.contains("ellipsis.message"))
-        #expect(!header.contains("bubble.left.and.bubble.right"))
-        #expect(header.contains("hasUnread: hasUnreadChat"))
-        #expect(button.contains("if hasUnread"))
-        #expect(button.contains("isSelected ? Color.accentColor : Color.secondary"))
-
-        #expect(!source.contains("projectPendingNewChat"))
-        #expect(!source.contains("NewSessionCreationSheet(fixedProject: project)"))
-        #expect(source.contains("guard let projectChat else { return }"))
-        #expect(source.contains("openProjectChat(for: project, session: projectChat)"))
-        #expect(source.contains("func projectChatSession(for projectId: String)"))
-        #expect(source.contains("indexedSession ?? backendClient.sessions.first"))
-        #expect(source.contains("func openProjectChat(for project: Project, session: TaskSession)"))
+    func projectChatHasAnIndependentSelectableOutlineRow() throws {
+        let outline = try source(named: "Console/UnifiedConsoleOutline.swift")
+        #expect(outline.contains("rows.insert(.projectChat(project), at: 0)"))
+        #expect(outline.contains("ConsoleProjectChatRowContent(isActive: sidebarState.isSelected"))
+        #expect(outline.contains("isSelected: selectionController.presentationSessionID == session.id"))
+        #expect(outline.contains("guard let current = projectChatSession(for: project.id) else { return }"))
+        #expect(outline.contains("openProjectChat(for: project, session: current)"))
+        #expect(outline.contains(".accessibilityValue(L10n(\"Session Not Ready\"))"))
     }
 
 
@@ -1068,7 +1047,7 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(rail.contains("unreadSummary.projectIDs.contains(project.id)"))
         #expect(!host.contains("ConsoleProjectRail("))
         #expect(host.contains("unifiedProjectOutlineSidebar"))
-        #expect(host.contains("sessions: sessionIndexStore.rows.map(\\.session)"))
+        #expect(host.contains("let unreadSummary = sessionIndexStore.projectUnreadSummary"))
     }
 
     @Test
@@ -1081,10 +1060,9 @@ struct UnifiedConsoleControlSurfaceTests {
         ))
         let header = source[headerStart.lowerBound..<headerEnd.lowerBound]
 
-        #expect(header.contains("if hasUnread && !isExpanded"))
-        #expect(header.contains("hasUnread: hasUnreadChat"))
-        let button = try self.source(named: "../../../../packages/CorptieConversation/Sources/CorptieConversation/WorkDiscussionButton.swift")
-        #expect(button.contains("if hasUnread"))
+        #expect(header.contains("ConsoleGroupStatusIndicators(isExpanded: isExpanded, isProcessing: isWorking,"))
+        #expect(source.contains("if !isExpanded && !isProcessing && hasUnread"))
+        #expect(source.contains("UnreadSessionDot(label: L10n(\"Unread Session\"))"))
     }
 
     @Test
@@ -1147,8 +1125,8 @@ struct UnifiedConsoleControlSurfaceTests {
         #expect(host.contains("ConsoleProjectChatRowContent("))
         #expect(!host.contains("sessionRow(row, subtitle: L10n(\"Project discussion\"))"))
         #expect(row.contains("HStack(spacing: 9)"))
-        #expect(row.contains(".frame(width: 7, height: 7)"))
-        #expect(row.contains(".font(.system(size: 12, weight: .semibold))"))
+        #expect(row.contains(".frame(width: 8, height: 8)"))
+        #expect(row.contains(".font(WorkbenchTypography.font(for: .navigation))"))
         #expect(row.contains(".lineLimit(1)"))
         #expect(row.contains("RoundedRectangle(cornerRadius: 5, style: .continuous)"))
         #expect(row.contains("menuContent(session, $isRenaming)"))
@@ -1167,8 +1145,8 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(host.contains("return ConsoleSessionRow("))
         #expect(row.contains("HStack(spacing: 9)"))
-        #expect(row.contains(".frame(width: 7, height: 7)"))
-        #expect(row.contains(".font(.system(size: 12, weight: .semibold))"))
+        #expect(row.contains(".frame(width: 8, height: 8)"))
+        #expect(row.contains(".font(WorkbenchTypography.font(for: .navigation))"))
         #expect(row.contains(".padding(.vertical, 4)"))
         #expect(!row.contains("CompactSessionRow("))
     }
@@ -1180,7 +1158,7 @@ struct UnifiedConsoleControlSurfaceTests {
 
         #expect(host.contains("isUnread: session.map(isSessionUnread) ?? false"))
         #expect(row.contains("if isUnread"))
-        #expect(row.contains(".fill(Color.red)"))
+        #expect(row.contains(".fill(Color.accentColor)"))
         #expect(row.contains(".accessibilityLabel(L10n(\"Unread Session\"))"))
     }
 

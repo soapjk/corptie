@@ -1,3 +1,4 @@
+import { migrateProjectIdentity } from "./projectIdentityMigration.mjs";
 import { migrateAutomationSources } from "./automationMigrations.mjs";
 import { repairDeliveredUserInputCards } from "./deliveredUserInputCards.mjs";
 import { artifactRetentionTriggers } from "./artifactSchemaSql.mjs";
@@ -21,7 +22,7 @@ import { ensureMemoryFoundationTables, migrateMemoryMessageSources, quarantineLe
 import { ensureCollaborationDirectoryTables, migrateServiceRoleReference } from "./collaborationDirectoryMigrations.mjs";
 import { ensureHubFoundationTables } from "./hubFoundationMigrations.mjs";
 import { migrateSessionAssociationGuards } from "./sessionAssociationMigrations.mjs";
-import { sessionRuntimeSchemaSql, workDomainSchemaSql } from "./index.mjs";
+import { sessionRuntimeSchemaSql, projectDomainSchemaSql } from "./index.mjs";
 import { migrateTaskDomainV1, migrateTaskGoalRemovalV1, migrateTaskDefinitionRemovalV1 } from "../taskSchemaMigration.mjs";
 import { migrateSshWorkspaces } from "../sshWorkspaceRepository.mjs";
 import { migrateAutomationTimelineV2 } from "./automationTimelineV2.mjs";
@@ -34,7 +35,7 @@ import { migrateStoreWriteReceipts } from "./writeReceiptMigrations.mjs";
 // them during the (rare) schema upgrade so a slow upgrade is never mistaken for
 // a frozen startup.
 export const MIGRATION_PHASES = Object.freeze([
-  "schema", "work", "memory", "routing", "items", "pipeline", "repair", "finalize"
+  "schema", "project", "memory", "routing", "items", "pipeline", "repair", "finalize"
 ]);
 
 // Ordered schema/data upgrade composition. Store retains connection and transaction ownership.
@@ -42,19 +43,21 @@ export const MIGRATION_PHASES = Object.freeze([
 export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, runDataMigrationOnce, dropColumnIfExists, steps, onProgress }) {
     const report = index => onProgress?.({ phase: MIGRATION_PHASES[index], completed: index + 1, total: MIGRATION_PHASES.length });
     db.run("PRAGMA foreign_keys = ON");
-    const existingWorkColumns = selectAll("PRAGMA table_info(works)");
-    if (existingWorkColumns.length > 0
+    const legacyColumns = selectAll("PRAGMA table_info(works)");
+    const existingProjectColumns = legacyColumns.length ? legacyColumns : selectAll("PRAGMA table_info(projects)");
+    if (existingProjectColumns.length > 0
       && (
-        !existingWorkColumns.some((column) => column.name === "workspace_id")
-        || existingWorkColumns.some((column) => column.name === "contributor_agent_ids_json")
+        !existingProjectColumns.some((column) => column.name === "workspace_id")
+        || existingProjectColumns.some((column) => column.name === "contributor_agent_ids_json")
         || selectAll("PRAGMA table_info(tasks)").some((column) => column.name === "main_workspace_id")
       )) {
       const error = new Error(
-        "WORK_DOMAIN_RESET_REQUIRED: this database predates the normalized Work schema and must be reset explicitly."
+        "PROJECT_DOMAIN_RESET_REQUIRED: this database predates the normalized Project schema and must be reset explicitly."
       );
-      error.code = "WORK_DOMAIN_RESET_REQUIRED";
+      error.code = "PROJECT_DOMAIN_RESET_REQUIRED";
       throw error;
     }
+    migrateProjectIdentity(db);
     migrateTaskDomainV1(db);
     steps.migrateSceneDomain();
     steps.migrateSessionLogsForeignKey();
@@ -66,8 +69,8 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     migrateStoreWriteReceipts(db);
     report(0); // schema
 
-    // --- 实体层：Work / Task / 依赖 DAG（净新增，见 15 Phase 1） ---
-    db.run(workDomainSchemaSql);
+    // --- 实体层：Project / Task / 依赖 DAG（净新增，见 15 Phase 1） ---
+    db.run(projectDomainSchemaSql);
     migrateExecutionChecklist(db);
     migrateVerificationBudget(db);
     ensureColumn("worktree_integration_jobs", "fingerprint_version", "INTEGER");
@@ -110,9 +113,16 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
 
     ensureHubFoundationTables({ db: db });
 
-    ensureColumn("sessions", "work_id", "TEXT");
+    ensureColumn("sessions", "project_id", "TEXT");
     ensureColumn("sessions", "task_id", "TEXT");
     ensureColumn("sessions", "session_kind", "TEXT NOT NULL DEFAULT 'legacy'");
+    // Also upgrade databases that already have the Project tables.
+    db.run("UPDATE sessions SET session_kind='projectChat' WHERE trim(session_kind)='workChat'");
+    for (const [event, suffix] of [["INSERT", "insert"], ["UPDATE OF session_kind", "update"]]) {
+      db.run(`CREATE TRIGGER IF NOT EXISTS reject_work_chat_${suffix} BEFORE ${event} ON sessions
+        WHEN trim(NEW.session_kind)='workChat'
+        BEGIN SELECT RAISE(ABORT, 'SESSION_KIND_INVALID: workChat'); END`);
+    }
     ensureColumn("sessions", "agent_id", "TEXT");
     db.run("DROP INDEX IF EXISTS idx_agent_sessions_current_agent");
     db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_sessions_active_pair
@@ -340,7 +350,7 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     migrateTaskCoordination({ db, ensureColumn });
     migrateMailboxTimeline({ db, selectAll, selectOne, runDataMigrationOnce });
     runDataMigrationOnce("retire-git-command-effects-v1", () => {
-      db.run("DELETE FROM event_outbox WHERE topic='work-workspace-effects' AND event_type='git-command'");
+      db.run("DELETE FROM event_outbox WHERE topic='project-workspace-effects' AND event_type='git-command'");
     });
     runDataMigrationOnce("retire-worktree-git-observations-v1", () => {
       db.run(`UPDATE git_worktrees SET head_oid=NULL, branch_ref=NULL, branch_name=NULL,

@@ -59,7 +59,7 @@ class TaskCompletionDatabase {
       receiptId,
       tokenHash: sha256(token),
       taskId: task.id,
-      workId: task.work_id,
+      projectId: task.project_id,
       sourceType,
       interactionId,
       uiSurface,
@@ -105,7 +105,7 @@ class TaskCompletionDatabase {
       intent = this.store.getTaskCompletionIntentByTokenHash(sha256(token));
       if (!intent) throw completionError("COMPLETION_INTENT_INVALID", "Completion intent token is invalid.", 403);
       if (token !== `${intent.receiptId}.${intent.nonce}`) throw completionError("COMPLETION_INTENT_INVALID", "Completion intent token is invalid.", 403);
-      if (intent.sourceType !== sourceType || intent.taskId !== task.id || intent.workId !== task.work_id) {
+      if (intent.sourceType !== sourceType || intent.taskId !== task.id || intent.projectId !== task.project_id) {
         throw completionError("COMPLETION_INTENT_TARGET_MISMATCH", "Completion intent does not match this Task.", 403);
       }
       if(intent.metadata?.actor && intent.metadata.actor.id!==actor.id) throw completionError("COMPLETION_INTENT_TARGET_MISMATCH","Intent belongs to another user.",403);
@@ -145,12 +145,12 @@ class TaskCompletionDatabase {
     let idempotencyKey = optionalText(input.idempotencyKey) ?? fallbackAttemptId;
     let requestId = optionalText(input.requestId) ?? fallbackAttemptId;
     try {
-      const workId = required(input.workId, "WORK_ID_REQUIRED", "workId is required.");
+      const projectId = required(input.projectId, "PROJECT_ID_REQUIRED", "projectId is required.");
       idempotencyKey = required(input.idempotencyKey, "COMPLETION_IDEMPOTENCY_KEY_REQUIRED", "idempotencyKey is required.");
       requestId = required(input.requestId, "COMPLETION_REQUEST_ID_REQUIRED", "requestId is required.");
       const existing = this.store.getTaskCompletionOperationByIdempotency(sourceType, idempotencyKey);
       if (existing) return this.#replay(existing, taskId, requestId);
-      if (task.work_id !== workId) throw completionError("TASK_WORK_MISMATCH", "Task does not belong to the supplied Work.", 403);
+      if (task.project_id !== projectId) throw completionError("TASK_PROJECT_MISMATCH", "Task does not belong to the supplied Project.", 403);
       const logicalSessionId = required(input.logicalSessionId, "LOGICAL_SESSION_ID_REQUIRED", "logicalSessionId is required.");
       if (!metadata.logicalSessionId || metadata.logicalSessionId !== logicalSessionId) {
         throw completionError("LOGICAL_SESSION_MISMATCH", "The authenticated logical Session does not match the completion evidence.", 403);
@@ -250,7 +250,7 @@ class TaskCompletionDatabase {
     return {
       operationId: `completion_operation:${randomUUID()}`,
       createdAt: this.now().toISOString(),
-      ...(task ? { taskId: task.id, workId: task.work_id } : {}),
+      ...(task ? { taskId: task.id, projectId: task.project_id } : {}),
       ...(input.nonce ? { auditNonce: sha256(input.nonce) } : {}),
       ...rest
     };
@@ -261,7 +261,7 @@ class TaskCompletionDatabase {
     const input=this.rejectionInput;
     if(!input?.task||!input.idempotencyKey||!input.requestId)return;
     this.store.recordRejectedTaskCompletion(this.#operationInput({
-      taskId:input.task.id,workId:input.task.work_id,sourceType:input.sourceType,idempotencyKey:input.idempotencyKey,
+      taskId:input.task.id,projectId:input.task.project_id,sourceType:input.sourceType,idempotencyKey:input.idempotencyKey,
       requestId:input.requestId,nonce:input.nonce??null,logicalSessionId:input.logicalSessionId??null,
       userMessageEventId:input.userMessageEventId??null,userMessageSequence:input.userMessageSequence??null,
       turnId:input.turnId??null,receiptId:input.receiptId??null,interactionId:input.interactionId??null,
@@ -277,7 +277,7 @@ function presentReceipt(intent) {
     requestId: intent.requestId,
     intentToken: `${intent.receiptId}.${intent.nonce}`,
     taskId: intent.taskId,
-    workId: intent.workId,
+    projectId: intent.projectId,
     interactionId: intent.interactionId,
     uiSurface: intent.uiSurface,
     issuedAt: intent.issuedAt,
@@ -314,8 +314,8 @@ function directUserEventRejection(event) {
 
 function sessionCanOperate(session, task) {
   if (!session || session.deletedAt) return false;
-  if (session.sessionKind === "worker") return session.taskId === task.id && session.workId === task.work_id;
-  return session.sessionKind === "workChat" && session.workId === task.work_id;
+  if (session.sessionKind === "worker") return session.taskId === task.id && session.projectId === task.project_id;
+  return session.sessionKind === "projectChat" && session.projectId === task.project_id;
 }
 
 function containsCompletionIntent(text) {
@@ -364,9 +364,9 @@ function completionError(code, message, statusCode = 409) {
 
 function assertChildCompletionSnapshot(store,task,snapshot) {
  if(!snapshot)return;
- if(snapshot.taskId!==task.id||snapshot.taskRevision!==task.revision||snapshot.parentTaskId!==task.parent_task_id||(snapshot.projectId ?? snapshot.workId)!==task.work_id)throw completionError("TASK_COMPLETION_SNAPSHOT_STALE","Child delivery snapshot changed.");
+ if(snapshot.taskId!==task.id||snapshot.taskRevision!==task.revision||snapshot.parentTaskId!==task.parent_task_id||snapshot.projectId!==task.project_id)throw completionError("TASK_COMPLETION_SNAPSHOT_STALE","Child delivery snapshot changed.");
  const parent=store.getTask(snapshot.parentTaskId);
- if(!parent||parent.archived||parent.deletion_status||parent.work_id!==task.work_id)throw completionError("TASK_PARENT_UNAVAILABLE","Parent Task is unavailable.");
+ if(!parent||parent.archived||parent.deletion_status||parent.project_id!==task.project_id)throw completionError("TASK_PARENT_UNAVAILABLE","Parent Task is unavailable.");
  if(snapshot.git){const binding=store.getTaskDeliveryBinding(task.id),parentBinding=store.getTaskDeliveryBinding(parent.id);
  if(binding?.binding_revision!==snapshot.git.bindingRevision||binding?.worktree_id!==snapshot.git.worktreeId||parentBinding?.binding_revision!==snapshot.git.parentBindingRevision||parentBinding?.worktree_id!==snapshot.git.parentWorktreeId)throw completionError("TASK_COMPLETION_SNAPSHOT_STALE","Delivery bindings changed.");}
  for(const pin of snapshot.artifacts??[]){const artifact=store.getArtifact(pin.artifactId);if(!artifact||Number(artifact.currentVersion)!==Number(pin.currentVersion))throw completionError("TASK_COMPLETION_SNAPSHOT_STALE","Pinned artifact changed.");}

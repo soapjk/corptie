@@ -1,4 +1,4 @@
-import { workWorkspaceTestStore } from "./helpers/workWorkspaceTestStore.mjs";
+import { projectWorkspaceTestStore } from "./helpers/projectWorkspaceTestStore.mjs";
 import { registerWorkspace } from "../src/application/gitRepositoryRegistrationService.mjs";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -21,7 +21,7 @@ async function fixture() {
     name: "Worker",
     role: "independentContributor"
   });
-  return { directory, store, agent, service: new ProjectApplicationService({ store: workWorkspaceTestStore(store) }) };
+  return { directory, store, agent, service: new ProjectApplicationService({ store: projectWorkspaceTestStore(store) }) };
 }
 
 test("Work owns exactly one managed Workspace and requires a contributor", async () => {
@@ -29,7 +29,7 @@ test("Work owns exactly one managed Workspace and requires a contributor", async
   try {
     await assert.rejects(
       () => f.service.createProject({ name: "No_owner" }),
-      { code: "WORK_CONTRIBUTOR_REQUIRED", field: "contributorAgentIds" }
+      { code: "PROJECT_CONTRIBUTOR_REQUIRED", field: "contributorAgentIds" }
     );
 
     const work = await f.service.createProject({
@@ -45,12 +45,12 @@ test("Work owns exactly one managed Workspace and requires a contributor", async
     assert.equal("targetDate" in work, false);
 
     const workspace = f.store.getWorkspace(work.workspaceId);
-    assert.deepEqual(f.store.listWorkContributors(work.id).map((item) => ({
+    assert.deepEqual(f.store.listProjectContributors(work.id).map((item) => ({
       agentId: item.agentId,
       isPrimary: item.isPrimary
     })), [{ agentId: f.agent.agentId, isPrimary: true }]);
     assert.equal(
-      f.store.selectAll("PRAGMA table_info(works)").some((column) => column.name === "contributor_agent_ids_json"),
+      f.store.selectAll("PRAGMA table_info(projects)").some((column) => column.name === "contributor_agent_ids_json"),
       false
     );
     assert.equal(
@@ -96,18 +96,18 @@ test("Rebinding a Work from a plain folder to Git preserves Work identity and un
     );
     const target = join(f.directory, "new-repository");
     await mkdir(target);
-    const registered = await registerWorkspace({ dirPath: target, initializeGit: true, store: workWorkspaceTestStore(f.store) });
+    const registered = await registerWorkspace({ dirPath: target, initializeGit: true, store: projectWorkspaceTestStore(f.store) });
     const other = await f.service.createProject({ name: "Other", contributorAgentIds: [f.agent.agentId] });
-    const task = f.store.createTask({ workId: work.id, title: "Pending", mainAgentId: f.agent.agentId });
+    const task = f.store.createTask({ projectId: work.id, title: "Pending", mainAgentId: f.agent.agentId });
     f.store.db.run(
-      `INSERT INTO execution_spaces (execution_space_id, work_id, task_id, workspace_id, strategy, status,
+      `INSERT INTO execution_spaces (execution_space_id, project_id, task_id, workspace_id, strategy, status,
         idempotency_key, request_fingerprint, created_at, updated_at)
        VALUES ('sandbox-test', ?, ?, ?, 'managedSandbox', 'running', 'test', 'test', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
       [work.id, task.id, workspace.workspaceId]
     );
     await assert.rejects(f.service.updateProject(work.id, { workspaceId: registered.workspace.workspaceId }),
-      { code: "WORK_SCOPE_CONFLICT" });
-    assert.equal(f.store.getWork(work.id).workspaceId, workspace.workspaceId);
+      { code: "PROJECT_SCOPE_CONFLICT" });
+    assert.equal(f.store.getProject(work.id).workspaceId, workspace.workspaceId);
     f.store.db.run("UPDATE execution_spaces SET status='released' WHERE execution_space_id='sandbox-test'");
     const changed = await f.service.updateProject(work.id, { workspaceId: registered.workspace.workspaceId });
     assert.equal(changed.id, work.id);

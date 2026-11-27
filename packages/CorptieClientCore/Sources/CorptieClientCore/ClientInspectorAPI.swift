@@ -14,14 +14,14 @@ public enum ClientDetailNavigationPolicy {
         }
         return result
     }
-    public static func permitsSession(targetID: String, sourceWorkID: String?, destinationWorkID: String?,
-                                      destinationTaskID: String?, taskID: String?, taskWorkID: String?,
+    public static func permitsSession(targetID: String, sourceProjectID: String?, destinationProjectID: String?,
+                                      destinationTaskID: String?, taskID: String?, taskProjectID: String?,
                                       taskCurrentSessionID: String?, retired: Bool = false, expectedTaskID: String? = nil) -> Bool {
         guard !retired, !targetID.isEmpty, targetID.unicodeScalars.count <= 512,
-              let sourceWorkID, destinationWorkID == sourceWorkID else { return false }
+              let sourceProjectID, destinationProjectID == sourceProjectID else { return false }
         if let expectedTaskID, destinationTaskID != expectedTaskID { return false }
         guard let destinationTaskID else { return true }
-        return destinationTaskID == taskID && taskWorkID == sourceWorkID && taskCurrentSessionID == targetID
+        return destinationTaskID == taskID && taskProjectID == sourceProjectID && taskCurrentSessionID == targetID
     }
 }
 
@@ -64,10 +64,10 @@ public struct ClientInspectorSnapshot: Decodable, Equatable, Sendable {
     public let schemaVersion: Int
     public let sessionId: String
     public let resolvedSessionId: String
-    public let workId: String?
+    public let projectId: String?
     public let taskId: String?
     public let taskDefinition: ClientInspectorValue?
-    public let workDescription: String?
+    public let projectDescription: String?
     public let summary: String?
     public let environment: ClientInspectorValue
     public let sections: [String: ClientInspectorValue]
@@ -155,5 +155,27 @@ public struct ClientInspectorAPI: Sendable {
         request.httpBody = try JSONEncoder().encode(body)
         let (data, _) = try await transport.data(for: request)
         return try JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+extension ClientInspectorSnapshot {
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, sessionId, resolvedSessionId, projectId, taskId, taskDefinition
+        case projectDescription, summary, environment, sections, errors
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        sessionId = try values.decode(String.self, forKey: .sessionId)
+        resolvedSessionId = try values.decode(String.self, forKey: .resolvedSessionId)
+        projectId = try values.decodeIfPresent(String.self, forKey: .projectId)
+        taskId = try values.decodeIfPresent(String.self, forKey: .taskId)
+        taskDefinition = try values.decodeIfPresent(ClientInspectorValue.self, forKey: .taskDefinition)
+        projectDescription = try values.decodeIfPresent(String.self, forKey: .projectDescription)
+        summary = try values.decodeIfPresent(String.self, forKey: .summary)
+        environment = try values.decode(ClientInspectorValue.self, forKey: .environment)
+        sections = try values.decode([String: ClientInspectorValue].self, forKey: .sections)
+        errors = try values.decode([String: String].self, forKey: .errors)
     }
 }

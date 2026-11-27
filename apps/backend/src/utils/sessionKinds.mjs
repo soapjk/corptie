@@ -14,6 +14,7 @@ const productSessionKinds = new Set([
 
 export function normalizeSessionKind(value, fallback = SESSION_KIND.legacy) {
   const normalized = typeof value === "string" ? value.trim() : "";
+  if (normalized === "workChat") return assertExplicitSessionKind(normalized);
   return validSessionKinds.has(normalized) ? normalized : fallback;
 }
 

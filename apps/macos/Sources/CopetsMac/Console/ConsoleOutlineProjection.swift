@@ -7,7 +7,7 @@ struct ConsoleOutlineProjectionKey: Equatable, Sendable {
     let entityRevision: UInt64
     let sessionRevision: UInt64
     let search: String
-    let sort: WorkOutlineSort
+    let sort: ProjectOutlineSort
     var expandedTaskIDs: Set<String> = []
     var archiveRevision: UInt64 = 0
     var archiveFilterRevision: UInt64 = 0
@@ -28,11 +28,11 @@ struct ConsoleOutlineProjectRows {
     init(orderedTasks: [CorptieTask]) {
         let roots = orderedTasks.filter { $0.parentTaskId == nil }
         nativeRoots = roots
-        nativePreviewRoots = Array(roots.prefix(WorkOutlineTaskDisclosurePolicy.defaultVisibleCount))
+        nativePreviewRoots = Array(roots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount))
         nativeChildren = Dictionary(grouping: orderedTasks.filter { $0.parentTaskId != nil }, by: { $0.parentTaskId! })
         rootCount = roots.count
         allRows = orderedTasks
-        let initialRootIDs = Set(roots.prefix(WorkOutlineTaskDisclosurePolicy.defaultVisibleCount).map(\.id))
+        let initialRootIDs = Set(roots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount).map(\.id))
         initialRows = orderedTasks.filter { initialRootIDs.contains($0.parentTaskId ?? $0.id) }
     }
 
@@ -42,7 +42,7 @@ struct ConsoleOutlineProjectRows {
         let ordered = group.nativeIDs.compactMap { tasks[$0] }
         let ids = Set(ordered.map(\.id))
         nativeRoots = ordered.filter { $0.parentTaskId == nil || !ids.contains($0.parentTaskId!) }
-        nativePreviewRoots = Array(nativeRoots.prefix(WorkOutlineTaskDisclosurePolicy.defaultVisibleCount))
+        nativePreviewRoots = Array(nativeRoots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount))
         nativeChildren = Dictionary(grouping: ordered.filter { $0.parentTaskId.map(ids.contains) == true }, by: { $0.parentTaskId! })
         rootCount = group.rootCount
         initialRows = group.initialIDs.compactMap { tasks[$0] }
@@ -70,7 +70,7 @@ struct ConsoleOutlineGroupSource: Equatable, Sendable {
     let records: [ConsoleOutlineTaskRecord]
     let directIDs: [String]
     let expanded: Set<String>
-    let sort: WorkOutlineSort
+    let sort: ProjectOutlineSort
     let activity: [String: String]
 }
 
@@ -155,14 +155,14 @@ struct ConsoleOutlineSnapshot: Sendable {
                 rebuilt.insert(projectID)
                 let ordered = key.sort.ordered(direct, id: { $0.id }, title: { $0.title }, updatedAt: { $0.updatedAt },
                     activityAt: { activity[$0.id] }, prioritizesActivity: true) + parents
-                let nodes = ordered.map { TaskHierarchyIndex.Node(id: $0.id, workId: $0.projectID, parentTaskId: $0.parentID) }
+                let nodes = ordered.map { TaskHierarchyIndex.Node(id: $0.id, projectId: $0.projectID, parentTaskId: $0.parentID) }
                 let hierarchy = TaskHierarchyIndex(nodes: nodes)
                 let orderedIDs = TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: source.expanded)
                 let roots = orderedIDs.filter { byID[$0]?.parentID == nil }
-                let initial = Set(roots.prefix(WorkOutlineTaskDisclosurePolicy.defaultVisibleCount))
+                let initial = Set(roots.prefix(ProjectOutlineTaskDisclosurePolicy.defaultVisibleCount))
                 result[projectID] = ConsoleOutlineComputedGroup(source: source, rootCount: roots.count,
                     initialIDs: orderedIDs.filter { initial.contains(hierarchy.rootByTaskID[$0] ?? $0) }, allIDs: orderedIDs, nativeIDs: TaskHierarchyIndex.visibleOrder(nodes: ordered.map {
-                        .init(id: $0.id, workId: $0.projectID, parentTaskId: $0.parentID)
+                        .init(id: $0.id, projectId: $0.projectID, parentTaskId: $0.parentID)
                     }, expanded: recordIDs))
             }
             return result

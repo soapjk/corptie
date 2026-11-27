@@ -10,7 +10,7 @@ import { ensureMemoryFoundationTables } from "../src/store/migrations/memoryFoun
 import { ensureCollaborationDirectoryTables } from "../src/store/migrations/collaborationDirectoryMigrations.mjs";
 import { ensureHubFoundationTables } from "../src/store/migrations/hubFoundationMigrations.mjs";
 import { migrateSessionAssociationGuards } from "../src/store/migrations/sessionAssociationMigrations.mjs";
-import { sessionRuntimeSchemaSql, workDomainSchemaSql } from "../src/store/migrations/index.mjs";
+import { sessionRuntimeSchemaSql, projectDomainSchemaSql } from "../src/store/migrations/index.mjs";
 import { ensureSkillTables } from "../src/store/migrations/skillMigrations.mjs";
 import { ensureStateSyncTables } from "../src/store/migrations/stateSyncMigrations.mjs";
 import { ensureProviderEventPipelineTables } from "../src/store/migrations/providerPipelineMigrations.mjs";
@@ -25,7 +25,7 @@ import {
 
 test("fresh schema offers Session Channels as the only peer messaging protocol", () => {
   assert.match(sessionRuntimeSchemaSql, /CREATE TABLE IF NOT EXISTS session_collaboration_channels/);
-  assert.doesNotMatch(sessionRuntimeSchemaSql + workDomainSchemaSql, /\bcollaboration_(requests|deliveries|messages)\b/);
+  assert.doesNotMatch(sessionRuntimeSchemaSql + projectDomainSchemaSql, /\bcollaboration_(requests|deliveries|messages)\b/);
 });
 
 test("extracted schema migrations run directly on the caller connection without schema drift", async () => {

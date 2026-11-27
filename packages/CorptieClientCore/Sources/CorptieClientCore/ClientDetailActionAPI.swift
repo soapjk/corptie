@@ -72,7 +72,7 @@ public enum ClientDetailActionRouting {
         }
     }
     public static let destinations: [String: Set<String>] = [
-        "resource.open": ["session", "task", "work", "schedule", "artifact", "memory", "reference"],
+        "resource.open": ["session", "task", "project", "schedule", "artifact", "memory", "reference"],
         "editor.open": ["task", "schedule", "provider", "worktree", "artifact", "memory", "reference"]
     ]
     public static func target(for action: ClientDetailAction) throws -> ClientDetailAction.Target {

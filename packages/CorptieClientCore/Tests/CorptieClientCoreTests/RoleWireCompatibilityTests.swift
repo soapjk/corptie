@@ -8,11 +8,11 @@ struct RoleWireCompatibilityTests {
         let chatWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(chat)) as! [String: Any]
         #expect(chatWire["agentId"] as? String == "agent:stable")
         #expect(chatWire["roleId"] == nil)
-        let work = ClientWorkCreation(requestId: "request:work", name: "Work", description: "", contributorRoleIds: ["agent:stable"])
-        let workWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(work)) as! [String: Any]
-        #expect(workWire["contributorAgentIds"] as? [String] == ["agent:stable"])
-        #expect(workWire["contributorRoleIds"] == nil)
-        let task = ClientTaskCreation(requestId: "request:task", workId: "work:one", title: "Task", mainRoleId: "agent:stable", providerId: "codex-app-server")
+        let project = ClientProjectCreation(requestId: "request:project", name: "Project", description: "", contributorRoleIds: ["agent:stable"])
+        let projectWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as! [String: Any]
+        #expect(projectWire["contributorAgentIds"] as? [String] == ["agent:stable"])
+        #expect(projectWire["contributorRoleIds"] == nil)
+        let task = ClientTaskCreation(requestId: "request:task", projectId: "project:one", title: "Task", mainRoleId: "agent:stable", providerId: "codex-app-server")
         let taskWire = try JSONSerialization.jsonObject(with: JSONEncoder().encode(task)) as! [String: Any]
         #expect(taskWire["mainAgentId"] as? String == "agent:stable")
         #expect(taskWire["mainRoleId"] == nil)
@@ -20,7 +20,7 @@ struct RoleWireCompatibilityTests {
 
     @Test func roleCollectionsDecodeOldOptionsAndKeepControlRouteStable() throws {
         let data = Data(#"{"agents":[{"id":"agent:stable","name":"Writer"}]}"#.utf8)
-        let options = try JSONDecoder().decode(ClientWorkCreationOptions.self, from: data)
+        let options = try JSONDecoder().decode(ClientProjectCreationOptions.self, from: data)
         #expect(options.roles.first?.id == "agent:stable")
         #expect(ClientControlKind.roles.rawValue == "agents")
     }

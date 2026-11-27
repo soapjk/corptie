@@ -3,12 +3,12 @@ import { requiredText } from "../validation.mjs";
 import { parseJson } from "../storedJson.mjs";
 
 export class WorkspaceTransitionRepository {
-  constructor({ runInTransaction, getDatabase, toRawStatus, getLogicalSession, assertLogicalWorkSessionBinding, selectOne, scheduleSave, getProviderThreadBinding, getSessionToolCatalogMaterialization, insertAppliedSessionToolCatalogMaterialization, assertLogicalSessionRoute, selectAll }) {
+  constructor({ runInTransaction, getDatabase, toRawStatus, getLogicalSession, assertLogicalProjectSessionBinding, selectOne, scheduleSave, getProviderThreadBinding, getSessionToolCatalogMaterialization, insertAppliedSessionToolCatalogMaterialization, assertLogicalSessionRoute, selectAll }) {
     this.getDatabase = getDatabase;
     this.runInTransaction = runInTransaction;
     this.toRawStatus = toRawStatus;
     this.getLogicalSession = getLogicalSession;
-    this.assertLogicalWorkSessionBinding = assertLogicalWorkSessionBinding;
+    this.assertLogicalProjectSessionBinding = assertLogicalProjectSessionBinding;
     this.selectOne = selectOne;
     this.scheduleSave = scheduleSave;
     this.getProviderThreadBinding = getProviderThreadBinding;
@@ -38,7 +38,7 @@ export class WorkspaceTransitionRepository {
     if (!logicalSession?.activeBinding) {
       throw new Error(`Logical session ${logicalSessionId} has no active binding.`);
     }
-    this.assertLogicalWorkSessionBinding(logicalSessionId);
+    this.assertLogicalProjectSessionBinding(logicalSessionId);
     const sourceRoutingVersion = Number(input.sourceRoutingVersion);
     if (sourceRoutingVersion !== logicalSession.routingVersion) {
       throw new Error(`Logical session routing version changed from ${sourceRoutingVersion} to ${logicalSession.routingVersion}.`);
@@ -253,7 +253,7 @@ export class WorkspaceTransitionRepository {
     }
     const timestamp = binding.createdAt || new Date().toISOString();
     this.runInTransaction(() => {
-      this.assertLogicalWorkSessionBinding(transition.logicalSessionId);
+      this.assertLogicalProjectSessionBinding(transition.logicalSessionId);
       const logical = this.selectOne(
         "SELECT * FROM logical_sessions WHERE logical_session_id = ?",
         [transition.logicalSessionId]
@@ -432,7 +432,7 @@ export class WorkspaceTransitionRepository {
         [newThreadId, timestamp, transitionId]
       );
       this.assertLogicalSessionRoute(transition.logicalSessionId);
-      this.assertLogicalWorkSessionBinding(transition.logicalSessionId);
+      this.assertLogicalProjectSessionBinding(transition.logicalSessionId);
     });
     this.scheduleSave();
     return this.getLogicalSession(transition.logicalSessionId);

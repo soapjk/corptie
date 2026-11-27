@@ -37,11 +37,11 @@ export function migrateTaskCreationState({ db, ensureColumn, runDataMigrationOnc
   // Classify only proven failures from the canonical creation workflow. Do not
   // infer failure for historical manually-created Tasks or tasks with Sessions.
   runDataMigrationOnce("task-creation-state-v1", () => db.run(`UPDATE tasks SET creation_state='failed', creation_error_code=(
-    SELECT error_code FROM work_session_startup_operations op WHERE op.task_id=tasks.id
+    SELECT error_code FROM project_session_startup_operations op WHERE op.task_id=tasks.id
       AND op.state IN ('failed_compensated','failed_manual_cleanup') ORDER BY op.allocated_at DESC LIMIT 1)
     WHERE creation_state='ready' AND current_session_id IS NULL AND creation_intent_fingerprint IS NOT NULL
-      AND EXISTS (SELECT 1 FROM work_session_startup_operations op WHERE op.task_id=tasks.id
+      AND EXISTS (SELECT 1 FROM project_session_startup_operations op WHERE op.task_id=tasks.id
         AND op.state IN ('failed_compensated','failed_manual_cleanup'))
-      AND NOT EXISTS (SELECT 1 FROM work_session_startup_operations op WHERE op.task_id=tasks.id
+      AND NOT EXISTS (SELECT 1 FROM project_session_startup_operations op WHERE op.task_id=tasks.id
         AND op.state IN ('allocated','worktree_prepared','session_bound','provider_bound','compensating','ready'))`));
 }

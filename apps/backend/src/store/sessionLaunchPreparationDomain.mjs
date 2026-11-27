@@ -1,14 +1,14 @@
 import {createHash} from 'node:crypto';
 import {isMainThread} from 'node:worker_threads';
 import {resolve} from 'node:path';
-import {authorizeStartupDatabase} from './workSessionStartupDomain.mjs';
+import {authorizeStartupDatabase} from './projectSessionStartupDomain.mjs';
 
 const fail=(code,message)=>{throw Object.assign(new Error(message),{code,statusCode:409});};
 
 export function createSessionLaunchPreparationDomain(store){
   if(isMainThread)throw new Error('Prepared Worktree claims require the central database Worker.');
   return {
-    claimPreparedWorkSessionLaunch({taskId,assigneeAgentId,providerId,title,workspace,idempotencyKey,sourceSessionId,
+    claimPreparedProjectSessionLaunch({taskId,assigneeAgentId,providerId,title,workspace,idempotencyKey,sourceSessionId,
       dispatchInitialTurn=true,initialPrompt}){
       const task=store.getTask(taskId);
       if(!task||task.archived||task.deletion_status||task.main_agent_id!==assigneeAgentId)

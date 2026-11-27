@@ -14,7 +14,8 @@ final class AppResourceBundleTests: XCTestCase {
     func testPackagedResourceBundleCanBeResolved() {
         let bundle = AppResourceBundle.resolve(
             named: "CorptieMac_CorptieMac.bundle",
-            below: [Bundle(for: AppResourceBundleTests.self).resourceURL!]
+            below: [Bundle(for: AppResourceBundleTests.self).bundleURL.deletingLastPathComponent(),
+                    Bundle(for: AppResourceBundleTests.self).resourceURL!]
         )
         XCTAssertNotNil(bundle.url(forResource: "AppIcon", withExtension: "png"))
     }

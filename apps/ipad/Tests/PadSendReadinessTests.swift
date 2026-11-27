@@ -151,7 +151,7 @@ private actor SendReadinessProbe {
     }
     func respond(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let path = request.url!.path
-        let held = path.hasSuffix("/composer") || path.hasSuffix("/usage") || path.hasSuffix("/works")
+        let held = path.hasSuffix("/composer") || path.hasSuffix("/usage") || path.hasSuffix("/projects")
         if held {
             let fail = await withCheckedContinuation { continuation in
                 gates.append((path, continuation))

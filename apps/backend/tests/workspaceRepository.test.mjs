@@ -55,7 +55,7 @@ test("upgrade removes old Git command records and observations while preserving 
   const store = new CorptieStore({ dbPath: ":memory:", configPath: "/unused", manageProcessEnvironment: false });
   try {
     await store.initialize({ resolveDataPath: false });
-    const effect = { topic: "work-workspace-effects", createdAt: new Date().toISOString(), payload: { outcome: "executing" } };
+    const effect = { topic: "project-workspace-effects", createdAt: new Date().toISOString(), payload: { outcome: "executing" } };
     store.enqueueEventOutbox({ ...effect, outboxId: "old-git", eventType: "git-command" });
     store.enqueueEventOutbox({ ...effect, outboxId: "keep-provider", eventType: "workspace-provider" });
     store.db.run("DELETE FROM data_migrations WHERE migration_id='retire-git-command-effects-v1'");

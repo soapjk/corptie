@@ -23,7 +23,7 @@ export function createArtifactMaintenanceDomain(store) {
       const artifact = store.getArtifact(artifactId), selected = artifact ? store.getArtifactVersion(artifactId, artifact.approvedVersion ?? artifact.currentVersion) : null;
       if (!artifact || selected?.version !== version || selected?.contentHash !== contentHash) return false;
       if (typeof body !== "string" || Buffer.byteLength(body) > 262144) fail("ARTIFACT_INDEX_INPUT_TOO_LARGE");
-      store.enqueueArtifactSearchDocument({ artifactId, workId: artifact.workId, title: artifact.title, summary: artifact.summary,
+      store.enqueueArtifactSearchDocument({ artifactId, projectId: artifact.projectId, title: artifact.title, summary: artifact.summary,
         kind: artifact.kind, categoryPath: artifact.categoryPath, tags: artifact.tags, aliases: artifact.aliases, keywords: artifact.keywords, body }); return true;
     },
     markArtifactMaintenanceComplete: kind => {

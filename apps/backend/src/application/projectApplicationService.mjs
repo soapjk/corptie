@@ -10,33 +10,33 @@ export class ProjectApplicationService {
     try{return await this.store[method](...args);}catch(error){const ErrorType=projectErrors[error.name]??({TypeError,RangeError,TaskAcceptanceError})[error.name];if(typeof ErrorType==='function')Object.setPrototypeOf(error,ErrorType.prototype);throw error;}
   }
   emit(type,entity,action) { this.onEntityChanged?.(type,{action,entity});return entity; }
-  async createProject(...args) {
-    let result=await this.#call("workTaskCreateWork",...args);
-    this.emit("ProjectChanged",result,"created");
-    return result;
+  async createProject(input, options = {}) {
+    const { entity, notify } = await this.#call("projectTaskCreateProject", input, { ...options, includeCreationStatus: true });
+    if (notify) this.emit("ProjectChanged", entity, "created");
+    return entity;
   }
   async listProjects(...args) {
-    let result=await this.#call("workTaskListWorks",...args);
+    let result=await this.#call("projectTaskListProjects",...args);
     return result;
   }
   async getProject(...args) {
-    let result=await this.#call("workTaskGetWork",...args);
+    let result=await this.#call("projectTaskGetProject",...args);
     return result;
   }
   async updateProject(...args) {
-    let result=await this.#call("workTaskUpdateWork",...args);
+    let result=await this.#call("projectTaskUpdateProject",...args);
     this.emit("ProjectChanged",result,"updated");
     return result;
   }
   async deleteProject(...args) {
-    let result=await this.#call("workTaskDeleteWork",...args);
+    let result=await this.#call("projectTaskDeleteProject",...args);
     this.emit("ProjectChanged",{id:args[0]},"deleted");
     return result;
   }
-  async createTask(...args) {
-    let result=await this.#call("projectTaskCreateTask",...args);
-    if(!args[1]?.creationPending) this.emit("TaskChanged",result,"created");
-    return result;
+  async createTask(input, options = {}) {
+    const { entity, notify } = await this.#call("projectTaskCreateTask", input, { ...options, includeCreationStatus: true });
+    if (notify) this.emit("TaskChanged", entity, "created");
+    return entity;
   }
   async listTasks(...args) {
     let result=await this.#call("projectTaskListTasks",...args);
@@ -47,7 +47,7 @@ export class ProjectApplicationService {
     return result;
   }
   async getTask(...args) {
-    let result=await this.#call("workTaskGetTask",...args);
+    let result=await this.#call("projectTaskGetTask",...args);
     return result;
   }
   async updateTask(...args) {
@@ -78,7 +78,7 @@ export class ProjectApplicationService {
     const task=await this.getTask(id);
     const snapshot=await this.integrationAcceptance.validateSnapshotForAssessment(task,input);
     const {expectedExecution,...assessmentInput}=input;
-    const result=await this.#call("workTaskRecordAcceptanceAssessment",id,assessmentInput,{task,snapshot,expectedExecution});
+    const result=await this.#call("projectTaskRecordAcceptanceAssessment",id,assessmentInput,{task,snapshot,expectedExecution});
     return this.emit("TaskChanged",result,parseAcceptanceAssessment(result.acceptance_assessment_json)?.status==='passed'?'acceptance-passed':'acceptance-not-proven');
   }
   async deleteTask(...args) {

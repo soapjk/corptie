@@ -6,7 +6,7 @@ export function migrateWorkspaceCreationRequestAuditReferences({ selectOne, sele
   );
   if (!table || !selectAll("PRAGMA table_info(workspace_creation_requests)").some(column => column.name === "actor_agent_id")) return;
   // Audit rows retain the identities observed at request time. They must not
-  // own or block deletion of live Agent/Session/Work/Workspace records.
+  // own or block deletion of live Agent/Session/Project/Workspace records.
   db.run("PRAGMA foreign_keys = OFF");
   db.run("BEGIN IMMEDIATE");
   try {
@@ -18,7 +18,7 @@ export function migrateWorkspaceCreationRequestAuditReferences({ selectOne, sele
         source_role_id TEXT,
         source_session_id TEXT NOT NULL,
         logical_session_id TEXT NOT NULL,
-        work_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
         task_id TEXT,
         repository_id TEXT NOT NULL,
         target_path TEXT NOT NULL,
@@ -40,7 +40,7 @@ export function migrateWorkspaceCreationRequestAuditReferences({ selectOne, sele
     db.run("DROP TABLE workspace_creation_requests");
     db.run("ALTER TABLE workspace_creation_requests_audit_v1 RENAME TO workspace_creation_requests");
     db.run(`CREATE INDEX idx_workspace_creation_requests_context
-      ON workspace_creation_requests(work_id, source_session_id, created_at DESC)`);
+      ON workspace_creation_requests(project_id, source_session_id, created_at DESC)`);
     db.run("COMMIT");
   } catch (error) {
     db.run("ROLLBACK");
@@ -97,7 +97,7 @@ export function migrateTaskMemoryAssociations({ selectOne, runInTransaction, db 
        WHERE m.owner_type = 'task'
          AND (
            wi.id IS NULL OR wi.current_session_id IS NULL OR s.id IS NULL
-           OR s.task_id IS NOT wi.id OR s.work_id IS NOT wi.work_id
+           OR s.task_id IS NOT wi.id OR s.project_id IS NOT wi.project_id
          )`,
       [appliedAt]
     );
@@ -145,11 +145,11 @@ export function migrateTaskMemoryAssociations({ selectOne, runInTransaction, db 
 }
 
 export function migrateSessionOwnedArtifacts({ selectAll, db, selectOne }) {
-  // Session-owned Artifacts have no invented Work. Rebuild only the three
+  // Session-owned Artifacts have no invented Project. Rebuild only the three
   // ownership/audit tables, preserving all columns, indexes and triggers.
   const tables = ["artifacts", "artifact_references", "artifact_audit_events"];
   const pending = tables.filter(table => selectAll(`PRAGMA table_info(${table})`)
-    .some(column => column.name === "work_id" && column.notnull === 1));
+    .some(column => column.name === "project_id" && column.notnull === 1));
   if (!pending.length) return;
   db.run("PRAGMA foreign_keys = OFF");
   db.run("BEGIN IMMEDIATE");
@@ -159,7 +159,7 @@ export function migrateSessionOwnedArtifacts({ selectAll, db, selectOne }) {
       const dependents = selectAll("SELECT sql FROM sqlite_master WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL", [table]);
       const replacement = `${table}_session_owner_migration`;
       const create = schema.replace(new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?[\"\x60]?${table}[\"\x60]?`, "i"), `CREATE TABLE ${replacement}`)
-        .replace(/\bwork_id\s+TEXT\s+NOT NULL\b/i, "work_id TEXT");
+        .replace(/\bproject_id\s+TEXT\s+NOT NULL\b/i, "project_id TEXT");
       if (create === schema) throw new Error(`Cannot migrate ${table} ownership schema`);
       db.run(create);
       db.run(`INSERT INTO ${replacement} SELECT * FROM ${table}`);

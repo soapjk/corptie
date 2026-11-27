@@ -7,7 +7,7 @@ test("Task origin and revision writes retain shared transaction rollback and not
   try {
     await store.initialize({ resolveDataPath: false });
     const agent = store.createAgent({ name: "Task worker", role: "independentContributor" });
-    const work = store.createWork({ name: "Task_repository", contributorAgentIds: [agent.agentId] });
+    const project = store.createProject({ name: "Task_repository", contributorAgentIds: [agent.agentId] });
     let notifications = 0;
     store.setStateDirtyListener(() => { notifications += 1; });
     const failure = new Error("injected Task persistence failure");
@@ -21,7 +21,7 @@ test("Task origin and revision writes retain shared transaction rollback and not
     const initialRevision = store.stateRevision();
     failOn("INSERT INTO task_creation_origins");
     try {
-      assert.throws(() => store.createTask({ id: "task:retry", workId: work.id, title: "Original" }), error => error === failure);
+      assert.throws(() => store.createTask({ id: "task:retry", projectId: project.id, title: "Original" }), error => error === failure);
     } finally {
       store.db.run = run;
     }
@@ -29,10 +29,10 @@ test("Task origin and revision writes retain shared transaction rollback and not
     assert.equal(store.getTaskCreationOrigin("task:retry"), null);
     assert.equal(store.stateRevision(), initialRevision);
     assert.equal(notifications, 0);
-    const task = store.createTask({ id: "task:retry", workId: work.id, title: "Original" }, { originType: "direct_user" });
+    const task = store.createTask({ id: "task:retry", projectId: project.id, title: "Original" }, { originType: "direct_user" });
     assert.equal(store.getTaskCreationOrigin(task.id).originType, "direct_user");
     store.upsertSession({ id: "session:revision-rollback", title: "Revision", provider: "test", status: "idle" });
-    store.bindSessionToTask("session:revision-rollback", task.id, work.id);
+    store.bindSessionToTask("session:revision-rollback", task.id, project.id);
     const before = store.getTask(task.id);
     const revision = store.stateRevision();
     notifications = 0;

@@ -29,7 +29,7 @@ export function createArtifactSearchBodyDomain(store) {
       store.db.run("UPDATE artifact_search_body_assembly SET character_offset=?,body=body||? WHERE artifact_id=?", [input.offset + input.text.length, input.text, input.artifactId]);
       if (input.complete) {
         const body = store.selectOne("SELECT body FROM artifact_search_body_assembly WHERE artifact_id=?", [input.artifactId]).body;
-        store.enqueueArtifactSearchDocument({ artifactId: artifact.artifactId, workId: artifact.workId,
+        store.enqueueArtifactSearchDocument({ artifactId: artifact.artifactId, projectId: artifact.projectId,
           title: artifact.title, summary: artifact.summary, kind: artifact.kind, categoryPath: artifact.categoryPath,
           tags: artifact.tags, aliases: artifact.aliases, keywords: artifact.keywords, body });
         store.db.run("DELETE FROM artifact_search_body_requests WHERE artifact_id=? AND version=? AND content_hash=?", [input.artifactId, input.version, input.contentHash]);

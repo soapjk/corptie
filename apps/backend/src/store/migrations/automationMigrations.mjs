@@ -38,7 +38,7 @@ export function migrateScheduledSessionConditionTasks({ ensureColumn, selectOne,
         process_state_json TEXT,
         creator_type TEXT NOT NULL,
         creator_id TEXT NOT NULL,
-        work_id TEXT,
+        project_id TEXT,
         environment TEXT NOT NULL,
         pending_scheduled_for TEXT,
         lease_owner TEXT,
@@ -56,14 +56,14 @@ export function migrateScheduledSessionConditionTasks({ ensureColumn, selectOne,
         paused_at TEXT,
         cancelled_at TEXT,
         completed_at TEXT,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE SET NULL
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
       )
     `);
     db.run(`
       INSERT INTO scheduled_session_tasks_condition_v1 (
         task_id, logical_session_id, message_json, schedule_type, run_at, next_run_at,
         interval_seconds, timezone, status, missed_policy, process_spec_json,
-        process_state_json, creator_type, creator_id, work_id, environment,
+        process_state_json, creator_type, creator_id, project_id, environment,
         pending_scheduled_for, lease_owner, lease_expires_at, retry_count, max_retries,
         last_run_id, last_run_status, last_error_code, last_error_message, last_run_at,
         resource_version, created_at, updated_at, paused_at, cancelled_at, completed_at
@@ -71,7 +71,7 @@ export function migrateScheduledSessionConditionTasks({ ensureColumn, selectOne,
       SELECT
         task_id, logical_session_id, message_json, schedule_type, run_at, next_run_at,
         interval_seconds, timezone, status, missed_policy, process_spec_json,
-        process_state_json, creator_type, creator_id, work_id, environment,
+        process_state_json, creator_type, creator_id, project_id, environment,
         pending_scheduled_for, lease_owner, lease_expires_at, retry_count, max_retries,
         last_run_id, last_run_status, last_error_code, last_error_message, last_run_at,
         resource_version, created_at, updated_at, paused_at, cancelled_at, completed_at
@@ -142,7 +142,7 @@ export function migrateAutomationExpirationV1({ selectOne, db }) {
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled', 'completed', 'expired', 'error')),
         missed_policy TEXT NOT NULL DEFAULT 'coalesce_once' CHECK (missed_policy IN ('coalesce_once', 'skip')),
         condition_spec_json TEXT, condition_state_json TEXT, process_spec_json TEXT, process_state_json TEXT,
-        creator_type TEXT NOT NULL, creator_id TEXT NOT NULL, work_id TEXT, environment TEXT NOT NULL,
+        creator_type TEXT NOT NULL, creator_id TEXT NOT NULL, project_id TEXT, environment TEXT NOT NULL,
         pending_scheduled_for TEXT, lease_owner TEXT, lease_expires_at TEXT, retry_count INTEGER NOT NULL DEFAULT 0,
         max_retries INTEGER NOT NULL DEFAULT 5, last_run_id TEXT, last_run_status TEXT,
         last_error_code TEXT, last_error_message TEXT, last_run_at TEXT,
@@ -152,14 +152,14 @@ export function migrateAutomationExpirationV1({ selectOne, db }) {
         policy_spec_json TEXT NOT NULL DEFAULT '{}', risk_json TEXT NOT NULL DEFAULT '{}',
         max_concurrent_runs INTEGER NOT NULL DEFAULT 1, timeout_seconds INTEGER NOT NULL DEFAULT 3600,
         backpressure_limit INTEGER NOT NULL DEFAULT 100, expires_at TEXT NOT NULL,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE SET NULL
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
       )
     `);
     db.run(`
       INSERT INTO scheduled_session_tasks_expiration_v1 (
         task_id, logical_session_id, message_json, schedule_type, run_at, next_run_at, interval_seconds,
         timezone, status, missed_policy, condition_spec_json, condition_state_json, process_spec_json,
-        process_state_json, creator_type, creator_id, work_id, environment, pending_scheduled_for,
+        process_state_json, creator_type, creator_id, project_id, environment, pending_scheduled_for,
         lease_owner, lease_expires_at, retry_count, max_retries, last_run_id, last_run_status,
         last_error_code, last_error_message, last_run_at, resource_version, created_at, updated_at,
         paused_at, cancelled_at, completed_at, name, trigger_spec_json, condition_specs_json,
@@ -173,7 +173,7 @@ export function migrateAutomationExpirationV1({ selectOne, db }) {
         CASE status WHEN 'failed' THEN 'error' WHEN 'cancelled' THEN 'cancelled'
           WHEN 'paused' THEN 'cancelled' WHEN 'completed' THEN 'completed' ELSE 'active' END,
         missed_policy, condition_spec_json, condition_state_json, process_spec_json, process_state_json,
-        creator_type, creator_id, work_id, environment, pending_scheduled_for, lease_owner,
+        creator_type, creator_id, project_id, environment, pending_scheduled_for, lease_owner,
         lease_expires_at, retry_count, max_retries, last_run_id, last_run_status, last_error_code,
         last_error_message, last_run_at, resource_version, created_at, updated_at, paused_at,
         cancelled_at, completed_at, name, trigger_spec_json, condition_specs_json, actions_json,
@@ -219,7 +219,7 @@ export function migrateAutomationCompletedStatusV1({ selectOne, db }) {
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled', 'completed', 'expired', 'error')),
         missed_policy TEXT NOT NULL DEFAULT 'coalesce_once' CHECK (missed_policy IN ('coalesce_once', 'skip')),
         condition_spec_json TEXT, condition_state_json TEXT, process_spec_json TEXT, process_state_json TEXT,
-        creator_type TEXT NOT NULL, creator_id TEXT NOT NULL, work_id TEXT, environment TEXT NOT NULL,
+        creator_type TEXT NOT NULL, creator_id TEXT NOT NULL, project_id TEXT, environment TEXT NOT NULL,
         pending_scheduled_for TEXT, lease_owner TEXT, lease_expires_at TEXT, retry_count INTEGER NOT NULL DEFAULT 0,
         max_retries INTEGER NOT NULL DEFAULT 5, last_run_id TEXT, last_run_status TEXT,
         last_error_code TEXT, last_error_message TEXT, last_run_at TEXT,
@@ -229,14 +229,14 @@ export function migrateAutomationCompletedStatusV1({ selectOne, db }) {
         policy_spec_json TEXT NOT NULL DEFAULT '{}', risk_json TEXT NOT NULL DEFAULT '{}',
         max_concurrent_runs INTEGER NOT NULL DEFAULT 1, timeout_seconds INTEGER NOT NULL DEFAULT 3600,
         backpressure_limit INTEGER NOT NULL DEFAULT 100, expires_at TEXT NOT NULL,
-        FOREIGN KEY (work_id) REFERENCES works(id) ON DELETE SET NULL
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
       )
     `);
     db.run(`
       INSERT INTO scheduled_session_tasks_completed_v1 (
         task_id, logical_session_id, message_json, schedule_type, run_at, next_run_at, interval_seconds,
         timezone, status, missed_policy, condition_spec_json, condition_state_json, process_spec_json,
-        process_state_json, creator_type, creator_id, work_id, environment, pending_scheduled_for,
+        process_state_json, creator_type, creator_id, project_id, environment, pending_scheduled_for,
         lease_owner, lease_expires_at, retry_count, max_retries, last_run_id, last_run_status,
         last_error_code, last_error_message, last_run_at, resource_version, created_at, updated_at,
         paused_at, cancelled_at, completed_at, name, trigger_spec_json, condition_specs_json,
@@ -246,7 +246,7 @@ export function migrateAutomationCompletedStatusV1({ selectOne, db }) {
       SELECT
         task_id, logical_session_id, message_json, schedule_type, run_at, next_run_at, interval_seconds,
         timezone, status, missed_policy, condition_spec_json, condition_state_json, process_spec_json,
-        process_state_json, creator_type, creator_id, work_id, environment, pending_scheduled_for,
+        process_state_json, creator_type, creator_id, project_id, environment, pending_scheduled_for,
         lease_owner, lease_expires_at, retry_count, max_retries, last_run_id, last_run_status,
         last_error_code, last_error_message, last_run_at, resource_version, created_at, updated_at,
         paused_at, cancelled_at, completed_at, name, trigger_spec_json, condition_specs_json,

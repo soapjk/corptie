@@ -78,7 +78,7 @@ export function createClientProjectionDomain(store) {
   return {all,facts,projection,view};
  }
  return {
-  readClientResourceWorks(params) { return new ClientResourceDatabase(store, false).works(new URLSearchParams(params)); },
+  readClientResourceProjects(params) { return new ClientResourceDatabase(store, false).projects(new URLSearchParams(params)); },
   readClientResourceList(params, writesAllowed) { return new ClientResourceDatabase(store, writesAllowed).list(new URLSearchParams(params)); },
   readClientResourceDetail(id, version, writesAllowed) { return new ClientResourceDatabase(store, writesAllowed).detail(id, version); },
   readClientInventoryPage(kind,parameters){const budget=new VerificationBudgetDatabaseService({store});return new ClientInventoryDatabase(store,{readVerificationPause:id=>budget.pausedForSession(id)}).list(kind,new URLSearchParams(parameters));},

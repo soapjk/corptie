@@ -6,7 +6,7 @@ public struct ClientTaskStartup: Codable, Sendable, Equatable {
         public let retryable: Bool
     }
     public let taskId: String
-    public let workId: String
+    public let projectId: String
     public let parentTaskId: String?
     public let status: String
     public let phase: String?
@@ -80,5 +80,25 @@ public struct ClientTaskStartupAPI: Sendable {
         }
         let (data, _) = try await transport.data(for: request)
         return try JSONDecoder().decode(ClientTaskStartup.self, from: data)
+    }
+}
+
+extension ClientTaskStartup {
+    private enum CodingKeys: String, CodingKey {
+        case taskId, projectId, parentTaskId, status, phase, startupOperationId
+        case sessionId, canRetry, error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        taskId = try values.decode(String.self, forKey: .taskId)
+        projectId = try values.decode(String.self, forKey: .projectId)
+        parentTaskId = try values.decodeIfPresent(String.self, forKey: .parentTaskId)
+        status = try values.decode(String.self, forKey: .status)
+        phase = try values.decodeIfPresent(String.self, forKey: .phase)
+        startupOperationId = try values.decodeIfPresent(String.self, forKey: .startupOperationId)
+        sessionId = try values.decodeIfPresent(String.self, forKey: .sessionId)
+        canRetry = try values.decode(Bool.self, forKey: .canRetry)
+        error = try values.decodeIfPresent(Failure.self, forKey: .error)
     }
 }

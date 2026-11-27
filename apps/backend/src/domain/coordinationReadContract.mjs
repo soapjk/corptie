@@ -4,7 +4,7 @@ export const COORDINATION_READ_QUERY_SCHEMA={type:"object",additionalProperties:
     tool:{enum:tools},taskId:{type:["string","null"],maxLength:512},sessionId:{type:["string","null"],maxLength:512},
     query:{type:["string","null"],maxLength:200},cursor:{type:["string","null"],maxLength:2000},
     messageId:{type:["string","null"],maxLength:512},offset:{type:"integer",minimum:0,maximum:1000000},
-    targetType:{enum:["work","task","session","agent","artifact",null]},targetId:{type:["string","null"],maxLength:512},
+    targetType:{enum:["project","task","session","agent","artifact",null]},targetId:{type:["string","null"],maxLength:512},
     section:{type:["string","null"],maxLength:32},
     limit:{type:"integer",minimum:1,maximum:12}}};
 export const COORDINATION_READ_TOOLS=tools;

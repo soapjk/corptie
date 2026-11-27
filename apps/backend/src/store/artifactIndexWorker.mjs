@@ -10,7 +10,7 @@ try {
 parentPort.on('message',({requestId,operation,input})=>{
   try {
     if(operation==='searchArtifactDocuments') {
-      const result=repository.searchArtifactDocuments(input.workId,input.query,input.limit);
+      const result=repository.searchArtifactDocuments(input.projectId,input.query,input.limit);
       const payload=new TextEncoder().encode(JSON.stringify(result));
       parentPort.postMessage({type:'result',requestId,payload},[payload.buffer]);
       return;

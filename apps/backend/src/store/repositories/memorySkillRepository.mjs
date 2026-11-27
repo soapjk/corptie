@@ -350,10 +350,10 @@ export class MemorySkillRepository {
     const createdAt = createdAtFromOrNow();
     this.db.run(
       `INSERT INTO memory_remember_operations (
-        session_id, idempotency_key, request_fingerprint, work_id, memory_id, created_at
+        session_id, idempotency_key, request_fingerprint, project_id, memory_id, created_at
       ) VALUES (?, ?, ?, ?, ?, ?)`,
       [input.sessionId, input.idempotencyKey, input.requestFingerprint,
-        input.workId ?? null, input.memoryId, createdAt]
+        input.projectId ?? null, input.memoryId, createdAt]
     );
     this.scheduleSave();
     return this.getMemoryRememberOperation(input.sessionId, input.idempotencyKey);
@@ -402,7 +402,7 @@ export class MemorySkillRepository {
     const sourceSessionId = typeof input.sourceSessionId === "string" ? input.sourceSessionId.trim() : "";
     const sourceSession = sourceSessionId ? this.getSession(sourceSessionId) : null;
     if (!sourceSession || sourceSession.taskId !== task.id
-      || sourceSession.workId !== task.work_id) {
+      || sourceSession.projectId !== task.project_id) {
       throw memoryAssociationError(
         "INVALID_MEMORY_SOURCE_SESSION",
         "Task memory requires a bound Worker Session for that Task as its source."

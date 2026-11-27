@@ -168,12 +168,12 @@ test("deleting a Logical Session tombstones its route when startup audit retains
       sessionName: "Delete audit"
     });
     const agent = store.createAgent({ id: "agent:delete-audit", name: "Delete audit" });
-    store.createWork({
-      id: "work:delete-audit", name: "Delete-audit",
+    store.createProject({
+      id: "project:delete-audit", name: "Delete-audit",
       contributorAgentIds: [agent.agentId]
     });
     store.createTask({
-      id: "task:delete-audit", workId: "work:delete-audit",
+      id: "task:delete-audit", projectId: "project:delete-audit",
       title: "Delete-audit", mainAgentId: agent.agentId
     });
     const missingWorkspace = store.createWorkspace({
@@ -186,13 +186,13 @@ test("deleting a Logical Session tombstones its route when startup audit retains
       [missingWorkspace.workspaceId]
     );
     store.db.run(
-      `INSERT INTO work_session_startup_operations (
-        startup_operation_id, work_id, task_id, assignee_agent_id,
+      `INSERT INTO project_session_startup_operations (
+        startup_operation_id, project_id, task_id, assignee_agent_id,
         expected_task_version, provider_id, repository_id, source_session_id, idempotency_key,
         request_fingerprint, state, logical_session_id, legacy_session_id,
         correlation_id, allocated_at, ready_at, updated_at
       ) VALUES (
-        'startup:delete-audit','work:delete-audit','task:delete-audit','agent:delete-audit',
+        'startup:delete-audit','project:delete-audit','task:delete-audit','agent:delete-audit',
         1,'codex-app-server','repository:missing','logical:source','start:delete-audit','fingerprint',
         'ready','logical:delete-audit','session:delete-audit','correlation:delete-audit',
         '2026-09-02T00:00:00.000Z','2026-09-02T00:00:01.000Z','2026-09-02T00:00:01.000Z'
@@ -209,7 +209,7 @@ test("deleting a Logical Session tombstones its route when startup audit retains
       "SELECT state FROM provider_thread_bindings WHERE provider_thread_id='thread:delete-audit'"
     ).state, "invalid");
     assert.equal(store.selectOne(
-      "SELECT COUNT(*) AS count FROM work_session_startup_operations WHERE startup_operation_id='startup:delete-audit'"
+      "SELECT COUNT(*) AS count FROM project_session_startup_operations WHERE startup_operation_id='startup:delete-audit'"
     ).count, 1);
   } finally {
     await store.close();
@@ -217,16 +217,16 @@ test("deleting a Logical Session tombstones its route when startup audit retains
   }
 });
 
-test("Work description persists across store restart under the current Work schema", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "corptie-work-ideal-state-"));
+test("Project description persists across store restart under the current Project schema", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "corptie-project-ideal-state-"));
   const dbPath = join(directory, "corptie.sqlite");
   const configPath = join(directory, "config.json");
   const initialStore = new CorptieStore({ dbPath, configPath });
   try {
     await initialStore.initialize();
-    const agent = initialStore.createAgent({ id: "agent:legacy-work", name: "Legacy Work" });
-    initialStore.createWork({
-      id: "work:legacy", name: "Long-lived-work",
+    const agent = initialStore.createAgent({ id: "agent:legacy-project", name: "Legacy Project" });
+    initialStore.createProject({
+      id: "project:legacy", name: "Long-lived-project",
       description: "The system continuously becomes easier to evolve.",
       contributorAgentIds: [agent.agentId]
     });
@@ -235,10 +235,10 @@ test("Work description persists across store restart under the current Work sche
     const migratedStore = new CorptieStore({ dbPath, configPath });
     await migratedStore.initialize();
     assert.equal(
-      migratedStore.getWork("work:legacy").description,
+      migratedStore.getProject("project:legacy").description,
       "The system continuously becomes easier to evolve."
     );
-    const columns = migratedStore.selectAll("PRAGMA table_info(works)").map((column) => column.name);
+    const columns = migratedStore.selectAll("PRAGMA table_info(projects)").map((column) => column.name);
     assert.equal(columns.includes("description"), true);
     assert.equal(columns.includes("ideal_state"), false);
     await migratedStore.close();
@@ -1269,12 +1269,12 @@ test("conflict-resolution launch finalizes all visible bindings in one transacti
   try {
     await store.initialize();
     const agent = store.createAgent({ id: "agent:conflict", name: "Conflict Agent", role: "independentContributor" });
-    store.createWork({
-      id: "work:conflict", name: "Resolve-conflict", contributorAgentIds: [agent.agentId]
+    store.createProject({
+      id: "project:conflict", name: "Resolve-conflict", contributorAgentIds: [agent.agentId]
     });
     store.createTask({
       id: "task:conflict",
-      workId: "work:conflict",
+      projectId: "project:conflict",
       title: "Resolve-merge-conflict"
     });
     store.upsertSession({
@@ -1284,10 +1284,10 @@ test("conflict-resolution launch finalizes all visible bindings in one transacti
       provider: "codex-app-server",
       status: "running"
     });
-    store.createProjectIntegrationRun({
+    store.createRepositoryIntegrationRun({
       id: "integration:conflict",
       repositoryId: "repository:test",
-      workId: "work:conflict",
+      projectId: "project:conflict",
       mainHeadBefore: "abc123",
       status: "conflicted"
     });
@@ -1296,12 +1296,12 @@ test("conflict-resolution launch finalizes all visible bindings in one transacti
     const finalized = store.finalizeConflictResolutionLaunch({
       sessionId: "session:conflict",
       taskId: "task:conflict",
-      workId: "work:conflict",
+      projectId: "project:conflict",
       agentId: "agent:conflict",
       integrationRunId: "integration:conflict"
     });
     assert.equal(finalized.session.taskId, "task:conflict");
-    assert.equal(finalized.session.workId, "work:conflict");
+    assert.equal(finalized.session.projectId, "project:conflict");
     assert.equal(finalized.task.current_session_id, "session:conflict");
     assert.equal(finalized.integrationRun.conflictSessionId, "session:conflict");
     assert.deepEqual(store.stateConsistencyIssues(), []);
@@ -1378,16 +1378,16 @@ test("Session kind persists explicitly and Task binding classifies worker sessio
       status: "complete"
     });
     const agent = store.createAgent({ id: "agent:session-kind", name: "Session Kind" });
-    store.createWork({ id: "work:1", name: "Work", contributorAgentIds: [agent.agentId] });
-    store.createTask({ id: "task:1", workId: "work:1", title: "Work-item" });
-    store.bindSessionToTask("worker-session", "task:1", "work:1");
+    store.createProject({ id: "project:1", name: "Project", contributorAgentIds: [agent.agentId] });
+    store.createTask({ id: "task:1", projectId: "project:1", title: "Project-item" });
+    store.bindSessionToTask("worker-session", "task:1", "project:1");
     const worker = store.getSession("worker-session");
     assert.equal(worker.sessionKind, "worker");
     assert.equal(worker.taskId, "task:1");
     assert.equal(store.getTask("task:1").current_session_id, "worker-session");
 
     assert.throws(
-      () => store.bindSessionToTask("missing-session", "task:1", "work:1"),
+      () => store.bindSessionToTask("missing-session", "task:1", "project:1"),
       (error) => error?.code === "SESSION_NOT_FOUND"
     );
     assert.equal(store.getTask("task:1").current_session_id, "worker-session");
@@ -1397,8 +1397,8 @@ test("Session kind persists explicitly and Task binding classifies worker sessio
   }
 });
 
-test("workspace route replacement preserves the stable Work Session and Task ownership", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "corptie-work-session-transition-"));
+test("workspace route replacement preserves the stable Project Session and Task ownership", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "corptie-project-session-transition-"));
   const store = new CorptieStore({
     dbPath: join(directory, "corptie.sqlite"),
     configPath: join(directory, "config.json")
@@ -1413,9 +1413,9 @@ test("workspace route replacement preserves the stable Work Session and Task own
       status: "complete"
     });
     const agent = store.createAgent({ id: "agent:route-replacement", name: "Route Replacement" });
-    store.createWork({ id: "work:one", name: "Work", contributorAgentIds: [agent.agentId] });
-    store.createTask({ id: "task:one", workId: "work:one", title: "Work-item" });
-    store.bindSessionToTask("worker-session", "task:one", "work:one");
+    store.createProject({ id: "project:one", name: "Project", contributorAgentIds: [agent.agentId] });
+    store.createTask({ id: "task:one", projectId: "project:one", title: "Project-item" });
+    store.bindSessionToTask("worker-session", "task:one", "project:one");
     store.createLogicalSessionRoute({
       logicalSessionId: "logical:worker",
       legacySessionId: "worker-session",
@@ -1426,7 +1426,7 @@ test("workspace route replacement preserves the stable Work Session and Task own
       title: "Worker"
     });
 
-    assert.equal(store.assertLogicalWorkSessionBinding("logical:worker").taskId, "task:one");
+    assert.equal(store.assertLogicalProjectSessionBinding("logical:worker").taskId, "task:one");
     store.beginWorkspaceTransition({
       transitionId: "transition:worker",
       logicalSessionId: "logical:worker",
@@ -1465,7 +1465,7 @@ test("workspace route replacement preserves the stable Work Session and Task own
         sourceRoutingVersion: 2,
         phase: "forking"
       }),
-      (error) => error.code === "WORK_SESSION_BINDING_STALE"
+      (error) => error.code === "PROJECT_SESSION_BINDING_STALE"
     );
   } finally {
     await store.close();
@@ -1473,7 +1473,7 @@ test("workspace route replacement preserves the stable Work Session and Task own
   }
 });
 
-test("retiring a Worktree preserves the Work Session while making its workspace route read-only", async () => {
+test("retiring a Worktree preserves the Project Session while making its workspace route read-only", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-worktree-retirement-"));
   const store = new CorptieStore({
     dbPath: join(directory, "corptie.sqlite"),
@@ -1491,13 +1491,13 @@ test("retiring a Worktree preserves the Work Session while making its workspace 
       rawStatus: { capabilities: { canSend: true, canInterrupt: true } }
     });
     const agent = store.createAgent({ id: "agent:retired", name: "Retired" });
-    store.createWork({ id: "work:retired", name: "Work", contributorAgentIds: [agent.agentId] });
+    store.createProject({ id: "project:retired", name: "Project", contributorAgentIds: [agent.agentId] });
     store.createTask({
       id: "task:retired",
-      workId: "work:retired",
+      projectId: "project:retired",
       title: "Completed-item"
     });
-    store.bindSessionToTask("worker-session:retired", "task:retired", "work:retired");
+    store.bindSessionToTask("worker-session:retired", "task:retired", "project:retired");
     store.createLogicalSessionRoute({
       logicalSessionId: "logical:retired",
       legacySessionId: "worker-session:retired",
@@ -1706,7 +1706,7 @@ test("standalone Chat rename replaces its name without preserving aliases", asyn
   }
 });
 
-test("Worker and Work Chat titles survive resource renames and Provider refreshes", async () => {
+test("Worker and Project Chat titles survive resource renames and Provider refreshes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "corptie-derived-session-names-"));
   const store = new CorptieStore({
     dbPath: join(directory, "corptie.sqlite"),
@@ -1715,17 +1715,17 @@ test("Worker and Work Chat titles survive resource renames and Provider refreshe
   try {
     await store.initialize();
     const agent = store.createAgent({ id: "agent:derived", name: "DerivedAgent" });
-    store.createWork({
-      id: "work:derived", name: "InitialWork", contributorAgentIds: [agent.agentId]
+    store.createProject({
+      id: "project:derived", name: "InitialProject", contributorAgentIds: [agent.agentId]
     });
     store.createTask({
-      id: "task:derived", workId: "work:derived", title: "InitialTask", mainAgentId: agent.agentId
+      id: "task:derived", projectId: "project:derived", title: "InitialTask", mainAgentId: agent.agentId
     });
     store.upsertSession({
       id: "session:worker-derived", title: "stale-worker-copy", agent: "Codex",
       provider: "codex-app-server", status: "complete"
     });
-    store.bindSessionToTask("session:worker-derived", "task:derived", "work:derived");
+    store.bindSessionToTask("session:worker-derived", "task:derived", "project:derived");
     store.createLogicalSessionRoute({
       logicalSessionId: "logical:worker-derived",
       legacySessionId: "session:worker-derived",
@@ -1735,20 +1735,20 @@ test("Worker and Work Chat titles survive resource renames and Provider refreshe
       title: "stale-worker-copy"
     });
     store.upsertSession({
-      id: "session:work-chat-derived", title: "stale-work-copy", agent: "Codex",
-      provider: "codex-app-server", status: "complete", sessionKind: "workChat",
-      workId: "work:derived"
+      id: "session:project-chat-derived", title: "stale-project-copy", agent: "Codex",
+      provider: "codex-app-server", status: "complete", sessionKind: "projectChat",
+      projectId: "project:derived"
     });
 
     store.renameSession("logical:worker-derived", "IndependentName");
-    store.renameSession("session:work-chat-derived", "Discussion");
+    store.renameSession("session:project-chat-derived", "Discussion");
     store.updateTask("task:derived", { title: "RenamedTask" });
-    store.updateWork("work:derived", { name: "RenamedWork" });
+    store.updateProject("project:derived", { name: "RenamedProject" });
     store.upsertSession({id:"session:worker-derived", title:"Old provider title", provider:"codex-app-server", status:"complete"});
     assert.equal(store.getSession("session:worker-derived").title, "IndependentName");
     assert.equal(store.getLogicalSessionByName("IndependentName").logicalSessionId, "logical:worker-derived");
     assert.equal(store.getLogicalSessionByName("RenamedTask"), null);
-    assert.equal(store.getSession("session:work-chat-derived").title, "Discussion");
+    assert.equal(store.getSession("session:project-chat-derived").title, "Discussion");
   } finally {
     await store.close();
     await rm(directory, { recursive: true, force: true });
@@ -1972,23 +1972,23 @@ test("a recreated Worktree releases ownership held by a terminal startup operati
     store.upsertGitWorkspaceSnapshot(snapshot("inventory-1", [main, worker]));
     const registeredRepository = store.getGitRepository(repository.id);
     const agent = store.createAgent({ id: "agent:worker", name: "Worker" });
-    store.createWork({
-      id: "work:one", name: "One",
+    store.createProject({
+      id: "project:one", name: "One",
       workspaceId: registeredRepository.workspaceId, contributorAgentIds: [agent.agentId]
     });
     store.createTask({
-      id: "task:one", workId: "work:one", title: "One",
+      id: "task:one", projectId: "project:one", title: "One",
       mainAgentId: agent.agentId
     });
     store.db.run(
       "UPDATE git_worktrees SET dedicated=1, created_by_startup_operation_id='startup:failed' WHERE worktree_id='worktree:worker'"
     );
     store.db.run(
-      `INSERT INTO work_session_startup_operations (
-        startup_operation_id, work_id, task_id, assignee_agent_id, expected_task_version, provider_id,
+      `INSERT INTO project_session_startup_operations (
+        startup_operation_id, project_id, task_id, assignee_agent_id, expected_task_version, provider_id,
         repository_id, source_session_id, idempotency_key, request_fingerprint, state, worktree_id,
         correlation_id, allocated_at, failed_at, updated_at
-      ) VALUES ('startup:failed','work:one','task:one','agent:worker',1,'test-provider',
+      ) VALUES ('startup:failed','project:one','task:one','agent:worker',1,'test-provider',
         'repository:recreated','session:source','start:failed','fingerprint','failed_compensated','worktree:worker',
         'correlation:failed','2026-08-30T00:00:00.000Z','2026-08-30T00:00:01.000Z','2026-08-30T00:00:01.000Z')`
     );
@@ -2021,7 +2021,7 @@ test("unchanged Git workspace snapshots skip SQLite writes, audit, and dirty not
     let dirtyCount = 0;
     let auditCount = 0;
     store.setStateDirtyListener(() => { dirtyCount += 1; });
-    store.auditWorkTaskAssociations = () => { auditCount += 1; };
+    store.auditProjectTaskAssociations = () => { auditCount += 1; };
     const repeated = {
       ...snapshot,
       observedAt: "2099-01-01T00:00:00.000Z",

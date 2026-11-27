@@ -14,7 +14,7 @@ struct TaskHierarchyTests {
     }
 
     @Test func deletionProcessDetailsDecodeWithoutConfusingOrphanAndZombie() throws {
-        let data = Data(#"{"code":"TASK_BACKGROUND_WORK_RUNNING","message":"running","processes":[{"pid":123,"state":"waiting","orphaned":true,"processName":"node","executablePath":"/opt/node","workingDirectory":"/work","canStop":true}]}"#.utf8)
+        let data = Data(#"{"code":"TASK_BACKGROUND_WORK_RUNNING","message":"running","processes":[{"pid":123,"state":"waiting","orphaned":true,"processName":"node","executablePath":"/opt/node","workingDirectory":"/project","canStop":true}]}"#.utf8)
         let risk = try JSONDecoder().decode(ClientTaskDeletionPlan.Risk.self, from: data)
         #expect(risk.processes?.first?.state == "waiting")
         #expect(risk.processes?.first?.orphaned == true)
@@ -79,11 +79,11 @@ struct TaskHierarchyTests {
     }
 
     @Test func oldPayloadAndCreationStayCompatible() throws {
-        let task = try JSONDecoder().decode(ClientTask.self, from: Data(#"{"id":"task:old","workId":"work:w","title":"Old","lifecycleState":"todo","executionStatus":"idle","updatedAt":"now"}"#.utf8))
+        let task = try JSONDecoder().decode(ClientTask.self, from: Data(#"{"id":"task:old","projectId":"project:w","title":"Old","lifecycleState":"todo","executionStatus":"idle","updatedAt":"now"}"#.utf8))
         #expect(task.parentTaskId == nil)
         #expect(task.hierarchy == nil)
         #expect(task.resourceVersion == nil)
-        var creation = ClientTaskCreation(requestId: "request_1234", workId: "work:w", title: "Child", mainRoleId: "agent:a", providerId: "neutral")
+        var creation = ClientTaskCreation(requestId: "request_1234", projectId: "project:w", title: "Child", mainRoleId: "agent:a", providerId: "neutral")
         let old = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(creation)) as? [String: Any])
         #expect(old["parentTaskId"] == nil)
         #expect(old["expectedParentResourceVersion"] == nil)
@@ -92,7 +92,7 @@ struct TaskHierarchyTests {
         let child = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(creation)) as? [String: Any])
         #expect(child["parentTaskId"] as? String == "task:parent")
         #expect(child["expectedParentResourceVersion"] == nil)
-        let legacy = try JSONDecoder().decode(ClientTaskCreation.self, from: Data(#"{"requestId":"request_legacy","workId":"work:w","title":"Child","mainAgentId":"agent:a","providerId":"neutral","parentTaskId":"task:parent","expectedParentResourceVersion":1}"#.utf8))
+        let legacy = try JSONDecoder().decode(ClientTaskCreation.self, from: Data(#"{"requestId":"request_legacy","projectId":"project:w","title":"Child","mainAgentId":"agent:a","providerId":"neutral","parentTaskId":"task:parent","expectedParentResourceVersion":1}"#.utf8))
         #expect(legacy.expectedParentResourceVersion == 1)
         let encodedLegacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as? [String: Any])
         #expect(encodedLegacy["expectedParentResourceVersion"] == nil)
@@ -100,15 +100,15 @@ struct TaskHierarchyTests {
 
     @Test func indexDeduplicatesAncestorsWithoutPromotingOrphansOrTraversingCycles() {
         typealias Node = TaskHierarchyIndex.Node
-        let root = Node(id: "p", workId: "w", parentTaskId: nil)
-        let child = Node(id: "c", workId: "w", parentTaskId: "p")
+        let root = Node(id: "p", projectId: "w", parentTaskId: nil)
+        let child = Node(id: "c", projectId: "w", parentTaskId: "p")
         let index = TaskHierarchyIndex(nodes: [child, child,
-            Node(id: "orphan", workId: "w", parentTaskId: "unloaded"),
-            Node(id: "cross", workId: "other", parentTaskId: "p"),
-            Node(id: "grandchild", workId: "w", parentTaskId: "c"),
-            Node(id: "loop-a", workId: "w", parentTaskId: "loop-b"),
-            Node(id: "loop-b", workId: "w", parentTaskId: "loop-a")], ancestors: [root, root])
-        #expect(index.rootIDsByWork["w"] == ["p"])
+            Node(id: "orphan", projectId: "w", parentTaskId: "unloaded"),
+            Node(id: "cross", projectId: "other", parentTaskId: "p"),
+            Node(id: "grandchild", projectId: "w", parentTaskId: "c"),
+            Node(id: "loop-a", projectId: "w", parentTaskId: "loop-b"),
+            Node(id: "loop-b", projectId: "w", parentTaskId: "loop-a")], ancestors: [root, root])
+        #expect(index.rootIDsByProject["w"] == ["p"])
         #expect(index.childrenByParentID["p"] == ["c"])
         #expect(index.unresolvedParentIDs == ["unloaded"])
         #expect(index.invalidNodeIDs == ["cross", "loop-a", "loop-b"])
@@ -116,9 +116,9 @@ struct TaskHierarchyTests {
 
     @Test func multipleLevelsRespectEveryDisclosureAndExposeConstantTimeDepth() {
         typealias Node = TaskHierarchyIndex.Node
-        let nodes = [Node(id: "root", workId: "w", parentTaskId: nil),
-                     Node(id: "child", workId: "w", parentTaskId: "root"),
-                     Node(id: "leaf", workId: "w", parentTaskId: "child")]
+        let nodes = [Node(id: "root", projectId: "w", parentTaskId: nil),
+                     Node(id: "child", projectId: "w", parentTaskId: "root"),
+                     Node(id: "leaf", projectId: "w", parentTaskId: "child")]
         #expect(TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: ["root"]) == ["root", "child"])
         #expect(TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: ["root", "child"]) == ["root", "child", "leaf"])
         let index = TaskHierarchyIndex(nodes: nodes)
@@ -128,10 +128,10 @@ struct TaskHierarchyTests {
 
     @Test func largeIndexPreservesStableServerOrder() {
         typealias Node = TaskHierarchyIndex.Node
-        let roots = (0..<100).map { Node(id: "p\($0)", workId: "w", parentTaskId: nil) }
-        let children = (0..<10000).map { Node(id: "c\($0)", workId: "w", parentTaskId: "p\($0 / 100)") }
+        let roots = (0..<100).map { Node(id: "p\($0)", projectId: "w", parentTaskId: nil) }
+        let children = (0..<10000).map { Node(id: "c\($0)", projectId: "w", parentTaskId: "p\($0 / 100)") }
         let index = TaskHierarchyIndex(nodes: roots + children)
-        #expect(index.rootIDsByWork["w"] == roots.map(\.id))
+        #expect(index.rootIDsByProject["w"] == roots.map(\.id))
         #expect(index.childrenByParentID["p99"]?.count == 100)
         #expect(index.childrenByParentID["p0"]?.first == "c0")
         #expect(index.invalidNodeIDs.isEmpty)
@@ -142,14 +142,14 @@ struct TaskHierarchyTests {
             let endpoint = try BackendEndpoint(URL(string: "https://unit-test.invalid")!)
             let transport = BackendTransport(endpoint: endpoint, data: { request in
                 let url = try #require(request.url)
-                #expect(url.path == (surface == .local ? "/works/work:w/task-hierarchy" : "/client/v1/works/work:w/task-hierarchy"))
+                #expect(url.path == (surface == .local ? "/projects/project:w/task-hierarchy" : "/client/v1/projects/project:w/task-hierarchy"))
                 let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
                 #expect(query.first(where: { $0.name == "parentTaskId" })?.value == "task:p")
                 #expect(query.first(where: { $0.name == "q" })?.value == "中 文&x")
-                let data = Data(#"{"schemaVersion":1,"scope":{"workId":"work:w","mode":"search","parentTaskId":"task:p","queryHash":"hash"},"tasks":[],"ancestors":[],"hasMore":false,"nextCursor":null}"#.utf8)
+                let data = Data(#"{"schemaVersion":1,"scope":{"projectId":"project:w","mode":"search","parentTaskId":"task:p","queryHash":"hash"},"tasks":[],"ancestors":[],"hasMore":false,"nextCursor":null}"#.utf8)
                 return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
             }, bytes: { _ in throw ClientConnectionError.invalidResponse })
-            let page = try await ClientTaskHierarchyAPI(transport: transport, surface: surface).page(workID: "work:w", parentTaskID: "task:p", query: "中 文&x")
+            let page = try await ClientTaskHierarchyAPI(transport: transport, surface: surface).page(projectID: "project:w", parentTaskID: "task:p", query: "中 文&x")
             #expect(page.scope.mode == "search")
             #expect(page.taskHierarchyCapabilities == nil)
         }
@@ -157,9 +157,9 @@ struct TaskHierarchyTests {
 
     @Test func visibleOrderKeepsCollapsedRootsAndDeduplicatesExpandedChildren() {
         typealias Node = TaskHierarchyIndex.Node
-        let parent = Node(id: "parent", workId: "work", parentTaskId: nil)
-        let child = Node(id: "child", workId: "work", parentTaskId: "parent")
-        let nodes = [child, parent, child, parent, Node(id: "orphan", workId: "work", parentTaskId: "missing")]
+        let parent = Node(id: "parent", projectId: "project", parentTaskId: nil)
+        let child = Node(id: "child", projectId: "project", parentTaskId: "parent")
+        let nodes = [child, parent, child, parent, Node(id: "orphan", projectId: "project", parentTaskId: "missing")]
         #expect(TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: []) == ["parent"])
         #expect(TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: ["parent"]) == ["parent", "child"])
     }

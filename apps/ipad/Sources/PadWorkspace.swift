@@ -318,7 +318,7 @@ enum PadComposerHeightPolicy {
     }
 }
 
-enum PadWorkReturnSwipePolicy {
+enum PadProjectReturnSwipePolicy {
     static func opensPreviousTask(horizontal: CGFloat, vertical: CGFloat) -> Bool {
         horizontal <= -64 && abs(horizontal) > abs(vertical) * 1.5
     }
@@ -404,10 +404,10 @@ struct PadMentionMenuPlacement {
     }
 }
 
-typealias PadOutlineSort = WorkOutlineSort
+typealias PadOutlineSort = ProjectOutlineSort
 
-extension WorkOutlineSort {
-    func works(_ items: [ClientWork], latestSessionActivity: [String: String] = [:]) -> [ClientWork] {
+extension ProjectOutlineSort {
+    func projects(_ items: [ClientProject], latestSessionActivity: [String: String] = [:]) -> [ClientProject] {
         ordered(items, id: { $0.id }, title: { $0.name }, updatedAt: { $0.updatedAt },
                 activityAt: { latestSessionActivity[$0.id] })
     }
@@ -419,7 +419,7 @@ extension WorkOutlineSort {
     }
 }
 
-typealias PadWorkExpansionStore = WorkOutlineExpansionStore
+typealias PadProjectExpansionStore = ProjectOutlineExpansionStore
 
 enum PadProcessClockPolicy {
     static func canAdvance(
@@ -550,7 +550,7 @@ struct PadTaskOutlineHierarchy {
             offset += 1
         }
         taskByID = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        let nodes = candidates.map { TaskHierarchyIndex.Node(id: $0.id, workId: $0.workId, parentTaskId: $0.parentTaskId) }
+        let nodes = candidates.map { TaskHierarchyIndex.Node(id: $0.id, projectId: $0.projectId, parentTaskId: $0.parentTaskId) }
         let index = TaskHierarchyIndex(nodes: nodes)
         let visibleExpansion = searching ? Set(candidates.map(\.id)) : expanded
         tasks = TaskHierarchyIndex.visibleOrder(nodes: nodes, expanded: visibleExpansion).compactMap { taskByID[$0] }
@@ -565,7 +565,7 @@ struct PadTaskOutlineHierarchy {
 
 @MainActor @Observable
 final class PadWorkspace {
-    var works: [ClientWork] = []
+    var projects: [ClientProject] = []
     var tasks: [ClientTask] = []
     private(set) var taskChildrenCursors: [String: String] = [:]
     private(set) var taskChildrenLoading = Set<String>()
@@ -608,7 +608,7 @@ final class PadWorkspace {
         }
         do {
             let api = ClientTaskHierarchyAPI(transport: try await connection.transport(), surface: .pairedDevice)
-            let page = try await api.page(workID: parent.workId, parentTaskID: parent.id,
+            let page = try await api.page(projectID: parent.projectId, parentTaskID: parent.id,
                 cursor: more ? taskChildrenCursors[parent.id] : nil, includeArchived: true)
             guard !Task.isCancelled, taskChildrenRequests[parent.id] == token,
                   scope == "\(connection.automationNotificationScope)|\(connection.address)",
@@ -640,9 +640,9 @@ final class PadWorkspace {
         }
     }
     var sessions: [ClientSession] = []
-    var tasksByWork: [String: [ClientTask]] = [:]
-    var discussionsByWork: [String: [ClientSession]] = [:]
-    /// Sessions outside any Work (macOS "Chat" group), in inventory order.
+    var tasksByProject: [String: [ClientTask]] = [:]
+    var discussionsByProject: [String: [ClientSession]] = [:]
+    /// Sessions outside any Project (macOS "Chat" group), in inventory order.
     private(set) var independentSessions: [ClientSession] = []
     var sessionsByID: [String: ClientSession] = [:]
     var logicalSessionAliases: [String: String] = [:]
@@ -650,23 +650,23 @@ final class PadWorkspace {
         sessionsByID[reference] ?? logicalSessionAliases[reference].flatMap { sessionsByID[$0] }
     }
     /// Client-recorded formal-message timestamps by Session id. Only user
-    /// messages and final model replies may advance Work/Task ordering.
+    /// messages and final model replies may advance Project/Task ordering.
     private(set) var recordedFormalMessageActivityBySession: [String: String] = [:]
-    private(set) var latestSessionActivityByWork: [String: String] = [:]
+    private(set) var latestSessionActivityByProject: [String: String] = [:]
     private(set) var latestSessionActivityByTask: [String: String] = [:]
-    private(set) var processingWorkIDs: Set<String> = []
+    private(set) var processingProjectIDs: Set<String> = []
     private(set) var executionByTaskID: [String: String] = [:]
     private(set) var activityByTaskID: [String: TaskSessionActivity] = [:]
     private(set) var sessionIDByTaskID: [String: String] = [:]
-    /// Unread projection (macOS `WorkRailUnreadSummary`): Sessions whose agent output
-    /// the user has not opened, the Works they belong to, and independent chats.
+    /// Unread projection (macOS `ProjectRailUnreadSummary`): Sessions whose agent output
+    /// the user has not opened, the Projects they belong to, and independent chats.
     private(set) var unreadSessionIDs: Set<String> = []
-    private(set) var unreadWorkIDs: Set<String> = []
+    private(set) var unreadProjectIDs: Set<String> = []
     private(set) var hasUnreadIndependentSessions = false
     /// Sequences already submitted as read receipts; hides the dot until the host echoes the cursor.
     @ObservationIgnored private var submittedReadSequences: [String: Int] = [:]
     @ObservationIgnored private var readReceiptScope = ""
-    var workCursor: String?
+    var projectCursor: String?
     var taskCursor: String?
     var sessionCursor: String?
     var selection: String? {
@@ -1305,8 +1305,8 @@ final class PadWorkspace {
         let session = sessionsByID[sessionID] ?? sessionsByID[normalized]
             ?? sessions.first { normalizedSessionID($0.id) == normalized }
 
-        if let session, let workID = session.workId {
-            latestSessionActivityByWork[workID] = max(latestSessionActivityByWork[workID] ?? "", timestamp)
+        if let session, let projectID = session.projectId {
+            latestSessionActivityByProject[projectID] = max(latestSessionActivityByProject[projectID] ?? "", timestamp)
         }
         for task in tasks {
             let matches = task.currentSessionId == sessionID
@@ -1316,10 +1316,10 @@ final class PadWorkspace {
                 || (session?.taskId == task.id)
             if matches {
                 latestSessionActivityByTask[task.id] = max(latestSessionActivityByTask[task.id] ?? "", timestamp)
-                latestSessionActivityByWork[task.workId] = max(latestSessionActivityByWork[task.workId] ?? "", timestamp)
+                latestSessionActivityByProject[task.projectId] = max(latestSessionActivityByProject[task.projectId] ?? "", timestamp)
             }
         }
-        let updatedIndependent = sortIndependentSessions(sessions.filter { $0.workId == nil })
+        let updatedIndependent = sortIndependentSessions(sessions.filter { $0.projectId == nil })
         if independentSessions != updatedIndependent {
             independentSessions = updatedIndependent
         }
@@ -1645,10 +1645,10 @@ final class PadWorkspace {
             residentSessionIDs,
             pinnedSessionIDs: Set([selection].compactMap { $0 })
         )
-        if works != snapshot.works { works = snapshot.works }
+        if projects != snapshot.projects { projects = snapshot.projects }
         if tasks != snapshot.tasks { tasks = snapshot.tasks }
         if sessions != snapshot.sessions { sessions = snapshot.sessions }
-        workCursor = nil; taskCursor = nil; sessionCursor = nil
+        projectCursor = nil; taskCursor = nil; sessionCursor = nil
         rebuildGroups()
     }
 
@@ -1718,11 +1718,11 @@ final class PadWorkspace {
             let api = ClientInventory(transport: try await connection.transport())
             var fetchMore = more
             repeat {
-                if !fetchMore || workCursor != nil {
-                    let page = try await api.works(cursor: fetchMore ? workCursor : nil)
+                if !fetchMore || projectCursor != nil {
+                    let page = try await api.projects(cursor: fetchMore ? projectCursor : nil)
                     guard generation == inventoryGeneration, !Task.isCancelled, presentationScope(connection) == scope else { return }
-                    works = Self.merge(fetchMore ? works : [], page.items)
-                    workCursor = page.nextCursor
+                    projects = Self.merge(fetchMore ? projects : [], page.items)
+                    projectCursor = page.nextCursor
                 }
                 if !fetchMore || taskCursor != nil {
                     let page = try await api.tasks(cursor: fetchMore ? taskCursor : nil)
@@ -1737,7 +1737,7 @@ final class PadWorkspace {
                     sessionCursor = page.nextCursor
                 }
                 rebuildGroups()
-                if !more && (workCursor != nil || taskCursor != nil || sessionCursor != nil) {
+                if !more && (projectCursor != nil || taskCursor != nil || sessionCursor != nil) {
                     fetchMore = true
                 } else {
                     break
@@ -1751,16 +1751,16 @@ final class PadWorkspace {
         // Also filter tasks whose bound currentSessionId is known unavailable (session was archived by effectiveSessionArchivedSQL).
         sessionsByID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         logicalSessionAliases = ClientDetailNavigationPolicy.sessionAliases(sessions.map { (id: $0.id, logicalID: $0.logicalSessionId) })
-        tasksByWork = Dictionary(grouping: tasks.filter { task in
+        tasksByProject = Dictionary(grouping: tasks.filter { task in
             guard !task.archived && task.lifecycleState != "done" else { return false }
             if let sessionID = task.currentSessionId, !sessionID.isEmpty,
                sessionCursor == nil && detailSession(sessionID) == nil {
                 return false
             }
             return true
-        }, by: \.workId)
-        discussionsByWork = Dictionary(grouping: sessions.filter { $0.sessionKind == "workChat" && $0.workId != nil }, by: { $0.workId! })
-        let independent = sortIndependentSessions(sessions.filter { $0.workId == nil })
+        }, by: \.projectId)
+        discussionsByProject = Dictionary(grouping: sessions.filter { $0.sessionKind == "projectChat" && $0.projectId != nil }, by: { $0.projectId! })
+        let independent = sortIndependentSessions(sessions.filter { $0.projectId == nil })
         if independentSessions != independent { independentSessions = independent }
         var execution: [String: String] = [:]
         var activity: [String: TaskSessionActivity] = [:]
@@ -1768,15 +1768,15 @@ final class PadWorkspace {
         var processing: Set<String> = []
         // Device inventory contains only live Sessions. Index once, never scan per rendered row.
         var latestByTask: [String: ClientSession] = [:]
-        var latestByWork: [String: String] = [:]
+        var latestByProject: [String: String] = [:]
         var latestActivityByTask: [String: String] = [:]
         for session in sessions {
-            // Includes Work discussions, even though they have no Task binding.
+            // Includes Project discussions, even though they have no Task binding.
             let recorded = effectiveRecordedFormalMessageActivity(for: session.id)
             let messageAt = max(recorded, session.lastMessageAt ?? "")
             if !messageAt.isEmpty {
-                if let workID = session.workId {
-                    latestByWork[workID] = max(latestByWork[workID] ?? "", messageAt)
+                if let projectID = session.projectId {
+                    latestByProject[projectID] = max(latestByProject[projectID] ?? "", messageAt)
                 }
                 if let taskID = session.taskId {
                     latestActivityByTask[taskID] = max(latestActivityByTask[taskID] ?? "", messageAt)
@@ -1796,11 +1796,11 @@ final class PadWorkspace {
                 let messageAt = max(recorded, bound?.lastMessageAt ?? "")
                 if !messageAt.isEmpty {
                     latestActivityByTask[task.id] = max(latestActivityByTask[task.id] ?? "", messageAt)
-                    latestByWork[task.workId] = max(latestByWork[task.workId] ?? "", messageAt)
+                    latestByProject[task.projectId] = max(latestByProject[task.projectId] ?? "", messageAt)
                 }
             }
             if let taskActivity = latestActivityByTask[task.id], !taskActivity.isEmpty {
-                latestByWork[task.workId] = max(latestByWork[task.workId] ?? "", taskActivity)
+                latestByProject[task.projectId] = max(latestByProject[task.projectId] ?? "", taskActivity)
             }
             let status = bound?.executionStatus ?? task.executionStatus
             execution[task.id] = status
@@ -1808,28 +1808,28 @@ final class PadWorkspace {
                 sessionExecutionStatus: bound?.executionStatus, taskExecutionStatus: task.executionStatus)
             activity[task.id] = resolved
             if resolved == .processing {
-                processing.insert(task.workId)
+                processing.insert(task.projectId)
             }
         }
-        if latestSessionActivityByWork != latestByWork { latestSessionActivityByWork = latestByWork }
+        if latestSessionActivityByProject != latestByProject { latestSessionActivityByProject = latestByProject }
         if latestSessionActivityByTask != latestActivityByTask { latestSessionActivityByTask = latestActivityByTask }
         if executionByTaskID != execution { executionByTaskID = execution }
         if activityByTaskID != activity { activityByTaskID = activity }
         if sessionIDByTaskID != resolvedSessionIDs { sessionIDByTaskID = resolvedSessionIDs }
-        if processingWorkIDs != processing { processingWorkIDs = processing }
+        if processingProjectIDs != processing { processingProjectIDs = processing }
         rebuildUnread()
     }
 
     private func rebuildUnread() {
         var unreadSessions: Set<String> = []
-        var unreadWorks: Set<String> = []
+        var unreadProjects: Set<String> = []
         var independent = false
         for session in sessions where isUnread(session) {
             unreadSessions.insert(session.id)
-            if let workID = session.workId { unreadWorks.insert(workID) } else { independent = true }
+            if let projectID = session.projectId { unreadProjects.insert(projectID) } else { independent = true }
         }
         if unreadSessionIDs != unreadSessions { unreadSessionIDs = unreadSessions }
-        if unreadWorkIDs != unreadWorks { unreadWorkIDs = unreadWorks }
+        if unreadProjectIDs != unreadProjects { unreadProjectIDs = unreadProjects }
         if hasUnreadIndependentSessions != independent { hasUnreadIndependentSessions = independent }
     }
 

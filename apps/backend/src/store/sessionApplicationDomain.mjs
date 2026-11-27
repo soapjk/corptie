@@ -8,8 +8,8 @@ import { resolveMessageMentionContext } from "../application/messageMentionConte
 import { buildDirectUserMessageEvidence } from "../application/directUserMessageEvidence.mjs";
 import { appliedToolDomainIds } from "../application/sessionToolBindingProjection.mjs";
 import { taskLifecycleDispatchBlocker } from "../application/taskLifecycleDispatchBlocker.mjs";
-import { WorkChatContextService } from "./workChatContextDatabaseService.mjs";
-import { createWorkTaskDatabaseDomain } from "./workTaskDomainCommands.mjs";
+import { ProjectChatContextService } from "./projectChatContextDatabaseService.mjs";
+import { createProjectTaskDatabaseDomain } from "./projectTaskDomainCommands.mjs";
 import { isProductSessionKind } from "../utils/sessionKinds.mjs";
 import { mergeStoredSessionPresentation, sessionHasActiveRun } from "../utils/sessionPresentation.mjs";
 import { createSessionWorkspacePresentation } from "../application/sessionWorkspacePresentation.mjs";
@@ -18,8 +18,8 @@ import { readWorkspaceDiscussionHandoff } from "./legacyDiscussionHistory.mjs";
 const fail = code => { throw Object.assign(new Error(code), { code, statusCode: 409 }); };
 export function createSessionApplicationDomain(store, { core, productEvents }) {
   if (isMainThread) throw new Error("Session application persistence requires a database Worker.");
-  const workChat = new WorkChatContextService({ store });
-  const { workService } = createWorkTaskDatabaseDomain(store);
+  const projectChat = new ProjectChatContextService({ store });
+  const { projectService } = createProjectTaskDatabaseDomain(store);
   const { sessionWithLogicalWorkspace } = createSessionWorkspacePresentation({ store });
   function bindExistingManagedSessionAgent(sessionId, preferredAgentId = null) {
     if (!sessionId || !store.getSession(sessionId)) return null;
@@ -81,13 +81,13 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     const session = store.getSession(reference.sessionId);
     if (!session || session.deletedAt) fail("SESSION_NOT_FOUND");
     const mentionContext = resolveMessageMentionContext(store, session.id, messageContext.message?.mentions ?? []);
-    const ownership = session.sessionKind === "worker" ? store.assertLogicalWorkSessionBinding(reference.logicalSessionId) : null;
-    let baseContext = session.sessionKind === "workChat" && session.workId ? workChat.build(session.workId, session) : null;
+    const ownership = session.sessionKind === "worker" ? store.assertLogicalProjectSessionBinding(reference.logicalSessionId) : null;
+    let baseContext = session.sessionKind === "projectChat" && session.projectId ? projectChat.build(session.projectId, session) : null;
     if (session.sessionKind === "worker") {
       const task = store.getTask(ownership.taskId);
-      const work = task?.work_id ? store.getWork(task.work_id) : null;
-      const startupReceiptRow = store.selectOne(`SELECT receipt.receipt_json, operation.updated_at FROM work_session_startup_receipts receipt
-        JOIN work_session_startup_operations operation ON operation.startup_operation_id=receipt.startup_operation_id
+      const project = task?.project_id ? store.getProject(task.project_id) : null;
+      const startupReceiptRow = store.selectOne(`SELECT receipt.receipt_json, operation.updated_at FROM project_session_startup_receipts receipt
+        JOIN project_session_startup_operations operation ON operation.startup_operation_id=receipt.startup_operation_id
         WHERE operation.logical_session_id=? AND operation.state='ready'
         UNION ALL SELECT execution.receipt_json, execution.updated_at FROM execution_spaces execution
         WHERE execution.logical_session_id=? AND execution.status='ready' ORDER BY updated_at DESC LIMIT 1`,
@@ -95,8 +95,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       const toolMaterialization = store.getSessionToolCatalogMaterialization(reference.logicalSessionId, reference.bindingId);
       const delegation = task && task.current_session_id !== session.id && coordinationDelegation(store, reference.logicalSessionId);
       const assignedConflicts = assignedConflictTargets(store, task);
-      baseContext = buildProjectSessionContext({ session: { ...session, projectId: session.workId },
-        task: task && { ...task, project_id: task.work_id }, project: work,
+      baseContext = buildProjectSessionContext({ session, task, project,
         coordination: task ? {
           assignedConflicts,
           delegatedWorktrees: delegation
@@ -106,7 +105,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         } : null,
         artifactReferences: [...store.listArtifactReferences({ taskId: task.id, requiredOnly: true }),
           ...store.listArtifactReferences({ sessionId: session.id, requiredOnly: true })]
-          .filter((ref, index, all) => ref.required && ref.workId === task.work_id && all.findIndex(item => item.referenceId === ref.referenceId) === index)
+          .filter((ref, index, all) => ref.required && ref.projectId === task.project_id && all.findIndex(item => item.referenceId === ref.referenceId) === index)
           .map(ref => ({ artifactId: ref.artifactId, pinnedVersion: ref.pinnedVersion, contentHash: ref.pinnedHash, relation: ref.relation })),
         startupReceipt: startupReceiptRow ? JSON.parse(startupReceiptRow.receipt_json) : null,
         toolDomains: appliedToolDomainIds(toolMaterialization), toolCatalogVersion: toolMaterialization?.appliedCatalogVersion ?? null });
@@ -140,14 +139,14 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
     reviseBoundTaskForActor(agentId, input, metadata) {
       const { sessionId, task } = readBoundTaskForActor(agentId, metadata);
       if (typeof input.sourceMessageId !== "string" || !input.sourceMessageId.trim()) fail("TASK_REVISION_SOURCE_REQUIRED");
-      return workService.reviseTask(task.id, { ...input, createdBySessionId: sessionId });
+      return projectService.reviseTask(task.id, { ...input, createdBySessionId: sessionId });
     },
     readSessionExecutionPolicy: executionPolicy,
     readSessionDispatchContext,
-    readWorkChatContext(workId, sessionId) {
+    readProjectChatContext(projectId, sessionId) {
       const session = sessionId != null ? store.getSession(sessionId) : null;
-      if (sessionId != null && !session) fail("WORK_CHAT_SCOPE_CHANGED");
-      return workChat.build(workId, session);
+      if (sessionId != null && !session) fail("PROJECT_CHAT_SCOPE_CHANGED");
+      return projectChat.build(projectId, session);
     },
     readTaskLifecycleDispatchBlocker(reference, operation) {
       currentRoute(reference);
@@ -168,7 +167,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
       coordinationCreationPolicy(store, context);
       const agentId = input.actorId ?? context.actorId ?? null;
       const value = persistProviderSessionProjection(store, session, { providerId, agentId,
-        sessionKind: input.sessionKind, workId: context.workId ?? null, taskId: context.taskId ?? null });
+        sessionKind: input.sessionKind, projectId: context.projectId ?? null, taskId: context.taskId ?? null });
       if (agentId) {
         if (!core.getAgent(agentId)) fail("AGENT_NOT_FOUND");
         core.bindSession({ agentId, sessionId: value.id });
@@ -218,7 +217,7 @@ export function createSessionApplicationDomain(store, { core, productEvents }) {
         bindingId:logical.activeBinding?.bindingId, routingVersion:logical.activeBinding?.routingVersion});
       return sessionWithLogicalWorkspace(session, route);
     },
-    retireProjectWorktreeSessions(worktreeId, bindings, reason) {
+    retireRepositoryWorktreeSessions(worktreeId, bindings, reason) {
       const retired = [];
       for (const {sessionId, logicalSessionId} of bindings) {
         if (!sessionId) continue;

@@ -18,12 +18,12 @@ export class TaskCompletionRepository {
   createTaskCompletionIntent(input) {
     this.db.run(
       `INSERT INTO task_completion_intents (
-        receipt_id, token_hash, task_id, work_id, source_type,
+        receipt_id, token_hash, task_id, project_id, source_type,
         logical_session_id, user_message_event_id, user_message_sequence, turn_id,
         interaction_id, ui_surface, request_id, nonce, issued_at, expires_at, metadata_json
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.receiptId, input.tokenHash, input.taskId, input.workId, input.sourceType,
+        input.receiptId, input.tokenHash, input.taskId, input.projectId, input.sourceType,
         input.logicalSessionId ?? null, input.userMessageEventId ?? null,
         input.userMessageSequence ?? null, input.turnId ?? null, input.interactionId ?? null,
         input.uiSurface ?? null, input.requestId, input.nonce, input.issuedAt, input.expiresAt,
@@ -102,7 +102,7 @@ export class TaskCompletionRepository {
     return this.recordRejectedTaskCompletion({
       operationId,
       taskId: task.id,
-      workId: task.work_id,
+      projectId: task.project_id,
       result: "rejected",
       sourceType: "non_direct_request",
       callSurface,
@@ -128,9 +128,9 @@ export class TaskCompletionRepository {
         return { operation: existing, task: this.getTask(existing.taskId), idempotentReplay: true };
       }
       const task = this.getTask(input.taskId);
-      if (!task || task.work_id !== input.workId) {
-        const error = new Error("Completion target no longer matches its Work.");
-        error.code = "TASK_WORK_MISMATCH";
+      if (!task || task.project_id !== input.projectId) {
+        const error = new Error("Completion target no longer matches its Project.");
+        error.code = "TASK_PROJECT_MISMATCH";
         throw error;
       }
       const completed = task.lifecycle_state === "done";
@@ -141,7 +141,7 @@ export class TaskCompletionRepository {
       }
       if (input.receiptId) {
         const intent = this.getTaskCompletionIntent(input.receiptId);
-        if (!intent || intent.taskId !== input.taskId || intent.workId !== input.workId) {
+        if (!intent || intent.taskId !== input.taskId || intent.projectId !== input.projectId) {
           const error = new Error("Completion intent target mismatch.");
           error.code = "COMPLETION_INTENT_TARGET_MISMATCH";
           throw error;
@@ -160,9 +160,9 @@ export class TaskCompletionRepository {
       }
       this.db.run(
         `INSERT INTO task_completion_authorizations
-         (operation_id, task_id, work_id, source_type, nonce, validated_at)
+         (operation_id, task_id, project_id, source_type, nonce, validated_at)
          VALUES (?, ?, ?, ?, ?, ?)`,
-        [input.operationId, input.taskId, input.workId, input.sourceType, input.nonce, input.createdAt]
+        [input.operationId, input.taskId, input.projectId, input.sourceType, input.nonce, input.createdAt]
       );
       this.db.run(
         `UPDATE tasks SET lifecycle_state='done', completion_operation_id=?, completion_source_type=?,
@@ -187,13 +187,13 @@ export class TaskCompletionRepository {
   #insertTaskCompletionOperation(input) {
     this.db.run(
       `INSERT INTO task_completion_operations (
-        operation_id, task_id, work_id, result, source_type,
+        operation_id, task_id, project_id, result, source_type,
         logical_session_id, user_message_event_id, user_message_sequence, turn_id,
         ui_receipt_id, ui_interaction_id, call_surface, request_id, idempotency_key,
         nonce, error_code, details_json, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        input.operationId, input.taskId, input.workId, input.result, input.sourceType,
+        input.operationId, input.taskId, input.projectId, input.result, input.sourceType,
         input.logicalSessionId ?? null, input.userMessageEventId ?? null,
         input.userMessageSequence ?? null, input.turnId ?? null, input.receiptId ?? null,
         input.interactionId ?? null, input.callSurface, input.requestId, input.idempotencyKey,
@@ -208,7 +208,7 @@ function taskCompletionIntentFromRow(row) {
     receiptId: row.receipt_id,
     tokenHash: row.token_hash,
     taskId: row.task_id,
-    workId: row.work_id,
+    projectId: row.project_id,
     sourceType: row.source_type,
     logicalSessionId: row.logical_session_id ?? null,
     userMessageEventId: row.user_message_event_id ?? null,
@@ -230,7 +230,7 @@ function taskCompletionOperationFromRow(row) {
   return {
     operationId: row.operation_id,
     taskId: row.task_id,
-    workId: row.work_id,
+    projectId: row.project_id,
     result: row.result,
     sourceType: row.source_type,
     logicalSessionId: row.logical_session_id ?? null,

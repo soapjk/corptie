@@ -14,6 +14,9 @@ enum SessionKind: String, Codable, Equatable, Sendable {
         let container = try decoder.singleValueContainer()
         let value = (try? container.decode(String.self))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        if value == "workChat" {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Obsolete session kind workChat. Expected projectChat.")
+        }
         self = value.flatMap(Self.init(rawValue:)) ?? .legacy
     }
 

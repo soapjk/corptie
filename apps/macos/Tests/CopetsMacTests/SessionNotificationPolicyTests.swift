@@ -181,7 +181,7 @@ final class SessionNotificationPolicyTests: XCTestCase {
                 updatedAt: "now",
                 lastAgentMessageSequence: 2,
                 resourceContext: NotificationResourceContext(
-                    workName: "BTC 五分钟反转策略",
+                    projectName: "BTC 五分钟反转策略",
                     taskTitle: "实盘全链路本地开发"
                 )
             ),

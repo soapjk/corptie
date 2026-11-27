@@ -1,8 +1,8 @@
 import {isMainThread} from "node:worker_threads";
 import {deviceError} from "../application/clientDeviceAuthority.mjs";
 const projectors = {
-  // `hasAvatar` is the only avatar signal; bytes travel through `workAvatar()` and the path never leaves the host.
-  works: row => ({ id: row.id, name: row.name, status: row.status, hasAvatar: typeof row.avatar_path === "string" && row.avatar_path.length > 0,
+  // `hasAvatar` is the only avatar signal; bytes travel through `projectAvatar()` and the path never leaves the host.
+  projects: row => ({ id: row.id, name: row.name, status: row.status, hasAvatar: typeof row.avatar_path === "string" && row.avatar_path.length > 0,
     updatedAt: row.updated_at }),
   tasks: (row, store, context) => {
     let boundSession = null;
@@ -16,7 +16,7 @@ const projectors = {
     return {
       id: row.id,
       title: row.title,
-      workId: row.work_id,
+      projectId: row.project_id,
       parentTaskId: row.parent_task_id ?? null,
       resourceVersion: row.resource_version,
       hierarchy: context.hierarchySummaries?.get(row.id) ?? null,
@@ -31,7 +31,7 @@ const projectors = {
       updatedAt: row.updated_at
     };
   },
-  sessions: (row, _store, context) => ({ id: row.id, title: row.title, workId: row.workId ?? null,
+  sessions: (row, _store, context) => ({ id: row.id, title: row.title, projectId: row.projectId ?? null,
     ...(typeof row.external?.logicalSessionId === "string" && row.external.logicalSessionId.length <= 512
       && row.external.logicalSessionId.length > 0 ? { logicalSessionId: row.external.logicalSessionId } : {}),
     taskId: row.taskId ?? null, sessionKind: row.sessionKind, executionStatus: row.executionStatus ?? row.status, executionTurn: row.executionTurn ?? null, verificationPause: context.readVerificationPause?.(row.logicalSessionId ?? row.external?.logicalSessionId ?? row.id) ?? context.readVerificationPause?.(row.id) ?? null,
@@ -68,7 +68,7 @@ export class ClientInventoryDatabase {
           || (kind === "tasks" && ![0, 1].includes(cursor.completionRank))) throw new Error();
       } catch { throw deviceError("INVALID_CURSOR", 400); }
     }
-    const page = kind === "works" ? this.store.listClientWorkPage({ limit, cursor })
+    const page = kind === "projects" ? this.store.listClientProjectPage({ limit, cursor })
       : kind === "tasks" ? this.store.listTaskPage({ limit, cursor, includeCompleted: true })
         : this.store.listSessionPage({ limit, cursor, archived: false });
     // One wake / read-cursor query per page instead of one per row.
@@ -105,7 +105,7 @@ export class ClientInventoryDatabase {
     return {
       schemaVersion: 2,
       revision: this.store.stateRevision(),
-      works: collect("works"),
+      projects: collect("projects"),
       tasks: collect("tasks"),
       sessions: collect("sessions")
     };

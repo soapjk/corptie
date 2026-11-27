@@ -2,45 +2,45 @@ export function migrateStartupOperations({ ensureColumn, selectAll, db, runDataM
     ensureColumn("git_worktrees", "dedicated", "INTEGER NOT NULL DEFAULT 0");
     ensureColumn("git_worktrees", "created_by_startup_operation_id", "TEXT");
     ensureColumn("git_worktrees", "resource_version", "INTEGER NOT NULL DEFAULT 1");
-    const startupColumns = selectAll("PRAGMA table_info(work_session_startup_operations)");
+    const startupColumns = selectAll("PRAGMA table_info(project_session_startup_operations)");
     if (startupColumns.some((entry) => entry.name === "requested_agent_id")
       && !startupColumns.some((entry) => entry.name === "assignee_agent_id")) {
       db.run(
-        "ALTER TABLE work_session_startup_operations RENAME COLUMN requested_agent_id TO assignee_agent_id"
+        "ALTER TABLE project_session_startup_operations RENAME COLUMN requested_agent_id TO assignee_agent_id"
       );
     }
     if (startupColumns.some((entry) => entry.name === "actor_logical_session_id")
       && !startupColumns.some((entry) => entry.name === "source_session_id")) {
       db.run(
-        "ALTER TABLE work_session_startup_operations RENAME COLUMN actor_logical_session_id TO source_session_id"
+        "ALTER TABLE project_session_startup_operations RENAME COLUMN actor_logical_session_id TO source_session_id"
       );
     }
     ensureColumn(
-      "work_session_startup_operations",
+      "project_session_startup_operations",
       "expected_task_version",
       "INTEGER NOT NULL DEFAULT 1"
     );
-    ensureColumn("work_session_startup_operations", "error_stage", "TEXT");
-    ensureColumn("work_session_startup_operations", "requested_model", "TEXT");
-    ensureColumn("work_session_startup_operations", "requested_reasoning_level", "TEXT");
-    ensureColumn("work_session_startup_operations", "initial_prompt", "TEXT");
+    ensureColumn("project_session_startup_operations", "error_stage", "TEXT");
+    ensureColumn("project_session_startup_operations", "requested_model", "TEXT");
+    ensureColumn("project_session_startup_operations", "requested_reasoning_level", "TEXT");
+    ensureColumn("project_session_startup_operations", "initial_prompt", "TEXT");
     ensureColumn(
-      "work_session_startup_operations",
+      "project_session_startup_operations",
       "initial_turn_state",
       "TEXT NOT NULL DEFAULT 'pending'"
     );
     ensureColumn(
-      "work_session_startup_operations",
+      "project_session_startup_operations",
       "dispatch_initial_turn",
       "INTEGER NOT NULL DEFAULT 1"
     );
-    ensureColumn("work_session_startup_operations", "initial_turn_error_code", "TEXT");
-    ensureColumn("work_session_startup_bindings", "tool_contract_hash", "TEXT");
-    ensureColumn("work_session_startup_bindings", "instruction_sources_hash", "TEXT");
-    ensureColumn("work_session_startup_bindings", "activation_proof_json", "TEXT");
-    db.run("DROP TRIGGER IF EXISTS work_session_startup_binding_ready_guard");
-    db.run(`CREATE TRIGGER work_session_startup_binding_ready_guard
-      BEFORE UPDATE OF status ON work_session_startup_bindings
+    ensureColumn("project_session_startup_operations", "initial_turn_error_code", "TEXT");
+    ensureColumn("project_session_startup_bindings", "tool_contract_hash", "TEXT");
+    ensureColumn("project_session_startup_bindings", "instruction_sources_hash", "TEXT");
+    ensureColumn("project_session_startup_bindings", "activation_proof_json", "TEXT");
+    db.run("DROP TRIGGER IF EXISTS project_session_startup_binding_ready_guard");
+    db.run(`CREATE TRIGGER project_session_startup_binding_ready_guard
+      BEFORE UPDATE OF status ON project_session_startup_bindings
       WHEN NEW.status='ready' AND (
         NEW.provider_resource_id IS NULL OR TRIM(NEW.provider_resource_id)=''
         OR NEW.provider_cwd_proof IS NULL OR TRIM(NEW.provider_cwd_proof)=''

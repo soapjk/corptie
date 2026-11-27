@@ -40,7 +40,7 @@ struct PadInspectorTests {
     }
     private func snapshot(_ id: String, sections: String, errors: String = "{}") throws -> ClientInspectorSnapshot {
         try JSONDecoder().decode(ClientInspectorSnapshot.self, from: Data("""
-        {"schemaVersion":1,"sessionId":"\(id)","resolvedSessionId":"\(id)","workId":null,"taskId":null,"taskDefinition":null,"summary":null,"workDescription":null,"environment":{},"sections":\(sections),"errors":\(errors)}
+        {"schemaVersion":1,"sessionId":"\(id)","resolvedSessionId":"\(id)","projectId":null,"taskId":null,"taskDefinition":null,"summary":null,"projectDescription":null,"environment":{},"sections":\(sections),"errors":\(errors)}
         """.utf8))
     }
     @Test func failedSectionsRetainLastConfirmedDataButSuccessfulEmptySectionsClear() throws {
@@ -72,7 +72,7 @@ struct PadInspectorTests {
         #expect(store.sections["references"] == nil)
     }
     @Test func taskDefinitionFromPushRetainsAllVisibleFields() throws {
-        let value = try JSONDecoder().decode(ClientInspectorSnapshot.self, from: Data(#"{"schemaVersion":1,"sessionId":"s","resolvedSessionId":"s","workId":"w","taskId":"t","taskDefinition":{"title":"Task","priority":"high"},"summary":null,"workDescription":null,"environment":{},"sections":{},"errors":{}}"#.utf8))
+        let value = try JSONDecoder().decode(ClientInspectorSnapshot.self, from: Data(#"{"schemaVersion":1,"sessionId":"s","resolvedSessionId":"s","projectId":"w","taskId":"t","taskDefinition":{"title":"Task","priority":"high"},"summary":null,"projectDescription":null,"environment":{},"sections":{},"errors":{}}"#.utf8))
         let store = PadInspectorStore()
         store.apply(value, sessionID: "s")
         #expect(store.snapshot?.taskDefinition?["description"].text == nil)

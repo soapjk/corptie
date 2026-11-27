@@ -15,7 +15,7 @@ test("unknown preserves unresolved attention, explicit resolution and new scope 
   assert.equal(retainUnresolvedAttention(previous, { intervention: "unknown" }, { ...basis, sessionID: "session:other" }), null);
 });
 
-test("cancelling absent summary work leaves a newly created Task untouched", () => {
+test("cancelling absent summary project leaves a newly created Task untouched", () => {
   const writes = [];
   const task = { id: "task:new", resource_version: 1, user_summary_json: null };
   const repository = new TaskSummaryRepository({

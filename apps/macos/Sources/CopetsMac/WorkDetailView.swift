@@ -19,7 +19,7 @@ struct ProjectDetailView: View {
     @State private var saveError: String?
     @State private var showDeleteConfirm = false
     @State private var assistRoleId: String?
-    @State private var localState: ClientWorkLocalState?
+    @State private var localState: ClientProjectLocalState?
     @State private var localStateUnavailable = false
 
     init(project: Project) {
@@ -113,7 +113,7 @@ struct ProjectDetailView: View {
                     Divider()
 
                     Button(L10n("在资源管理中查看")) {
-                        AppTabRouter.shared.openResource(.init(id: "", workId: project.id))
+                        AppTabRouter.shared.openResource(.init(id: "", projectId: project.id))
                         dismiss()
                     }
 

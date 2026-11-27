@@ -201,12 +201,12 @@ struct PadAppShell: View {
             NotificationCenter.default.post(name: .corptieResourceCatalogChanged, object: nil)
         }
         .onChange(of: workspace.sessions) { _, sessions in
-            notificationManager.syncSessions(sessions, works: workspace.works, tasks: workspace.tasks)
+            notificationManager.syncSessions(sessions, projects: workspace.projects, tasks: workspace.tasks)
         }
         .onChange(of: controls.items[.automations] ?? []) { _, automations in
             notificationManager.syncAutomations(
                 automations,
-                works: workspace.works,
+                projects: workspace.projects,
                 tasks: workspace.tasks,
                 sessions: workspace.sessions
             )
@@ -227,10 +227,10 @@ struct PadAppShell: View {
                 tab: navigation.secondaryTab ?? tab,
                 sceneIsActive: scenePhase == .active
             )
-            notificationManager.syncSessions(workspace.sessions, works: workspace.works, tasks: workspace.tasks)
+            notificationManager.syncSessions(workspace.sessions, projects: workspace.projects, tasks: workspace.tasks)
             notificationManager.syncAutomations(
                 controls.items[.automations] ?? [],
-                works: workspace.works,
+                projects: workspace.projects,
                 tasks: workspace.tasks,
                 sessions: workspace.sessions
             )
@@ -460,8 +460,8 @@ private struct PadResidentTabPage: View {
             PadControlView(tab: page, connection: connection, store: controls, openSession: openSession)
         case .resources:
             ResourceBrowser(focus: $navigation.resourceFocus, active: active,
-                connected: connection.connected, works: workspace.works.map { ($0.id, $0.name) },
-                currentWorkId: workspace.selection.flatMap { workspace.detailSession($0)?.workId },
+                connected: connection.connected, projects: workspace.projects.map { ($0.id, $0.name) },
+                currentProjectId: workspace.selection.flatMap { workspace.detailSession($0)?.projectId },
                 api: { ClientResourceAPI(transport: try await connection.transport(), route: .pairedDevice) },
                 openSession: openSession)
                 .id(connection.connectedCloudMacID?.uuidString ?? connection.serverID)

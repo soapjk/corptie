@@ -43,7 +43,7 @@ test("route creation rolls back partial binding activation and permits retry wit
 });
 
 
-test("worktree occupancy ignores message deliveries and their admission work while preserving active turn detection", async () => {
+test("worktree occupancy ignores message deliveries and their admission project while preserving active turn detection", async () => {
   const store = new CorptieStore({dbPath:":memory:",configPath:"/unused-route-repository-config",manageProcessEnvironment:false});
   try {
     await store.initialize({resolveDataPath:false});
@@ -58,7 +58,7 @@ test("worktree occupancy ignores message deliveries and their admission work whi
     store.claimAgentTask(created.task.taskId);
     assert.equal(store.getSessionRuntimeBlocker("session:busy",{includeDeliveries:false}),null);
     assert.deepEqual(store.getSessionRuntimeBlocker("session:busy",{includeQueued:false}), {reason:"BACKGROUND_OPERATION"},
-      "claimed work blocks Git even before Provider acknowledgement");
+      "claimed project blocks Git even before Provider acknowledgement");
     // An acknowledged-but-running Provider turn makes the Delivery active.
     store.updateMessageDelivery("delivery:busy",{status:"processing",providerTurnId:"turn:busy"});
     // Finish the admission queue operation; the remaining blocker is the Delivery.

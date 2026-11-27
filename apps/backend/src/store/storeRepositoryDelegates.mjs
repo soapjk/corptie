@@ -30,7 +30,7 @@ const foundationalDelegates = Object.freeze({
     "listProviderThreadBindings", "listActiveProviderSessionIds",
     "hasUnsettledSessionRuntimeWork", "getSessionRuntimeBlocker", "recordProviderThreadBinding",
     "assertLogicalSessionRoute", "retireLogicalSessionWorkspace",
-    "restoreLogicalSessionWorkspace", "assertLogicalWorkSessionBinding"
+    "restoreLogicalSessionWorkspace", "assertLogicalProjectSessionBinding"
   ],
   sessionToolCatalogRepository: [
     "getSessionToolCatalogMaterialization", "listSessionToolCatalogMaterializations",
@@ -141,17 +141,17 @@ const domainDelegates = Object.freeze({
     "deleteAgent"
   ],
   associationAuditRepository: [
-    "auditWorkTaskAssociations", "recordAssociationAudit", "listWorkTaskAssociationAudit"
+    "auditProjectTaskAssociations", "recordAssociationAudit", "listProjectTaskAssociationAudit"
   ],
-  workRepository: [
-    "createWork", "listWorks", "listClientWorkPage",
-    "getWork", "listWorkContributors", "replaceWorkContributors",
-    "updateWork", "deleteWork", "assertWorkAssociations"
+  projectRepository: [
+    "createProject", "listProjects", "listClientProjectPage",
+    "getProject", "listProjectContributors", "replaceProjectContributors",
+    "updateProject", "deleteProject", "assertProjectAssociations"
   ],
   taskRepository: [
     "listTaskCoordinationDispatches",
     "createTask", "setTaskCreationState", "getTaskCreationOrigin", "listTasks",
-    "listTasksByWork", "listTaskPage", "getTask",
+    "listTasksByProject", "listTaskPage", "getTask",
     "getTaskWorkspaceContext", "getTaskBySessionId", "setTaskArchived",
     "updateTask", "getTaskSnapshot", "listTaskSnapshots",
     "reviseTask", "assertTaskAssociations", "addTaskDependency",
@@ -164,7 +164,7 @@ const domainDelegates = Object.freeze({
   ],
   artifactRepository: [
     "createArtifactMetadata", "getArtifact", "listArtifacts", "resourceArtifactPage",
-    "listArtifactsByWork", "countArtifactsByWork", "listArtifactsReferencedByTask",
+    "listArtifactsByProject", "countArtifactsByProject", "listArtifactsReferencedByTask",
     "countArtifactsReferencedByTask", "listArtifactVersionsByArtifactIds", "listArtifactReferencesByArtifactIds",
     "listArtifactAuditByArtifactIds", "updateArtifact", "upsertArtifactSearchDocument",
     "searchArtifactDocuments", "createArtifactVersion", "getArtifactVersion", "relocateArtifactVersion",
@@ -178,9 +178,9 @@ const domainDelegates = Object.freeze({
     "createArtifactReadReceipt", "getArtifactReadReceipt", "hasArtifactTextReadBoundary",
     "reconcileArtifactTurnReadUsage", "appendArtifactStorageAudit", "listArtifactStorageAudit"
   ],
-  projectIntegrationRepository: [
-    "createProjectIntegrationRun", "getProjectIntegrationRun", "listProjectIntegrationRuns",
-    "getLatestProjectIntegrationRun", "updateProjectIntegrationRun", "updateProjectIntegrationItem",
+  repositoryIntegrationRepository: [
+    "createRepositoryIntegrationRun", "getRepositoryIntegrationRun", "listRepositoryIntegrationRuns",
+    "getLatestRepositoryIntegrationRun", "updateRepositoryIntegrationRun", "updateRepositoryIntegrationItem",
     "createWorktreeIntegrationJob", "createWorktreeIntegrationJobIdempotently",
     "getWorktreeIntegrationJob", "getWorktreeIntegrationJobByIdempotencyKey", "listWorktreeIntegrationJobs",
     "getLatestWorktreeIntegrationJob", "readIntegrationBlockerId","listOverlappingQueuedJobIds","listConflictResolutionJobIds","findReplacementIntegrationJobId","listIntegrationRecoveryIds",

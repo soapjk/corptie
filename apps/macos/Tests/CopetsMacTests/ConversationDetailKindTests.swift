@@ -1,7 +1,12 @@
+import Foundation
 import Testing
 @testable import CorptieMac
 
 struct ConversationDetailKindTests {
+    @Test func retiredSessionKindFailsDecoding() {
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(SessionKind.self, from: Data(#""workChat""#.utf8)) }
+    }
+
     @Test func classifiesExplicitSessionKindsWithoutProviderChecks() {
         #expect(ConversationDetailKind.resolve(.assistantChat) == .chatDetail)
         #expect(ConversationDetailKind.resolve(.projectChat) == .projectDetail)

@@ -9,10 +9,10 @@ public struct ClientDetailBusinessScope: Equatable, Sendable {
     public let principalID: String
     public let sessionID: String
     public let taskID: String?
-    public let workID: String?
-    public init(serverID: String, ownerID: String, principalID: String, sessionID: String, taskID: String?, workID: String?) {
+    public let projectID: String?
+    public init(serverID: String, ownerID: String, principalID: String, sessionID: String, taskID: String?, projectID: String?) {
         self.serverID = serverID; self.ownerID = ownerID; self.principalID = principalID
-        self.sessionID = sessionID; self.taskID = taskID; self.workID = workID
+        self.sessionID = sessionID; self.taskID = taskID; self.projectID = projectID
     }
 }
 
@@ -56,7 +56,7 @@ public struct ClientDetailBusinessScope: Equatable, Sendable {
         if let entry = entries.first(where: { !$0.retired && $0.scope == scope }) {
             entry.lastUsed = clock; return entry
         }
-        // A changed Task/Work binding retires, rather than aliases, old data.
+        // A changed Task/Project binding retires, rather than aliases, old data.
         for old in entries where old.scope.serverID == scope.serverID && old.scope.ownerID == scope.ownerID
             && old.scope.sessionID == scope.sessionID && old.scope != scope { old.retire() }
         entries.removeAll { $0.retired }

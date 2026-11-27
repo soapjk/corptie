@@ -25,7 +25,7 @@ final class PadTaskCreationState {
         let pending: Pending?
         let result: ClientTaskCreationResult?
     }
-    let workID: String
+    let projectID: String
     let sourceSessionID: String
     private let serverID: String
     private let address: String
@@ -46,11 +46,11 @@ final class PadTaskCreationState {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var optionsGeneration = 0
 
-    init(workID: String, sourceSessionID: String, connection: PadConnection, defaults: UserDefaults = .standard) {
-        self.workID = workID; self.sourceSessionID = sourceSessionID
+    init(projectID: String, sourceSessionID: String, connection: PadConnection, defaults: UserDefaults = .standard) {
+        self.projectID = projectID; self.sourceSessionID = sourceSessionID
         serverID = connection.serverID; address = connection.address; deviceID = connection.deviceID
         self.defaults = defaults
-        let keyData = try! JSONEncoder().encode([serverID, address, deviceID ?? "", workID])
+        let keyData = try! JSONEncoder().encode([serverID, address, deviceID ?? "", projectID])
         storageKey = "taskCreation:" + SHA256.hash(data: keyData).map { String(format: "%02x", $0) }.joined()
         if let data = defaults.data(forKey: storageKey) {
             if let record = try? JSONDecoder().decode(Record.self, from: data) {
@@ -68,7 +68,7 @@ final class PadTaskCreationState {
 
     var canSubmit: Bool {
         guard !submitting, !loading, pending == nil, result == nil, !recoveryBlocked,
-              let options, options.work.id == workID, options.providerId == draft.providerID,
+              let options, options.project.id == projectID, options.providerId == draft.providerID,
               options.roles.contains(where: { $0.id == draft.roleID }),
               options.providers.contains(where: { $0.id == draft.providerID && $0.available }),
               options.priorities.contains(draft.priority) else { return false }
@@ -91,7 +91,7 @@ final class PadTaskCreationState {
         draft.providerID = id; draft.model = ""; draft.reasoning = ""; options = nil
     }
     func selectParent(_ parent: ClientTask?) {
-        guard pending == nil,!submitting,parent == nil || parent?.workId == workID else {return}
+        guard pending == nil,!submitting,parent == nil || parent?.projectId == projectID else {return}
         draft.parentTaskId=parent?.id; draft.expectedParentResourceVersion=parent?.resourceVersion
     }
 
@@ -108,7 +108,7 @@ final class PadTaskCreationState {
                 providerId: provider.isEmpty ? nil : provider)
             guard matches(connection), !Task.isCancelled, generation == optionsGeneration,
                   draft.providerID == provider else { return }
-            guard next.work.id == workID else { throw ClientConnectionError.invalidResponse }
+            guard next.project.id == projectID else { throw ClientConnectionError.invalidResponse }
             options = next
             if !next.roles.contains(where: { $0.id == draft.roleID }) { draft.roleID = next.roles.first?.id ?? "" }
             if provider.isEmpty { draft.providerID = next.defaultProviderId ?? next.providers.first(where: \.available)?.id ?? "" }
@@ -128,7 +128,7 @@ final class PadTaskCreationState {
         guard matches(connection), canSubmit else { return }
         submitting = true; notice = ""
         defer { submitting = false }
-        var input = ClientTaskCreation(requestId: UUID().uuidString, workId: workID,
+        var input = ClientTaskCreation(requestId: UUID().uuidString, projectId: projectID,
             title: draft.title.trimmingCharacters(in: .whitespacesAndNewlines), mainRoleId: draft.roleID, providerId: draft.providerID)
         input.priority = draft.priority
         input.model = draft.model.isEmpty ? nil : draft.model
@@ -146,7 +146,7 @@ final class PadTaskCreationState {
             guard matches(connection), result == nil else { return }
             // Only codes guaranteed to precede dispatch permit another submission.
             let rejectedCodes: Set<String> = ["INVALID_CREDENTIAL", "INVALID_TASK_CREATION",
-                "INVALID_ENTITY_NAME", "INVALID_FIELD_TYPE", "INVALID_PRIORITY", "TASK_OUTSIDE_WORK", "AGENT_OUTSIDE_WORK",
+                "INVALID_ENTITY_NAME", "INVALID_FIELD_TYPE", "INVALID_PRIORITY", "TASK_OUTSIDE_PROJECT", "TASK_OUTSIDE_WORK", "AGENT_OUTSIDE_PROJECT", "AGENT_OUTSIDE_WORK",
                 "AGENT_NOT_FOUND", "SOURCE_SESSION_CHANGED", "SOURCE_SESSION_NOT_FOUND", "SESSION_NOT_AVAILABLE",
                 "PROVIDER_CAPABILITY_UNAVAILABLE", "CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE", "COMMAND_JOURNAL_FULL"]
             if let error = error as? ClientServiceFailure, rejectedCodes.contains(error.code) {
@@ -195,13 +195,13 @@ final class PadTaskCreationState {
             notice = ClientTaskStartup.failureReasonKey(receipt.errorCode)
             return
         }
-        if receipt.status == "failed", let value = receipt.taskResult, value.workId == workID,
+        if receipt.status == "failed", let value = receipt.taskResult, value.projectId == projectID,
            !value.taskId.isEmpty, value.startupOperationId != nil {
             failedTaskID = value.taskId
             notice = "Task 已保存，但会话未启动。请查看启动状态与恢复，不要重复创建。"
             return
         }
-        if receipt.status == "completed", let value = receipt.taskResult, value.workId == workID,
+        if receipt.status == "completed", let value = receipt.taskResult, value.projectId == projectID,
            !value.taskId.isEmpty, !value.sessionId.isEmpty {
             PadOperationNotifications.shared.complete(.init(id: "environment:\(receipt.requestId)", category: .environment,
                 outcome: .succeeded, name: "Environment preparation", sessionID: value.sessionId),
@@ -219,7 +219,7 @@ final class PadTaskCreationState {
 
     func acceptRecovered(taskId: String, sessionId: String) {
         guard failedTaskID == taskId, !sessionId.isEmpty else { return }
-        result = .init(taskId: taskId, sessionId: sessionId, workId: workID)
+        result = .init(taskId: taskId, sessionId: sessionId, projectId: projectID)
         failedTaskID = nil; notice = "Task 与配套会话已创建。"; flush()
     }
 
