@@ -3,26 +3,66 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { MemorySkillRepository } from "../src/store/repositories/memorySkillRepository.mjs";
 
-function memoryHitFixture(t) {
+const schemaSql = `
+  CREATE TABLE memory_recall_audit (
+    id TEXT PRIMARY KEY, session_id TEXT, phase TEXT NOT NULL, mode TEXT NOT NULL,
+    reason TEXT NOT NULL, scope_json TEXT NOT NULL DEFAULT '{}',
+    candidate_ids_json TEXT NOT NULL DEFAULT '[]', selected_ids_json TEXT NOT NULL DEFAULT '[]',
+    diagnostics_json TEXT NOT NULL DEFAULT '{}', injection_status TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE memory_recall_audit_entries (
+    audit_id TEXT NOT NULL, memory_id TEXT NOT NULL, position INTEGER NOT NULL, entry_json TEXT,
+    PRIMARY KEY (audit_id, memory_id)
+  ) WITHOUT ROWID;
+`;
+
+function fixture(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  db.exec("CREATE TABLE memory_recall_audit(session_id, created_at, selected_ids_json, diagnostics_json, reason)");
-  const insert = db.prepare("INSERT INTO memory_recall_audit VALUES (?, ?, ?, ?, ?)");
-  const add = (session, time, ids, reason, status = "provider_accepted") =>
-    insert.run(session, time, JSON.stringify(ids), JSON.stringify({ injection: { status }, reason }), reason);
-  const repo = new MemorySkillRepository({ selectAll: (sql, args) => db.prepare(sql).all(...args) });
-  return { add, repo };
+  db.exec(schemaSql);
+  const entries = () => db.prepare("SELECT audit_id, memory_id, position, entry_json FROM memory_recall_audit_entries ORDER BY audit_id, position").all();
+  const audit = (id) => db.prepare("SELECT * FROM memory_recall_audit WHERE id = ?").get(id);
+  const repo = new MemorySkillRepository({
+    getDatabase: () => ({ run: (sql, params = []) => db.prepare(sql).run(...params) }),
+    selectAll: (sql, args = []) => db.prepare(sql).all(...args),
+    selectOne: (sql, args = []) => db.prepare(sql).get(...args),
+    scheduleSave: () => {}
+  });
+  // Ordered fixtures bypass the repository because it always stamps the current
+  // time; both rows of an audit land exactly as the write path would store them.
+  const add = (session, time, ids, reason, status = "provider_accepted") => {
+    const id = `recall:${session}:${time}:${reason}`;
+    db.prepare(`INSERT INTO memory_recall_audit
+      (id, session_id, phase, mode, reason, scope_json, candidate_ids_json, selected_ids_json,
+       diagnostics_json, injection_status, created_at) VALUES (?, ?, 'turn', 'auto', ?, '{}', ?, ?, ?, ?, ?)`)
+      .run(id, session, reason, JSON.stringify(ids), JSON.stringify(ids),
+        JSON.stringify({ injection: { status }, candidateEntries: [{ id: "candidate" }] }), status, time);
+    ids.forEach((memoryId, position) => {
+      db.prepare("INSERT OR IGNORE INTO memory_recall_audit_entries (audit_id, memory_id, position, entry_json) VALUES (?, ?, ?, ?)")
+        .run(id, memoryId, position, JSON.stringify(expectedEntry(memoryId)));
+    });
+    return id;
+  };
+  return { db, repo, add, entries, audit };
+}
+
+function expectedEntry(memoryId) {
+  return {
+    id: memoryId, kind: "preference", content: `content ${memoryId}`, ownerType: "global",
+    ownerId: "user:local", primaryTopic: "programming", snapshotAtRecall: true
+  };
 }
 
 test("Memory Hit API keeps the latest accepted diagnostics across cursor boundaries", (t) => {
-  const { add, repo } = memoryHitFixture(t);
+  const { repo, add } = fixture(t);
   add("s", "01", ["a", "b", "d"], "first");
   add("s", "02", ["a", "c"], "second");
   add("s", "02", ["a", "a"], "tie");
   add("s", "03", ["c", "e"], "rejected", "not_selected");
   add("other", "04", ["a"], "unrelated");
   const expected = [["a", "tie", "02"], ["c", "second", "02"], ["b", "first", "01"], ["d", "first", "01"]]
-    .map(([memoryId, reason, lastHitAt]) => ({ memoryId, reason, lastHitAt, diagnostics: { injection: { status: "provider_accepted" }, reason } }));
+    .map(([memoryId, reason, lastHitAt]) => ({ memoryId, reason, lastHitAt, diagnostics: { selectedEntries: [expectedEntry(memoryId)] } }));
   assert.deepEqual(repo.listSessionMemoryHits("s"), expected);
   let cursor = null;
   for (const [i, item] of expected.entries()) {
@@ -36,7 +76,7 @@ test("Memory Hit API keeps the latest accepted diagnostics across cursor boundar
 });
 
 test("Memory Hit ranking ignores accepted hits that a later rejected recall superseded", (t) => {
-  const { add, repo } = memoryHitFixture(t);
+  const { repo, add } = fixture(t);
   add("s", "01", ["b", "d"], "accepted");
   add("s", "02", ["b"], "rejected", "not_selected");
   add("s", "03", ["d"], "accepted");
@@ -47,7 +87,7 @@ test("Memory Hit ranking ignores accepted hits that a later rejected recall supe
 });
 
 test("Memory Hit pages keep the ordering of the full list for every page size", (t) => {
-  const { add, repo } = memoryHitFixture(t);
+  const { repo, add } = fixture(t);
   for (let i = 0; i < 7; i += 1) add("s", String(10 + i), [`m${i}`, `m${(i + 3) % 7}`], `r${i}`);
   const full = repo.listSessionMemoryHits("s").map(hit => hit.memoryId);
   for (const limit of [1, 2, 3, 20]) {
@@ -61,4 +101,71 @@ test("Memory Hit pages keep the ordering of the full list for every page size", 
     } while (cursor);
     assert.deepEqual(paged, full);
   }
+});
+
+test("Recording a recall stores each snapshot once and keeps the audit body small", (t) => {
+  const { repo, entries, audit } = fixture(t);
+  const ids = ["m1", "m2", "m3"];
+  const record = repo.createMemoryRecallAudit({
+    id: "recall:new", sessionId: "s", phase: "turn", mode: "auto", reason: "fresh",
+    scope: {}, candidateIds: ids, selectedIds: ids,
+    diagnostics: {
+      injection: { status: "provider_accepted" }, candidateEntries: [{ id: "m1" }],
+      selectedEntries: ids.map(expectedEntry)
+    }
+  });
+  assert.deepEqual(record.diagnostics.selectedEntries.map(entry => entry.id), ids);
+  assert.deepEqual(entries().map(row => [row.memory_id, row.position]), [["m1", 0], ["m2", 1], ["m3", 2]]);
+  const stored = JSON.parse(audit("recall:new").diagnostics_json);
+  assert.equal(stored.selectedEntries, undefined);
+  assert.deepEqual(stored.candidateEntries, [{ id: "m1" }]);
+  assert.equal(audit("recall:new").injection_status, "provider_accepted");
+  // The list still rebuilds the snapshot array from the entries table.
+  assert.deepEqual(
+    repo.listMemoryRecallAudit({ sessionId: "s" }).map(row => row.diagnostics.selectedEntries.map(entry => entry.id)),
+    [ids]);
+  assert.deepEqual(repo.listSessionMemoryHits("s").map(hit => hit.memoryId), ids);
+});
+
+test("Updating the injection status keeps the column and the audit body in sync", (t) => {
+  const { repo, audit } = fixture(t);
+  repo.createMemoryRecallAudit({
+    id: "recall:injection", sessionId: "s", phase: "turn", mode: "auto", reason: "pending",
+    scope: {}, candidateIds: ["m1"], selectedIds: ["m1"],
+    diagnostics: { selectedEntries: [expectedEntry("m1")] }
+  });
+  assert.equal(repo.listSessionMemoryHits("s").length, 0);
+  assert.equal(repo.updateMemoryRecallAuditInjection("recall:injection", "provider_accepted"), true);
+  assert.equal(audit("recall:injection").injection_status, "provider_accepted");
+  assert.equal(JSON.parse(audit("recall:injection").diagnostics_json).injection.status, "provider_accepted");
+  assert.deepEqual(repo.listSessionMemoryHits("s").map(hit => hit.memoryId), ["m1"]);
+  assert.equal(repo.updateMemoryRecallAuditInjection("recall:injection", "provider_accepted"), false);
+});
+
+test("A recall with hundreds of snapshots is still a single write", (t) => {
+  const { repo, entries } = fixture(t);
+  const ids = Array.from({ length: 300 }, (_, index) => `bulk-${String(index).padStart(3, "0")}`);
+  repo.createMemoryRecallAudit({
+    id: "recall:bulk", sessionId: "s", phase: "applicable_preference", mode: "auto", reason: "bulk",
+    scope: {}, candidateIds: ids, selectedIds: ids,
+    diagnostics: { injection: { status: "provider_accepted" }, selectedEntries: ids.map(expectedEntry) }
+  });
+  assert.deepEqual(entries().map(row => [row.memory_id, row.position]),
+    ids.map((id, position) => [id, position]));
+  assert.equal(repo.listSessionMemoryHits("s").length, 300);
+  const page = repo.listSessionMemoryHitsPage("s", { limit: 20 });
+  assert.equal(page.items.length, 20);
+  assert.equal(page.hasMore, true);
+});
+
+test("A recall recorded before snapshots existed still counts as a hit", (t) => {
+  const { db, repo, add } = fixture(t);
+  add("s", "01", ["legacy"], "old");
+  db.prepare("UPDATE memory_recall_audit_entries SET entry_json = NULL WHERE audit_id = ?").run("recall:s:01:old");
+  db.prepare("UPDATE memory_recall_audit SET diagnostics_json = '{\"injection\":{\"status\":\"provider_accepted\"}}' WHERE id = ?")
+    .run("recall:s:01:old");
+  // No snapshot: the presentation falls back to the current memory, so the hit
+  // must survive with an empty diagnostics object instead of disappearing.
+  assert.deepEqual(repo.listSessionMemoryHits("s"),
+    [{ memoryId: "legacy", reason: "old", lastHitAt: "01", diagnostics: {} }]);
 });

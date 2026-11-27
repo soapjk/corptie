@@ -410,6 +410,7 @@ export class CorptieStore {
       ensureColumn: (...args) => this.ensureColumn(...args),
       runDataMigrationOnce: (...args) => this.runDataMigrationOnce(...args),
       dropColumnIfExists: (...args) => this.dropColumnIfExists(...args),
+      runInTransaction: (...args) => this.runInTransaction(...args),
       steps: {
         migrateSessionLogsForeignKey: (...args) => this.migrateSessionLogsForeignKey(...args),
         migrateWorkspaceCreationRequestAuditReferences: (...args) => this.migrateWorkspaceCreationRequestAuditReferences(...args),

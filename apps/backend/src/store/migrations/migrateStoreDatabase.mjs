@@ -20,6 +20,7 @@ import { migrateTaskCreationState } from "./taskCreationStateMigrations.mjs";
 import { migrateSessionEventStorage } from "./sessionEventEvolutionMigrations.mjs";
 import { ensureMemoryFoundationTables, migrateMemoryMessageSources, quarantineLegacyExtractionNoise,
   quarantinePreModelExtractionCandidates, migrateLegacyMemoryTopics } from "./memoryFoundationMigrations.mjs";
+import { migrateMemoryRecallEntries } from "./memoryRecallEntryMigrations.mjs";
 import { ensureCollaborationDirectoryTables, migrateServiceRoleReference } from "./collaborationDirectoryMigrations.mjs";
 import { ensureHubFoundationTables } from "./hubFoundationMigrations.mjs";
 import { migrateSessionAssociationGuards } from "./sessionAssociationMigrations.mjs";
@@ -41,7 +42,7 @@ export const MIGRATION_PHASES = Object.freeze([
 
 // Ordered schema/data upgrade composition. Store retains connection and transaction ownership.
 // Steps are explicit migration capabilities, not the Store object.
-export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, runDataMigrationOnce, dropColumnIfExists, steps, onProgress }) {
+export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, runDataMigrationOnce, dropColumnIfExists, runInTransaction, steps, onProgress }) {
     // One monotonic counter for the whole pass. Phase alone cannot prove a slow
     // upgrade is still working: a single phase can legitimately run for minutes,
     // and the installer used to kill the process because it had no way to tell
@@ -104,9 +105,19 @@ export function migrateStoreDatabase({ db, selectAll, selectOne, ensureColumn, r
     ensureColumn("memories", "keywords_json", "TEXT NOT NULL DEFAULT '[]'");
     ensureColumn("memories", "applies_to_json", "TEXT NOT NULL DEFAULT '[]'");
     ensureColumn("memories", "delivery_mode", "TEXT NOT NULL DEFAULT 'on_demand'");
+    ensureColumn("memory_recall_audit", "injection_status", "TEXT");
     migrateLegacyMemoryTopics({ db, selectAll, runDataMigrationOnce });
     quarantineLegacyExtractionNoise({ db, selectAll, runDataMigrationOnce });
     quarantinePreModelExtractionCandidates({ db, selectAll, runDataMigrationOnce });
+    migrateMemoryRecallEntries({
+      db, selectOne, runInTransaction,
+      // The rewrite touches every stored recall body, so report each batch:
+      // a slow upgrade must look like progress, not like a hang.
+      onProgress: () => onProgress?.({
+        phase: MIGRATION_PHASES[2], completed: 2, total: MIGRATION_PHASES.length,
+        progressSeq: ++progressSeq, step: "memory-recall-entries"
+      })
+    });
 
     ensureCollaborationDirectoryTables({ db: db });
     report(2); // memory

@@ -293,6 +293,7 @@ export function createStoreRepositories({ getDatabase, getSshWorkspaces, environ
       selectAll: bound.selectAll,
       selectOne: bound.selectOne,
       scheduleSave: bound.scheduleSave,
+      runInTransaction: (...args) => ports.runInTransaction(...args),
       getTask: bound.getTask,
       getSession: bound.getSession
     });

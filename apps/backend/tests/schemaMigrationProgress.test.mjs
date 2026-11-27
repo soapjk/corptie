@@ -14,12 +14,18 @@ test("migration worker emits ordered phase progress during a fresh upgrade", asy
     const events = [];
     await migrateStoreOffMainThread({ dbPath, configPath, dataRoot: root }, progress => events.push(progress));
 
-    assert.equal(events.length, MIGRATION_PHASES.length, "each phase must report once");
-    assert.deepEqual(events.map(e => e.phase), [...MIGRATION_PHASES], "phases must be emitted in order");
-    events.forEach((event, index) => {
-      assert.equal(event.completed, index + 1);
-      assert.equal(event.total, MIGRATION_PHASES.length);
-    });
+    // A phase reports when it completes, and a long rewrite may report progress
+    // in between; what the installer relies on is the order and the monotonic
+    // sequence, not exactly one event per phase.
+    assert.ok(events.length >= MIGRATION_PHASES.length, "every phase must report at least once");
+    assert.deepEqual([...new Set(events.map(e => e.phase))], [...MIGRATION_PHASES], "phases must be emitted in order");
+    assert.deepEqual(events.map(e => e.progressSeq), events.map((_, index) => index + 1),
+      "progressSeq must increase by one for every event");
+    for (const event of events) assert.equal(event.total, MIGRATION_PHASES.length);
+    for (const [index, phase] of MIGRATION_PHASES.entries()) {
+      assert.ok(events.some(event => event.phase === phase && event.completed === index + 1),
+        `${phase} must report its completion`);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -136,9 +136,25 @@ export function ensureMemoryFoundationTables({ db, selectOne }) {
         candidate_ids_json TEXT NOT NULL DEFAULT '[]',
         selected_ids_json TEXT NOT NULL DEFAULT '[]',
         diagnostics_json TEXT NOT NULL DEFAULT '{}',
+        injection_status TEXT,
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_memory_recall_session ON memory_recall_audit(session_id, created_at DESC);
+
+      -- One row per selected memory. The recall snapshot of that memory lives
+      -- here once, instead of once per (audit, selected id) pair inside the
+      -- audit diagnostics, and the Memory Hit list reads it without parsing the
+      -- whole audit body. entry_json stays NULL for audits recorded before
+      -- snapshots existed; readers then fall back to the current memory.
+      CREATE TABLE IF NOT EXISTS memory_recall_audit_entries (
+        audit_id TEXT NOT NULL,
+        memory_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        entry_json TEXT,
+        PRIMARY KEY (audit_id, memory_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS idx_memory_recall_entries_memory
+        ON memory_recall_audit_entries(memory_id, audit_id);
       CREATE INDEX IF NOT EXISTS idx_memory_recall_startup_phase
         ON memory_recall_audit(session_id, phase) WHERE phase = 'startup';
 
