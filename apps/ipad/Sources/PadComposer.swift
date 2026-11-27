@@ -331,8 +331,8 @@ struct PadComposer<Header: View>: View {
     private var mentionSuggestions: [ComposerMentionSuggestion] {
         guard let mentionQuery, workspace.capabilities?.sendMentions == true else { return [] }
         return ComposerMentionCatalog.suggestions(
-            works: workspace.works.map { .init(id: $0.id, name: $0.name) },
-            sessions: workspace.sessions.map { .init(id: $0.id, title: $0.title, workId: $0.workId) },
+            projects: workspace.projects.map { .init(id: $0.id, name: $0.name) },
+            sessions: workspace.sessions.map { .init(id: $0.id, title: $0.title, projectId: $0.projectId) },
             currentSessionID: sessionID, activeMentionIDs: activeMentionIDs, query: mentionQuery.text, abilities: mentionAbilities)
     }
 

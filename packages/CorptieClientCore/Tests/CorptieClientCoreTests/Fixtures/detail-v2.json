@@ -36,7 +36,7 @@
               "props": {},
               "children": [
                 "session",
-                "work"
+                "project"
               ]
             },
             {
@@ -47,10 +47,10 @@
               "children": []
             },
             {
-              "id": "work",
+              "id": "project",
               "kind": "text",
               "props": {},
-              "binding": "workName",
+              "binding": "projectName",
               "children": []
             }
           ],
@@ -65,7 +65,7 @@
       "session-info": {
         "fields": {
           "sessionId": "logical:sample",
-          "workName": "Sample Work"
+          "projectName": "Sample Project"
         },
         "collections": {},
         "actions": {
@@ -106,7 +106,7 @@
         "resultHash": "sha256:2a18b065f6e2a1eee1d3bd8d83f1ca65575cac83dc53a60b463e9213433fadd3",
         "fields": {
           "set": {
-            "workName": "更新后的 Work"
+            "projectName": "更新后的 Project"
           },
           "remove": []
         },

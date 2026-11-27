@@ -4,7 +4,7 @@ import CorptieConversation
 
 struct PadTaskCreationRoute: Identifiable {
     let id = UUID()
-    let workName: String
+    let projectName: String
     let state: PadTaskCreationState
 }
 private struct PadTaskStartupRecoveryRoute: Identifiable { let id: String }
@@ -25,7 +25,7 @@ struct PadTaskCreationSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section(route.workName) {
+                Section(route.projectName) {
                     TextField("Task 名称", text: $state.draft.title)
                         .accessibilityIdentifier("task-create-title")
                     Text(EntityTitlePolicy.guidance)
@@ -44,7 +44,7 @@ struct PadTaskCreationSheet: View {
                                 } else { state.selectParent(nil) }
                             })) {
                                 Text("独立 Task").tag(String?.none)
-                                ForEach(workspace.tasks.filter{$0.workId == state.workID && $0.hierarchy?.canCreateChild == true}) {
+                                ForEach(workspace.tasks.filter{$0.projectId == state.projectID && $0.hierarchy?.canCreateChild == true}) {
                                     Text($0.title).tag(Optional($0.id))
                                 }
                             }.disabled(state.pending != nil || state.submitting)

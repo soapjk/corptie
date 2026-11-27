@@ -384,7 +384,7 @@ extension PadWorkspace {
                     // Collapse event bursts; inventory pages wait for pagination, timeline-only refreshes respond promptly.
                     let delayMs: Int
                     if inventoryDirty {
-                        let pages = max(1, (works.count + 49) / 50) + max(1, (tasks.count + 49) / 50) + max(1, (sessions.count + 49) / 50)
+                        let pages = max(1, (projects.count + 49) / 50) + max(1, (tasks.count + 49) / 50) + max(1, (sessions.count + 49) / 50)
                         delayMs = max(500, (pages + 2) * 150)
                     } else {
                         delayMs = 60
@@ -417,17 +417,17 @@ extension PadWorkspace {
             let generation = inventoryGeneration
             let api = ClientInventory(transport: transport)
             // Re-read the loaded prefix, preserving pagination coverage and applying deletions.
-            var newWorks: [ClientWork] = [], newTasks: [ClientTask] = [], newSessions: [ClientSession] = []
-            var wc: String?, tc: String?, sc: String?
+            var newProjects: [ClientProject] = [], newTasks: [ClientTask] = [], newSessions: [ClientSession] = []
+            var nextProjectCursor: String?, tc: String?, sc: String?
             var requests = 0
-            let workBudget = max(1, (works.count + 49) / 50) + 2
+            let projectBudget = max(1, (projects.count + 49) / 50) + 2
             let taskBudget = max(1, (tasks.count + 49) / 50) + 2
             let sessionBudget = max(1, (sessions.count + 49) / 50) + 2
             repeat {
-                requests += 1; guard requests <= workBudget else { throw ClientConnectionError.invalidResponse }
-                let page = try await api.works(cursor: wc); newWorks = Self.merge(newWorks, page.items); wc = page.nextCursor
+                requests += 1; guard requests <= projectBudget else { throw ClientConnectionError.invalidResponse }
+                let page = try await api.projects(cursor: nextProjectCursor); newProjects = Self.merge(newProjects, page.items); nextProjectCursor = page.nextCursor
             }
-            while wc != nil && newWorks.count < max(50, works.count)
+            while nextProjectCursor != nil && newProjects.count < max(50, projects.count)
             requests = 0
             repeat {
                 requests += 1; guard requests <= taskBudget else { throw ClientConnectionError.invalidResponse }
@@ -442,11 +442,11 @@ extension PadWorkspace {
             while sc != nil && newSessions.count < max(50, sessions.count)
             try Task.checkCancellation()
             guard generation == inventoryGeneration else { inventoryDirty = true; messagesDirty = true; return }
-            let changed = works != newWorks || tasks != newTasks || sessions != newSessions
-            if works != newWorks { works = newWorks }
+            let changed = projects != newProjects || tasks != newTasks || sessions != newSessions
+            if projects != newProjects { projects = newProjects }
             if tasks != newTasks { tasks = newTasks }
             if sessions != newSessions { sessions = newSessions }
-            workCursor = wc; taskCursor = tc; sessionCursor = sc
+            projectCursor = nextProjectCursor; taskCursor = tc; sessionCursor = sc
             if changed { rebuildGroups() }
             // Never change selection in response to another Session's events.
         }

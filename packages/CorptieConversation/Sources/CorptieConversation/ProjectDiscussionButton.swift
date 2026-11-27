@@ -25,8 +25,8 @@ public struct SessionSelectionPressStyle: PrimitiveButtonStyle {
 
 #endif
 
-/// Shared Work-outline entry. Platform hosts choose hit area and navigation action.
-public struct WorkDiscussionButton: View {
+/// Shared Project-outline entry. Platform hosts choose hit area and navigation action.
+public struct ProjectDiscussionButton: View {
     let isSelected: Bool
     let isRunning: Bool
     let isActive: Bool
@@ -55,7 +55,7 @@ public struct WorkDiscussionButton: View {
 
     public var body: some View {
         Button(action: action) {
-            WorkDiscussionLabel(isSelected: isSelected, isRunning: isRunning, isActive: isActive,
+            ProjectDiscussionLabel(isSelected: isSelected, isRunning: isRunning, isActive: isActive,
                 hasUnread: hasUnread, title: title, minimumHitHeight: minimumHitHeight, isHovering: isHovering)
         }
 #if os(macOS)
@@ -73,7 +73,7 @@ public struct WorkDiscussionButton: View {
 
 /// The same compact badge for a direct discussion button and an overflow Menu.
 /// Larger touch targets surround the badge without increasing its visual size.
-public struct WorkDiscussionLabel: View {
+public struct ProjectDiscussionLabel: View {
     private let isSelected: Bool
     private let isRunning: Bool
     private let isActive: Bool
@@ -113,7 +113,7 @@ public struct WorkDiscussionLabel: View {
     }
 }
 
-public struct WorkGroupCardSurface: ViewModifier {
+public struct ProjectGroupCardSurface: ViewModifier {
     public init() {}
     public func body(content: Content) -> some View {
         content.padding(.horizontal, 6).padding(.vertical, 5)

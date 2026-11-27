@@ -21,9 +21,9 @@ import Testing
     @Test func oldSuccessfulCreationAndNewPartialFailureBothDecode() throws {
         let decoder = JSONDecoder()
         let old = try decoder.decode(ClientTaskCreationResult.self,
-            from: Data(#"{"taskId":"t","sessionId":"s","workId":"w"}"#.utf8))
+            from: Data(#"{"taskId":"t","sessionId":"s","projectId":"w"}"#.utf8))
         #expect(old.startupOperationId == nil)
-        let failed = try decoder.decode(ClientCommandReceipt.self, from: Data(#"{"schemaVersion":1,"requestId":"r","sessionId":"source","kind":"create_task","status":"failed","errorCode":"PARENT_WORKTREE_DIRTY","updatedAt":"now","taskResult":{"taskId":"t","sessionId":"","workId":"w","startupOperationId":"failed"}}"#.utf8))
+        let failed = try decoder.decode(ClientCommandReceipt.self, from: Data(#"{"schemaVersion":1,"requestId":"r","sessionId":"source","kind":"create_task","status":"failed","errorCode":"PARENT_WORKTREE_DIRTY","updatedAt":"now","taskResult":{"taskId":"t","sessionId":"","projectId":"w","startupOperationId":"failed"}}"#.utf8))
         #expect(failed.taskResult?.taskId == "t")
         #expect(failed.taskResult?.startupOperationId == "failed")
         #expect(failed.status != "completed")
@@ -45,7 +45,7 @@ private actor StartupProbe {
         } else if paired {
             #expect(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "task:child")
         }
-        let data = Data(#"{"taskId":"task:child","workId":"work","parentTaskId":"parent","status":"failed","startupOperationId":"startup:failed","sessionId":null,"canRetry":true,"error":{"code":"PARENT_WORKTREE_DIRTY","retryable":true}}"#.utf8)
+        let data = Data(#"{"taskId":"task:child","projectId":"project","parentTaskId":"parent","status":"failed","startupOperationId":"startup:failed","sessionId":null,"canRetry":true,"error":{"code":"PARENT_WORKTREE_DIRTY","retryable":true}}"#.utf8)
         return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
 }

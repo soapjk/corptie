@@ -484,8 +484,8 @@ final class PadNotificationManager {
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
 
-    func syncSessions(_ sessions: [ClientSession], works: [ClientWork], tasks: [ClientTask]) {
-        let resourceIndex = NotificationResourceIndex(works: works, tasks: tasks, sessions: sessions)
+    func syncSessions(_ sessions: [ClientSession], projects: [ClientProject], tasks: [ClientTask]) {
+        let resourceIndex = NotificationResourceIndex(projects: projects, tasks: tasks, sessions: sessions)
         let snapshots = sessions.compactMap {
             PadSessionNotificationSnapshot($0, resourceContext: resourceIndex.context(forSessionID: $0.id))
         }
@@ -496,11 +496,11 @@ final class PadNotificationManager {
 
     func syncAutomations(
         _ items: [ClientControlItem],
-        works: [ClientWork],
+        projects: [ClientProject],
         tasks: [ClientTask],
         sessions: [ClientSession]
     ) {
-        let resourceIndex = NotificationResourceIndex(works: works, tasks: tasks, sessions: sessions)
+        let resourceIndex = NotificationResourceIndex(projects: projects, tasks: tasks, sessions: sessions)
         guard !automationEventFeedAvailable else { return }
         let events = automationReducer.events(for: items, resourceIndex: resourceIndex)
         guard preferences.notifyOnAutomations else { return }

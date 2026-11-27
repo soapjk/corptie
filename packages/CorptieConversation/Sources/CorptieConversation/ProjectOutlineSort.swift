@@ -1,6 +1,6 @@
 import Foundation
 
-public enum WorkOutlineSort: String, CaseIterable, Sendable {
+public enum ProjectOutlineSort: String, CaseIterable, Sendable {
     case standard, updated, name
 
     public var title: String {
@@ -38,9 +38,9 @@ public enum WorkOutlineSort: String, CaseIterable, Sendable {
     }
 }
 
-/// Keeps expanded Work groups compact until the user explicitly asks to see
+/// Keeps expanded Project groups compact until the user explicitly asks to see
 /// the remaining active Tasks. Search and archive projections stay complete.
-public enum WorkOutlineTaskDisclosurePolicy {
+public enum ProjectOutlineTaskDisclosurePolicy {
     public static let defaultVisibleCount = 5
 
     public static func visibleCount(
@@ -71,26 +71,30 @@ public enum WorkOutlineTaskDisclosurePolicy {
 }
 
 /// Both clients persist only explicit expansion: newly discovered groups stay folded.
-public struct WorkOutlineExpansionStore {
-    private static let worksKey = "corptie.workOutline.expandedWorkIDs.v2"
-    private static let chatKey = "corptie.workOutline.chatExpanded.v2"
+public struct ProjectOutlineExpansionStore {
+    private static let projectsKey = "corptie.projectOutline.expandedProjectIDs.v2"
+    private static let chatKey = "corptie.projectOutline.chatExpanded.v2"
     private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     public func load() -> Set<String> {
-        if let saved = defaults.stringArray(forKey: Self.worksKey) { return Set(saved) }
+        if let saved = defaults.stringArray(forKey: Self.projectsKey) { return Set(saved) }
+        if let saved = defaults.stringArray(forKey: "corptie.workOutline.expandedWorkIDs.v2") { return Set(saved) }
         // Mobile already recorded explicit expansions; desktop's old inverse
         // preference cannot distinguish untouched groups from user expansions.
         return Set(defaults.stringArray(forKey: "corptie.mobile.expandedWorkIDs.v1") ?? [])
     }
 
     public func save(_ ids: Set<String>) {
-        defaults.set(ids.sorted(), forKey: Self.worksKey)
+        defaults.set(ids.sorted(), forKey: Self.projectsKey)
     }
 
     public func loadChat() -> Bool {
         if defaults.object(forKey: Self.chatKey) != nil { return defaults.bool(forKey: Self.chatKey) }
+        if defaults.object(forKey: "corptie.workOutline.chatExpanded.v2") != nil {
+            return defaults.bool(forKey: "corptie.workOutline.chatExpanded.v2")
+        }
         if defaults.object(forKey: "console.workOutline.assistantCollapsed.v1") != nil {
             return !defaults.bool(forKey: "console.workOutline.assistantCollapsed.v1")
         }

@@ -19,7 +19,7 @@ private struct PadWorktreeLocalStateSheet: View {
     let worktree: ClientManagedWorktree
     let connection: PadConnection
     @Environment(\.dismiss) private var dismiss
-    @State private var state: ClientWorkLocalState?
+    @State private var state: ClientProjectLocalState?
     @State private var error: String?
 
     var body: some View {
@@ -77,8 +77,8 @@ struct PadWorktreeManagementView: View {
     @State private var pendingGitOperation: PadPendingGitOperation?
     @State private var pendingSync: ClientManagedWorktree?
     @State private var pendingCleanup: [ClientManagedWorktree] = []
-    @State private var scannedMainProject: ClientManagedGitProject?
-    @State private var scanningMainProject = false
+    @State private var scannedMainRepository: ClientManagedGitRepository?
+    @State private var scanningMainRepository = false
     @State private var planScope: PadWorktreePlanScope?
     @State private var showingJobReview = false
     @State private var planSheetDismissed = true
@@ -159,15 +159,15 @@ struct PadWorktreeManagementView: View {
                 : "请先解决并暂存所有冲突。完成后可回到集成任务继续验证。"))
         }
         .sheet(item: $planScope, onDismiss: {
-            scannedMainProject = nil
+            scannedMainRepository = nil
             planSheetDismissed = true
             if reviewAfterPlanDismissal {
                 reviewAfterPlanDismissal = false
                 showingJobReview = true
             }
         }) { scope in
-            if let project = scope == .main ? scannedMainProject : manager.detail?.project {
-                PadWorktreePlanSheet(project: project, scope: scope) { operation, sources, target in
+            if let inventory = scope == .main ? scannedMainRepository : manager.detail?.inventory {
+                PadWorktreePlanSheet(inventory: inventory, scope: scope) { operation, sources, target in
                     Task {
                         let previousJobID = manager.visibleJob?.id
                         await manager.preparePlan(operation: operation, sources: sources,
@@ -247,7 +247,7 @@ struct PadWorktreeManagementView: View {
         ToolbarItemGroup(placement: .primaryAction) {
             if manager.loading || manager.planning { ProgressView().controlSize(.small) }
             Menu {
-                if let targets = manager.detail?.project.worktrees.filter({ $0.isStaleRegistration && deletionBlocker($0) == nil }), !targets.isEmpty {
+                if let targets = manager.detail?.inventory.worktrees.filter({ $0.isStaleRegistration && deletionBlocker($0) == nil }), !targets.isEmpty {
                     Button("清理 \(targets.count) 个失效登记", systemImage: "trash", role: .destructive) { pendingCleanup = targets }
                 }
                 if let targets = cleanupTargets, !targets.isEmpty {
@@ -269,11 +269,11 @@ struct PadWorktreeManagementView: View {
             Task { await manager.select(id, connection: connection) }
         })) {
             Section {
-                ForEach(hierarchyWorktrees(detail.project)) { worktree in
+                ForEach(hierarchyWorktrees(detail.inventory)) { worktree in
                     worktreeRow(worktree).tag(worktree.worktreeId)
                 }
             } header: {
-                Text("\(detail.project.worktrees.count) 个 Worktree")
+                Text("\(detail.inventory.worktrees.count) 个 Worktree")
             }
         }
         .listStyle(.sidebar)
@@ -305,21 +305,30 @@ struct PadWorktreeManagementView: View {
         .padding(.leading, worktree.hierarchy?.role == "child" ? 16 : 0)
     }
 
-    private func hierarchyWorktrees(_ project: ClientManagedGitProject) -> [ClientManagedWorktree] {
-        let byID=Dictionary(project.worktrees.map { ($0.worktreeId,$0) }, uniquingKeysWith: { $1 })
-        return TaskHierarchyIndex.visibleOrder(nodes:project.worktrees.map {
-            .init(id:$0.worktreeId, workId:project.repositoryId, parentTaskId:$0.hierarchy?.parentWorktreeId)
-        }, expanded:expandedParentWorktrees).compactMap { byID[$0] }
+    private func hierarchyWorktrees(_ inventory: ClientManagedGitRepository) -> [ClientManagedWorktree] {
+        // The inventory already scopes these edges to one repository.
+        let groups = Dictionary(grouping: inventory.worktrees, by: { $0.hierarchy?.parentWorktreeId })
+        var stack = Array((groups[nil] ?? []).reversed())
+        var visible: [ClientManagedWorktree] = []
+        var seen = Set<String>()
+        while let tree = stack.popLast() {
+            guard seen.insert(tree.worktreeId).inserted else { continue }
+            visible.append(tree)
+            if expandedParentWorktrees.contains(tree.worktreeId), let children = groups[tree.worktreeId] {
+                stack.append(contentsOf: children.reversed())
+            }
+        }
+        return visible
     }
 
     private func detailPane(_ detail: ClientManagedRepositoryDetail) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
-                if detail.project.worktrees.count > 1 {
+                if detail.inventory.worktrees.count > 1 {
                     Picker("Worktree", selection: Binding(get: { manager.selectedWorktreeID ?? "" }, set: { id in
                         Task { await manager.select(id, connection: connection) }
                     })) {
-                        ForEach(detail.project.worktrees) { worktree in
+                        ForEach(detail.inventory.worktrees) { worktree in
                             Text((worktree.hierarchy?.role == "child" ? "↳ " : "") + (worktree.branchName ?? worktree.path)).tag(worktree.worktreeId)
                         }
                     }
@@ -327,7 +336,7 @@ struct PadWorktreeManagementView: View {
                     .labelsHidden()
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                integrationActions(detail.project)
+                integrationActions(detail.inventory)
                 if let worktree = manager.selectedWorktree {
                     worktreeOverview(worktree)
                     worktreeChanges(worktree)
@@ -343,31 +352,31 @@ struct PadWorktreeManagementView: View {
         .refreshable { await manager.load(repository.id, connection: connection, force: true) }
     }
 
-    private func integrationActions(_ project: ClientManagedGitProject) -> some View {
+    private func integrationActions(_ inventory: ClientManagedGitRepository) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
-                scanningMainProject = true
+                scanningMainRepository = true
                 Task {
-                    defer { scanningMainProject = false }
+                    defer { scanningMainRepository = false }
                     do {
                         let api = ClientWorktreeAPI(transport: try await connection.transport())
                         let scanned = try await api.repository(repository.id, forceFresh: true)
                         guard manager.detail?.repository.id == scanned.repository.id else { return }
-                        scannedMainProject = scanned.project
+                        scannedMainRepository = scanned.inventory
                         planScope = .main
                     } catch { manager.errorMessage = error.localizedDescription }
                 }
             } label: {
-                Label(scanningMainProject ? "正在扫描工作树…" : "一键合并至 main", systemImage: "arrow.triangle.merge")
+                Label(scanningMainRepository ? "正在扫描工作树…" : "一键合并至 main", systemImage: "arrow.triangle.merge")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(scanningMainProject || manager.planning || manager.jobBusy
+            .disabled(scanningMainRepository || manager.planning || manager.jobBusy
                 || ["queued", "running", "paused", "cancellation_requested", "replanning"].contains(manager.visibleJob?.status ?? ""))
             .accessibilityIdentifier("worktree.integrate.preflight")
 
             HStack {
-                Text("\(project.pendingWorktreeCount) 个待合并 Worktree")
+                Text("\(inventory.pendingWorktreeCount) 个待合并 Worktree")
                     .font(.footnote).foregroundStyle(.secondary)
                 Spacer()
                 Button("自选范围…") { planScope = .custom }
@@ -639,7 +648,7 @@ struct PadWorktreeManagementView: View {
     }
 
     private var cleanupTargets: [ClientManagedWorktree]? {
-        manager.detail?.project.worktrees.filter { !$0.isMain && !$0.isStaleRegistration && deletionBlocker($0) == nil }
+        manager.detail?.inventory.worktrees.filter { !$0.isMain && !$0.isStaleRegistration && deletionBlocker($0) == nil }
     }
 
     private func deletionBlocker(_ worktree: ClientManagedWorktree) -> String? {
@@ -714,7 +723,7 @@ struct PadWorktreeManagementView: View {
         .disabled(!manager.busyWorktreeIDs.isEmpty || manager.planning
                   || worktree.availability != "available" || worktree.operationState != nil)
     }
-    private func serviceLabel(_ service: ClientProjectServiceStatus) -> String {
+    private func serviceLabel(_ service: ClientRepositoryServiceStatus) -> String {
         if service.running == true, service.healthy == true { return "运行正常" }
         if service.running == true { return "运行异常" }
         return "已停止"
@@ -804,8 +813,8 @@ enum PadWorktreePlanDefaults {
         tree.hierarchy == nil && !tree.isMain && tree.availability == "available" && tree.branchName != nil
             && !tree.isDetached && tree.operationState == nil && tree.conflictFiles.isEmpty
     }
-    static func sources(in project: ClientManagedGitProject) -> [String] {
-        project.worktrees.filter { eligible($0) && $0.pendingIntegration }.map(\.worktreeId)
+    static func sources(in inventory: ClientManagedGitRepository) -> [String] {
+        inventory.worktrees.filter { eligible($0) && $0.pendingIntegration }.map(\.worktreeId)
     }
 }
 
@@ -813,27 +822,27 @@ enum PadWorktreePlanScope: String, Identifiable {
     case main, custom
     var id: Self { self }
 
-    func candidates(in project: ClientManagedGitProject) -> [ClientManagedWorktree] {
-        project.worktrees.filter { self == .main ? !$0.isMain && $0.availability == "available" && !$0.isDetached && $0.branchName != nil : PadWorktreePlanDefaults.eligible($0) }
+    func candidates(in inventory: ClientManagedGitRepository) -> [ClientManagedWorktree] {
+        inventory.worktrees.filter { self == .main ? !$0.isMain && $0.availability == "available" && !$0.isDetached && $0.branchName != nil : PadWorktreePlanDefaults.eligible($0) }
     }
 }
 
 private struct PadWorktreePlanSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let project: ClientManagedGitProject
+    let inventory: ClientManagedGitRepository
     let scope: PadWorktreePlanScope
     let submit: (ClientWorktreePlanOperation, [String], String) -> Void
     @State private var operation = ClientWorktreePlanOperation.merge
     @State private var sources: [String]
     @State private var target: String
 
-    init(project: ClientManagedGitProject, scope: PadWorktreePlanScope, submit: @escaping (ClientWorktreePlanOperation, [String], String) -> Void) {
-        self.project = project
+    init(inventory: ClientManagedGitRepository, scope: PadWorktreePlanScope, submit: @escaping (ClientWorktreePlanOperation, [String], String) -> Void) {
+        self.inventory = inventory
         self.submit = submit
         self.scope = scope
         _operation = State(initialValue: scope == .main ? .integrate : .merge)
-        _sources = State(initialValue: scope.candidates(in: project).filter(\.pendingIntegration).map(\.worktreeId))
-        _target = State(initialValue: project.mainWorktreeId)
+        _sources = State(initialValue: scope.candidates(in: inventory).filter(\.pendingIntegration).map(\.worktreeId))
+        _target = State(initialValue: inventory.mainWorktreeId)
     }
 
     var body: some View {
@@ -849,13 +858,13 @@ private struct PadWorktreePlanSheet: View {
                 Section("来源 Worktree") {
                     HStack {
                         Button(scope == .main ? "全选" : "全选待合并") {
-                            sources = scope == .main ? scope.candidates(in: project).map(\.worktreeId) : PadWorktreePlanDefaults.sources(in: project)
+                            sources = scope == .main ? scope.candidates(in: inventory).map(\.worktreeId) : PadWorktreePlanDefaults.sources(in: inventory)
                         }
                         Spacer()
                         Button("清空") { sources = [] }
                     }
                     .font(.footnote)
-                    ForEach(scope.candidates(in: project)) { tree in
+                    ForEach(scope.candidates(in: inventory)) { tree in
                         Toggle(isOn: Binding(
                             get: { sources.contains(tree.worktreeId) },
                             set: { enabled in
@@ -874,14 +883,14 @@ private struct PadWorktreePlanSheet: View {
                 if scope == .custom && sources.count > 1 {
                     Section("执行顺序") {
                         ForEach(sources, id: \.self) { id in
-                            Text(project.worktrees.first { $0.worktreeId == id }?.branchName ?? id)
+                            Text(inventory.worktrees.first { $0.worktreeId == id }?.branchName ?? id)
                         }
                         .onMove { offsets, destination in sources.move(fromOffsets: offsets, toOffset: destination) }
                     }
                 }
                 if scope == .custom {
                     Picker("目标分支", selection: $target) {
-                        ForEach(project.worktrees.filter { $0.hierarchy == nil && $0.availability == "available" && $0.branchName != nil && !$0.isDetached && $0.operationState == nil && $0.conflictFiles.isEmpty }) { tree in
+                        ForEach(inventory.worktrees.filter { $0.hierarchy == nil && $0.availability == "available" && $0.branchName != nil && !$0.isDetached && $0.operationState == nil && $0.conflictFiles.isEmpty }) { tree in
                             Text(tree.branchName ?? tree.path).tag(tree.worktreeId)
                         }
                     }

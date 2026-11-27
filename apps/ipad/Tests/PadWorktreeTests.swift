@@ -313,11 +313,11 @@ struct PadWorktreeTests {
         let json = #"{"repositoryId":"repo:test","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","pendingWorktreeCount":2,"worktrees":["#
             + [tree("main", main: true, pending: false), tree("one", pending: true),
                parent, tree("two", pending: true)].joined(separator: ",") + "]}"
-        let project = try JSONDecoder().decode(ClientManagedGitProject.self, from: Data(json.utf8))
-        let candidates = PadWorktreePlanScope.main.candidates(in: project)
+        let inventory = try JSONDecoder().decode(ClientManagedGitRepository.self, from: Data(json.utf8))
+        let candidates = PadWorktreePlanScope.main.candidates(in: inventory)
         #expect(candidates.map(\.worktreeId) == ["one", "parent", "two"])
         #expect(candidates.filter(\.pendingIntegration).map(\.worktreeId) == ["one", "two"])
-        #expect(PadWorktreePlanDefaults.sources(in: project) == ["one", "two"])
+        #expect(PadWorktreePlanDefaults.sources(in: inventory) == ["one", "two"])
     }
 
     @Test func individualOperationUsesStateAwareDefaultsAndRequiresExplicitProtectionDecision() throws {
@@ -363,7 +363,7 @@ struct PadWorktreeTests {
     }
 
     nonisolated static let job = #"{"id":"job:test","repositoryId":"repo:test","status":"awaiting_confirmation","availableActions":["confirm","cancel"],"phase":"plan","planFingerprint":"fingerprint:one","createdAt":"now","updatedAt":"now","plan":{"repositoryId":"repo:test","mainWorktreeId":"main","mainPath":"/repo","mainHeadBefore":"abc","inventoryVersion":"1","mergeOrder":[],"blockingRisks":[],"items":[]},"progress":{"completed":0,"total":1,"fraction":0}}"#
-    private static let repository = #"{"repository":{"id":"repo:test","path":"/repo","name":"Repo","discoveredAt":"now","lastValidatedAt":"now","mainPath":"/repo","availability":"available","worktreeCount":0},"project":{"repositoryId":"repo:test","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","mainBranch":"main","mainHeadOid":"abc","pendingWorktreeCount":0,"worktrees":[]},"latestJob":null}"#
+    private static let repository = #"{"repository":{"id":"repo:test","path":"/repo","name":"Repo","discoveredAt":"now","lastValidatedAt":"now","mainPath":"/repo","availability":"available","worktreeCount":0},"inventory":{"repositoryId":"repo:test","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","mainBranch":"main","mainHeadOid":"abc","pendingWorktreeCount":0,"worktrees":[]},"latestJob":null}"#
 }
 
 private final class WorktreeStateProtocol: URLProtocol, @unchecked Sendable {
@@ -388,7 +388,7 @@ private final class WorktreeStateProtocol: URLProtocol, @unchecked Sendable {
         let status = isPost ? (Self.failPost ? 400 : 200) : (Self.serveRepository && isRepository ? 200 : 503)
         let json = status == 400 ? #"{"code":"BRANCH_OPERATION_INVALID","error":"invalid operation"}"#
             : status == 503 ? #"{"code":"READ_UNAVAILABLE","error":"unavailable"}"#
-            : isRepository ? #"{"repository":{"id":"repo:test","path":"/repo","name":"Repo","discoveredAt":"now","lastValidatedAt":"now","mainPath":"/repo","availability":"available","worktreeCount":0},"project":{"repositoryId":"repo:test","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","mainBranch":"main","mainHeadOid":"abc","pendingWorktreeCount":0,"worktrees":[]},"latestJob":null}"#
+            : isRepository ? #"{"repository":{"id":"repo:test","path":"/repo","name":"Repo","discoveredAt":"now","lastValidatedAt":"now","mainPath":"/repo","availability":"available","worktreeCount":0},"inventory":{"repositoryId":"repo:test","inventoryVersion":"1","mainWorktreeId":"main","mainPath":"/repo","mainBranch":"main","mainHeadOid":"abc","pendingWorktreeCount":0,"worktrees":[]},"latestJob":null}"#
             : request.url!.path.hasSuffix("integration-plans") ? "{\"job\":\(PadWorktreeTests.job)}"
             : request.url!.path.hasSuffix("/cancel")
                 ? "{\"job\":\(PadWorktreeTests.job.replacingOccurrences(of: "awaiting_confirmation", with: "canceled"))}"

@@ -2,25 +2,25 @@ import SwiftUI
 import CorptieClientCore
 import CorptieConversation
 
-/// Dialogs and sheets for touch-based Work / Task management actions.
+/// Dialogs and sheets for touch-based Project / Task management actions.
 enum PadEntityRoute: Identifiable {
     case createChat
-    case createWork
-    case editWork(ClientWork)
+    case createProject
+    case editProject(ClientProject)
     case renameTask(ClientTask)
     case editTask(ClientTask)
     case deleteTask(ClientTask)
-    case deleteWork(ClientWork)
+    case deleteProject(ClientProject)
 
     var id: String {
         switch self {
         case .createChat: return "create-chat"
-        case .createWork: return "create-work"
-        case .editWork(let w): return "edit-work-\(w.id)"
+        case .createProject: return "create-project"
+        case .editProject(let project): return "edit-project-\(project.id)"
         case .renameTask(let t): return "rename-task-\(t.id)"
         case .editTask(let t): return "edit-task-\(t.id)"
         case .deleteTask(let t): return "delete-task-\(t.id)"
-        case .deleteWork(let w): return "delete-work-\(w.id)"
+        case .deleteProject(let project): return "delete-project-\(project.id)"
         }
     }
 }
@@ -131,14 +131,14 @@ struct PadCreateChatSheet: View {
     }
 }
 
-struct PadCreateWorkSheet: View {
+struct PadCreateProjectSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var description = ""
     @State private var selectedRoles: Set<String> = []
-    @State private var options: ClientWorkCreationOptions?
+    @State private var options: ClientProjectCreationOptions?
     @State private var error: String?
     @State private var loading = false
 
@@ -182,7 +182,7 @@ struct PadCreateWorkSheet: View {
             }
             .task { await loadOptions() }
             .onChange(of: commands.outcome) { _, outcome in
-                if outcome?.pending.kind == "work_create", outcome?.status == "completed" { dismiss() }
+                if outcome?.pending.kind == "project_create", outcome?.status == "completed" { dismiss() }
             }
         }
         .interactiveDismissDisabled(commands.submitting)
@@ -192,7 +192,7 @@ struct PadCreateWorkSheet: View {
         loading = true; error = nil
         defer { loading = false }
         do {
-            options = try await ClientSessionAPI(transport: connection.transport()).workCreationOptions()
+            options = try await ClientSessionAPI(transport: connection.transport()).projectCreationOptions()
         } catch let failure as ClientServiceFailure where ["CAPABILITY_UNSUPPORTED", "ROUTE_NOT_AVAILABLE"].contains(failure.code) {
             error = "此 Mac 服务端尚未支持新增项目，请更新服务端后重试。"
         } catch { self.error = PadConnection.explain(error) }
@@ -200,32 +200,32 @@ struct PadCreateWorkSheet: View {
 
     private func create() async {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let receipt = await commands.run(connection, target: .work("new"), kind: "work_create", label: "新增项目") { api, requestID in
-            try await api.createWork(ClientWorkCreation(requestId: requestID, name: title,
+        let receipt = await commands.run(connection, target: .project("new"), kind: "project_create", label: "新增项目") { api, requestID in
+            try await api.createProject(ClientProjectCreation(requestId: requestID, name: title,
                 description: description, contributorRoleIds: selectedRoles.sorted()))
         }
         if receipt?.status == "completed" { dismiss() }
     }
 }
 
-struct PadEditWorkSheet: View {
+struct PadEditProjectSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
-    let work: ClientWork
+    let project: ClientProject
     let onFinished: () -> Void
     @State private var name: String
     @State private var submitting = false
     @State private var commandNotice: String?
-    @State private var localState: ClientWorkLocalState?
+    @State private var localState: ClientProjectLocalState?
     @State private var supportsLocalState = false
     @Environment(\.dismiss) private var dismiss
 
-    init(connection: PadConnection, commands: PadEntityCommandState, work: ClientWork, onFinished: @escaping () -> Void) {
+    init(connection: PadConnection, commands: PadEntityCommandState, project: ClientProject, onFinished: @escaping () -> Void) {
         self.connection = connection
         self.commands = commands
-        self.work = work
+        self.project = project
         self.onFinished = onFinished
-        _name = State(initialValue: work.name)
+        _name = State(initialValue: project.name)
     }
 
     var body: some View {
@@ -243,9 +243,9 @@ struct PadEditWorkSheet: View {
                             let expectedScope = "\(connection.serverID)|\(connection.address)"
                             dismiss()
                             Task { @MainActor in
-                                let receipt = await commands.run(connection, target: .work(work.id),
-                                    kind: ClientWorkCommand.repairLocalState.kind, label: "修复本地目录") { api, requestID in
-                                    try await api.workCommand(workId: work.id, command: .repairLocalState,
+                                let receipt = await commands.run(connection, target: .project(project.id),
+                                    kind: ClientProjectCommand.repairLocalState.kind, label: "修复本地目录") { api, requestID in
+                                    try await api.projectCommand(projectId: project.id, command: .repairLocalState,
                                         body: ClientEntityRequest(requestId: requestID))
                                 }
                                 let outcome: OperationNotificationOutcome = receipt?.status == "completed" ? .succeeded
@@ -256,7 +256,7 @@ struct PadEditWorkSheet: View {
                             }
                         }
                         .disabled(localState?.isReady == true || submitting || commands.isBusy)
-                        .accessibilityIdentifier("work.local-state.repair")
+                        .accessibilityIdentifier("project.local-state.repair")
                     }
                 }
                 if let commandNotice {
@@ -266,13 +266,13 @@ struct PadEditWorkSheet: View {
                 }
             }
             .navigationTitle("编辑项目")
-            .task(id: work.id) {
+            .task(id: project.id) {
                 do {
                     let api = ClientSessionAPI(transport: try await connection.transport())
-                    let management = try await api.workManagement(workId: work.id)
+                    let management = try await api.projectManagement(projectId: project.id)
                     guard !Task.isCancelled else { return }
                     supportsLocalState = management.actions.repairLocalState?.available == true
-                    if supportsLocalState { localState = try await api.workLocalState(workId: work.id) }
+                    if supportsLocalState { localState = try await api.projectLocalState(projectId: project.id) }
                 } catch { /* Unsupported hosts keep the existing editing UI. */ }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -285,13 +285,13 @@ struct PadEditWorkSheet: View {
                         submitting = true
                         commandNotice = nil
                         Task {
-                            var body = ClientWorkUpdate(requestId: "")
+                            var body = ClientProjectUpdate(requestId: "")
                             body.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let receipt = await commands.run(connection, target: .work(work.id), kind: "work_update", label: "编辑项目") { api, requestID in
-                                let update = ClientWorkUpdate(requestId: requestID)
+                            let receipt = await commands.run(connection, target: .project(project.id), kind: "project_update", label: "编辑项目") { api, requestID in
+                                let update = ClientProjectUpdate(requestId: requestID)
                                 var req = update
                                 req.name = body.name
-                                return try await api.workCommand(workId: work.id, command: .update, body: req)
+                                return try await api.projectCommand(projectId: project.id, command: .update, body: req)
                             }
                             submitting = false
                             if receipt?.status == "completed" {
@@ -593,7 +593,7 @@ struct PadDeleteTaskSheet: View {
             Section("Artifact 处理") {
                 Picker("处理方式", selection: $artifactDisposition) {
                     Text("删除").tag("delete")
-                    Text("移入项目层级").tag("work")
+                    Text("移入项目层级").tag("project")
                     Text("留在原地").tag("retain")
                 }
                 ForEach(plan.artifacts.prefix(5)) { artifact in
@@ -748,10 +748,10 @@ struct PadDeleteTaskSheet: View {
     }
 }
 
-struct PadDeleteWorkSheet: View {
+struct PadDeleteProjectSheet: View {
     let connection: PadConnection
     let commands: PadEntityCommandState
-    let work: ClientWork
+    let project: ClientProject
     let onFinished: () -> Void
 
     @State private var submitting = false
@@ -762,7 +762,7 @@ struct PadDeleteWorkSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("确定要删除项目「\(work.name)」吗？")
+                    Text("确定要删除项目「\(project.name)」吗？")
                         .font(.headline)
                     Text("删除后会永久清除该项目、头像，以及其中的所有 Task 和关联数据，无法撤销。如果已有 Task 正在删除，请稍后重试。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -779,8 +779,8 @@ struct PadDeleteWorkSheet: View {
                         submitting = true
                         deleteNotice = nil
                         Task {
-                            let receipt = await commands.run(connection, target: .work(work.id), kind: "work_delete", label: "删除项目") { api, requestID in
-                                try await api.workCommand(workId: work.id, command: .delete, body: ClientEntityRequest(requestId: requestID))
+                            let receipt = await commands.run(connection, target: .project(project.id), kind: "project_delete", label: "删除项目") { api, requestID in
+                                try await api.projectCommand(projectId: project.id, command: .delete, body: ClientEntityRequest(requestId: requestID))
                             }
                             submitting = false
                             if receipt?.status == "completed" {

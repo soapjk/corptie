@@ -50,7 +50,7 @@ public struct ClientTaskHierarchyAPI: Sendable {
         return try JSONDecoder().decode(TaskIntegrationSnapshot.self, from: data)
     }
 
-    public func page(workID: String, parentTaskID: String? = nil, cursor: String? = nil,
+    public func page(projectID: String, parentTaskID: String? = nil, cursor: String? = nil,
                      query: String? = nil, includeCompleted: Bool = true,
                      includeArchived: Bool = false) async throws -> ClientTaskHierarchyPage {
         var parameters = [URLQueryItem(name: "parentTaskId", value: parentTaskID ?? "root"),
@@ -60,10 +60,10 @@ public struct ClientTaskHierarchyAPI: Sendable {
         if let cursor { parameters.append(URLQueryItem(name: "cursor", value: cursor)) }
         if let query { parameters.append(URLQueryItem(name: "q", value: query)) }
         let prefix = surface == .pairedDevice ? ["client", "v1"] : []
-        let request = try transport.endpoint.request(path: prefix + ["works", workID, "task-hierarchy"], query: parameters)
+        let request = try transport.endpoint.request(path: prefix + ["projects", projectID, "task-hierarchy"], query: parameters)
         let (data, _) = try await transport.data(for: request)
         let page = try JSONDecoder().decode(ClientTaskHierarchyPage.self, from: data)
-        guard page.schemaVersion == 1, page.scope.workId == workID,
+        guard page.schemaVersion == 1, page.scope.projectId == projectID,
               ["roots", "children", "search"].contains(page.scope.mode),
               page.scope.parentTaskId == parentTaskID else { throw ClientConnectionError.invalidResponse }
         return page

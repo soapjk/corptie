@@ -63,7 +63,7 @@ import AppKit
     @Test func nativeBusinessGridSettlesWhileReorderingResizingAndUpdatingContent() async throws {
         let repository = ClientDetailBusinessRepository()
         let scope = ClientDetailBusinessScope(serverID: "test", ownerID: "test", principalID: "test",
-            sessionID: "session:test", taskID: nil, workID: nil)
+            sessionID: "session:test", taskID: nil, projectID: nil)
         let handle = repository.entry(for: scope)
         let suite = "detail-grid-test-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -76,7 +76,7 @@ import AppKit
             reloadConfiguration: {}, readTurnSummary: { _ in throw ClientDetailConfigurationFailure.unavailable },
             readTurnTrace: { _, _ in throw ClientDetailConfigurationFailure.unavailable },
             worktreeAPI: { _ in throw ClientDetailConfigurationFailure.unavailable }, onWorktreeJob: { _ in }, resident: .init())
-        let context = ClientDetailContext(sessionKind: "assistantChat", taskID: nil, workID: nil)
+        let context = ClientDetailContext(sessionKind: "assistantChat", taskID: nil, projectID: nil)
         func rail() -> some View {
             ConversationDetailDashboard {
                 ConversationNativeBusinessDetail(store: handle.store, api: nil, actions: nil, context: context,

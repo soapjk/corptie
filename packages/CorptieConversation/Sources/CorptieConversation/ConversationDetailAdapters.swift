@@ -2,13 +2,13 @@ import SwiftUI
 import CorptieClientCore
 
 public enum ConversationReferenceAddKind: String, CaseIterable, Identifiable {
-    case localFile, webURL, work, task, agent, session
+    case localFile, webURL, project, task, agent, session
     public var id: String { rawValue }
     public var title: String {
         switch self {
         case .localFile: "本地文件…"
         case .webURL: "网页链接…"
-        case .work: "Project…"
+        case .project: "Project…"
         case .task: "Task…"
         case .agent: "Role…"
         case .session: "其他会话…"
@@ -55,10 +55,10 @@ public enum ConversationReferenceOperation: String, Identifiable {
 @MainActor public struct ConversationDetailAdapters {
     public struct Resident {
         let taskTitle: String
-        let workName: String
-        let workDescription: String
-        public init(taskTitle: String = "", workName: String = "", workDescription: String = "") {
-            self.taskTitle = taskTitle; self.workName = workName; self.workDescription = workDescription
+        let projectName: String
+        let projectDescription: String
+        public init(taskTitle: String = "", projectName: String = "", projectDescription: String = "") {
+            self.taskTitle = taskTitle; self.projectName = projectName; self.projectDescription = projectDescription
         }
     }
     let providerIcon: Image?
@@ -101,8 +101,8 @@ struct ConversationDetailResidentPreview: View {
     var body: some View {
         ConversationDetailModuleCard(title: "当前会话", systemImage: "bubble.left") {
             if !value.taskTitle.isEmpty { Text(value.taskTitle).font(.system(size: 12, weight: .medium)).textSelection(.enabled) }
-            if !value.workName.isEmpty { Text(value.workName).font(.caption).foregroundStyle(.secondary) }
-            if !value.workDescription.isEmpty { Text(value.workDescription).font(.caption).foregroundStyle(.secondary).lineLimit(4) }
+            if !value.projectName.isEmpty { Text(value.projectName).font(.caption).foregroundStyle(.secondary) }
+            if !value.projectDescription.isEmpty { Text(value.projectDescription).font(.caption).foregroundStyle(.secondary).lineLimit(4) }
         }
     }
 }

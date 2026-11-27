@@ -1,6 +1,6 @@
 import Foundation
 
-/// A single O(n) projection per inventory change. Never scans a whole Work in
+/// A single O(n) projection per inventory change. Never scans a whole Project in
 /// each row body and never treats unloaded children as a server-side count.
 public struct TaskHierarchyIndex: Sendable {
     public static func visibleOrder(nodes: [Node], expanded: Set<String>) -> [String] {
@@ -17,14 +17,14 @@ public struct TaskHierarchyIndex: Sendable {
     }
     public struct Node: Sendable, Equatable {
         public let id: String
-        public let workId: String
+        public let projectId: String
         public let parentTaskId: String?
 
-        public init(id: String, workId: String, parentTaskId: String?) {
-            self.id = id; self.workId = workId; self.parentTaskId = parentTaskId
+        public init(id: String, projectId: String, parentTaskId: String?) {
+            self.id = id; self.projectId = projectId; self.parentTaskId = parentTaskId
         }
     }
-    public private(set) var rootIDsByWork: [String: [String]] = [:]
+    public private(set) var rootIDsByProject: [String: [String]] = [:]
     public private(set) var childrenByParentID: [String: [String]] = [:]
     public private(set) var parentByTaskID: [String: String] = [:]
     public private(set) var unresolvedParentIDs: Set<String> = []
@@ -46,7 +46,7 @@ public struct TaskHierarchyIndex: Sendable {
         for id in order {
             guard let node = byID[id], !invalidNodeIDs.contains(id) else { continue }
             guard let parentID = node.parentTaskId else {
-                rootIDsByWork[node.workId, default: []].append(id)
+                rootIDsByProject[node.projectId, default: []].append(id)
                 continue
             }
             parentByTaskID[id] = parentID
@@ -54,14 +54,14 @@ public struct TaskHierarchyIndex: Sendable {
                 unresolvedParentIDs.insert(parentID)
                 continue
             }
-            guard id != parentID, parent.workId == node.workId,
+            guard id != parentID, parent.projectId == node.projectId,
                   !invalidNodeIDs.contains(parentID) else {
                 invalidNodeIDs.insert(id)
                 continue
             }
             childrenByParentID[parentID, default: []].append(id)
         }
-        // Resolve each chain once. Invalid cycles and cross-Work edges never
+        // Resolve each chain once. Invalid cycles and cross-Project edges never
         // masquerade as roots, and depth lookups in a row stay O(1).
         for id in order where depthByTaskID[id] == nil && !invalidNodeIDs.contains(id) {
             var path: [String] = []
@@ -77,7 +77,7 @@ public struct TaskHierarchyIndex: Sendable {
                 path.append(cursor)
                 guard let parentID = node.parentTaskId else { root = cursor; break }
                 guard let parent = byID[parentID] else { unresolved = true; valid = false; break }
-                guard parent.workId == node.workId else { valid = false; break }
+                guard parent.projectId == node.projectId else { valid = false; break }
                 cursor = parentID
             }
             if let known = depthByTaskID[cursor] { baseDepth = known; root = rootByTaskID[cursor] ?? cursor }

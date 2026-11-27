@@ -5,31 +5,31 @@ import Foundation
 public struct ClientDetailContext: Equatable, Sendable {
     public let kind: ConversationInspectorKind
     public let taskID: String?
-    public let workID: String?
-    public init(sessionKind: String?, taskID: String?, workID: String?) {
-        kind = .resolve(sessionKind: sessionKind, taskID: taskID, workID: workID)
-        self.taskID = taskID; self.workID = workID
+    public let projectID: String?
+    public init(sessionKind: String?, taskID: String?, projectID: String?) {
+        kind = .resolve(sessionKind: sessionKind, taskID: taskID, projectID: projectID)
+        self.taskID = taskID; self.projectID = projectID
     }
 }
 
 public enum ClientDetailCardKind: String, Sendable {
     case coordinationProgress
-    case sessionInfo, chatSummary, workOverview, taskInfo, focusTasks, provider, worktree
+    case sessionInfo, chatSummary, projectOverview, taskInfo, focusTasks, provider, worktree
     case artifacts, contextReferences, memoryHits, memoryResources, schedules, turnMetrics
 }
 
 public enum ClientDetailCardPolicy {
     private static let chat: [ClientDetailCardKind] = [.chatSummary, .provider, .worktree, .contextReferences, .memoryHits, .schedules, .turnMetrics]
-    private static let work: [ClientDetailCardKind] = [.workOverview, .focusTasks, .provider, .worktree, .artifacts, .contextReferences, .memoryHits, .memoryResources, .schedules, .turnMetrics]
+    private static let project: [ClientDetailCardKind] = [.projectOverview, .focusTasks, .provider, .worktree, .artifacts, .contextReferences, .memoryHits, .memoryResources, .schedules, .turnMetrics]
     private static let task: [ClientDetailCardKind] = [.taskInfo, .coordinationProgress, .provider, .worktree, .artifacts, .contextReferences, .memoryHits, .memoryResources, .schedules, .turnMetrics]
     private static func order(_ context: ClientDetailContext) -> [ClientDetailCardKind] {
-        switch context.kind { case .chat: chat; case .work: work; case .task: task; case .legacy: [] }
+        switch context.kind { case .chat: chat; case .project: project; case .task: task; case .legacy: [] }
     }
     public static func isVisible(_ card: ClientDetailBusinessCard, context: ClientDetailContext) -> Bool {
         guard let kind = ClientDetailCardKind(rawValue: card.kind), order(context).contains(kind) else { return false }
-        if ["workOverview", "focusTasks", "artifacts"].contains(card.kind), context.workID == nil { return false }
+        if ["projectOverview", "focusTasks", "artifacts"].contains(card.kind), context.projectID == nil { return false }
         if card.kind == "taskInfo", context.taskID == nil { return false }
-        if card.kind == "memoryResources", context.taskID == nil && context.workID == nil { return false }
+        if card.kind == "memoryResources", context.taskID == nil && context.projectID == nil { return false }
         // Failure is not proof of emptiness or a missing Worktree binding.
         if card.loadState == "error" { return true }
         switch card.payload {

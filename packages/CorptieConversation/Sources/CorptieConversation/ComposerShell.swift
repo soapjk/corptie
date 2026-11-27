@@ -104,7 +104,7 @@ public enum ComposerModelLabel {
 
 /// One row of the @-mention menu. `id` is the mention identity (`type:targetId`).
 public struct ComposerMentionSuggestion: Identifiable, Equatable, Sendable {
-    public enum Kind: String, Sendable { case work, session, skill, mcp }
+    public enum Kind: String, Sendable { case project, session, skill, mcp }
     public let id: String
     public let kind: Kind
     public let targetId: String
@@ -121,7 +121,7 @@ public struct ComposerMentionSuggestion: Identifiable, Equatable, Sendable {
 
     public var symbol: String {
         switch kind {
-        case .work: "briefcase"
+        case .project: "briefcase"
         case .session: "bubble.left.and.bubble.right"
         case .skill: "shippingbox"
         case .mcp: "point.3.connected.trianglepath.dotted"
@@ -129,8 +129,8 @@ public struct ComposerMentionSuggestion: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Candidate ordering and filtering of the desktop composer: every Work, each
-/// followed by its sessions; sessions outside any Work last; already-mentioned
+/// Candidate ordering and filtering of the desktop composer: every Project, each
+/// followed by its sessions; sessions outside any Project last; already-mentioned
 /// targets and the current session excluded; at most `maximumMentions` active.
 public enum ComposerMentionCatalog {
     public struct Ability: Sendable, Equatable {
@@ -141,28 +141,28 @@ public enum ComposerMentionCatalog {
             self.id = id; self.name = name; self.kind = kind
         }
     }
-    public struct Work: Sendable { public let id: String; public let name: String
+    public struct Project: Sendable { public let id: String; public let name: String
         public init(id: String, name: String) { self.id = id; self.name = name } }
-    public struct Session: Sendable { public let id: String; public let title: String; public let workId: String?
-        public init(id: String, title: String, workId: String?) { self.id = id; self.title = title; self.workId = workId } }
+    public struct Session: Sendable { public let id: String; public let title: String; public let projectId: String?
+        public init(id: String, title: String, projectId: String?) { self.id = id; self.title = title; self.projectId = projectId } }
 
-    public static func suggestions(works: [Work], sessions: [Session], currentSessionID: String,
+    public static func suggestions(projects: [Project], sessions: [Session], currentSessionID: String,
                                    activeMentionIDs: Set<String>, query: String, abilities: [Ability] = []) -> [ComposerMentionSuggestion] {
         guard activeMentionIDs.count < ComposerShellMetrics.maximumMentions else { return [] }
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let available = sessions.filter { $0.id != currentSessionID }
-        let byWork = Dictionary(grouping: available, by: { $0.workId ?? "" })
-        let workIDs = Set(works.map(\.id))
-        func session(_ candidate: Session, workName: String?) -> ComposerMentionSuggestion {
+        let byProject = Dictionary(grouping: available, by: { $0.projectId ?? "" })
+        let projectIDs = Set(projects.map(\.id))
+        func session(_ candidate: Session, projectName: String?) -> ComposerMentionSuggestion {
             ComposerMentionSuggestion(kind: .session, targetId: candidate.id, displayName: candidate.title,
-                                      detail: workName.map { "Session · Project: \($0)" } ?? "Session")
+                                      detail: projectName.map { "Session · Project: \($0)" } ?? "Session")
         }
         var all: [ComposerMentionSuggestion] = []
-        for work in works {
-            all.append(ComposerMentionSuggestion(kind: .work, targetId: work.id, displayName: work.name, detail: "Project"))
-            all.append(contentsOf: (byWork[work.id] ?? []).map { session($0, workName: work.name) })
+        for project in projects {
+            all.append(ComposerMentionSuggestion(kind: .project, targetId: project.id, displayName: project.name, detail: "Project"))
+            all.append(contentsOf: (byProject[project.id] ?? []).map { session($0, projectName: project.name) })
         }
-        all.append(contentsOf: available.filter { !workIDs.contains($0.workId ?? "") }.map { session($0, workName: nil) })
+        all.append(contentsOf: available.filter { !projectIDs.contains($0.projectId ?? "") }.map { session($0, projectName: nil) })
         all.append(contentsOf: abilities.filter { $0.kind == .skill || $0.kind == .mcp }.map {
             ComposerMentionSuggestion(kind: $0.kind, targetId: $0.id, displayName: $0.name,
                 detail: $0.kind == .skill ? "Skill" : "MCP")

@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 #endif
 
-/// The Work outline and conversation share one adaptive canvas on each platform.
+/// The Project outline and conversation share one adaptive canvas on each platform.
 public enum WorkbenchCanvasSurface {
 #if os(iOS)
     public static var color: Color { .clear }

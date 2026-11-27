@@ -38,10 +38,10 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
     public let collaborationRecipientSessionId: String?
     public let collaborationRecipientSessionTitle: String?
     public let collaborationRecipientSessionKind: String?
-    public let collaborationSourceWorkId: String?
-    public let collaborationSourceWorkName: String?
-    public let collaborationTargetWorkId: String?
-    public let collaborationTargetWorkName: String?
+    public let collaborationSourceProjectId: String?
+    public let collaborationSourceProjectName: String?
+    public let collaborationTargetProjectId: String?
+    public let collaborationTargetProjectName: String?
     public let collaborationSourceTaskId: String?
     public let collaborationTargetTaskId: String?
     public let collaborationRelation: String?
@@ -96,7 +96,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         case collaborationRecipientAgentId, collaborationRecipientName
         case collaborationInitiatorSessionId, collaborationInitiatorSessionTitle, collaborationInitiatorSessionKind
         case collaborationRecipientSessionId, collaborationRecipientSessionTitle, collaborationRecipientSessionKind
-        case collaborationSourceWorkId, collaborationSourceWorkName, collaborationTargetWorkId, collaborationTargetWorkName
+        case collaborationSourceProjectId, collaborationSourceProjectName, collaborationTargetProjectId, collaborationTargetProjectName
         case collaborationSourceTaskId, collaborationTargetTaskId, collaborationRelation, collaborationRouteStatus
         case collaborationRoutingVersion, collaborationRequestTitle, collaborationMessageKind
         case collaborationProcessingStatus, collaborationConfirmationId, collaborationConfirmationStatus
@@ -144,10 +144,19 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationRecipientSessionId = try container.decodeIfPresent(String.self, forKey: .collaborationRecipientSessionId)
         collaborationRecipientSessionTitle = try container.decodeIfPresent(String.self, forKey: .collaborationRecipientSessionTitle)
         collaborationRecipientSessionKind = try container.decodeIfPresent(String.self, forKey: .collaborationRecipientSessionKind)
-        collaborationSourceWorkId = try container.decodeIfPresent(String.self, forKey: .collaborationSourceWorkId)
-        collaborationSourceWorkName = try container.decodeIfPresent(String.self, forKey: .collaborationSourceWorkName)
-        collaborationTargetWorkId = try container.decodeIfPresent(String.self, forKey: .collaborationTargetWorkId)
-        collaborationTargetWorkName = try container.decodeIfPresent(String.self, forKey: .collaborationTargetWorkName)
+        let legacy = try decoder.container(keyedBy: LegacyProjectKey.self)
+        collaborationSourceProjectId = try container.contains(.collaborationSourceProjectId)
+            ? container.decodeIfPresent(String.self, forKey: .collaborationSourceProjectId)
+            : legacy.decodeIfPresent(String.self, forKey: .collaborationSourceWorkId)
+        collaborationSourceProjectName = try container.contains(.collaborationSourceProjectName)
+            ? container.decodeIfPresent(String.self, forKey: .collaborationSourceProjectName)
+            : legacy.decodeIfPresent(String.self, forKey: .collaborationSourceWorkName)
+        collaborationTargetProjectId = try container.contains(.collaborationTargetProjectId)
+            ? container.decodeIfPresent(String.self, forKey: .collaborationTargetProjectId)
+            : legacy.decodeIfPresent(String.self, forKey: .collaborationTargetWorkId)
+        collaborationTargetProjectName = try container.contains(.collaborationTargetProjectName)
+            ? container.decodeIfPresent(String.self, forKey: .collaborationTargetProjectName)
+            : legacy.decodeIfPresent(String.self, forKey: .collaborationTargetWorkName)
         collaborationSourceTaskId = try container.decodeIfPresent(String.self, forKey: .collaborationSourceTaskId)
         collaborationTargetTaskId = try container.decodeIfPresent(String.self, forKey: .collaborationTargetTaskId)
         collaborationRelation = try container.decodeIfPresent(String.self, forKey: .collaborationRelation)
@@ -209,7 +218,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationRecipientAgentId = nil; collaborationRecipientName = nil
         collaborationInitiatorSessionId = nil; collaborationInitiatorSessionTitle = nil; collaborationInitiatorSessionKind = nil
         collaborationRecipientSessionId = nil; collaborationRecipientSessionTitle = nil; collaborationRecipientSessionKind = nil
-        collaborationSourceWorkId = nil; collaborationSourceWorkName = nil; collaborationTargetWorkId = nil; collaborationTargetWorkName = nil
+        collaborationSourceProjectId = nil; collaborationSourceProjectName = nil; collaborationTargetProjectId = nil; collaborationTargetProjectName = nil
         collaborationSourceTaskId = nil; collaborationTargetTaskId = nil; collaborationRelation = nil; collaborationRouteStatus = nil
         collaborationRoutingVersion = nil; collaborationRequestTitle = nil; collaborationMessageKind = nil
         collaborationProcessingStatus = nil; collaborationConfirmationId = nil; collaborationConfirmationStatus = nil
@@ -228,7 +237,7 @@ public struct ClientMessage: Codable, Sendable, Identifiable, Equatable {
         collaborationRecipientAgentId = nil; collaborationRecipientName = nil
         collaborationInitiatorSessionId = nil; collaborationInitiatorSessionTitle = nil; collaborationInitiatorSessionKind = nil
         collaborationRecipientSessionId = nil; collaborationRecipientSessionTitle = nil; collaborationRecipientSessionKind = nil
-        collaborationSourceWorkId = nil; collaborationSourceWorkName = nil; collaborationTargetWorkId = nil; collaborationTargetWorkName = nil
+        collaborationSourceProjectId = nil; collaborationSourceProjectName = nil; collaborationTargetProjectId = nil; collaborationTargetProjectName = nil
         collaborationSourceTaskId = nil; collaborationTargetTaskId = nil; collaborationRelation = nil; collaborationRouteStatus = nil
         collaborationRoutingVersion = nil; collaborationRequestTitle = nil; collaborationMessageKind = nil
         collaborationProcessingStatus = nil; collaborationConfirmationId = nil; collaborationConfirmationStatus = nil
@@ -308,7 +317,7 @@ public struct ClientCommandReceipt: Decodable, Sendable {
     public let messageId: String?
     public let commandResult: ClientConversationCommandResult?
     public let taskResult: ClientTaskCreationResult?
-    /// Present for `task_*` / `work_*` management commands.
+    /// Present for `task_*` / `project_*` management commands.
     public let entityResult: ClientEntityCommandResult?
 }
 public struct ClientSessionCapabilities: Decodable, Sendable {
@@ -796,21 +805,21 @@ public struct ClientSessionAPI: Sendable {
         guard value.schemaVersion == 1 else { throw ClientConnectionError.invalidResponse }
         return value
     }
-    // MARK: Work / Task management (macOS outline context menus)
+    // MARK: Project / Task management (macOS outline context menus)
     public func taskManagement(taskId: String) async throws -> ClientTaskManagement {
         try await read(transport.endpoint.request(path: ["client", "v1", "tasks", taskId, "management"]))
     }
     public func taskDeletionPlan(taskId: String) async throws -> ClientTaskDeletionPlan {
         try await read(transport.endpoint.request(path: ["client", "v1", "tasks", taskId, "deletion"]))
     }
-    public func workManagement(workId: String) async throws -> ClientWorkManagement {
-        try await read(transport.endpoint.request(path: ["client", "v1", "works", workId, "management"]))
+    public func projectManagement(projectId: String) async throws -> ClientProjectManagement {
+        try await read(transport.endpoint.request(path: ["client", "v1", "projects", projectId, "management"]))
     }
-    public func workLocalState(workId: String) async throws -> ClientWorkLocalState {
-        try await read(transport.endpoint.request(path: ["client", "v1", "works", workId, "local-state"]))
+    public func projectLocalState(projectId: String) async throws -> ClientProjectLocalState {
+        try await read(transport.endpoint.request(path: ["client", "v1", "projects", projectId, "local-state"]))
     }
-    public func workCreationOptions() async throws -> ClientWorkCreationOptions {
-        try await read(transport.endpoint.request(path: ["client", "v1", "works", "create"]))
+    public func projectCreationOptions() async throws -> ClientProjectCreationOptions {
+        try await read(transport.endpoint.request(path: ["client", "v1", "projects", "create"]))
     }
     public func chatCreationOptions() async throws -> ClientChatCreationOptions {
         let value: ClientChatCreationOptions = try await read(transport.endpoint.request(path: ["client", "v1", "chats", "create"]))
@@ -820,14 +829,14 @@ public struct ClientSessionAPI: Sendable {
     public func createChat(_ body: ClientChatCreation) async throws -> ClientCommandReceipt {
         try await post(path: ["client", "v1", "chats", "create"], body: body)
     }
-    public func createWork(_ body: ClientWorkCreation) async throws -> ClientCommandReceipt {
-        try await post(path: ["client", "v1", "works", "create"], body: body)
+    public func createProject(_ body: ClientProjectCreation) async throws -> ClientCommandReceipt {
+        try await post(path: ["client", "v1", "projects", "create"], body: body)
     }
     public func taskCommand<Body: Encodable>(taskId: String, command: ClientTaskCommand, body: Body) async throws -> ClientCommandReceipt {
         try await post(path: ["client", "v1", "tasks", taskId, command.rawValue], body: body)
     }
-    public func workCommand<Body: Encodable>(workId: String, command: ClientWorkCommand, body: Body) async throws -> ClientCommandReceipt {
-        try await post(path: ["client", "v1", "works", workId, command.rawValue], body: body)
+    public func projectCommand<Body: Encodable>(projectId: String, command: ClientProjectCommand, body: Body) async throws -> ClientCommandReceipt {
+        try await post(path: ["client", "v1", "projects", projectId, command.rawValue], body: body)
     }
     private func command<Body: Encodable>(sessionId: String, route: String, body: Body) async throws -> ClientCommandReceipt {
         try await post(path: ["client", "v1", "sessions", sessionId, route], body: body)

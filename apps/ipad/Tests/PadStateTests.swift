@@ -228,12 +228,12 @@ struct PadStateTests {
         #expect(!PadConversationSwipePolicy.isHorizontal(x: 10, y: 100))
         #expect(!PadConversationSwipePolicy.isHorizontal(x: .nan, y: 0))
     }
-    @Test func workReturnSwipeRequiresAnIntentionalLeftwardMovement() {
-        #expect(PadWorkReturnSwipePolicy.opensPreviousTask(horizontal: -90, vertical: 8))
-        #expect(!PadWorkReturnSwipePolicy.opensPreviousTask(horizontal: 90, vertical: 8))
-        #expect(!PadWorkReturnSwipePolicy.opensPreviousTask(horizontal: -20, vertical: 0))
-        #expect(!PadWorkReturnSwipePolicy.opensPreviousTask(horizontal: -90, vertical: 90))
-        #expect(!PadWorkReturnSwipePolicy.opensPreviousTask(horizontal: 2, vertical: 160))
+    @Test func projectReturnSwipeRequiresAnIntentionalLeftwardMovement() {
+        #expect(PadProjectReturnSwipePolicy.opensPreviousTask(horizontal: -90, vertical: 8))
+        #expect(!PadProjectReturnSwipePolicy.opensPreviousTask(horizontal: 90, vertical: 8))
+        #expect(!PadProjectReturnSwipePolicy.opensPreviousTask(horizontal: -20, vertical: 0))
+        #expect(!PadProjectReturnSwipePolicy.opensPreviousTask(horizontal: -90, vertical: 90))
+        #expect(!PadProjectReturnSwipePolicy.opensPreviousTask(horizontal: 2, vertical: 160))
     }
 
     @Test func previousMobileTaskTracksLastOpenedTaskAndItsCurrentBinding() throws {
@@ -242,7 +242,7 @@ struct PadStateTests {
         let workspace = PadWorkspace()
         func task(_ id: String, _ sessionID: String) throws -> ClientTask {
             let data = try JSONSerialization.data(withJSONObject: ["id": id, "title": id,
-                "workId": "work", "lifecycleState": "active", "executionStatus": "idle",
+                "projectId": "project", "lifecycleState": "active", "executionStatus": "idle",
                 "currentSessionId": sessionID, "updatedAt": "now"])
             return try JSONDecoder().decode(ClientTask.self, from: data)
         }
@@ -598,7 +598,7 @@ struct PadStateTests {
         #expect(workspace.pending?.requestID == "request_123")
         workspace.drafts["session:a"] = "Keep me"
         workspace.draftImages["session:a"] = [ClientDraftImage(fileName: "test.png", data: Data([1]))]
-        workspace.draftMentions["session:a"] = [ClientDraftMention(targetType: "work", targetId: "work:a", displayName: "A")]
+        workspace.draftMentions["session:a"] = [ClientDraftMention(targetType: "project", targetId: "project:a", displayName: "A")]
         func receipt(_ id: String, _ status: String) throws -> ClientCommandReceipt {
             try JSONDecoder().decode(ClientCommandReceipt.self, from: Data("{\"schemaVersion\":1,\"sessionId\":\"session:a\",\"requestId\":\"\(id)\",\"kind\":\"send\",\"status\":\"\(status)\",\"updatedAt\":\"now\"}".utf8))
         }

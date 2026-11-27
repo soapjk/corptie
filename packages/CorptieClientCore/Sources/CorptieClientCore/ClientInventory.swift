@@ -1,17 +1,26 @@
 import Foundation
 
+// Used only at typed decoding boundaries. Entity identifiers themselves are opaque.
+enum LegacyProjectKey: String, CodingKey {
+    case collaborationSourceWorkId
+    case collaborationSourceWorkName
+    case collaborationTargetWorkId
+    case collaborationTargetWorkName
+    case workId, workName, workTitle, workDescription, work, works, project, projectId
+}
+
 public struct ClientInventoryPage<Item: Decodable & Sendable>: Decodable, Sendable {
     public let schemaVersion: Int
     public let items: [Item]
     public let hasMore: Bool
     public let nextCursor: String?
 }
-public struct ClientWork: Decodable, Sendable, Identifiable, Equatable {
+public struct ClientProject: Decodable, Sendable, Identifiable, Equatable {
     public let description: String?
     public let id: String
     public let name: String
     public let status: String
-    /// Host advertises availability only; bytes come from `ClientInventory.workAvatar`.
+    /// Host advertises availability only; bytes come from `ClientInventory.projectAvatar`.
     public let hasAvatar: Bool
     public let updatedAt: String
 
@@ -63,7 +72,7 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
     public let autoTitleEnabled: Bool
     public let coordinationEnabled: Bool
     public let coordinationDispatches: [ClientTaskCoordinationDispatch]
-    public let workId: String
+    public let projectId: String
     public let lifecycleState: String
     public let executionStatus: String
     public let currentSessionId: String?
@@ -77,7 +86,7 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case parentTaskId, hierarchy, resourceVersion, coordinationEnabled, coordinationDispatches
-        case id, title, autoTitleEnabled, workId, lifecycleState, executionStatus, currentSessionId, hasPendingScheduledWake, deletionStatus, archived, updatedAt
+        case id, title, autoTitleEnabled, projectId, lifecycleState, executionStatus, currentSessionId, hasPendingScheduledWake, deletionStatus, archived, updatedAt
     }
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -89,7 +98,9 @@ public struct ClientTask: Decodable, Sendable, Identifiable, Equatable {
         autoTitleEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoTitleEnabled) ?? true
         coordinationEnabled = try container.decodeIfPresent(Bool.self, forKey: .coordinationEnabled) ?? false
         coordinationDispatches = try container.decodeIfPresent([ClientTaskCoordinationDispatch].self, forKey: .coordinationDispatches) ?? []
-        workId = try container.decode(String.self, forKey: .workId)
+        projectId = try container.contains(.projectId)
+            ? container.decode(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decode(String.self, forKey: .workId)
         lifecycleState = try container.decode(String.self, forKey: .lifecycleState)
         executionStatus = try container.decode(String.self, forKey: .executionStatus)
         currentSessionId = try container.decodeIfPresent(String.self, forKey: .currentSessionId)
@@ -106,7 +117,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     public let id: String
     public let logicalSessionId: String?
     public let title: String
-    public let workId: String?
+    public let projectId: String?
     public let taskId: String?
     public let sessionKind: String?
     public let executionStatus: String
@@ -119,7 +130,7 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
     public let updatedAt: String
 
     enum CodingKeys: String, CodingKey {
-        case id, logicalSessionId, title, workId, taskId, sessionKind, executionStatus, activityStatus, summary
+        case id, logicalSessionId, title, projectId, taskId, sessionKind, executionStatus, activityStatus, summary
         case lastAgentMessageSequence, lastReadMessageSequence, lastMessageAt, updatedAt, verificationPause, executionTurn
     }
     public init(from decoder: Decoder) throws {
@@ -129,9 +140,12 @@ public struct ClientSession: Decodable, Sendable, Identifiable, Equatable {
         id = try container.decode(String.self, forKey: .id)
         logicalSessionId = try container.decodeIfPresent(String.self, forKey: .logicalSessionId)
         title = try container.decode(String.self, forKey: .title)
-        workId = try container.decodeIfPresent(String.self, forKey: .workId)
+        projectId = try container.contains(.projectId)
+            ? container.decodeIfPresent(String.self, forKey: .projectId)
+            : decoder.container(keyedBy: LegacyProjectKey.self).decodeIfPresent(String.self, forKey: .workId)
         taskId = try container.decodeIfPresent(String.self, forKey: .taskId)
-        sessionKind = try container.decodeIfPresent(String.self, forKey: .sessionKind)
+        let kind = try container.decodeIfPresent(String.self, forKey: .sessionKind)
+        sessionKind = kind == "workChat" ? "projectChat" : kind
         summary = try container.decodeIfPresent(String.self, forKey: .summary)
         executionStatus = try container.decode(String.self, forKey: .executionStatus)
         activityStatus = try container.decodeIfPresent(String.self, forKey: .activityStatus)
@@ -171,12 +185,12 @@ public struct ClientReadReceipt: Decodable, Sendable, Equatable {
 public struct ClientInventory: Sendable {
     private let transport: BackendTransport
     public init(transport: BackendTransport) { self.transport = transport }
-    public func works(cursor: String? = nil) async throws -> ClientInventoryPage<ClientWork> { try await page("works", cursor: cursor) }
+    public func projects(cursor: String? = nil) async throws -> ClientInventoryPage<ClientProject> { try await page("projects", cursor: cursor) }
     public func tasks(cursor: String? = nil) async throws -> ClientInventoryPage<ClientTask> { try await page("tasks", cursor: cursor) }
     public func sessions(cursor: String? = nil) async throws -> ClientInventoryPage<ClientSession> { try await page("sessions", cursor: cursor) }
-    /// Raw managed avatar bytes for an active Work (`nil` when the host has none). Callers decode off-main.
-    public func workAvatar(id: String) async throws -> (data: Data, contentType: String?)? {
-        let request = try transport.endpoint.request(path: ["client", "v1", "works", id, "avatar"])
+    /// Raw managed avatar bytes for an active Project (`nil` when the host has none). Callers decode off-main.
+    public func projectAvatar(id: String) async throws -> (data: Data, contentType: String?)? {
+        let request = try transport.endpoint.request(path: ["client", "v1", "projects", id, "avatar"])
         do {
             let (data, response) = try await transport.data(for: request)
             return (data, response.value(forHTTPHeaderField: "Content-Type"))

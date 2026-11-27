@@ -236,11 +236,11 @@ import Testing
             #expect(request.url?.host == "127.0.0.1")
             if request.httpMethod == "POST" {
                 #expect(request.url?.path == "/client/v1/worktrees/repositories/repo:one/workspaces/tree:one/actions/push")
-                return #"{"projectId":"repo:one","workspaceId":"tree:one","action":"push","result":{"pushed":true,"committed":false,"commitMessage":null,"headOid":"abc","branch":"task/test","destinationUrl":"https://github.com/example/repo"},"project":{"worktrees":[]}}"#
+                return #"{"repositoryId":"repo:one","workspaceId":"tree:one","action":"push","result":{"pushed":true,"committed":false,"commitMessage":null,"headOid":"abc","branch":"task/test","destinationUrl":"https://github.com/example/repo"},"inventory":{"worktrees":[]}}"#
             }
             #expect(request.url?.path == "/client/v1/worktrees/repositories/repo:one")
             #expect(request.url?.query == "forceFresh=true")
-            return #"{"repository":{"id":"repo:one","path":"/repo","name":"Repo","discoveredAt":"now","lastValidatedAt":"now","mainPath":"/repo","availability":"available","worktreeCount":1},"project":{"repositoryId":"repo:one","inventoryVersion":"1","mainWorktreeId":"tree:one","mainPath":"/repo","mainBranch":"main","mainHeadOid":"abc","pendingWorktreeCount":0,"worktrees":[{"worktreeId":"tree:one","path":"/repo","isMain":true,"availability":"available","headOid":"abc","branchName":"main","isDetached":false,"isLocked":false,"lockReason":null,"isPrunable":false,"pruneReason":null,"state":"ready","dirty":false,"statusSummary":"clean","diffStat":null,"changedFiles":[],"operationState":null,"conflictFiles":[],"mergedIntoMain":true,"synchronizedWithMain":true,"aheadOfMain":0,"behindMain":0,"pendingIntegration":false,"associations":[],"deletionBlocker":null,"gitHubPush":null}]},"latestJob":null}"#
+            return #"{"repository":{"id":"repo:one","path":"/repo","name":"Repo","discoveredAt":"now","lastValidatedAt":"now","mainPath":"/repo","availability":"available","worktreeCount":1},"inventory":{"repositoryId":"repo:one","inventoryVersion":"1","mainWorktreeId":"tree:one","mainPath":"/repo","mainBranch":"main","mainHeadOid":"abc","pendingWorktreeCount":0,"worktrees":[{"worktreeId":"tree:one","path":"/repo","isMain":true,"availability":"available","headOid":"abc","branchName":"main","isDetached":false,"isLocked":false,"lockReason":null,"isPrunable":false,"pruneReason":null,"state":"ready","dirty":false,"statusSummary":"clean","diffStat":null,"changedFiles":[],"operationState":null,"conflictFiles":[],"mergedIntoMain":true,"synchronizedWithMain":true,"aheadOfMain":0,"behindMain":0,"pendingIntegration":false,"associations":[],"deletionBlocker":null,"gitHubPush":null}]},"latestJob":null}"#
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [WorktreeProtocol.self]
@@ -248,7 +248,7 @@ import Testing
                                              configuration: configuration)
         let api = ClientWorktreeAPI(transport: transport)
         let detail = try await api.repository("repo:one", forceFresh: true)
-        #expect(detail.project.worktrees.first?.branchName == "main")
+        #expect(detail.inventory.worktrees.first?.branchName == "main")
         let result = try await api.push(repositoryId: "repo:one", worktreeId: "tree:one")
         #expect(result.pushed)
         #expect(result.branch == "task/test")

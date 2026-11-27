@@ -20,7 +20,7 @@ struct DetailCoordinationContractTests {
         var cards = try #require(fields["cards"] as? [[String: Any]])
         cards.insert(["id": "session-information", "kind": "sessionInfo", "version": 1,
             "revision": "1", "loadState": "ready", "actions": [],
-            "data": ["sessionId": "logical:current", "workName": "Project"]], at: 0)
+            "data": ["sessionId": "logical:current", "projectName": "Project"]], at: 0)
         fields["order"] = cards.map { $0["id"]! }
         let store = ClientDetailBusinessStore()
         for loadState in ["ready", "error"] {
@@ -28,12 +28,12 @@ struct DetailCoordinationContractTests {
             fields["cards"] = cards
             let document = try ClientDetailBusinessDocument.decode(JSONSerialization.data(withJSONObject: fields))
             try store.receive(document)
-            for kind in ["assistantChat", "workChat", "worker"] {
-                let context = ClientDetailContext(sessionKind: kind, taskID: "task:current", workID: "work:current")
+            for kind in ["assistantChat", "projectChat", "worker"] {
+                let context = ClientDetailContext(sessionKind: kind, taskID: "task:current", projectID: "project:current")
                 #expect(!ClientDetailCardPolicy.isVisible(document.cards[0], context: context))
                 #expect(!ClientDetailCardPolicy.orderedCards(in: store, context: context).contains { $0.card.kind == "sessionInfo" })
             }
-            let taskContext = ClientDetailContext(sessionKind: "worker", taskID: "task:current", workID: "work:current")
+            let taskContext = ClientDetailContext(sessionKind: "worker", taskID: "task:current", projectID: "project:current")
             #expect(ClientDetailCardPolicy.orderedCards(in: store, context: taskContext).map(\.id) == ["task-information"])
             // Keep the transport contract intact; only the presentation directory changes.
             #expect(store.orderedCards.count == 2)
@@ -82,7 +82,7 @@ struct DetailCoordinationContractTests {
         })
         let api = ClientDetailAPI(transport: transport, route: .desktop)
         let repository = ClientDetailBusinessRepository()
-        let scope = ClientDetailBusinessScope(serverID: "test", ownerID: "owner", principalID: "user", sessionID: "logical:current", taskID: "task:current", workID: nil)
+        let scope = ClientDetailBusinessScope(serverID: "test", ownerID: "owner", principalID: "user", sessionID: "logical:current", taskID: "task:current", projectID: nil)
         let handle = repository.entry(for: scope)
         let first = repository.acquire(handle, api: { api })
         let second = repository.acquire(handle, api: { api })

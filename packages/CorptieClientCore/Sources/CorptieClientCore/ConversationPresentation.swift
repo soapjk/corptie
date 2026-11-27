@@ -20,7 +20,7 @@ public enum ConversationPresentationKind: String, Equatable, Sendable {
     }
 
     /// Formal messages are the only Timeline items allowed to advance
-    /// Work/Task ordering: user messages and final model replies.
+    /// Project/Task ordering: user messages and final model replies.
     public static func isFormalMessage(type: String, presentationRole: String?) -> Bool {
         switch resolve(type: type, presentationRole: presentationRole) {
         case .userMessage:
@@ -59,8 +59,8 @@ public struct ClientCollaborationPresentation: Equatable, Sendable {
     public let direction: String?
     public let sourceSession: String?
     public let targetSession: String?
-    public let sourceWork: String?
-    public let targetWork: String?
+    public let sourceProject: String?
+    public let targetProject: String?
     public let sourceTaskID: String?
     public let targetTaskID: String?
     public let messageKind: String
@@ -92,8 +92,8 @@ public extension ClientMessage {
             direction: collaborationDirection,
             sourceSession: displayName(collaborationInitiatorSessionTitle, fallbackID: collaborationInitiatorSessionId),
             targetSession: displayName(collaborationRecipientSessionTitle, fallbackID: collaborationRecipientSessionId),
-            sourceWork: displayName(collaborationSourceWorkName, fallbackID: collaborationSourceWorkId),
-            targetWork: displayName(collaborationTargetWorkName, fallbackID: collaborationTargetWorkId),
+            sourceProject: displayName(collaborationSourceProjectName, fallbackID: collaborationSourceProjectId),
+            targetProject: displayName(collaborationTargetProjectName, fallbackID: collaborationTargetProjectId),
             sourceTaskID: nonEmpty(collaborationSourceTaskId),
             targetTaskID: nonEmpty(collaborationTargetTaskId),
             messageKind: nonEmpty(collaborationMessageKind) ?? "message",
