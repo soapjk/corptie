@@ -1,6 +1,6 @@
 import { parseJson } from "../storedJson.mjs";
 import { sessionEventFromRow } from "../sessionEventRow.mjs";
-import { isAgentNoise, normalizeStoredItem, normalizeStoredText } from "../storedTimelinePresentation.mjs";
+import { ACTIVE_USER_MESSAGE_STATUSES, isAgentNoise, normalizeStoredItem, normalizeStoredText } from "../storedTimelinePresentation.mjs";
 
 // An item's `turn_status` is the Turn state captured when that item was
 // written. Two ways it goes stale: the Turn settled after the item was stored,
@@ -87,12 +87,20 @@ export class TimelineReadRepository {
   legacyTerminalOperations(rows,sessionId) {
     const ids=[];
     for(const row of rows) {
-      if(row.type!=='userMessage' || !['failed','cancelled'].includes(row.status))continue;
+      if(row.type!=='userMessage')continue;
       // JSON.parse(null) and JSON.parse("null") return null, not the fallback.
       // Match normalizeStoredItem: only object metadata can override row fields.
       const parsed=parseJson(row.raw_metadata_json,null);
       const metadata=parsed && typeof parsed==='object' && !Array.isArray(parsed) ? parsed : {};
-      if(['queued','preparing','processing','paused','inProgress'].includes(metadata.userMessageStatus ?? row.turn_status))ids.push(metadata.taskId ?? row.id);
+      const terminal=['failed','cancelled'].includes(row.status);
+      const declared=metadata.userMessageStatus ?? row.turn_status;
+      // A terminal row may still carry an in-flight status, and an in-flight
+      // row may be stale because its work settled before any Turn existed.
+      // Both need the authoritative queue row, and one batched lookup serves
+      // every message on the page.
+      if(!terminal && !ACTIVE_USER_MESSAGE_STATUSES.includes(declared)
+        && !ACTIVE_USER_MESSAGE_STATUSES.includes(row.status))continue;
+      ids.push(metadata.taskId ?? row.id);
     }
     if(!ids.length)return new Map();
     const operations=this.selectAll(`SELECT op.task_id,op.status,op.last_error,op.source_json,d.last_error AS delivery_error

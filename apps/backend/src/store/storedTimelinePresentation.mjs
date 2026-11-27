@@ -5,6 +5,12 @@ import { agentWorkExecutionBlock } from "../utils/agentWorkQueue.mjs";
 import { CHILD_TASK_RESULT_NOTICE_PREFIX } from "../utils/sessionEventPresentation.mjs";
 import { coordinationEventForMessage, coordinationSummaryBody } from "../utils/coordinationMessageMetadata.mjs";
 
+// Message states that claim the user's message is still in flight. Only these
+// may be settled from the authoritative queue row on read.
+export const ACTIVE_USER_MESSAGE_STATUSES = Object.freeze([
+  "queued", "preparing", "processing", "paused", "inProgress", "running"
+]);
+
 export function isAgentNoise(text = "") {
   return /^现$|^your config\.toml:?$|^Started codex resume |You have \d+ usage limit resets available|10;\?11;\?.*>_ OpenAI Codex|^(?:10;\?11;\?|\[[0-9;?]*[a-zA-Z])$|^>_ OpenAI Codex|^model:\s|^directory:\s|features?.*web[_\s-]?search[_\s-]?request.*deprecated|web[_\s-]?search[_\s-]?request.*deprecated|set [`'"]?web[_\s-]?search[`'"]?.*(live|true|enabled)|falling back from web ?sockets? to https|websocket.*fallback|under a profile\) in config\.toml|Tip: Try the Codex App|HooksLifecycle hooks|EventInstalledActiveReviewDescription|MCP startup incomplete|MCP client .* timed out|Starting MCP servers|startup_timeout_sec|\[mcp_servers\.|0;[⠼⠴⠦⠧⠇⠏⠋⠙⠹⠸]/i.test(text);
 }
@@ -26,10 +32,20 @@ export function normalizeStoredItem(item, provider, readOperation = null) {
       rawMetadataJSON:JSON.stringify({...metadata,coordinationEvent:event}),
       ...(["summary","decision"].includes(event.kind) ? {text:coordinationSummaryBody(restored.text)} : {}) };
   }
-  if(restored.type==='userMessage' && ['failed','cancelled'].includes(item.status)) {
-    const stale=['queued','preparing','processing','paused','inProgress'].includes(restored.userMessageStatus ?? restored.turnStatus);
-    const operation=stale&&readOperation?readOperation(restored.taskId ?? restored.id):null;
-    restored={...restored,userMessageStatus:item.status,turnStatus:item.status,queuePosition:null,
+  if(restored.type==='userMessage') {
+    // A materialized row can still advertise an in-flight message after the
+    // authoritative queue row settled without ever submitting a Turn (a
+    // dispatch blocked during Tool materialization). The queued work is the
+    // source of truth there: without this the reply placeholder keeps saying
+    // "Waiting to run" forever while nothing is running. Terminal rows keep
+    // their existing precedence so no historical row is rewritten.
+    const rowTerminal=['failed','cancelled'].includes(item.status);
+    const declaresActive=ACTIVE_USER_MESSAGE_STATUSES.includes(restored.userMessageStatus ?? restored.turnStatus)
+      ||ACTIVE_USER_MESSAGE_STATUSES.includes(item.status);
+    const operation=(rowTerminal||declaresActive)&&readOperation?readOperation(restored.taskId ?? restored.id):null;
+    const settled=rowTerminal?item.status
+      :['failed','cancelled'].includes(operation?.status)?operation.status:null;
+    if(settled)restored={...restored,userMessageStatus:settled,turnStatus:settled,status:settled,queuePosition:null,
       processingError:operation?.lastError ?? restored.processingError ?? null,
       executionBlock:operation?agentWorkExecutionBlock(operation):restored.executionBlock?{...restored.executionBlock,kind:'settled'}:null};
   }

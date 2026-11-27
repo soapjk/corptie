@@ -73,3 +73,51 @@ test("terminal messages without operations retain their final status without fab
   assert.equal(item.turnStatus, "failed");
   assert.equal(item.processingError, null);
 });
+
+const stuckItem = () => ({
+  id: "message:stuck", turnId: "work:message:stuck", turnStatus: "preparing",
+  type: "userMessage", status: "running",
+  rawMetadataJSON: JSON.stringify({
+    id: "message:stuck", type: "userMessage", taskId: "message:stuck",
+    userMessageStatus: "preparing", turnStatus: "preparing",
+    executionBlock: { code: "PROVIDER_RECEIPT_PENDING", kind: "blocked", message: "Tool domain not found: work-chat" }
+  })
+});
+
+const stuckRepo = (operationStatus) => {
+  let queries = 0;
+  const repo = new TimelineReadRepository({ selectAll: () => { queries += 1; return [{
+    task_id: "message:stuck", status: operationStatus, delivery_error: null,
+    last_error: "Tool domain not found: work-chat",
+    source_json: JSON.stringify({ dispatchBlock: { code: "TOOL_DOMAIN_NOT_FOUND", kind: "rejected" } })
+  }]; } });
+  return { repo, reads: () => queries };
+};
+
+test("a materialized row still claiming in flight settles from the authoritative queue row", () => {
+  const { repo, reads } = stuckRepo("failed");
+  const operations = repo.legacyTerminalOperations([{
+    id: "message:stuck", type: "userMessage", status: "running", turn_status: "preparing",
+    raw_metadata_json: stuckItem().rawMetadataJSON
+  }], "session:test");
+  const item = repo.normalizeItem(stuckItem(), "test", "session:test", operations);
+  assert.equal(reads(), 1, "one batched lookup covers the stale row");
+  assert.equal(item.userMessageStatus, "failed", "the reply placeholder must stop waiting");
+  assert.equal(item.turnStatus, "failed");
+  assert.equal(item.status, "failed");
+  assert.equal(item.queuePosition, null);
+  assert.equal(item.executionBlock.kind, "settled");
+  assert.match(item.processingError, /Tool domain not found/);
+});
+
+test("a message whose queue row is still active keeps waiting", () => {
+  const { repo } = stuckRepo("running");
+  const operations = repo.legacyTerminalOperations([{
+    id: "message:stuck", type: "userMessage", status: "running", turn_status: "preparing",
+    raw_metadata_json: stuckItem().rawMetadataJSON
+  }], "session:test");
+  const item = repo.normalizeItem(stuckItem(), "test", "session:test", operations);
+  assert.equal(item.userMessageStatus, "preparing", "live work is never settled by a read");
+  assert.equal(item.turnStatus, "preparing");
+  assert.equal(item.executionBlock.kind, "blocked");
+});
